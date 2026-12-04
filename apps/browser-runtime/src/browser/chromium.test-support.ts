@@ -1,10 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect } from "vitest";
 
 import {
   defaultBrowserViewport,
@@ -15,16 +13,20 @@ import {
 import {
   BrowserController,
   HostSignIns,
-  rasterShowsSize,
   SessionFiles,
   SurfaceLedger,
   type BrowserContext,
-  type BrowserFrame,
   type BrowserPage,
   type BrowserLoginAuthority,
   type CdpSession,
 } from "@opensteer/browser-runtime-core";
 import { FakeSink, validClaims } from "@opensteer/browser-runtime-core/test-support";
+import {
+  encodeAckRecord,
+  MediaRecordType,
+  peekMediaRecord,
+  readFrameHeader,
+} from "@opensteer/media";
 import {
   type BrowserAttachTicketClaims,
   type BrowserRuntimeServerMessage,
@@ -72,37 +74,19 @@ interface CdpLogEntry {
   readonly targetId: string;
 }
 
-interface TimedFrame extends BrowserFrame {
+/** A picture Chromium cast of a page for its media stream, as the cast's metadata described it. */
+interface CastPicture {
   readonly at: number;
+  readonly data: Buffer;
+  /** The page's CSS size the picture shows. */
+  readonly deviceHeight: number;
+  readonly deviceWidth: number;
+  readonly pageScale: number;
 }
 
-/** A screencast frame that reached a page's channel, and what became of it. */
-interface FrameTraceEntry {
-  readonly at: number;
-  /** Kept from the page's listeners; the fixture acknowledged it to Chromium itself. */
-  readonly withheld: boolean;
-  readonly parameters: Record<string, unknown>;
-  /** Chromium sent it, or the fixture handed over again a frame Chromium sent earlier. */
-  readonly source: "chromium" | "fixture";
-}
-
-/** Decides, for one page, which of Chromium's frames its listeners see and when. */
-interface FrameGate {
-  /** Whether Chromium's next frame is kept from the page's listeners. */
-  withhold(): boolean;
-  /** A command just went out on the page's channel; `reply` settles with Chromium's answer. */
-  sent(method: string, reply: Promise<unknown>): void;
-}
-
-/**
- * Every screencast frame of one page passes here before the page's listeners,
- * so a test can record them all and, through a gate, hold Chromium's frames
- * back and hand the listeners a genuine frame at a moment of its choosing.
- */
+/** Every screencast frame of one page's platform channel, recorded as it passes. */
 class FrameTap {
-  gate: FrameGate | null = null;
-  readonly listeners = new Set<(parameters: unknown) => void>();
-  readonly trace: FrameTraceEntry[] = [];
+  readonly trace: CastPicture[] = [];
   #session: CdpSession | null = null;
 
   attach(session: CdpSession): void {
@@ -110,32 +94,22 @@ class FrameTap {
     this.#session = session;
     session.on("Page.screencastFrame", (parameters) => {
       const frame = asRecord(parameters);
-      const withheld = this.gate?.withhold() ?? false;
-      this.trace.push({ at: performance.now(), parameters: frame, source: "chromium", withheld });
-      if (!withheld) {
-        this.#deliver(frame);
-        return;
-      }
-      void session
-        .send("Page.screencastFrameAck", { sessionId: frame.sessionId })
-        .catch(() => undefined);
+      const metadata = asRecord(frame.metadata);
+      this.trace.push({
+        at: performance.now(),
+        data: Buffer.from(String(frame.data), "base64"),
+        deviceHeight: Number(metadata.deviceHeight),
+        deviceWidth: Number(metadata.deviceWidth),
+        pageScale: Number(metadata.pageScaleFactor ?? 1),
+      });
     });
-  }
-
-  deliver(parameters: Record<string, unknown>): void {
-    this.trace.push({ at: performance.now(), parameters, source: "fixture", withheld: false });
-    this.#deliver(parameters);
-  }
-
-  #deliver(parameters: Record<string, unknown>): void {
-    for (const listener of this.listeners) listener(parameters);
   }
 }
 
 /**
  * One Browser Session wired as the Browser Runtime wires it, on a fixture
  * site. The ledger's page channels are observed, so each test can count the
- * size writes and casts a step caused, and see every frame each page sent.
+ * size writes and casts a step caused, and see every picture a media stream cast.
  */
 async function startFollowSession(
   options: {
@@ -182,10 +156,6 @@ async function startFollowSession(
   await ledger.start();
   cleanup.push(() => ledger.close());
   const sink = new FakeSink();
-  const frames: TimedFrame[] = [];
-  sink.sendFrameImplementation = async (frame) => {
-    frames.push({ ...frame, at: performance.now() });
-  };
   const controller = new BrowserController({
     cdpRouter,
     claims,
@@ -199,6 +169,24 @@ async function startFollowSession(
   });
   await controller.start();
   cleanup.push(() => controller.close());
+  // The media link's far end acknowledges each picture as the Host does for a viewer that keeps up.
+  const mediaControls = new Map<number, (record: Uint8Array) => void>();
+  controller.setMediaSink({
+    sendRecord: (record) => {
+      if (peekMediaRecord(record).type !== MediaRecordType.FRAME) return;
+      const { stream, epoch, sequence } = readFrameHeader(record);
+      // After the send returns, as an ACK crossing the link would: the producer holds Chromium's
+      // acknowledgement for this picture only once its send has returned.
+      queueMicrotask(() => mediaControls.get(stream)?.(encodeAckRecord(stream, epoch, sequence)));
+    },
+    registerControl: (stream, onControl) => {
+      mediaControls.set(stream, onControl);
+      return () => {
+        if (mediaControls.get(stream) === onControl) mediaControls.delete(stream);
+      };
+    },
+  });
+  let mediaStreams = 0;
   const rootSurfaceId = ledger.surfaceIdForTarget(rootTargetId);
   if (!rootSurfaceId) throw new Error("Missing root surface");
   const targetOf = (surfaceId: BrowserSurfaceId) => {
@@ -253,34 +241,19 @@ async function startFollowSession(
       return cdpLog.filter((entry) => entry.targetId === targetId);
     },
     controller,
-    /** Hands the page's listeners a frame Chromium sent earlier, as if it arrived now. */
-    deliverFrame: (surfaceId: BrowserSurfaceId, parameters: Record<string, unknown>) =>
-      frameTap(surfaceId).deliver(parameters),
     errors: () => sink.messages.filter((message) => message.type === "browser.error"),
     fit: (surfaceId: BrowserSurfaceId, size: PageSizeRequest) =>
       controller.handle({ ...size, surfaceId, type: "viewport.set" }),
     follow: (surfaceId: BrowserSurfaceId, size: PageSizeRequest) =>
       controller.handle({ ...size, surfaceId, type: "viewport.follow" }),
-    /** Every screencast frame that reached the page's channel. */
-    frameTrace: (surfaceId: BrowserSurfaceId) => frameTap(surfaceId).trace,
-    frames,
-    gateFrames: (surfaceId: BrowserSurfaceId, gate: FrameGate) => {
-      frameTap(surfaceId).gate = gate;
-    },
-    /** The first frame of a page at `size` delivered at or after `since`. */
-    frameAt: async (
-      surfaceId: BrowserSurfaceId,
-      size: PageSizeRequest,
-      since = Number.NEGATIVE_INFINITY,
-    ): Promise<TimedFrame> => {
-      const matches = (frame: TimedFrame) =>
-        frame.at >= since &&
-        frame.header.surfaceId === surfaceId &&
-        frame.header.viewportWidth === size.width &&
-        frame.header.viewportHeight === size.height;
-      await waitFor(() => frames.some(matches));
-      return frames.find(matches)!;
-    },
+    /** Waits until the page is laid out at `size`. */
+    laidOut: (surfaceId: BrowserSurfaceId, size: PageSizeRequest) =>
+      waitForAsync(async () => {
+        const state = asRecord(
+          await read(surfaceId, "({ width: innerWidth, height: innerHeight })").catch(() => ({})),
+        );
+        return state.width === size.width && state.height === size.height;
+      }),
     ledger,
     loaded: (surfaceId: BrowserSurfaceId) =>
       waitForAsync(async () => {
@@ -330,307 +303,29 @@ async function startFollowSession(
         surfaceId,
         "({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio, screenWidth: screen.width, screenHeight: screen.height, clientWidth: document.documentElement.clientWidth })",
       )) as PageState,
+    /** Every picture Chromium cast of the page for a media stream. */
+    pictures: (surfaceId: BrowserSurfaceId) => frameTap(surfaceId).trace,
     read,
     rootSurfaceId,
     rootTargetId,
     screencastStarts: (surfaceId: BrowserSurfaceId) => sent(surfaceId, "Page.startScreencast"),
     sink,
+    /** A person watches the page: its media stream starts, as the Host starts one for a viewer. */
+    watch: (surfaceId: BrowserSurfaceId) =>
+      controller.handle({
+        type: "media.start",
+        stream: ++mediaStreams,
+        surfaceId,
+        maxLongSide: 2_560,
+        maxBitrateBps: 2_500_000,
+        maxFps: 30,
+      }),
   };
   if (options.path) {
     await rootCdpNavigate(ledger, rootSurfaceId, `${origin}${options.path}`);
     await session.loaded(rootSurfaceId);
   }
   return session;
-}
-
-/**
- * An agent opens a tab and closes it while the root, which follows the
- * person's panel, stays in view; headless Chrome then shows the root at its
- * window's size again. The page draws nothing between the close and the
- * person's click on a landmark only a picture at the followed size shows, so
- * a picture of it in between comes from the stream repairing the view.
- *
- * With `stalePictures`, Chromium's pictures of the root are held from the
- * close on, and the stream sees genuine pictures Chromium made earlier at the
- * window's size instead: three while the first repair waits for its start to
- * be answered, then one labelled with the followed size just after the second
- * repair's start was, then that one again before the third's start is
- * answered. Chromium's own pictures return with the fourth repair, so the
- * root is shown again only if every mismatch can ask for a repair.
- */
-async function closeBackgroundTab(name: string, options: { readonly stalePictures: boolean }) {
-  const directory = join(
-    process.env.OPENSTEER_BROWSER_FOLLOW_E2E_ARTIFACT_DIR ??
-      join(tmpdir(), "opensteer-browser-follow-e2e"),
-    name,
-  );
-  await mkdir(directory, { recursive: true });
-  const session = await startFollowSession({ path: "/press" });
-  const root = session.rootSurfaceId;
-  const binding = session.ledger.binding(root)!;
-  // Chrome shows the tab that remains at its window's content size when
-  // another closes. Read that size as the root lays out without emulation,
-  // before any picture is cast; the ledger's next write sizes it again.
-  await binding.cdp.send("Emulation.clearDeviceMetricsOverride");
-  const windowContent = (await session.read(
-    root,
-    "({ width: innerWidth, height: innerHeight })",
-  )) as PageSizeRequest;
-  const size = { width: 1_000, height: 700 };
-  // Outside the window's content, so only a picture at the followed size shows it.
-  const landmark = { height: 80, left: 820, top: 560, width: 120 };
-  await session.read(
-    root,
-    `(() => {
-      document.getElementById("pad").style.cssText = "position:fixed;inset:0;background:repeating-linear-gradient(45deg,#e8f2ff,#e8f2ff 40px,#cfe2fa 40px,#cfe2fa 80px)";
-      const landmark = document.createElement("button");
-      landmark.id = "landmark";
-      landmark.textContent = "Landmark";
-      landmark.style.cssText = "position:fixed;left:${landmark.left}px;top:${landmark.top}px;width:${landmark.width}px;height:${landmark.height}px;margin:0;border:0;background:#c00;color:#fff";
-      document.body.append(landmark);
-    })()`,
-  );
-  await session.controller.handle({ type: "stream.subscribe" });
-
-  // The root follows the window's size first, then the person's panel.
-  await session.follow(root, windowContent);
-  await session.frameAt(root, windowContent);
-  const windowPicture = session.frameTrace(root).findLast((entry) => {
-    const metadata = asRecord(entry.parameters.metadata);
-    return (
-      metadata.deviceWidth === windowContent.width && metadata.deviceHeight === windowContent.height
-    );
-  });
-  if (!windowPicture) throw new Error("Chromium sent no picture at the window's size.");
-  const followedAt = performance.now();
-  await session.follow(root, size);
-  const before = await session.frameAt(root, size, followedAt);
-  await writeFile(join(directory, "chromium-before-close.jpeg"), before.data);
-
-  // An agent opens a tab and closes it; the root stays in view throughout.
-  const created = asRecord(
-    await session.agent("Target.createTarget", {
-      url: `${session.origin}/plain`,
-    }),
-  );
-  const tab = session.ledger.surfaceIdForTarget(String(created.targetId));
-  if (!tab) throw new Error("Missing the agent's tab");
-  await session.loaded(tab);
-  const rootInView = session.ledger.active()?.surface.id === root;
-  const rootWrites = session.metricsWrites(root).length;
-  if (options.stalePictures) {
-    const stale = windowPicture.parameters;
-    await writeFile(
-      join(directory, "chromium-stale-picture.jpeg"),
-      Buffer.from(String(stale.data), "base64"),
-    );
-    // Chromium can label a picture it made before a resize with the new size.
-    const relabelled = {
-      ...stale,
-      metadata: { ...asRecord(stale.metadata), deviceHeight: size.height, deviceWidth: size.width },
-    };
-    let starts = 0;
-    let holding = true;
-    session.gateFrames(root, {
-      withhold: () => holding,
-      sent: (method, reply) => {
-        if (method !== "Page.startScreencast") return;
-        starts += 1;
-        if (starts === 1) {
-          queueMicrotask(() => {
-            for (let copy = 0; copy < 3; copy += 1) session.deliverFrame(root, stale);
-          });
-        } else if (starts === 2) {
-          void reply.then(
-            () => setImmediate(() => session.deliverFrame(root, relabelled)),
-            () => undefined,
-          );
-        } else if (starts === 3) {
-          queueMicrotask(() => session.deliverFrame(root, relabelled));
-        } else {
-          holding = false;
-        }
-      },
-    });
-  }
-  const closingAt = performance.now();
-  await session.agent("Target.closeTarget", { targetId: created.targetId });
-  const atSize = (since: number) => (frame: TimedFrame) =>
-    frame.at >= since &&
-    frame.header.surfaceId === root &&
-    frame.header.viewportWidth === size.width &&
-    frame.header.viewportHeight === size.height &&
-    sameShape(frame.header);
-  // The page draws nothing until the click below, so a picture now can only
-  // come from a repair the close or a mismatching picture asked for; a time
-  // limit would measure the machine's load instead.
-  await waitFor(() => session.frames.some(atSize(closingAt))).catch(() => undefined);
-  const resumed = session.frames.find(atSize(closingAt)) ?? null;
-  if (resumed) await writeFile(join(directory, "chromium-after-close.jpeg"), resumed.data);
-
-  // The person clicks the landmark in that picture, and the page repaints.
-  const pointersBefore = (await session.read(root, "window.pointerLog.length")) as number;
-  for (const action of ["down", "up"] as const) {
-    await session.controller.handle({
-      action,
-      button: "left",
-      clickCount: 1,
-      surfaceId: root,
-      type: "input.pointer",
-      viewportHeight: size.height,
-      viewportWidth: size.width,
-      x: (landmark.left + landmark.width / 2) / size.width,
-      y: (landmark.top + landmark.height / 2) / size.height,
-    });
-  }
-  const presses = (await session.read(
-    root,
-    `window.pointerLog.slice(${pointersBefore}).filter((entry) => entry.type === "mousedown")`,
-  )) as PointerEntry[];
-  const repaintAt = performance.now();
-  await session.read(root, `document.getElementById("landmark").textContent = "Clicked"`);
-  await waitFor(() => session.frames.some(atSize(repaintAt))).catch(() => undefined);
-  const repainted = session.frames.find(atSize(repaintAt)) ?? null;
-  if (repainted) {
-    await writeFile(join(directory, "chromium-repainted-after-close.jpeg"), repainted.data);
-  }
-
-  const since = (at: number) => Math.round(at - closingAt);
-  const frames = session
-    .frameTrace(root)
-    .map((entry, index) => ({ entry, index }))
-    .filter(({ entry }) => entry.at >= closingAt)
-    .map(({ entry, index }) => {
-      const metadata = asRecord(entry.parameters.metadata);
-      const device = { width: Number(metadata.deviceWidth), height: Number(metadata.deviceHeight) };
-      const raster = jpegSize(Buffer.from(String(entry.parameters.data), "base64"));
-      return {
-        index,
-        at: entry.at,
-        afterMs: since(entry.at),
-        source: entry.source,
-        acknowledgedBy: entry.withheld ? "fixture" : "stream",
-        sessionId: entry.parameters.sessionId,
-        device,
-        pageScale: metadata.pageScaleFactor,
-        raster,
-        // As the stream judges a picture: its labelled size, then its shape.
-        fitsPage:
-          Math.abs(device.width - size.width) <= 1 &&
-          Math.abs(device.height - size.height) <= 1 &&
-          rasterShowsSize(raster, size),
-      };
-    });
-  const commands = session.commands(root).filter((entry) => entry.at >= closingAt);
-  const stops = commands.filter((entry) => entry.method === "Page.stopScreencast");
-  const mismatches = frames.filter((frame) => frame.acknowledgedBy === "stream" && !frame.fitsPage);
-  // A repair consumes its request before it stops the cast, so a mismatch
-  // the stream saw after one stop asks for the next.
-  const restarts = stops.map((stop, index) => {
-    const after = index === 0 ? closingAt : stops[index - 1]!.at;
-    return {
-      afterMs: since(stop.at),
-      causes:
-        index === 0
-          ? ["tab closed"]
-          : mismatches
-              .filter((frame) => frame.at > after && frame.at < stop.at)
-              .map((frame) => frame.index),
-    };
-  });
-  const acknowledgements = commands
-    .filter((entry) => entry.method === "Page.screencastFrameAck")
-    .map((entry) => ({ at: entry.at, sessionId: entry.parameters?.sessionId, matched: false }));
-  const unacknowledged = frames.filter((frame) => {
-    if (frame.acknowledgedBy !== "stream") return false;
-    const ack = acknowledgements.find(
-      (candidate) =>
-        !candidate.matched && candidate.sessionId === frame.sessionId && candidate.at >= frame.at,
-    );
-    if (ack) ack.matched = true;
-    return !ack;
-  });
-  const outcome = {
-    variant: options.stalePictures ? "stale pictures held and handed over" : "as Chromium sends",
-    windowContent,
-    followed: size,
-    rootInView,
-    stillFollowed: session.ledger.active()?.surface.id === root,
-    resumed: resumed?.header ?? null,
-    resumeMs: resumed ? since(resumed.at) : null,
-    frames,
-    commands: commands
-      .filter((entry) =>
-        [
-          "Emulation.setDeviceMetricsOverride",
-          "Emulation.setVisibleSize",
-          "Page.screencastFrameAck",
-          "Page.startScreencast",
-          "Page.stopScreencast",
-        ].includes(entry.method),
-      )
-      .map((entry) => ({
-        afterMs: since(entry.at),
-        method: entry.method,
-        parameters: entry.parameters ?? {},
-      })),
-    restarts,
-    starts: commands.filter((entry) => entry.method === "Page.startScreencast").length,
-    visibleSizes: commands
-      .filter((entry) => entry.method === "Emulation.setVisibleSize")
-      .map((entry) => entry.parameters ?? {}),
-    unacknowledged,
-    accepted: session.frames
-      .filter((frame) => frame.at >= closingAt && frame.header.surfaceId === root)
-      .map((frame) => ({ afterMs: since(frame.at), header: frame.header })),
-    streamedOtherSizes: session.frames
-      .filter(
-        (frame) =>
-          frame.at >= closingAt && frame.header.surfaceId === root && !atSize(closingAt)(frame),
-      )
-      .map((frame) => frame.header),
-    presses,
-    repainted: repainted?.header ?? null,
-    repaintMs: repainted ? Math.round(repainted.at - repaintAt) : null,
-    layout: await session.pageState(root),
-    layoutWritesAfterClose: session.metricsWrites(root).length - rootWrites,
-    errors: session.errors(),
-  };
-  await writeFile(
-    join(directory, "chromium-background-close.json"),
-    `${JSON.stringify({ executablePath, ...outcome }, null, 2)}\n`,
-  );
-  return outcome;
-}
-
-/**
- * The root's picture came back at its followed size, and only through
- * repairs the close or a mismatching picture asked for: never a picture of
- * another size, a size write, another tab, or an unacknowledged frame.
- */
-function expectPictureRepaired(outcome: Awaited<ReturnType<typeof closeBackgroundTab>>): void {
-  expect(outcome.windowContent).not.toEqual(outcome.followed);
-  expect(outcome.rootInView).toBe(true);
-  expect(outcome.stillFollowed).toBe(true);
-  expect(outcome.resumed).toMatchObject({
-    rasterHeight: 700,
-    rasterWidth: 1_000,
-    viewportHeight: 700,
-    viewportWidth: 1_000,
-  });
-  expect(outcome.restarts.length).toBeGreaterThanOrEqual(1);
-  expect(outcome.restarts.filter((restart) => restart.causes.length === 0)).toEqual([]);
-  expect(outcome.starts).toBe(outcome.restarts.length);
-  expect(outcome.visibleSizes).toEqual(
-    Array.from({ length: outcome.starts }, () => outcome.followed),
-  );
-  expect(outcome.unacknowledged).toEqual([]);
-  expect(outcome.streamedOtherSizes).toEqual([]);
-  expect(outcome.presses).toMatchObject([{ target: "landmark" }]);
-  expect(outcome.repainted).not.toBeNull();
-  expect(outcome.layout).toMatchObject(outcome.followed);
-  expect(outcome.layoutWritesAfterClose).toBe(0);
-  expect(outcome.errors).toEqual([]);
 }
 
 async function rootCdpNavigate(
@@ -791,20 +486,12 @@ function observeCdp(
   return {
     close: () => session.close(),
     detach: () => session.detach(),
-    off: (event, listener) => {
-      if (event === "Page.screencastFrame") tap.listeners.delete(listener);
-      else session.off(event, listener);
-    },
-    on: (event, listener) => {
-      if (event === "Page.screencastFrame") tap.listeners.add(listener);
-      else session.on(event, listener);
-    },
+    off: (event, listener) => session.off(event, listener),
+    on: (event, listener) => session.on(event, listener),
     onEvent: (listener) => session.onEvent(listener),
     send: <Result = unknown>(method: string, parameters?: Record<string, unknown>) => {
       log.push({ at: performance.now(), method, parameters, targetId });
-      const reply = session.send<Result>(method, parameters);
-      tap.gate?.sent(method, reply);
-      return reply;
+      return session.send<Result>(method, parameters);
     },
   };
 }
@@ -813,11 +500,9 @@ function observeCdp(
  * The picture has its page's shape. Scaling rounds each side by under a
  * pixel, which moves the cross product by at most the sum of the page's sides.
  */
-function sameShape(header: BrowserFrame["header"]): boolean {
-  const error = Math.abs(
-    header.rasterWidth * header.viewportHeight - header.rasterHeight * header.viewportWidth,
-  );
-  return error <= header.viewportWidth + header.viewportHeight;
+function sameShape(raster: PageSizeRequest, page: PageSizeRequest): boolean {
+  const error = Math.abs(raster.width * page.height - raster.height * page.width);
+  return error <= page.width + page.height;
 }
 
 /** A JPEG's pixel size, read from its start-of-frame marker. */
@@ -861,7 +546,7 @@ interface PictureBox {
  */
 async function redBoxInFrame(
   read: (expression: string) => Promise<unknown>,
-  frame: BrowserFrame,
+  frame: { readonly data: Buffer },
 ): Promise<PictureBox | null> {
   const box = await read(`(async () => {
     const bytes = Uint8Array.from(atob(${JSON.stringify(frame.data.toString("base64"))}), (character) => character.charCodeAt(0));
@@ -1024,10 +709,8 @@ export {
   asJsonRecord,
   asRecord,
   boundarySecrets,
-  closeBackgroundTab,
   evaluationValue,
   executablePath,
-  expectPictureRepaired,
   foundSecrets,
   jpegSize,
   redBoxInFrame,
@@ -1043,9 +726,9 @@ export {
   testSignIns,
   waitFor,
   waitForAsync,
+  type CastPicture,
   type PageSizeRequest,
   type PageState,
   type PictureBox,
   type PointerEntry,
-  type TimedFrame,
 };

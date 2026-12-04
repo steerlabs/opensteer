@@ -78,10 +78,9 @@ class NativeJoinTest {
       Executor { queue.add(it) }, { events.add(it) }, gate::adopt, detachBrowser = { epoch, id -> onDetach(epoch, id) })
     var connected = true
     var page = true
-    var tick = 0
     val bindings = mutableMapOf<String, Map<String, Any>>()
     val service = PhoneBrowserServices(gate, { if (connected) writer else throw Refused("not-prepared") }, { bindings[it] ?: throw BrowserFailure("forbidden") },
-      { page && it.isCurrent() }, { tick++ })
+      { page && it.isCurrent() })
     val capability = Wire.parse("""{"runtimeId":"phone","capabilityGeneration":1,"capabilityLeaseId":"bcl_11111111-1111-4111-8111-111111111111"}""")
     val channel = "bch_11111111-1111-4111-8111-111111111111"
     val session = "bsn_11111111-1111-4111-8111-111111111111"
@@ -123,9 +122,8 @@ class NativeJoinTest {
       permit = writer.commitAttach(gate.epoch, handle, verified.text("claimsDigest"), ReplayState.parse(verified.obj("replayState"), 4096)
         .claim(claims.text("nonce"), claims.time("expiresAt"), fences.number("now"), 4096).json())
     }
-    fun artifact(capture: Boolean = false) = PhoneBrowserArtifact("reference", gate.epoch, session, "tab", 1, "document", 2, 3, 100, 200, "image/png",
-      PhoneBrowserGeometry(100.0, 200.0, 1.0, 0.0, 0.0, 0.0, 0.0, 200, 400, 2.0, 0), byteArrayOf(3, 4, 5), channel,
-      if (capture) "capture" else null, if (capture) "attachment" else null, if (capture) null else "11111111-1111-4111-8111-111111111111", { page })
+    fun artifact() = PhoneBrowserArtifact("reference", gate.epoch, session, "tab", 1, "document", 2, 3, 100, 200, "image/png",
+      PhoneBrowserGeometry(100.0, 200.0, 1.0, 0.0, 0.0, 0.0, 0.0, 200, 400, 2.0, 0), byteArrayOf(3, 4, 5), channel, "capture", "attachment", { page })
     fun drain() { val work = queue.toList(); queue.clear(); work.forEach(Runnable::run) }
     fun claims() = Wire.parse(Wire.decode(Wire.decode64(tickets.getValue("cases").jsonArray.first().jsonObject.text("token", max = 16384).split('.')[1])))
   }
@@ -146,24 +144,6 @@ class NativeJoinTest {
     assertThrows(BrowserFailure::class.java) { fixture.service.requireAttachment(0, "attachment", fixture.session, "tab") }
     fixture.connected = false
     assertThrows(BrowserFailure::class.java) { fixture.service.requireViewer(0, fixture.channel, fixture.session) }
-  }
-  @Test fun framesReachOnlyTheNativeWriterWithTheOriginalCreditAndGeometry() {
-    val fixture = Fixture(); fixture.admit()
-    val artifact = fixture.artifact()
-    fixture.service.deliver(artifact)
-    fixture.drain()
-    val (relay, bytes) = FrameCodec.decodeRelay(fixture.socket.binary.single())
-    val (header, pixels) = FrameCodec.split(bytes)
-    assertEquals(fixture.channel, relay.text("channelId"))
-    assertFalse(header.containsKey("watchToken"))
-    assertEquals(artifact.tabId, header.text("surfaceId"))
-    assertEquals(artifact.geometryRevision, header.number("geometryRevision"))
-    assertEquals(artifact.captureRevision, header.obj("capture").number("revision"))
-    assertEquals(100L, header.number("viewportWidth"))
-    assertEquals(200L, header.number("viewportHeight"))
-    assertArrayEquals(artifact.bytes, pixels)
-    assertFalse(fixture.events.any { it.toString().contains("reference") })
-    assertEquals(1, fixture.tick)
   }
   @Test fun localProfileAllocationUsesTheExactSignedBindingAndInitializationFlag() {
     val fixture = Fixture()
@@ -219,24 +199,24 @@ class NativeJoinTest {
     assertThrows(Refused::class.java) { fixture.agent() }
     assertThrows(BrowserFailure::class.java) { fixture.service.requireCdp(0, fixture.channel, "actor", "attachment") }
   }
-  @Test fun queuedFramesAreDroppedOnPageLossAndOfflineKeepsOneEpoch() {
+  @Test fun queuedCapturesAreDroppedOnPageLossAndOfflineKeepsOneEpoch() {
     for (offline in listOf(false, true)) {
-      val fixture = Fixture(); fixture.admit()
+      val fixture = Fixture(); fixture.admit(); fixture.agent(); fixture.captureRequest()
       fixture.service.deliver(fixture.artifact())
       if (offline) {
         fixture.writer.offline("inactive")
         assertEquals(fixture.admission.epoch, fixture.gate.epoch)
-        assertFalse(fixture.service.frameWritable(fixture.gate.epoch, fixture.channel))
+        assertFalse(fixture.service.captureWritable(fixture.gate.epoch, fixture.channel))
       } else fixture.page = false
       fixture.drain()
-      assertTrue(fixture.socket.binary.isEmpty())
-      assertEquals(1, fixture.tick)
+      assertFalse(fixture.socket.text.any { it.contains("cdp.result") })
+      assertTrue("Pictures of tabs never travel on the browser module stream", fixture.socket.binary.isEmpty())
     }
   }
   @Test fun queuedPixelsAndCapturesLoseAuthorityOnFencingOrPageLoss() {
     for (loss in listOf("fence", "page", "detach")) {
       val fixture = Fixture(); fixture.admit(); fixture.agent(); fixture.captureRequest()
-      val artifact = fixture.artifact(true)
+      val artifact = fixture.artifact()
       fixture.service.deliver(artifact)
       when (loss) {
         "fence" -> fixture.writer.fence()
@@ -250,7 +230,7 @@ class NativeJoinTest {
   }
   @Test fun screenshotIdentityIsOneShotAndNeverGoesThroughAnEvent() {
     val fixture = Fixture(); fixture.admit(); fixture.agent(); fixture.captureRequest()
-    val artifact = fixture.artifact(true)
+    val artifact = fixture.artifact()
     assertThrows(BrowserFailure::class.java) { fixture.service.deliver(artifact.copy(attachmentId = "wrong")) }
     fixture.service.deliver(artifact)
     fixture.service.deliver(artifact)

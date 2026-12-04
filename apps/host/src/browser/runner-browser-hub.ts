@@ -1,9 +1,5 @@
 import { OpensteerError, type RunnerId } from "@opensteer/core";
 import type { RunnerAuxiliaryStream, RunnerStreamLossReason } from "@opensteer/orchestration";
-import {
-  decodeBrowserRelayFrame,
-  type BrowserRelayFrameHeader,
-} from "@opensteer/protocol/browser-relay";
 import type {
   BrowserRuntimeRelayEvent,
   BrowserRuntimeRelayRequest,
@@ -13,7 +9,7 @@ import type {
  * What the browser module's auxiliary socket can do, as the relay sees it. The
  * fence, the lease and the Runner's identity all come from the registry that
  * admitted the socket; this hub only remembers which socket belongs to which
- * Runner and carries frames between it and the relay.
+ * Runner and carries messages between it and the relay.
  */
 export interface RunnerBrowserPeer {
   readonly id: string;
@@ -25,10 +21,6 @@ export type BrowserRelayEvent = BrowserRuntimeRelayEvent;
 
 export interface RunnerBrowserHooks {
   readonly onAttached?: (stream: RunnerAuxiliaryStream) => void;
-  readonly onFrame?: (
-    stream: RunnerAuxiliaryStream,
-    frame: { readonly frame: Buffer; readonly header: BrowserRelayFrameHeader },
-  ) => Promise<void>;
   readonly onLost?: (stream: RunnerAuxiliaryStream, reason: RunnerStreamLossReason) => void;
   readonly onMessage?: (stream: RunnerAuxiliaryStream, message: BrowserRelayEvent) => Promise<void>;
 }
@@ -147,14 +139,6 @@ export class RunnerBrowserHub implements RunnerBrowserRegistry {
     const entry = this.#requireEntry(peer);
     for (const hooks of this.#hooks) {
       if (hooks.onMessage) await hooks.onMessage(entry.stream, message);
-    }
-  }
-
-  async handleBinary(peer: RunnerBrowserPeer, value: Buffer): Promise<void> {
-    const entry = this.#requireEntry(peer);
-    const decoded = decodeBrowserRelayFrame(value);
-    for (const hooks of this.#hooks) {
-      if (hooks.onFrame) await hooks.onFrame(entry.stream, decoded);
     }
   }
 

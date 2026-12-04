@@ -37,14 +37,12 @@ import WebKit
   var externalPrompt: UIAlertController?
   var externalEpoch = -1
   var observers: [NSKeyValueObservation] = []
-  var capture = CaptureDemandState()
   var latestPicture: UIImage?
   var frameDocuments: [String: String] = [:]
   var geometryFingerprint: NSDictionary?
   var visualViewport: [String: Double] = [:]
   var contextId: String?
   var contextEpoch = -1
-  var captureEpoch = -1
   var inputEpoch = -1
   var secureInput = false
   var navigatingId = UUID().uuidString
@@ -108,6 +106,7 @@ import WebKit
   let stores = BrowserStores()
   lazy var files = BrowserFiles(pool: self)
   lazy var capture = BrowserCapture(pool: self)
+  lazy var media = PhoneBrowserMedia(pool: self)
   var keyboardFrame = CGRect.zero
   var keyboardMoving = false
   var initialized = false
@@ -512,7 +511,6 @@ import WebKit
       tab.url = tab.webView?.url ?? tab.url
       cancelDialog(tab)
       cancelChooser(tab)
-      tab.capture.clear()
       if let host = tab.webView?.superview as? PhoneBrowserHostView { host.tabId = nil }
       tab.webView?.removeFromSuperview()
       let released = try state.suspend(tab.id)
@@ -557,7 +555,6 @@ import WebKit
     cancelDialog(tab)
     cancelChooser(tab)
     cancelComposition(tab)
-    tab.capture.clear()
     tab.contextId = nil
     let pending = tab.pendingCalls.values
     tab.pendingCalls.removeAll()
@@ -602,7 +599,7 @@ import WebKit
     let changed = tab.geometryFingerprint != fingerprint
     if changed { tab.captureGate.advance(); tab.geometryRevision += 1; tab.revision += 1; tab.geometryFingerprint = fingerprint }
     result["revision"] = tab.geometryRevision
-    if changed { emit?("geometry", result) }
+    if changed { emit?("geometry", result); media.changed(tab) }
     return result
   }
 
@@ -614,7 +611,7 @@ import WebKit
     if !active {
       capture.stop()
       for tab in tabs.values {
-        cancelAgent(tab); cancelDialog(tab); cancelChooser(tab); cancelComposition(tab); tab.capture.clear(); tab.contextId = nil
+        cancelAgent(tab); cancelDialog(tab); cancelChooser(tab); cancelComposition(tab); tab.contextId = nil
         let pending = tab.pendingCalls.values
         tab.pendingCalls.removeAll(); tab.callEpochs.removeAll()
         for cancel in pending { cancel(BrowserRefusal.notActionable) }

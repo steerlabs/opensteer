@@ -305,7 +305,15 @@ class PhoneConnectionRuntime private constructor(context: Context) {
         transport = BrowserTransport(admission, AttachTickets(qualification.text("runtimeId"), storage.replay(current), ::now), worker,
             { event -> eventObserver?.invoke(event) }, { epoch -> endpoint?.fence(epoch) },
             detachBrowser = { epoch, attachmentId -> endpoint?.detachAgent(epoch, attachmentId) },
-            scheduleDrain = { task -> worker.schedule(task, 16, TimeUnit.MILLISECONDS); Unit })
+            scheduleDrain = { task -> worker.schedule(task, 16, TimeUnit.MILLISECONDS); Unit },
+            openMedia = ::openMediaUplink,
+            schedule = { delay, task -> val future = worker.schedule(task, delay, TimeUnit.MILLISECONDS); { future.cancel(false); Unit } })
+    }
+    /** Opens the Host's media uplink, `/internal/v1/media`, with a single-use ticket as Bearer. */
+    private fun openMediaUplink(ticket: String, listener: WebSocketListener): WebSocket {
+        val origin = synchronized(this) { Proofs.origin((identity ?: throw Refused("not-prepared")).text("hostUrl", max = 8192)) }
+        return http.newWebSocket(Request.Builder().url(origin.replaceFirst("https://", "wss://") + "/internal/v1/media")
+            .header("Authorization", "Bearer $ticket").build(), listener)
     }
     @Synchronized private fun publish() { revision += 1; observer?.invoke(snapshot()) }
     @Synchronized private fun close(reason: String) {

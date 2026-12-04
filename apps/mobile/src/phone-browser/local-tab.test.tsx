@@ -55,7 +55,7 @@ test("a returning local screen holds its intent across Host activation and never
     retainBrowserViewer: (sessionId: string, surfaceId: string, options: unknown) => {
       expect(sessionId).toBe("readmitted");
       expect(surfaceId).toBe("tab");
-      expect(options).toEqual({ picture: false, asleep: true });
+      expect(options).toEqual({ asleep: true });
       expect(intents).toBe(1);
       viewers++;
       return () => {

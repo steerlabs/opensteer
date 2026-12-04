@@ -1,0 +1,426 @@
+/**
+ * A browser Runner's persistent binary media uplink (`/internal/v1/media`): the Runner's, and the
+ * standalone Browser Runtime relay's.
+ *
+ * Bridges binary 40-byte `media-wire` records from local producers directly
+ * to the Host's `MediaHub`:
+ * - On Team Desktop deployments: receives raw binary records directly from
+ *   Electron Encoder Web Workers over `MessagePortMain` (one structured-clone
+ *   hop, zero JSON/base64, bypassing the local Browser Runtime WebSocket).
+ * - On Personal Desktop & headless Linux runtimes: receives raw binary records
+ *   from the runtime's token-authenticated `/v1/media` pipe (`setRuntimeMediaPipe`)
+ *   or local `TabStream` producers (`registerLocalStream`).
+ *
+ * Incoming Host `ACK`, `KEYREQ`, and `RATE` records are routed in O(1) by
+ * `u32 stream` straight back to the owning producer port/callback.
+ */
+
+import {
+  MEDIA_MAX_MESSAGE_BYTES,
+  MediaRecordType,
+  encodeControlRecord,
+  encodeKeyReqRecord,
+  peekMediaRecord,
+} from "@opensteer/media";
+import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
+import WebSocket from "ws";
+import type { LocalBrowserRuntimeBridge } from "./browser-bridge.js";
+import { runnerWebSocketTransport, type RunnerTransportPolicy } from "./transport.js";
+
+const maxUplinkBufferedBytes = 8 * 1_024 * 1_024;
+const reconnectBaseMs = 250;
+const reconnectMaxMs = 2_000;
+const ticketWatchdogMs = 10_000;
+const runtimePipeRetryMs = 500;
+const runtimePipeRetryMaxMs = 5_000;
+
+/** A Browser Runtime's `/v1/media` pipe, from `LocalBrowserRuntimeBridge.openMediaPipe`. */
+export interface RuntimeMediaPipe {
+  readonly send: (record: Uint8Array) => void;
+  readonly close: () => void;
+}
+
+/** Minimal MessagePort contract satisfied by both Electron `MessagePortMain` and Node/test ports. */
+export interface MediaMessagePort {
+  on(event: "message", listener: (event: { readonly data: unknown }) => void): void;
+  on(event: "close", listener: () => void): void;
+  postMessage(message: unknown): void;
+  start?(): void;
+  close?(): void;
+}
+
+export interface MediaUplinkOptions {
+  readonly transport: RunnerTransportPolicy;
+  readonly requestTicket: () => Promise<void>;
+  readonly path?: string;
+  readonly onLog?: (event: string, fields?: Readonly<Record<string, unknown>>) => void;
+}
+
+interface AttachedStream {
+  readonly stream: number;
+  readonly onHostControl: (record: Uint8Array) => void;
+  readonly dispose: () => void;
+}
+
+export class MediaUplink {
+  readonly #transport: RunnerTransportPolicy;
+  readonly #requestTicket: () => Promise<void>;
+  readonly #path: string;
+  readonly #onLog: MediaUplinkOptions["onLog"];
+
+  readonly #streams = new Map<number, AttachedStream>();
+  #runtimePipe: RuntimeMediaPipe | null = null;
+  #socket: WebSocket | null = null;
+  #connecting = false;
+  #active = false;
+  #reconnectAttempts = 0;
+  #reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  #ticketWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  #generation = 0;
+
+  constructor(options: MediaUplinkOptions) {
+    this.#transport = options.transport;
+    this.#requestTicket = options.requestTicket;
+    this.#path = options.path ?? "/internal/v1/media";
+    this.#onLog = options.onLog;
+  }
+
+  get connected(): boolean {
+    return this.#socket?.readyState === WebSocket.OPEN;
+  }
+
+  get activeStreamCount(): number {
+    return this.#streams.size;
+  }
+
+  /** Called when the browser auxiliary module attaches; enables automatic reconnect. */
+  activate(): void {
+    this.#active = true;
+    this.#reconnectAttempts = 0;
+  }
+
+  /** Called when the browser auxiliary module detaches or Runner shuts down. */
+  deactivate(): void {
+    this.#active = false;
+    this.#generation += 1;
+    if (this.#reconnectTimer) {
+      clearTimeout(this.#reconnectTimer);
+      this.#reconnectTimer = null;
+    }
+    this.#clearTicketWatchdog();
+    this.#closeSocket(1000, "Browser module detached");
+    this.#runtimePipe?.close();
+    this.#runtimePipe = null;
+    for (const entry of Array.from(this.#streams.values())) {
+      entry.dispose();
+    }
+    this.#streams.clear();
+  }
+
+  /** Connects `/internal/v1/media` using a fresh single-use Host-issued ticket. */
+  async connectWithTicket(ticket: string): Promise<void> {
+    if (!this.#active) return;
+    const gen = ++this.#generation;
+    if (this.#reconnectTimer) {
+      clearTimeout(this.#reconnectTimer);
+      this.#reconnectTimer = null;
+    }
+    this.#clearTicketWatchdog();
+    this.#closeSocket(1000, "Replacing media uplink");
+    this.#connecting = true;
+    try {
+      const target = await runnerWebSocketTransport(this.#transport, this.#path);
+      if (!this.#active || gen !== this.#generation) return;
+
+      const ws = new WebSocket(target.url, {
+        headers: { authorization: `Bearer ${ticket}` },
+        ...(target.ca ? { ca: target.ca } : {}),
+        rejectUnauthorized: true,
+        perMessageDeflate: false,
+        followRedirects: false,
+        maxPayload: MEDIA_MAX_MESSAGE_BYTES,
+      });
+      this.#socket = ws;
+
+      ws.once("open", () => {
+        if (this.#socket !== ws || !this.#active) {
+          ws.close(1000, "Superseded");
+          return;
+        }
+        this.#connecting = false;
+        this.#reconnectAttempts = 0;
+        // Ask every already-attached producer for a fresh CONFIG + keyframe on reconnect.
+        for (const entry of this.#streams.values()) {
+          entry.onHostControl(encodeKeyReqRecord(entry.stream, 0));
+        }
+      });
+
+      ws.on("message", (raw, binary) => {
+        if (this.#socket !== ws || !binary) return;
+        const view = rawDataBuffer(raw);
+        let stream: number;
+        try {
+          stream = peekMediaRecord(view).stream;
+        } catch {
+          return;
+        }
+        // Copy to an exact-size Uint8Array so structured-cloning across MessagePort
+        // never clones Node/ws's pooled receive slab for a 16-byte ACK.
+        const exact = new Uint8Array(view.byteLength);
+        exact.set(view);
+        const entry = this.#streams.get(stream);
+        if (entry) entry.onHostControl(exact);
+        else this.#runtimePipe?.send(exact);
+      });
+
+      const onLost = () => {
+        if (this.#socket !== ws) return;
+        this.#socket = null;
+        this.#connecting = false;
+        this.#scheduleReconnect();
+      };
+      ws.once("close", onLost);
+      ws.once("error", onLost);
+    } catch (error) {
+      if (gen === this.#generation) {
+        this.#connecting = false;
+        this.#onLog?.("runner.media-uplink.connect-failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        this.#scheduleReconnect();
+      }
+    }
+  }
+
+  /**
+   * Attaches a direct Electron `MessagePortMain` from an Encoder Web Worker
+   * bound to Host handle `stream`. Enforces that records emitted on `port`
+   * match `stream` so a worker can never spoof another stream handle.
+   */
+  attachStreamPort(stream: number, port: MediaMessagePort): void {
+    this.#streams.get(stream)?.dispose();
+    let disposed = false;
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      if (this.#streams.get(stream)?.dispose === dispose) {
+        this.#streams.delete(stream);
+      }
+      // Explicitly notify the Encoder Worker before closing the port so Chromium
+      // never leaves an orphaned capture/worker running when the uplink detaches.
+      try {
+        port.postMessage(
+          encodeControlRecord({
+            type: MediaRecordType.CLOSE,
+            stream,
+            body: { reason: "uplink-closed" },
+          }),
+        );
+      } catch {
+        // Port already closed.
+      }
+      try {
+        port.close?.();
+      } catch {
+        // Port already closed.
+      }
+    };
+    this.#streams.set(stream, {
+      stream,
+      onHostControl: (record) => {
+        try {
+          port.postMessage(record);
+        } catch {
+          dispose();
+        }
+      },
+      dispose,
+    });
+    port.on("message", (event) => {
+      const raw = asUint8Array(event.data);
+      if (!raw) return;
+      try {
+        if (peekMediaRecord(raw).stream !== stream) return;
+      } catch {
+        return;
+      }
+      this.sendRecord(raw);
+    });
+    port.on("close", dispose);
+    port.start?.();
+    if (this.connected) {
+      // Trigger immediate first-frame / config push if worker is already ready.
+      try {
+        port.postMessage(encodeKeyReqRecord(stream, 0));
+      } catch {
+        dispose();
+      }
+    }
+  }
+
+  /**
+   * Attaches the local Browser Runtime's loopback `/v1/media` pipe (used by
+   * headless Linux / Cloud Computer Playwright CDP JPEG streams). Streams bound
+   * directly via `attachStreamPort` take precedence by stream ID.
+   */
+  setRuntimeMediaPipe(pipe: RuntimeMediaPipe | null): void {
+    if (this.#runtimePipe && this.#runtimePipe !== pipe) {
+      this.#runtimePipe.close();
+    }
+    this.#runtimePipe = pipe;
+  }
+
+  /** Registers an in-process or local-runtime producer stream (e.g. Linux Playwright JPEG). */
+  registerLocalStream(stream: number, onHostControl: (record: Uint8Array) => void): () => void {
+    this.#streams.get(stream)?.dispose();
+    const dispose = () => {
+      if (this.#streams.get(stream)?.dispose === dispose) {
+        this.#streams.delete(stream);
+      }
+    };
+    this.#streams.set(stream, { stream, onHostControl, dispose });
+    return dispose;
+  }
+
+  /** Sends one raw 40B-framed binary media record directly to the Host. */
+  sendRecord(record: Uint8Array): boolean {
+    const ws = this.#socket;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    if (ws.bufferedAmount + record.byteLength > maxUplinkBufferedBytes) {
+      ws.close(1013, "Media uplink buffer exceeded");
+      return false;
+    }
+    ws.send(record, { binary: true }, (error) => {
+      if (error && ws.readyState === WebSocket.OPEN) {
+        ws.close(1013, "Media uplink send failed");
+      }
+    });
+    return true;
+  }
+
+  #closeSocket(code: number, reason: string): void {
+    const ws = this.#socket;
+    this.#socket = null;
+    this.#connecting = false;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      ws.close(code, reason);
+    }
+  }
+
+  #clearTicketWatchdog(): void {
+    if (this.#ticketWatchdogTimer !== null) {
+      clearTimeout(this.#ticketWatchdogTimer);
+      this.#ticketWatchdogTimer = null;
+    }
+  }
+
+  #scheduleReconnect(): void {
+    if (!this.#active || this.#connecting || this.#reconnectTimer) return;
+    const delay = Math.min(
+      reconnectMaxMs,
+      reconnectBaseMs * 2 ** Math.min(this.#reconnectAttempts, 4),
+    );
+    this.#reconnectAttempts += 1;
+    this.#reconnectTimer = setTimeout(() => {
+      this.#reconnectTimer = null;
+      if (!this.#active) return;
+      this.#clearTicketWatchdog();
+      // If `requestTicket()` resolves without a ticket ever arriving, retry automatically.
+      this.#ticketWatchdogTimer = setTimeout(() => {
+        this.#ticketWatchdogTimer = null;
+        if (this.#active && !this.connected && !this.#connecting) {
+          this.#scheduleReconnect();
+        }
+      }, ticketWatchdogMs);
+      this.#ticketWatchdogTimer.unref();
+      void this.#requestTicket().catch(() => {
+        this.#clearTicketWatchdog();
+        this.#scheduleReconnect();
+      });
+    }, delay);
+    this.#reconnectTimer.unref();
+  }
+}
+
+/**
+ * Keeps a Browser Runtime's `/v1/media` pipe open for whoever carries its pictures (a Runner's
+ * `MediaUplink`, or a Home's `MediaHub` for a pool guest): opened now, and again with bounded
+ * backoff whenever it closes or cannot be opened, until `close`. `onPipe` hears each pipe as it
+ * opens and `null` once it is gone. While `ready` says no (a parked pool guest), nothing is
+ * opened and no backoff is spent.
+ */
+export function keepRuntimeMediaPipe(input: {
+  readonly bridge: Pick<LocalBrowserRuntimeBridge, "openMediaPipe">;
+  readonly onPipe: (pipe: RuntimeMediaPipe | null) => void;
+  readonly onRecord: (record: Uint8Array) => void;
+  readonly ready?: () => boolean;
+}): { close(): void } {
+  let closed = false;
+  let failures = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let current: RuntimeMediaPipe | undefined;
+
+  const openAfter = (delayMs: number) => {
+    if (closed || timer) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      open();
+    }, delayMs);
+    timer.unref();
+  };
+  const retry = () =>
+    openAfter(Math.min(runtimePipeRetryMaxMs, runtimePipeRetryMs * 2 ** Math.min(failures++, 4)));
+  const open = () => {
+    if (closed) return;
+    if (input.ready && !input.ready()) {
+      openAfter(runtimePipeRetryMs);
+      return;
+    }
+    let pipe: RuntimeMediaPipe | undefined;
+    void input.bridge
+      .openMediaPipe({
+        onRecord: (record) => {
+          if (pipe && current === pipe) input.onRecord(record);
+        },
+        onClose: () => {
+          if (!pipe || current !== pipe) return;
+          current = undefined;
+          input.onPipe(null);
+          retry();
+        },
+      })
+      .then((opened) => {
+        if (closed) {
+          opened.close();
+          return;
+        }
+        pipe = opened;
+        current = opened;
+        failures = 0;
+        input.onPipe(opened);
+      }, retry);
+  };
+  open();
+  return {
+    close: () => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer);
+      timer = undefined;
+      const pipe = current;
+      current = undefined;
+      if (!pipe) return;
+      input.onPipe(null);
+      pipe.close();
+    },
+  };
+}
+
+function asUint8Array(value: unknown): Uint8Array | null {
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  return null;
+}

@@ -5,6 +5,7 @@ export * from "./browser-relay.js";
 export * from "./fence-ledger.js";
 export * from "./fenced-dispatch.js";
 export * from "./identity.js";
+export * from "./media-uplink.js";
 export * from "./module-connection.js";
 export * from "./proof.js";
 export * from "./transport.js";

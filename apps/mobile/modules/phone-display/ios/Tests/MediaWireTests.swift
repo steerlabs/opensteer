@@ -10,7 +10,12 @@ final class MediaWireTests: XCTestCase {
     let rateHex: String
     let posterHex: String
     let configHex: String
-    let replayThroughHex: String
+    let subscribeHex: String
+    let stateHex: String
+    let openHex: String
+    let jpegConfigHex: String
+    let jpegFrameHex: String
+    let closeHex: String
   }
 
   private func dataFromHex(_ hex: String) -> Data {
@@ -108,14 +113,72 @@ final class MediaWireTests: XCTestCase {
     XCTAssertEqual(cfg.deviceScaleFactor, 2)
     XCTAssertEqual(cfg.geometryRevision, 1)
 
-    // 7. REPLAY_THROUGH (12B + JSON)
-    let replayData = dataFromHex(vectors.replayThroughHex)
-    guard case .replayThrough(let replayStream, let replay) = try MediaWire.decode(replayData) else {
-      return XCTFail("Expected REPLAY_THROUGH record")
+    // 7. SUBSCRIBE (12B + JSON): the device's decode limit and the view's size.
+    let subscribeData = dataFromHex(vectors.subscribeHex)
+    guard case .subscribe(let subscribeStream, let subscribe) = try MediaWire.decode(subscribeData) else {
+      return XCTFail("Expected SUBSCRIBE record")
     }
-    XCTAssertEqual(replayStream, 0x01020304)
-    XCTAssertEqual(replay.epoch, 3)
-    XCTAssertEqual(replay.sequence, 14)
+    XCTAssertEqual(subscribeStream, 0)
+    let expectedSubscribe = MediaSubscribeBody(
+      requestId: "r1",
+      sessionId: "bsn_1",
+      surfaceId: "tab_1",
+      mode: "control",
+      maxLongSide: 1920,
+      viewLongSide: 1280
+    )
+    XCTAssertEqual(subscribe, expectedSubscribe)
+    guard case .subscribe(_, let roundTripped) = try MediaWire.decode(
+      try MediaWire.encodeControl(type: .subscribe, stream: 0, body: expectedSubscribe)
+    ) else {
+      return XCTFail("Expected SUBSCRIBE record")
+    }
+    XCTAssertEqual(roundTripped, expectedSubscribe)
+
+    // 8. STATE (12B + JSON)
+    let stateData = dataFromHex(vectors.stateHex)
+    XCTAssertEqual(
+      try MediaWire.decode(stateData),
+      .state(stream: 0x01020304, body: MediaStateBody(state: "failed", epoch: 3, reason: "no-picture"))
+    )
+  }
+
+  /// What a phone's JPEG producer sends, byte for byte as `@opensteer/media` writes it.
+  func testProducerRecordsMatchCanonicalVectors() throws {
+    let vectors = try loadVectors()
+    let stream: UInt32 = 0x01020304
+    let epoch: UInt32 = 0x0002_0001
+
+    let open = dataFromHex(vectors.openHex)
+    XCTAssertEqual(try MediaWire.encodeOpen(stream: stream, codec: .jpeg), open)
+    XCTAssertEqual(try MediaWire.decode(open),
+      .open(stream: stream, body: MediaOpenBody(sessionId: nil, surfaceId: nil, codec: MediaCodec.jpeg.rawValue, requestId: nil)))
+
+    let config = MediaConfigBody(epoch: epoch, codec: MediaCodec.jpeg.rawValue, viewportWidth: 412, viewportHeight: 892,
+      captureWidth: 1082, captureHeight: 2342, deviceScaleFactor: 2.625, geometryRevision: 4)
+    let configData = dataFromHex(vectors.jpegConfigHex)
+    XCTAssertEqual(try MediaWire.encodeConfig(stream: stream, body: config), configData)
+    XCTAssertEqual(try MediaWire.decode(configData), .config(stream: stream, body: config))
+
+    let frameData = dataFromHex(vectors.jpegFrameHex)
+    let header = MediaFrameHeader(flags: .key, codec: .jpeg, stream: stream, epoch: epoch, sequence: 7, keySequence: 7,
+      payloadLength: 4, ptsMicros: 0x0000_0001_0002_0003, width: 1082, height: 2342)
+    let jpeg = Data([0xff, 0xd8, 0xff, 0xd9])
+    XCTAssertEqual(try MediaWire.encodeFrame(header, payload: jpeg), frameData)
+    XCTAssertEqual(try MediaWire.decode(frameData), .frame(header, jpeg))
+
+    let close = dataFromHex(vectors.closeHex)
+    XCTAssertEqual(try MediaWire.encodeClose(stream: stream, reason: "tab-closed"), close)
+    XCTAssertEqual(try MediaWire.decode(close),
+      .close(stream: stream, body: MediaCloseBody(reason: "tab-closed", code: nil, requestId: nil, tryAgain: nil)))
+  }
+
+  func testControlJsonWritesNumbersAndStringsAsJavaScriptDoes() throws {
+    XCTAssertEqual(try MediaWire.jsonNumber(3), "3")
+    XCTAssertEqual(try MediaWire.jsonNumber(2.625), "2.625")
+    XCTAssertEqual(try MediaWire.jsonNumber(-0.0), "0")
+    XCTAssertThrowsError(try MediaWire.jsonNumber(.nan))
+    XCTAssertEqual(MediaWire.jsonString("a\"b\\c\n\u{01}"), "\"a\\\"b\\\\c\\n\\u0001\"")
   }
 
   func testRejectsUnsupportedVersionForHardUpdateRequired() {
@@ -126,295 +189,267 @@ final class MediaWireTests: XCTestCase {
     }
   }
 
-  func testMediaLinkClientClearsLastConfigAndFiresStreamResetOnInstanceChangeAndClose() throws {
+  // MARK: - Link client
+
+  /// A link client with an open socket, captured sends and a clock driven by hand.
+  private final class LinkHarness {
     let queue = DispatchQueue(label: "test.media-link-client")
-    let client = NativeMediaLinkClient(
-      endpointUrl: "",
-      authHeader: "",
-      apiVersion: "1",
-      queue: queue,
-      onEmpty: { _ in }
-    )
+    let client: NativeMediaLinkClient
+    var sent: [MediaWireRecord] = []
+    private var timers: [(dueMs: Int, work: DispatchWorkItem)] = []
+    private var nowMs = 0
 
-    var resetCount = 0
-    var receivedConfigs: [MediaConfigBody] = []
-    let token1 = client.subscribeLocked(
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
-      mode: "control",
-      maxLongSide: 1280,
-      callbacks: MediaSubscriptionCallbacks(
-        onStatus: { _, _ in },
-        onConfig: { cfg in receivedConfigs.append(cfg) },
-        onReplayThrough: { _ in },
-        onFrame: { _, _ in },
-        onPoster: { _, _ in },
-        onStreamReset: { resetCount += 1 }
+    init() {
+      client = NativeMediaLinkClient(
+        endpointUrl: "",
+        authHeader: "",
+        apiVersion: "1",
+        queue: queue,
+        onEmpty: { _ in }
       )
-    )
-    _ = token1
+      client.socketOpen = true
+      client.sendOverrideForTesting = { [unowned self] data in
+        if let record = try? MediaWire.decode(data) { self.sent.append(record) }
+      }
+      client.schedule = { [unowned self] ms, work in self.timers.append((self.nowMs + ms, work)) }
+    }
 
-    // Open instance A and deliver CONFIG.
-    let openA = try MediaWire.encodeControl(
-      type: .open,
-      stream: 1,
-      body: MediaOpenBody(
+    func advance(_ ms: Int) {
+      nowMs += ms
+      let due = timers.filter { $0.dueMs <= nowMs }
+      timers.removeAll { $0.dueMs <= nowMs }
+      for timer in due where !timer.work.isCancelled { timer.work.perform() }
+    }
+
+    func subscribe(
+      mode: String = "control",
+      viewLongSide: Int = 1280,
+      states: @escaping (MediaViewState) -> Void = { _ in },
+      frames: @escaping (MediaFrameHeader) -> Void = { _ in }
+    ) -> MediaSubscriptionToken {
+      client.subscribeLocked(
         sessionId: "bsn_1",
         surfaceId: "tab_1",
-        codec: MediaCodec.h264AnnexB.rawValue,
-        requestId: "ios_sub_1",
-        instanceId: "inst-A"
+        mode: mode,
+        viewLongSide: viewLongSide,
+        callbacks: MediaSubscriptionCallbacks(
+          onState: states,
+          onConfig: { _ in },
+          onFrame: { header, _ in frames(header) },
+          onPoster: { _, _ in }
+        )
       )
-    )
-    client.handleRecordLocked(openA)
-    let cfgA = MediaConfigBody(
-      epoch: 0x00010001,
-      codec: MediaCodec.h264AnnexB.rawValue,
-      viewportWidth: 1280,
-      viewportHeight: 800,
-      captureWidth: 1280,
-      captureHeight: 800,
-      deviceScaleFactor: 1,
-      geometryRevision: 1,
-      captureRevision: 1,
-      crop: nil
-    )
-    client.handleRecordLocked(try MediaWire.encodeControl(type: .config, stream: 1, body: cfgA))
-    XCTAssertEqual(receivedConfigs.count, 1)
-    XCTAssertEqual(resetCount, 0)
+    }
 
-    // Same instanceId OPEN does NOT fire onStreamReset or clear lastConfig.
-    client.handleRecordLocked(openA)
-    XCTAssertEqual(resetCount, 0)
+    /// Decodes as a view does, at decoder output, then lets the link queue run it.
+    func decoded(_ token: MediaSubscriptionToken, _ header: MediaFrameHeader) {
+      token.decoded(header)
+      queue.sync {}
+    }
 
-    // New instanceId OPEN fires onStreamReset and clears cached lastConfig.
-    let openB = try MediaWire.encodeControl(
-      type: .open,
-      stream: 2,
-      body: MediaOpenBody(
-        sessionId: "bsn_1",
-        surfaceId: "tab_1",
-        codec: MediaCodec.h264AnnexB.rawValue,
-        requestId: "ios_sub_1",
-        instanceId: "inst-B"
+    var lastRequestId: String {
+      for record in sent.reversed() {
+        if case .subscribe(_, let body) = record { return body.requestId }
+      }
+      return ""
+    }
+
+    var subscribes: [MediaSubscribeBody] {
+      sent.compactMap { if case .subscribe(_, let body) = $0 { return body } else { return nil } }
+    }
+
+    var acks: [UInt32] {
+      sent.compactMap { if case .ack(_, _, let sequence) = $0 { return sequence } else { return nil } }
+    }
+
+    var keyRequests: Int {
+      sent.filter { if case .keyReq = $0 { return true } else { return false } }.count
+    }
+
+    func open(stream: UInt32) throws {
+      client.handleRecordLocked(
+        try MediaWire.encodeControl(
+          type: .open,
+          stream: stream,
+          body: MediaOpenBody(sessionId: "bsn_1", surfaceId: "tab_1", codec: 1, requestId: lastRequestId)
+        )
       )
-    )
-    client.handleRecordLocked(openB)
-    XCTAssertEqual(resetCount, 1)
+    }
 
-    // A joining listener after instance reset does NOT receive stale cfgA.
-    var joiner1Configs: [MediaConfigBody] = []
-    let token2 = client.subscribeLocked(
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
-      mode: "watch",
-      maxLongSide: 640,
-      callbacks: MediaSubscriptionCallbacks(
-        onStatus: { _, _ in },
-        onConfig: { cfg in joiner1Configs.append(cfg) },
-        onReplayThrough: { _ in },
-        onFrame: { _, _ in },
-        onPoster: { _, _ in }
+    func state(stream: UInt32, _ value: String, reason: String? = nil) throws {
+      client.handleRecordLocked(
+        try MediaWire.encodeControl(
+          type: .state,
+          stream: stream,
+          body: MediaStateBody(state: value, epoch: 1, reason: reason)
+        )
       )
-    )
-    _ = token2
-    XCTAssertEqual(joiner1Configs.count, 0)
+    }
 
-    // Deliver cfgB, then CLOSE -> fires onStreamReset and clears lastConfig again!
-    let cfgB = MediaConfigBody(
-      epoch: 0x00020001,
-      codec: MediaCodec.h264AnnexB.rawValue,
-      viewportWidth: 1440,
-      viewportHeight: 900,
-      captureWidth: 1440,
-      captureHeight: 900,
-      deviceScaleFactor: 1,
-      geometryRevision: 2,
-      captureRevision: 2,
-      crop: nil
-    )
-    client.handleRecordLocked(try MediaWire.encodeControl(type: .config, stream: 2, body: cfgB))
-    XCTAssertEqual(joiner1Configs.count, 1)
-
-    let closeRec = try MediaWire.encodeControl(
-      type: .close,
-      stream: 2,
-      body: MediaCloseBody(reason: "producer-lost", code: 1013, requestId: nil, tryAgain: true)
-    )
-    client.handleRecordLocked(closeRec)
-    XCTAssertEqual(resetCount, 2)
-
-    var joiner2Configs: [MediaConfigBody] = []
-    let token3 = client.subscribeLocked(
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
-      mode: "watch",
-      maxLongSide: 640,
-      callbacks: MediaSubscriptionCallbacks(
-        onStatus: { _, _ in },
-        onConfig: { cfg in joiner2Configs.append(cfg) },
-        onReplayThrough: { _ in },
-        onFrame: { _, _ in },
-        onPoster: { _, _ in }
+    func config(stream: UInt32) throws {
+      client.handleRecordLocked(
+        try MediaWire.encodeControl(
+          type: .config,
+          stream: stream,
+          body: MediaConfigBody(
+            epoch: 1,
+            codec: MediaCodec.h264AnnexB.rawValue,
+            viewportWidth: 1280,
+            viewportHeight: 800,
+            captureWidth: 1280,
+            captureHeight: 800,
+            deviceScaleFactor: 1,
+            geometryRevision: 1,
+            captureRevision: nil,
+            crop: nil
+          )
+        )
       )
-    )
-    _ = token3
-    XCTAssertEqual(joiner2Configs.count, 0)
+    }
+
+    func poster(stream: UInt32) {
+      var data = Data([1, MediaRecordType.poster.rawValue, MediaPosterMime.jpeg.rawValue, 0])
+      for value in [stream, 1] { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+      for value in [UInt16(64), UInt16(40)] { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+      withUnsafeBytes(of: UInt32(4).littleEndian) { data.append(contentsOf: $0) }
+      data.append(contentsOf: [0xff, 0xd8, 0xff, 0xd9])
+      client.handleRecordLocked(data)
+    }
+
+    func frame(stream: UInt32, sequence: UInt32, key: Bool) throws {
+      let header = MediaFrameHeader(
+        flags: key ? .key : [],
+        codec: .h264AnnexB,
+        stream: stream,
+        epoch: 1,
+        sequence: sequence,
+        keySequence: key ? sequence : 1,
+        payloadLength: 5,
+        ptsMicros: UInt64(sequence) * 1_000,
+        width: 1280,
+        height: 800
+      )
+      client.handleRecordLocked(try MediaWire.encodeFrame(header, payload: Data([0, 0, 0, 1, key ? 0x65 : 0x41])))
+    }
   }
 
-  func testJoiningControlViewOmitsHaveDowngradingResubscribesWatchAndCaughtUpFires() throws {
-    let queue = DispatchQueue(label: "test.media-link-client.demand")
-    let client = NativeMediaLinkClient(
-      endpointUrl: "",
-      authHeader: "",
-      apiVersion: "1",
-      queue: queue,
-      onEmpty: { _ in }
-    )
-    var sentRecords: [MediaWireRecord] = []
-    client.socketOpen = true
-    client.sendOverrideForTesting = { data in
-      if let decoded = try? MediaWire.decode(data) {
-        sentRecords.append(decoded)
+  private func permutations<T>(_ items: [T]) -> [[T]] {
+    guard items.count > 1 else { return [items] }
+    return items.indices.flatMap { index -> [[T]] in
+      var rest = items
+      let item = rest.remove(at: index)
+      return permutations(rest).map { [item] + $0 }
+    }
+  }
+
+  func testStaleUntilAFrameOfThisSubscriptionIsDecodedWhateverOrderConfigStateAndPosterTake() throws {
+    for order in permutations(["config", "state", "poster", "keyframe"]) {
+      let h = LinkHarness()
+      var states: [MediaViewState] = []
+      var frames: [MediaFrameHeader] = []
+      let token = h.subscribe(states: { states.append($0) }, frames: { frames.append($0) })
+      try h.open(stream: 3)
+      for name in order {
+        switch name {
+        case "config": try h.config(stream: 3)
+        case "state": try h.state(stream: 3, "live")
+        case "poster": h.poster(stream: 3)
+        default: try h.frame(stream: 3, sequence: 7, key: true)
+        }
+        XCTAssertEqual(states.last?.stale, true, "\(order) after \(name)")
       }
+      XCTAssertEqual(h.acks, [], "\(order)")
+      h.decoded(token, frames[0])
+      XCTAssertEqual(states.last, MediaViewState(phase: .live, reason: nil, stale: false), "\(order)")
+      XCTAssertEqual(h.acks, [7], "\(order)")
+      // Nothing after the decoded frame makes this subscription stale again.
+      try h.state(stream: 3, "starting")
+      try h.config(stream: 3)
+      h.poster(stream: 3)
+      XCTAssertEqual(states.last, MediaViewState(phase: .connecting, reason: nil, stale: false), "\(order)")
     }
+  }
 
-    var watchCaughtUp: [UInt32] = []
-    let watchToken = client.subscribeLocked(
-      sessionId: "bsn_demand",
-      surfaceId: "tab_demand",
-      mode: "watch",
-      maxLongSide: 480,
-      callbacks: MediaSubscriptionCallbacks(
-        onStatus: { _, _ in },
-        onCaughtUp: { epoch in watchCaughtUp.append(epoch) },
-        onConfig: { _ in },
-        onReplayThrough: { _ in },
-        onFrame: { _, _ in },
-        onPoster: { _, _ in }
-      )
-    )
-    guard case .subscribe(_, let initialSub)? = sentRecords.last else {
-      return XCTFail("Expected initial SUBSCRIBE")
-    }
-    XCTAssertEqual(initialSub.mode, "watch")
-    XCTAssertEqual(initialSub.maxLongSide, 480)
-    XCTAssertNil(initialSub.have)
+  func testAFrameOfAnEarlierSubscriptionNeverClearsStalenessOrAcknowledges() throws {
+    let h = LinkHarness()
+    var states: [MediaViewState] = []
+    var frames: [MediaFrameHeader] = []
+    let watch = h.subscribe(mode: "watch", states: { states.append($0) }, frames: { frames.append($0) })
+    try h.open(stream: 3)
+    try h.frame(stream: 3, sequence: 10, key: true)
+    try h.frame(stream: 3, sequence: 11, key: false)
+    h.decoded(watch, frames[0])
+    XCTAssertEqual(states.last?.stale, false)
 
-    // Host opens stream, sends CONFIG, STATE(live), and frame 1 so `have` is populated.
-    client.handleRecordLocked(
-      try MediaWire.encodeControl(
-        type: .open,
-        stream: 5,
-        body: MediaOpenBody(
-          sessionId: "bsn_demand",
-          surfaceId: "tab_demand",
-          codec: MediaCodec.h264AnnexB.rawValue,
-          requestId: initialSub.requestId,
-          instanceId: "inst-demand"
-        )
-      )
-    )
-    let cfg = MediaConfigBody(
-      epoch: 7,
-      codec: MediaCodec.h264AnnexB.rawValue,
-      viewportWidth: 1280,
-      viewportHeight: 800,
-      captureWidth: 1280,
-      captureHeight: 800,
-      deviceScaleFactor: 1,
-      geometryRevision: 1,
-      captureRevision: 1,
-      crop: nil
-    )
-    client.handleRecordLocked(try MediaWire.encodeControl(type: .config, stream: 5, body: cfg))
-    client.handleRecordLocked(
-      try MediaWire.encodeControl(
-        type: .state,
-        stream: 5,
-        body: MediaStateBody(state: "live", epoch: 7)
-      )
-    )
-    XCTAssertEqual(watchCaughtUp, [])
-    let frameHeader = MediaFrameHeader(
-      flags: .key,
-      codec: .h264AnnexB,
-      stream: 5,
-      epoch: 7,
-      sequence: 12,
-      keySequence: 12,
-      payloadLength: 4,
-      ptsMicros: 1_000,
-      width: 1280,
-      height: 800
-    )
-    client.handleRecordLocked(try MediaWire.encodeFrame(frameHeader, payload: Data([0, 0, 0, 1])))
+    // A controlling view joins and the channel subscribes again in place on the same stream.
+    _ = h.subscribe(mode: "control", viewLongSide: 1920)
+    XCTAssertEqual(h.subscribes.last?.mode, "control")
+    try h.open(stream: 3)
+    XCTAssertEqual(states.last, MediaViewState(phase: .connecting, reason: nil, stale: true))
+    let acks = h.acks
+    h.decoded(watch, frames[1])
+    XCTAssertEqual(states.last?.stale, true)
+    XCTAssertEqual(h.acks, acks)
 
-    // Caught-up STATE(live, caughtUp: true) notifies listeners with the exact epoch.
-    client.handleRecordLocked(
-      try MediaWire.encodeControl(
-        type: .state,
-        stream: 5,
-        body: MediaStateBody(state: "live", epoch: 7, caughtUp: true)
-      )
-    )
-    XCTAssertEqual(watchCaughtUp, [7])
+    try h.frame(stream: 3, sequence: 12, key: true)
+    h.decoded(watch, frames[2])
+    XCTAssertEqual(states.last?.stale, false)
+    XCTAssertEqual(h.acks.last, 12)
+  }
 
-    // Joining control view receives cached config AND sends SUBSCRIBE(mode: "control") WITHOUT `have`!
-    var controlConfigs: [MediaConfigBody] = []
-    let controlToken = client.subscribeLocked(
-      sessionId: "bsn_demand",
-      surfaceId: "tab_demand",
-      mode: "control",
-      maxLongSide: 1920,
-      callbacks: MediaSubscriptionCallbacks(
-        onStatus: { _, _ in },
-        onConfig: { c in controlConfigs.append(c) },
-        onReplayThrough: { _ in },
-        onFrame: { _, _ in },
-        onPoster: { _, _ in }
-      )
-    )
-    XCTAssertEqual(controlConfigs, [cfg])
-    guard case .subscribe(_, let upgradeSub)? = sentRecords.last else {
-      return XCTFail("Expected upgrade SUBSCRIBE")
-    }
-    XCTAssertEqual(upgradeSub.mode, "control")
-    XCTAssertEqual(upgradeSub.maxLongSide, 1920)
-    XCTAssertNil(upgradeSub.have)
+  func testWatchdogAsksForAKeyframeAt1sAndFailsWithNoPictureAt6sOnlyBeforeTheFirstFrame() throws {
+    let h = LinkHarness()
+    var states: [MediaViewState] = []
+    var frames: [MediaFrameHeader] = []
+    let token = h.subscribe(states: { states.append($0) }, frames: { frames.append($0) })
+    XCTAssertEqual(h.subscribes.first?.maxLongSide, 4096)
+    XCTAssertEqual(h.subscribes.first?.viewLongSide, 1280)
+    try h.open(stream: 5)
+    h.advance(999)
+    XCTAssertEqual(h.keyRequests, 0)
+    h.advance(1)
+    XCTAssertEqual(h.keyRequests, 1)
+    h.advance(4_999)
+    XCTAssertEqual(states.last, MediaViewState(phase: .connecting, reason: nil, stale: true))
+    h.advance(1)
+    XCTAssertEqual(states.last, MediaViewState(phase: .failed, reason: "no-picture", stale: true))
 
-    // Host replays frame 12 under the upgraded subscription so `have` is set again.
-    client.handleRecordLocked(
-      try MediaWire.encodeControl(
-        type: .open,
-        stream: 5,
-        body: MediaOpenBody(
-          sessionId: "bsn_demand",
-          surfaceId: "tab_demand",
-          codec: MediaCodec.h264AnnexB.rawValue,
-          requestId: upgradeSub.requestId,
-          instanceId: "inst-demand"
-        )
-      )
-    )
-    client.handleRecordLocked(try MediaWire.encodeFrame(frameHeader, payload: Data([0, 0, 0, 1])))
+    try h.frame(stream: 5, sequence: 1, key: true)
+    h.decoded(token, frames[0])
+    XCTAssertEqual(states.last, MediaViewState(phase: .connecting, reason: nil, stale: false))
+    h.advance(60_000)
+    XCTAssertEqual(states.last?.phase, .connecting)
+    XCTAssertEqual(h.keyRequests, 1)
+  }
 
-    // Control view leaves while watch remains -> re-sends SUBSCRIBE(mode: "watch", maxLongSide: 480) WITH `have`!
-    client.unsubscribeTokenLocked(controlToken)
-    guard case .subscribe(_, let downgradeSub)? = sentRecords.last else {
-      return XCTFail("Expected downgrade SUBSCRIBE")
-    }
-    XCTAssertEqual(downgradeSub.mode, "watch")
-    XCTAssertEqual(downgradeSub.maxLongSide, 480)
-    XCTAssertEqual(
-      downgradeSub.have,
-      MediaHaveCursor(epoch: 7, sequence: 12, instanceId: "inst-demand")
-    )
+  func testTheHostsFailureIsReportedAtOnceAndAViewJoiningItRetries() throws {
+    let h = LinkHarness()
+    var states: [MediaViewState] = []
+    _ = h.subscribe(states: { states.append($0) })
+    try h.open(stream: 5)
+    try h.state(stream: 5, "failed", reason: "no-picture")
+    XCTAssertEqual(states.last, MediaViewState(phase: .failed, reason: "no-picture", stale: true))
+    h.advance(10_000)
+    XCTAssertEqual(h.keyRequests, 0)
 
-    // Last watch leaves -> sends UNSUBSCRIBE.
-    client.unsubscribeTokenLocked(watchToken)
-    guard case .unsubscribe = sentRecords.last else {
-      return XCTFail("Expected UNSUBSCRIBE when last listener leaves")
-    }
+    try h.state(stream: 5, "asleep")
+    XCTAssertEqual(states.last, MediaViewState(phase: .failed, reason: "asleep", stale: true))
+    _ = h.subscribe()
+    XCTAssertEqual(h.subscribes.count, 2)
+    XCTAssertEqual(states.last, MediaViewState(phase: .connecting, reason: nil, stale: true))
+  }
+
+  func testJoiningControlViewUpgradesAndLeavingDowngradesTheSubscription() throws {
+    let h = LinkHarness()
+    let watch = h.subscribe(mode: "watch", viewLongSide: 480)
+    try h.open(stream: 5)
+    let control = h.subscribe(mode: "control", viewLongSide: 1920)
+    XCTAssertEqual(h.subscribes.last?.mode, "control")
+    XCTAssertEqual(h.subscribes.last?.viewLongSide, 1920)
+    h.client.unsubscribeTokenLocked(control)
+    XCTAssertEqual(h.subscribes.last?.mode, "watch")
+    XCTAssertEqual(h.subscribes.last?.viewLongSide, 480)
+    h.client.unsubscribeTokenLocked(watch)
+    guard case .unsubscribe? = h.sent.last else { return XCTFail("Expected UNSUBSCRIBE") }
   }
 }

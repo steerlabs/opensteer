@@ -17,13 +17,14 @@ import {
 } from "@opensteer/database";
 import type { RunnerAuxiliaryStream } from "@opensteer/orchestration";
 import { RunnerAuxiliaryFrameFenceSchema, type RunnerDescriptor } from "@opensteer/protocol";
-import { maxBrowserRelayEnvelopeBytes } from "@opensteer/protocol/browser-relay";
 import {
   BrowserModuleRelay,
   LocalBrowserRuntimeBridge,
+  keepRuntimeMediaPipe,
   type RunnerModuleStream,
 } from "@opensteer/runner-client";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
+import type { MediaHub, MediaProducerLink } from "../media/media-hub.js";
 import {
   BrowserPoolCoordinator,
   type BrowserPoolCoordinatorOptions,
@@ -49,11 +50,10 @@ export const pooledBrowserRuntimeId = "browser-main";
 export const defaultManagedBrowserPoolIdleMs = 5 * 60_000;
 
 /**
- * Raw ingress byte bounds at the pooled guest boundary (matching the Host's Runner WebSocket
- * ingress bounds at `apps/host/src/server.ts`), enforced before parsing guest JSON or frames.
+ * Raw ingress byte bound at the pooled guest boundary (matching the Host's Runner WebSocket
+ * ingress bound at `apps/host/src/server.ts`), enforced before parsing guest JSON.
  */
 const maxPooledGuestTextFrameBytes = 1 * 1_024 * 1_024;
-const maxPooledGuestBinaryFrameBytes = maxBrowserRelayEnvelopeBytes;
 
 /** Operator-facing status of a pooled Cloud Computer's browser target. */
 export type ManagedBrowserPoolStatus = "no-target" | "preparing" | "ready" | "unavailable";
@@ -110,30 +110,59 @@ export function pooledBrowserModuleDescriptor(
     ...(options.passkeys ? { passkeys: 1 as const } : {}),
     cdpBoundary: 1,
     sharedControl: 1,
-    targetControl: 1,
     navigationVersion: 1,
     navigationAttributionVersion: 1,
     tabRestoreVersion: 1,
     surfaceState: 1,
     popupFollowVersion: 1,
     actorClaim: 1,
-    captureRegion: 1,
-    rasterDemand: 1,
     editing: 2,
     clipboard: false,
   };
 }
 
 /**
+ * Carries a pool guest's pictures: its runtime's `/v1/media` pipe, opened through the pool tunnel,
+ * is the pooled Runner's producer on the Home's media hub, as a Runner's uplink is for its own. A
+ * pipe that closes is opened again; one the hub ends (a newer producer, the Home stopping) is not.
+ */
+export function linkPooledMediaPipe(input: {
+  readonly bridge: Pick<LocalBrowserRuntimeBridge, "openMediaPipe">;
+  readonly mediaHub: MediaHub;
+  readonly runnerId: RunnerId;
+  /** Whether the guest is running; a parked guest's pipe is not tried. */
+  readonly running?: () => boolean;
+}): { close(): void } {
+  let producer: MediaProducerLink | undefined;
+  const pipe = keepRuntimeMediaPipe({
+    bridge: input.bridge,
+    ...(input.running ? { ready: input.running } : {}),
+    onRecord: (record) => producer?.ingest(record),
+    onPipe: (opened) => {
+      producer?.detach();
+      producer = opened
+        ? input.mediaHub.attachLocalProducer(input.runnerId, {
+            send: (record) => opened.send(record),
+            close: () => pipe.close(),
+          })
+        : undefined;
+    },
+  });
+  return pipe;
+}
+
+/**
  * Attaches the Host's own `LocalBrowserRuntimeBridge({ transport })` + `BrowserModuleRelay`
  * directly to `RunnerBrowserHub` for the pooled Cloud Computer's Runner, so the Host drives the
  * pool guest over its mTLS relay tunnels without any local browser container or Runner relay.
+ * Once attached, the guest's pictures reach `mediaHub` (`linkPooledMediaPipe`).
  *
  * Every attach is fenced by this target's lifetime abort controller (M2): a retired target
  * aborts any in-flight health/inventory read and can never publish a peer over a replacement.
  */
 export function createManagedPooledRelay(input: {
   readonly browserRelay: RunnerBrowserHub;
+  readonly mediaHub: MediaHub;
   readonly runnerId: RunnerId;
   readonly runnerName: string;
   readonly environmentIds: readonly EnvironmentId[];
@@ -151,11 +180,13 @@ export function createManagedPooledRelay(input: {
   let attaching: Promise<void> | undefined;
   let activePeer: RunnerBrowserPeer | undefined;
   let activeRelay: BrowserModuleRelay | undefined;
+  let activeMedia: { close(): void } | undefined;
   let renewalTimer: ReturnType<typeof setInterval> | undefined;
   const streamLeaseMs = 60 * 60_000;
   const ticketPublicKeyPem = createPublicKey(input.ticketKey.key)
     .export({ format: "pem", type: "spki" })
     .toString();
+  const currentGuest = input.currentGuest;
 
   const clearRenewal = () => {
     if (!renewalTimer) return;
@@ -169,8 +200,10 @@ export function createManagedPooledRelay(input: {
   ) => {
     if (peer && activePeer === peer) {
       clearRenewal();
+      activeMedia?.close();
       activePeer = undefined;
       activeRelay = undefined;
+      activeMedia = undefined;
       attached = false;
     }
     if (peer) input.browserRelay.detach(peer, "superseded");
@@ -184,8 +217,10 @@ export function createManagedPooledRelay(input: {
     clearRenewal();
     const peer = activePeer;
     const relay = activeRelay;
+    activeMedia?.close();
     activePeer = undefined;
     activeRelay = undefined;
+    activeMedia = undefined;
     attached = false;
     if (peer) input.browserRelay.detach(peer, "superseded");
     relay?.detach();
@@ -221,7 +256,6 @@ export function createManagedPooledRelay(input: {
         transport: input.transport,
         runtimeId: pooledBrowserRuntimeId,
         maxTextFrameBytes: maxPooledGuestTextFrameBytes,
-        maxBinaryFrameBytes: maxPooledGuestBinaryFrameBytes,
       });
       const capabilities = await bridge.capabilities(targetSignal);
       if (retired || targetSignal.aborted)
@@ -249,14 +283,17 @@ export function createManagedPooledRelay(input: {
         module: "browser",
       });
       const { auxiliaryStreamId, module: _module, ...primaryFence } = fence;
+      let media: { close(): void } | undefined;
       const peer: RunnerBrowserPeer = {
         id: `managed-pool-browser:${randomUUID()}`,
         close: () => {
           clearRenewal();
+          media?.close();
           relay.detach();
           if (activePeer === peer) {
             activePeer = undefined;
             activeRelay = undefined;
+            activeMedia = undefined;
             attached = false;
             if (!retired) input.onDetached?.();
           }
@@ -294,17 +331,11 @@ export function createManagedPooledRelay(input: {
           { keyId: input.ticketKey.keyId, publicKeyPem: ticketPublicKeyPem },
         ],
         send: async (frame: Buffer | string, binary: boolean) => {
-          if (binary) {
-            const buffer = Buffer.isBuffer(frame) ? frame : Buffer.from(frame);
-            if (buffer.byteLength > maxPooledGuestBinaryFrameBytes) {
-              throw new OpensteerError({
-                code: "bad_request",
-                message: "The browser relay binary frame exceeds the size limit.",
-              });
-            }
-            await input.browserRelay.handleBinary(peer, buffer);
-            return;
-          }
+          if (binary)
+            throw new OpensteerError({
+              code: "bad_request",
+              message: "The browser relay carries no binary frames.",
+            });
           const textBytes = Buffer.isBuffer(frame)
             ? frame.byteLength
             : Buffer.byteLength(frame, "utf8");
@@ -340,6 +371,13 @@ export function createManagedPooledRelay(input: {
           if (!retired && activePeer === peer) input.browserRelay.renew(peer, buildStream());
         }, streamLeaseMs / 4);
         renewalTimer.unref();
+        media = linkPooledMediaPipe({
+          bridge,
+          mediaHub: input.mediaHub,
+          runnerId: input.runnerId,
+          ...(currentGuest ? { running: () => currentGuest() !== null } : {}),
+        });
+        activeMedia = media;
       } catch (error) {
         cleanupPeer(peer, relay);
         throw error;
@@ -465,7 +503,7 @@ export async function startManagedBrowserPool(input: {
   readonly environmentIds?: readonly EnvironmentId[];
   readonly runnerName?: string;
   readonly hostKey: KeyObject;
-  readonly browser: Pick<BrowserService, "adoptPool" | "retirePool" | "drainPool">;
+  readonly browser: Pick<BrowserService, "adoptPool" | "retirePool" | "drainPool" | "media">;
   readonly browserRelay?: RunnerBrowserHub;
   readonly passkeys?: boolean;
   readonly isAgentsStopped?: (runnerId: RunnerId) => boolean;
@@ -717,6 +755,7 @@ export async function startManagedBrowserPool(input: {
     const relay = input.browserRelay
       ? createManagedPooledRelay({
           browserRelay: input.browserRelay,
+          mediaHub: input.browser.media,
           runnerId,
           runnerName: input.runnerName ?? "Cloud Computer",
           environmentIds: input.environmentIds ?? [],

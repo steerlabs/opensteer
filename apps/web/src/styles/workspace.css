@@ -1707,6 +1707,34 @@ button.side-needs:hover {
    tooltip; the head already has the words. One size, so nothing beside it
    moves while the Run streams. */
 
+/* Holds the live place and, while its picture failed, Retry over its frame: one size either way. */
+.viewfinder-slot {
+  position: relative;
+  display: grid;
+  flex: none;
+}
+
+.viewfinder__retry {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface-elevated);
+  box-shadow: 0 0 0 1px var(--rim-plate);
+  color: var(--text);
+}
+
+.viewfinder__retry .icon {
+  width: 12px;
+  height: 12px;
+}
+
 .viewfinder {
   display: grid;
   flex: none;

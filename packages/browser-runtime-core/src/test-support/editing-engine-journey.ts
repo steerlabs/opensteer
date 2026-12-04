@@ -285,7 +285,6 @@ export async function runEditingEngineJourney(
       signIns,
       maxPendingCommands: 32,
       sink: {
-        sendFrame: async () => {},
         sendServer: async (message) => {
           messages.push(message);
         },
@@ -414,10 +413,13 @@ export async function runEditingEngineJourney(
         message.error.reason === "browser-input-overload",
     ).length;
     const accepted = await read<number>("pressureKeys");
-    assert(refused > 0 && accepted > 0);
-    assert.equal(accepted + refused, 150);
-    assert.equal(await read("t.value"), "x".repeat(accepted));
-    checks.push("surface lane pressure admits whole text-bearing keystrokes exactly once");
+    // A burst far past the command bound is delayed, never refused: every key, once, in order.
+    assert.equal(refused, 0);
+    assert.equal(accepted, 150);
+    assert.equal(await read("t.value"), "x".repeat(150));
+    checks.push(
+      "surface lane pressure delays and applies every text-bearing keystroke exactly once",
+    );
     const copyController = controller;
     const legacyCopy = async () => {
       await copyController.handle({

@@ -49,7 +49,7 @@ describe("moving mock workspace", () => {
       expect(updates).toHaveBeenCalled();
       const releaseA = client.retainBrowserWatch(sessionId, tabId);
       const releaseB = client.retainBrowserWatch(sessionId, tabId);
-      expect(client.browserWatchFrame(sessionId, tabId)?.header.surfaceId).toBe(tabId);
+      expect(client.mockBrowserPicture(sessionId, tabId)?.geometry.surfaceId).toBe(tabId);
       // A page given a new size draws in new geometry, and its agents' pointers follow it.
       client.sendBrowserCommand(sessionId, {
         type: "viewport.follow",
@@ -58,13 +58,13 @@ describe("moving mock workspace", () => {
         height: 500,
       });
       vi.advanceTimersByTime(250);
-      const resized = client.browserWatchFrame(sessionId, tabId)!.header;
+      const resized = client.mockBrowserPicture(sessionId, tabId)!.geometry;
       expect(resized.geometryRevision).toBeGreaterThan(1);
       expect(client.placeActivity(browser.key)[0]?.geometryRevision).toBe(resized.geometryRevision);
       releaseA();
-      expect(client.browserWatchFrame(sessionId, tabId)).not.toBeNull();
+      expect(client.mockBrowserPicture(sessionId, tabId)).not.toBeNull();
       releaseB();
-      expect(client.browserWatchFrame(sessionId, tabId)).toBeNull();
+      expect(client.mockBrowserPicture(sessionId, tabId)).toBeNull();
       vi.advanceTimersByTime(8000);
       expect(placeList(client.getSnapshot()).map((place) => place.key)).not.toEqual(
         places.map((place) => place.key),
@@ -74,33 +74,29 @@ describe("moving mock workspace", () => {
       vi.useRealTimers();
     }
   });
-  it("sends a tab watched again a picture its viewer has not finished", async () => {
+  it("keeps a watched tab's picture until its page, size or crop changes", async () => {
     vi.useFakeTimers();
     const client = new MockHostClient({ latencyMs: 0, now: () => new Date(Date.now()) });
     try {
       const loading = client.load();
       await vi.advanceTimersByTimeAsync(0);
       await loading;
-      const [one, two] = placeList(client.getSnapshot()).filter((place) => place.kind === "page");
-      const { sessionId, tabId: firstId } = await pageSession(client, one!.key);
-      const first = { id: firstId };
-      const second = { id: (await pageSession(client, two!.key)).tabId };
-      // A tile scrolls into view, shows its picture, scrolls away and back within one tick.
-      const release = client.retainBrowserWatch(sessionId, first!.id);
-      const shown = client.browserWatchFrame(sessionId, first!.id)!;
-      client.acceptBrowserWatchFrame(sessionId, shown.header.watchToken!, first!.id);
+      const [one] = placeList(client.getSnapshot()).filter((place) => place.kind === "page");
+      const { sessionId, tabId } = await pageSession(client, one!.key);
+      const release = client.retainBrowserWatch(sessionId, tabId);
+      const shown = client.mockBrowserPicture(sessionId, tabId);
+      expect(client.browserWatchState(sessionId, tabId)).toMatchObject({ status: "live" });
+      // The world moving on draws nothing new for a page that did not change.
+      vi.advanceTimersByTime(1_000);
+      expect(client.mockBrowserPicture(sessionId, tabId)).toBe(shown);
+      client.sendBrowserCommand(sessionId, {
+        type: "viewport.follow",
+        surfaceId: BrowserSurfaceIdSchema.parse(tabId),
+        width: 640,
+        height: 480,
+      });
+      expect(client.mockBrowserPicture(sessionId, tabId)).not.toBe(shown);
       release();
-      client.retainBrowserWatch(sessionId, first!.id);
-      expect(client.browserWatchFrame(sessionId, first!.id)!.header.watchToken).not.toBe(
-        shown.header.watchToken,
-      );
-      // Another tile coming into view never re-sends one already finished.
-      const next = client.browserWatchFrame(sessionId, first!.id)!;
-      client.acceptBrowserWatchFrame(sessionId, next.header.watchToken!, first!.id);
-      client.retainBrowserWatch(sessionId, second!.id);
-      expect(client.browserWatchFrame(sessionId, first!.id)!.header.watchToken).not.toBe(
-        next.header.watchToken,
-      );
     } finally {
       client.dispose();
       vi.useRealTimers();
@@ -170,7 +166,7 @@ describe("moving mock workspace", () => {
       ]);
       const release = client.retainBrowserWatch(sessionId, tabId);
       script.crop(sessionId, tabId, { width: 480, height: 600 });
-      expect(client.browserWatchFrame(sessionId, tabId)?.header.capture).toMatchObject({
+      expect(client.mockBrowserPicture(sessionId, tabId)?.geometry.capture).toMatchObject({
         width: 480,
         height: 600,
       });

@@ -135,6 +135,8 @@ async function renderOpensteer(): Promise<void> {
           import("@opensteer/client/mock"),
           import("./host/browser-host-client.js"),
           import("./host/browser-lifecycle.js"),
+          import("./components/browser/browser-picture.js"),
+          import("./components/browser/mock-picture-source.js"),
         ]).then(
           ([
             {
@@ -150,6 +152,8 @@ async function renderOpensteer(): Promise<void> {
             },
             { browserPreferencesStorage },
             { browserClientLifecycle },
+            { registerBrowserPictureSource },
+            { mockPictureSource },
           ]) => {
             const search = new URLSearchParams(window.location.search);
             const world = search.get("mock-world");
@@ -229,6 +233,7 @@ async function renderOpensteer(): Promise<void> {
                   }),
                 });
               initializeBrowserMessageOutbox(client);
+              registerBrowserPictureSource(client, mockPictureSource(client));
               // The preview's own client, for journeys that count what the page sends.
               Object.assign(window, { opensteerMock: client });
               if (desktopScenario)

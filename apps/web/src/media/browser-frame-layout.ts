@@ -1,18 +1,14 @@
 import type { BrowserFrameView } from "@opensteer/client/host";
 import type { BrowserSurfaceId } from "@opensteer/core";
-import { MediaCodec } from "@opensteer/media";
 import {
   browserFrameContentRect,
   browserFrameCornerRadii,
 } from "@opensteer/shared/browserPresentation";
 import type { ViewerSurfaceSnapshot } from "./media-viewer-client.js";
 
-const EMPTY_FRAME_DATA = new ArrayBuffer(0);
-
 /**
- * Builds a zero-byte `BrowserFrameView` carrying the exact viewport, raster,
- * and geometry revision of the live picture currently painted by the Media
- * Viewer Worker. Used by pointer mapping, IME caret, context menus, autofill
+ * Builds the `BrowserFrameView` carrying the exact viewport, raster, and
+ * geometry revision of the picture currently painted by the Media Viewer Worker. Used by pointer mapping, IME caret, context menus, autofill
  * boxes, and Fit-page detection so input coordinates stay locked to pixels.
  */
 export function mediaSnapshotToFrameView(
@@ -20,15 +16,12 @@ export function mediaSnapshotToFrameView(
   snapshot: ViewerSurfaceSnapshot | null,
 ): BrowserFrameView | null {
   const config = snapshot?.config;
-  if (!snapshot?.hasLiveFrame || !config) return null;
+  if (snapshot?.picture !== "frame" || !config) return null;
   const geometryRevision = snapshot.displayedGeometryRevision ?? config.geometryRevision;
   const captureWidth = config.crop?.width ?? config.viewportWidth;
   const captureHeight = config.crop?.height ?? config.viewportHeight;
   return {
-    data: EMPTY_FRAME_DATA,
     header: {
-      encoding: config.codec === MediaCodec.JPEG ? "jpeg" : "h264",
-      frameId: Math.max(1, snapshot.displayedEpoch ?? config.epoch),
       geometryRevision,
       rasterWidth: config.captureWidth,
       rasterHeight: config.captureHeight,

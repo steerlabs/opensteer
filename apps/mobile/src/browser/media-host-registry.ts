@@ -1,3 +1,4 @@
+import type { BrowserPictureGeometry } from "@opensteer/client/host";
 import type { HostAuthorization } from "../platform/host-network.js";
 
 export interface MobileMediaHostBinding {
@@ -11,18 +12,38 @@ export interface ResolvedMobileMediaEndpoint {
   readonly apiVersion: string;
 }
 
+/** What a mock Home's media link would draw for a watched page. */
+export interface MobileMockPicture {
+  readonly image: Uint8Array<ArrayBuffer>;
+  readonly geometry: BrowserPictureGeometry;
+}
+
+/**
+ * A mock Home's pictures. The mock app draws them through a stand-in for the native media
+ * surface, so a mock page takes the same path, state and input rules as a real one.
+ */
+export interface MobileMockMedia {
+  read(sessionId: string, surfaceId: string): MobileMockPicture | null;
+  subscribe(sessionId: string, surfaceId: string, listener: () => void): () => void;
+}
+
 const bindings = new WeakMap<object, MobileMediaHostBinding>();
+const mocks = new WeakMap<object, MobileMockMedia>();
 
 export function registerMobileMediaHost(client: object, binding: MobileMediaHostBinding): void {
   bindings.set(client, binding);
 }
 
-export function hasMobileMediaHost(client: object): boolean {
-  return bindings.has(client);
-}
-
 export function getMobileMediaHost(client: object): MobileMediaHostBinding | null {
   return bindings.get(client) ?? null;
+}
+
+export function registerMobileMockMedia(client: object, media: MobileMockMedia): void {
+  mocks.set(client, media);
+}
+
+export function getMobileMockMedia(client: object): MobileMockMedia | null {
+  return mocks.get(client) ?? null;
 }
 
 export function mediaWebSocketUrlForOrigin(origin: string): string {

@@ -19,7 +19,6 @@ it.each(["viewer", "agent"] as const)(
     );
     await session.controller.handle({ type: "stream.subscribe" });
     const { width, height } = await session.pageState(surfaceId);
-    await session.frameAt(surfaceId, { width, height });
     const attached =
       producer === "agent"
         ? String(

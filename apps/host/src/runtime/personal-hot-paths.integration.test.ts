@@ -24,7 +24,6 @@ import { TabService } from "../tabs/tab-service.js";
 import { OwnerProfileService } from "../administration/owner-profile.js";
 import { MemoryPassService } from "../agents/memory-pass-service.js";
 import { createId } from "@opensteer/core";
-import { decodeBrowserFrameEnvelope } from "@opensteer/protocol";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile, writeFile } from "node:fs/promises";
@@ -536,6 +535,36 @@ it.skipIf(Boolean(reportPath))(
           ),
         ),
       );
+      // A viewer's input reads nothing: its tab is fenced at its subscribe (not a path here) and
+      // again only after a commit changes that tab, never per message.
+      const viewerSend = (message: object) =>
+        viewer.handle(Buffer.from(JSON.stringify(message)), false);
+      await viewerSend({ type: "stream.subscribe", surfaceId: tabId, subscriptionRevision: 1 });
+      await record("viewer input", async () => {
+        for (let index = 0; index < 60; index++)
+          await viewerSend({
+            type: "input.pointer",
+            surfaceId: tabId,
+            action: "move",
+            button: "none",
+            buttons: 0,
+            x: index / 60,
+            y: 0.5,
+            viewportWidth: 800,
+            viewportHeight: 600,
+            geometryRevision: 0,
+            modifiers: [],
+          });
+        for (const action of ["down", "up"])
+          await viewerSend({
+            type: "input.key",
+            surfaceId: tabId,
+            action,
+            key: "a",
+            code: "KeyA",
+            modifiers: [],
+          });
+      });
       const run = await dispatchCallerRun(host, runner, { key: "parity", title: "Parity Run" });
       const authority = {
         agentBindingId: `run:${run.runId}`,
@@ -1051,62 +1080,13 @@ it.skipIf(!reportPath)(
       const row = await new TabStore(host.store.database).get(host.ownerId, tabId);
       const sessionId = row?.pageBinding?.sessionId;
       if (!sessionId) throw new Error("No Browser Session");
-
-      let onFrame: ((frame: Buffer) => void) | undefined;
       const ownerViewer = await host.runtime.browser.attach(
         host.ownerId,
         sessionId,
-        {
-          id: "hot-path-owner",
-          isOpen: () => true,
-          close() {},
-          async send(frame, binary) {
-            if (binary && Buffer.isBuffer(frame)) onFrame?.(frame);
-          },
-        },
+        { id: "hot-path-owner", isOpen: () => true, close() {}, async send() {} },
         { authSessionId: createId("authSession"), mode: "control", signedIn: async () => true },
       );
       close.unshift(() => ownerViewer.close());
-      await ownerViewer.handle(
-        Buffer.from(
-          JSON.stringify({
-            type: "stream.subscribe",
-            surfaceId: tabId,
-          }),
-        ),
-        false,
-      );
-      await measure("browser frame to owner", iterations, async (index) => {
-        const received = Promise.withResolvers<Buffer>();
-        onFrame = received.resolve;
-        browser.sendFrame(browserFrame(index + warmups + 1, tabId));
-        const frame = await withTimeout(received.promise, 5_000, {
-          timeoutError: () => new Error("Owner did not receive a browser frame"),
-        });
-        expect(frame.subarray(-4)).toEqual(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
-        onFrame = undefined;
-        const { watchToken } = decodeBrowserFrameEnvelope(frame).header;
-        if (watchToken) {
-          await ownerViewer.handle(
-            Buffer.from(
-              JSON.stringify({
-                type: "stream.ack",
-                token: watchToken,
-              }),
-            ),
-            false,
-          );
-        }
-      });
-      await ownerViewer.handle(
-        Buffer.from(
-          JSON.stringify({
-            type: "stream.unsubscribe",
-            surfaceId: tabId,
-          }),
-        ),
-        false,
-      );
 
       await measure(
         "Run MCP tab open",
@@ -1342,23 +1322,3 @@ it.skipIf(!reportPath)(
   },
   100_000,
 );
-
-function browserFrame(frameId: number, surfaceId: string): Buffer {
-  const header = Buffer.from(
-    JSON.stringify({
-      encoding: "jpeg",
-      frameId,
-      geometryRevision: 0,
-      rasterHeight: 1,
-      rasterWidth: 1,
-      surfaceId,
-      viewportHeight: 720,
-      viewportWidth: 1280,
-    }),
-  );
-  const frame = Buffer.alloc(4 + header.byteLength + 4);
-  frame.writeUInt32BE(header.byteLength);
-  header.copy(frame, 4);
-  frame.set([0xff, 0xd8, 0xff, 0xd9], frame.length - 4);
-  return frame;
-}

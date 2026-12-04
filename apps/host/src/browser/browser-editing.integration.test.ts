@@ -10,7 +10,6 @@ import { createDatabase, migrateToLatest } from "@opensteer/database";
 
 import {
   BrowserServerMessageSchema,
-  decodeBrowserFrameEnvelope,
   type BrowserClientMessage,
   type BrowserServerMessage,
 } from "@opensteer/protocol";
@@ -120,7 +119,8 @@ integration("Host and Chromium editing contract", () => {
       query: string;
       state: () => number;
       messages: BrowserServerMessage[];
-      frames: Record<string, unknown>[];
+      /** Binary messages: pictures travel only over the media link, so none may come here. */
+      binary: number;
       closed?: { code: number; reason: string };
     }[] = [];
     let capture: (() => Promise<void>) | undefined;
@@ -215,11 +215,10 @@ integration("Host and Chromium editing contract", () => {
         const socket = new WebSocket(base + query, { headers: sessionHeaders });
         sockets.push(socket);
         const messages: BrowserServerMessage[] = [];
-        const frames: Record<string, unknown>[] = [];
         const viewer: (typeof viewers)[number] = {
           query,
           messages,
-          frames,
+          binary: 0,
           state: () => socket.readyState,
         };
         viewers.push(viewer);
@@ -227,19 +226,14 @@ integration("Host and Chromium editing contract", () => {
           viewer.closed = { code, reason: reason.toString() };
         });
         socket.on("message", (raw, binary) => {
-          if (binary) {
-            const bytes = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
-            const header = decodeBrowserFrameEnvelope(bytes).header;
-            frames.push(header);
-            if (header.watchToken)
-              socket.send(JSON.stringify({ type: "stream.ack", token: header.watchToken }));
-          } else messages.push(BrowserServerMessageSchema.parse(JSON.parse(raw.toString())));
+          if (binary) viewer.binary += 1;
+          else messages.push(BrowserServerMessageSchema.parse(JSON.parse(raw.toString())));
         });
         await expect.poll(() => messages.some((m) => m.type === "browser.snapshot")).toBe(true);
         return {
           socket,
           messages,
-          frames,
+          viewer,
           send: (message: BrowserClientMessage) => socket.send(JSON.stringify(message)),
         };
       };
@@ -294,7 +288,7 @@ integration("Host and Chromium editing contract", () => {
       if (!id) throw new Error("Missing browser target");
       const surfaceId = BrowserSurfaceIdSchema.parse(id);
       for (const viewer of [person, other, old])
-        viewer.send({ type: "stream.subscribe", surfaceId, frames: false });
+        viewer.send({ type: "stream.subscribe", surfaceId });
       await vi.waitFor(() => {
         for (const viewer of [person, other, old])
           expect(viewer.messages.some((message) => message.type === "browser.surface")).toBe(true);
@@ -368,9 +362,16 @@ integration("Host and Chromium editing contract", () => {
       for (const viewer of [person, other, old, watch, oldWatch])
         viewer.send({ type: "stream.subscribe", surfaceId });
       await expect
-        .poll(() => [person, other, old, watch, oldWatch].every((v) => v.frames.length > 0))
+        .poll(() =>
+          [person, other, old, watch, oldWatch].every((v) =>
+            v.messages.some((message) => message.type === "browser.surface"),
+          ),
+        )
         .toBe(true);
-      checks.push("binary frames on editing and baseline control/watch sockets");
+      expect([person, other, old, watch, oldWatch].map((v) => v.viewer.binary)).toEqual([
+        0, 0, 0, 0, 0,
+      ]);
+      checks.push("surface facts and no pictures on editing and baseline control/watch sockets");
       const point = (await evaluate(
         "(()=>{const r=copyButton.getBoundingClientRect();return{x:(r.x+r.width/2)/innerWidth,y:(r.y+r.height/2)/innerHeight,width:innerWidth,height:innerHeight}})()",
       )) as { x: number; y: number; width: number; height: number };

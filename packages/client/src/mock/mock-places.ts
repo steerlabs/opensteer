@@ -46,7 +46,7 @@ import {
 } from "@opensteer/protocol";
 import type { BrowserWatchState } from "../host/browser-watch.js";
 import { mockWindowId } from "./mock-computer-views.js";
-import type { BrowserCommand, BrowserFrameView } from "../host/client.js";
+import type { BrowserCommand, BrowserPictureGeometry } from "../host/client.js";
 import { HostClientRequestError } from "../host/client.js";
 import { PlaceActivityStore } from "../host/place-activity.js";
 import { mockPlaceList as placeList } from "./mock-browser-source.js";
@@ -60,7 +60,7 @@ export const mockIphoneRunnerId = "rnr_55555555-5555-4555-8555-555555555555";
 const iconData =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
 const historyIconRef = "2640059609118b695c139804676372eca75c30d30e5906775902d13e44f5356c";
-const emptyWatch: BrowserWatchState = { frame: null, error: null, status: "unavailable" };
+const emptyWatch: BrowserWatchState = { error: null, status: "unavailable" };
 /** How long a mock page takes to load, long enough to see its tab's spinner. */
 const mockPageLoadMs = 900;
 /** The window each scripted task is working in, by app; every app has its own. */
@@ -69,7 +69,7 @@ const mockSessionWindows: Readonly<Record<string, string>> = {
   Notes: "Shopping list",
   Slack: "#launch",
 };
-/** Each fixture picture decoded once, not again for every frame. */
+/** Each fixture picture decoded once, not again for every picture. */
 const decodedPages = new Map<string, Uint8Array<ArrayBuffer>>();
 function decodedPageImage(title: string): Uint8Array<ArrayBuffer> {
   const base64 = mockBrowserPageImage(title);
@@ -603,6 +603,15 @@ export function seedMockPlaces(
   };
 }
 
+/**
+ * What the mock world's media link would draw for a page: its fixture image and the geometry the
+ * image stands for. A new value means a new picture (another page, size or crop).
+ */
+export interface MockPagePicture {
+  readonly image: Uint8Array<ArrayBuffer>;
+  readonly geometry: BrowserPictureGeometry;
+}
+
 export interface MockPlaceScript {
   /** Applies a Host place notice as the Host's client would receive it. */
   apply(notice: unknown): void;
@@ -635,7 +644,7 @@ export class MockPlaceWorld {
   readonly activity: PlaceActivityStore;
   readonly #watches = new Map<
     string,
-    { holds: number; state: BrowserWatchState; awaiting: string | null }
+    { holds: number; state: BrowserWatchState; picture: MockPagePicture | null }
   >();
   readonly #identityOpens = new Map<
     string,
@@ -666,11 +675,8 @@ export class MockPlaceWorld {
   readonly #restoreUrls = new Map<string, string>();
   #scripted = false;
   #seq = 0;
-  /**
-   * Each picture's own id and token, as the Host mints one per frame: a viewer
-   * never finishes the same picture twice.
-   */
-  #pictures = 0;
+  /** Counts crops, so each region names its own capture revision. */
+  #cropRevisions = 0;
   #order = 0;
   #catalogTick = 0;
   #ready = false;
@@ -771,11 +777,8 @@ export class MockPlaceWorld {
         this.#nativeReferences.clear();
       }
       for (const [key, watch] of this.#watches) {
-        watch.state = {
-          ...emptyWatch,
-          frame: snapshot.session === "authenticated" ? watch.state.frame : null,
-        };
-        watch.awaiting = null;
+        watch.state = emptyWatch;
+        watch.picture = null;
         this.#notify(key);
       }
       return;
@@ -791,7 +794,7 @@ export class MockPlaceWorld {
           .map(({ key }) => key),
       ),
     );
-    this.#frames();
+    this.#views();
   }
   start(): void {
     if (this.#timer === null && !this.#scripted) this.#timer = setInterval(() => this.#tick(), 250);
@@ -811,7 +814,7 @@ export class MockPlaceWorld {
       apply: (notice) => this.activity.apply(notice),
       crop: (sessionId, surfaceId, region) => {
         const key = this.#key(sessionId, surfaceId);
-        if (region) this.#crops.set(key, { ...region, revision: this.#pictures + 1 });
+        if (region) this.#crops.set(key, { ...region, revision: ++this.#cropRevisions });
         else this.#crops.delete(key);
         // Another region is another layout: its pictures carry a new geometry revision,
         // as the Runtime's do, so a viewer takes them over the region before.
@@ -821,9 +824,7 @@ export class MockPlaceWorld {
           height: size?.height ?? 600,
           revision: (size?.revision ?? 0) + 1,
         });
-        const watch = this.#watches.get(key);
-        if (watch) watch.awaiting = null;
-        this.#frames(key);
+        this.#views(key);
       },
     };
   }
@@ -922,8 +923,9 @@ export class MockPlaceWorld {
   }
   watchState = (sessionId: string, surfaceId: string): BrowserWatchState =>
     this.#watches.get(this.#key(sessionId, surfaceId))?.state ?? emptyWatch;
-  watchFrame = (sessionId: string, surfaceId: string): BrowserFrameView | null =>
-    this.watchState(sessionId, surfaceId).frame;
+  /** The picture the mock media link would draw for a watched page, or none. */
+  picture = (sessionId: string, surfaceId: string): MockPagePicture | null =>
+    this.#watches.get(this.#key(sessionId, surfaceId))?.picture ?? null;
   subscribeWatch = (sessionId: string, surfaceId: string, listener: () => void): (() => void) => {
     this.start();
     const key = this.#key(sessionId, surfaceId);
@@ -962,11 +964,11 @@ export class MockPlaceWorld {
   retain(sessionId: string, surfaceId: string): () => void {
     if (sessionId === sessionIdForBasicInput) this.input.retain(sessionId, surfaceId);
     const key = this.#key(sessionId, surfaceId);
-    const watch = this.#watches.get(key) ?? { holds: 0, state: emptyWatch, awaiting: null };
+    const watch = this.#watches.get(key) ?? { holds: 0, state: emptyWatch, picture: null };
     watch.holds++;
     this.#watches.set(key, watch);
     this.start();
-    this.#frames();
+    this.#views();
     let released = false;
     return () => {
       if (released) return;
@@ -1041,9 +1043,7 @@ export class MockPlaceWorld {
         height: command.height,
         revision: (held?.revision ?? 0) + 1,
       });
-      const watch = this.#watches.get(key);
-      if (watch) watch.awaiting = null;
-      this.#frames(key);
+      this.#views(key);
       return;
     } else if (command.type === "surface.activate") {
       surfaces = surfaces.map((tab) => ({ ...tab, active: tab.id === command.surfaceId }));
@@ -1113,7 +1113,7 @@ export class MockPlaceWorld {
       if (surfaceId) this.#recordVisit(committed, surfaceId, command.typed === true);
     }
     this.#retainHistoryIcons(updated);
-    this.#frames();
+    this.#views();
   }
   #loading(sessionId: string, surfaceId: string, loading: boolean): void {
     const key = this.#key(sessionId, surfaceId);
@@ -1171,13 +1171,9 @@ export class MockPlaceWorld {
       const updated = { ...snapshot, browserSessions };
       this.#update(updated);
       this.#retainHistoryIcons(updated);
-      this.#frames();
+      this.#views();
     }
     this.#scheduleLoads();
-  }
-  accept(sessionId: string, surfaceId: string, token: string): void {
-    const watch = this.#watches.get(this.#key(sessionId, surfaceId));
-    if (watch?.awaiting === token) watch.awaiting = null;
   }
   async candidate(sessionId: string, tabId: string) {
     const session = this.#snapshot().browserSessions.find((session) => session.id === sessionId);
@@ -1447,7 +1443,7 @@ export class MockPlaceWorld {
         command.typed === true,
       );
     if (tab.loading) this.#loading(sessionId, id, true);
-    this.#frames();
+    this.#views();
     return result;
   }
   /** Restores a sleeping page into its browser, as activating its tab does. */
@@ -1500,7 +1496,7 @@ export class MockPlaceWorld {
         held.id === session.id ? updated : held,
       ),
     });
-    this.#frames();
+    this.#views();
     return { session: updated };
   }
   async close(sessionId: string, surfaceId: string, inventoryRevision: number) {
@@ -1552,7 +1548,7 @@ export class MockPlaceWorld {
           .map(({ key }) => key),
       ),
     );
-    this.#frames();
+    this.#views();
     return BrowserTabCloseResultSchema.parse({
       type: "browser.tab.close",
       sessionId,
@@ -1688,8 +1684,11 @@ export class MockPlaceWorld {
   #notify(key: string): void {
     for (const listener of this.#watchListeners.get(key) ?? []) listener();
   }
-  /** Frames for every watched tab, or for one: a resized page restarts only its own picture. */
-  #frames(only?: string): void {
+  /**
+   * Each watched tab's control state and picture, or one tab's: a resized page restarts only its
+   * own picture.
+   */
+  #views(only?: string): void {
     const snapshot = this.#snapshot();
     for (const [key, watch] of this.#watches) {
       if (only !== undefined && key !== only) continue;
@@ -1699,7 +1698,7 @@ export class MockPlaceWorld {
         session?.state === "ready" && session.catalog?.tabs.some((tab) => tab.id === surfaceId)
           ? session.surfaces.find((tab) => tab.id === surfaceId)
           : undefined;
-      // A Cloud Computer's pooled browser sends no picture while it wakes, starts or fails.
+      // A Cloud Computer's pooled browser admits no viewer while it wakes, starts or fails.
       const pool = snapshot.browserPools?.find(
         (report) => report.runnerId === session?.placement.runnerId,
       );
@@ -1713,42 +1712,39 @@ export class MockPlaceWorld {
         const recoverable =
           snapshot.session === "authenticated" &&
           (tab !== undefined || snapshot.connection !== "connected");
-        const frame = recoverable ? watch.state.frame : null;
         const status = recoverable ? "connecting" : "unavailable";
-        if (watch.state.status !== status || watch.state.frame !== frame) {
-          watch.state = { ...emptyWatch, frame, status };
-          watch.awaiting = null;
+        if (watch.state.status !== status) {
+          watch.state = { ...emptyWatch, status };
+          watch.picture = null;
           this.#notify(key);
         }
         continue;
       }
-      if (watch.awaiting) continue;
-      const png = decodedPageImage(tab.title);
       const size = this.#viewports.get(key);
       const capture = this.#crops.get(key);
-      const picture = ++this.#pictures;
-      watch.state = {
-        ...(sessionId === sessionIdForBasicInput ? { input: "basic" as const } : {}),
-        status: "live",
-        error: null,
-        frame: {
-          data: png.buffer,
-          header: {
-            encoding: "png",
-            frameId: picture,
-            // The fixture is one 960×600 picture: drawn at the page's width, never stretched.
-            rasterWidth: 960,
-            rasterHeight: 600,
-            surfaceId: BrowserSurfaceIdSchema.parse(surfaceId),
-            viewportWidth: size?.width ?? 960,
-            viewportHeight: size?.height ?? 600,
-            geometryRevision: (size?.revision ?? 0) + 1,
-            ...(capture ? { capture } : {}),
-            watchToken: `00000000-0000-4000-8000-${String(picture).padStart(12, "0")}`,
-          },
-        },
+      const geometry: BrowserPictureGeometry = {
+        // The fixture is one 960×600 picture: drawn at the page's width, never stretched.
+        rasterWidth: 960,
+        rasterHeight: 600,
+        surfaceId: BrowserSurfaceIdSchema.parse(surfaceId),
+        viewportWidth: size?.width ?? 960,
+        viewportHeight: size?.height ?? 600,
+        geometryRevision: (size?.revision ?? 0) + 1,
+        ...(capture ? { capture } : {}),
       };
-      watch.awaiting = watch.state.frame?.header.watchToken ?? null;
+      const image = decodedPageImage(tab.title);
+      const held = watch.picture;
+      const samePicture =
+        held !== null &&
+        held.image === image &&
+        held.geometry.viewportWidth === geometry.viewportWidth &&
+        held.geometry.viewportHeight === geometry.viewportHeight &&
+        held.geometry.geometryRevision === geometry.geometryRevision &&
+        held.geometry.capture?.revision === geometry.capture?.revision;
+      const input = sessionId === sessionIdForBasicInput ? ("basic" as const) : undefined;
+      if (samePicture && watch.state.status === "live" && watch.state.input === input) continue;
+      watch.state = { ...(input ? { input } : {}), admitted: true, status: "live", error: null };
+      if (!samePicture) watch.picture = { image, geometry };
       this.#notify(key);
     }
   }
@@ -1898,7 +1894,7 @@ export class MockPlaceWorld {
           site: null,
         });
       }
-    this.#frames();
+    this.#views();
   }
   dispose(): void {
     this.input.dispose();

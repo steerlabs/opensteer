@@ -1,5 +1,5 @@
 import type { PersonFillVersion } from "@opensteer/protocol";
-import type { BrowserServerMessage, BrowserVideoCodec } from "@opensteer/protocol/browser";
+import type { BrowserServerMessage } from "@opensteer/protocol/browser";
 
 type Snapshot = Extract<BrowserServerMessage, { type: "browser.snapshot" }>;
 export function browserViewerEditingVersion(
@@ -25,8 +25,6 @@ export function browserViewerMessage(
     readonly surfaceState: boolean;
     /** The person fill version the viewer understands, or 0. */
     readonly autofill?: 0 | PersonFillVersion;
-    /** Video codecs mutually negotiated between this viewer and the Runtime. */
-    readonly video?: readonly BrowserVideoCodec[];
   } = { basicInput: false, surfaceState: false },
 ): BrowserServerMessage {
   if (message.type === "browser.snapshot") {
@@ -40,7 +38,6 @@ export function browserViewerMessage(
       clipboard: _clipboard,
       passkeys: _passkeys,
       passkeyConsumerToken: _passkeyConsumerToken,
-      video: _video,
       ...baseline
     } = message;
     message =
@@ -64,8 +61,6 @@ export function browserViewerMessage(
     const personFill = Math.min(_personFillVersion ?? 0, negotiation.autofill ?? 0);
     if (personFill === 1 || personFill === 2)
       message = { ...message, personFillVersion: personFill };
-    if (negotiation.video && negotiation.video.length > 0 && message.type === "browser.snapshot")
-      message = { ...message, video: [...negotiation.video] };
   }
   return message;
 }

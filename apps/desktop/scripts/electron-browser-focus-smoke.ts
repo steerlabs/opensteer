@@ -4,7 +4,6 @@ import {
   HostSignIns,
   SessionFiles,
   SurfaceLedger,
-  type BrowserFrame,
   type BrowserLaunchRequest,
 } from "@opensteer/browser-runtime-core";
 import {
@@ -158,7 +157,6 @@ async function run(): Promise<void> {
     await waitFor(() => rootPage.url() === `${origin}/`);
 
     const messages: BrowserRuntimeServerMessage[] = [];
-    const frames: BrowserFrame[] = [];
     const controller = new BrowserController({
       cdpRouter: router,
       claims: BrowserAttachTicketClaimsSchema.parse({
@@ -185,9 +183,6 @@ async function run(): Promise<void> {
       signIns: new HostSignIns({ authority: undefined, runtimeId: "electron-smoke" }),
       ledger,
       sink: {
-        sendFrame: async (frame) => {
-          frames.push(frame);
-        },
         sendServer: async (message) => {
           messages.push(message);
         },
@@ -197,8 +192,6 @@ async function run(): Promise<void> {
     await controller.start();
 
     await controller.handle({ type: "stream.subscribe" });
-    await waitFor(() => frames.length > 0);
-    const firstFrameId = frames.at(-1)?.header.frameId ?? 0;
 
     const active = ledger.active();
     if (!active) throw new Error("Electron focus smoke active surface missing.");
@@ -206,8 +199,7 @@ async function run(): Promise<void> {
       expression:
         'document.cookie="focus=preserved; SameSite=Lax"; localStorage.setItem("focus", "preserved"); document.querySelector("#target").focus(); document.body.style.background="rgb(12, 34, 56)"',
     });
-    await waitFor(() => frames.some((frame) => frame.header.frameId > firstFrameId));
-    await assertBackground("live stream frame advancement");
+    await assertBackground("a followed page painting");
     await controller.handle({
       surfaceId: active.surface.id,
       text: "agent-input",

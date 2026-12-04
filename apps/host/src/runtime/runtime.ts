@@ -246,7 +246,7 @@ import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
 import { ComputerUseService } from "../computer-use/computer-use-service.js";
 import { ComputerViewService } from "../computer-use/computer-view-service.js";
 import { DisplayStreamHub } from "../computer-use/display-stream-hub.js";
-import { MediaHub } from "../media/media-hub.js";
+import type { MediaHub } from "../media/media-hub.js";
 import { PlaceContextService } from "../computer-use/place-context-service.js";
 import { HostAuthenticator } from "../identity/auth.js";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
@@ -1400,6 +1400,11 @@ export async function createHostRuntime(
     const initialPooledRunnerId = config.managedHome?.browserPool
       ? await readManagedPoolMainRunner()
       : undefined;
+    // Before the browser service: its media hub admits Runners' uplinks with this.
+    const runnerAuthenticator = new RunnerAuthenticator({
+      issuancePrivateKey: keys.privateKey,
+      store,
+    });
     const browser = new BrowserService({
       requireAgentAccess: async (runnerId) =>
         requireRunnerDeviceAccess(
@@ -1502,7 +1507,22 @@ export async function createHostRuntime(
           }
         : {}),
       targetResolver: runnerBrowsers,
+      media: {
+        verifyUplinkTicket: (ticket) => runnerAuthenticator.verifyMediaUplinkTicket(ticket),
+        isUplinkCurrent: (claims) => {
+          const live = browserRelay.stream(claims.runnerId);
+          return (
+            live !== null &&
+            live.fence.auxiliaryStreamId === claims.auxiliaryStreamId &&
+            live.fence.connectionId === claims.connectionId &&
+            live.fence.bootId === claims.bootId &&
+            live.fence.connectionGeneration === claims.connectionGeneration
+          );
+        },
+        onLog: (event, fields) => app.log.info(fields ?? {}, event),
+      },
     });
+    const mediaHub = browser.media;
     closeBrowserSession = (sessionId) => browser.closeAuthSession(sessionId);
     let reportBrowserSignInError: (error: unknown) => void = () => undefined;
     let onSessionRequestClosed: AgentSessionService["requestClosed"] | undefined;
@@ -2498,10 +2518,6 @@ export async function createHostRuntime(
     let firingInterrupts: FiringInterruptLoop | undefined;
     const registeringRunners = new Set<string>();
     const catalogResetCompleted = new Set<string>();
-    const runnerAuthenticator = new RunnerAuthenticator({
-      issuancePrivateKey: keys.privateKey,
-      store,
-    });
     displayStreams = new DisplayStreamHub({
       onState: (runnerId, streamId, state) =>
         app.log.info({ runnerId, streamId, ...state }, "Phone display state changed"),
@@ -2511,26 +2527,6 @@ export async function createHostRuntime(
       computerUse,
       computerViews,
     });
-    const mediaHub = new MediaHub({
-      authorizeViewer: (input) => browser.authorizeMediaViewer(input),
-      startProducer: (request) => browser.startMediaStream(request),
-      stopProducer: (request) => browser.stopMediaStream(request),
-      verifyUplinkTicket: (ticket) => runnerAuthenticator.verifyMediaUplinkTicket(ticket),
-      isUplinkCurrent: (claims) => {
-        const live = browserRelay.stream(claims.runnerId);
-        return (
-          live !== null &&
-          live.fence.auxiliaryStreamId === claims.auxiliaryStreamId &&
-          live.fence.connectionId === claims.connectionId &&
-          live.fence.bootId === claims.bootId &&
-          live.fence.connectionGeneration === claims.connectionGeneration
-        );
-      },
-      onPoster: ({ surfaceId, documentId, payload }) =>
-        browser.keepTabPoster(surfaceId, documentId, payload),
-      onLog: (event, fields) => app.log.info(fields ?? {}, event),
-    });
-    browser.setMediaHub(mediaHub);
     // The browser and messaging computers a Deployment supervises are
     // enrolled the same way any other machine is; the operator
     // minted their one-use tokens ahead of starting them.

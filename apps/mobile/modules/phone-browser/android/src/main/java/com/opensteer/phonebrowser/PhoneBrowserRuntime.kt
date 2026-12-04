@@ -44,7 +44,8 @@ internal class PhoneBrowserRuntime(
     "sharedControl" to false, "agentActions" to false, "cdpBoundary" to false, "fileStaging" to false)
   private val services = PhoneBrowserServices(gate, connection::browser,
     { handle -> profiles().manifest.byHandle(handle).binding.fields() },
-    { artifact -> foreground && artifact.isCurrent() }, capture::completed)
+    { artifact -> foreground && artifact.isCurrent() })
+  val media = BrowserMedia(pool, capture) { services.mediaUplink() }
   private val endpoint = object : PhoneBrowserEndpoint {
     override fun qualification(deploymentId: String, runnerId: String): JsonObject = nativeJson(
       if (this@PhoneBrowserRuntime.deploymentId == deploymentId && this@PhoneBrowserRuntime.runnerId == runnerId) qualified
@@ -82,15 +83,16 @@ internal class PhoneBrowserRuntime(
     PhoneBrowserPool.current = pool
     context.registerComponentCallbacks(this)
     pool.onConstruct = { tab, view -> chrome.install(tab, view); downloads.install(tab, view) }
-    pool.onSuspended = { tab -> tab.frameRevisions.clear(); chrome.suspend(tab); capture.retire(tab); cdp.retire(tab); input.retire(tab) }
-    pool.onDocumentRetired = { tab -> chrome.retire(tab); capture.invalidate(tab) }
+    pool.onSuspended = { tab -> chrome.suspend(tab); cdp.retire(tab); input.retire(tab) }
+    pool.onDocumentRetired = { tab -> chrome.retire(tab) }
     pool.onTabRemoved = { tab ->
+      media.removed(tab)
       downloads.retire(tab)
       val profiles = BrowserStartup.profiles
       if (profiles != null && profiles.guestActive(tab.storeHandle) && pool.tabs.values.none { it.storeHandle == tab.storeHandle }) profiles.endGuest(tab.storeHandle, ::closeProfile)
     }
-    pool.onCommitted = { capture.committed() }
-    pool.onViewDestroyed = { tab -> chrome.retire(tab); capture.retire(tab); cdp.retire(tab); input.retire(tab) }
+    pool.onChanged = media::changed
+    pool.onViewDestroyed = { tab -> chrome.retire(tab); cdp.retire(tab); input.retire(tab) }
     pool.onEditingContextChanged = { tab -> input.changed(tab) }
     pool.onRendererGone = { tabs -> emit(mapOf("type" to "rendererGone", "epoch" to gate.epoch, "tabs" to tabs.map(pool::ref))) }
     pool.blankCommitted = { tab -> if (cdp.qualified) cdp.mapBlank(tab) }
@@ -204,7 +206,7 @@ internal class PhoneBrowserRuntime(
         if (profile.guest) profiles().adoptGuest(tab.storeHandle, restore.sessionId, input.sessionId)
         tab.sessionId = input.sessionId; tab.allocationEpoch = input.epoch
         tab.generation = (generations[tab.id] ?: tab.generation) + 1; generations[tab.id] = tab.generation
-        tab.frameRevisions.clear(); tab.pendingEvents.clear(); tab.published = false
+        tab.pendingEvents.clear(); tab.published = false
         pool.metadata(tab)
       }
     }
@@ -310,18 +312,18 @@ internal class PhoneBrowserRuntime(
     pool.main.post {
       if (gate.epoch != epoch) return@post
       BrowserDebugging.set(false)
-      capture.stop(); chrome.fence(); cdp.stop(); downloads.stop()
+      media.fence(); chrome.fence(); cdp.stop(); downloads.stop()
       pool.tabs.values.filter { it.creating || !it.published }.map { it.id }.forEach(pool::destroyNow)
       pool.foreground(false)
-      if (foreground) { pool.foreground(true); capture.foreground(true); downloads.foreground(true) }
+      if (foreground) { pool.foreground(true); downloads.foreground(true) }
     }
   }
-  fun stop() { foreground = false; capture.stop(); chrome.stop(); cdp.stop(); downloads.stop() }
+  fun stop() { foreground = false; media.close(); chrome.stop(); cdp.stop(); downloads.stop() }
   fun setForeground(input: ForegroundRecord): CompletableFuture<Unit> {
     pool.ui(input.epoch) {
       foreground = input.active
-      if (!input.active) { capture.stop(); chrome.fence(); cdp.stop(); downloads.stop() }
-      pool.foreground(input.active); capture.foreground(input.active); downloads.foreground(input.active)
+      if (!input.active) { media.fence(); chrome.fence(); cdp.stop(); downloads.stop() }
+      pool.foreground(input.active); downloads.foreground(input.active)
       if (input.active) BrowserStartup.profiles?.flush()
     }
     return if (!input.active && cdp.qualified) cdp.whenDisabled() else CompletableFuture.completedFuture(Unit)

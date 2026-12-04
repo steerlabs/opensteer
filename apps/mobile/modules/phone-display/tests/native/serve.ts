@@ -29,8 +29,6 @@ const fixtureNames = new Set([
   "mac-high.h264",
   "resized.h264",
   "noisy.h264",
-  "red-blue-64x48.jpg",
-  "green-yellow-48x64.jpg",
   "lime-key-128x128.h264",
   "blue-delta-128x128.h264",
 ]);

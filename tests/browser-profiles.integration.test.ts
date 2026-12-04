@@ -434,11 +434,14 @@ run("Browser profiles through a whole deployment", () => {
     await client.activateTab(pageId);
     const release = client.retainBrowserWatch(sessionId, pageId);
     try {
-      await waitFor(async () => client.browserWatchFrames.get(sessionId, pageId) !== null, 10_000);
+      await waitFor(
+        async () => client.browserWatchState(sessionId, pageId).status === "live",
+        10_000,
+      );
       expect(
-        client.browserWatchFrames.get(sessionId, pageId),
-        "owner receives a viewer frame without any grant",
-      ).not.toBeNull();
+        client.browserWatchState(sessionId, pageId),
+        "owner is admitted to watch the page without any grant",
+      ).toMatchObject({ status: "live", error: null });
     } finally {
       release();
     }

@@ -13,7 +13,7 @@ import WebKit
     await stores.recoverErasures()
     try gate.check(input.epoch)
     initialized = true
-    var capabilities: [String: Any] = ["basicInput": 1, "rasterDemand": 1]
+    var capabilities: [String: Any] = ["basicInput": 1]
     if #available(iOS 18.4, *) { capabilities["fileStaging"] = true }
     return ["available": true, "epoch": gate.current, "storageInstanceId": stores.storageInstanceId,
       "capabilities": capabilities, "profiles": stores.inventory(input.deploymentId)]
@@ -39,6 +39,7 @@ import WebKit
 
   func destroy(_ id: String) {
     guard let tab = tabs[id] else { return }
+    media.removed(tab)
     releaseView(id)
     try? state.destroy(id)
     var closed = metadata(tab)
@@ -94,7 +95,6 @@ import WebKit
       if let chooser = tab.chooser, chooser.epoch < epoch { cancelChooser(tab) }
       if tab.inputEpoch < epoch { cancelComposition(tab) }
       if tab.contextEpoch < epoch { tab.contextId = nil }
-      if tab.captureEpoch < epoch { tab.capture.clear() }
       for id in Array(tab.pendingCalls.keys) where (tab.callEpochs[id] ?? -1) < epoch {
         tab.callEpochs.removeValue(forKey: id)
         tab.callOwners.removeValue(forKey: id)

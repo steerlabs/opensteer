@@ -22,7 +22,6 @@ import {
   RunnerToHostMessageSchema,
   StartHostedBrowserBodySchema,
   advertisedRunnerModules,
-  decodeBrowserFrameEnvelope,
   maxHarnessInstancesPerEnvironment,
   maxHarnessModelsPerCatalog,
   runnerEnvironmentIds,
@@ -401,6 +400,18 @@ describe("wire protocol", () => {
         type: "stream.subscribe",
       }).success,
     ).toBe(true);
+    // Pictures travel only over the media link: the control socket names no picture options.
+    for (const legacy of [
+      { type: "stream.subscribe", surfaceId: "page-1", frames: false },
+      { type: "stream.subscribe", surfaceId: "page-1", frameWindow: 1 },
+      { type: "stream.subscribe", surfaceId: "page-1", captureRegion: true },
+      { type: "stream.subscribe", surfaceId: "page-1", video: "h264" },
+      { type: "stream.ack", surfaceId: "page-1", token: randomUUID() },
+      { type: "stream.demand", surfaceId: "page-1", density: 1 },
+      { type: "stream.keyframe", surfaceId: "page-1" },
+      { type: "stream.consumed", surfaceId: "page-1", frameId: 1 },
+    ])
+      expect(BrowserClientMessageSchema.safeParse(legacy).success).toBe(false);
     expect(
       BrowserClientMessageSchema.parse({
         height: 900,
@@ -921,50 +932,6 @@ describe("wire protocol", () => {
     ).toThrow();
   });
 
-  it("decodes and validates browser frame envelopes without copying image bytes", () => {
-    const header = new TextEncoder().encode(
-      JSON.stringify({
-        encoding: "jpeg",
-        frameId: 7,
-        rasterHeight: 720,
-        rasterWidth: 1280,
-        surfaceId: "page-1",
-        viewportHeight: 720,
-        viewportWidth: 1280,
-      }),
-    );
-    const image = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
-    const envelope = new Uint8Array(4 + header.byteLength + image.byteLength);
-    new DataView(envelope.buffer).setUint32(0, header.byteLength, false);
-    envelope.set(header, 4);
-    envelope.set(image, 4 + header.byteLength);
-
-    const decoded = decodeBrowserFrameEnvelope(envelope);
-
-    expect(decoded.header.frameId).toBe(7);
-    expect([...decoded.data]).toEqual([...image]);
-    expect(decoded.data.buffer).toBe(envelope.buffer);
-  });
-
-  it("rejects browser frames whose declared encoding does not match the payload", () => {
-    const header = new TextEncoder().encode(
-      JSON.stringify({
-        encoding: "png",
-        frameId: 1,
-        rasterHeight: 1,
-        rasterWidth: 1,
-        surfaceId: "page-1",
-        viewportHeight: 1,
-        viewportWidth: 1,
-      }),
-    );
-    const envelope = new Uint8Array(4 + header.byteLength + 2);
-    new DataView(envelope.buffer).setUint32(0, header.byteLength, false);
-    envelope.set(header, 4);
-    envelope.set([0xff, 0xd8], 4 + header.byteLength);
-
-    expect(() => decodeBrowserFrameEnvelope(envelope)).toThrow(/encoding/);
-  });
   it("binds a Browser Session to exactly one immutable identity", () => {
     const profileIdentity = {
       kind: "profile-local",

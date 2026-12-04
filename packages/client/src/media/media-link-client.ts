@@ -8,13 +8,17 @@
  * - Unit tests (over any in-memory binary transport)
  *
  * Key properties:
- * - Client-side stream fan-out: multiple local components subscribing to the
- *   same `(sessionId, surfaceId)` (e.g. a viewfinder thumbnail + main viewport)
- *   share ONE Host subscription so detaching one never orphans or cancels the other.
- * - Scopes `have = { epoch, sequence, instanceId }` to the exact Host stream
- *   instance and clears it on `CLOSE`, instance change, or decoder reset.
- * - Automatically resubscribes (without `have`, bounded backoff) on non-terminal
- *   `CLOSE` (`tryAgain`, `slow-viewer`, `producer-lost`, `first-frame-timeout`).
+ * - Client-side stream fan-out: multiple local views of the same
+ *   `(sessionId, surfaceId)` (e.g. a viewfinder thumbnail + main viewport)
+ *   share ONE Host subscription so detaching one never orphans the other.
+ * - Each local view gets one state: `connecting | live | failed(reason)` and
+ *   whether it is stale. A view is stale until a frame received on the current
+ *   Host subscription has been decoded by that view; CONFIG, STATE and posters
+ *   never count, whatever order they arrive in.
+ * - Before its first decoded frame a view asks for a keyframe at 1 s and fails
+ *   with `no-picture` at 6 s if the Host has said nothing. After it, no watchdog.
+ * - Resubscribes with bounded backoff on a `CLOSE` the Host marks `tryAgain`. A view
+ *   joining a failed subscription subscribes it again: remounting a view is its Retry.
  */
 
 import {
@@ -32,7 +36,6 @@ import {
   type MediaFrameHeader,
   type MediaPosterHeader,
   type MediaStreamLifecycleState,
-  type MediaSubscribeHave,
 } from "@opensteer/media";
 
 export interface BinaryMediaTransport {
@@ -51,38 +54,54 @@ export type BinaryMediaTransportFactory = (
   callbacks: BinaryMediaTransportCallbacks,
 ) => BinaryMediaTransport;
 
-export type MediaSubscriptionStatus =
-  "connecting" | "starting" | "live" | "asleep" | "paused" | "unavailable" | "update-required";
+export type MediaViewPhase = "connecting" | "live" | "failed";
+
+/** Everything a view needs to say about its subscription. */
+export interface MediaViewState {
+  readonly phase: MediaViewPhase;
+  /** Why it failed: `no-picture`, `asleep`, `update-required`, or the Host's CLOSE reason. */
+  readonly reason?: string;
+  /** No frame received on this subscription has been decoded yet. */
+  readonly stale: boolean;
+}
 
 export interface MediaSubscriptionCallbacks {
-  onStatus?(status: MediaSubscriptionStatus, reason?: string): void;
-  /** Fired when the Host confirms a delta-resume `SUBSCRIBE.have` is already caught up at `epoch`. */
-  onCaughtUp?(epoch: number): void;
+  onState?(state: MediaViewState): void;
   onConfig?(config: MediaConfigBody): void;
-  onReplayThrough?(replay: { readonly epoch: number; readonly sequence: number }): void;
   onFrame?(header: MediaFrameHeader, payload: Uint8Array): void;
   onPoster?(header: MediaPosterHeader, payload: Uint8Array): void;
-  /** Fired whenever the Host stream closes or opens a new `instanceId` (invalidating prior epoch/sequence cursors). */
-  onStreamReset?(): void;
 }
 
 export interface MediaSubscriptionRequest {
   readonly sessionId: string;
   readonly surfaceId: string;
   readonly mode: "control" | "watch";
-  readonly maxLongSide?: number;
+  /** The long side the view shows now, in device pixels. */
+  readonly viewLongSide: number;
   readonly callbacks: MediaSubscriptionCallbacks;
 }
 
 export interface MediaSubscriptionHandle {
   readonly requestId: string;
   readonly stream: number | null;
-  sendAck(epoch: number, sequence: number): void;
-  requestKeyframe(epoch: number): void;
-  setMaxLongSide(maxLongSide: number): void;
-  /** Clears the cached delta-resume cursor (call whenever the local decoder resets). */
-  clearHave(): void;
+  /** Call at decoder output for a frame `onFrame` delivered: acknowledges it and ends staleness. */
+  decoded(header: MediaFrameHeader): void;
+  /** The decoder lost its reference picture. */
+  requestKeyframe(): void;
+  setViewLongSide(longSide: number): void;
   unsubscribe(): void;
+}
+
+export interface MediaLinkClientOptions {
+  /** The largest picture this device decodes, sent as `SUBSCRIBE.maxLongSide`. */
+  readonly maxLongSide: number;
+  readonly autoReconnect?: boolean;
+}
+
+interface FramePosition {
+  readonly stream: number;
+  readonly epoch: number;
+  readonly sequence: number;
 }
 
 interface LocalSubscriber {
@@ -90,8 +109,18 @@ interface LocalSubscriber {
   readonly channel: SharedStreamChannel;
   readonly mode: "control" | "watch";
   readonly callbacks: MediaSubscriptionCallbacks;
-  maxLongSide: number | undefined;
+  viewLongSide: number;
   lastAck: { readonly epoch: number; readonly sequence: number } | null;
+  /** The first frame handed to this view on the channel's current Host subscription. */
+  firstFrame: FramePosition | null;
+  stale: boolean;
+  /** The 6 s watchdog fired without the Host saying anything. */
+  noPicture: boolean;
+  watchdog: {
+    readonly keyframe: ReturnType<typeof setTimeout>;
+    readonly fail: ReturnType<typeof setTimeout>;
+  } | null;
+  emitted: MediaViewState | null;
   closed: boolean;
 }
 
@@ -102,13 +131,11 @@ interface SharedStreamChannel {
   readonly subscribers: Set<LocalSubscriber>;
   requestId: string;
   stream: number | null;
-  instanceId: string | undefined;
-  have: MediaSubscribeHave | undefined;
-  status: MediaSubscriptionStatus;
+  phase: MediaViewPhase;
   reason: string | undefined;
   lastConfig: MediaConfigBody | null;
   lastPoster: { readonly header: MediaPosterHeader; readonly payload: Uint8Array } | null;
-  lastSentMaxLongSide: number | undefined;
+  lastSentViewLongSide: number | undefined;
   subscribedMode: "control" | "watch" | null;
   resubscribeTimer: ReturnType<typeof setTimeout> | null;
   resubscribeAttempts: number;
@@ -118,16 +145,10 @@ interface SharedStreamChannel {
 
 const reconnectBaseMs = 250;
 const reconnectMaxMs = 4_000;
+const keyframeAfterMs = 1_000;
+const noPictureAfterMs = 6_000;
 const updateRequiredCloseCode = 4010;
-const retryableCloseCode = 1013;
-const retryableCloseReasons = new Set([
-  "slow-viewer",
-  "producer-lost",
-  "uplink-closed",
-  "first-frame-timeout",
-  "producer-start-failed",
-  "invalid-media-record",
-]);
+const updateRequiredReason = "update-required";
 
 function targetKeyOf(sessionId: string, surfaceId: string): string {
   return `${sessionId}:${surfaceId}`;
@@ -141,8 +162,13 @@ function compareEpochSeq(
   return a.sequence - b.sequence;
 }
 
+function hostPhase(state: MediaStreamLifecycleState): MediaViewPhase {
+  return state === "starting" ? "connecting" : state === "live" ? "live" : "failed";
+}
+
 export class MediaLinkClient {
   readonly #connect: BinaryMediaTransportFactory;
+  readonly #maxLongSide: number;
   readonly #autoReconnect: boolean;
   readonly #channelsByTarget = new Map<string, SharedStreamChannel>();
   readonly #channelsByRequest = new Map<string, SharedStreamChannel>();
@@ -156,11 +182,9 @@ export class MediaLinkClient {
   #disposed = false;
   #updateRequired = false;
 
-  constructor(
-    connect: BinaryMediaTransportFactory,
-    options: { readonly autoReconnect?: boolean } = {},
-  ) {
+  constructor(connect: BinaryMediaTransportFactory, options: MediaLinkClientOptions) {
     this.#connect = connect;
+    this.#maxLongSide = Math.round(options.maxLongSide);
     this.#autoReconnect = options.autoReconnect ?? true;
   }
 
@@ -177,7 +201,6 @@ export class MediaLinkClient {
       throw new Error("MediaLinkClient is disposed.");
     }
     const targetKey = targetKeyOf(request.sessionId, request.surfaceId);
-    const localId = `sub_${this.#nextId++}`;
     let channel = this.#channelsByTarget.get(targetKey);
     const createdChannel = !channel;
 
@@ -190,13 +213,11 @@ export class MediaLinkClient {
         subscribers: new Set(),
         requestId,
         stream: null,
-        instanceId: undefined,
-        have: undefined,
-        status: this.#updateRequired ? "update-required" : this.#paused ? "paused" : "connecting",
-        reason: undefined,
+        phase: this.#updateRequired ? "failed" : "connecting",
+        reason: this.#updateRequired ? updateRequiredReason : undefined,
         lastConfig: null,
         lastPoster: null,
-        lastSentMaxLongSide: undefined,
+        lastSentViewLongSide: undefined,
         subscribedMode: null,
         resubscribeTimer: null,
         resubscribeAttempts: 0,
@@ -208,47 +229,39 @@ export class MediaLinkClient {
     }
 
     const local: LocalSubscriber = {
-      id: localId,
+      id: `sub_${this.#nextId++}`,
       channel,
       mode: request.mode,
       callbacks: request.callbacks,
-      maxLongSide: request.maxLongSide,
+      viewLongSide: Math.round(request.viewLongSide),
       lastAck: null,
+      firstFrame: null,
+      stale: true,
+      noPicture: false,
+      watchdog: null,
+      emitted: null,
       closed: false,
     };
     channel.subscribers.add(local);
+    this.#publish(local);
+    this.#syncWatchdog(local);
 
-    // Emit current channel state immediately to the newly attached local subscriber.
-    local.callbacks.onStatus?.(channel.status, channel.reason);
     if (!createdChannel) {
       if (channel.lastConfig) local.callbacks.onConfig?.(channel.lastConfig);
       if (channel.lastPoster) {
         local.callbacks.onPoster?.(channel.lastPoster.header, channel.lastPoster.payload);
       }
-      const nextMode = this.#effectiveMode(channel);
-      const modeChanged = channel.subscribedMode !== null && nextMode !== channel.subscribedMode;
-      const needsReplayForJoiner = channel.stream === null && channel.have !== undefined;
-      if (
-        (modeChanged || needsReplayForJoiner) &&
-        !this.#updateRequired &&
-        !this.#paused &&
-        this.#transport?.readyState === "open"
-      ) {
-        this.#resubscribeInPlace(channel, false);
+      const modeChanged =
+        channel.subscribedMode !== null && this.#effectiveMode(channel) !== channel.subscribedMode;
+      if (channel.phase === "failed" && !this.#updateRequired) {
+        this.#retry(channel);
+      } else if (modeChanged && this.#canSend()) {
+        this.#resubscribeInPlace(channel);
       } else {
-        if (channel.stream === null) {
-          // A fresh listener joined while connecting/reconnecting: clear `have` so the
-          // upcoming SUBSCRIBE replays CONFIG + keyframe/GOP instead of resuming caught-up.
-          channel.have = undefined;
-        }
         this.#syncChannelRate(channel);
-        // If a second canvas joins an already-live stream, request an IDR so it paints immediately.
-        if (
-          channel.stream !== null &&
-          channel.status === "live" &&
-          this.#transport?.readyState === "open"
-        ) {
-          this.#transport.send(encodeKeyReqRecord(channel.stream, channel.lastConfig?.epoch ?? 0));
+        // The joining view has no reference picture: one keyframe paints it.
+        if (channel.stream !== null && channel.phase === "live" && this.#canSend()) {
+          this.#transport!.send(encodeKeyReqRecord(channel.stream, channel.lastConfig?.epoch ?? 0));
         }
       }
     } else if (!this.#updateRequired && !this.#paused) {
@@ -259,56 +272,45 @@ export class MediaLinkClient {
     }
 
     return {
-      requestId: localId,
+      requestId: local.id,
       get stream() {
         return channel.stream;
       },
-      sendAck: (epoch, sequence) => {
-        if (local.closed || channel.stream === null || this.#transport?.readyState !== "open")
-          return;
-        local.lastAck = { epoch, sequence };
-        this.#flushChannelAck(channel, epoch, sequence);
+      decoded: (header) => {
+        if (local.closed || !this.#onCurrentSubscription(local, header)) return;
+        if (local.stale) {
+          local.stale = false;
+          local.noPicture = false;
+          this.#syncWatchdog(local);
+          this.#publish(local);
+        }
+        local.lastAck = { epoch: header.epoch, sequence: header.sequence };
+        this.#flushChannelAck(channel);
       },
-      requestKeyframe: (epoch) => {
-        if (local.closed || channel.stream === null || this.#transport?.readyState !== "open")
-          return;
-        this.#transport.send(encodeKeyReqRecord(channel.stream, epoch));
+      requestKeyframe: () => {
+        if (local.closed || channel.stream === null || !this.#canSend()) return;
+        this.#transport!.send(encodeKeyReqRecord(channel.stream, channel.lastConfig?.epoch ?? 0));
       },
-      setMaxLongSide: (maxLongSide) => {
-        if (local.closed || maxLongSide <= 0) return;
-        local.maxLongSide = Math.round(maxLongSide);
+      setViewLongSide: (longSide) => {
+        if (local.closed || longSide <= 0) return;
+        local.viewLongSide = Math.round(longSide);
         this.#syncChannelRate(channel);
-      },
-      clearHave: () => {
-        channel.have = undefined;
       },
       unsubscribe: () => {
         if (local.closed) return;
         local.closed = true;
+        this.#disarmWatchdog(local);
         channel.subscribers.delete(local);
         if (channel.subscribers.size > 0) {
-          const nextMode = this.#effectiveMode(channel);
           const modeChanged =
-            channel.subscribedMode !== null && nextMode !== channel.subscribedMode;
-          if (
-            modeChanged &&
-            !this.#updateRequired &&
-            !this.#paused &&
-            this.#transport?.readyState === "open"
-          ) {
-            this.#resubscribeInPlace(channel, true);
+            channel.subscribedMode !== null &&
+            this.#effectiveMode(channel) !== channel.subscribedMode;
+          if (modeChanged && this.#canSend()) {
+            this.#resubscribeInPlace(channel);
           } else {
             this.#syncChannelRate(channel);
-          }
-          // Flush any pending ACK held back by the departed subscriber.
-          let latest: { epoch: number; sequence: number } | null = null;
-          for (const remaining of channel.subscribers) {
-            if (remaining.lastAck && (!latest || compareEpochSeq(remaining.lastAck, latest) < 0)) {
-              latest = remaining.lastAck;
-            }
-          }
-          if (latest && channel.stream !== null && this.#transport?.readyState === "open") {
-            this.#transport.send(encodeAckRecord(channel.stream, latest.epoch, latest.sequence));
+            // Release any acknowledgement the departed view was holding back.
+            this.#flushChannelAck(channel);
           }
           return;
         }
@@ -318,23 +320,16 @@ export class MediaLinkClient {
         this.#clearResubscribeTimer(channel);
         this.#channelsByTarget.delete(channel.targetKey);
         this.#channelsByRequest.delete(channel.requestId);
-        if (channel.stream !== null) {
-          this.#channelsByStream.delete(channel.stream);
-          if (this.#transport?.readyState === "open") {
-            this.#transport.send(
-              encodeControlRecord({
-                type: MediaRecordType.UNSUBSCRIBE,
-                stream: channel.stream,
-                body: { stream: channel.stream, requestId: channel.requestId },
-              }),
-            );
-          }
-        } else if (this.#transport?.readyState === "open") {
+        if (channel.stream !== null) this.#channelsByStream.delete(channel.stream);
+        if (this.#transport?.readyState === "open") {
           this.#transport.send(
             encodeControlRecord({
               type: MediaRecordType.UNSUBSCRIBE,
-              stream: 0,
-              body: { requestId: channel.requestId },
+              stream: channel.stream ?? 0,
+              body: {
+                ...(channel.stream !== null ? { stream: channel.stream } : {}),
+                requestId: channel.requestId,
+              },
             }),
           );
         }
@@ -345,31 +340,25 @@ export class MediaLinkClient {
     };
   }
 
-  /** Suspends all active streams (e.g. app backgrounded past grace), preserving `have` cursors. */
+  /** Suspends all streams (e.g. app backgrounded past grace): every Host subscription ends. */
   pause(): void {
     if (this.#disposed || this.#paused) return;
     this.#paused = true;
     for (const ch of this.#channelsByTarget.values()) {
       this.#clearResubscribeTimer(ch);
-      ch.stream = null;
-      ch.subscribedMode = null;
-      ch.subscribedOnTransport = null;
-      if (ch.status !== "asleep" && ch.status !== "update-required") {
-        this.#setStatus(ch, "paused");
-      }
+      this.#endHostSubscription(ch);
+      if (!this.#updateRequired) this.#setPhase(ch, "connecting");
     }
     this.#disconnectIdle();
   }
 
-  /** Resumes suspended streams immediately. */
+  /** Resumes suspended streams immediately; each view asks for its picture again. */
   resume(): void {
     if (this.#disposed || !this.#paused) return;
     this.#paused = false;
     if (this.#updateRequired || this.#channelsByTarget.size === 0) return;
     for (const ch of this.#channelsByTarget.values()) {
-      if (ch.status === "paused") {
-        this.#setStatus(ch, "connecting");
-      }
+      for (const sub of ch.subscribers) this.#syncWatchdog(sub);
     }
     this.#reconnectAttempts = 0;
     this.#ensureConnected();
@@ -389,12 +378,8 @@ export class MediaLinkClient {
     this.#channelsByStream.clear();
     for (const ch of this.#channelsByTarget.values()) {
       this.#clearResubscribeTimer(ch);
-      ch.stream = null;
-      ch.subscribedMode = null;
-      ch.subscribedOnTransport = null;
-      if (ch.status !== "asleep") {
-        this.#setStatus(ch, "connecting");
-      }
+      this.#endHostSubscription(ch);
+      this.#setPhase(ch, "connecting");
     }
     this.#ensureConnected();
   }
@@ -432,12 +417,28 @@ export class MediaLinkClient {
     for (const ch of this.#channelsByTarget.values()) {
       ch.closed = true;
       this.#clearResubscribeTimer(ch);
-      for (const s of ch.subscribers) s.closed = true;
+      for (const s of ch.subscribers) {
+        s.closed = true;
+        this.#disarmWatchdog(s);
+      }
       ch.subscribers.clear();
     }
     this.#channelsByTarget.clear();
     this.#channelsByRequest.clear();
     this.#channelsByStream.clear();
+  }
+
+  /** Asks the Host again for a subscription it reported failed. */
+  #retry(ch: SharedStreamChannel): void {
+    for (const sub of ch.subscribers) sub.noPicture = false;
+    this.#setPhase(ch, "connecting");
+    if (this.#paused) return;
+    if (this.#canSend()) this.#resubscribeInPlace(ch);
+    else this.#ensureConnected();
+  }
+
+  #canSend(): boolean {
+    return !this.#updateRequired && !this.#paused && this.#transport?.readyState === "open";
   }
 
   #ensureConnected(): void {
@@ -462,24 +463,13 @@ export class MediaLinkClient {
         this.#transport = null;
         this.#channelsByStream.clear();
         if (code === updateRequiredCloseCode) {
-          this.#updateRequired = true;
-          for (const ch of this.#channelsByTarget.values()) {
-            this.#clearResubscribeTimer(ch);
-            ch.stream = null;
-            ch.subscribedMode = null;
-            ch.subscribedOnTransport = null;
-            this.#setStatus(ch, "update-required", "Update required for media streaming.");
-          }
+          this.#requireUpdate();
           return;
         }
         for (const ch of this.#channelsByTarget.values()) {
           this.#clearResubscribeTimer(ch);
-          ch.stream = null;
-          ch.subscribedMode = null;
-          ch.subscribedOnTransport = null;
-          if (ch.status !== "asleep") {
-            this.#setStatus(ch, "connecting");
-          }
+          this.#endHostSubscription(ch);
+          this.#setPhase(ch, "connecting");
         }
         if (
           !this.#disposed &&
@@ -494,14 +484,25 @@ export class MediaLinkClient {
     this.#transport = transport;
   }
 
+  #requireUpdate(): void {
+    this.#updateRequired = true;
+    for (const ch of this.#channelsByTarget.values()) {
+      this.#clearResubscribeTimer(ch);
+      this.#endHostSubscription(ch);
+      this.#setPhase(ch, "failed", updateRequiredReason);
+    }
+  }
+
   #onMessage(raw: Uint8Array): void {
     let peek: ReturnType<typeof peekMediaRecord>;
     try {
       peek = peekMediaRecord(raw);
     } catch (error) {
       if (error instanceof MediaWireVersionError) {
-        this.#updateRequired = true;
         this.#transport?.close(updateRequiredCloseCode, "Unsupported media wire version");
+        this.#transport = null;
+        this.#channelsByStream.clear();
+        this.#requireUpdate();
       }
       return;
     }
@@ -511,14 +512,15 @@ export class MediaLinkClient {
       const ch = this.#channelsByStream.get(peek.stream);
       if (!ch || ch.closed) return;
       const header = readFrameHeader(raw);
-      ch.have = {
-        epoch: header.epoch,
-        sequence: header.sequence,
-        ...(ch.instanceId !== undefined ? { instanceId: ch.instanceId } : {}),
-      };
       const payload = raw.subarray(40);
       for (const sub of ch.subscribers) {
-        if (!sub.closed) sub.callbacks.onFrame?.(header, payload);
+        if (sub.closed) continue;
+        sub.firstFrame ??= {
+          stream: header.stream,
+          epoch: header.epoch,
+          sequence: header.sequence,
+        };
+        sub.callbacks.onFrame?.(header, payload);
       }
       return;
     }
@@ -545,25 +547,11 @@ export class MediaLinkClient {
         if (ch.stream !== null && ch.stream !== record.stream) {
           this.#channelsByStream.delete(ch.stream);
         }
-        // If stream instance changed, invalidate any stale `have` cursor from prior instance
-        // and notify subscribers so decoder-side dedupe cursors do not drop a fresh stream's frames.
-        const instanceChanged =
-          record.body.instanceId !== undefined &&
-          ch.instanceId !== undefined &&
-          record.body.instanceId !== ch.instanceId;
-        if (instanceChanged) {
-          ch.have = undefined;
-          ch.lastConfig = null;
-        }
-        ch.instanceId = record.body.instanceId;
+        // Everything after OPEN belongs to this Host subscription; nothing before it counts.
+        this.#markStale(ch);
         ch.stream = record.stream;
         ch.resubscribeAttempts = 0;
         this.#channelsByStream.set(record.stream, ch);
-        if (instanceChanged) {
-          for (const sub of ch.subscribers) {
-            if (!sub.closed) sub.callbacks.onStreamReset?.();
-          }
-        }
         return;
       }
       case MediaRecordType.CONFIG: {
@@ -578,20 +566,12 @@ export class MediaLinkClient {
       case MediaRecordType.STATE: {
         const ch = this.#channelsByStream.get(record.stream);
         if (!ch || ch.closed) return;
-        this.#setStatus(ch, mapLifecycleState(record.body.state), record.body.reason);
-        if (record.body.state === "live" && record.body.caughtUp === true) {
-          for (const sub of ch.subscribers) {
-            if (!sub.closed) sub.callbacks.onCaughtUp?.(record.body.epoch);
-          }
-        }
-        return;
-      }
-      case MediaRecordType.REPLAY_THROUGH: {
-        const ch = this.#channelsByStream.get(record.stream);
-        if (!ch || ch.closed) return;
-        for (const sub of ch.subscribers) {
-          if (!sub.closed) sub.callbacks.onReplayThrough?.(record.body);
-        }
+        const phase = hostPhase(record.body.state);
+        this.#setPhase(
+          ch,
+          phase,
+          phase === "failed" ? (record.body.reason ?? record.body.state) : undefined,
+        );
         return;
       }
       case MediaRecordType.CLOSE: {
@@ -602,35 +582,127 @@ export class MediaLinkClient {
               ? this.#channelsByRequest.get(record.body.requestId)
               : undefined;
         if (!ch || ch.closed) return;
-        if (ch.stream !== null) {
-          this.#channelsByStream.delete(ch.stream);
-        }
-        ch.stream = null;
-        ch.have = undefined;
-        ch.instanceId = undefined;
+        this.#endHostSubscription(ch);
         ch.lastConfig = null;
-        ch.subscribedMode = null;
-        ch.subscribedOnTransport = null;
-        for (const sub of ch.subscribers) {
-          if (!sub.closed) sub.callbacks.onStreamReset?.();
-        }
-
-        const retryable =
-          record.body.tryAgain === true ||
-          record.body.code === retryableCloseCode ||
-          (record.body.reason !== undefined && retryableCloseReasons.has(record.body.reason));
-
-        if (retryable && !this.#paused && !this.#disposed && !this.#updateRequired) {
-          this.#setStatus(ch, "connecting", record.body.reason);
+        if (record.body.tryAgain === true && !this.#paused && !this.#disposed) {
+          this.#setPhase(ch, "connecting");
           this.#scheduleResubscribe(ch);
         } else {
-          this.#setStatus(ch, "unavailable", record.body.reason);
+          this.#setPhase(ch, "failed", record.body.reason ?? "closed");
         }
         return;
       }
       default:
         return;
     }
+  }
+
+  /** The channel's Host subscription ended: it subscribes again before it shows anything new. */
+  #endHostSubscription(ch: SharedStreamChannel): void {
+    if (ch.stream !== null && this.#channelsByStream.get(ch.stream) === ch) {
+      this.#channelsByStream.delete(ch.stream);
+    }
+    ch.stream = null;
+    ch.subscribedMode = null;
+    ch.subscribedOnTransport = null;
+    this.#markStale(ch);
+  }
+
+  /** A Host subscription began or ended: every view is stale until it decodes one of its frames. */
+  #markStale(ch: SharedStreamChannel): void {
+    for (const sub of ch.subscribers) {
+      sub.firstFrame = null;
+      sub.lastAck = null;
+      if (!sub.stale) {
+        sub.stale = true;
+        this.#syncWatchdog(sub);
+        this.#publish(sub);
+      }
+    }
+  }
+
+  /** Whether `header` was received on the view's current Host subscription. */
+  #onCurrentSubscription(sub: LocalSubscriber, header: MediaFrameHeader): boolean {
+    const first = sub.firstFrame;
+    return (
+      first !== null &&
+      header.stream === first.stream &&
+      header.stream === sub.channel.stream &&
+      compareEpochSeq(header, first) >= 0
+    );
+  }
+
+  #setPhase(ch: SharedStreamChannel, phase: MediaViewPhase, reason?: string): void {
+    const recovered = ch.phase === "failed" && phase !== "failed";
+    ch.phase = phase;
+    ch.reason = phase === "failed" ? reason : undefined;
+    for (const sub of ch.subscribers) {
+      // Once the Host has spoken again after a failure, the 6 s watchdog starts afresh.
+      if (recovered) sub.noPicture = false;
+      this.#syncWatchdog(sub);
+      this.#publish(sub);
+    }
+  }
+
+  #viewState(sub: LocalSubscriber): MediaViewState {
+    const { channel } = sub;
+    if (channel.phase === "failed") {
+      return { phase: "failed", reason: channel.reason ?? "failed", stale: sub.stale };
+    }
+    if (sub.noPicture) return { phase: "failed", reason: "no-picture", stale: sub.stale };
+    return { phase: channel.phase, stale: sub.stale };
+  }
+
+  #publish(sub: LocalSubscriber): void {
+    if (sub.closed) return;
+    const next = this.#viewState(sub);
+    const last = sub.emitted;
+    if (
+      last &&
+      last.phase === next.phase &&
+      last.reason === next.reason &&
+      last.stale === next.stale
+    ) {
+      return;
+    }
+    sub.emitted = next;
+    sub.callbacks.onState?.(next);
+  }
+
+  /** Runs the first-picture watchdog only while a view is stale and the Host has not said it failed. */
+  #syncWatchdog(sub: LocalSubscriber): void {
+    const wanted =
+      !sub.closed &&
+      !this.#disposed &&
+      !this.#paused &&
+      sub.stale &&
+      !sub.noPicture &&
+      sub.channel.phase !== "failed";
+    if (!wanted) {
+      this.#disarmWatchdog(sub);
+      return;
+    }
+    if (sub.watchdog) return;
+    sub.watchdog = {
+      keyframe: setTimeout(() => {
+        const ch = sub.channel;
+        if (ch.stream !== null && this.#canSend()) {
+          this.#transport!.send(encodeKeyReqRecord(ch.stream, ch.lastConfig?.epoch ?? 0));
+        }
+      }, keyframeAfterMs),
+      fail: setTimeout(() => {
+        sub.watchdog = null;
+        sub.noPicture = true;
+        this.#publish(sub);
+      }, noPictureAfterMs),
+    };
+  }
+
+  #disarmWatchdog(sub: LocalSubscriber): void {
+    if (!sub.watchdog) return;
+    clearTimeout(sub.watchdog.keyframe);
+    clearTimeout(sub.watchdog.fail);
+    sub.watchdog = null;
   }
 
   #effectiveMode(ch: SharedStreamChannel): "control" | "watch" {
@@ -640,68 +712,49 @@ export class MediaLinkClient {
     return "watch";
   }
 
-  #effectiveMaxLongSide(ch: SharedStreamChannel): number | undefined {
+  #effectiveViewLongSide(ch: SharedStreamChannel): number {
     const subs = [...ch.subscribers];
     const controls = subs.filter((s) => s.mode === "control");
     const drivers = controls.length > 0 ? controls : subs;
-    let best: number | undefined;
-    for (const s of drivers) {
-      if (s.maxLongSide !== undefined && (best === undefined || s.maxLongSide > best)) {
-        best = s.maxLongSide;
-      }
-    }
-    return best;
+    return Math.max(...drivers.map((s) => s.viewLongSide));
   }
 
   #syncChannelRate(ch: SharedStreamChannel): void {
-    const next = this.#effectiveMaxLongSide(ch);
-    if (next === undefined || next === ch.lastSentMaxLongSide) return;
-    ch.lastSentMaxLongSide = next;
-    if (ch.stream !== null && this.#transport?.readyState === "open") {
-      this.#transport.send(
-        encodeRateRecord({
-          stream: ch.stream,
-          maxBitrateBps: 0,
-          maxFps: 0,
-          maxLongSide: next,
-        }),
+    const next = this.#effectiveViewLongSide(ch);
+    if (next === ch.lastSentViewLongSide) return;
+    ch.lastSentViewLongSide = next;
+    if (ch.stream !== null && this.#canSend()) {
+      this.#transport!.send(
+        encodeRateRecord({ stream: ch.stream, maxBitrateBps: 0, maxFps: 0, maxLongSide: next }),
       );
     }
   }
 
-  #flushChannelAck(ch: SharedStreamChannel, epoch: number, sequence: number): void {
-    if (ch.stream === null || this.#transport?.readyState !== "open") return;
-    if (ch.subscribers.size <= 1) {
-      this.#transport.send(encodeAckRecord(ch.stream, epoch, sequence));
-      return;
-    }
-    // With multiple local subscribers on one stream, ACK the minimum across subscribers
-    // that have acked so a fast thumbnail never outruns the main viewport.
-    let minAck: { epoch: number; sequence: number } = { epoch, sequence };
+  /** ACKs the oldest picture any view has decoded, so a fast thumbnail never outruns the viewport. */
+  #flushChannelAck(ch: SharedStreamChannel): void {
+    if (ch.stream === null || !this.#canSend()) return;
+    let minAck: { epoch: number; sequence: number } | null = null;
     for (const s of ch.subscribers) {
-      if (s.lastAck && compareEpochSeq(s.lastAck, minAck) < 0) {
-        minAck = s.lastAck;
-      }
+      if (s.lastAck && (!minAck || compareEpochSeq(s.lastAck, minAck) < 0)) minAck = s.lastAck;
     }
-    this.#transport.send(encodeAckRecord(ch.stream, minAck.epoch, minAck.sequence));
+    if (minAck) this.#transport!.send(encodeAckRecord(ch.stream, minAck.epoch, minAck.sequence));
   }
 
-  #resubscribeInPlace(ch: SharedStreamChannel, includeHave: boolean): void {
-    if (!this.#transport || this.#transport.readyState !== "open") return;
+  #resubscribeInPlace(ch: SharedStreamChannel): void {
     this.#clearResubscribeTimer(ch);
     this.#channelsByRequest.delete(ch.requestId);
     ch.requestId = `req_${this.#nextId++}`;
     this.#channelsByRequest.set(ch.requestId, ch);
-    this.#sendSubscribe(ch, includeHave);
+    this.#sendSubscribe(ch);
   }
 
-  #sendSubscribe(ch: SharedStreamChannel, includeHave = true): void {
+  #sendSubscribe(ch: SharedStreamChannel): void {
     if (!this.#transport || this.#transport.readyState !== "open") return;
     ch.subscribedOnTransport = this.#transport;
     const mode = this.#effectiveMode(ch);
     ch.subscribedMode = mode;
-    const maxLongSide = this.#effectiveMaxLongSide(ch);
-    ch.lastSentMaxLongSide = maxLongSide;
+    const viewLongSide = this.#effectiveViewLongSide(ch);
+    ch.lastSentViewLongSide = viewLongSide;
     this.#transport.send(
       encodeControlRecord({
         type: MediaRecordType.SUBSCRIBE,
@@ -711,8 +764,8 @@ export class MediaLinkClient {
           sessionId: ch.sessionId,
           surfaceId: ch.surfaceId,
           mode,
-          ...(includeHave && ch.have ? { have: ch.have } : {}),
-          ...(maxLongSide !== undefined ? { maxLongSide } : {}),
+          maxLongSide: this.#maxLongSide,
+          viewLongSide,
         },
       }),
     );
@@ -728,11 +781,8 @@ export class MediaLinkClient {
     ch.resubscribeTimer = setTimeout(() => {
       ch.resubscribeTimer = null;
       if (ch.closed || this.#disposed || this.#paused || this.#updateRequired) return;
-      this.#channelsByRequest.delete(ch.requestId);
-      ch.requestId = `req_${this.#nextId++}`;
-      this.#channelsByRequest.set(ch.requestId, ch);
       if (this.#transport?.readyState === "open") {
-        this.#sendSubscribe(ch);
+        this.#resubscribeInPlace(ch);
       } else {
         this.#ensureConnected();
       }
@@ -743,15 +793,6 @@ export class MediaLinkClient {
     if (ch.resubscribeTimer !== null) {
       clearTimeout(ch.resubscribeTimer);
       ch.resubscribeTimer = null;
-    }
-  }
-
-  #setStatus(ch: SharedStreamChannel, status: MediaSubscriptionStatus, reason?: string): void {
-    if (ch.status === status && ch.reason === reason && reason === undefined) return;
-    ch.status = status;
-    ch.reason = reason;
-    for (const sub of ch.subscribers) {
-      if (!sub.closed) sub.callbacks.onStatus?.(status, reason);
     }
   }
 
@@ -778,21 +819,5 @@ export class MediaLinkClient {
         this.#ensureConnected();
       }
     }, delay);
-  }
-}
-
-function mapLifecycleState(state: MediaStreamLifecycleState): MediaSubscriptionStatus {
-  switch (state) {
-    case "starting":
-      return "starting";
-    case "live":
-      return "live";
-    case "asleep":
-      return "asleep";
-    case "paused":
-      return "paused";
-    case "stopped":
-    case "failed":
-      return "unavailable";
   }
 }

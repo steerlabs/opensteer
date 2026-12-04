@@ -374,18 +374,17 @@ describe("safe client issues", () => {
     },
   );
 
-  it("words a cloud-tab typing overload stop as a single standalone sentence", () => {
+  it.each([
+    ["browser-input-overload", "Not sent. The page isn't responding."],
+    ["browser-tab-closed", "Not sent. This tab is closed."],
+  ])("words a refused input to the page (%s)", (reason, title) => {
     expect(
       presentClientIssue({
         code: "rejected",
         action: "send that to the page",
         done: "sent",
-        reason: "browser-typing-overload",
+        reason,
       }),
-    ).toEqual({
-      title: "Typing stopped. Some of it may not have arrived: check the text.",
-      detail: null,
-      action: null,
-    });
+    ).toEqual({ title, detail: null, action: null });
   });
 });

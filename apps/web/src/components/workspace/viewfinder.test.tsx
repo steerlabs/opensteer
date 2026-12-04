@@ -5,11 +5,15 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createId, TabIdSchema, PlaceEnteredEventViewSchema } from "@opensteer/core";
 import type { TabViewer } from "@opensteer/protocol";
 import {
-  rememberBrowserLastPicture,
+  type BrowserFrameView,
+  type BrowserWatchState,
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
 import { RunPlaceStore } from "@opensteer/client/host";
+import { BrowserSurfaceIdSchema } from "@opensteer/protocol";
+import { registerBrowserPictureSource } from "../browser/browser-picture.js";
+import { controlledPictures, scriptedPictures } from "../browser/picture-source.test-support.js";
 import { tabFixture, tabStoreFixture } from "@opensteer/client/test-support";
 import { LivePlace } from "./viewfinder.js";
 import { useRunPlacePicture } from "@opensteer/client/react";
@@ -41,17 +45,14 @@ vi.mock("./workspace-context.js", () => ({
   }),
 }));
 vi.mock("./agent-cursors.js", () => ({ AgentCursors: () => null }));
-vi.mock("../browser/browser-presenter.js", () => ({
-  attachBrowserCanvas: () => () => {},
-  drawnBrowserFrame: () => null,
-  browserPicturePresentedEvent: "test-picture",
-}));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: ReturnType<typeof createRoot> | undefined;
 afterEach(async () => {
   await act(async () => root?.unmount());
   root = undefined;
   document.body.replaceChildren();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 const threadId = createId("thread"),
   runId = createId("run");
@@ -96,7 +97,7 @@ it("keeps the card and its watch lease through Request waits, reconnects and rep
   });
   const release = vi.fn(),
     retain = vi.fn(() => release);
-  const watchState = { status: "unavailable", frame: null, error: null };
+  const watchState = { status: "unavailable", error: null };
   const noActivity: never[] = [];
   const client = {
     getSnapshot: () => snapshot,
@@ -108,15 +109,17 @@ it("keeps the card and its watch lease through Request waits, reconnects and rep
     tabViewer: (tabId: string) => viewers.get(tabId) ?? null,
     runPlace: store.get,
     subscribeRunPlace: store.subscribe,
-    browserWatchFrames: { get: () => null, subscribe: () => () => {} },
-    browserFrames: { get: () => null, subscribe: () => () => {} },
+    browserWatchFrames: { subscribe: () => () => {} },
+    browserFrames: { subscribe: () => () => {} },
     browserWatchState: () => watchState,
     subscribeBrowserWatch: () => () => {},
     retainBrowserWatch: retain,
+    readBrowserTabStill: async () => ({ still: null }),
     // The real store answers the same list until it changes.
     placeActivity: () => noActivity,
     subscribePlaceActivity: () => () => {},
   } as unknown as HostClient;
+  registerBrowserPictureSource(client, scriptedPictures().source);
   const node = document.createElement("div");
   document.body.append(node);
   root = createRoot(node);
@@ -125,7 +128,7 @@ it("keeps the card and its watch lease through Request waits, reconnects and rep
   const canvas = node.querySelector("canvas");
   expect(card).not.toBeNull();
   expect(activateTab).toHaveBeenCalledExactlyOnceWith("page-1");
-  expect(retain).toHaveBeenLastCalledWith(sessionId, "page-1", expect.anything());
+  expect(retain).toHaveBeenLastCalledWith(sessionId, "page-1");
   const leases = retain.mock.calls.length;
   for (const patch of [
     { runQueue: [{ id: runId, threadId, status: "waiting" }] },
@@ -145,7 +148,7 @@ it("keeps the card and its watch lease through Request waits, reconnects and rep
   expect(node.querySelector(".viewfinder")).toBe(card);
   expect(card!.getAttribute("aria-label")).toContain("Page 3");
   expect(node.querySelector("canvas")).not.toBe(canvas);
-  expect(retain).toHaveBeenLastCalledWith(sessionId, "page-2", expect.anything());
+  expect(retain).toHaveBeenLastCalledWith(sessionId, "page-2");
 
   await act(async () => store.accept(entry("4", "window-1", null)));
   expect(node.querySelector(".viewfinder--native")).toBe(card);
@@ -157,7 +160,7 @@ it("keeps the card and its watch lease through Request waits, reconnects and rep
   expect(node.querySelector(".viewfinder")).toBeNull();
 });
 
-it("restores a tab's picture that only the opened page kept", async () => {
+function pageClient(state: "open" | "asleep", watch: BrowserWatchState) {
   const store = new RunPlaceStore();
   store.accept(entry("1", "page-1"));
   const snapshot = {
@@ -165,33 +168,161 @@ it("restores a tab's picture that only the opened page kept", async () => {
     session: "authenticated",
     user: { id: "person" },
     machines: [],
-    tabs: tabStoreFixture(tabs),
+    tabs: tabStoreFixture([
+      tabFixture({ tabId: TabIdSchema.parse("page-1"), state }),
+      ...tabs.slice(1),
+    ]),
     runQueue: [{ id: runId, threadId, status: "running" }],
   } as unknown as HostSnapshot;
-  const frames = () => ({ get: () => null, subscribe: () => () => {}, invalidationKey: () => 1 });
   const noActivity: never[] = [];
+  const watchListeners = new Set<() => void>();
   const client = {
     getSnapshot: () => snapshot,
     subscribe: () => () => {},
     tabViewer: (tabId: string) => ({ kind: "page", sessionId, surfaceId: tabId }),
     runPlace: store.get,
     subscribeRunPlace: store.subscribe,
-    browserWatchFrames: frames(),
-    browserFrames: frames(),
-    browserWatchState: () => ({ status: "connecting", frame: null, error: null }),
-    subscribeBrowserWatch: () => () => {},
+    browserWatchFrames: { subscribe: () => () => {} },
+    browserFrames: { subscribe: () => () => {} },
+    browserWatchState: () => watch,
+    subscribeBrowserWatch: (_sessionId: string, _tabId: string, listener: () => void) => {
+      watchListeners.add(listener);
+      return () => watchListeners.delete(listener);
+    },
     retainBrowserWatch: () => () => {},
+    readBrowserTabStill: async () => ({
+      still: { image: "data:image/jpeg;base64,AAAA", width: 512, height: 320, revision: "r1" },
+    }),
     placeActivity: () => noActivity,
     subscribePlaceActivity: () => () => {},
   } as unknown as HostClient;
-  const surfaceId = TabIdSchema.parse("page-1");
-  rememberBrowserLastPicture(client.browserFrames, sessionId, surfaceId, {
-    data: new Uint8Array([1, 2, 3]),
-    header: { surfaceId, encoding: "jpeg", rasterWidth: 1280, rasterHeight: 800 },
-  } as unknown as Parameters<typeof rememberBrowserLastPicture>[3]);
+  const pictures = scriptedPictures();
+  registerBrowserPictureSource(client, pictures.source);
+  return { client, pictures };
+}
+
+async function render(client: HostClient) {
   const node = document.createElement("div");
   document.body.append(node);
   root = createRoot(node);
   await act(async () => root!.render(<Picture client={client} />));
-  expect(node.querySelector("img")?.getAttribute("src")).toMatch(/^data:image\/jpeg;base64,/u);
+  // The still's read, then its render.
+  await act(async () => {
+    for (let index = 0; index < 6; index++) await Promise.resolve();
+  });
+  return node;
+}
+
+it("shows a sleeping tab's still, counted as a picture from before", async () => {
+  const { client } = pageClient("asleep", { status: "unavailable", error: null });
+  const node = await render(client);
+  expect(node.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA");
+  expect(node.querySelector("canvas")).toBeNull();
+  expect(node.querySelector(".viewfinder--still")).not.toBeNull();
+});
+
+it("draws the live picture at full strength and dims it once it is stale", async () => {
+  // Pictures decode and draw here as in a browser.
+  vi.stubGlobal(
+    "createImageBitmap",
+    vi.fn(async () => ({ close: vi.fn() })),
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    drawImage: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
+  const { client, pictures } = pageClient("open", { status: "live", admitted: true, error: null });
+  const surfaceId = BrowserSurfaceIdSchema.parse("page-1");
+  const frame: BrowserFrameView = {
+    header: {
+      surfaceId,
+      geometryRevision: 1,
+      rasterWidth: 1280,
+      rasterHeight: 800,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+    },
+  };
+  await act(async () => pictures.show(frame, sessionId));
+  const node = await render(client);
+  expect(node.querySelector("canvas")).not.toBeNull();
+  expect(node.querySelector("img")).toBeNull();
+  expect(node.querySelector(".viewfinder--still")).toBeNull();
+  // The subscription lost its picture: the last one stays, dimmed.
+  await act(async () => {
+    pictures.show(null, sessionId);
+    for (let index = 0; index < 6; index++) await Promise.resolve();
+  });
+  expect(node.querySelector(".viewfinder--still")).not.toBeNull();
+  await act(async () => {
+    pictures.show(frame, sessionId);
+    for (let index = 0; index < 6; index++) await Promise.resolve();
+  });
+  expect(node.querySelector(".viewfinder--still")).toBeNull();
+});
+
+function stubDrawing() {
+  vi.stubGlobal(
+    "createImageBitmap",
+    vi.fn(async () => ({ close: vi.fn() })),
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    drawImage: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
+}
+
+it("offers Retry over a failed picture, as the page's view does, and subscribes again", async () => {
+  stubDrawing();
+  const { client, pictures } = pageClient("open", { status: "live", admitted: true, error: null });
+  const controlled = controlledPictures(pictures.source);
+  registerBrowserPictureSource(client, controlled.source);
+  const frame: BrowserFrameView = {
+    header: {
+      surfaceId: BrowserSurfaceIdSchema.parse("page-1"),
+      geometryRevision: 1,
+      rasterWidth: 1280,
+      rasterHeight: 800,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+    },
+  };
+  await act(async () => pictures.show(frame, sessionId));
+  const node = await render(client);
+  expect(node.querySelector(".viewfinder--still")).toBeNull();
+  expect(node.querySelector(".viewfinder__retry")).toBeNull();
+  const canvas = node.querySelector("canvas");
+
+  // The Host gave up on the picture: it stays dimmed, and Retry is offered beside the button.
+  await act(async () => controlled.fail("no-picture"));
+  expect(node.querySelector(".viewfinder--still")).not.toBeNull();
+  const retry = node.querySelector<HTMLButtonElement>(".viewfinder__retry");
+  expect(retry?.getAttribute("aria-label")).toContain("Retry");
+  expect(retry?.closest(".viewfinder")).toBeNull();
+  const attaches = controlled.attaches();
+  await act(async () => {
+    retry!.click();
+    for (let index = 0; index < 6; index++) await Promise.resolve();
+  });
+  expect(controlled.attaches()).toBe(attaches + 1);
+  expect(node.querySelector("canvas")).not.toBe(canvas);
+  expect(node.querySelector(".viewfinder__retry")).toBeNull();
+  await act(async () => {
+    pictures.show(frame, sessionId);
+    for (let index = 0; index < 6; index++) await Promise.resolve();
+  });
+  expect(node.querySelector(".viewfinder--still")).toBeNull();
+});
+
+it("offers no Retry where subscribing again cannot help", async () => {
+  stubDrawing();
+  const { client, pictures } = pageClient("open", { status: "live", admitted: true, error: null });
+  const controlled = controlledPictures(pictures.source);
+  registerBrowserPictureSource(client, controlled.source);
+  const node = await render(client);
+  for (const reason of ["asleep", "auth-expired", "decoder-unsupported"]) {
+    await act(async () => controlled.fail(reason));
+    expect(node.querySelector(".viewfinder__retry")).toBeNull();
+  }
+  // Where it can help, it is offered.
+  await act(async () => controlled.fail("no-picture"));
+  expect(node.querySelector(".viewfinder__retry")).not.toBeNull();
 });

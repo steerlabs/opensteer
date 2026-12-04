@@ -21,16 +21,19 @@ export interface ElectronPageClipboardIdentity {
   readonly origin: string | null;
 }
 
+/** A trusted `copy` event, as the page's isolated preload world saw it after the page's own listeners. */
 export interface TrustedCopyPayload {
   readonly defaultPrevented: boolean;
+  /** The browser's copy: the selection. The page's own (`defaultPrevented`): its `text/plain`. */
   readonly text?: string | undefined;
+  /** The page's own `text/html`, only when it wrote its own data (`defaultPrevented`). */
+  readonly html?: string | undefined;
 }
 
 export interface ElectronClipboardWritesOptions {
   readonly webContentsInfo: (page: BrowserPage) => ElectronPageClipboardIdentity | null;
   readonly clipboard?: ElectronClipboardPort;
   readonly windowMs?: number;
-  readonly copyWindowMs?: number;
   readonly probeDelaysMs?: readonly number[];
   readonly sameDigestSettleMs?: number;
 }
@@ -52,7 +55,7 @@ interface ActiveScope {
   readonly webContentsId: number;
   readonly origin: string | null;
   readonly owner: string;
-  readonly startedAt: number;
+  /** The machine clipboard just before the page's own write was granted; null until it asks. */
   beforeDigest: string | null;
   readonly publish: (items: readonly EngineClipboardItem[]) => Promise<void>;
   readonly windowTimer: ReturnType<typeof setTimeout>;
@@ -64,8 +67,8 @@ interface ActiveScope {
 }
 
 const supportedMimeTypes = ["text/plain", "text/html"] as const;
-const defaultWindowMs = 1_500;
-const defaultCopyWindowMs = 500;
+/** Chromium's transient user activation: how long a person's gesture lets a page write. */
+const defaultWindowMs = 5_000;
 const defaultProbeDelaysMs = [5, 15, 40, 80] as const;
 const defaultSameDigestSettleMs = 55;
 const textEncoder = new TextEncoder();
@@ -104,15 +107,17 @@ async function defaultElectronClipboard(): Promise<ElectronClipboardPort | null>
  * Observes page-initiated clipboard writes (Copy buttons and `execCommand('copy')`)
  * on Electron without ever clearing or overwriting the machine clipboard.
  *
- * Security invariants:
- * - Zero overhead during local browsing (no active scope -> never reads the clipboard).
- * - For `navigator.clipboard.write()` / `writeText()`, `prepareWriteRequest()` snapshots
- *   the clipboard immediately before `setPermissionRequestHandler` calls `callback(true)`,
- *   so earlier copies in other Mac apps are already in `beforeDigest` and `permissions.query`
- *   never starts probing.
- * - For trusted `document.execCommand('copy')` without `preventDefault()`, the copied
- *   DOM selection is published directly without touching the machine clipboard at all;
- *   synthetic `copy` events (`isTrusted === false`) are dropped in preload.
+ * Security and cost invariants:
+ * - A remote person's click, Enter or Space only opens a scope: nothing reads the machine
+ *   clipboard then, during local browsing, or for any page that writes nothing.
+ * - A trusted `copy` event (`document.execCommand('copy')`, the browser's own Copy) is observed
+ *   in the page's isolated preload world after the page's own listeners: its selection, or the
+ *   page's own `clipboardData`, is published as it is, never read back from the machine
+ *   clipboard. Synthetic `copy` events (`isTrusted === false`) are dropped in preload.
+ * - Only a page's own `navigator.clipboard.write()` / `writeText()` reads the machine clipboard:
+ *   `prepareWriteRequest()` snapshots it immediately before `setPermissionRequestHandler` calls
+ *   `callback(true)`, so an earlier copy in another Mac app is already `beforeDigest` and is
+ *   never published; only a change after the grant is.
  * - Repeated identical writes are only re-published when the exact same
  *   `(webContentsId, origin, owner)` previously published that exact digest.
  */
@@ -120,7 +125,6 @@ export class ElectronClipboardWrites implements PageClipboardWriter {
   readonly #webContentsInfo: (page: BrowserPage) => ElectronPageClipboardIdentity | null;
   readonly #clipboard: ElectronClipboardPort | undefined;
   readonly #windowMs: number;
-  readonly #copyWindowMs: number;
   readonly #probeDelaysMs: readonly number[];
   readonly #sameDigestSettleMs: number;
   #active: ActiveScope | null = null;
@@ -131,7 +135,6 @@ export class ElectronClipboardWrites implements PageClipboardWriter {
     this.#webContentsInfo = options.webContentsInfo;
     this.#clipboard = options.clipboard;
     this.#windowMs = options.windowMs ?? defaultWindowMs;
-    this.#copyWindowMs = options.copyWindowMs ?? defaultCopyWindowMs;
     this.#probeDelaysMs = options.probeDelaysMs ?? defaultProbeDelaysMs;
     this.#sameDigestSettleMs = options.sameDigestSettleMs ?? defaultSameDigestSettleMs;
   }
@@ -142,12 +145,8 @@ export class ElectronClipboardWrites implements PageClipboardWriter {
     publish: (items: readonly EngineClipboardItem[]) => Promise<void>,
   ): Promise<PageClipboardWriteScope> {
     this.#endActive();
-    const info = this.#closed ? null : this.#webContentsInfo(page);
+    const info = this.#closed || page.isClosed() ? null : this.#webContentsInfo(page);
     if (info === null) {
-      return { invalidate: () => undefined, finish: async () => undefined };
-    }
-    const before = await this.#readSnapshot();
-    if (this.#closed || page.isClosed()) {
       return { invalidate: () => undefined, finish: async () => undefined };
     }
     const scope: ActiveScope = {
@@ -155,8 +154,7 @@ export class ElectronClipboardWrites implements PageClipboardWriter {
       webContentsId: info.id,
       origin: info.origin,
       owner,
-      startedAt: Date.now(),
-      beforeDigest: before.digest,
+      beforeDigest: null,
       publish,
       windowTimer: setTimeout(() => {
         if (this.#active === scope) this.#endActive();
@@ -205,23 +203,27 @@ export class ElectronClipboardWrites implements PageClipboardWriter {
     })();
   }
 
-  /** Called from the isolated preload world only for trusted (`event.isTrusted`) `copy` events. */
+  /**
+   * Called from the isolated preload world only for trusted (`event.isTrusted`) `copy` events:
+   * what the copy wrote, as the page made it, is published as it is.
+   */
   notifyTrustedCopy(webContentsId: number, payload: TrustedCopyPayload): void {
     const scope = this.#active;
     if (!scope || !scope.valid || scope.webContentsId !== webContentsId) return;
     if (!this.#matchesOrigin(scope)) return;
-    if (!payload.defaultPrevented) {
-      if (typeof payload.text !== "string" || payload.text.length === 0) return;
-      const bytes = textEncoder.encode(payload.text);
-      if (bytes.byteLength === 0 || bytes.byteLength > editingClipboardMaxBytes) return;
-      const items: readonly EngineClipboardItem[] = [{ type: "text/plain", bytes }];
-      this.#recordPublished(scope, digestItems(items));
-      this.#endActive();
-      void scope.publish(items).catch(() => undefined);
+    const items: EngineClipboardItem[] = [];
+    if (typeof payload.text === "string" && payload.text.length > 0)
+      items.push({ type: "text/plain", bytes: textEncoder.encode(payload.text) });
+    // Only the page's own data carries HTML; the browser's copy of a selection is its text.
+    if (payload.defaultPrevented && typeof payload.html === "string" && payload.html.length > 0)
+      items.push({ type: "text/html", bytes: textEncoder.encode(payload.html) });
+    // A page that cancelled the copy and set nothing wrote nothing.
+    if (!items.length) return;
+    if (items.reduce((total, item) => total + item.bytes.byteLength, 0) > editingClipboardMaxBytes)
       return;
-    }
-    if (Date.now() - scope.startedAt > this.#copyWindowMs) return;
-    this.#startProbing(scope);
+    this.#recordPublished(scope, digestItems(items));
+    this.#endActive();
+    void scope.publish(items).catch(() => undefined);
   }
 
   close(): void {

@@ -2,8 +2,7 @@
  * A person's keys on a pooled target reached through the Runner (the path a pool guest uses):
  * the Home's browser service, the Runner browser hub, the Runner's browser relay and bridge, and
  * a pooled runtime with real Chromium on this machine. The loopback journeys reach their
- * runtime without the Runner. The guest proof's viewer lost every key here: it never gave frame
- * credit back (so no new frame came), and resubscribing for one cancelled its unapplied input.
+ * runtime without the Runner.
  */
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
@@ -19,10 +18,7 @@ import {
   createStoreFixture,
   personalBrowserRepository,
 } from "../packages/database/src/store.integration.test-support.js";
-import {
-  BrowserSessionIdSchema,
-  decodeBrowserFrameEnvelope,
-} from "../packages/protocol/src/browser.js";
+import { BrowserSessionIdSchema } from "../packages/protocol/src/browser.js";
 import { RunnerAuxiliaryFrameFenceSchema } from "../packages/protocol/src/index.js";
 import { createId } from "../packages/core/src/index.js";
 import {
@@ -44,16 +40,14 @@ import {
   BrowserRuntimeRelayToHostMessageSchema,
   RunnerBrowserRuntimeRouter,
 } from "../apps/host/src/browser/runner-browser-runtime.js";
-import { greenAt } from "./browser-pool-journey.test-support.js";
 
 const page = `<!doctype html><title>Form</title>
-<body style="margin:0;min-height:100vh;background:#ffffff">
 <input id="draft" autofocus style="font-size:32px;width:90%">
 <script>
 const input = document.getElementById("draft");
 input.focus();
 input.addEventListener("input", () => {
-  document.body.style.backgroundColor = input.value === "abx" ? "#147443" : "#ffffff";
+  document.title = input.value === "abx" ? "Typed" : "Form";
 });
 </script>`;
 
@@ -163,14 +157,11 @@ async function typeThroughRunner(options: { readonly profile: boolean }) {
           ...capabilities,
           cdpBoundary: 1,
           sharedControl: 1,
-          targetControl: 1,
           navigationVersion: 1,
           navigationAttributionVersion: 1,
           tabRestoreVersion: 1,
           surfaceState: 1,
           popupFollowVersion: 1,
-          captureRegion: 1,
-          rasterDemand: 1,
         },
       },
     },
@@ -190,12 +181,10 @@ async function typeThroughRunner(options: { readonly profile: boolean }) {
       },
     ],
     send: async (frame: Buffer | string, binary: boolean) => {
-      if (binary) await hub.handleBinary(runnerPeer, Buffer.from(frame));
-      else {
-        const message = BrowserRuntimeRelayToHostMessageSchema.parse(JSON.parse(String(frame)));
-        if (message.type !== "runner.auxiliary.heartbeat")
-          await hub.handleMessage(runnerPeer, message);
-      }
+      if (binary) throw new Error("The browser relay carries no binary frames.");
+      const message = BrowserRuntimeRelayToHostMessageSchema.parse(JSON.parse(String(frame)));
+      if (message.type !== "runner.auxiliary.heartbeat")
+        await hub.handleMessage(runnerPeer, message);
     },
   } as never);
   const service = new BrowserService({
@@ -257,8 +246,9 @@ async function typeThroughRunner(options: { readonly profile: boolean }) {
       { timeout: 30_000 },
     );
     let open = true;
-    const frames: Buffer[] = [];
-    let send: (message: Record<string, unknown>) => Promise<void> = async () => {};
+    const messages: { type?: string; surfaceId?: string }[] = [];
+    /** Pictures travel only over the media link: the viewer's socket is never sent binary. */
+    let binary = 0;
     const attached = await service.attach(
       task.userId,
       BrowserSessionIdSchema.parse(opened.sessionId),
@@ -268,19 +258,25 @@ async function typeThroughRunner(options: { readonly profile: boolean }) {
         close: () => {
           open = false;
         },
-        send: async (data, binary) => {
-          if (!binary || !Buffer.isBuffer(data)) return;
-          frames.push(data);
-          // Each frame's credit is given back, so the stream keeps sending as the page changes.
-          const token = decodeBrowserFrameEnvelope(data).header.watchToken;
-          if (token) queueMicrotask(() => void send({ type: "stream.ack", token }).catch(() => {}));
+        send: async (data, isBinary) => {
+          if (isBinary) binary += 1;
+          else messages.push(JSON.parse(String(data)) as { type?: string; surfaceId?: string });
         },
       },
       { authSessionId: createId("authSession"), mode: "control", signedIn: async () => true },
     );
-    send = (message) => attached.handle(Buffer.from(JSON.stringify(message)), false);
+    const send = (message: Record<string, unknown>) =>
+      attached.handle(Buffer.from(JSON.stringify(message)), false);
     await send({ type: "stream.subscribe", surfaceId: opened.tabId });
-    await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0), { timeout: 30_000 });
+    await vi.waitFor(
+      () =>
+        expect(
+          messages.some(
+            (message) => message.type === "browser.surface" && message.surfaceId === opened.tabId,
+          ),
+        ).toBe(true),
+      { timeout: 30_000 },
+    );
     for (const character of "abx")
       for (const action of ["down", "up"])
         await send({
@@ -293,16 +289,19 @@ async function typeThroughRunner(options: { readonly profile: boolean }) {
           action,
         });
     // The keys are applied before the viewer leaves: leaving cancels a producer's input that
-    // the runtime has not applied yet, so the page's own change is awaited on the open stream.
+    // the runtime has not applied yet, so the page's own change is awaited while it follows.
     await vi.waitFor(
-      async () => {
-        let green = false;
-        for (const frame of frames.slice(-3))
-          green ||= (await greenAt(frame, opened.tabId)) ?? false;
-        expect(green).toBe(true);
-      },
+      () =>
+        expect(
+          JSON.stringify(
+            service
+              .pageInventory(BrowserSessionIdSchema.parse(opened.sessionId))
+              ?.records.get(opened.tabId as never),
+          ),
+        ).toContain('"title":"Typed"'),
       { timeout: 20_000, interval: 250 },
     );
+    expect(binary).toBe(0);
     attached.close();
     open = false;
   } finally {

@@ -13,7 +13,6 @@ import {
   BrowserClientMessageSchema,
   BrowserSessionIdSchema,
   browserPoolSessionGoneReason,
-  decodeBrowserFrameEnvelope,
   type InitialPageReady,
 } from "../packages/protocol/src/browser.js";
 import { BrowserChannelIdSchema } from "../packages/protocol/src/browser-relay.js";
@@ -24,7 +23,6 @@ import {
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sql } from "kysely";
@@ -84,18 +82,6 @@ export function listBrowserPoolDocumentLosses(
     .execute();
 }
 
-/** Decodes a frame to raw pixels with the Host's own image library. */
-const sharp = createRequire(new URL("../apps/host/package.json", import.meta.url))("sharp") as (
-  input: Buffer,
-) => {
-  raw(): {
-    toBuffer(options: { resolveWithObject: true }): Promise<{
-      data: Buffer;
-      info: { width: number; height: number; channels: number };
-    }>;
-  };
-};
-
 export class TestRuntimeConnection extends EventEmitter implements BrowserRuntimeConnection {
   readyState = 0;
   initialPage: InitialPageReady | undefined;
@@ -113,7 +99,6 @@ export class TestRuntimeConnection extends EventEmitter implements BrowserRuntim
     };
     void bridge
       .attach(this.channel, ticket, {
-        onFrame: (_channel, value) => frame(value, true),
         onServerMessage: (_channel, value) => frame(Buffer.from(JSON.stringify(value)), false),
         onClosed: (_channel, code, reason) => this.end(code, reason),
       })
@@ -443,8 +428,6 @@ export async function journey(
         reconcileStandardCdpAttempt: (attempt) =>
           guest.reconcileStandardCdpAttempt(attempt).then(({ runtimeBootId }) => runtimeBootId),
         wholeContextCdp: true,
-        // The loopback runtime follows a target without pictures too.
-        targetControl: true,
       } satisfies BrowserRuntimeTarget;
     }
   };
@@ -470,7 +453,7 @@ export async function journey(
     placement: { kind: "runner" as const, runnerId: task.runnerId },
     idempotencyKey,
   });
-  /** Types an unsent draft into the newest page; a key "x" later turns the page green. */
+  /** Types an unsent draft into the newest page. */
   const draft = async (index = -1) => {
     const page = launched?.context.pages().at(index);
     if (!page) throw new Error("The test runtime did not launch a page.");
@@ -478,12 +461,7 @@ export async function journey(
     await cdp.send("Runtime.evaluate", {
       expression: `
         document.body.innerHTML = '<input style="font-size:32px;width:90%">';
-        document.body.style.backgroundColor = '#ffffff';
-        document.body.style.minHeight = '100vh';
         const input = document.querySelector('input');
-        input.addEventListener('input', () => {
-          document.body.style.backgroundColor = input.value.endsWith('x') ? '#147443' : '#ffffff';
-        });
         input.focus();
         window.marker = 99;
       `,
@@ -504,22 +482,23 @@ export async function journey(
       });
     return { page, cdp, targetId: await page.targetId(), value, rendered };
   };
-  const viewer = (
-    home: Home,
-    sessionId: string,
-    mode: "control" | "watch" = "control",
-    onFrame?: () => void,
-  ) => {
+  const viewer = (home: Home, sessionId: string, mode: "control" | "watch" = "control") => {
     let open = true;
-    const frames: Buffer[] = [];
     /** Every text message the viewer was sent, parsed. */
     const messages: Record<string, unknown>[] = [];
-    const waiting: { count: number; resolve: () => void }[] = [];
-    /** Resolves once a frame arrives after the first `count`: on the stream, not on a clock. */
-    const next = (count: number) =>
-      frames.length > count
-        ? Promise.resolve()
-        : new Promise<void>((resolve) => waiting.push({ count, resolve }));
+    /** Pictures travel only over the media link: a viewer's socket is never sent binary. */
+    let binary = 0;
+    /** The viewer follows the tab: the Home sent it the tab's surface facts, and no picture. */
+    const surfaced = async (tabId: string) => {
+      await until(() =>
+        expect(
+          messages.some(
+            (message) => message.type === "browser.surface" && message.surfaceId === tabId,
+          ),
+        ).toBe(true),
+      );
+      expect(binary).toBe(0);
+    };
     const attaching = home.service.attach(
       task.userId,
       BrowserSessionIdSchema.parse(sessionId),
@@ -529,24 +508,18 @@ export async function journey(
         close: () => {
           open = false;
         },
-        send: async (data, binary) => {
-          if (!binary && typeof data === "string")
+        send: async (data, isBinary) => {
+          if (isBinary) binary += 1;
+          else if (typeof data === "string")
             messages.push(JSON.parse(data) as Record<string, unknown>);
-          else if (!binary && Buffer.isBuffer(data))
+          else if (Buffer.isBuffer(data))
             messages.push(JSON.parse(data.toString()) as Record<string, unknown>);
-          if (binary && Buffer.isBuffer(data)) {
-            if (!frames.length) onFrame?.();
-            frames.push(data);
-            for (const waiter of waiting.splice(0))
-              if (frames.length > waiter.count) waiter.resolve();
-              else waiting.push(waiter);
-          }
         },
       },
       { authSessionId: createId("authSession"), mode, signedIn: async () => true },
     );
     void attaching.catch(() => undefined);
-    return { attaching, frames, next, messages };
+    return { attaching, messages, surfaced };
   };
   const close = async () => {
     try {
@@ -635,18 +608,6 @@ export async function before<T>(gate: Promise<void>, work: Promise<T>, what: str
   ]);
 }
 
-export async function greenAt(frame: Buffer, tabId: string): Promise<boolean | undefined> {
-  const decoded = decodeBrowserFrameEnvelope(frame);
-  if (decoded.header.surfaceId !== tabId) return undefined;
-  const { data, info } = await sharp(Buffer.from(decoded.data))
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-  const offset = (Math.floor(info.height * 0.75) * info.width + (info.width >> 1)) * info.channels;
-  const [red, green, blue] = [data[offset]!, data[offset + 1]!, data[offset + 2]!];
-  return green > 90 && red < 70 && blue < 110;
-}
-
-/** The edit is visible only if a frame shows the page's own colour change, not a caret. */
 /**
  * Waits on a condition, not on a window of real time: `check` is tried again after each turn of
  * the event loop (which lets the Home under test run its own work) until it passes. Its only
@@ -667,21 +628,21 @@ export async function until<T>(check: () => T | Promise<T>): Promise<T> {
   }
 }
 
-export async function editVisibly(
+/** A control viewer follows the tab, and the key it types reaches the page's unsent draft. */
+export async function editAsViewer(
   attached: { handle(data: Buffer, binary: boolean): Promise<void> },
-  watching: { readonly frames: Buffer[]; next(count: number): Promise<void> },
+  watching: { surfaced(tabId: string): Promise<void> },
   tabId: string,
   value: () => Promise<string>,
   rendered: () => Promise<unknown>,
 ) {
-  // Every wait here is on the stream or the page itself, never on a window of real time, so a
+  // Every wait here is on the Home or the page itself, never on a window of real time, so a
   // slow machine takes longer and still sees what a fast one does.
-  const { frames } = watching;
-  const subscribe = (type: "stream.subscribe" | "stream.unsubscribe") =>
-    attached.handle(Buffer.from(JSON.stringify({ type, surfaceId: tabId })), false);
-  await subscribe("stream.subscribe");
-  await watching.next(0);
-  expect(await greenAt(frames[0]!, tabId)).toBe(false);
+  await attached.handle(
+    Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: tabId })),
+    false,
+  );
+  await watching.surfaced(tabId);
   const key = {
     type: "input.key",
     surfaceId: tabId,
@@ -695,17 +656,4 @@ export async function editVisibly(
   // The key lands when the page has handled it: read again after each of its own frames.
   while ((await value()) !== '["unsent draftx",99]') await rendered();
   expect(await value()).toBe('["unsent draftx",99]');
-  // A fresh frame is asked for until one shows the page's own colour change: on a slow machine
-  // the first may have been taken before the compositor had it.
-  let green = false;
-  while (!green) {
-    await rendered();
-    await subscribe("stream.unsubscribe");
-    const count = frames.length;
-    await subscribe("stream.subscribe");
-    await watching.next(count);
-    const results = await Promise.all(frames.slice(count).map((frame) => greenAt(frame, tabId)));
-    green = results.includes(true);
-  }
-  expect(green).toBe(true);
 }

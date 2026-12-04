@@ -1,552 +1,564 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   MediaCodec,
   MediaFrameFlags,
+  MediaPosterMime,
   MediaRecordType,
   decodeMediaRecord,
   encodeControlRecord,
   encodeFrameRecord,
+  encodePosterRecord,
+  readFrameHeader,
+  type MediaFrameHeader,
+  type MediaRecord,
+  type MediaStreamLifecycleState,
 } from "@opensteer/media";
 import {
   MediaLinkClient,
   type BinaryMediaTransport,
   type BinaryMediaTransportCallbacks,
-  type MediaSubscriptionStatus,
+  type MediaSubscriptionCallbacks,
+  type MediaViewState,
 } from "./media-link-client.js";
 
-describe("MediaLinkClient", () => {
-  it("multiplexes streams, forwards frames zero-copy, and re-subscribes with have=(epoch,seq) after reconnect", async () => {
-    const sent: Uint8Array[] = [];
-    let currentCallbacks: BinaryMediaTransportCallbacks | null = null;
-    let readyState: BinaryMediaTransport["readyState"] = "connecting";
-    let connects = 0;
-
-    const client = new MediaLinkClient((callbacks) => {
+function harness() {
+  const sent: MediaRecord[] = [];
+  let callbacks: BinaryMediaTransportCallbacks | null = null;
+  let readyState: BinaryMediaTransport["readyState"] = "connecting";
+  let connects = 0;
+  const client = new MediaLinkClient(
+    (cb) => {
       connects += 1;
-      currentCallbacks = callbacks;
-      readyState = "open";
-      queueMicrotask(() => callbacks.onOpen());
+      callbacks = cb;
+      readyState = "connecting";
       return {
         get readyState() {
           return readyState;
         },
-        send(record) {
-          sent.push(record);
-        },
-        close() {
+        send: (record) => sent.push(decodeMediaRecord(record)),
+        close: () => {
           readyState = "closed";
         },
       };
-    });
+    },
+    { maxLongSide: 4096 },
+  );
+  return {
+    client,
+    sent,
+    get connects() {
+      return connects;
+    },
+    open() {
+      readyState = "open";
+      callbacks!.onOpen();
+    },
+    deliver(raw: Uint8Array) {
+      callbacks!.onMessage(raw);
+    },
+    drop(code = 1006) {
+      readyState = "closed";
+      callbacks!.onClose(code, "");
+    },
+    of<T extends MediaRecord["type"]>(type: T): Extract<MediaRecord, { type: T }>[] {
+      return sent.filter((r): r is Extract<MediaRecord, { type: T }> => r.type === type);
+    },
+    lastRequestId(): string {
+      const subscribe = sent.filter((r) => r.type === MediaRecordType.SUBSCRIBE).at(-1);
+      if (subscribe?.type !== MediaRecordType.SUBSCRIBE) throw new Error("no SUBSCRIBE sent");
+      return subscribe.body.requestId;
+    },
+  };
+}
 
-    const statuses: MediaSubscriptionStatus[] = [];
-    const sequences: number[] = [];
-    const sub = client.subscribe({
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
-      mode: "control",
-      maxLongSide: 1920,
-      callbacks: {
-        onStatus: (s) => statuses.push(s),
-        onFrame: (h) => sequences.push(h.sequence),
-      },
-    });
+function view() {
+  const states: MediaViewState[] = [];
+  const frames: MediaFrameHeader[] = [];
+  const callbacks: MediaSubscriptionCallbacks = {
+    onState: (state) => states.push(state),
+    onFrame: (header) => frames.push(header),
+  };
+  return { states, frames, callbacks, last: () => states.at(-1) };
+}
 
-    await vi.waitFor(() => {
-      expect(sent.length).toBeGreaterThanOrEqual(1);
-    });
-    expect(connects).toBe(1);
-    const firstSub = decodeMediaRecord(sent[0]!);
-    expect(firstSub.type).toBe(MediaRecordType.SUBSCRIBE);
-    if (firstSub.type !== MediaRecordType.SUBSCRIBE) throw new Error("expected SUBSCRIBE");
-    expect(firstSub.body.have).toBeUndefined();
+const open = (stream: number, requestId: string) =>
+  encodeControlRecord({ type: MediaRecordType.OPEN, stream, body: { requestId } });
+const state = (stream: number, value: MediaStreamLifecycleState, reason?: string) =>
+  encodeControlRecord({
+    type: MediaRecordType.STATE,
+    stream,
+    body: { state: value, epoch: 1, ...(reason ? { reason } : {}) },
+  });
+const config = (stream: number) =>
+  encodeControlRecord({
+    type: MediaRecordType.CONFIG,
+    stream,
+    body: {
+      epoch: 1,
+      codec: MediaCodec.H264_ANNEX_B,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+      captureWidth: 1280,
+      captureHeight: 800,
+      deviceScaleFactor: 1,
+      geometryRevision: 1,
+    },
+  });
+const poster = (stream: number) =>
+  encodePosterRecord(
+    { mime: MediaPosterMime.JPEG, stream, epoch: 1, width: 64, height: 40 },
+    new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+  );
+const frame = (stream: number, sequence: number, key = false, epoch = 1) =>
+  encodeFrameRecord(
+    {
+      flags: key ? MediaFrameFlags.KEY : MediaFrameFlags.NONE,
+      codec: MediaCodec.H264_ANNEX_B,
+      stream,
+      epoch,
+      sequence,
+      keySequence: key ? sequence : 1,
+      ptsMicros: sequence * 1_000,
+      width: 1280,
+      height: 800,
+    },
+    new Uint8Array([0, 0, 0, 1, key ? 0x65 : 0x41]),
+  );
 
-    // Host sends OPEN + STATE live + FRAME(epoch=2, seq=15)
-    currentCallbacks!.onMessage(
-      encodeControlRecord({
-        type: MediaRecordType.OPEN,
-        stream: 7,
-        body: {
-          requestId: firstSub.body.requestId,
-          sessionId: "bsn_1",
-          surfaceId: "tab_1",
-          instanceId: "inst-1",
-        },
-      }),
-    );
-    currentCallbacks!.onMessage(
-      encodeControlRecord({
-        type: MediaRecordType.STATE,
-        stream: 7,
-        body: { state: "live", epoch: 2 },
-      }),
-    );
-    currentCallbacks!.onMessage(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.KEY,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream: 7,
-          epoch: 2,
-          sequence: 15,
-          keySequence: 15,
-          ptsMicros: 1_000,
-          width: 1280,
-          height: 720,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x65, 0xaa]),
-      ),
-    );
-    expect(sequences).toEqual([15]);
-    expect(statuses).toContain("live");
+function permutations<T>(items: readonly T[]): T[][] {
+  if (items.length <= 1) return [[...items]];
+  return items.flatMap((item, index) =>
+    permutations([...items.slice(0, index), ...items.slice(index + 1)]).map((rest) => [
+      item,
+      ...rest,
+    ]),
+  );
+}
 
-    // Viewer sends ACK -> compact 16B binary ACK
-    sub.sendAck(2, 15);
-    expect(decodeMediaRecord(sent[sent.length - 1]!)).toEqual({
-      type: MediaRecordType.ACK,
-      stream: 7,
-      epoch: 2,
-      sequence: 15,
-    });
-
-    // Drop transport -> client reconnects and automatically sends have={epoch:2, sequence:15}!
-    readyState = "closed";
-    currentCallbacks!.onClose(1006, "network dropped");
-    const beforeReconnect = sent.length;
-    client.reconnect();
-    await vi.waitFor(() => {
-      expect(sent.length).toBeGreaterThan(beforeReconnect);
-    });
-    expect(connects).toBe(2);
-    const resub = decodeMediaRecord(sent[sent.length - 1]!);
-    expect(resub.type).toBe(MediaRecordType.SUBSCRIBE);
-    if (resub.type !== MediaRecordType.SUBSCRIBE) throw new Error("expected SUBSCRIBE");
-    expect(resub.body.have).toEqual({ epoch: 2, sequence: 15, instanceId: "inst-1" });
-
-    sub.unsubscribe();
-    client.dispose();
+describe("MediaLinkClient", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
-  it("P0-8 & P0-6: fans out duplicate target subscriptions without cancelling active viewer and auto-resubscribes on retryable CLOSE", async () => {
-    const sent: Uint8Array[] = [];
-    let currentCallbacks: BinaryMediaTransportCallbacks | null = null;
-    const client = new MediaLinkClient((callbacks) => {
-      currentCallbacks = callbacks;
-      queueMicrotask(() => callbacks.onOpen());
-      return {
-        readyState: "open",
-        send: (record) => sent.push(record),
-        close: () => undefined,
-      };
-    });
-
-    const framesA: number[] = [];
-    const framesB: number[] = [];
-    const statusesA: MediaSubscriptionStatus[] = [];
-
-    const subA = client.subscribe({
+  it("multiplexes streams, advertises the decode limit and view size, and forwards frames zero-copy", () => {
+    const h = harness();
+    const a = view();
+    const b = view();
+    h.client.subscribe({
       sessionId: "bsn_1",
-      surfaceId: "tab_1",
+      surfaceId: "tab_a",
       mode: "control",
-      maxLongSide: 1920,
-      callbacks: {
-        onStatus: (s) => statusesA.push(s),
-        onFrame: (h) => framesA.push(h.sequence),
-      },
+      viewLongSide: 1920,
+      callbacks: a.callbacks,
     });
-    const subB = client.subscribe({
+    h.open();
+    h.client.subscribe({
+      sessionId: "bsn_1",
+      surfaceId: "tab_b",
+      mode: "watch",
+      viewLongSide: 320,
+      callbacks: b.callbacks,
+    });
+    const subscribes = h.of(MediaRecordType.SUBSCRIBE);
+    expect(subscribes.map((r) => r.body)).toEqual([
+      expect.objectContaining({
+        surfaceId: "tab_a",
+        mode: "control",
+        maxLongSide: 4096,
+        viewLongSide: 1920,
+      }),
+      expect.objectContaining({
+        surfaceId: "tab_b",
+        mode: "watch",
+        maxLongSide: 4096,
+        viewLongSide: 320,
+      }),
+    ]);
+    h.deliver(open(1, subscribes[0]!.body.requestId));
+    h.deliver(open(2, subscribes[1]!.body.requestId));
+    const raw = frame(2, 1, true);
+    let payload: Uint8Array | null = null;
+    h.client.subscribe({
+      sessionId: "bsn_1",
+      surfaceId: "tab_b",
+      mode: "watch",
+      viewLongSide: 320,
+      callbacks: { onFrame: (_header, bytes) => (payload = bytes) },
+    });
+    h.deliver(raw);
+    expect(a.frames).toEqual([]);
+    expect(b.frames.map((f) => f.sequence)).toEqual([1]);
+    expect(payload!.buffer).toBe(raw.buffer);
+
+    // A dropped socket resubscribes everything on the next one, with nothing to resume.
+    h.drop();
+    expect(a.last()).toEqual({ phase: "connecting", stale: true });
+    vi.advanceTimersByTime(250);
+    expect(h.connects).toBe(2);
+    h.open();
+    expect(h.of(MediaRecordType.SUBSCRIBE)).toHaveLength(4);
+  });
+
+  describe("is stale until a frame of this subscription is decoded, whatever order CONFIG, STATE and the poster take", () => {
+    const records = ["config", "state", "poster", "keyframe"] as const;
+    it.each(permutations(records).map((order) => [order.join(" → "), order] as const))(
+      "%s",
+      (_label, order) => {
+        const h = harness();
+        const v = view();
+        let decodable: MediaFrameHeader | null = null;
+        const handle = h.client.subscribe({
+          sessionId: "bsn_1",
+          surfaceId: "tab_1",
+          mode: "control",
+          viewLongSide: 1280,
+          callbacks: { ...v.callbacks, onFrame: (header) => (decodable = header) },
+        });
+        h.open();
+        h.deliver(open(3, h.lastRequestId()));
+        for (const record of order) {
+          h.deliver(
+            record === "config"
+              ? config(3)
+              : record === "state"
+                ? state(3, "live")
+                : record === "poster"
+                  ? poster(3)
+                  : frame(3, 7, true),
+          );
+          expect(v.last()?.stale).toBe(true);
+        }
+        expect(h.of(MediaRecordType.ACK)).toEqual([]);
+        handle.decoded(decodable!);
+        expect(v.last()).toEqual({ phase: "live", stale: false });
+        expect(h.of(MediaRecordType.ACK)).toEqual([
+          { type: MediaRecordType.ACK, stream: 3, epoch: 1, sequence: 7 },
+        ]);
+        // Nothing after the decoded frame makes this subscription stale again.
+        h.deliver(state(3, "starting"));
+        h.deliver(config(3));
+        h.deliver(poster(3));
+        expect(v.last()).toEqual({ phase: "connecting", stale: false });
+      },
+    );
+  });
+
+  it("never lets a frame of an earlier subscription clear staleness or ACK the new one", () => {
+    const h = harness();
+    const v = view();
+    const handle = h.client.subscribe({
       sessionId: "bsn_1",
       surfaceId: "tab_1",
       mode: "watch",
-      maxLongSide: 640,
-      callbacks: {
-        onFrame: (h) => framesB.push(h.sequence),
-      },
+      viewLongSide: 1280,
+      callbacks: v.callbacks,
     });
+    h.open();
+    h.deliver(open(3, h.lastRequestId()));
+    h.deliver(frame(3, 10, true));
+    h.deliver(frame(3, 11));
+    handle.decoded(v.frames[0]!);
+    expect(v.last()?.stale).toBe(false);
 
-    await vi.waitFor(() => {
-      expect(sent.length).toBeGreaterThanOrEqual(1);
+    // A controlling view joins, so the channel subscribes again in place on the same stream;
+    // frames of the old subscription still in the decoder come out after the new OPEN and
+    // count for nothing.
+    h.client.subscribe({
+      sessionId: "bsn_1",
+      surfaceId: "tab_1",
+      mode: "control",
+      viewLongSide: 1920,
+      callbacks: {},
     });
-    // Only ONE SUBSCRIBE was sent to the Host for both local subscribers!
-    const subscribes = sent
-      .map((b) => decodeMediaRecord(b))
-      .filter((r) => r.type === MediaRecordType.SUBSCRIBE);
-    expect(subscribes).toHaveLength(1);
-    const reqId =
-      subscribes[0]!.type === MediaRecordType.SUBSCRIBE ? subscribes[0]!.body.requestId : "";
+    expect(h.of(MediaRecordType.SUBSCRIBE).at(-1)?.body.mode).toBe("control");
+    expect(v.last()?.stale).toBe(false);
+    h.deliver(open(3, h.lastRequestId()));
+    expect(v.last()).toEqual({ phase: "connecting", stale: true });
+    const acksBefore = h.of(MediaRecordType.ACK).length;
+    handle.decoded(v.frames[1]!);
+    expect(v.last()?.stale).toBe(true);
+    // A keyframe of another stream handle never counts either.
+    handle.decoded(readFrameHeader(frame(9, 20, true)));
+    expect(v.last()?.stale).toBe(true);
+    expect(h.of(MediaRecordType.ACK)).toHaveLength(acksBefore);
 
-    currentCallbacks!.onMessage(
-      encodeControlRecord({
-        type: MediaRecordType.OPEN,
-        stream: 3,
-        body: { requestId: reqId, sessionId: "bsn_1", surfaceId: "tab_1", instanceId: "inst-2" },
-      }),
-    );
-    currentCallbacks!.onMessage(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.KEY,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream: 3,
-          epoch: 1,
-          sequence: 1,
-          keySequence: 1,
-          ptsMicros: 1_000,
-          width: 1280,
-          height: 720,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x65]),
-      ),
-    );
-    expect(framesA).toEqual([1]);
-    expect(framesB).toEqual([1]);
+    h.deliver(frame(3, 12, true));
+    handle.decoded(v.frames[2]!);
+    expect(v.last()?.stale).toBe(false);
+    expect(h.of(MediaRecordType.ACK).at(-1)).toEqual({
+      type: MediaRecordType.ACK,
+      stream: 3,
+      epoch: 1,
+      sequence: 12,
+    });
+  });
 
-    // Unsubscribing watch thumbnail subB does NOT send UNSUBSCRIBE or orphan subA!
-    subB.unsubscribe();
-    expect(
-      sent.map((b) => decodeMediaRecord(b)).filter((r) => r.type === MediaRecordType.UNSUBSCRIBE),
-    ).toHaveLength(0);
+  it("asks for a keyframe at 1 s and fails with no-picture at 6 s when the Host says nothing", () => {
+    const h = harness();
+    const v = view();
+    const handle = h.client.subscribe({
+      sessionId: "bsn_1",
+      surfaceId: "tab_1",
+      mode: "control",
+      viewLongSide: 1280,
+      callbacks: v.callbacks,
+    });
+    h.open();
+    h.deliver(open(5, h.lastRequestId()));
+    h.deliver(state(5, "starting"));
+    vi.advanceTimersByTime(999);
+    expect(h.of(MediaRecordType.KEYREQ)).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(h.of(MediaRecordType.KEYREQ)).toEqual([
+      { type: MediaRecordType.KEYREQ, stream: 5, epoch: 0 },
+    ]);
+    vi.advanceTimersByTime(4_999);
+    expect(v.last()).toEqual({ phase: "connecting", stale: true });
+    vi.advanceTimersByTime(1);
+    expect(v.last()).toEqual({ phase: "failed", reason: "no-picture", stale: true });
 
-    // Retryable CLOSE (slow-viewer / tryAgain) triggers automatic resubscribe without `have`.
-    const sentBeforeClose = sent.length;
-    currentCallbacks!.onMessage(
+    // A retryable CLOSE resubscribes but does not hide the failure behind a fresh wait.
+    h.deliver(
       encodeControlRecord({
         type: MediaRecordType.CLOSE,
-        stream: 3,
+        stream: 5,
+        body: { reason: "producer-start-failed", code: 1013, tryAgain: true },
+      }),
+    );
+    expect(v.last()).toEqual({ phase: "failed", reason: "no-picture", stale: true });
+    vi.advanceTimersByTime(250);
+    expect(h.of(MediaRecordType.SUBSCRIBE)).toHaveLength(2);
+
+    // The first decoded frame ends the failure and the watchdog for good.
+    h.deliver(open(5, h.lastRequestId()));
+    h.deliver(frame(5, 1, true));
+    handle.decoded(v.frames[0]!);
+    expect(v.last()).toEqual({ phase: "connecting", stale: false });
+    vi.advanceTimersByTime(60_000);
+    expect(v.last()).toEqual({ phase: "connecting", stale: false });
+    expect(h.of(MediaRecordType.KEYREQ)).toHaveLength(1);
+  });
+
+  it("reports the Host's failure at once and never runs the watchdog after the first frame", () => {
+    const h = harness();
+    const v = view();
+    const handle = h.client.subscribe({
+      sessionId: "bsn_1",
+      surfaceId: "tab_1",
+      mode: "control",
+      viewLongSide: 1280,
+      callbacks: v.callbacks,
+    });
+    h.open();
+    h.deliver(open(5, h.lastRequestId()));
+    h.deliver(state(5, "failed", "no-picture"));
+    expect(v.last()).toEqual({ phase: "failed", reason: "no-picture", stale: true });
+    vi.advanceTimersByTime(10_000);
+    expect(h.of(MediaRecordType.KEYREQ)).toEqual([]);
+
+    // The Host recovers: a new frame paints and the subscription is live.
+    h.deliver(state(5, "live"));
+    h.deliver(frame(5, 1, true));
+    handle.decoded(v.frames[0]!);
+    expect(v.last()).toEqual({ phase: "live", stale: false });
+
+    // A static page sends nothing for a long time: no watchdog, no KEYREQ.
+    vi.advanceTimersByTime(60_000);
+    expect(v.last()).toEqual({ phase: "live", stale: false });
+    expect(h.of(MediaRecordType.KEYREQ)).toEqual([]);
+
+    // An asleep tab is a failure the view can name. A view mounted again onto the failed
+    // subscription (its Retry) subscribes it again, for every view sharing it.
+    h.deliver(state(5, "asleep"));
+    expect(v.last()).toEqual({ phase: "failed", reason: "asleep", stale: false });
+    const remounted = view();
+    h.client.subscribe({
+      sessionId: "bsn_1",
+      surfaceId: "tab_1",
+      mode: "control",
+      viewLongSide: 1280,
+      callbacks: remounted.callbacks,
+    });
+    expect(h.of(MediaRecordType.SUBSCRIBE)).toHaveLength(2);
+    expect(v.last()).toEqual({ phase: "connecting", stale: false });
+    expect(remounted.last()).toEqual({ phase: "connecting", stale: true });
+  });
+
+  it("clears a no-picture failure once a frame decodes", () => {
+    const h = harness();
+    const v = view();
+    const handle = h.client.subscribe({
+      sessionId: "bsn_1",
+      surfaceId: "tab_1",
+      mode: "control",
+      viewLongSide: 1280,
+      callbacks: v.callbacks,
+    });
+    h.open();
+    h.deliver(open(5, h.lastRequestId()));
+    vi.advanceTimersByTime(6_000);
+    expect(v.last()).toEqual({ phase: "failed", reason: "no-picture", stale: true });
+    h.deliver(state(5, "live"));
+    h.deliver(frame(5, 1, true));
+    handle.decoded(v.frames[0]!);
+    expect(v.last()).toEqual({ phase: "live", stale: false });
+  });
+
+  it("fans out one Host subscription to several views, each stale until it decodes, ACKing the slowest", () => {
+    const h = harness();
+    const main = view();
+    const thumb = view();
+    const mainHandle = h.client.subscribe({
+      sessionId: "bsn_1",
+      surfaceId: "tab_1",
+      mode: "control",
+      viewLongSide: 1920,
+      callbacks: main.callbacks,
+    });
+    h.open();
+    h.deliver(open(4, h.lastRequestId()));
+    h.deliver(state(4, "live"));
+    h.deliver(frame(4, 1, true));
+    mainHandle.decoded(main.frames[0]!);
+
+    const thumbHandle = h.client.subscribe({
+      sessionId: "bsn_1",
+      surfaceId: "tab_1",
+      mode: "control",
+      viewLongSide: 256,
+      callbacks: thumb.callbacks,
+    });
+    // One Host subscription; the joiner asks for the keyframe it needs.
+    expect(h.of(MediaRecordType.SUBSCRIBE)).toHaveLength(1);
+    expect(h.of(MediaRecordType.KEYREQ)).toEqual([
+      { type: MediaRecordType.KEYREQ, stream: 4, epoch: 0 },
+    ]);
+    expect(thumb.last()).toEqual({ phase: "live", stale: true });
+
+    h.deliver(frame(4, 2));
+    mainHandle.decoded(main.frames[1]!);
+    h.deliver(frame(4, 3, true));
+    mainHandle.decoded(main.frames[2]!);
+    // The thumbnail skipped delta 2 and decodes keyframe 3.
+    thumbHandle.decoded(thumb.frames[1]!);
+    expect(thumb.last()).toEqual({ phase: "live", stale: false });
+    expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1, 2, 3, 3]);
+
+    // A retryable CLOSE keeps both views and resubscribes once.
+    h.deliver(
+      encodeControlRecord({
+        type: MediaRecordType.CLOSE,
+        stream: 4,
         body: { reason: "slow-viewer", code: 1013, tryAgain: true },
       }),
     );
-    expect(statusesA.at(-1)).toBe("connecting");
-    await vi.waitFor(() => {
-      const afterClose = sent.slice(sentBeforeClose).map((b) => decodeMediaRecord(b));
-      const retrySub = afterClose.find((r) => r.type === MediaRecordType.SUBSCRIBE);
-      expect(retrySub?.type).toBe(MediaRecordType.SUBSCRIBE);
-      if (retrySub?.type === MediaRecordType.SUBSCRIBE) {
-        expect(retrySub.body.have).toBeUndefined();
-      }
-    });
-
-    subA.unsubscribe();
-    client.dispose();
+    expect(main.last()).toEqual({ phase: "connecting", stale: true });
+    expect(thumb.last()).toEqual({ phase: "connecting", stale: true });
+    vi.advanceTimersByTime(250);
+    expect(h.of(MediaRecordType.SUBSCRIBE)).toHaveLength(2);
+    expect(h.of(MediaRecordType.SUBSCRIBE).at(-1)?.body.viewLongSide).toBe(1920);
+    mainHandle.unsubscribe();
+    thumbHandle.unsubscribe();
+    expect(h.of(MediaRecordType.UNSUBSCRIBE)).toHaveLength(1);
   });
 
-  it("P1-9: maps pre-OPEN CLOSE(stream=0, requestId) back to the pending subscription", async () => {
-    const sent: Uint8Array[] = [];
-    let currentCallbacks: BinaryMediaTransportCallbacks | null = null;
-    const client = new MediaLinkClient((callbacks) => {
-      currentCallbacks = callbacks;
-      queueMicrotask(() => callbacks.onOpen());
-      return {
-        readyState: "open",
-        send: (record) => sent.push(record),
-        close: () => undefined,
-      };
-    });
-
-    const statuses: Array<{ status: MediaSubscriptionStatus; reason?: string }> = [];
-    const sub = client.subscribe({
+  it("maps a pre-OPEN CLOSE(stream=0, requestId) to the pending subscription as a failure", () => {
+    const h = harness();
+    const v = view();
+    h.client.subscribe({
       sessionId: "bsn_1",
       surfaceId: "tab_missing",
       mode: "control",
-      callbacks: {
-        onStatus: (status, reason) => statuses.push({ status, ...(reason ? { reason } : {}) }),
-      },
+      viewLongSide: 1280,
+      callbacks: v.callbacks,
     });
-    await vi.waitFor(() => {
-      expect(sent.length).toBeGreaterThanOrEqual(1);
-    });
-    const first = decodeMediaRecord(sent[0]!);
-    const reqId = first.type === MediaRecordType.SUBSCRIBE ? first.body.requestId : "";
-
-    currentCallbacks!.onMessage(
+    h.open();
+    h.deliver(
       encodeControlRecord({
         type: MediaRecordType.CLOSE,
         stream: 0,
-        body: { requestId: reqId, code: 4003, reason: "Tab not found" },
+        body: { requestId: h.lastRequestId(), code: 4003, reason: "Tab not found" },
       }),
     );
-    expect(statuses.at(-1)).toEqual({ status: "unavailable", reason: "Tab not found" });
-
-    sub.unsubscribe();
-    client.dispose();
+    expect(v.last()).toEqual({ phase: "failed", reason: "Tab not found", stale: true });
+    vi.advanceTimersByTime(10_000);
+    expect(h.of(MediaRecordType.SUBSCRIBE)).toHaveLength(1);
   });
 
-  it("enters update-required state on close code 4010 and stops reconnecting", async () => {
-    let callbacks!: BinaryMediaTransportCallbacks;
-    let connects = 0;
-    const client = new MediaLinkClient((cb) => {
-      connects += 1;
-      callbacks = cb;
-      return { readyState: "open", send: () => undefined, close: () => undefined };
-    });
-
-    const statuses: MediaSubscriptionStatus[] = [];
-    client.subscribe({
+  it("fails every view with update-required on close code 4010 and stops reconnecting", () => {
+    const h = harness();
+    const v = view();
+    h.client.subscribe({
       sessionId: "bsn_1",
       surfaceId: "tab_1",
       mode: "watch",
-      callbacks: { onStatus: (s) => statuses.push(s) },
+      viewLongSide: 1280,
+      callbacks: v.callbacks,
     });
-    callbacks.onClose(4010, "Update required");
-    expect(statuses[statuses.length - 1]).toBe("update-required");
-    client.reconnect();
-    expect(connects).toBe(1);
-    client.dispose();
+    h.drop(4010);
+    expect(v.last()).toEqual({ phase: "failed", reason: "update-required", stale: true });
+    h.client.reconnect();
+    vi.advanceTimersByTime(10_000);
+    expect(h.connects).toBe(1);
   });
 
-  it("fires onStreamReset on CLOSE and on OPEN with a new instanceId so decoders clear stale dedupe cursors", async () => {
-    const sent: Uint8Array[] = [];
-    let currentCallbacks: BinaryMediaTransportCallbacks | null = null;
-    const client = new MediaLinkClient((callbacks) => {
-      currentCallbacks = callbacks;
-      queueMicrotask(() => callbacks.onOpen());
-      return {
-        readyState: "open",
-        send: (record) => sent.push(record),
-        close: () => undefined,
-      };
-    });
-
-    let resets = 0;
-    const sub = client.subscribe({
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
-      mode: "control",
-      callbacks: {
-        onStreamReset: () => {
-          resets += 1;
-        },
-      },
-    });
-    await vi.waitFor(() => expect(sent.length).toBeGreaterThanOrEqual(1));
-    const req1 = decodeMediaRecord(sent[0]!);
-    const reqId1 = req1.type === MediaRecordType.SUBSCRIBE ? req1.body.requestId : "";
-
-    // Open instance A.
-    currentCallbacks!.onMessage(
-      encodeControlRecord({
-        type: MediaRecordType.OPEN,
-        stream: 1,
-        body: { requestId: reqId1, instanceId: "inst-A" },
-      }),
-    );
-    expect(resets).toBe(0);
-
-    // Re-open with same instanceId -> no reset (delta resume stays intact).
-    currentCallbacks!.onMessage(
-      encodeControlRecord({
-        type: MediaRecordType.OPEN,
-        stream: 1,
-        body: { requestId: reqId1, instanceId: "inst-A" },
-      }),
-    );
-    expect(resets).toBe(0);
-
-    // Re-open with a new instanceId -> fires onStreamReset!
-    currentCallbacks!.onMessage(
-      encodeControlRecord({
-        type: MediaRecordType.OPEN,
-        stream: 2,
-        body: { requestId: reqId1, instanceId: "inst-B" },
-      }),
-    );
-    expect(resets).toBe(1);
-
-    // Retryable CLOSE -> fires onStreamReset!
-    currentCallbacks!.onMessage(
-      encodeControlRecord({
-        type: MediaRecordType.CLOSE,
-        stream: 2,
-        body: { code: 1013, reason: "producer-lost", tryAgain: true },
-      }),
-    );
-    expect(resets).toBe(2);
-
-    sub.unsubscribe();
-    client.dispose();
-  });
-
-  it("P2-1: re-sends SUBSCRIBE when effective mode upgrades watch->control on join and downgrades control->watch on leave", async () => {
-    const sent: Uint8Array[] = [];
-    let currentCallbacks: BinaryMediaTransportCallbacks | null = null;
-    const client = new MediaLinkClient((callbacks) => {
-      currentCallbacks = callbacks;
-      queueMicrotask(() => callbacks.onOpen());
-      return {
-        readyState: "open",
-        send: (record) => sent.push(record),
-        close: () => undefined,
-      };
-    });
-
-    const watchSub = client.subscribe({
+  it("re-sends SUBSCRIBE when the effective mode upgrades on join and downgrades on leave", () => {
+    const h = harness();
+    const watchSub = h.client.subscribe({
       sessionId: "bsn_mode",
       surfaceId: "tab_mode",
       mode: "watch",
-      maxLongSide: 320,
+      viewLongSide: 320,
       callbacks: {},
     });
-    await vi.waitFor(() => expect(sent).toHaveLength(1));
-    const sub1 = decodeMediaRecord(sent[0]!);
-    expect(sub1.type).toBe(MediaRecordType.SUBSCRIBE);
-    if (sub1.type !== MediaRecordType.SUBSCRIBE) throw new Error("expected SUBSCRIBE");
-    expect(sub1.body.mode).toBe("watch");
-    expect(sub1.body.maxLongSide).toBe(320);
-
-    // Host opens stream and delivers frame 1 so `have` is populated.
-    currentCallbacks!.onMessage(
-      encodeControlRecord({
-        type: MediaRecordType.OPEN,
-        stream: 4,
-        body: { requestId: sub1.body.requestId, instanceId: "inst-mode" },
-      }),
-    );
-    currentCallbacks!.onMessage(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.KEY,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream: 4,
-          epoch: 1,
-          sequence: 1,
-          keySequence: 1,
-          ptsMicros: 1_000,
-          width: 320,
-          height: 200,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x65]),
-      ),
-    );
-
-    // Control viewer joins -> re-sends SUBSCRIBE upgrading mode to "control" (without `have` so it gets GOP replay).
-    const controlSub = client.subscribe({
+    h.open();
+    h.deliver(open(4, h.lastRequestId()));
+    const controlSub = h.client.subscribe({
       sessionId: "bsn_mode",
       surfaceId: "tab_mode",
       mode: "control",
-      maxLongSide: 1920,
+      viewLongSide: 1920,
       callbacks: {},
     });
-    const sub2 = decodeMediaRecord(sent[sent.length - 1]!);
-    expect(sub2.type).toBe(MediaRecordType.SUBSCRIBE);
-    if (sub2.type !== MediaRecordType.SUBSCRIBE) throw new Error("expected SUBSCRIBE");
-    expect(sub2.body.mode).toBe("control");
-    expect(sub2.body.maxLongSide).toBe(1920);
-    expect(sub2.body.have).toBeUndefined();
-
-    // Control viewer leaves while watch remains -> re-sends SUBSCRIBE downgrading mode back to "watch" with `have`.
+    expect(h.of(MediaRecordType.SUBSCRIBE).at(-1)?.body).toMatchObject({
+      mode: "control",
+      viewLongSide: 1920,
+    });
     controlSub.unsubscribe();
-    const sub3 = decodeMediaRecord(sent[sent.length - 1]!);
-    expect(sub3.type).toBe(MediaRecordType.SUBSCRIBE);
-    if (sub3.type !== MediaRecordType.SUBSCRIBE) throw new Error("expected SUBSCRIBE");
-    expect(sub3.body.mode).toBe("watch");
-    expect(sub3.body.maxLongSide).toBe(320);
-    expect(sub3.body.have).toEqual({ epoch: 1, sequence: 1, instanceId: "inst-mode" });
-
-    // Last watch subscriber leaves -> sends UNSUBSCRIBE.
+    expect(h.of(MediaRecordType.SUBSCRIBE).at(-1)?.body).toMatchObject({
+      mode: "watch",
+      viewLongSide: 320,
+    });
     watchSub.unsubscribe();
-    const unsub = decodeMediaRecord(sent[sent.length - 1]!);
-    expect(unsub.type).toBe(MediaRecordType.UNSUBSCRIBE);
-    client.dispose();
+    expect(h.sent.at(-1)?.type).toBe(MediaRecordType.UNSUBSCRIBE);
   });
 
-  it("fires onCaughtUp on STATE live with caughtUp:true and clears have when a fresh listener joins during reconnect", async () => {
-    const sent: Uint8Array[] = [];
-    let currentCallbacks: BinaryMediaTransportCallbacks | null = null;
-    let readyState: BinaryMediaTransport["readyState"] = "connecting";
-    const client = new MediaLinkClient(
-      (callbacks) => {
-        currentCallbacks = callbacks;
-        readyState = "open";
-        queueMicrotask(() => callbacks.onOpen());
-        return {
-          get readyState() {
-            return readyState;
-          },
-          send: (record) => sent.push(record),
-          close: () => {
-            readyState = "closed";
-          },
-        };
-      },
-      { autoReconnect: false },
-    );
-
-    const caughtUpEpochs: number[] = [];
-    const sub1 = client.subscribe({
-      sessionId: "bsn_cu",
-      surfaceId: "tab_cu",
-      mode: "watch",
-      callbacks: {
-        onCaughtUp: (epoch) => caughtUpEpochs.push(epoch),
-      },
+  it("pausing ends every Host subscription; resuming subscribes again and restarts the watchdog", () => {
+    const h = harness();
+    const v = view();
+    const handle = h.client.subscribe({
+      sessionId: "bsn_1",
+      surfaceId: "tab_1",
+      mode: "control",
+      viewLongSide: 1280,
+      callbacks: v.callbacks,
     });
-    await vi.waitFor(() => expect(sent).toHaveLength(1));
-    const req1 = decodeMediaRecord(sent[0]!);
-    if (req1.type !== MediaRecordType.SUBSCRIBE) throw new Error("expected SUBSCRIBE");
-
-    currentCallbacks!.onMessage(
-      encodeControlRecord({
-        type: MediaRecordType.OPEN,
-        stream: 5,
-        body: { requestId: req1.body.requestId, instanceId: "inst-cu" },
-      }),
-    );
-    currentCallbacks!.onMessage(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.KEY,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream: 5,
-          epoch: 4,
-          sequence: 9,
-          keySequence: 9,
-          ptsMicros: 1_000,
-          width: 1280,
-          height: 800,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x65]),
-      ),
-    );
-
-    // Plain STATE live without caughtUp does not fire onCaughtUp.
-    currentCallbacks!.onMessage(
-      encodeControlRecord({
-        type: MediaRecordType.STATE,
-        stream: 5,
-        body: { state: "live", epoch: 4 },
-      }),
-    );
-    expect(caughtUpEpochs).toEqual([]);
-
-    // STATE live with caughtUp: true fires onCaughtUp(4).
-    currentCallbacks!.onMessage(
-      encodeControlRecord({
-        type: MediaRecordType.STATE,
-        stream: 5,
-        body: { state: "live", epoch: 4, caughtUp: true },
-      }),
-    );
-    expect(caughtUpEpochs).toEqual([4]);
-
-    // While disconnected (have preserved from sub1), a brand-new listener joins -> must omit have on reconnect!
-    readyState = "closed";
-    currentCallbacks!.onClose(1006, "drop");
-    const sub2 = client.subscribe({
-      sessionId: "bsn_cu",
-      surfaceId: "tab_cu",
-      mode: "watch",
-      callbacks: {},
-    });
-    const beforeReconnect = sent.length;
-    client.nudgeReconnect();
-    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(beforeReconnect));
-    const resub = decodeMediaRecord(sent[sent.length - 1]!);
-    expect(resub.type).toBe(MediaRecordType.SUBSCRIBE);
-    if (resub.type !== MediaRecordType.SUBSCRIBE) throw new Error("expected SUBSCRIBE");
-    expect(resub.body.have).toBeUndefined();
-
-    sub1.unsubscribe();
-    sub2.unsubscribe();
-    client.dispose();
+    h.open();
+    h.deliver(open(6, h.lastRequestId()));
+    h.deliver(frame(6, 1, true));
+    handle.decoded(v.frames[0]!);
+    h.client.pause();
+    expect(v.last()).toEqual({ phase: "connecting", stale: true });
+    vi.advanceTimersByTime(60_000);
+    expect(v.last()).toEqual({ phase: "connecting", stale: true });
+    h.client.resume();
+    expect(h.connects).toBe(2);
+    h.open();
+    expect(h.of(MediaRecordType.SUBSCRIBE)).toHaveLength(2);
+    vi.advanceTimersByTime(6_000);
+    expect(v.last()).toEqual({ phase: "failed", reason: "no-picture", stale: true });
   });
 });

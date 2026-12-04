@@ -791,7 +791,9 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
       guard auxiliary.fence.module == "browser", current(generation) else { throw IphoneWireError.staleFence }
       lock.lock(); let active = browserActive; lock.unlock()
       guard active else { throw PhoneBrowserFailure.unavailable }
-      try IphoneBrowserTransport.shared.adopt(answer.frame, socket: socket)
+      try IphoneBrowserTransport.shared.adopt(answer.frame, socket: socket) { [weak self] ticket in
+        self?.openMediaSocket(session: session, target: target, ticket: ticket)
+      }
       return socket
     } catch { socket.cancel(with: .goingAway, reason: nil); throw error }
   }
@@ -838,10 +840,21 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
   }
 
   private func openSocket(session: URLSession, target: HostTarget, path: String) -> URLSessionWebSocketTask {
+    session.webSocketTask(with: socketURL(target: target, path: path))
+  }
+
+  /// The Host's media uplink, opened with the single-use ticket the browser module stream brought.
+  private func openMediaSocket(session: URLSession, target: HostTarget, ticket: String) -> URLSessionWebSocketTask {
+    var request = URLRequest(url: socketURL(target: target, path: "/internal/v1/media"))
+    request.setValue("Bearer \(ticket)", forHTTPHeaderField: "Authorization")
+    return session.webSocketTask(with: request)
+  }
+
+  private func socketURL(target: HostTarget, path: String) -> URL {
     var components = URLComponents(url: target.url, resolvingAgainstBaseURL: false)!
     components.scheme = components.scheme == "https" ? "wss" : "ws"
     components.path = path
-    return session.webSocketTask(with: components.url!)
+    return components.url!
   }
 
   private func receive(_ socket: URLSessionWebSocketTask) async throws -> (frame: [String: Any], receivedAt: UInt64) {

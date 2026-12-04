@@ -17,28 +17,3 @@ export function utf8Size(value: string): number {
   }
   return bytes;
 }
-
-export function encodeFrameEnvelope(header: unknown, payload: Uint8Array): Uint8Array {
-  const encoded = new TextEncoder().encode(JSON.stringify(header));
-  const output = new Uint8Array(4 + encoded.byteLength + payload.byteLength);
-  new DataView(output.buffer).setUint32(0, encoded.byteLength);
-  output.set(encoded, 4);
-  output.set(payload, 4 + encoded.byteLength);
-  return output;
-}
-
-export function decodeFrameEnvelope(value: Uint8Array): {
-  readonly header: unknown;
-  readonly payload: Uint8Array;
-} {
-  if (value.byteLength < 7) throw new Error("The binary browser frame is invalid.");
-  const length = new DataView(value.buffer, value.byteOffset, value.byteLength).getUint32(0);
-  if (length < 2 || length > 16_384 || 4 + length >= value.byteLength)
-    throw new Error("The binary browser frame is invalid.");
-  return {
-    header: JSON.parse(
-      new TextDecoder("utf-8", { ignoreBOM: true }).decode(value.subarray(4, 4 + length)),
-    ) as unknown,
-    payload: value.subarray(4 + length),
-  };
-}

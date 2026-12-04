@@ -54,48 +54,6 @@ export interface PageCapturePort {
   subscribe(listener: () => void): () => void;
 }
 
-export interface PageVideoBudget {
-  readonly maxWidth: number;
-  readonly maxHeight: number;
-  readonly maxBitrateBps: number;
-  readonly maxFps: number;
-}
-
-export interface PageVideoChunk {
-  readonly codec: string;
-  readonly data: Buffer;
-  readonly key: boolean;
-  readonly generation: number;
-  readonly pts: number;
-  readonly rasterWidth: number;
-  readonly rasterHeight: number;
-  readonly pageScale: number;
-}
-
-export interface PageVideoStill {
-  readonly data: Buffer;
-  readonly rasterWidth: number;
-  readonly rasterHeight: number;
-  readonly pageScale: number;
-}
-
-export interface PageVideoCallbacks {
-  onChunk(chunk: PageVideoChunk): void;
-  onStill(still: PageVideoStill): void;
-  onFatal(reason: string): void;
-}
-
-export interface PageVideoSession {
-  update(budget: PageVideoBudget): Promise<void>;
-  requestKeyframe(): void;
-  close(): Promise<void>;
-}
-
-/** Native hardware-accelerated H.264 capture port for engines that support it (Electron). */
-export interface PageVideoPort {
-  start(budget: PageVideoBudget, callbacks: PageVideoCallbacks): Promise<PageVideoSession>;
-}
-
 export interface PageMediaConfig {
   readonly viewportWidth: number;
   readonly viewportHeight: number;
@@ -118,10 +76,21 @@ export interface PageMediaStartRequest {
   readonly maxFps: number;
   readonly config: PageMediaConfig;
   readonly onEnded: (reason: string) => void;
+  /**
+   * Whether viewers are owed a picture of the page as it is now. A session starts owing its
+   * first. It owes one again when a geometry change outdates the picture it keeps, or a keyframe
+   * is asked for while it keeps none it can use, and stops once it sent one. The `TabStream`
+   * escalates while one is owed.
+   */
+  readonly onPicture: (owed: boolean) => void;
 }
 
 export interface PageMediaSession {
   updateConfig(epoch: number, config: PageMediaConfig): void;
+  /** Asks the page to paint now: it settles its placement first when it has none. */
+  nudge(): void;
+  /** A JPEG of the page as it is now, from `captureViewport`, to keep and send as a keyframe. */
+  pushStill(jpeg: Uint8Array): void;
   close(): Promise<void>;
 }
 
@@ -150,13 +119,6 @@ export interface PageNavigationPort {
   /** Called after each change. */
   subscribe(listener: () => void): () => void;
 }
-
-/**
- * The event an engine sends on a page session when it ended that session's casts itself (a
- * renderer gone, a debugger detached), which Chromium does not report: the follow view then knows
- * nothing runs there.
- */
-export const screencastEndedEvent = "Opensteer.screencastEnded";
 
 export type KeepAwakeReason =
   | "upload"
@@ -289,10 +251,6 @@ export interface NativeEditingTransport {
 
 /** Engine operations never own native focus; active-surface selection belongs to the ledger. */
 export interface BrowserPage {
-  /** True when `Page.startScreencast` supports `maxFramesInFlight` and `sendLastFrame`. */
-  readonly screencastFlowControl?: boolean;
-  /** Native hardware-accelerated H.264 capture port (Electron). */
-  readonly video?: PageVideoPort | undefined;
   /** Direct Worker-encoded binary media capture port (Electron v2 media plane). */
   readonly media?: PageMediaPort | undefined;
   /** Native surface bridge for engines that expose lifecycle, titles, favicons and dialogs without CDP. */
@@ -553,10 +511,6 @@ export interface BrowserMemoryPressure {
 
 export interface BrowserLauncher {
   readonly hostCost?: "process" | "partition";
-  /** True when pages launched by this engine support CDP screencast flow control. */
-  readonly screencastFlowControl?: boolean;
-  /** True when pages launched by this engine expose `BrowserPage.video` for H.264 streaming. */
-  readonly supportsBrowserVideo?: boolean;
   /** Deduplicated renderer census for this runtime, including its subframes. */
   rendererUsage?(): BrowserRendererUsage | Promise<BrowserRendererUsage>;
   /** Linux memory-pressure reading (container working set or host MemTotal - MemAvailable). */

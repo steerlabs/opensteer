@@ -1,19 +1,13 @@
 import type { BrowserFrameView } from "@opensteer/client/host";
-import { encodeBase64Url } from "@opensteer/shared/base64url";
-import { browserFrameContentRect } from "@opensteer/shared/browserPresentation";
-
-/** Keep data-URI construction below the Host client's own 8 MiB frame limit. */
-export const mobileBrowserFrameMaxBytes = 8 * 1_024 * 1_024;
-
-export interface MobileBrowserFrame {
-  readonly key: string;
-  readonly uri: string;
-}
+import {
+  browserFrameContentRect,
+  browserFrameCornerRadii,
+} from "@opensteer/shared/browserPresentation";
+import type { ViewStyle } from "react-native";
 
 /**
  * Where a touch lands on the drawn picture, as the input targeted control
- * accepts: that picture's geometry revision, and no modifier keys. A picture
- * without a geometry revision cannot be aimed at, so it takes no touch.
+ * accepts: that picture's geometry revision, and no modifier keys.
  */
 export function mobileBrowserPoint(input: {
   readonly frame: BrowserFrameView | null;
@@ -25,8 +19,6 @@ export function mobileBrowserPoint(input: {
 }) {
   const { frame, width, height } = input;
   if (frame === null || width <= 0 || height <= 0) return null;
-  const { geometryRevision } = frame.header;
-  if (geometryRevision === undefined) return null;
   const rect = browserFrameContentRect(
     { left: 0, top: 0, width, height },
     frame.header.rasterWidth,
@@ -44,7 +36,7 @@ export function mobileBrowserPoint(input: {
   )
     return null;
   return {
-    geometryRevision,
+    geometryRevision: frame.header.geometryRevision,
     ...(frame.header.capture ? { captureRevision: frame.header.capture.revision } : {}),
     modifiers: [],
     surfaceId: frame.header.surfaceId,
@@ -56,63 +48,40 @@ export function mobileBrowserPoint(input: {
 }
 
 /**
- * Turns only the current surface's newest validated frame into an Image source.
- * Returning null is intentional: an old tab must never remain visible while the
- * selected tab is waiting for its first frame.
+ * The geometry a touch is aimed with: a change of any of it ends a gesture begun on the picture
+ * before.
  */
-export function mobileBrowserFrame(
-  frame: BrowserFrameView | null,
-  activeSurfaceId: string | null,
-  active: boolean,
-): MobileBrowserFrame | null {
-  if (!active || !frame || !activeSurfaceId || frame.header.surfaceId !== activeSurfaceId) {
-    return null;
-  }
-  if (frame.data.byteLength < 1 || frame.data.byteLength > mobileBrowserFrameMaxBytes) return null;
+export function browserPictureFence(frame: BrowserFrameView): string {
+  const { header } = frame;
+  return [
+    header.surfaceId,
+    header.viewportWidth,
+    header.viewportHeight,
+    header.geometryRevision,
+    header.capture?.revision ?? "",
+  ].join(":");
+}
 
-  const bytes = new Uint8Array(frame.data);
-  const base64Url = encodeBase64Url(bytes);
-  const base64 = base64Url.replaceAll("-", "+").replaceAll("_", "/");
-  const padding = "=".repeat((4 - (base64.length % 4)) % 4);
+/** Where a picture sits in the stage, round only at the corners where it floats free. */
+export function framePlacement(
+  stage: { readonly width: number; readonly height: number },
+  header: Pick<BrowserFrameView["header"], "rasterWidth" | "rasterHeight" | "capture">,
+): ViewStyle | null {
+  const box = { ...stage, left: 0, top: 0 };
+  const rect = browserFrameContentRect(
+    box,
+    header.rasterWidth,
+    header.rasterHeight,
+    header.capture,
+    "center",
+  );
+  if (!rect) return null;
+  const [topLeft, topRight, bottomRight, bottomLeft] = browserFrameCornerRadii(box, rect);
   return {
-    key: mobileBrowserFrameKey(frame),
-    uri: `data:image/${frame.header.encoding};base64,${base64}${padding}`,
+    ...rect,
+    borderTopLeftRadius: topLeft,
+    borderTopRightRadius: topRight,
+    borderBottomRightRadius: bottomRight,
+    borderBottomLeftRadius: bottomLeft,
   };
-}
-
-/**
- * One delivery of a picture. A resubscribed Watch feed can redeliver the
- * runtime's same frame ID; only its token tells that delivery apart, and each
- * delivery needs its own acknowledgement.
- */
-export function mobileBrowserFrameKey(frame: BrowserFrameView): string {
-  const key = `${frame.header.surfaceId}:${frame.header.frameId}`;
-  return frame.header.watchToken ? `${key}:${frame.header.watchToken}` : key;
-}
-
-/**
- * Starts one decode only when the native Image slot is free. While it is busy,
- * callers retain no converted intermediates; after it completes they call this
- * with the frame store's then-current value, naturally taking the latest.
- */
-export function nextMobileBrowserDecode(input: {
-  readonly active: boolean;
-  readonly activeSurfaceId: string | null;
-  /**
-   * The delivery the view last finished with — shown, or dropped because it
-   * could not be decoded — which is never decoded again.
-   */
-  readonly settledFrameKey: string | null;
-  readonly frame: BrowserFrameView | null;
-  readonly inFlightFrameKey: string | null;
-}): MobileBrowserFrame | null {
-  if (input.inFlightFrameKey) return null;
-  if (
-    input.frame &&
-    input.frame.header.surfaceId === input.activeSurfaceId &&
-    mobileBrowserFrameKey(input.frame) === input.settledFrameKey
-  ) {
-    return null;
-  }
-  return mobileBrowserFrame(input.frame, input.activeSurfaceId, input.active);
 }

@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   browserPagePart,
-  getBrowserLastPicture,
-  type BrowserFrameView,
   type HostClient,
   type HostSnapshot,
   type PlaceItem,
@@ -231,14 +229,7 @@ export function useComposerContext({
         const picture = held?.key === candidateKey ? held.chip.thumbnail : null;
         setFollowed({ chip: { ...chipFor(place, part, picture), auto: true }, key: candidateKey });
         // The picture follows when it is ready; the chip never waits for it.
-        const live = hostClient.browserFrames.get(sessionId, tabId);
-        const thumbnail = await frameThumbnail(
-          live && live.header.encoding !== "h264"
-            ? live
-            : (getBrowserLastPicture(hostClient.browserFrames, sessionId, tabId)?.frame ??
-                getBrowserLastPicture(hostClient.browserWatchFrames, sessionId, tabId)?.frame ??
-                null),
-        );
+        const thumbnail = await pageThumbnail(hostClient, tabId);
         if (!stillAsked() || thumbnail === null) return;
         setFollowed((value) =>
           value?.key === candidateKey ? { ...value, chip: { ...value.chip, thumbnail } } : value,
@@ -380,16 +371,7 @@ export function useComposerContext({
           hold((frozenRef.current ?? []).map((item) => (item === waiting ? chip : item)));
           const page = pageKey(chip);
           if (page === null || part.type !== "browser-page") return;
-          const controlFrame = hostClient.browserFrames.get(part.sessionId, part.tabId);
-          const watchFrame = hostClient.browserWatchFrame(part.sessionId, part.tabId);
-          const thumbnail = await frameThumbnail(
-            (controlFrame && controlFrame.header.encoding !== "h264" ? controlFrame : null) ??
-              (watchFrame && watchFrame.header.encoding !== "h264" ? watchFrame : null) ??
-              getBrowserLastPicture(hostClient.browserFrames, part.sessionId, part.tabId)?.frame ??
-              getBrowserLastPicture(hostClient.browserWatchFrames, part.sessionId, part.tabId)
-                ?.frame ??
-              null,
-          );
+          const thumbnail = await pageThumbnail(hostClient, part.tabId);
           if (thumbnail !== null && stillEditing() && draft === generationRef.current)
             withThumbnail(page, thumbnail);
         })
@@ -630,20 +612,20 @@ function siteOf(url: string): string | null {
 }
 
 /**
- * The newest picture of a place, once, sized for its hover preview: 248 points
- * wide, cropped from the top, at twice that for crisp screens.
+ * A page chip's picture, once: the Home's still of the tab, which reading never wakes or
+ * streams, sized for its hover preview: 248 points wide, cropped from the top, at twice that
+ * for crisp screens.
  */
-async function frameThumbnail(frame: BrowserFrameView | null): Promise<string | null> {
-  if (!frame || frame.header.encoding === "h264" || typeof document === "undefined") return null;
-  const url = URL.createObjectURL(
-    new Blob([new Uint8Array(frame.data)], { type: `image/${frame.header.encoding}` }),
-  );
+async function pageThumbnail(hostClient: HostClient, tabId: string): Promise<string | null> {
+  if (typeof document === "undefined") return null;
   try {
+    const { still } = await hostClient.readBrowserTabStill(tabId);
+    if (!still) return null;
     const image = new Image();
     await new Promise<void>((resolve, reject) => {
       image.onload = () => resolve();
       image.onerror = () => reject(new Error("The picture could not be read."));
-      image.src = url;
+      image.src = still.image;
     });
     const canvas = document.createElement("canvas");
     canvas.width = 496;
@@ -651,12 +633,10 @@ async function frameThumbnail(frame: BrowserFrameView | null): Promise<string | 
     const context = canvas.getContext("2d");
     if (!context) return null;
     // Fit to width from the top: the part of a page a person recognises.
-    const scale = canvas.width / frame.header.rasterWidth;
-    context.drawImage(image, 0, 0, canvas.width, frame.header.rasterHeight * scale);
+    const scale = canvas.width / still.width;
+    context.drawImage(image, 0, 0, canvas.width, still.height * scale);
     return canvas.toDataURL("image/jpeg", 0.8);
   } catch {
     return null;
-  } finally {
-    URL.revokeObjectURL(url);
   }
 }

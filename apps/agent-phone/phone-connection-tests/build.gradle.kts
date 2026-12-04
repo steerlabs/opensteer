@@ -7,7 +7,7 @@ kotlin { jvmToolchain(21) }
 sourceSets {
     main {
         kotlin.srcDir("../../mobile/modules/phone-connection/android/src/main/java")
-        kotlin.include("**/core/**", "**/BrowserTransport.kt")
+        kotlin.include("**/core/**", "**/BrowserTransport.kt", "**/MediaUplink.kt")
     }
     test { kotlin.srcDir("../../mobile/modules/phone-connection/android/src/test/java") }
 }

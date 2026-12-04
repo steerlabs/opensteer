@@ -535,12 +535,7 @@ vi.mock("../../modules/remote-text-input/src/remote-text-input.js", () => ({
   ),
 }));
 vi.mock("../computers/phone-display-native.js", () => ({
-  browserVideoBinary: () => false,
-  browserVideoFunctions: (instance: unknown) => instance,
-  mediaPlaneBinary: () => false,
-  nativeBrowserVideoView: () => null,
   nativeMediaSurfaceView: () => null,
-  nativePictureView: () => null,
 }));
 vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../browser/browser-stream.js")>()),
@@ -919,7 +914,8 @@ function viewerSurface(sessionId: string, tabId: string): BrowserViewerSurface |
   return surface;
 }
 
-const liveFeed = { status: "live", error: null, frame: null } as const;
+// The control socket as the client store publishes it once the Host admits it.
+const liveFeed = { admitted: true, status: "live", error: null } as const;
 
 /** Test route params: a tab's route, plus the browser a page test seeds it in. */
 type TestRoute = Omit<Partial<TabRoute>, "tabId" | "threadId"> & {

@@ -43,7 +43,6 @@ class RuntimeConnection extends EventEmitter implements BrowserRuntimeConnection
     this.attachment = Promise.resolve()
       .then(() =>
         runtime.attach(ticket, {
-          sendFrame: async () => {},
           sendServer: async (message) => {
             if (this.readyState === 1)
               this.emit("message", Buffer.from(JSON.stringify(message)), false);
@@ -141,7 +140,6 @@ integration("page tab adapter", () => {
                 placementKey: "test",
                 cdpBoundary: true,
                 sharedControl: true,
-                targetControl: true,
                 surfaceState: 1,
                 tabRestoreVersion: true,
                 connect: (ticket) => {
@@ -240,7 +238,7 @@ integration("page tab adapter", () => {
       { authSessionId: createId("authSession"), mode: "control", signedIn: async () => true },
     );
     await viewer.handle(
-      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: row.id, frames: false })),
+      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: row.id })),
       false,
     );
     const siblingWrite = await browser.pageTabs.open(
@@ -270,7 +268,7 @@ integration("page tab adapter", () => {
     ).toEqual([row.id]);
     await expect(
       viewer.handle(
-        Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: row.id, frames: false })),
+        Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: row.id })),
         false,
       ),
     ).rejects.toMatchObject({ code: "not_found" });
@@ -310,7 +308,7 @@ integration("page tab adapter", () => {
       { authSessionId: createId("authSession"), mode: "control", signedIn: async () => true },
     );
     await nextViewer.handle(
-      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: row.id, frames: false })),
+      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: row.id })),
       false,
     );
     await browser.pageTabs.closeViewers(f.userId, oldRow);
@@ -485,7 +483,6 @@ integration("page tab adapter", () => {
                 localProfileStorage: runtime.localProfileStorage!,
                 cdpBoundary: true,
                 sharedControl: true,
-                targetControl: true,
                 surfaceState: 1,
                 tabRestoreVersion: true,
                 connect: (ticket) => new RuntimeConnection(runtime, ticket),

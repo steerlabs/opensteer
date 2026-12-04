@@ -1,9 +1,11 @@
 import {
   MEDIA_MAX_FRAME_PAYLOAD_BYTES,
+  MediaCodec,
   MediaRecordType,
   decodeMediaRecord,
   encodeAckRecord,
   encodeKeyReqRecord,
+  encodeRateRecord,
   type MediaRecord,
 } from "@opensteer/media";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -74,11 +76,14 @@ describe("StreamEncoderWorker", () => {
           displayHeight?: number;
           codedWidth?: number;
           codedHeight?: number;
+          /** An ImageBitmap's or a canvas's size. */
+          width?: number;
+          height?: number;
         },
         init?: { timestamp?: number },
       ) {
-        this.displayWidth = source.displayWidth ?? 1280;
-        this.displayHeight = source.displayHeight ?? 800;
+        this.displayWidth = source.displayWidth ?? source.width ?? 1280;
+        this.displayHeight = source.displayHeight ?? source.height ?? 800;
         this.codedWidth = source.codedWidth ?? this.displayWidth;
         this.codedHeight = source.codedHeight ?? this.displayHeight;
         this.timestamp = init?.timestamp ?? 0;
@@ -93,6 +98,26 @@ describe("StreamEncoderWorker", () => {
 
     vi.stubGlobal("VideoEncoder", FakeVideoEncoder);
     vi.stubGlobal("VideoFrame", FakeVideoFrame);
+    const bitmaps: Array<{ type: string; closed: boolean }> = [];
+    vi.stubGlobal("createImageBitmap", async (blob: Blob) => {
+      const seen = { type: blob.type, closed: false };
+      bitmaps.push(seen);
+      return { width: 1600, height: 1000, close: () => (seen.closed = true) };
+    });
+    vi.stubGlobal(
+      "OffscreenCanvas",
+      class {
+        readonly width: number;
+        readonly height: number;
+        constructor(width: number, height: number) {
+          this.width = width;
+          this.height = height;
+        }
+        getContext() {
+          return { drawImage: () => undefined };
+        }
+      },
+    );
 
     const posted: MediaRecord[] = [];
     const uplinkPort = {
@@ -115,6 +140,7 @@ describe("StreamEncoderWorker", () => {
     return {
       workerEvents,
       encoders,
+      bitmaps,
       FakeVideoFrame,
       posted,
       uplinkPort,
@@ -324,5 +350,185 @@ describe("StreamEncoderWorker", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("caps capture at the stream's frame rate, following each RATE that changes it", () => {
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      stream: 8,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 4_000_000,
+      maxFps: 30,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 1,
+        geometryRevision: 1,
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    const rate = (maxFps: number) =>
+      env.uplinkPort.onmessage?.({
+        data: encodeRateRecord({ stream: 8, maxLongSide: 0, maxBitrateBps: 0, maxFps }),
+      });
+    try {
+      rate(30);
+      rate(0);
+      expect(env.workerEvents).toEqual([]);
+      rate(60);
+      rate(60);
+      rate(15);
+      expect(env.workerEvents).toEqual([
+        { type: "capture-rate", stream: 8, maxFps: 60 },
+        { type: "capture-rate", stream: 8, maxFps: 15 },
+      ]);
+    } finally {
+      void worker.stop();
+    }
+  });
+
+  describe("its last picture", () => {
+    const config = {
+      viewportWidth: 1280,
+      viewportHeight: 800,
+      deviceScaleFactor: 1,
+      geometryRevision: 1,
+    };
+    const start = (env: ReturnType<typeof setupEnvironment>, maxLongSide = 2560) =>
+      new StreamEncoderWorker({
+        type: "start",
+        stream: 7,
+        epoch: 1,
+        maxLongSide,
+        maxBitrateBps: 4_000_000,
+        maxFps: 60,
+        config,
+        readable: env.readable,
+        uplinkPort: env.uplinkPort as unknown as MessagePort,
+      });
+    const output = (env: ReturnType<typeof setupEnvironment>, type: "key" | "delta") =>
+      env.encoders[0]!.emitChunk({
+        type,
+        timestamp: 0,
+        byteLength: 6,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x65, 0x33]);
+        },
+      });
+    const pictures = (env: ReturnType<typeof setupEnvironment>) =>
+      env.workerEvents.filter((event) => (event as { type?: string }).type === "picture");
+
+    it("re-encodes the kept frame as an IDR at once when a keyframe is asked for", async () => {
+      const env = setupEnvironment();
+      const worker = start(env);
+      try {
+        env.enqueueFrame(1280, 800, 1_000);
+        await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(1));
+        output(env, "key");
+        expect(pictures(env)).toEqual([{ type: "picture", stream: 7, owed: false }]);
+
+        env.uplinkPort.onmessage?.({ data: encodeKeyReqRecord(7, (1 << 16) | 1) });
+        await vi.waitFor(() => expect(env.encoders[0]!.encoded).toHaveLength(2));
+        expect(env.encoders[0]!.encoded[1]!.keyFrame).toBe(true);
+        output(env, "key");
+        const frames = env.posted.filter((r) => r.type === MediaRecordType.FRAME);
+        expect(frames).toHaveLength(2);
+        // Nothing was owed, so the TabStream hears nothing of it.
+        expect(pictures(env)).toHaveLength(1);
+      } finally {
+        await worker.stop();
+      }
+    });
+
+    it("decodes a pushed still, keeps it and sends it as an IDR", async () => {
+      const env = setupEnvironment();
+      const worker = start(env);
+      try {
+        // Owed from the start: a keyframe request (a runner reconnect, a viewer's join) has
+        // nothing to send and reports nothing new, so the TabStream's escalation runs on.
+        env.uplinkPort.onmessage?.({ data: encodeKeyReqRecord(7, 0) });
+        await Promise.resolve();
+        expect(env.encoders).toHaveLength(0);
+        expect(pictures(env)).toEqual([]);
+        await worker.pushStill(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
+        expect(env.bitmaps).toEqual([{ type: "image/jpeg", closed: true }]);
+        await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(1));
+        expect(env.encoders[0]!.encoded[0]!.keyFrame).toBe(true);
+        output(env, "key");
+        const frames = env.posted.filter((r) => r.type === MediaRecordType.FRAME);
+        expect(frames).toHaveLength(1);
+        expect(frames[0]!.type === MediaRecordType.FRAME && frames[0]!.header.codec).toBe(
+          MediaCodec.H264_ANNEX_B,
+        );
+        expect(pictures(env)).toEqual([{ type: "picture", stream: 7, owed: false }]);
+
+        // The still is now the kept picture.
+        env.uplinkPort.onmessage?.({ data: encodeKeyReqRecord(7, (1 << 16) | 1) });
+        await vi.waitFor(() => expect(env.encoders[0]!.encoded).toHaveLength(2));
+        expect(env.encoders[0]!.encoded[1]!.keyFrame).toBe(true);
+      } finally {
+        await worker.stop();
+      }
+    });
+
+    it("scales a pushed still to the stream's long side, as it does real frames", async () => {
+      const env = setupEnvironment();
+      const worker = start(env, 800);
+      try {
+        // The still decodes at 1600x1000.
+        await worker.pushStill(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
+        await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(1));
+        output(env, "key");
+        const config = env.posted.find((r) => r.type === MediaRecordType.CONFIG);
+        expect(config?.type === MediaRecordType.CONFIG && config.body.captureWidth).toBe(800);
+        expect(config?.type === MediaRecordType.CONFIG && config.body.captureHeight).toBe(500);
+        const frame = env.posted.find((r) => r.type === MediaRecordType.FRAME);
+        expect(frame?.type === MediaRecordType.FRAME && frame.header.width).toBe(800);
+        expect(frame?.type === MediaRecordType.FRAME && frame.header.height).toBe(500);
+      } finally {
+        await worker.stop();
+      }
+    });
+
+    it("owes a picture after a resize and never sends the old one under the new geometry", async () => {
+      const env = setupEnvironment();
+      const worker = start(env);
+      try {
+        env.enqueueFrame(1280, 800, 1_000);
+        await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(1));
+        output(env, "key");
+
+        worker.updateConfig(1, { ...config, viewportWidth: 1440, viewportHeight: 900 });
+        expect(pictures(env).at(-1)).toEqual({ type: "picture", stream: 7, owed: true });
+        env.uplinkPort.onmessage?.({ data: encodeKeyReqRecord(7, (1 << 16) | 2) });
+        await Promise.resolve();
+        expect(env.encoders[0]!.encoded).toHaveLength(1);
+        expect(pictures(env)).toHaveLength(2);
+
+        // The post-resize frame replaces it and is the picture owed.
+        env.enqueueFrame(1440, 900, 2_000);
+        // A new size configures a new encoder.
+        await vi.waitFor(() => expect(env.encoders[1]?.encoded.length).toBe(1));
+        expect(env.encoders[1]!.encoded[0]!.keyFrame).toBe(true);
+        env.encoders[1]!.emitChunk({
+          type: "key",
+          timestamp: 2_000,
+          byteLength: 6,
+          copyTo(dest) {
+            dest.set([0, 0, 0, 1, 0x65, 0x44]);
+          },
+        });
+        expect(pictures(env).at(-1)).toEqual({ type: "picture", stream: 7, owed: false });
+        const configs = env.posted.filter((r) => r.type === MediaRecordType.CONFIG);
+        const last = configs.at(-1);
+        expect(last?.type === MediaRecordType.CONFIG && last.body.viewportWidth).toBe(1440);
+        expect(last?.type === MediaRecordType.CONFIG && last.body.captureWidth).toBe(1440);
+      } finally {
+        await worker.stop();
+      }
+    });
   });
 });

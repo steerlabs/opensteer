@@ -32,7 +32,6 @@ import {
   BrowserSurfaceIdSchema,
   BrowserTabRecordSchema,
   browserHostMethods,
-  decodeBrowserFrameEnvelope,
 } from "../packages/protocol/src/browser.js";
 import { KeyedStreamPublisher } from "../packages/protocol/src/keyed-stream.js";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
@@ -114,7 +113,7 @@ import { LocalBrowserRuntimeBridge } from "../packages/runner-client/src/browser
 import {
   before,
   dyingAfter,
-  editVisibly,
+  editAsViewer,
   holdResume,
   journey,
   TestRuntimeConnection,
@@ -557,7 +556,7 @@ it("keeps an unsent draft through a vetoed park, a park and a Home restart, and 
     try {
       expect(await page.page.targetId()).toBe(page.targetId);
       expect(home.service.pageInventory(sessionId)?.records.get(tabId)?.documentId).toBe(original);
-      await editVisibly(attached, watching, tabId, page.value, page.rendered);
+      await editAsViewer(attached, watching, tabId, page.value, page.rendered);
       expect(await home.coordinator.tryPark()).toBe("vetoed");
       expect(await j.slot()).toMatchObject({
         phase: "running",
@@ -778,7 +777,7 @@ it("keeps the person's tab the person's through a Home restart while parked, the
   }
 });
 
-it("holds a viewer's protection, queued after the park intent, in the adopted runtime before its first frame", async () => {
+it("holds a viewer's protection, queued after the park intent, in the adopted runtime before its subscription", async () => {
   // The retire waits in its frozen probe: the park intent has committed and the old broker is
   // still there when the viewer arrives.
   const inProbe = Promise.withResolvers<void>();
@@ -808,28 +807,50 @@ it("holds a viewer's protection, queued after the park intent, in the adopted ru
           sleeper: { poolState(id: string): { viewed: readonly string[] } | null };
         }
       ).sleeper.poolState(sessionId)?.viewed ?? [];
-    let atFirstFrame: readonly string[] | undefined;
-    const watching = j.viewer(home, sessionId, "control", () => {
-      atFirstFrame = [...viewed()];
-    });
+    // What the Home writes to each runtime connection, in order.
+    const sent = vi.spyOn(TestRuntimeConnection.prototype, "send");
+    const written = () =>
+      sent.mock.calls.map(([data], index) => ({
+        connection: sent.mock.contexts[index],
+        message: JSON.parse(data) as { type: string; surfaceId?: string; viewed?: string[] },
+      }));
+    const watching = j.viewer(home, sessionId, "control");
     holding = false;
     probe.resolve();
     expect(await parking).toBe("parked");
-    // The viewer's demand wakes and adopts the browser; before its first frame passes, the
-    // adopted runtime already holds the protection.
+    // The viewer's demand wakes and adopts the browser; the adopted runtime is told of the
+    // protection before the viewer's subscription, on the one connection that carries both.
     const attached = await watching.attaching;
     try {
       await attached.handle(
         Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: tabId })),
         false,
       );
-      await until(() => expect(watching.frames.length).toBeGreaterThan(0));
-      expect(atFirstFrame).toContain(tabId);
+      const subscribed = await until(() => {
+        const index = written().findIndex(
+          ({ message }) => message.type === "stream.subscribe" && message.surfaceId === tabId,
+        );
+        expect(index).toBeGreaterThanOrEqual(0);
+        return index;
+      });
+      const adopted = written()[subscribed]!.connection;
+      expect(
+        written()
+          .slice(0, subscribed)
+          .some(
+            ({ connection, message }) =>
+              connection === adopted &&
+              message.type === "session.state" &&
+              message.viewed?.includes(tabId),
+          ),
+      ).toBe(true);
+      await until(() => expect(viewed()).toContain(tabId));
       expect(await j.slot()).toMatchObject({ outcome: { adopted: [sessionId], lost: [] } });
     } finally {
       attached.close();
     }
   } finally {
+    vi.restoreAllMocks();
     probe.resolve();
     await j.close();
   }
@@ -900,8 +921,8 @@ for (const away of ["within", "past"] as const)
     }
   });
 
-for (const change of ["same tab, other picture options", "the viewer leaves the tab"] as const)
-  it(`${change === "the viewer leaves the tab" ? "cancels the keys queued for a tab its viewer leaves, as not applied" : "keeps keys queued behind a slow page through a same-tab change of picture options, in order"}`, async () => {
+for (const change of ["same tab, a new subscription", "the viewer leaves the tab"] as const)
+  it(`${change === "the viewer leaves the tab" ? "cancels the keys queued for a tab its viewer leaves, as not applied" : "keeps keys queued behind a slow page through new subscriptions to the same tab, in order"}`, async () => {
     const j = await journey(`queued-${change === "the viewer leaves the tab" ? "leave" : "same"}`);
     try {
       const home = await j.startHome();
@@ -913,7 +934,7 @@ for (const change of ["same tab, other picture options", "the viewer leaves the 
         const send = (message: Record<string, unknown>) =>
           attached.handle(Buffer.from(JSON.stringify(message)), false);
         await send({ type: "stream.subscribe", surfaceId: tabId });
-        await watching.next(0);
+        await watching.surfaced(tabId);
         // The page is busy: the first key waits on it, the rest queue behind it in the runtime.
         void page.cdp
           .send("Runtime.evaluate", {
@@ -933,14 +954,13 @@ for (const change of ["same tab, other picture options", "the viewer leaves the 
             });
         if (change === "the viewer leaves the tab")
           await send({ type: "stream.unsubscribe", surfaceId: tabId });
-        // Other region and pacing options on the same tab, and back again.
+        // New subscriptions to the same tab, and back again.
         else {
-          // A region change, then a window change, then back.
-          await send({ type: "stream.subscribe", surfaceId: tabId, captureRegion: true });
-          await send({ type: "stream.subscribe", surfaceId: tabId, frameWindow: 1 });
+          await send({ type: "stream.subscribe", surfaceId: tabId, subscriptionRevision: 1 });
+          await send({ type: "stream.subscribe", surfaceId: tabId, subscriptionRevision: 2 });
           await send({ type: "stream.subscribe", surfaceId: tabId });
         }
-        if (change === "same tab, other picture options") {
+        if (change === "same tab, a new subscription") {
           // Every key reaches the page, in the order it was typed.
           await until(async () => expect(await page.value()).toBe('["unsent draftabcd",99]'));
           expect(
@@ -1007,12 +1027,21 @@ async function queuedInput(key: string) {
     const send = (message: Record<string, unknown>) =>
       attached.handle(Buffer.from(JSON.stringify(message)), false);
     await send({ type: "stream.subscribe", surfaceId: tabId });
-    await watching.next(0);
+    await watching.surfaced(tabId);
     const refused = (reason: string) =>
       watching.messages.some(
         (message) => (message.error as { reason?: string } | undefined)?.reason === reason,
       );
-    return { attached, send, watching, refused };
+    /** The geometry the viewer was last told the page has, which its points are aimed at. */
+    const geometryRevision = () =>
+      watching.messages
+        .flatMap((message) =>
+          message.type === "browser.surface" && message.surfaceId === tabId
+            ? [(message.surface as { geometryRevision: number }).geometryRevision]
+            : [],
+        )
+        .at(-1)!;
+    return { attached, send, watching, refused, geometryRevision };
   };
   // The page is busy: the first input waits on it, the rest queue behind it in the runtime.
   const busy = () =>
@@ -1100,24 +1129,35 @@ it("refuses a pooled broker's send at its write when a restart hold began after 
   }
 });
 
-it("delivers no pointer or wheel event aimed at a size the page no longer has, from a peer without capture revisions", async () => {
+it("refuses a pointer or wheel event aimed at a geometry the page no longer has", async () => {
   const q = await queuedInput("queued-geometry");
   try {
-    const { send, refused, attached } = await q.viewer();
+    const { send, refused, attached, geometryRevision } = await q.viewer();
     const [width, height] = await q.size();
-    // Aimed at the picture before a resize: the size it names is not the page's now. Like an
-    // older peer, it names no capture or geometry revision.
-    const aimed = { surfaceId: q.tabId, viewportWidth: width + 13, viewportHeight: height + 7 };
+    // Aimed at the picture before a resize: the geometry it names is not the page's now.
+    const aimed = {
+      surfaceId: q.tabId,
+      viewportWidth: width,
+      viewportHeight: height,
+      geometryRevision: geometryRevision(),
+    };
+    await send({
+      type: "viewport.set",
+      surfaceId: q.tabId,
+      width: width - 40,
+      height: height - 30,
+    });
+    await until(async () => expect((await q.size())[0]).toBe(width - 40));
     q.busy();
     await send({ type: "input.pointer", ...aimed, action: "down", button: "left", x: 0.5, y: 0.5 });
     await send({ type: "input.pointer", ...aimed, action: "up", button: "left", x: 0.5, y: 0.5 });
     await send({ type: "input.wheel", ...aimed, x: 0.5, y: 0.5, deltaX: 0, deltaY: 120 });
-    // A key after them is the barrier: once it reached the page, the lane passed them. For a
-    // peer without revisions on a page without capture, a stale point is dropped unannounced
-    // (`controller.ts`, dispatchPointer); with revisions it is refused as stale geometry.
+    // A key after them is the barrier: once it reached the page, the lane passed them, each
+    // refused as aimed at stale geometry (`controller.ts`, dispatchPointer).
     await q.keys(send, "z");
     await until(async () => expect(await q.page.value()).toBe('["unsent draftz",99]'));
     expect(await q.counts()).toBe("[0,0]");
+    await until(() => expect(refused("browser-input-stale-geometry")).toBe(true));
     expect(refused("browser-input-canceled")).toBe(false);
     attached.close();
   } finally {
@@ -1128,8 +1168,9 @@ it("delivers no pointer or wheel event aimed at a size the page no longer has, f
 it("keeps keys queued before a resize in order, and refuses a pointer aimed at the old size", async () => {
   const q = await queuedInput("queued-resize");
   try {
-    const { send, attached } = await q.viewer();
+    const { send, attached, geometryRevision } = await q.viewer();
     const [width, height] = await q.size();
+    const before = geometryRevision();
     q.busy();
     await q.keys(send, "ab");
     // The resize waits behind what is queued on the page, so the keys meet the size they were
@@ -1147,6 +1188,7 @@ it("keeps keys queued before a resize in order, and refuses a pointer aimed at t
       surfaceId: q.tabId,
       viewportWidth: width,
       viewportHeight: height,
+      geometryRevision: before,
       action: "down",
       button: "left",
       x: 0.5,
@@ -1179,30 +1221,6 @@ it("ends the first viewer's queued keys when a second viewer takes over and the 
     await q.j.close();
   }
 });
-
-for (const then of ["stays", "leaves"] as const)
-  it(`${then === "stays" ? "keeps a viewer's queued keys when it drops its pictures on the same tab" : "cancels a viewer's queued keys when it drops its pictures and then leaves"}`, async () => {
-    const q = await queuedInput(`queued-control-${then}`);
-    try {
-      const { send, refused, attached } = await q.viewer();
-      q.busy();
-      await q.keys(send, "abcd");
-      await send({ type: "stream.subscribe", surfaceId: q.tabId, frames: false });
-      if (then === "leaves") await send({ type: "stream.unsubscribe", surfaceId: q.tabId });
-      if (then === "stays") {
-        await until(async () => expect(await q.page.value()).toBe('["unsent draftabcd",99]'));
-        expect(refused("browser-input-canceled")).toBe(false);
-      } else {
-        await until(() => expect(refused("browser-input-canceled")).toBe(true));
-        await until(async () =>
-          expect(await q.page.value()).toMatch(/^\["unsent draft[a]?",99\]$/u),
-        );
-      }
-      attached.close();
-    } finally {
-      await q.j.close();
-    }
-  });
 
 it("finishes a removal a Home crash interrupted after the revocation, with the notes", async () => {
   const j = await journey("removal-crash");
@@ -2016,7 +2034,7 @@ it("continues an adoption a Home crash interrupted, inside the original window, 
     const attached = await watching.attaching;
     try {
       expect(home.service.pageInventory(sessionId)?.records.get(tabId)?.documentId).toBe(original);
-      await editVisibly(attached, watching, tabId, page.value, page.rendered);
+      await editAsViewer(attached, watching, tabId, page.value, page.rendered);
       expect(await j.slot()).toMatchObject({
         phase: "running",
         epoch: 2,
@@ -2172,7 +2190,7 @@ it("keeps every page usable after a release that followed a retire", async () =>
     const attached = await watching.attaching;
     try {
       expect(home.service.pageInventory(sessionId)?.records.get(tabId)?.documentId).toBe(original);
-      await editVisibly(attached, watching, tabId, page.value, page.rendered);
+      await editAsViewer(attached, watching, tabId, page.value, page.rendered);
     } finally {
       attached.close();
     }
@@ -2373,7 +2391,7 @@ it("ends the page of a tab the person closes, by the route the web app's close c
   }
 });
 
-it("holds the gate for a live Watch viewer before its first retained-page frame", async () => {
+it("holds the gate for a live Watch viewer of a retained page", async () => {
   const j = await journey("live-watch");
   try {
     let home = await j.startHome();
@@ -2391,8 +2409,7 @@ it("holds the gate for a live Watch viewer before its first retained-page frame"
         Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: tabId })),
         false,
       );
-      await until(() => expect(watching.frames.length).toBeGreaterThan(0));
-      expect(decodeBrowserFrameEnvelope(watching.frames[0]!).header.surfaceId).toBe(tabId);
+      await watching.surfaced(tabId);
       expect(await page.page.targetId()).toBe(page.targetId);
       expect(await home.coordinator.tryPark()).toBe("vetoed");
     } finally {
@@ -2674,7 +2691,7 @@ it("keeps the person's pages through a Runner restart and reattaches them under 
     const watching = j.viewer(home, sessionId);
     const attached = await watching.attaching;
     try {
-      await editVisibly(attached, watching, tabId, page.value, page.rendered);
+      await editAsViewer(attached, watching, tabId, page.value, page.rendered);
     } finally {
       attached.close();
     }
@@ -2709,7 +2726,7 @@ it("keeps the person's pages when the Runner's channel closes cleanly, code 1000
     const watching = j.viewer(home, sessionId);
     const attached = await watching.attaching;
     try {
-      await editVisibly(attached, watching, tabId, page.value, page.rendered);
+      await editAsViewer(attached, watching, tabId, page.value, page.rendered);
     } finally {
       attached.close();
     }
@@ -3675,7 +3692,6 @@ it("re-checks authority after #holdForAgent waits in the profile queue on a pers
             : {}),
           connect: (ticket) => new TestRuntimeConnection(bridge, ticket),
           connectionCommands: true,
-          targetControl: true,
         }),
       },
     });
@@ -4982,9 +4998,6 @@ it("V4, V5 & V6 (Opus N2/N5/N7): Stop during reserve wait reports task ended, CO
     onPageChanged: () => {},
     cdpBoundary: true,
     sharedControl: true,
-    targetControl: true,
-    captureRegion: false,
-    rasterDemand: false,
     editing: undefined,
     passkeys: false,
     passkeyOwnOrigins: () => [],

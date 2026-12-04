@@ -38,7 +38,6 @@ import { BrowserRuntimeError, toBrowserRuntimeError } from "./errors.js";
 import type { BrowserAttachment, BrowserRuntime } from "./runtime.js";
 import type { BrowserPoolControl } from "./browser-pool.js";
 import { readBrowserSandbox } from "./browser-pool-sandbox.js";
-import { encodeBrowserFrame, type BrowserFrame } from "./stream/frame.js";
 
 const standardCdpRequest = z.strictObject({
   id: z.number().int().nonnegative(),
@@ -747,28 +746,24 @@ class WebSocketBrowserSink implements BrowserControllerSink {
 
   sendServer(message: BrowserRuntimeServerMessage): Promise<void> {
     const validated = BrowserRuntimeServerMessageSchema.parse(message);
-    return this.send(JSON.stringify(validated), false);
-  }
-
-  sendFrame(frame: BrowserFrame): Promise<void> {
-    return this.send(encodeBrowserFrame(frame), true);
+    return this.send(JSON.stringify(validated));
   }
 
   closeForPool(): void {
     this.websocket.close(1012, "browser-pool-retire");
   }
 
-  private send(data: Buffer | string, binary: boolean): Promise<void> {
+  private send(data: string): Promise<void> {
     if (this.websocket.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error("Browser controller socket is not open."));
     }
-    const bytes = typeof data === "string" ? Buffer.byteLength(data, "utf8") : data.byteLength;
+    const bytes = Buffer.byteLength(data, "utf8");
     if (this.websocket.bufferedAmount + bytes > this.maxBufferedBytes) {
       this.websocket.close(1013, "slow browser consumer");
       return Promise.reject(new Error("Browser controller exceeded its outbound buffer."));
     }
     return new Promise<void>((resolve, reject) => {
-      this.websocket.send(data, { binary }, (error) => {
+      this.websocket.send(data, { binary: false }, (error) => {
         if (error) reject(error);
         else resolve();
       });

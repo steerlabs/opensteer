@@ -37,7 +37,6 @@ import {
   computerAppMaxTimeoutMs,
   type HostDeviceAsk,
 } from "@opensteer/protocol";
-import { MediaUplink, type MediaMessagePort } from "../media/media-uplink.js";
 import { openAppTunnel } from "../apps/app-tunnel.js";
 import type { HostAppRequest, HostAppsSync } from "@opensteer/protocol";
 import type { AppServerState } from "../apps/app-server-manager.js";
@@ -82,11 +81,12 @@ import {
   type RunnerOperationalReport,
   type RunnerToHostMessage,
 } from "@opensteer/protocol";
-import { maxBrowserRelayEnvelopeBytes } from "@opensteer/protocol/browser-relay";
 import {
   BrowserModuleRelay,
   FencedInboundDispatcher,
   LocalBrowserRuntimeBridge,
+  MediaUplink,
+  keepRuntimeMediaPipe,
   RunnerConnectionFenceLedger,
   moduleReadiness,
   openRunnerAuxiliaryStream,
@@ -95,6 +95,7 @@ import {
   runnerTransportWebSocketUrl,
   runnerWebSocketTransport,
   type FileRunnerIdentityStore,
+  type MediaMessagePort,
   type RunnerIdentity,
   type RunnerModuleStream,
 } from "@opensteer/runner-client";
@@ -124,6 +125,8 @@ const maximumFrameBytes = runnerControlMaxFrameBytes;
 const maximumOutboundFrameBytes = 1024 * 1024;
 const maximumQueuedInboundBytes = 4 * maximumFrameBytes;
 const maximumQueuedInboundItems = 64;
+/** The largest message the Home sends the browser module: an agent's CDP command included. */
+const maxBrowserModuleMessageBytes = 8 * 1024 * 1024 + 16 * 1024;
 const maximumBufferedOutboundBytes = 8 * 1024 * 1024;
 const handshakeTimeoutMs = 15_000;
 const wakeProbeTimeoutMs = 2_500;
@@ -1011,16 +1014,12 @@ export class ReconnectingHostConnection {
                 passkeys: 1,
                 cdpBoundary: 1,
                 sharedControl: 1,
-                targetControl: 1,
                 navigationVersion: 1,
                 navigationAttributionVersion: 1,
                 tabRestoreVersion: 1,
                 surfaceState: 1,
                 popupFollowVersion: 1,
                 actorClaim: 1,
-                captureRegion: 1,
-                rasterDemand: 1,
-                mediaPlane: 1,
                 editing: 2,
                 clipboard: false,
                 ...(bridge.signIn ? { signIn: { version: 3 }, cardFill: 1 } : {}),
@@ -1462,50 +1461,10 @@ export class ReconnectingHostConnection {
         void this.#mediaUplink.connectWithTicket(ticket);
       },
     });
-    let pipeActive = false;
-    let pipeRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    let pipe: { close(): void } | null = null;
     const stopPipe = () => {
-      pipeActive = false;
-      if (pipeRetryTimer) {
-        clearTimeout(pipeRetryTimer);
-        pipeRetryTimer = null;
-      }
-      this.#mediaUplink.setRuntimeMediaPipe(null);
-    };
-    const connectRuntimePipe = () => {
-      if (!pipeActive) return;
-      void runtimeBridge
-        .openMediaPipe({
-          onRecord: (record) => {
-            this.#mediaUplink.sendRecord(record);
-          },
-          onClose: () => {
-            if (!pipeActive) return;
-            this.#mediaUplink.setRuntimeMediaPipe(null);
-            if (!pipeRetryTimer) {
-              pipeRetryTimer = setTimeout(() => {
-                pipeRetryTimer = null;
-                connectRuntimePipe();
-              }, 500);
-              pipeRetryTimer.unref();
-            }
-          },
-        })
-        .then((pipe) => {
-          if (!pipeActive) {
-            pipe.close();
-            return;
-          }
-          this.#mediaUplink.setRuntimeMediaPipe(pipe);
-        })
-        .catch(() => {
-          if (!pipeActive || pipeRetryTimer) return;
-          pipeRetryTimer = setTimeout(() => {
-            pipeRetryTimer = null;
-            connectRuntimePipe();
-          }, 1_000);
-          pipeRetryTimer.unref();
-        });
+      pipe?.close();
+      pipe = null;
     };
     return {
       busy: () => relay.busy,
@@ -1514,8 +1473,12 @@ export class ReconnectingHostConnection {
         this.#mediaUplink.activate();
         await relay.attach(stream);
         if (this.#activeBrowserRelay !== relay) return;
-        pipeActive = true;
-        connectRuntimePipe();
+        stopPipe();
+        pipe = keepRuntimeMediaPipe({
+          bridge: runtimeBridge,
+          onPipe: (opened) => this.#mediaUplink.setRuntimeMediaPipe(opened),
+          onRecord: (record) => this.#mediaUplink.sendRecord(record),
+        });
       },
       detach: () => {
         stopPipe();
@@ -1526,7 +1489,7 @@ export class ReconnectingHostConnection {
         relay.detach();
       },
       handleFrame: (frame, isBinary) => relay.handleFrame(frame, isBinary),
-      maxPayloadBytes: maxBrowserRelayEnvelopeBytes,
+      maxPayloadBytes: maxBrowserModuleMessageBytes,
     };
   }
 

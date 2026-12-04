@@ -10,8 +10,8 @@ interface PhoneBrowserAuthority {
   fun requireAttachment(epoch: Int, attachmentId: String, sessionId: String, tabId: String)
   fun <Result> withAttachment(epoch: Int, attachmentId: String, sessionId: String, operation: () -> Result): Result
   fun requireViewer(epoch: Int, channelId: String, sessionId: String, control: Boolean = false)
-  fun acknowledge(epoch: Int, channelId: String, token: String)
-  fun frameWritable(epoch: Int, channelId: String): Boolean
+  /** Whether an agent's capture result could be written to its channel now. */
+  fun captureWritable(epoch: Int, channelId: String): Boolean
 }
 
 data class PhoneBrowserGeometry(
@@ -35,13 +35,12 @@ data class PhoneBrowserArtifact(
   val geometry: PhoneBrowserGeometry,
   val bytes: ByteArray,
   val channelId: String,
-  val requestId: String?,
-  val attachmentId: String?,
-  val token: String?,
+  val requestId: String,
+  val attachmentId: String,
   val isCurrent: () -> Boolean
 )
 
-/** The sink sends bytes directly, and must revalidate the supplied epoch before delivery. */
+/** The sink sends an agent's capture directly, and must revalidate the supplied epoch before delivery. */
 interface PhoneBrowserSink { fun deliver(artifact: PhoneBrowserArtifact) }
 
 object PhoneBrowserNative {

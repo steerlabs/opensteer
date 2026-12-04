@@ -2,7 +2,7 @@ import {
   TabPlaceActivityNoticeSchema,
   type TabPlaceActivity as WireActivity,
 } from "@opensteer/protocol";
-import type { BrowserBinaryFrameHeader } from "@opensteer/protocol/browser";
+import type { BrowserPictureGeometry } from "./client.js";
 export interface PlaceActivity extends WireActivity {
   readonly placeKey: string;
 }
@@ -119,11 +119,11 @@ export type PlaceActivityPoint =
   | { readonly kind: "hidden" }
   | { readonly kind: "unknown" };
 
-/** The geometry a picture is drawn in: a frame header, or a native page's placement. */
+/** The geometry a picture is drawn in: a media picture's, or a native page's placement. */
 export type PlaceActivityGeometry = Pick<
-  BrowserBinaryFrameHeader,
-  "capture" | "geometryRevision" | "surfaceId" | "viewportHeight" | "viewportWidth"
->;
+  BrowserPictureGeometry,
+  "capture" | "surfaceId" | "viewportHeight" | "viewportWidth"
+> & { readonly geometryRevision?: number | undefined };
 
 const unknownPoint: PlaceActivityPoint = { kind: "unknown" };
 const hiddenPoint: PlaceActivityPoint = { kind: "hidden" };

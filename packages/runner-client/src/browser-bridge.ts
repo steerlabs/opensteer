@@ -29,7 +29,6 @@ import {
   type ProtocolError,
 } from "@opensteer/protocol";
 import {
-  validateBrowserRuntimeFrame,
   type BrowserChannelId,
   type BrowserRuntimeHealth,
 } from "@opensteer/protocol/browser-relay";
@@ -46,8 +45,6 @@ const LocalHealthSchema = z.object({
   wholeContextCdp: z.literal(1).optional(),
   standardCdpLeaseRecovery: z.literal(1).optional(),
   standardCdpAttemptRecovery: z.literal(1).optional(),
-  streamBackpressure: z.literal(1).optional(),
-  browserVideo: z.literal(1).optional(),
   runtimeId: z.string().min(1).max(255),
   sessionId: z.string().max(255).nullable().optional(),
   state: z.enum(["closed", "closing", "idle", "ready", "starting"]),
@@ -60,7 +57,6 @@ const LocalHealthSchema = z.object({
 export interface BrowserChannelSink {
   onClosed(channelId: BrowserChannelId, code: number, reason: string): void;
   onRawCdp?(channelId: BrowserChannelId, frame: Buffer): void;
-  onFrame(channelId: BrowserChannelId, frame: Buffer): void;
   onServerMessage(channelId: BrowserChannelId, message: BrowserRuntimeServerMessage): void;
 }
 
@@ -108,7 +104,6 @@ export class LocalBrowserRuntimeBridge {
   readonly #bridgeToken: string;
   readonly #maxBufferedBytes: number;
   readonly #maxTextFrameBytes: number | undefined;
-  readonly #maxBinaryFrameBytes: number | undefined;
   readonly #runtimeId: string;
   readonly #url: URL;
   #passkeys = false;
@@ -197,7 +192,6 @@ export class LocalBrowserRuntimeBridge {
           readonly bridgeToken: string;
           readonly maxBufferedBytes?: number;
           readonly maxTextFrameBytes?: number;
-          readonly maxBinaryFrameBytes?: number;
           readonly runtimeId: string;
           readonly url: URL;
         }
@@ -206,13 +200,11 @@ export class LocalBrowserRuntimeBridge {
           readonly transport: BrowserBridgeTransport;
           readonly maxBufferedBytes?: number;
           readonly maxTextFrameBytes?: number;
-          readonly maxBinaryFrameBytes?: number;
           readonly runtimeId: string;
         },
   ) {
     this.#maxBufferedBytes = options.maxBufferedBytes ?? 8 * 1_024 * 1_024;
     this.#maxTextFrameBytes = options.maxTextFrameBytes;
-    this.#maxBinaryFrameBytes = options.maxBinaryFrameBytes;
     this.#runtimeId = options.runtimeId;
     if ("transport" in options) {
       this.#transport = options.transport;
@@ -310,8 +302,6 @@ export class LocalBrowserRuntimeBridge {
       ...(health.standardCdpAttemptRecovery === 1
         ? { standardCdpAttemptRecovery: 1 as const }
         : {}),
-      ...(health.streamBackpressure === 1 ? { streamBackpressure: 1 as const } : {}),
-      ...(health.browserVideo === 1 ? { browserVideo: 1 as const } : {}),
       ...(health.localProfileStorage
         ? {
             localProfileStorage: health.localProfileStorage,
@@ -396,14 +386,8 @@ export class LocalBrowserRuntimeBridge {
           if (isBinary || !sink.onRawCdp) throw new Error("Unexpected raw CDP frame.");
           sink.onRawCdp(channelId, frame);
         } else if (isBinary) {
-          if (standardCdp) throw new Error("Unexpected raw CDP readiness.");
-          if (
-            this.#maxBinaryFrameBytes !== undefined &&
-            frame.byteLength > this.#maxBinaryFrameBytes
-          )
-            throw new Error("Browser runtime binary frame exceeds the size limit.");
-          validateBrowserRuntimeFrame(frame);
-          sink.onFrame(channelId, frame);
+          // Pictures travel over the media link: a browser channel carries only JSON.
+          throw new Error("Unexpected binary browser runtime frame.");
         } else {
           if (this.#maxTextFrameBytes !== undefined && frame.byteLength > this.#maxTextFrameBytes)
             throw new Error("Browser runtime text frame exceeds the size limit.");

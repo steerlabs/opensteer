@@ -11,13 +11,10 @@ import { StreamedContextMenu, type StreamedMenuAction } from "./streamed-context
 import { autofillOptionId, useAutofillResultNotice } from "./autofill-chooser.js";
 import { StreamedAutofill, type AutofillFieldBox } from "./streamed-autofill.js";
 import type { DesktopWindowRect } from "@opensteer/protocol/desktop";
-import { attachBrowserCanvas } from "./browser-presenter.js";
 import { BrowserCropCue } from "./browser-crop-cue.js";
+import { browserPictureStatus, type BrowserPictureSource } from "./browser-picture.js";
 import { MediaStreamCanvas } from "../../media/media-stream-canvas.js";
-import type {
-  ViewerSurfaceSnapshot,
-  WebMediaViewerClient,
-} from "../../media/media-viewer-client.js";
+import type { ViewerSurfaceSnapshot } from "../../media/media-viewer-client.js";
 import {
   browserFrameContentRect,
   type BrowserFrameRect,
@@ -60,8 +57,9 @@ export function BrowserViewport({
   inputEpoch,
   keyboardRef,
   frames,
-  mediaViewer,
-  onMediaState,
+  pictureSource,
+  pictureKey,
+  onPictureState,
   onFramePresented,
   pageFollowsView = true,
   phoneLayout = false,
@@ -77,17 +75,23 @@ export function BrowserViewport({
 }: {
   activeSurfaceId: BrowserTabSummary["id"] | null;
   documentId?: string | undefined;
+  /**
+   * The control socket is admitted to this page and nothing covers it: keys, text, editing and
+   * clipboard go to the page. Pointer input also waits for a picture from the current subscription.
+   */
   canInput: boolean;
   /** Drawn over the picture itself, such as its "Last picture" chip. */
   cover?: ReactNode;
   inputEpoch?: string | undefined;
   keyboardRef?: Ref<BrowserKeyboardHandle> | undefined;
   frames: BrowserFrameStore;
-  /** Dedicated off-main-thread `/v1/media` viewer when supported. */
-  mediaViewer?: WebMediaViewerClient | null | undefined;
-  /** Lightweight media surface status/config snapshot (never called per frame). */
-  onMediaState?: ((snapshot: ViewerSurfaceSnapshot | null) => void) | undefined;
-  /** Each picture once it is on screen, so a target that waits for a reply gets one. */
+  /** What draws the page's pictures; null where nothing can. */
+  pictureSource: BrowserPictureSource | null;
+  /** A new key subscribes to the picture again: Retry. */
+  pictureKey?: number | undefined;
+  /** The picture subscription's state (never called per frame). */
+  onPictureState?: ((snapshot: ViewerSurfaceSnapshot | null) => void) | undefined;
+  /** Each picture geometry once it is on screen, so a target that waits for a reply gets one. */
   onFramePresented?: ((frame: BrowserFrameView) => void) | undefined;
   /**
    * The browser sizes the page to this view. One on a computer not yet
@@ -118,41 +122,25 @@ export function BrowserViewport({
   const [stageSize, setStageSize] = useState<BrowserViewportSize | null>(null);
   const fitAvailableRef = useRef(onFitAvailable);
   fitAvailableRef.current = onFitAvailable;
-  // Read while hidden too: the client pauses the picture and keeps its last one
-  // for the moment the page is shown again.
-  const receivedFrame = useBrowserFrame(frames, sessionId, mediaViewer ? null : activeSurfaceId);
-  const [mediaFrame, setMediaFrame] = useState<BrowserFrameView | null>(null);
-  const [mediaSnapshot, setMediaSnapshot] = useState<ViewerSurfaceSnapshot | null>(null);
-  const onMediaStateRef = useRef(onMediaState);
-  onMediaStateRef.current = onMediaState;
+  const [frame, setFrame] = useState<BrowserFrameView | null>(null);
+  const [pictureSnapshot, setPictureSnapshot] = useState<ViewerSurfaceSnapshot | null>(null);
+  const onPictureStateRef = useRef(onPictureState);
+  onPictureStateRef.current = onPictureState;
   useEffect(() => {
-    setMediaFrame(null);
-    setMediaSnapshot(null);
-    onMediaStateRef.current?.(null);
-  }, [sessionId, activeSurfaceId, mediaViewer]);
+    setFrame(null);
+    setPictureSnapshot(null);
+    onPictureStateRef.current?.(null);
+  }, [sessionId, activeSurfaceId, pictureSource, pictureKey]);
 
-  const frame = mediaViewer
-    ? mediaFrame
-    : receivedFrame?.header.surfaceId === activeSurfaceId
-      ? receivedFrame
-      : null;
   const [presentedSurfaceId, setPresentedSurfaceId] = useState<string | null>(null);
   const presentedFrameRef = useRef<BrowserFrameView | null>(null);
-  const mediaCanInput =
-    !mediaViewer ||
-    (mediaSnapshot?.hasLiveFrame === true &&
-      !mediaSnapshot.stale &&
-      mediaSnapshot.status !== "asleep" &&
-      mediaSnapshot.status !== "unavailable" &&
-      mediaSnapshot.status !== "update-required");
-  // A hidden page keeps its last picture but takes no input against it.
+  const pictureLive = browserPictureStatus(pictureSnapshot)?.state === "live";
+  // A hidden or covered page takes no input. Keys never wait on a picture.
+  const keyboardReady = canInput && visible && !occluded;
+  // A pointer aims at a picture, so it waits for one from the current subscription: a stale
+  // picture may no longer show what is under it.
   const viewportCanInput =
-    canInput &&
-    visible &&
-    presentedSurfaceId === activeSurfaceId &&
-    frame !== null &&
-    mediaCanInput &&
-    !occluded;
+    keyboardReady && presentedSurfaceId === activeSurfaceId && frame !== null && pictureLive;
   const canInputRef = useRef(viewportCanInput);
   canInputRef.current = viewportCanInput;
   useImperativeHandle(keyboardRef, () => ({ focus: () => textInputRef.current?.focus() }), []);
@@ -163,17 +151,15 @@ export function BrowserViewport({
     presentedFrameRef.current = presentedFrame;
     setPresentedSurfaceId(presentedFrame.header.surfaceId);
     setPresentedGeometry((previous) =>
-      sameBrowserFrameGeometry(previous, presentedFrame)
-        ? previous
-        : { header: presentedFrame.header, data: new ArrayBuffer(0) },
+      sameBrowserFrameGeometry(previous, presentedFrame) ? previous : presentedFrame,
     );
     framePresentedRef.current?.(presentedFrame);
   }, []);
-  const handleMediaState = useCallback(
+  const handlePicture = useCallback(
     (snapshot: ViewerSurfaceSnapshot, nextFrame: BrowserFrameView | null) => {
-      setMediaSnapshot(snapshot);
-      onMediaStateRef.current?.(snapshot);
-      setMediaFrame((previous) =>
+      setPictureSnapshot(snapshot);
+      onPictureStateRef.current?.(snapshot);
+      setFrame((previous) =>
         sameBrowserFrameGeometry(previous, nextFrame) ? previous : nextFrame,
       );
       if (nextFrame) {
@@ -185,14 +171,11 @@ export function BrowserViewport({
   const [cursor, setCursor] =
     useState<import("@opensteer/protocol/browser").BrowserCursor>("default");
   const cursorSequence = useRef(0);
-  const cursorPointSequence = useRef(0);
   const cursorPoint = useRef<BrowserFramePoint | null>(null);
-  const cursorExpiry = useRef<ReturnType<typeof setTimeout> | null>(null);
   const resetCursor = useCallback(
     (leave = true) => {
       cursorSequence.current++;
       setCursor("default");
-      if (cursorExpiry.current) clearTimeout(cursorExpiry.current);
       if (leave) {
         cursorPoint.current = null;
         if (activeSurfaceId && frames.cursor) {
@@ -211,6 +194,9 @@ export function BrowserViewport({
   useLayoutEffect(() => {
     resetCursor();
     if (!activeSurfaceId || !frames.cursor || !viewportCanInput) return;
+    // Pushed, never polled: the page's engine answers each move, the end of each press, key and
+    // wheel turn, and (Electron) its own cursor changes. A hint stands until the next one, which
+    // is "default" whenever the page can no longer say (it navigated, another actor moved).
     const unsubscribe = frames.cursor.subscribe(sessionId, activeSurfaceId, (hint) => {
       const point = cursorPoint.current;
       if (
@@ -223,25 +209,9 @@ export function BrowserViewport({
       )
         return;
       setCursor(hint.cursor);
-      if (cursorExpiry.current) clearTimeout(cursorExpiry.current);
-      cursorExpiry.current = setTimeout(() => setCursor("default"), 750);
     });
-    const refresh = setInterval(() => {
-      if (!cursorPoint.current || !canInputRef.current) return;
-      try {
-        onCommandRef.current({
-          type: "cursor.query",
-          surfaceId: activeSurfaceId,
-          cursorSequence: cursorSequence.current,
-          pointSequence: cursorPointSequence.current,
-        });
-      } catch {
-        resetCursor();
-      }
-    }, 300);
     return () => {
       unsubscribe();
-      clearInterval(refresh);
       resetCursor();
     };
   }, [
@@ -327,7 +297,7 @@ export function BrowserViewport({
       editingState.geometryRevision === presentedGeometry?.header.geometryRevision)
       ? mappedBrowserCaret(localStage, presentedGeometry, editingContext.caret)
       : null;
-  const menu = viewportCanInput ? editingState?.menu : null;
+  const menu = keyboardReady ? editingState?.menu : null;
   const unscaledMenuPoint =
     menu &&
     localStage &&
@@ -344,7 +314,7 @@ export function BrowserViewport({
   const caret = scaledCaret(unscaledCaret);
   const menuPoint = scaledCaret(unscaledMenuPoint);
   // The chooser is drawn while its field's box is known in the picture shown.
-  const autofill = viewportCanInput ? (editingState?.autofill ?? null) : null;
+  const autofill = keyboardReady ? (editingState?.autofill ?? null) : null;
   const unscaledField =
     autofill &&
     localStage &&
@@ -585,17 +555,17 @@ export function BrowserViewport({
     return () => clearTimeout(settle);
   }, [frameHeight, frameWidth, pageFollowsView, phoneLayout, stageSize]);
 
-  // A picture kept through a pause or reconnect stays drawn but is not the
-  // current socket's: input waits until the presenter draws one that is.
+  // A picture kept through a pause or reconnect stays drawn but is not the current
+  // subscription's: pointers wait until one that is has been decoded.
   useEffect(() => {
     if (!frame || !live) {
       presentedFrameRef.current = null;
       setPresentedSurfaceId(null);
-    } else if (mediaViewer && mediaSnapshot?.hasLiveFrame && !mediaSnapshot.stale) {
+    } else if (pictureLive) {
       presentedFrameRef.current = frame;
       setPresentedSurfaceId(frame.header.surfaceId);
     }
-  }, [frame, live, mediaViewer, mediaSnapshot?.hasLiveFrame, mediaSnapshot?.stale]);
+  }, [frame, live, pictureLive]);
 
   useEffect(
     () => () => {
@@ -805,12 +775,12 @@ export function BrowserViewport({
     pressedButton.current = button;
     lastPointerPoint.current = point;
     cursorPoint.current = point;
-    cursorPointSequence.current = ++cursorSequence.current;
+    ++cursorSequence.current;
     const clickCount = button === "left" ? trackClickCount(event) : 1;
     pointerPress.current = { id: event.pointerId, x: event.clientX, y: event.clientY, clickCount };
     onCommand({
       action: "down",
-      ...(frames.cursor ? { cursorSequence: cursorPointSequence.current } : {}),
+      ...(frames.cursor ? { cursorSequence: cursorSequence.current } : {}),
       modifiers: keyboardModifiers(event),
       buttons: event.buttons,
       button,
@@ -868,7 +838,7 @@ export function BrowserViewport({
     if (!point) resetCursor();
     else {
       cursorPoint.current = point;
-      cursorPointSequence.current = ++cursorSequence.current;
+      ++cursorSequence.current;
     }
     if (!point && !pressedButton.current) {
       pointerLeave();
@@ -877,7 +847,7 @@ export function BrowserViewport({
     pendingMove.current = point
       ? {
           ...point,
-          ...(frames.cursor ? { cursorSequence: cursorPointSequence.current } : {}),
+          ...(frames.cursor ? { cursorSequence: cursorSequence.current } : {}),
           modifiers: keyboardModifiers(event),
           buttons: event.buttons,
         }
@@ -1005,7 +975,7 @@ export function BrowserViewport({
          claims the application role — that is the case the role exists for.
          When the page cannot take input the surface is inert pixels, so it
          stays an ordinary labelled region and browse mode keeps working. */
-        role={viewportCanInput ? "application" : undefined}
+        role={keyboardReady ? "application" : undefined}
         tabIndex={-1}
       >
         {wire && editingState ? (
@@ -1013,7 +983,7 @@ export function BrowserViewport({
             abilities={editingState.abilities}
             caret={caret}
             context={editingContext}
-            enabled={viewportCanInput}
+            enabled={keyboardReady}
             key={`${sessionId}:${activeSurfaceId}`}
             label="Browser keyboard input"
             listbox={
@@ -1068,68 +1038,22 @@ export function BrowserViewport({
           />
         ) : null}
         <BrowserCropCue />
-        {mediaViewer && activeSurfaceId ? (
+        {pictureSource && activeSurfaceId ? (
           <MediaStreamCanvas
             ariaLabel="Live browser page"
-            mediaViewer={mediaViewer}
+            key={pictureKey}
+            mediaViewer={pictureSource}
             mode="control"
-            onState={handleMediaState}
+            onState={handlePicture}
             role="img"
             sessionId={sessionId}
             surfaceId={activeSurfaceId}
           />
-        ) : frame ? (
-          <BrowserFrameImage
-            frames={frames}
-            sessionId={sessionId}
-            surfaceId={activeSurfaceId!}
-            onPresented={markFramePresented}
-          />
         ) : null}
-        {frame ? cover : null}
+        {cover}
       </div>
     </div>
   );
-}
-
-function useBrowserFrame(
-  frames: BrowserFrameStore,
-  sessionId: string,
-  surfaceId: string | null,
-): BrowserFrameView | null {
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      surfaceId ? frames.subscribe(sessionId, listener, surfaceId) : () => {},
-    [frames, sessionId, surfaceId],
-  );
-  const geometry = useRef<BrowserFrameView | null>(null);
-  const getSnapshot = useCallback(() => {
-    const next = surfaceId ? frames.get(sessionId, surfaceId) : null;
-    if (!sameBrowserFrameGeometry(geometry.current, next))
-      geometry.current = next ? { header: next.header, data: new ArrayBuffer(0) } : null;
-    return geometry.current;
-  }, [frames, sessionId, surfaceId]);
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
-
-function BrowserFrameImage({
-  frames,
-  sessionId,
-  surfaceId,
-  onPresented,
-}: {
-  frames: BrowserFrameStore;
-  sessionId: string;
-  surfaceId: string;
-  onPresented: (frame: BrowserFrameView) => void;
-}) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (canvas) return attachBrowserCanvas(frames, sessionId, surfaceId, canvas, onPresented);
-    return;
-  }, [frames, sessionId, surfaceId, onPresented]);
-  return <canvas aria-label="Live browser page" ref={canvasRef} role="img" />;
 }
 
 export interface BrowserViewportSize {
@@ -1267,7 +1191,7 @@ function browserViewportFocused(): boolean {
 }
 
 interface BrowserFramePoint {
-  readonly geometryRevision?: number;
+  readonly geometryRevision: number;
   readonly captureRevision?: number;
   readonly surfaceId: BrowserFrameView["header"]["surfaceId"];
   readonly viewportHeight: number;
@@ -1295,9 +1219,7 @@ export function normalizedBrowserFramePoint(
   const rawY = (clientY - content.top) / content.height;
   if (!clampOutside && (rawX < 0 || rawX > 1 || rawY < 0 || rawY > 1)) return null;
   return {
-    ...(frame.header.geometryRevision === undefined
-      ? {}
-      : { geometryRevision: frame.header.geometryRevision }),
+    geometryRevision: frame.header.geometryRevision,
     ...(frame.header.capture ? { captureRevision: frame.header.capture.revision } : {}),
     surfaceId: frame.header.surfaceId,
     viewportHeight: frame.header.viewportHeight,
@@ -1396,7 +1318,7 @@ function noEditingSubscription(): () => void {
 function noEditingState(): null {
   return null;
 }
-function sameBrowserFrameGeometry(
+export function sameBrowserFrameGeometry(
   left: BrowserFrameView | null,
   right: BrowserFrameView | null,
 ): boolean {

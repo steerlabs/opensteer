@@ -15,19 +15,29 @@ import {
   type KeyObject,
 } from "node:crypto";
 import { appendFileSync, mkdtempSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import fastify from "fastify";
 import { sql } from "kysely";
 import { describe, expect, it, vi } from "vitest";
+import WebSocket from "ws";
 import { readBrowserPoolSlot, TabStore } from "../packages/database/src/index.js";
+import {
+  MEDIA_FRAME_HEADER_BYTES,
+  MediaCodec,
+  MediaRecordType,
+  encodeAckRecord,
+  encodeControlRecord,
+  peekMediaRecord,
+  readFrameHeader,
+} from "../packages/media/src/index.js";
+import { rawDataBuffer } from "../packages/shared/src/webSocketFrame.js";
 import {
   createStoreFixture,
   personalBrowserRepository,
 } from "../packages/database/src/store.integration.test-support.js";
-import {
-  BrowserSessionIdSchema,
-  decodeBrowserFrameEnvelope,
-} from "../packages/protocol/src/browser.js";
+import { BrowserSessionIdSchema } from "../packages/protocol/src/browser.js";
 import { RunnerAuxiliaryFrameFenceSchema } from "../packages/protocol/src/index.js";
 import { createId } from "../packages/core/src/index.js";
 import { callBrowserPoolAgentAdmin } from "../packages/browser-runtime-core/src/browser-pool-agent-wire.js";
@@ -47,12 +57,13 @@ import {
 import { BrowserService } from "../apps/host/src/browser/browser-service.js";
 import { BrowserLocalProfiles } from "../apps/host/src/browser/browser-local-profiles.js";
 import { BrowserAttachTicketSigner } from "../apps/host/src/browser/browser-ticket.js";
+import { linkPooledMediaPipe } from "../apps/host/src/browser/managed-pool-home.js";
 import { RunnerBrowserHub } from "../apps/host/src/browser/runner-browser-hub.js";
 import {
   BrowserRuntimeRelayToHostMessageSchema,
   RunnerBrowserRuntimeRouter,
 } from "../apps/host/src/browser/runner-browser-runtime.js";
-import { createRequire } from "node:module";
+import { registerMediaRoutes } from "../apps/host/src/media/media-routes.js";
 
 interface RealHost {
   readonly agentUrl: string;
@@ -73,7 +84,7 @@ interface RealHost {
   readonly results: string;
 }
 
-/** Decodes a frame with the Host's own image library. */
+/** Decodes a picture with the Host's own image library. */
 const sharp = createRequire(new URL("../apps/host/package.json", import.meta.url))("sharp") as (
   input: Buffer,
 ) => {
@@ -85,13 +96,9 @@ const sharp = createRequire(new URL("../apps/host/package.json", import.meta.url
   };
 };
 
-/** The page's colour at three quarters of its height, for this tab's frames only. */
-async function colourAt(frame: Buffer, tabId: string): Promise<string | undefined> {
-  const decoded = decodeBrowserFrameEnvelope(frame);
-  if (decoded.header.surfaceId !== tabId) return undefined;
-  const { data, info } = await sharp(Buffer.from(decoded.data))
-    .raw()
-    .toBuffer({ resolveWithObject: true });
+/** The page's colour at three quarters of its height, in one JPEG picture. */
+async function colourAt(jpeg: Buffer): Promise<string> {
+  const { data, info } = await sharp(jpeg).raw().toBuffer({ resolveWithObject: true });
   const offset = (Math.floor(info.height * 0.75) * info.width + (info.width >> 1)) * info.channels;
   const [red, green, blue] = [data[offset]!, data[offset + 1]!, data[offset + 2]!];
   if (green > 90 && red < 70 && blue < 110) return "green";
@@ -321,14 +328,11 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
             ...capabilities,
             cdpBoundary: 1,
             sharedControl: 1,
-            targetControl: 1,
             navigationVersion: 1,
             navigationAttributionVersion: 1,
             tabRestoreVersion: 1,
             surfaceState: 1,
             popupFollowVersion: 1,
-            captureRegion: 1,
-            rasterDemand: 1,
           },
         },
       },
@@ -348,12 +352,10 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
         },
       ],
       send: async (frame: Buffer | string, binary: boolean) => {
-        if (binary) await hub.handleBinary(runnerPeer, Buffer.from(frame));
-        else {
-          const message = BrowserRuntimeRelayToHostMessageSchema.parse(JSON.parse(String(frame)));
-          if (message.type !== "runner.auxiliary.heartbeat")
-            await hub.handleMessage(runnerPeer, message);
-        }
+        if (binary) throw new Error("The browser relay carries no binary frames.");
+        const message = BrowserRuntimeRelayToHostMessageSchema.parse(JSON.parse(String(frame)));
+        if (message.type !== "runner.auxiliary.heartbeat")
+          await hub.handleMessage(runnerPeer, message);
       },
     } as never);
     // The pooled target is the Runner's, with this Home's coordinator for its pool.
@@ -379,13 +381,43 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
         onSessionsChanged: () => {},
         targetResolver: targetResolver as never,
       });
+    /**
+     * A Home's media link (`/v1/media`), served from its browser service's own hub. The guest's
+     * runtime pipe feeds that hub as the product's pooled relay feeds it (`linkPooledMediaPipe`).
+     */
+    const serveMedia = async (browser: BrowserService) => {
+      const app = fastify();
+      const login = createId("authSession");
+      registerMediaRoutes(app, {
+        hub: browser.media,
+        authenticator: {
+          authenticateSession: async () => ({ id: login, user: { id: task.userId } }),
+        },
+      });
+      const address = await app.listen({ host: "127.0.0.1", port: 0 });
+      const pipe = linkPooledMediaPipe({
+        bridge,
+        mediaHub: browser.media,
+        runnerId: task.runnerId,
+        running: () => coordinator.activeGuest() !== null,
+      });
+      return {
+        url: `${address.replace("http://", "ws://")}/v1/media`,
+        close: async () => {
+          pipe.close();
+          await app.close();
+        },
+      };
+    };
     let service = newService();
+    let mediaLink = await serveMedia(service);
     /**
      * Round F, item 1: the Home process stops and a new one starts against the same database:
-     * its browser service, pool coordinator, agent client and runtime channel are all new. The
-     * Runner (another process) and its connection registry stay.
+     * its browser service, media link, pool coordinator, agent client and runtime channel are all
+     * new. The Runner (another process) and its connection registry stay.
      */
     const restartHome = async () => {
+      await mediaLink.close();
       await service.close();
       coordinator.close();
       parts = homeParts();
@@ -393,6 +425,7 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
       coordinator = newCoordinator();
       await coordinator.recover();
       service = newService();
+      mediaLink = await serveMedia(service);
       await service.initialize();
       await vi.waitFor(
         () => expect(service.isPlacementReady(task.runnerId, "browser-main")).toBe(true),
@@ -502,12 +535,48 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
         agent: documentOf(agent.sessionId, agent.tabId),
         profile: documentOf(saved.sessionId, saved.tabId),
       };
-      // A viewer that gives each frame's credit back, so frames follow the page's changes, and
-      // that never leaves a stream with keys in flight (leaving cancels unapplied input).
+      /**
+       * A person's view of the tab on the Home's media link: it subscribes, acknowledges every
+       * frame as a viewer does at decoder output, and keeps each frame's JPEG (after its header).
+       */
+      const viewPictures = async (pictures: Buffer[]) => {
+        const socket = new WebSocket(mediaLink.url);
+        await new Promise<void>((resolve, reject) => {
+          socket.once("open", () => resolve());
+          socket.once("error", reject);
+        });
+        socket.on("message", (raw) => {
+          const record = rawDataBuffer(raw);
+          if (peekMediaRecord(record).type !== MediaRecordType.FRAME) return;
+          const header = readFrameHeader(record);
+          socket.send(encodeAckRecord(header.stream, header.epoch, header.sequence));
+          if (header.codec === MediaCodec.JPEG)
+            pictures.push(Buffer.from(record.subarray(MEDIA_FRAME_HEADER_BYTES)));
+        });
+        socket.send(
+          encodeControlRecord({
+            type: MediaRecordType.SUBSCRIBE,
+            stream: 0,
+            body: {
+              requestId: randomUUID(),
+              sessionId: person.sessionId,
+              surfaceId: person.tabId,
+              mode: "control",
+              maxLongSide: 1920,
+              viewLongSide: 1280,
+            },
+          }),
+        );
+        return socket;
+      };
+      // A control viewer of the person's tab. Its socket carries input and the tab's facts and is
+      // never sent binary; its pictures travel only over the media link.
       const watch = () => {
         let open = true;
-        const frames: Buffer[] = [];
-        let handle: ((message: Record<string, unknown>) => Promise<void>) | undefined;
+        const messages: { type?: string; surfaceId?: string }[] = [];
+        let binary = 0;
+        const pictures: Buffer[] = [];
+        let media: WebSocket | undefined;
         const attaching = service.attach(
           task.userId,
           BrowserSessionIdSchema.parse(person.sessionId),
@@ -517,23 +586,42 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
             close: () => {
               open = false;
             },
-            send: async (data, binary) => {
-              if (!binary || !Buffer.isBuffer(data)) return;
-              frames.push(data);
-              const token = decodeBrowserFrameEnvelope(data).header.watchToken;
-              if (token)
-                queueMicrotask(() => void handle?.({ type: "stream.ack", token }).catch(() => {}));
+            send: async (data, isBinary) => {
+              if (isBinary) binary += 1;
+              else messages.push(JSON.parse(String(data)) as { type?: string; surfaceId?: string });
             },
           },
           { authSessionId: createId("authSession"), mode: "control", signedIn: async () => true },
         );
-        void attaching.then(
-          (attached) => {
-            handle = (message) => attached.handle(Buffer.from(JSON.stringify(message)), false);
+        /** The viewer follows the tab: the Home sent it the tab's surface facts, and no picture. */
+        const surfaced = async () => {
+          await vi.waitFor(
+            () =>
+              expect(
+                messages.some(
+                  (message) =>
+                    message.type === "browser.surface" && message.surfaceId === person.tabId,
+                ),
+              ).toBe(true),
+            { timeout: 30_000 },
+          );
+          expect(binary).toBe(0);
+        };
+        /** The viewer subscribes on the media link and has a picture of the tab. */
+        const pictured = async () => {
+          media ??= await viewPictures(pictures);
+          await vi.waitFor(() => expect(pictures.length).toBeGreaterThan(0), { timeout: 30_000 });
+        };
+        return {
+          attaching,
+          surfaced,
+          pictured,
+          pictures,
+          close: () => {
+            open = false;
+            media?.close();
           },
-          () => {},
-        );
-        return { attaching, frames, close: () => (open = false) };
+        };
       };
       const type = async (attached: Awaited<ReturnType<typeof service.attach>>, text: string) => {
         for (const character of text) {
@@ -550,12 +638,9 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
         }
       };
       // The page is blue for exactly "unsent draft" and green for exactly "unsent draftx".
-      const latestColour = async (frames: Buffer[]) => {
-        for (const frame of frames.toReversed()) {
-          const colour = await colourAt(frame, person.tabId);
-          if (colour) return colour;
-        }
-        return undefined;
+      const latestColour = async (pictures: readonly Buffer[]) => {
+        const latest = pictures.at(-1);
+        return latest ? colourAt(latest) : undefined;
       };
       const first = watch();
       const viewing = await first.attaching;
@@ -563,10 +648,11 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
         Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: person.tabId })),
         false,
       );
-      await vi.waitFor(() => expect(first.frames.length).toBeGreaterThan(0), { timeout: 30_000 });
+      await first.surfaced();
+      await first.pictured();
       await type(viewing, "unsent draft");
       // The draft is on the page before anything is parked.
-      await vi.waitFor(async () => expect(await latestColour(first.frames)).toBe("blue"), {
+      await vi.waitFor(async () => expect(await latestColour(first.pictures)).toBe("blue"), {
         timeout: 30_000,
         interval: 250,
       });
@@ -599,15 +685,15 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
         Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: person.tabId })),
         false,
       );
-      await vi.waitFor(() => expect(fromMemory.frames.length).toBeGreaterThan(0), {
-        timeout: 30_000,
-      });
+      await fromMemory.surfaced();
+      const memorySurfaceMs = performance.now() - mark;
+      await fromMemory.pictured();
       const memoryFrameMs = performance.now() - mark;
       expect(tierAtWake).toBe("memory");
       expect(documentOf(person.sessionId, person.tabId)).toBe(before.person);
       expect(documentOf(agent.sessionId, agent.tabId)).toBe(before.agent);
       expect(documentOf(saved.sessionId, saved.tabId)).toBe(before.profile);
-      await vi.waitFor(async () => expect(await latestColour(fromMemory.frames)).toBe("blue"), {
+      await vi.waitFor(async () => expect(await latestColour(fromMemory.pictures)).toBe("blue"), {
         timeout: 30_000,
         interval: 250,
       });
@@ -618,6 +704,7 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
         home_restarted: true,
         home_restart_ms: Math.round(restartMs),
         tier_at_wake: tierAtWake,
+        surface_ms: Math.round(memorySurfaceMs),
         first_frame_ms: Math.round(memoryFrameMs),
         same_documents: true,
         draft_after_wake: true,
@@ -662,20 +749,22 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
         Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: person.tabId })),
         false,
       );
-      await vi.waitFor(() => expect(second.frames.length).toBeGreaterThan(0), { timeout: 30_000 });
+      await second.surfaced();
+      const surfaceMs = performance.now() - mark;
+      await second.pictured();
       const firstFrameMs = performance.now() - mark;
       // The same documents were adopted.
       expect(documentOf(person.sessionId, person.tabId)).toBe(before.person);
       expect(documentOf(agent.sessionId, agent.tabId)).toBe(before.agent);
       expect(documentOf(saved.sessionId, saved.tabId)).toBe(before.profile);
       // The draft came back as it was: the woken page is blue.
-      await vi.waitFor(async () => expect(await latestColour(second.frames)).toBe("blue"), {
+      await vi.waitFor(async () => expect(await latestColour(second.pictures)).toBe("blue"), {
         timeout: 30_000,
         interval: 250,
       });
       // A new key reaches the page it was meant for: with the draft it makes "unsent draftx".
       await type(woken, "x");
-      await vi.waitFor(async () => expect(await latestColour(second.frames)).toBe("green"), {
+      await vi.waitFor(async () => expect(await latestColour(second.pictures)).toBe("green"), {
         timeout: 30_000,
         interval: 250,
       });
@@ -687,6 +776,7 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
         home_restarted: true,
         home_restart_ms: Math.round(diskRestartMs),
         attach_ms: Math.round(wakeMs),
+        surface_ms: Math.round(surfaceMs),
         first_frame_ms: Math.round(firstFrameMs),
         edited_frame_ms: Math.round(edited),
         same_documents: true,
@@ -717,6 +807,7 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
       woken.close();
       second.close();
     } finally {
+      await mediaLink.close().catch(() => undefined);
       await service.close().catch(() => undefined);
       coordinator.close();
       runner.detach();

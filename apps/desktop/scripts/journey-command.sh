@@ -34,7 +34,6 @@ journey() {
       export OPENSTEER_HOST_TRANSPORT_E2E_ARTIFACT_DIR="$out/host-transport"
       export OPENSTEER_LEAVE_HOME_E2E_ARTIFACT_DIR="$out/leave-home"
       export OPENSTEER_SHARED_BROWSER_E2E_ARTIFACT_DIR="$out/browser"
-      export OPENSTEER_BROWSER_FOLLOW_E2E_ARTIFACT_DIR="$out/browser"
       export OPENSTEER_BROWSER_E2E_ARTIFACT_DIR="$out/idle"
       export OPENSTEER_QUIT_E2E_ARTIFACT_DIR="$out/quit"
       export OPENSTEER_MENU_BAR_E2E_ARTIFACT_DIR="$out/menu-bar"

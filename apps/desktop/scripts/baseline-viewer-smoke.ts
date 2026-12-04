@@ -267,7 +267,6 @@ async function main() {
         runtimeMessages.push(message);
         viewerHost.runtimeMessage(message);
       },
-      sendFrame: async (frame) => viewerHost.runtimeFrame(frame),
     });
     const runtimeSnapshot = viewerHost.runtimeSnapshot;
     assert(runtimeSnapshot);

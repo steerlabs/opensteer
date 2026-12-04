@@ -3,9 +3,8 @@ package com.opensteer.phoneconnection
 import com.opensteer.phoneconnection.core.*
 import kotlinx.serialization.json.*
 import okhttp3.WebSocket
-import okio.ByteString.Companion.toByteString
+import okhttp3.WebSocketListener
 import org.bouncycastle.util.encoders.Base64
-import java.util.UUID
 import java.util.concurrent.Executor
 
 class BrowserTransport(
@@ -14,12 +13,14 @@ class BrowserTransport(
     private val worker: Executor,
     private val emit: (JsonObject) -> Unit,
     private val fenceBrowser: (Int) -> Unit,
-    private val monotonicNanos: () -> Long = System::nanoTime,
     private val detachBrowser: (Int, String) -> Unit = { _, _ -> },
     private val scheduleDrain: (Runnable) -> Unit = {},
+    /** Opens the Host's `/internal/v1/media` with a ticket as Bearer. */
+    openMedia: (String, WebSocketListener) -> WebSocket = { _, _ -> throw Refused("unsupported") },
+    schedule: (Long, Runnable) -> () -> Unit = { _, _ -> {} },
 ) {
-    private data class Channel(var capability: JsonObject, val credit: FrameCredit = FrameCredit(), var sequence: Long = 0,
-        val captures: MutableMap<String, String?> = mutableMapOf(), var claims: JsonObject? = null, var admitted: Boolean = false, var lastFrameAt: Long? = null)
+    private data class Channel(var capability: JsonObject, val captures: MutableMap<String, String?> = mutableMapOf(),
+        var claims: JsonObject? = null, var admitted: Boolean = false)
     data class Agent(val channelId: String, val attachmentId: String, val actorToken: String, val sessionId: String)
     private val agents = mutableMapOf<String, Agent>()
     private val channels = mutableMapOf<String, Channel>()
@@ -28,14 +29,18 @@ class BrowserTransport(
     private var grantRequest: String? = null
     private var grantFrame: JsonObject? = null
     private var revoked: JsonObject? = null
-    private data class PendingFrame(val channelId: String, val channel: Channel, val token: String, val current: () -> Boolean, val completed: (Boolean) -> Unit)
-    private var pendingFrame: PendingFrame? = null
+    /** A capture result written to the socket and not yet drained; one at a time. */
+    private class PendingCapture(val channelId: String, val channel: Channel, val current: () -> Boolean, val completed: (Boolean) -> Unit)
+    private var pendingCapture: PendingCapture? = null
+    /** Pictures of this phone's tabs go only to the Host's media link (docs/browser-streaming.md). */
+    val media = MediaUplink(openMedia, ::requestMediaTicket, schedule)
 
     fun online(value: WebSocket, welcome: JsonObject) = synchronized(admission) {
         val fence = admission.adopt(welcome)
         tickets.setKeys(welcome["browserAttachPublicKeys"] as? JsonArray ?: throw Refused("invalid-wire"))
         Wire.requireThat(runCatching { welcome.number("browserWireVersion") }.getOrNull() == 2L, "needs-update")
         socket = value
+        media.activate()
         emit(Wire.fields("type" to JsonPrimitive("connection"), "state" to JsonPrimitive("online"),
             "fence" to fence.fields, "leaseDeadline" to JsonPrimitive(admission.deadline)))
     }
@@ -53,9 +58,9 @@ class BrowserTransport(
         grantFrame?.let { emit(Wire.fields("type" to JsonPrimitive("relayCommand"), "message" to it)) }
     }
     fun fence(): Int = synchronized(admission) {
-        finishFrame(false)
+        finishCapture(false)
         val epoch = admission.advance()
-        channels.values.forEach { it.credit.close() }; channels.clear()
+        channels.clear()
         agents.keys.toList().forEach { id -> agents.remove(id); detachBrowser(epoch, id) }
         tickets.retire()
         fenceBrowser(epoch)
@@ -64,6 +69,7 @@ class BrowserTransport(
     fun offline(reason: String) = synchronized(admission) {
         val lost = admission.fence
         fence()
+        media.release()
         admission.release(); tickets.retire(clearKeys = true); socket = null; pendingGrant = null; grantRequest = null; grantFrame = null; revoked = null
         if (lost != null) emit(Wire.fields("type" to JsonPrimitive("connection"), "state" to JsonPrimitive("offline"),
             "fence" to lost.fields, "reason" to JsonPrimitive(reason)))
@@ -143,6 +149,12 @@ class BrowserTransport(
             }
             "browser.close", "browser.profile.delete" -> admission.requireCurrent(admission.epoch, fence, frame.obj("capability"))
             "browser.health.request" -> Unit
+            "browser.media.uplink" -> {
+                // The ticket is a credential: it opens the media uplink here and never reaches JavaScript.
+                frame.only(*(fence.fields.keys + setOf("type", "ticket")).toTypedArray())
+                media.connect(frame.text("ticket", max = 16384))
+                return@synchronized
+            }
             else -> throw Refused("invalid-wire")
         }
         emit(JsonObject(linkedMapOf("type" to JsonPrimitive("relayCommand"), "message" to message).apply {
@@ -254,80 +266,39 @@ class BrowserTransport(
     }
     fun closeChannel(epoch: Int, channelId: String) = synchronized(admission) {
         admission.requireCurrent(epoch, admission.fence ?: throw Refused("retired-stream"), admission.capability ?: throw Refused("retired-capability"))
-        if (pendingFrame?.channelId == channelId) finishFrame(false)
-        channels.remove(channelId)?.credit?.close(); tickets.retireChannel(channelId)
+        if (pendingCapture?.channelId == channelId) finishCapture(false)
+        channels.remove(channelId); tickets.retireChannel(channelId)
         agents.values.filter { it.channelId == channelId }.map { it.attachmentId }.forEach { detachAgent(epoch, it) }
     }
-    fun ack(epoch: Int, channelId: String, token: String) = synchronized(admission) {
-        val fence = admission.fence ?: throw Refused("retired-stream")
-        requireChannel(epoch, fence, channelId, admission.capability ?: throw Refused("retired-capability")).credit.ack(token)
-    }
-    fun frameWritable(epoch: Int, channelId: String): Boolean = synchronized(admission) {
+    /** Whether an agent's capture result could be written now: none pending and the socket drained. */
+    fun captureWritable(epoch: Int, channelId: String): Boolean = synchronized(admission) {
         requireChannel(epoch, admission.fence ?: throw Refused("retired-stream"), channelId, admission.capability ?: throw Refused("retired-capability"))
-        pendingFrame == null && socket?.queueSize() == 0L
+        pendingCapture == null && socket?.queueSize() == 0L
     }
-    private fun finishFrame(accepted: Boolean) {
-        val pending = pendingFrame ?: return
-        pendingFrame = null
-        pending.channel.credit.ack(pending.token)
+    /** Asks the Host for a fresh single-use media uplink ticket on the module stream. */
+    private fun requestMediaTicket(): Boolean = synchronized(admission) {
+        val fence = admission.fence ?: return@synchronized false
+        socket?.send(JsonObject(fence.fields + ("type" to JsonPrimitive("browser.media.uplink.request"))).toString()) == true
+    }
+    private fun finishCapture(accepted: Boolean) {
+        val pending = pendingCapture ?: return
+        pendingCapture = null
         pending.completed(accepted)
     }
-    private fun awaitFrameDrain(pending: PendingFrame): Unit = synchronized(admission) {
-        if (pendingFrame !== pending) return@synchronized
+    private fun awaitCaptureDrain(pending: PendingCapture): Unit = synchronized(admission) {
+        if (pendingCapture !== pending) return@synchronized
         val current = try {
             val fence = admission.fence ?: throw Refused("retired-stream")
             requireChannel(admission.epoch, fence, pending.channelId, pending.channel.capability) === pending.channel && pending.current()
         } catch (_: Exception) { false }
-        if (!current || socket == null) finishFrame(false)
-        else if (socket!!.queueSize() == 0L) finishFrame(true)
-        else try { scheduleDrain(Runnable { awaitFrameDrain(pending) }) } catch (_: Exception) { finishFrame(false) }
+        if (!current || socket == null) finishCapture(false)
+        else if (socket!!.queueSize() == 0L) finishCapture(true)
+        else try { scheduleDrain(Runnable { awaitCaptureDrain(pending) }) } catch (_: Exception) { finishCapture(false) }
     }
 
-    fun frame(epoch: Int, channelId: String, header: JsonObject, pixels: ByteArray, valid: () -> Boolean = { true }, completed: (Boolean) -> Unit) {
-        val fence: Fence
-        val channel: Channel
-        val token = UUID.randomUUID().toString()
-        if (header.containsKey("watchToken") || pixels.isEmpty() || pixels.size > FrameCodec.MAX_FRAME) return completed(false)
-        synchronized(admission) {
-            fence = admission.fence ?: return completed(false)
-            channel = try { requireChannel(epoch, fence, channelId, admission.capability ?: throw Refused("retired-capability")) }
-                catch (_: Refused) { return completed(false) }
-            val at = monotonicNanos()
-            if (pendingFrame != null || socket?.queueSize() != 0L || channel.lastFrameAt?.let { at - it < 125_000_000 } == true || !channel.credit.reserve(token)) return completed(false)
-            channel.lastFrameAt = at
-            pendingFrame = PendingFrame(channelId, channel, token, valid, completed)
-        }
-        val ownedPixels = pixels.copyOf()
-        val deliver = Runnable {
-            val accepted = try {
-                val frame = FrameCodec.envelope(header, ownedPixels)
-                val bytes = synchronized(admission) {
-                    Wire.requireThat(requireChannel(epoch, fence, channelId, channel.capability) === channel, "channel-gone")
-                    val relay = JsonObject(fence.fields + mapOf("type" to JsonPrimitive("browser.frame"), "capability" to channel.capability,
-                        "channelId" to JsonPrimitive(channelId), "sequence" to JsonPrimitive(++channel.sequence)))
-                    FrameCodec.relay(relay, frame)
-                }
-                synchronized(admission) {
-                    Wire.requireThat(requireChannel(epoch, fence, channelId, channel.capability) === channel, "channel-gone")
-                    Wire.requireThat(pendingFrame?.token == token && socket?.queueSize() == 0L, "capture-busy")
-                    Wire.requireThat(valid(), "stale-frame")
-                    socket?.send(bytes.toByteString()) == true
-                }
-            } catch (_: Exception) { false }
-            synchronized(admission) {
-                val pending = pendingFrame
-                if (pending?.token == token) {
-                    if (accepted) awaitFrameDrain(pending) else finishFrame(false)
-                }
-            }
-        }
-        try { worker.execute(deliver) } catch (_: Exception) {
-            synchronized(admission) { if (pendingFrame?.token == token) finishFrame(false) }
-        }
-    }
     fun capture(epoch: Int, channelId: String, requestId: String, pixels: ByteArray, attachmentId: String? = null, valid: () -> Boolean = { true }, completed: (Boolean) -> Unit) {
-        if (pixels.isEmpty() || pixels.size > FrameCodec.MAX_FRAME) return completed(false)
-        val token = UUID.randomUUID().toString()
+        if (pixels.isEmpty() || pixels.size > MAX_CAPTURE_BYTES) return completed(false)
+        lateinit var pending: PendingCapture
         val fence = synchronized(admission) {
             try {
                 val current = admission.fence ?: throw Refused("retired-stream")
@@ -335,9 +306,10 @@ class BrowserTransport(
                 val expected = channel.captures[requestId] ?: throw Refused("retired-capture")
                 Wire.requireThat(expected == attachmentId, "forbidden")
                 requireAttachment(epoch, expected, channel.claims!!.text("sessionId"), channelId)
-                Wire.requireThat(pendingFrame == null && socket?.queueSize() == 0L && channel.credit.reserve(token), "capture-busy")
+                Wire.requireThat(pendingCapture == null && socket?.queueSize() == 0L, "capture-busy")
                 channel.captures.remove(requestId)
-                pendingFrame = PendingFrame(channelId, channel, token, valid, completed)
+                pending = PendingCapture(channelId, channel, valid, completed)
+                pendingCapture = pending
                 current
             } catch (_: Refused) { return completed(false) }
         }
@@ -349,7 +321,7 @@ class BrowserTransport(
                 synchronized(admission) {
                     val channel = requireChannel(epoch, fence, channelId, admission.capability ?: throw Refused("retired-capability"))
                     requireAttachment(epoch, attachmentId ?: throw Refused("forbidden"), channel.claims!!.text("sessionId"), channelId)
-                    Wire.requireThat(pendingFrame?.token == token && socket?.queueSize() == 0L, "capture-busy")
+                    Wire.requireThat(pendingCapture === pending && socket?.queueSize() == 0L, "capture-busy")
                     Wire.requireThat(valid(), "stale-frame")
                     send(epoch, JsonObject(fence.fields + mapOf("type" to JsonPrimitive("browser.server-message"), "channelId" to JsonPrimitive(channelId),
                         "capability" to channel.capability, "message" to result)))
@@ -357,15 +329,18 @@ class BrowserTransport(
                 }
             } catch (_: Exception) { false }
             synchronized(admission) {
-                val pending = pendingFrame
-                if (pending?.token == token) {
-                    if (sent) awaitFrameDrain(pending) else finishFrame(false)
+                if (pendingCapture === pending) {
+                    if (sent) awaitCaptureDrain(pending) else finishCapture(false)
                 }
             }
         }
         try { worker.execute(deliver) } catch (_: Exception) {
-            synchronized(admission) { if (pendingFrame?.token == token) finishFrame(false) }
+            synchronized(admission) { if (pendingCapture === pending) finishCapture(false) }
         }
+    }
+    private companion object {
+        /** The largest agent capture result, base64-encoded into a relay message. */
+        const val MAX_CAPTURE_BYTES = 8 * 1024 * 1024
     }
     private fun requireChannel(epoch: Int, fence: Fence, channelId: String, capability: JsonObject): Channel {
         admission.requireCurrent(epoch, fence, capability)

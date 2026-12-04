@@ -15,11 +15,7 @@ import {
 import { createId } from "@opensteer/core";
 import { createDatabase, migrateToLatest } from "@opensteer/database";
 
-import {
-  BrowserServerMessageSchema,
-  createBrowserSessionId,
-  decodeBrowserFrameEnvelope,
-} from "@opensteer/protocol";
+import { BrowserServerMessageSchema, createBrowserSessionId } from "@opensteer/protocol";
 
 import { sql } from "kysely";
 import { writeFile } from "node:fs/promises";
@@ -157,12 +153,10 @@ integration("Host browser broker vertical", () => {
     uiSocket = connected.socket;
     expect(connected.messages.map((message) => message.type)).toEqual(["browser.snapshot"]);
     uiSocket.send(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-integration" }));
-    await expect(browserRuntime.nextCommand()).resolves.toMatchObject({
+    await expect(browserRuntime.nextCommand()).resolves.toEqual({
       type: "stream.subscribe",
+      surfaceId: "page-integration",
     });
-    const framePromise = waitForBinary(uiSocket);
-    browserRuntime.sendFrame(browserFrame(3));
-    expect((await framePromise).subarray(-4)).toEqual(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
 
     uiSocket.send(
       JSON.stringify({
@@ -195,25 +189,17 @@ integration("Host browser broker vertical", () => {
       { cookie, origin },
     );
     const watchSocket = watched.socket;
-    const watchFrames: Buffer[] = [];
-    watchSocket.on("message", (raw, isBinary) => {
-      if (isBinary) watchFrames.push(Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer));
-    });
-    // Joining a stream already under way starts from its current picture.
-    const firstWatchFrame = waitForBinary(watchSocket);
+    // Pictures travel only over the media link: the control and Watch sockets carry none.
+    const binary: Buffer[] = [];
+    for (const socket of [uiSocket, watchSocket])
+      socket.on("message", (raw, isBinary) => {
+        if (isBinary) binary.push(Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer));
+      });
+    // Watch follows the page passively; the runtime already follows it for the control viewer.
     watchSocket.send(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-integration" }));
-    const firstWatchHeader = decodeBrowserFrameEnvelope(await firstWatchFrame).header;
-    expect(firstWatchHeader.frameId).toBe(3);
-    expect(firstWatchHeader.watchToken).toBeDefined();
-    const fastViewerFrame = waitForFrameId(uiSocket, 6);
-    browserRuntime.sendFrame(browserFrame(4));
-    browserRuntime.sendFrame(browserFrame(5));
-    browserRuntime.sendFrame(browserFrame(6));
-    await new Promise((resolve) => setTimeout(resolve, 75));
-    expect(watchFrames).toHaveLength(1);
-    expect((await fastViewerFrame).frameId).toBe(6);
-    // A new title or address while a picture is out is the same picture: its
-    // acknowledgement still counts and nothing is dropped.
+    await vi.waitFor(() =>
+      expect(watched.messages.some((message) => message.type === "browser.surface")).toBe(true),
+    );
     browserRuntime.publishTabs({
       surfaces: [
         {
@@ -226,12 +212,15 @@ integration("Host browser broker vertical", () => {
         },
       ],
     });
-    await new Promise((resolve) => setTimeout(resolve, 75));
-    const latestWatchFrame = waitForBinary(watchSocket);
-    watchSocket.send(JSON.stringify({ type: "stream.ack", token: firstWatchHeader.watchToken }));
-    const latestWatchHeader = decodeBrowserFrameEnvelope(await latestWatchFrame).header;
-    expect(latestWatchHeader.frameId).toBe(6);
-    expect(latestWatchHeader.watchToken).not.toBe(firstWatchHeader.watchToken);
+    await vi.waitFor(() =>
+      expect(
+        watched.messages.some(
+          (message) =>
+            message.type === "browser.surface" &&
+            (message as { surface?: { title?: string } }).surface?.title === "Renamed page",
+        ),
+      ).toBe(true),
+    );
     for (const frames of [connected.messages, watched.messages]) {
       const snapshots = frames.filter((frame) => frame.type === "browser.snapshot");
       expect(snapshots).toHaveLength(1);
@@ -249,10 +238,6 @@ integration("Host browser broker vertical", () => {
     }
     const catalog = await browserRows(runtime.browser, owner.id, started.session.id);
     expect(catalog.tabs[0]).toMatchObject({ canGoBack: true, canGoForward: false });
-    // A late or repeated acknowledgement changes nothing and ends nothing.
-    watchSocket.send(JSON.stringify({ type: "stream.ack", token: firstWatchHeader.watchToken }));
-    await new Promise((resolve) => setTimeout(resolve, 75));
-    expect(watchSocket.readyState).toBe(WebSocket.OPEN);
     const watchClosed = waitForClose(watchSocket);
     watchSocket.send(JSON.stringify({ type: "navigation.reload" }));
     expect((await watchClosed).code).toBe(4002);
@@ -261,26 +246,21 @@ integration("Host browser broker vertical", () => {
       `ws://127.0.0.1:${hostPort}/v1/browser-sessions/${started.session.id}/connect?mode=watch`,
       { cookie, origin },
     );
-    const currentPicture = waitForBinary(secondViewer.socket);
     secondViewer.socket.send(
       JSON.stringify({ type: "stream.subscribe", surfaceId: "page-integration" }),
     );
-    const currentHeader = decodeBrowserFrameEnvelope(await currentPicture).header;
-    expect(currentHeader.frameId).toBe(6);
-    secondViewer.socket.send(
-      JSON.stringify({ type: "stream.ack", token: firstWatchHeader.watchToken }),
+    await vi.waitFor(() =>
+      expect(secondViewer.messages.some((message) => message.type === "browser.surface")).toBe(
+        true,
+      ),
     );
-    const nextPicture = waitForBinary(secondViewer.socket);
-    browserRuntime.sendFrame(browserFrame(7));
-    secondViewer.socket.send(
-      JSON.stringify({ type: "stream.ack", token: currentHeader.watchToken }),
-    );
-    expect(decodeBrowserFrameEnvelope(await nextPicture).header.frameId).toBe(7);
     expect(secondViewer.socket.readyState).toBe(WebSocket.OPEN);
     secondViewer.socket.close();
-    const deliveredFrameIds = watchFrames.map(
-      (frame) => decodeBrowserFrameEnvelope(frame).header.frameId,
-    );
+    expect(binary).toEqual([]);
+    expect(
+      browserRuntime.receivedCommands().filter((command) => command.type === "stream.subscribe"),
+      "Watch followed a page the runtime already follows.",
+    ).toHaveLength(1);
 
     const browserOptions = { headers: { cookie } };
     expect(await testResourceData(origin, "browser-availability", browserOptions)).toMatchObject({
@@ -549,11 +529,7 @@ integration("Host browser broker vertical", () => {
           {
             mode: "watch",
             sessionId: started.session.id,
-            sentFrameIds: [4, 5, 6],
-            deliveredFrameIds,
             mutationCloseCode: 4002,
-            staleAckIgnored: true,
-            secondViewerFirstFrameId: 6,
             inactiveRunProjection: [],
             revokedSocketCloseCode: revokedCloseCode,
           },
@@ -633,14 +609,7 @@ function openBrowserSocket(
     });
     const timeout = setTimeout(() => reject(new Error("Browser UI attach timed out.")), 5_000);
     socket.on("message", (raw, isBinary) => {
-      if (isBinary) {
-        if (new URL(url).searchParams.get("mode") !== "watch") {
-          const bytes = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
-          const { watchToken } = decodeBrowserFrameEnvelope(bytes).header;
-          if (watchToken) socket.send(JSON.stringify({ type: "stream.ack", token: watchToken }));
-        }
-        return;
-      }
+      if (isBinary) return;
       const message = JSON.parse(raw.toString()) as { type: string };
       messages.push(message);
       if (message.type !== "browser.snapshot") return;
@@ -651,61 +620,8 @@ function openBrowserSocket(
   });
 }
 
-function waitForBinary(socket: WebSocket): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("Browser frame timed out.")), 5_000);
-    const receive = (raw: WebSocket.RawData, isBinary: boolean) => {
-      if (!isBinary) return;
-      clearTimeout(timeout);
-      socket.off("message", receive);
-      resolve(Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer));
-    };
-    socket.on("message", receive);
-  });
-}
-
 function waitForClose(socket: WebSocket): Promise<{ code: number; reason: string }> {
   return new Promise((resolve) =>
     socket.once("close", (code, reason) => resolve({ code, reason: reason.toString() })),
   );
-}
-
-function waitForFrameId(socket: WebSocket, frameId: number): Promise<{ frameId: number }> {
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      socket.off("message", receive);
-      reject(new Error(`Browser frame ${frameId} timed out.`));
-    }, 5_000);
-    const receive = (raw: WebSocket.RawData, isBinary: boolean) => {
-      if (!isBinary) return;
-      const buffer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
-      const header = decodeBrowserFrameEnvelope(buffer).header;
-      if (header.frameId !== frameId) return;
-      clearTimeout(timeout);
-      socket.off("message", receive);
-      resolve({ frameId: header.frameId });
-    };
-    socket.on("message", receive);
-  });
-}
-
-function browserFrame(frameId: number): Buffer {
-  const header = Buffer.from(
-    JSON.stringify({
-      encoding: "jpeg",
-      frameId,
-      geometryRevision: 0,
-      rasterHeight: 1,
-      rasterWidth: 1,
-      surfaceId: "page-integration",
-      viewportHeight: 720,
-      viewportWidth: 1_280,
-    }),
-  );
-  const image = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
-  const frame = Buffer.alloc(4 + header.byteLength + image.byteLength);
-  frame.writeUInt32BE(header.byteLength, 0);
-  header.copy(frame, 4);
-  image.copy(frame, 4 + header.byteLength);
-  return frame;
 }

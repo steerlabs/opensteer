@@ -59,6 +59,94 @@ describe("ElectronClipboardWrites", () => {
     writes.close();
   });
 
+  it("opens a scope on a remote click without reading the machine clipboard", async () => {
+    const clipboard = fakeClipboard({ "text/plain": "mac-secret" });
+    const writes = new ElectronClipboardWrites({
+      webContentsInfo: () => ({ id: 4, origin: "https://example.com" }),
+      clipboard: clipboard.port,
+    });
+    const published: EngineClipboardItem[][] = [];
+    for (let click = 0; click < 50; click++) {
+      const scope = await writes.begin(fakePage(), "viewer-1", async (items) => {
+        published.push([...items]);
+      });
+      await scope.finish();
+    }
+    expect(clipboard.read).not.toHaveBeenCalled();
+    expect(published).toEqual([]);
+    writes.close();
+  });
+
+  it("publishes a cancelled copy's own clipboardData without reading the machine clipboard", async () => {
+    const clipboard = fakeClipboard({ "text/plain": "mac-secret" });
+    const writes = new ElectronClipboardWrites({
+      webContentsInfo: () => ({ id: 5, origin: "https://docs.test" }),
+      clipboard: clipboard.port,
+    });
+    const published: EngineClipboardItem[][] = [];
+    const publish = async (items: readonly EngineClipboardItem[]) => {
+      published.push([...items]);
+    };
+    try {
+      // A page that cancels its copy and sets nothing writes nothing.
+      const empty = await writes.begin(fakePage(), "viewer-1", publish);
+      writes.notifyTrustedCopy(5, { defaultPrevented: true });
+      expect(published).toEqual([]);
+      await empty.finish();
+      // Its own text and HTML go as the page made them.
+      const scope = await writes.begin(fakePage(), "viewer-1", publish);
+      writes.notifyTrustedCopy(5, {
+        defaultPrevented: true,
+        text: "https://docs.test/share/42",
+        html: '<a href="https://docs.test/share/42">Share</a>',
+      });
+      await vi.waitFor(() => expect(published).toHaveLength(1));
+      expect(decode(published[0]!)).toEqual([
+        { type: "text/plain", text: "https://docs.test/share/42" },
+        { type: "text/html", text: '<a href="https://docs.test/share/42">Share</a>' },
+      ]);
+      // A copy of a selection the browser made carries only its text.
+      const selection = await writes.begin(fakePage(), "viewer-1", publish);
+      writes.notifyTrustedCopy(5, { defaultPrevented: false, text: "plain", html: "<b>x</b>" });
+      await vi.waitFor(() => expect(published).toHaveLength(2));
+      expect(decode(published[1]!)).toEqual([{ type: "text/plain", text: "plain" }]);
+      await scope.finish();
+      await selection.finish();
+      expect(clipboard.read).not.toHaveBeenCalled();
+    } finally {
+      writes.close();
+    }
+  });
+
+  it("observes a write the page asks for within Chromium's activation window, and none after it", async () => {
+    vi.useFakeTimers();
+    const clipboard = fakeClipboard({ "text/plain": "before" });
+    const writes = new ElectronClipboardWrites({
+      webContentsInfo: () => ({ id: 6, origin: "https://app.test" }),
+      clipboard: clipboard.port,
+      probeDelaysMs: [10],
+    });
+    const published: EngineClipboardItem[][] = [];
+    const publish = async (items: readonly EngineClipboardItem[]) => {
+      published.push([...items]);
+    };
+    // A Copy button that fetches first writes 3 s after the click: still the person's gesture.
+    const late = await writes.begin(fakePage(), "viewer-1", publish);
+    await vi.advanceTimersByTimeAsync(3_000);
+    const afterGrant = await writes.prepareWriteRequest(6);
+    clipboard.set({ "text/plain": "fetched-link" });
+    afterGrant!();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(decode(published[0]!)).toEqual([{ type: "text/plain", text: "fetched-link" }]);
+    await late.finish();
+    // Past Chromium's 5 s of transient activation, nothing is observed.
+    await writes.begin(fakePage(), "viewer-1", publish);
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(writes.prepareWriteRequest(6)).toBeUndefined();
+    expect(published).toHaveLength(1);
+    writes.close();
+  });
+
   it("snapshots immediately before granting writeText so an earlier Mac app copy is never leaked", async () => {
     vi.useFakeTimers();
     const clipboard = fakeClipboard({ "text/plain": "initial" });
@@ -209,7 +297,6 @@ describe("ElectronClipboardWrites", () => {
     const writes = new ElectronClipboardWrites({
       webContentsInfo: () => ({ id: 21, origin: "https://site.test" }),
       clipboard: clipboard.port,
-      copyWindowMs: 100,
       probeDelaysMs: [10, 20],
       sameDigestSettleMs: 10,
     });
@@ -219,14 +306,15 @@ describe("ElectronClipboardWrites", () => {
     });
     clipboard.set({ "text/plain": "from-other-tab" });
     expect(writes.prepareWriteRequest(99)).toBeUndefined();
-    writes.notifyTrustedCopy(99, { defaultPrevented: true });
+    writes.notifyTrustedCopy(99, { defaultPrevented: true, text: "other-tab-copy" });
     await vi.advanceTimersByTimeAsync(150);
     expect(published).toEqual([]);
 
-    // Past copyWindowMs (100ms), a late defaultPrevented copy is ignored.
+    // A cancelled copy that set nothing never falls back to reading the machine clipboard.
     writes.notifyTrustedCopy(21, { defaultPrevented: true });
     await vi.advanceTimersByTimeAsync(50);
     expect(published).toEqual([]);
+    expect(clipboard.read).not.toHaveBeenCalled();
 
     // Invalidation stops an in-flight write probe.
     const afterGrant = await writes.prepareWriteRequest(21);

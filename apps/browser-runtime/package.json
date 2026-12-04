@@ -27,6 +27,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@opensteer/media": "workspace:*",
     "@types/node": "catalog:",
     "@types/ws": "catalog:",
     "tsup": "catalog:",

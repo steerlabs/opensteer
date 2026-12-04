@@ -23,7 +23,6 @@ import {
 import type { BrowserCookie } from "@opensteer/browser-profile/cookies";
 import type { InitialNavigation, InitialPageReady } from "@opensteer/protocol";
 import {
-  browserCaptureMaxTargets,
   BrowserCdpResultSchema,
   BrowserClientMessageSchema,
   BrowserContextCandidateSchema,
@@ -33,7 +32,6 @@ import {
   BrowserSurfaceIdSchema,
   browserTabOpenClosedReason,
   browserPersonalTabUrlMaxLength,
-  type BrowserVideoCodec,
   LoginFieldSchema,
   CardRefSchema,
   personFillMaxAccounts,
@@ -60,7 +58,6 @@ import { z } from "zod";
 import { AsyncMutex } from "../async.js";
 import { BrowserRuntimeError, toBrowserRuntimeError } from "../errors.js";
 import type { HostRelayAuthenticator } from "../passkeys/host-relay.js";
-import { LatestFrameStream, type BrowserFrameSink } from "../stream/latest-frame-stream.js";
 import {
   pageViewport,
   type BrowserPage,
@@ -92,10 +89,11 @@ import {
 } from "./editing-observer.js";
 import type { BrowserLoginAuthority } from "./sign-in.js";
 import type { HostSignIns } from "./host-sign-ins.js";
-import { BrowserInputLane } from "./input-lane.js";
+import { BrowserInputLane, inputLaneCapacity } from "./input-lane.js";
 import { keyEventParameters } from "./key-codes.js";
 import { visualViewportMetricsSchema } from "./layout-metrics.js";
-import { ScreencastController } from "./screencast-controller.js";
+import { DialogFollower } from "./dialog-follower.js";
+import { readPictureGeometry, resolvePicturePoint } from "./pointer.js";
 import { TabStream, type TabStreamSink } from "../stream/tab-stream.js";
 import type { ScriptTarget } from "./script-targets.js";
 import { stageFileMethod, type SessionFiles } from "./session-files.js";
@@ -107,7 +105,7 @@ import type {
   SurfaceLedgerEvent,
 } from "./surface-ledger.js";
 
-export interface BrowserControllerSink extends BrowserFrameSink {
+export interface BrowserControllerSink {
   sendServer(message: BrowserRuntimeServerMessage): Promise<void>;
   closeForPool?(): void;
 }
@@ -225,6 +223,8 @@ const scriptMethods = new Set([
   "Runtime.awaitPromise",
 ]);
 const maxAgentPointers = 256;
+/** Distinct presses (a key or button of one producer) waiting for their release at once. */
+const maxCleanupReservations = 1_024;
 const PointSchema = z.object({ x: z.number(), y: z.number() });
 
 /** How long closing waits for one step that Chrome may never answer. */
@@ -301,7 +301,6 @@ const personSaveSetupOfferMs = 2 * 60_000;
 
 export class BrowserController {
   private readonly sessionState: BrowserControllerOptions["sessionState"];
-  private readonly legacySubscriptions = new Set<BrowserSurfaceId>();
   private readonly personAuthority: BrowserLoginAuthority | undefined;
   private readonly saveAuthority: BrowserLoginAuthority | undefined;
   private readonly saveOffers = new Map<BrowserSurfaceId, SaveOffer>();
@@ -363,15 +362,13 @@ export class BrowserController {
   >();
   private readonly editingCounters: Record<string, number> = {};
 
-  private readonly targetedCasts = new Map<
-    BrowserSurfaceId,
-    {
-      readonly cast: ScreencastController;
-      subscription: "frames" | "control";
-      backpressure: boolean;
-      video: BrowserVideoCodec | undefined;
-    }
-  >();
+  /**
+   * The pages viewers follow on this socket, each with its dialog follower: the viewer gets that
+   * page's dialogs and changes, and the page counts as viewed. Pictures travel over the media link.
+   */
+  private readonly viewerSubscriptions = new Map<BrowserSurfaceId, DialogFollower>();
+  /** An untargeted viewer subscription: it follows whichever page is active. */
+  private readonly activeSubscriptions = new Set<BrowserSurfaceId>();
   private readonly mediaStreams = new Map<number, TabStream>();
   private mediaSink: TabStreamSink | undefined;
 
@@ -381,7 +378,6 @@ export class BrowserController {
   private readonly inventoryLock = new AsyncMutex();
   private readonly openedTabs = new Map<string, { fingerprint: string; tabId: BrowserSurfaceId }>();
   private activitySequence = 0;
-  private frameSequence = 0;
   private closed = false;
   private closePromise: Promise<void> | null = null;
   /** Pages the person is closing, until the ledger has let them go. */
@@ -413,10 +409,9 @@ export class BrowserController {
   private initialSnapshotQueued = false;
   private pendingMessageBytes = 0;
   private pendingMessages = 0;
-  private readonly screencast: ScreencastController;
+  /** The dialog on the active page, for the session's own viewers. */
+  private readonly sessionDialogs: DialogFollower;
   private sink: BrowserControllerSink;
-  /** The pages named in the latest surface list viewers were sent, and the one shown. */
-  private deliveredActive: BrowserSurfaceId | null = null;
   /** A dialog on a page no list has named yet; it follows the list that does. */
   private heldDialog: BrowserDialog | null = null;
   private readonly tabRows = new Map<string, BrowserTabRecord>();
@@ -556,27 +551,9 @@ export class BrowserController {
       throw new Error("Browser queue limits must be positive safe integers.");
     }
     this.sink = options.sink;
-    const frames = new LatestFrameStream(
-      { sendFrame: (frame) => this.sendFrame(frame) },
-      (error) => {
-        void this.sendError(
-          new BrowserRuntimeError("internal", "The browser frame stream stopped.", {
-            cause: error,
-            retryable: true,
-          }),
-        );
-      },
+    this.sessionDialogs = new DialogFollower(options.ledger, undefined, (dialog) =>
+      this.onDialogChanged(dialog),
     );
-    this.screencast = new ScreencastController({
-      frames,
-      ledger: options.ledger,
-      onDialogChanged: (dialog) => this.onDialogChanged(dialog),
-      isTargetOwnedElsewhere: (surfaceId) => this.targetedCasts.has(surfaceId),
-      nextFrameId: () => ++this.frameSequence,
-      onError: (error) => {
-        void this.sendError(error).catch(() => undefined);
-      },
-    });
   }
 
   private findMediaStream(surfaceId: BrowserSurfaceId): TabStream | undefined {
@@ -588,8 +565,8 @@ export class BrowserController {
 
   sleepProtection(id: BrowserSurfaceId): "viewer" | "held-input" | "sign-in" | null {
     if (
-      this.targetedCasts.has(id) ||
-      this.legacySubscriptions.has(id) ||
+      this.viewerSubscriptions.has(id) ||
+      this.activeSubscriptions.has(id) ||
       this.findMediaStream(id) !== undefined
     )
       return "viewer";
@@ -686,7 +663,7 @@ export class BrowserController {
       }
       this.onLedgerEvent(event);
     });
-    await this.screencast.start();
+    this.sessionDialogs.start();
     this.initialSnapshotQueued = true;
     await this.publishSnapshot();
   }
@@ -775,10 +752,9 @@ export class BrowserController {
 
   private async publishSnapshot(): Promise<void> {
     const surfaces = this.ledger.snapshot();
-    this.deliveredActive = surfaces.find((surface) => surface.active)?.id ?? null;
     await this.send({
       access: this.claims.access,
-      dialog: this.screencast.currentDialog(),
+      dialog: this.sessionDialogs.current(),
       sessionId: this.claims.sessionId,
       state: "ready",
       targetedStreamingVersion: 1,
@@ -809,7 +785,6 @@ export class BrowserController {
       for (const surface of surfaces) void this.editingObserver(surface.id).catch(() => undefined);
     for (const surface of surfaces) this.updateTab(surface.id);
     await this.drainTabs();
-    this.screencast.viewersShown(this.deliveredActive);
   }
 
   setNativePresented(surfaceId: BrowserSurfaceId, presented: boolean): void {
@@ -821,8 +796,8 @@ export class BrowserController {
   private needsRemoteEditing(surfaceId: BrowserSurfaceId): boolean {
     if (!this.nativePresented.has(surfaceId)) return true;
     return (
-      this.targetedCasts.get(surfaceId)?.subscription === "frames" ||
-      this.legacySubscriptions.has(surfaceId) ||
+      this.viewerSubscriptions.has(surfaceId) ||
+      this.activeSubscriptions.has(surfaceId) ||
       this.findMediaStream(surfaceId) !== undefined
     );
   }
@@ -915,9 +890,9 @@ export class BrowserController {
     this.#passkeys?.disconnect(this.claims.sessionId);
     if (this.disconnected) return;
     this.disconnected = true;
-    this.screencast.abort();
-    for (const { cast } of this.targetedCasts.values()) cast.abort();
-    this.targetedCasts.clear();
+    this.sessionDialogs.close();
+    for (const dialogs of this.viewerSubscriptions.values()) dialogs.close();
+    this.viewerSubscriptions.clear();
     for (const media of this.mediaStreams.values()) void media.close().catch(() => undefined);
     this.mediaStreams.clear();
     this.releaseDisconnect();
@@ -970,8 +945,8 @@ export class BrowserController {
    * unless Chrome stops answering them.
    */
   private async closeOnce(): Promise<void> {
-    for (const { cast } of this.targetedCasts.values()) void cast.close().catch(() => undefined);
-    this.targetedCasts.clear();
+    for (const dialogs of this.viewerSubscriptions.values()) dialogs.close();
+    this.viewerSubscriptions.clear();
     for (const media of this.mediaStreams.values()) void media.close().catch(() => undefined);
     this.mediaStreams.clear();
     if (this.closed) return;
@@ -1005,13 +980,7 @@ export class BrowserController {
     ]);
     if (this.closeReason !== "pooled")
       await this.send({ state: "closing", type: "browser.status" }).catch(() => undefined);
-    if (!this.disconnected) {
-      await Promise.race([
-        this.screencast.close().catch(() => undefined),
-        this.disconnectPromise,
-        delay(closeGraceMs),
-      ]);
-    }
+    this.sessionDialogs.close();
     this.terminated = true;
     if (this.closeReason === "pooled") return;
     await this.beforeClosed?.();
@@ -1158,27 +1127,11 @@ export class BrowserController {
       !this.clipboardParts.stage(message)
     )
       return Promise.resolve();
-    if (message.type === "stream.demand")
-      return (
-        this.targetedCasts.get(message.surfaceId)?.cast.setRasterDemand(message.density, {
-          maxBitrateBps: message.maxBitrateBps,
-          maxFps: message.maxFps,
-        }) ?? Promise.resolve()
-      );
-    if (message.type === "stream.consumed") {
-      this.targetedCasts.get(message.surfaceId)?.cast.consume(message.frameId);
-      return Promise.resolve();
-    }
-    if (message.type === "stream.keyframe") {
-      this.targetedCasts.get(message.surfaceId)?.cast.requestKeyframe();
-      return Promise.resolve();
-    }
-    if (message.type === "cursor.query" || message.type === "cursor.reset") {
-      const hints = this.cursorHints.get(message.surfaceId)?.hints;
-      if (message.producerId) {
-        if (message.type === "cursor.reset") hints?.invalidate(message.producerId);
-        else hints?.refresh(message.producerId, message.cursorSequence, message.pointSequence);
-      }
+    // Cursor hints are pushed (`PageCursorHints`): a query asks nothing of the page.
+    if (message.type === "cursor.query") return Promise.resolve();
+    if (message.type === "cursor.reset") {
+      if (message.producerId)
+        this.cursorHints.get(message.surfaceId)?.hints.invalidate(message.producerId);
       return Promise.resolve();
     }
     if (message.type.startsWith("input.")) {
@@ -1194,6 +1147,9 @@ export class BrowserController {
       this.clipboard?.invalidate();
       this.clipboardWrites?.invalidate();
       for (const entry of this.cursorHints.values()) entry.hints.invalidate();
+      // An agent's command ends the person's key bracket: what it does to the page is not theirs.
+      for (const { observer } of this.observers.values())
+        if (observer.inputOpen) void observer.settleInput();
     }
 
     if (
@@ -1262,9 +1218,11 @@ export class BrowserController {
         !cleanup
       )
         return this.refuseInput(message, "browser-input-canceled");
-      // A distinct physical press reserves exactly one release outside ordinary capacity.
+      // A distinct physical press reserves exactly one release outside ordinary capacity. Every
+      // key and button of every viewer held at once stays far below this; only a page that took
+      // none of them fills it.
       if (reservation && !release && !this.cleanupReservations.has(reservation)) {
-        if (this.cleanupReservations.size >= 128)
+        if (this.cleanupReservations.size >= maxCleanupReservations)
           return this.refuseInput(message, "browser-input-overload");
         this.cleanupReservations.add(reservation);
       }
@@ -1350,8 +1308,16 @@ export class BrowserController {
     let lane = this.lanes.get(surfaceId);
     if (!lane) {
       lane = new BrowserInputLane(
-        this.maxPendingCommands,
-        (message) => this.run(message, surfaceId),
+        inputLaneCapacity,
+        (message) => {
+          // A person's keys share one bracket in the page (`PageEditingObserver.input`); anything
+          // else on this lane reaches the page only once that bracket is closed.
+          const observer =
+            message.type === "input.key" ? undefined : this.observers.get(surfaceId)?.observer;
+          return observer?.inputOpen
+            ? observer.settleInput().then(() => this.run(message, surfaceId))
+            : this.run(message, surfaceId);
+        },
         (message, reason) => this.refuseInput(message, reason),
         surfaceId,
         () => this.releaseIdleLane(surfaceId),
@@ -1368,6 +1334,9 @@ export class BrowserController {
   private releaseIdleLane(surfaceId: BrowserSurfaceId): void {
     clearTimeout(this.laneIdleTimers.get(surfaceId));
     if (this.closed) return;
+    // The burst of keys is over: its bracket closes now, off the path of any key.
+    const observer = this.observers.get(surfaceId)?.observer;
+    if (observer?.inputOpen) void observer.settleInput();
     // Preserve the wheel transaction's anchor during its 200 ms quiet period.
     const timer = setTimeout(() => {
       this.laneIdleTimers.delete(surfaceId);
@@ -1740,25 +1709,6 @@ export class BrowserController {
     }
   }
 
-  private inputGeometryError(
-    message: Extract<BrowserClientMessage, { type: "input.pointer" | "input.wheel" }>,
-  ): BrowserRuntimeError {
-    const binding = this.ledger.binding(message.surfaceId);
-    const capture = binding?.page.capture?.read();
-    const layout = this.ledger.viewportOf(message.surfaceId);
-    return new BrowserRuntimeError("conflict", "The browser picture changed.", {
-      reason:
-        message.captureRevision === undefined &&
-        capture &&
-        layout &&
-        (message.geometryRevision === undefined ||
-          message.geometryRevision === binding?.surface.geometryRevision) &&
-        (capture.width < layout.width || capture.height < layout.height)
-          ? "browser-capture-region-unsupported"
-          : "browser-input-stale-geometry",
-    });
-  }
-
   private reportQueueOverflow(queue: CommandQueue): Promise<void> {
     if (queue.overflowReported) return Promise.resolve();
     queue.overflowReported = true;
@@ -1844,12 +1794,6 @@ export class BrowserController {
     ) {
       await this.dispatchHostRead(message);
       return;
-    }
-    if (message.type === "stream.ack") {
-      throw new BrowserRuntimeError(
-        "bad_message",
-        "Watch frame acknowledgements terminate at the Host.",
-      );
     }
     if (
       message.type === "cdp.command" &&
@@ -2033,115 +1977,40 @@ export class BrowserController {
       if (message.surfaceId) {
         const surfaceId = message.surfaceId;
         this.ledger.touch(surfaceId);
-        let target = this.targetedCasts.get(surfaceId);
+        const followed = this.viewerSubscriptions.get(surfaceId);
         if (message.type === "stream.unsubscribe") {
-          this.targetedCasts.delete(surfaceId);
+          this.viewerSubscriptions.delete(surfaceId);
+          followed?.close();
           this.syncRemoteEditing(surfaceId);
-          await target?.cast.close();
           return;
         }
         if (!this.ledger.binding(surfaceId))
           throw new BrowserRuntimeError("not_found", "The browser surface does not exist.");
-        const subscription = message.frames === false ? "control" : "frames";
-        if (
-          subscription === "frames" &&
-          target?.subscription !== "frames" &&
-          [...this.targetedCasts.values()].filter((target) => target.subscription === "frames")
-            .length >= browserCaptureMaxTargets
-        )
-          throw new BrowserRuntimeError("conflict", "Too many browser capture targets.", {
-            reason: "browser-capture-limit",
+        if (followed) {
+          // A viewer that subscribes again starts from the page's dialog as it is now.
+          await this.send({
+            type: "browser.dialog.changed",
+            surfaceId,
+            dialog: followed.current(),
           });
-        const previous = target?.subscription;
-        const previousBackpressure = target?.backpressure ?? false;
-        const previousVideo = target?.video;
-        const video = subscription === "frames" ? message.video : undefined;
-        const backpressure = subscription === "frames" && message.backpressure === 1;
-        const sendIfSubscribed = (frame: Parameters<BrowserController["sendFrame"]>[0]) =>
-          this.targetedCasts.get(surfaceId)?.subscription === "frames"
-            ? this.sendFrame(frame)
-            : Promise.resolve();
-        if (!target) {
-          target = {
-            subscription,
-            backpressure,
-            video,
-            cast: new ScreencastController({
-              frames: new LatestFrameStream({
-                sendFrame: sendIfSubscribed,
-              }),
-              sendVideoFrame: sendIfSubscribed,
-              ledger: this.ledger,
-              nextFrameId: () => ++this.frameSequence,
-              onError: (error) => {
-                void this.sendError(error).catch(() => undefined);
-              },
-              surfaceId,
-              onDialogChanged: (dialog) => {
-                void this.send({ type: "browser.dialog.changed", surfaceId, dialog }).catch(
-                  () => undefined,
-                );
-              },
-            }),
-          };
+          return;
         }
-        // Reserve capacity before binding; a failed transition restores its old subscription.
-        this.targetedCasts.set(surfaceId, target);
-        target.subscription = subscription;
-        target.backpressure = backpressure;
-        target.video = video;
-        this.syncRemoteEditing(surfaceId);
-        try {
-          if (!previous) await target.cast.start();
-          await target.cast.setStreaming(
-            subscription === "frames",
-            message.captureRegion === true,
-            {
-              backpressure,
-              video,
-            },
+        const dialogs = new DialogFollower(this.ledger, surfaceId, (dialog) => {
+          void this.send({ type: "browser.dialog.changed", surfaceId, dialog }).catch(
+            () => undefined,
           );
-          if (previous)
-            await this.send({
-              type: "browser.dialog.changed",
-              surfaceId,
-              dialog: target.cast.currentDialog(),
-            });
-        } catch (error) {
-          if (previous) {
-            target.subscription = previous;
-            target.backpressure = previousBackpressure;
-            target.video = previousVideo;
-            this.syncRemoteEditing(surfaceId);
-            try {
-              await target.cast.setStreaming(previous === "frames", undefined, {
-                backpressure: previousBackpressure,
-                video: previousVideo,
-              });
-            } catch (rollback) {
-              throw new AggregateError([error, rollback], "Browser subscription rollback failed.");
-            }
-          } else {
-            this.targetedCasts.delete(surfaceId);
-            this.syncRemoteEditing(surfaceId);
-            target.cast.abort();
-          }
-          throw error;
-        }
+        });
+        this.viewerSubscriptions.set(surfaceId, dialogs);
+        this.syncRemoteEditing(surfaceId);
+        dialogs.start();
       } else {
         const id = this.ledger.activeSurfaceId;
         if (id) {
-          if (message.type === "stream.subscribe") this.legacySubscriptions.add(id);
-          else this.legacySubscriptions.delete(id);
+          if (message.type === "stream.subscribe") this.activeSubscriptions.add(id);
+          else this.activeSubscriptions.delete(id);
           this.syncRemoteEditing(id);
           this.ledger.touch(id);
         }
-        // Untargeted legacy subscribe uses LatestFrameStream and cannot route stream.consumed or
-        // stream.keyframe, so omit backpressure and video on this fallback path.
-        await this.screencast.setStreaming(
-          message.type === "stream.subscribe",
-          message.type === "stream.subscribe" && message.captureRegion === true,
-        );
       }
       return;
     }
@@ -2467,31 +2336,12 @@ export class BrowserController {
       if (Math.abs(message.deltaX) > 100_000 || Math.abs(message.deltaY) > 100_000) {
         throw new BrowserRuntimeError("bad_message", "The browser wheel delta is too large.");
       }
-      // Pointer input lands on the page whose frame the person aimed at;
-      // resolvePoint refuses any other page or a stale size.
+      // Pointer input lands on the page the person aimed at, through its geometry now.
       const binding = this.ledger.binding(message.surfaceId);
       if (!binding) return;
-      const mediaStream = this.findMediaStream(message.surfaceId);
-      const point = (
-        mediaStream ??
-        this.targetedCasts.get(message.surfaceId)?.cast ??
-        this.screencast
-      ).resolvePoint(
-        message.surfaceId,
-        message.x,
-        message.y,
-        message.viewportWidth,
-        message.viewportHeight,
-        message.captureRevision,
-        message.geometryRevision,
-      );
-      if (!point && message.geometryRevision === undefined && !binding.page.capture) return;
-      if (
-        !point ||
-        (message.geometryRevision !== undefined &&
-          binding.surface.geometryRevision !== message.geometryRevision)
-      )
-        throw this.inputGeometryError(message);
+      const geometry = readPictureGeometry(this.ledger, message.surfaceId);
+      const point = geometry && resolvePicturePoint(geometry, message);
+      if (!point) throw inputGeometryError();
       this.ledger.recordHumanActivity(message.surfaceId, {
         kind: "scroll",
         x: point.x,
@@ -2754,36 +2604,17 @@ export class BrowserController {
     ) {
       return;
     }
-    // Pointer input lands on the page whose frame the person aimed at;
-    // resolvePoint refuses any other page or a stale size.
+    // Pointer input lands on the page the person aimed at, through its geometry now; a release
+    // lands where its press did.
     const binding = this.ledger.binding(message.surfaceId);
     if (!binding) return;
-    const mediaStream = this.findMediaStream(message.surfaceId);
-    const aimed = (
-      mediaStream ??
-      this.targetedCasts.get(message.surfaceId)?.cast ??
-      this.screencast
-    ).resolvePoint(
-      message.surfaceId,
-      message.x,
-      message.y,
-      message.viewportWidth,
-      message.viewportHeight,
-      message.captureRevision,
-      message.geometryRevision,
-    );
     const heldGesture = this.liveGesture(message.surfaceId);
-    const current =
-      message.geometryRevision === undefined ||
-      binding.surface.geometryRevision === message.geometryRevision;
+    const geometry = readPictureGeometry(this.ledger, message.surfaceId);
     const point =
       message.action === "up" && heldGesture
         ? { x: heldGesture.x, y: heldGesture.y }
-        : current
-          ? aimed
-          : null;
-    if (!point && message.geometryRevision === undefined && !binding.page.capture) return;
-    if (!point) throw this.inputGeometryError(message);
+        : geometry && resolvePicturePoint(geometry, message);
+    if (!point) throw inputGeometryError();
     // Read again: an agent's metrics write may have ended the gesture while
     // the point resolved.
     let gesture = this.liveGesture(message.surfaceId);
@@ -3612,11 +3443,6 @@ export class BrowserController {
           this.tabPublisher.settled(frame, false);
           throw error;
         }
-        const shown = this.ledger.activeSurfaceId;
-        if (this.deliveredActive !== shown && this.tabPublisher.flushed(shown ?? "")) {
-          this.deliveredActive = shown;
-          this.screencast.viewersShown(shown);
-        }
         const held = this.heldDialog;
         if (held && this.tabPublisher.hasSent(held.surfaceId)) {
           this.heldDialog = null;
@@ -3749,21 +3575,6 @@ export class BrowserController {
     }
     this.heldDialog = null;
     void this.send({ dialog, type: "browser.dialog.changed" }).catch(() => undefined);
-  }
-
-  private async sendFrame(frame: Parameters<BrowserControllerSink["sendFrame"]>[0]): Promise<void> {
-    while (!this.closed && !this.tabPublisher.flushed(frame.header.surfaceId))
-      await this.drainTabs();
-    const surface = this.ledger.binding(frame.header.surfaceId)?.surface;
-    if (surface?.geometryRevision !== frame.header.geometryRevision) {
-      this.targetedCasts
-        .get(frame.header.surfaceId)
-        ?.cast.releaseUndeliveredFrame(frame.header.frameId);
-      return;
-    }
-    if (!this.closed) {
-      await this.sink.sendFrame(frame);
-    }
   }
 
   private sendError(error: BrowserRuntimeError): Promise<void> {
@@ -4960,6 +4771,13 @@ function safeNavigationUrl(value: string): string {
     );
   }
   return url.href;
+}
+
+/** A point aimed at a picture of an earlier geometry, which names another spot now. */
+function inputGeometryError(): BrowserRuntimeError {
+  return new BrowserRuntimeError("conflict", "The browser picture changed.", {
+    reason: "browser-input-stale-geometry",
+  });
 }
 
 function inputProducer(message: BrowserClientMessage): string {

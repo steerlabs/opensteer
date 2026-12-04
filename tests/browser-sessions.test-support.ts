@@ -20,12 +20,10 @@ import { ownChild } from "../apps/host/src/agents/owned-child.test-support.js";
 import { type VerticalStack } from "../apps/host/src/agents/vertical-stack.test-support.js";
 import { WebSocket } from "../apps/host/src/browser/browser-watch-e2e.test-support.js";
 import { browserSiteFromUrl } from "../packages/browser-profile/src/source-state.js";
-import { readImageDimensions } from "../packages/browser-runtime-core/src/index.js";
 import { BrowserProfileIdSchema, ModelSelectionSchema } from "../packages/core/src/index.js";
 import {
   BrowserServerMessageSchema,
   BrowserSessionIdSchema,
-  decodeBrowserFrameEnvelope,
   type BrowserServerMessage,
 } from "../packages/protocol/src/browser.js";
 import {
@@ -265,18 +263,13 @@ async function watchBrowserSession(
   stack: VerticalStack,
   sessionId: string,
 ): Promise<{
-  readonly firstFrameId: number;
-  readonly creditedFrameId: number;
-  readonly frameIdAfterNavigation: number;
-  readonly jpegBytes: number;
-  readonly viewportWidth: number;
+  readonly binaryMessages: number;
   readonly viewportMutationCloseCode: number;
   readonly pointerMutationCloseCode: number;
-  readonly noAckCloseCode: number;
-  readonly noAckElapsedMs: number;
-  readonly controlFrameIdAfterWatchClose: number;
 }> {
   const sockets: WebSocket[] = [];
+  /** Pictures travel only over the media link: no viewer socket is ever sent binary. */
+  let binaryMessages = 0;
   const open = async (mode: "control" | "watch") => {
     const url = new URL(`/v1/browser-sessions/${sessionId}/connect`, stack.hostOrigin);
     if (mode === "watch") url.searchParams.set("mode", "watch");
@@ -288,6 +281,9 @@ async function watchBrowserSession(
       },
     });
     sockets.push(socket);
+    socket.on("message", (_raw: WebSocket.RawData, isBinary: boolean) => {
+      if (isBinary) binaryMessages += 1;
+    });
     await waitForBrowserSnapshot(socket);
     return socket;
   };
@@ -296,23 +292,15 @@ async function watchBrowserSession(
       .tabs[0]?.id;
     if (!surfaceId) throw new Error("The browser has no target tab.");
     const watch = await open("watch");
-    const firstFrame = waitForBrowserFrame(watch);
+    const followed = waitForBrowserSurface(watch, surfaceId);
     watch.send(JSON.stringify({ type: "stream.subscribe", surfaceId }));
-    const first = await firstFrame;
-    expect(first.header.watchToken).toBeDefined();
-    expect(first.jpeg.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
-    expect(first.jpeg.subarray(-2)).toEqual(Buffer.from([0xff, 0xd9]));
-    watch.send(JSON.stringify({ type: "stream.ack", token: first.header.watchToken }));
+    await followed;
 
+    // Watch follows a page and changes nothing on it.
     const viewportAttempt = await open("watch");
     const viewportClose = waitForBrowserClose(viewportAttempt);
     viewportAttempt.send(
-      JSON.stringify({
-        height: first.header.viewportHeight + 1,
-        surfaceId: first.header.surfaceId,
-        type: "viewport.set",
-        width: first.header.viewportWidth + 1,
-      }),
+      JSON.stringify({ height: 601, surfaceId, type: "viewport.set", width: 801 }),
     );
     const viewportMutationCloseCode = await viewportClose;
     expect(viewportMutationCloseCode).toBe(4002);
@@ -323,66 +311,26 @@ async function watchBrowserSession(
       JSON.stringify({
         action: "down",
         button: "left",
-        surfaceId: first.header.surfaceId,
+        surfaceId,
         type: "input.pointer",
-        viewportHeight: first.header.viewportHeight,
-        viewportWidth: first.header.viewportWidth,
+        viewportHeight: 600,
+        viewportWidth: 800,
         x: 0.5,
         y: 0.5,
       }),
     );
     const pointerMutationCloseCode = await pointerClose;
     expect(pointerMutationCloseCode).toBe(4002);
-
-    const control = await open("control");
-    const creditedFrame = waitForBrowserFrame(watch);
-    control.send(JSON.stringify({ type: "navigation.reload", surfaceId }));
-    const second = await creditedFrame;
-    expect(second.header.frameId).toBeGreaterThan(first.header.frameId);
-    expect(second.header.viewportWidth).toBe(first.header.viewportWidth);
-    expect(second.header.viewportHeight).toBe(first.header.viewportHeight);
-    // The page navigates while that picture is still unacknowledged: its new
-    // title and address are the same tab, so the acknowledgement still counts
-    // and Watch carries on.
-    control.send(JSON.stringify({ type: "navigation.reload", surfaceId }));
-    await new Promise((resolve) => setTimeout(resolve, 750));
-    const afterNavigation = waitForBrowserFrame(watch);
-    watch.send(JSON.stringify({ type: "stream.ack", token: second.header.watchToken }));
-    const third = await afterNavigation;
-    expect(third.header.frameId).toBeGreaterThan(second.header.frameId);
     expect(watch.readyState).toBe(WebSocket.OPEN);
     watch.close(1000, "Viewer done");
     await waitForBrowserClose(watch);
 
-    const uncredited = await open("watch");
-    const noAckFrame = waitForBrowserFrame(uncredited);
-    const noAckClose = waitForBrowserClose(uncredited, 25_000);
-    uncredited.send(JSON.stringify({ type: "stream.subscribe", surfaceId }));
-    const pending = await noAckFrame;
-    expect(pending.header.watchToken).toBeDefined();
-    const noAckStartedAt = Date.now();
-    const noAckCloseCode = await noAckClose;
-    const noAckElapsedMs = Date.now() - noAckStartedAt;
-    expect(noAckCloseCode).toBe(1013);
-    expect(noAckElapsedMs).toBeGreaterThanOrEqual(13_000);
-    expect(noAckElapsedMs).toBeLessThan(25_000);
-
-    const controlFrame = waitForBrowserFrame(control);
+    const control = await open("control");
+    const controlFollowed = waitForBrowserSurface(control, surfaceId);
     control.send(JSON.stringify({ type: "stream.subscribe", surfaceId }));
-    const usable = await controlFrame;
-    expect(usable.header.frameId).toBeGreaterThan(second.header.frameId);
-    const result = {
-      controlFrameIdAfterWatchClose: usable.header.frameId,
-      creditedFrameId: second.header.frameId,
-      firstFrameId: first.header.frameId,
-      frameIdAfterNavigation: third.header.frameId,
-      jpegBytes: first.jpeg.byteLength,
-      noAckCloseCode,
-      noAckElapsedMs,
-      pointerMutationCloseCode,
-      viewportMutationCloseCode,
-      viewportWidth: first.header.viewportWidth,
-    };
+    await controlFollowed;
+    expect(binaryMessages).toBe(0);
+    const result = { binaryMessages, pointerMutationCloseCode, viewportMutationCloseCode };
     control.send(JSON.stringify({ type: "stream.unsubscribe" }));
     control.close(1000, "Viewer done");
     await waitForBrowserClose(control);
@@ -410,28 +358,23 @@ function waitForBrowserSnapshot(socket: WebSocket): Promise<void> {
   });
 }
 
-export function waitForBrowserFrame(
+/** The next surface facts the viewer is sent for `surfaceId`: it follows that page. */
+export function waitForBrowserSurface(
   socket: WebSocket,
-  accept = false,
-): Promise<{
-  readonly header: ReturnType<typeof decodeBrowserFrameEnvelope>["header"];
-  readonly jpeg: Buffer;
-}> {
+  surfaceId: string,
+): Promise<Extract<BrowserServerMessage, { type: "browser.surface" }>> {
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
       socket.off("message", onMessage);
-      reject(new Error("Browser JPEG frame timed out."));
+      reject(new Error("Browser surface timed out."));
     }, 20_000);
     const onMessage = (raw: WebSocket.RawData, isBinary: boolean) => {
-      if (!isBinary) return;
+      if (isBinary) return;
+      const message = BrowserServerMessageSchema.parse(JSON.parse(raw.toString()));
+      if (message.type !== "browser.surface" || message.surfaceId !== surfaceId) return;
       clearTimeout(timeout);
       socket.off("message", onMessage);
-      const envelope = decodeBrowserFrameEnvelope(
-        Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer),
-      );
-      if (accept && envelope.header.watchToken)
-        socket.send(JSON.stringify({ type: "stream.ack", token: envelope.header.watchToken }));
-      resolve({ header: envelope.header, jpeg: Buffer.from(envelope.data) });
+      resolve(message);
     };
     socket.on("message", onMessage);
   });
@@ -525,15 +468,6 @@ export async function openBrowserView(
       socket.once("error", onError);
     },
   );
-  if (mode === "control")
-    socket.on("message", (raw: WebSocket.RawData, isBinary: boolean) => {
-      if (!isBinary) return;
-      const { header } = decodeBrowserFrameEnvelope(
-        Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer),
-      );
-      if (header.watchToken)
-        socket.send(JSON.stringify({ type: "stream.ack", token: header.watchToken }));
-    });
   const first = (await browserInventory(stack, sessionId)).tabs[0];
   if (!first) throw new Error("The session has no target tab.");
   return {
@@ -541,21 +475,6 @@ export async function openBrowserView(
     snapshot,
     socket,
   };
-}
-
-/** The next frame whose page is `size`. */
-export async function waitForBrowserFrameAt(
-  socket: WebSocket,
-  size: { readonly height: number; readonly width: number },
-): Promise<Awaited<ReturnType<typeof waitForBrowserFrame>>> {
-  const deadline = Date.now() + 20_000;
-  for (;;) {
-    const frame = await waitForBrowserFrame(socket);
-    if (frame.header.viewportWidth === size.width && frame.header.viewportHeight === size.height) {
-      return frame;
-    }
-    if (Date.now() > deadline) throw new Error("No frame arrived at the followed size.");
-  }
 }
 
 export function waitForBrowserClosing(
@@ -671,7 +590,7 @@ addEventListener("load", () => setTimeout(() => {
  * at /asks confirms when its page-wide button is clicked. Every page reports
  * the answer it got.
  */
-export async function popupDialogSite(waitForAsks?: Promise<void>): Promise<{
+export async function popupDialogSite(): Promise<{
   readonly origin: string;
   readonly seen: string[];
   close(): Promise<void>;
@@ -686,8 +605,7 @@ export async function popupDialogSite(waitForAsks?: Promise<void>): Promise<{
     }
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     if (url.pathname === "/asks") {
-      const answer = () =>
-        response.end(`<!doctype html><meta charset="utf-8"><title>Asks</title>
+      response.end(`<!doctype html><meta charset="utf-8"><title>Asks</title>
 <style>html,body{margin:0}#ask{position:fixed;inset:0;width:100%;height:100%;border:0;background:#9cf}</style>
 <button id="ask">Ask</button>
 <script>
@@ -697,8 +615,6 @@ document.getElementById("ask").addEventListener("click", () => setTimeout(() => 
 }, 0));
 fetch("/seen?at=asks-load");
 </script>`);
-      if (waitForAsks) void waitForAsks.then(answer);
-      else answer();
       return;
     }
     if (url.pathname === "/popup") {
@@ -731,15 +647,10 @@ fetch("/seen?at=opener-load");
   };
 }
 
+/** Pictures travel only over the media link: a binary entry is a fault the record keeps. */
 export type ViewerEntry =
   | { readonly at: number; readonly kind: "message"; readonly message: BrowserServerMessage }
-  | {
-      readonly at: number;
-      readonly decoded: { readonly height: number; readonly width: number } | null;
-      readonly header: ReturnType<typeof decodeBrowserFrameEnvelope>["header"];
-      readonly jpeg: Buffer;
-      readonly kind: "frame";
-    };
+  | { readonly at: number; readonly kind: "binary"; readonly bytes: number };
 
 /** Everything a viewer's socket receives, in order, and how it closed. */
 export function recordBrowserView(socket: WebSocket): {
@@ -751,17 +662,12 @@ export function recordBrowserView(socket: WebSocket): {
   socket.on("message", (raw: WebSocket.RawData, isBinary: boolean) => {
     const at = performance.now();
     const bytes = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
-    if (!isBinary) {
-      const message = BrowserServerMessageSchema.parse(JSON.parse(bytes.toString()));
-      entries.push({ at, kind: "message", message });
+    if (isBinary) {
+      entries.push({ at, kind: "binary", bytes: bytes.byteLength });
       return;
     }
-    const envelope = decodeBrowserFrameEnvelope(bytes);
-    const jpeg = Buffer.from(envelope.data);
-    const decoded = readImageDimensions(jpeg, "jpeg");
-    entries.push({ at, decoded, header: envelope.header, jpeg, kind: "frame" });
-    if (envelope.header.watchToken)
-      socket.send(JSON.stringify({ type: "stream.ack", token: envelope.header.watchToken }));
+    const message = BrowserServerMessageSchema.parse(JSON.parse(bytes.toString()));
+    entries.push({ at, kind: "message", message });
   });
   socket.once("close", (code: number, reason: Buffer) => {
     closed = { code, reason: reason.toString() };
@@ -772,9 +678,7 @@ export function recordBrowserView(socket: WebSocket): {
 /** One line of a viewer's record, naming pages by the role they play. */
 export function describeViewerEntry(entry: ViewerEntry, names: Record<string, string>): string {
   const name = (surfaceId: string) => names[surfaceId] ?? surfaceId;
-  if (entry.kind === "frame") {
-    return `frame ${name(entry.header.surfaceId)} ${entry.header.viewportWidth}x${entry.header.viewportHeight}`;
-  }
+  if (entry.kind === "binary") return `binary ${entry.bytes} bytes`;
   const { message } = entry;
   if (message.type === "browser.surface")
     return `${message.type} ${name(message.surfaceId)} ${message.surface ? "live" : "closed"}`;

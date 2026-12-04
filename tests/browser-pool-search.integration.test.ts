@@ -602,7 +602,6 @@ async function world(key: string, sequencer: Sequencer, seed: number) {
           cdpBoundary: true,
           connect,
           connectionCommands: true,
-          targetControl: true,
         }),
       },
     });

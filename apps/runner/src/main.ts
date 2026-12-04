@@ -125,7 +125,7 @@ export async function runRunnerDaemon(
       readonly wake: () => void;
       readonly attachMediaStreamPort: (
         stream: number,
-        port: import("./media/media-uplink.js").MediaMessagePort,
+        port: import("@opensteer/runner-client").MediaMessagePort,
       ) => void;
     }) => void;
     /**

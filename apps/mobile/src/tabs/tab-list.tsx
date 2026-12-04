@@ -1,6 +1,5 @@
 import {
   chromeTabUsedBy,
-  browserTabPicture,
   tabGroupOf,
   type HostClient,
   type HostSnapshot,
@@ -650,14 +649,12 @@ const TabCard = memo(function TabCard(
   const acting = lead?.standing === "acting" || agents.unnamedActing;
   const waiting = props.needsYou || lead?.standing === "needs-you";
   // The Home's still of the page, asked for again when the page changed, an agent started or
-  // stopped in it, or the grid was come back to; until it arrives, a picture this phone holds.
-  const still = useTabStill(
+  // stopped in it, or the grid was come back to.
+  const picture = useTabStill(
     hostClient,
     props.shown && tab.kind === "page" ? tab.tabId : null,
     `${tab.updatedAt}|${acting ? "acting" : "idle"}|${props.visit}`,
   );
-  const picture =
-    still ?? (props.shown && tab.kind === "page" ? browserTabPicture(hostClient, tab.tabId) : null);
   const sharedUsers = tab.sharedByPerson
     ? chromeTabUsedBy(agents.agents.map((agent) => agent.connectedAgentName ?? agent.title))
     : null;

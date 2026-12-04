@@ -103,7 +103,7 @@ export function usePlaceAgents(hostClient: HostClient, placeKey: string | null):
   );
   return useHostSelector(hostClient, select, samePlaceAgents);
 }
-/** Retain only while visible; painting a frame returns its exact target's credit. */
+/** A tab's Watch socket, retained only while visible. */
 export function useBrowserWatch(
   hostClient: HostClient,
   sessionId: string,
@@ -123,11 +123,7 @@ export function useBrowserWatch(
     () => (enabled ? hostClient.retainBrowserWatch(sessionId, surfaceId) : undefined),
     [hostClient, sessionId, surfaceId, enabled],
   );
-  const frameDisplayed = useCallback(
-    (token: string) => hostClient.acceptBrowserWatchFrame(sessionId, token, surfaceId),
-    [hostClient, sessionId, surfaceId],
-  );
-  return { ...state, frameDisplayed };
+  return state;
 }
 
 /** The newest place.entered for a nonterminal Run, regardless of loaded history or viewing eligibility.

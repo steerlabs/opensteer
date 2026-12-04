@@ -71,19 +71,35 @@ const onRemoteCopy = (event: ClipboardEvent): void => {
   // Ignore synthetic `copy` events dispatched by page script; only trusted browser copy
   // actions (`document.execCommand('copy')` / native Copy) can trigger observation.
   if (!event.isTrusted) return;
-  const text = event.defaultPrevented ? "" : selectedCopyText();
-  if (!event.defaultPrevented && text.length > maxInlineCopyChars) return;
+  if (!event.defaultPrevented) {
+    const text = selectedCopyText();
+    if (text.length > maxInlineCopyChars) return;
+    ipcRenderer.send("opensteer:clipboard-copy", {
+      defaultPrevented: false,
+      ...(text ? { text } : {}),
+    });
+    return;
+  }
+  // The page wrote its own data (`clipboardData.setData` and `preventDefault`). This listener is
+  // on `window`, the last stop of the copy's path, so every listener of the page's own document
+  // has already run: what it holds now is what the browser writes. Read from the event, never
+  // from the machine clipboard.
+  const data = event.clipboardData;
+  const text = data?.getData("text/plain") ?? "";
+  const html = data?.getData("text/html") ?? "";
+  if (text.length + html.length > maxInlineCopyChars) return;
   ipcRenderer.send("opensteer:clipboard-copy", {
-    defaultPrevented: event.defaultPrevented,
+    defaultPrevented: true,
     ...(text ? { text } : {}),
+    ...(html ? { html } : {}),
   });
 };
 
 function setRemoteCopyObservation(enabled: boolean): void {
   if (enabled === remoteCopyObserved) return;
   remoteCopyObserved = enabled;
-  if (enabled) document.addEventListener("copy", onRemoteCopy, { passive: true });
-  else document.removeEventListener("copy", onRemoteCopy);
+  if (enabled) window.addEventListener("copy", onRemoteCopy, { passive: true });
+  else window.removeEventListener("copy", onRemoteCopy);
 }
 
 function collectFrameElements(root: Document | ShadowRoot, out: HTMLElement[]): void {

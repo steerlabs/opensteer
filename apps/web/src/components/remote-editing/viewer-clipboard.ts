@@ -9,18 +9,35 @@ export interface ClipboardArm {
 export type NativeViewerClipboardWrite = (
   items: readonly EditingClipboardPayloadItem[],
 ) => Promise<void>;
+/**
+ * What the page wrote that this browser would not take without a gesture, for one tap to write
+ * (`write` from that tap's click); null once it is written or replaced.
+ */
+export type ViewerClipboardOffer = (items: readonly EditingClipboardPayloadItem[] | null) => void;
+
+/**
+ * How long a person's click, Enter or Space keeps a write armed for what the page copies in
+ * answer: Chromium's own transient activation, the window the page's write is attributed in.
+ */
+export const viewerClipboardActivationMs = 5_000;
 
 /** Promises are handed to the browser while the gesture is still on its stack. */
 export class ViewerClipboard {
   readonly #onError: (message: string) => void;
   readonly #native: NativeViewerClipboardWrite | undefined;
+  readonly #onOffer: ViewerClipboardOffer | undefined;
   readonly #arms = new Set<ClipboardArm>();
   #activation: { arm: ClipboardArm; timer: ReturnType<typeof setTimeout> } | null = null;
-  constructor(onError: (message: string) => void, native?: NativeViewerClipboardWrite) {
+  constructor(
+    onError: (message: string) => void,
+    native?: NativeViewerClipboardWrite,
+    onOffer?: ViewerClipboardOffer,
+  ) {
     this.#onError = onError;
     this.#native = native;
+    this.#onOffer = onOffer;
   }
-  arm(_reason: "copy" | "cut" | "activation", html = true): ClipboardArm {
+  arm(reason: "copy" | "cut" | "activation", html = true): ClipboardArm {
     let resolve!: (items: readonly EditingClipboardPayloadItem[]) => void;
     let reject!: (reason: Error) => void;
     let canceled = false;
@@ -30,7 +47,8 @@ export class ViewerClipboard {
     let copied = false;
     let failure: string | null = null;
     const fail = (message: string) => {
-      if (canceled) return;
+      // A page's own write the browser refused is offered for one tap (`written`), not refused.
+      if (canceled || (reason === "activation" && this.#onOffer)) return;
       if (copied) this.#onError(message);
       else failure = message;
     };
@@ -117,10 +135,14 @@ export class ViewerClipboard {
     }
     return new Blob([], { type });
   }
+  /**
+   * A person's click, Enter or Space on the page, whatever the target's clipboard: what the page
+   * copies in answer is written under this gesture (`written`).
+   */
   armActivation(): void {
     this.#clearActivation();
     const arm = this.arm("activation");
-    const timer = setTimeout(() => this.#clearActivation(), 2_000);
+    const timer = setTimeout(() => this.#clearActivation(), viewerClipboardActivationMs);
     this.#activation = { arm, timer };
   }
   #clearActivation(): void {
@@ -129,21 +151,44 @@ export class ViewerClipboard {
     this.#activation.arm.reject();
     this.#activation = null;
   }
+  /**
+   * What the page copied: written under the gesture that armed it, else directly. A browser that
+   * refuses a write without a gesture (Safari, Firefox) gets it offered for one tap instead.
+   */
   async written(items: readonly EditingClipboardPayloadItem[]): Promise<void> {
     const activation = this.#activation;
     if (activation) {
       clearTimeout(activation.timer);
       this.#activation = null;
       activation.arm.resolve(items);
-      await activation.arm.done;
-    } else await this.write(items);
+      if (await activation.arm.done) {
+        this.#onOffer?.(null);
+        return;
+      }
+    } else {
+      try {
+        await this.write(items);
+        this.#onOffer?.(null);
+        return;
+      } catch (error) {
+        // What no tap can fix (an image, a browser with no clipboard) is said as it is.
+        if (error instanceof Refusal || !this.#onOffer) throw error;
+      }
+    }
+    if (items.some((item) => item.type === "text/plain" || item.type === "text/html"))
+      this.#onOffer?.(items);
   }
   async write(items: readonly EditingClipboardPayloadItem[]): Promise<void> {
     if (!items.some((item) => item.type === "text/plain" || item.type === "text/html"))
       throw new Refusal("Copy Image from streamed pages is not supported. Copy text instead.");
     if (this.#native) return this.#native(items);
-    if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write)
+    if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) {
+      // A browser without clipboard items may still write plain text.
+      const plain = items.find((item) => item.type === "text/plain");
+      if (plain && navigator.clipboard?.writeText)
+        return navigator.clipboard.writeText(new TextDecoder().decode(plain.bytes));
       throw new Refusal("This browser cannot write the remote clipboard.");
+    }
     const representations: Record<string, Blob> = {};
     for (const item of items)
       if (item.type === "text/plain" || item.type === "text/html")

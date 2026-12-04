@@ -65,6 +65,8 @@ export function composeAndroidBrowserPort(
     sendRelay: (input) => invoke(() => connection.sendRelay(input)),
     closeChannel: (input) => invoke(() => connection.closeChannel(input)),
     applyViewerInput: (input) => invoke(() => views.applyViewerInput(input)),
+    startMedia: (input) => invoke(() => views.startMedia(input)),
+    stopMedia: (input) => invoke(() => views.stopMedia(input)),
     attachAgent: (input) => invoke(() => views.attachAgent(input)),
     detachAgent: (input) => invoke(() => views.detachAgent(input)),
     authorizeCdp: (input) => invoke(() => views.authorizeCdp(input)),

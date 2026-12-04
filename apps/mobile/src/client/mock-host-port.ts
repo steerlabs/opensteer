@@ -8,8 +8,19 @@ import {
   type MockPluginScenario,
   type MockSubagentScene,
 } from "@opensteer/client/mock";
+import { registerMobileMockMedia } from "../browser/media-host-registry.js";
 import type { MobileHostPort, MobileHostPortFactory } from "./host-port.js";
 import { mockSignedOutDeploymentId } from "./mock-mode.js";
+
+/** The mock Home's pages are drawn as a real Home's are: through the media surface. */
+function withMockMedia<Client extends object>(client: Client, host: MockHostClient): Client {
+  registerMobileMockMedia(client, {
+    read: (sessionId, surfaceId) => host.mockBrowserPicture(sessionId, surfaceId),
+    subscribe: (sessionId, surfaceId, listener) =>
+      host.subscribeBrowserWatch(sessionId, surfaceId, listener),
+  });
+  return client;
+}
 
 /**
  * Development entry: the Host is in memory, so there is nothing to present, to
@@ -46,7 +57,10 @@ export function createMockHostPort(
       ...(options.agents ? mockConnectedAgents(options.agents) : {}),
     };
     const hosts = options.hosts;
-    if (hosts === undefined) return new MockHostClient(hostOptions);
+    if (hosts === undefined) {
+      const created = new MockHostClient(hostOptions);
+      return withMockMedia(created, created);
+    }
     const deploymentId = connection.authority.document.deploymentId;
     let host = hosts.get(deploymentId);
     if (host === undefined) {
@@ -63,14 +77,18 @@ export function createMockHostPort(
       hosts.set(deploymentId, created);
       host = created;
     } else if (connectionController) host.adoptConnection(connectionController, clientScope);
+    const kept = host;
     // A kept Host outlives the attachment: releasing it must not stop it.
-    return new Proxy(host, {
-      get(target, property) {
-        if (property === "dispose") return () => undefined;
-        const value: unknown = Reflect.get(target, property, target);
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    });
+    return withMockMedia(
+      new Proxy(kept, {
+        get(target, property) {
+          if (property === "dispose") return () => undefined;
+          const value: unknown = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      }),
+      kept,
+    );
   };
   return () => ({
     credentials: {

@@ -19,7 +19,6 @@ import {
   placeList,
   RunPlaceStore,
   toMessageEntry,
-  reconcileBrowserLastPictures,
   type HostClient,
   type TranscriptFixtureSnapshot,
   type MessageEntry,
@@ -51,6 +50,7 @@ import {
   type ThreadInputQueue,
 } from "@opensteer/core";
 import {
+  BrowserSurfaceIdSchema,
   ComputerUseSessionIdSchema,
   createBrowserSessionId,
   type ComputerUseSessionSummary,
@@ -72,6 +72,7 @@ import { VoiceContext } from "@opensteer/client/react";
 import type { VoiceControls } from "@opensteer/client/voice";
 import { VoiceOverlay } from "../voice/controls.js";
 import { composerEditorFake } from "../ui/composer-editor.fake.js";
+import { registerMobileMockMedia, type MobileMockPicture } from "../browser/media-host-registry.js";
 
 /*
  * One conversation on the phone, drawn by the real pane, transcript, composer
@@ -491,14 +492,8 @@ vi.mock("@expo/ui/community/menu", () => ({
   ),
 }));
 vi.mock("../computers/phone-display-native.js", () => ({
-  browserVideoBinary: () => false,
-  browserVideoFunctions: (instance: unknown) => instance,
   macWindowVideoSupported: () => true,
-  mediaPlaneBinary: () => false,
-  nativeBrowserVideoView: () => null,
   nativeMediaSurfaceView: () => null,
-  nativePictureView: () => null,
-  pictureFunctions: (instance: unknown) => instance,
 }));
 vi.mock("../computers/phone-display.js", () => ({
   ComputerDisplay: (props: {
@@ -1251,28 +1246,7 @@ class WatchSocket {
       JSON.stringify({ type: "browser.dialog.changed", surfaceId: this.surfaceId, dialog: null }),
     );
   }
-  /** One JPEG picture of an 800 by 600 page. */
-  paint(frameId: number): void {
-    const header = new TextEncoder().encode(
-      JSON.stringify({
-        encoding: "jpeg",
-        frameId,
-        geometryRevision: 1,
-        watchToken: `00000000-0000-4000-8000-${String(frameId).padStart(12, "0")}`,
-        surfaceId: this.surfaceId,
-        viewportWidth: 800,
-        viewportHeight: 600,
-        rasterWidth: 800,
-        rasterHeight: 600,
-      }),
-    );
-    const bytes = new Uint8Array(4 + header.length + 4);
-    new DataView(bytes.buffer).setUint32(0, header.length);
-    bytes.set(header, 4);
-    bytes.set([0xff, 0xd8, 0xff, 0xd9], 4 + header.length);
-    this.#receive(bytes.buffer);
-  }
-  #receive(data: string | ArrayBuffer): void {
+  #receive(data: string): void {
     this.#emit("message", { data });
   }
   #emit(type: string, event: unknown): void {
@@ -1437,9 +1411,6 @@ function fakeHost(initial: FixtureHostSnapshot) {
     return next;
   }
   const client = {
-    acceptBrowserWatchFrame: vi.fn((sessionId: string, token: string, surfaceId: string) =>
-      watch.accept(sessionId, surfaceId, token),
-    ),
     activateThread: vi.fn(),
     observeThread: () => () => {},
     getThreadItemText: () => undefined,
@@ -1455,17 +1426,12 @@ function fakeHost(initial: FixtureHostSnapshot) {
     },
     // What a mounted tab preview reads: the Host's latest place and a passive picture.
     browserWatchFrames: {
-      accept: (sessionId: string, surfaceId: string, token: string) =>
-        watch.accept(sessionId, surfaceId, token),
-      claim: (sessionId: string, surfaceId: string, token: string) =>
-        watch.claim(sessionId, surfaceId, token),
-      get: (sessionId: string, surfaceId: string) => watch.get(sessionId, surfaceId).frame,
       invalidationKey: watch.invalidationKey,
       subscribe: (sessionId: string, listener: () => void, surfaceId: string) =>
         watch.subscribe(sessionId, surfaceId, listener),
     },
     // No page is open interactively here.
-    browserFrames: { get: () => null, subscribe: () => () => undefined },
+    browserFrames: { subscribe: () => () => undefined },
     connectComputerDisplay: idleDisplaySocket,
     runPlace: runPlaces.get,
     subscribeRunPlace: runPlaces.subscribe,
@@ -1499,15 +1465,13 @@ function fakeHost(initial: FixtureHostSnapshot) {
     latestPlaceOfThread: () => null,
     ownsEditLease: (leaseId: string) => leaseId === editor.leaseId,
     releaseWaitingMessage: vi.fn(async (_threadId: string, _messageId: string) => undefined),
-    retainBrowserWatch: vi.fn(
-      (sessionId: string, surfaceId: string, options?: Parameters<typeof watch.retain>[2]) => {
-        const release = watch.retain(sessionId, surfaceId, options);
-        return () => {
-          watchRelease();
-          release();
-        };
-      },
-    ),
+    retainBrowserWatch: vi.fn((sessionId: string, surfaceId: string) => {
+      const release = watch.retain(sessionId, surfaceId);
+      return () => {
+        watchRelease();
+        release();
+      };
+    }),
     subscribeBrowserWatch: watch.subscribe,
     subscribeLatestPlace: () => () => undefined,
     dispatch,
@@ -1531,6 +1495,16 @@ function fakeHost(initial: FixtureHostSnapshot) {
       return () => listeners.delete(listener);
     },
   };
+  // The page's pictures, as the mock media link draws them: the media surface of the mock app.
+  const pictures = new Map<string, MobileMockPicture>();
+  const pictureListeners = new Set<() => void>();
+  registerMobileMockMedia(client, {
+    read: (_sessionId, surfaceId) => pictures.get(surfaceId) ?? null,
+    subscribe: (_sessionId, _surfaceId, listener) => {
+      pictureListeners.add(listener);
+      return () => pictureListeners.delete(listener);
+    },
+  });
   return {
     client: Object.assign(client, {
       connection: testHostConnection(client as unknown as HostClient),
@@ -1548,26 +1522,30 @@ function fakeHost(initial: FixtureHostSnapshot) {
       act(() => {
         viewers.set(tabId, { kind: "page", sessionId, surfaceId: tabId } as TabViewer);
         snapshot = { ...snapshot };
-        for (const frames of [client.browserWatchFrames, client.browserFrames])
-          reconcileBrowserLastPictures(
-            frames,
-            (_sessionId, id) => (viewers.has(id) ? null : undefined),
-            (id) => {
-              const viewer = viewers.get(id);
-              return viewer?.kind === "page" ? viewer.sessionId : undefined;
-            },
-          );
         for (const listener of listeners) listener();
       });
     },
+    /** The Watch is admitted and the media link draws one picture of an 800 by 600 page. */
     paint() {
       const socket = sockets.at(-1)!;
       act(() => {
         if (socket.readyState === 0) socket.admit();
-        socket.paint(++painted);
+        painted += 1;
+        pictures.set(socket.surfaceId, {
+          image: Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]),
+          geometry: {
+            geometryRevision: 1,
+            rasterWidth: 800,
+            rasterHeight: 600,
+            surfaceId: BrowserSurfaceIdSchema.parse(socket.surfaceId),
+            viewportWidth: 800,
+            viewportHeight: 600,
+          },
+        });
+        for (const listener of pictureListeners) listener();
       });
     },
-    /** How many pictures the Host has sent. */
+    /** How many pictures the media link has drawn. */
     get painted() {
       return painted;
     },
@@ -6541,11 +6519,7 @@ describe("the Run's page above the conversation", () => {
       expect(host.client.activateTab).toHaveBeenCalledExactlyOnceWith(pageTab);
       const session = host.client.tabViewer(pageTab)!;
       if (session.kind !== "page") throw new Error("Expected a page binding");
-      expect(host.client.retainBrowserWatch).toHaveBeenLastCalledWith(
-        session.sessionId,
-        pageTab,
-        expect.anything(),
-      );
+      expect(host.client.retainBrowserWatch).toHaveBeenLastCalledWith(session.sessionId, pageTab);
       const image = container.querySelector<HTMLImageElement>("img[src]")!;
       expect(image).not.toBeNull();
       await act(() => image.dispatchEvent(new Event("load")));
@@ -6571,7 +6545,6 @@ describe("the Run's page above the conversation", () => {
       expect(host.client.retainBrowserWatch).toHaveBeenLastCalledWith(
         "bsn_00000000-0000-4000-8000-000000000002",
         pageTab,
-        expect.anything(),
       );
       await act(async () => host.runPlaces.accept(entered(runId, threadId, "3", nextTab)));
       // Another tab is another page: it starts afresh, with no picture of the last one.

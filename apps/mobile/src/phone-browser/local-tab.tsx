@@ -100,10 +100,7 @@ export function LocalPhoneTab(props: {
   useLayoutEffect(() => {
     if (!held || !ready) return;
     try {
-      return hostClient.retainBrowserViewer(ready.sessionId, ready.surfaceId, {
-        picture: false,
-        asleep: true,
-      });
+      return hostClient.retainBrowserViewer(ready.sessionId, ready.surfaceId, { asleep: true });
     } catch (error) {
       fail(error);
     }

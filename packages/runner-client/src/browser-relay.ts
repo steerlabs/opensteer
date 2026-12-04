@@ -3,7 +3,6 @@ import { RawCdpChunks, RawCdpWriter } from "@opensteer/protocol/raw-cdp-relay";
 import {
   BrowserAttachTicketClaimsSchema,
   browserHostMethods,
-  readBrowserFrameHeader,
   type BrowserClientMessage,
   type BrowserBridgeAttached,
   type ProtocolError,
@@ -11,7 +10,6 @@ import {
 } from "@opensteer/protocol";
 import {
   createHostToBrowserRelayMessageSchema,
-  encodeBrowserRelayFrame,
   sameBrowserCapability,
   type BrowserCapabilityLease,
   type BrowserCapabilityReference,
@@ -33,13 +31,6 @@ const maxRelayTextEnvelopeBytes = 1_024 * 1_024;
 interface ActiveChannel {
   capability: BrowserCapabilityReference;
   expiryTimer: NodeJS.Timeout;
-  /**
-   * Frames on one channel are strictly ordered, and the Host refuses a sequence
-   * that goes backwards. The counter is per channel, so one channel's loss
-   * cannot reorder another's.
-   */
-  sequence: number;
-  lastKeyframeAt?: Map<string, number>;
   readonly raw?: { reader: RawCdpChunks; writer: RawCdpWriter };
 }
 
@@ -281,7 +272,6 @@ export class BrowserModuleRelay {
         const channel: ActiveChannel = {
           capability: message.capability,
           expiryTimer,
-          sequence: 0,
           ...(message.standardCdp
             ? {
                 raw: {
@@ -447,40 +437,6 @@ export class BrowserModuleRelay {
           reason,
           type: "browser.closed",
         }).catch(() => undefined);
-      },
-      onFrame: (channelId, frame) => {
-        const channel = this.#channels.get(channelId);
-        const stream = this.#stream;
-        if (!channel || channel !== owner || !stream) return;
-        const envelope = encodeBrowserRelayFrame(
-          {
-            ...stream.fence,
-            capability: channel.capability,
-            channelId,
-            sequence: channel.sequence,
-            type: "browser.frame",
-          },
-          frame,
-        );
-        channel.sequence += 1;
-        void stream.send(envelope, true).catch(() => {
-          if (this.#channels.get(channelId) !== owner || this.#stream !== stream) return;
-          try {
-            const header = readBrowserFrameHeader(frame);
-            if (header.encoding === "h264") {
-              const now = performance.now();
-              const tracker = (owner.lastKeyframeAt ??= new Map());
-              const last = tracker.get(header.surfaceId) ?? -Infinity;
-              if (now - last < 500) return;
-              tracker.set(header.surfaceId, now);
-              void this.#bridge
-                .send(channelId, { type: "stream.keyframe", surfaceId: header.surfaceId })
-                .catch(() => undefined);
-            }
-          } catch {
-            // Ignore malformed header on drop.
-          }
-        });
       },
       onServerMessage: (channelId, message) => {
         const channel = this.#channels.get(channelId);
@@ -672,12 +628,8 @@ function isPersonFrame(message: BrowserClientMessage): boolean {
     case "session.saved":
     case "cursor.query":
     case "cursor.reset":
-    case "stream.demand":
-    case "stream.consumed":
-    case "stream.keyframe":
     case "stream.subscribe":
     case "stream.unsubscribe":
-    case "stream.ack":
     case "viewport.set":
     case "viewport.follow":
     case "surface.activate":

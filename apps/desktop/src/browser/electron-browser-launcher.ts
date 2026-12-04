@@ -15,7 +15,6 @@ import { type BrowserCookie } from "@opensteer/browser-profile";
 import {
   BrowserPaintTimeoutError,
   BrowserRuntimeError,
-  screencastEndedEvent,
   pageViewport,
   pageWithTarget,
   normalizeElectronCursor,
@@ -147,6 +146,13 @@ export interface ElectronLocalProfileOpenTiming {
 type PageOpenTiming = (stage: ElectronLocalProfileOpenTiming["stage"]) => void;
 const paintWaitMs = 5_000;
 const placementWaitMs = 5_000;
+/**
+ * A rejected placement pass is tried again after 100 ms, doubling to 2 s: six times, or for as
+ * long as a stream or paint wait still asks for placement. A commit or `dom-ready` tries at once.
+ */
+const placementRetryBaseMs = 100;
+const placementRetryMaxMs = 2_000;
+const placementRetries = 6;
 const pageCloseGraceMs = 1_000;
 /** A raw target is looked up briefly; the router reports a miss rather than waiting on it. */
 const targetLookupMs = 5_000;
@@ -185,8 +191,6 @@ export function electronBrowserPartition(partitionKey: BrowserPartitionKey): str
 /** Electron-native BrowserEngine used only by the connected desktop composition root. */
 export class ElectronBrowserLauncher implements BrowserLauncher {
   readonly hostCost = "partition";
-  readonly screencastFlowControl = true;
-  readonly supportsBrowserVideo = true;
   readonly #wakeSeeds: WakeSeeds;
   readonly #pageBridge: ElectronPageBridge;
   readonly #mediaCapture: TabCaptureHost | undefined;
@@ -1375,7 +1379,6 @@ class ElectronBrowserContext implements BrowserContext {
 }
 
 class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
-  readonly screencastFlowControl = true;
   readonly media: PageMediaPort | undefined;
   #activeMediaSessions = 0;
   readonly #protection: { method(): string; uploading(): boolean; downloading(): boolean };
@@ -1540,6 +1543,8 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   #pageLifecycle = new AbortController();
   #paintLifecycle = new AbortController();
   #reconciliation: Promise<void> | null = null;
+  #reconcileRetry: ReturnType<typeof setTimeout> | null = null;
+  #reconcileFailures = 0;
   #serializeGeometry: ((operation: () => Promise<void>) => Promise<void>) | null = null;
   #beforeResize: (() => Promise<void>) | null = null;
   #mount: {
@@ -1598,7 +1603,16 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
               this.#activeMediaSessions = Math.max(0, this.#activeMediaSessions - 1);
               this.#syncRenderingDemand();
             };
-            return mediaCapture.startCapture(view.webContents, releaseRender, request);
+            return mediaCapture
+              .startCapture(view.webContents, releaseRender, request)
+              .then((session) => ({
+                ...session,
+                // A picture needs placement first: a stream owing one never waits on a null capture.
+                nudge: () => {
+                  if (!this.#capture) void this.#reconcile().catch(() => undefined);
+                  session.nudge();
+                },
+              }));
           },
         }
       : undefined;
@@ -1844,7 +1858,11 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       this.#documentMethod = this.#protection.method();
       this.#mediaPlaying = false;
       this.#invalidateCursor();
+      // A rejected pass is retried inside `#reconcile`, never left as a null capture.
       void this.invalidateSurface().catch(() => undefined);
+    });
+    view.webContents.on("dom-ready", () => {
+      void this.#reconcile().catch(() => undefined);
     });
     view.webContents.on("did-start-navigation", (details) => {
       if (details.isMainFrame && !details.isSameDocument)
@@ -1946,6 +1964,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
 
   invalidateSurface(): Promise<void> {
     this.#fenceRequired = true;
+    this.#reconcileFailures = 0;
     this.#invalidateAppliedSurface();
     return this.#reconcile();
   }
@@ -1989,22 +2008,44 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     const reconciliation = operation
       .then(() => {
         completed = true;
+        this.#reconcileFailures = 0;
       })
       .finally(() => {
         if (this.#reconciliation !== reconciliation) return;
         this.#reconciliation = null;
         if (
-          completed &&
-          !this.#surfaceAbort.signal.aborted &&
-          this.#serializeGeometry &&
-          !this.isClosed() &&
-          !this.#hub.isCrashed() &&
-          !this.#placementCurrent()
+          this.#surfaceAbort.signal.aborted ||
+          !this.#serializeGeometry ||
+          this.isClosed() ||
+          this.#hub.isCrashed() ||
+          this.#placementCurrent()
         )
-          void this.#reconcile().catch(() => undefined);
+          return;
+        if (completed) void this.#reconcile().catch(() => undefined);
+        else this.#retryReconcile();
       });
     this.#reconciliation = reconciliation;
     return reconciliation;
+  }
+
+  /**
+   * A pass rejects when the frame it fenced navigated, the renderer swapped or it timed out. Its
+   * demanders hear why; placement and capture are still converged for the current document.
+   */
+  #retryReconcile(): void {
+    if (this.#reconcileRetry !== null) return;
+    const demanded = this.#activeMediaSessions > 0 || this.#paintWaiters.size > 0;
+    if (this.#reconcileFailures >= placementRetries && !demanded) return;
+    const delay = Math.min(
+      placementRetryMaxMs,
+      placementRetryBaseMs * 2 ** Math.min(this.#reconcileFailures, placementRetries),
+    );
+    this.#reconcileFailures += 1;
+    this.#reconcileRetry = setTimeout(() => {
+      this.#reconcileRetry = null;
+      void this.#reconcile().catch(() => undefined);
+    }, delay);
+    this.#reconcileRetry.unref?.();
   }
 
   async #readyPlacement(signal: AbortSignal): Promise<void> {
@@ -3218,25 +3259,19 @@ interface ProfileInventory {
  *
  * Commands go to Chromium as they are issued, without waiting for earlier
  * answers: an agent's evaluation awaiting a promise never holds the person's
- * input, navigation or screencast acknowledgements, and a promise that waits
- * for the person's input can settle. Shared state, domain enables and
+ * input, navigation or another channel's screencast acknowledgements, and a
+ * promise that waits for the person's input can settle. Shared state, domain enables and
  * disables, screencast ownership and Runtime subscription, changes one
  * operation at a time, so such a change can wait behind another channel's. A
  * channel's later command of the same domain waits for it; a command of
  * another domain does not, and can reach Chromium first.
  *
- * Chromium casts the page once for every channel that screencasts it, with
- * one channel's parameters: the person's view's while it casts, since its
- * picture is the one the person reads and aims their input at, and otherwise
- * those of the latest channel to start. Every start reaches Chromium as a
- * fresh cast with those parameters, stopping the one under way first: a start
- * while casting would picture its last capture again, which after a resize
- * still shows the old size. So the person's restart after a resize is never
- * lost behind an agent's cast, and an agent joining a static page gets its
- * first frame at once. Only the
- * last stop ends the cast; the channels left keep its parameters until one of
- * them starts again. Chromium counts one acknowledgement per frame it sent, so
- * only the channel whose parameters it uses acknowledges frames to it.
+ * Agents' screencasts pass through here; a person's picture of the page is the
+ * media plane's tab capture and never a CDP screencast. Channels that ask for
+ * the same settings share one cast, and one that joins a cast is handed its
+ * latest frame, so an agent joining a static page gets its first frame at
+ * once. Chromium counts one acknowledgement per frame it sent, so it hears
+ * one for each, from the first of the cast's owners to acknowledge it.
  */
 class ElectronDebuggerHub {
   readonly #channels = new Set<ElectronCdpChannel>();
@@ -4665,9 +4700,6 @@ class ElectronDebuggerHub {
    */
   #castsEnded(how: "crashed" | "detached"): void {
     this.#pageDisableDeferred = false;
-    // Each channel a cast of which ended is told so on it: Chromium says nothing of it.
-    const told = new Set<ElectronCdpChannel>();
-    for (const cast of this.#casts) for (const owner of cast.owners) told.add(owner);
     for (const cast of this.#casts) {
       const lane = cast.run?.lane ?? null;
       if (cast.run) cast.run.lane = null;
@@ -4680,7 +4712,6 @@ class ElectronDebuggerHub {
     this.#castOf.clear();
     this.#handed.clear();
     this.#updateThrottling();
-    for (const channel of told) channel.castsEnded();
   }
 
   /** The hub attaches the debugger, if it is not: a new session, counted afresh. */
@@ -4864,7 +4895,7 @@ class ElectronDebuggerHub {
       run.lane = null;
       if (run.cast.run === run) run.cast.run = null;
       // Ownership ends with the run, as when a crash ends the casts: a channel owns a cast again
-      // only by asking after this, and each owner is told so on it, as `#castsEnded` tells them.
+      // only by asking after this.
       const told = [...run.cast.owners];
       for (const owner of told) this.#castOf.delete(owner);
       run.cast.owners.clear();
@@ -5031,7 +5062,7 @@ class ElectronDebuggerHub {
     return command.promise;
   }
 
-  /** Ends cast commands held for `channels` alone, after telling each channel its cast ended (U2). */
+  /** Ends cast commands held for `channels` alone (U2). */
   #failChannelCasts(channels: readonly ElectronCdpChannel[], error: Error): void {
     const pending: Array<(error: Error) => void> = [];
     for (const channel of channels) {
@@ -5042,7 +5073,6 @@ class ElectronDebuggerHub {
         this.#castPending.delete(channel);
       }
     }
-    for (const channel of channels) channel.castsEnded();
     for (const reject of pending) reject(error);
   }
 
@@ -5189,11 +5219,6 @@ class ElectronCdpChannel implements CdpSession, CdpChannel {
     }
     this.#events.emit("event", method, parameters);
     this.#events.emit(method, parameters);
-  }
-
-  /** The hub ended this channel's casts itself: said on it, to whoever listens for exactly that. */
-  castsEnded(): void {
-    if (!this.#closed) this.#events.emit(screencastEndedEvent, {});
   }
 
   clearListeners(): void {
@@ -5565,9 +5590,8 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 /**
  * The most casts one page runs at once, each its own capture and encode on every frame the page
- * draws: the person's view here, the same page on their phone at another size, and one agent's
- * picture. A request for a fourth is refused and takes nothing from the casts that run; the
- * person's own view (a platform channel) is never the one refused.
+ * draws. A request for a fourth is refused and takes nothing from the casts that run; the
+ * runtime's own platform channel is never the one refused.
  */
 const maxCastsPerPage = 3;
 

@@ -2,6 +2,8 @@ import Foundation
 
 public final class PhoneBrowserConnection: @unchecked Sendable {
   public typealias Sender = (URLSessionWebSocketTask.Message, @escaping (Error?) -> Void) -> Void
+  /// The largest picture an agent's `page.capture` result carries.
+  public static let maxPixelResultBytes = 8 * 1024 * 1024
   private let lock = NSRecursiveLock()
   private let queue: DispatchQueue
   private let admission = PhoneBrowserAdmission()
@@ -9,7 +11,9 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
   private let onRetire: (Int, String) -> Void
   private let onDetach: (Int, String) -> Void
   private let scheduleWriteTimeout: (Int, @escaping () -> Void) -> Void
+  private let scheduleMedia: (Int, @escaping () -> Void) -> () -> Void
   private var sender: Sender?
+  private var openMedia: ((String) -> PhoneBrowserMediaSocket?)?
   private var observer: (([String: Any]) -> Void)?
   private var keys: [[String: Any]] = []
   private var runtimeId = ""
@@ -29,13 +33,13 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
   }
   private var leaseTimer: DispatchSourceTimer?
   private var closeTransport: (() -> Void)?
-  private var pendingFrames: Set<String> = []
   private var pendingResults = 0
   private var streamRevision = UUID()
+  /// Pictures of this phone's tabs go only to the Host's media link (docs/browser-streaming.md).
+  public private(set) lazy var media = PhoneBrowserMediaUplink(open: { [weak self] ticket in self?.openMediaSocket(ticket) },
+    requestTicket: { [weak self] in self?.requestMediaTicket() ?? false }, schedule: scheduleMedia)
   private struct Channel {
     var capability: [String: Any]
-    var sequence = 0
-    var lastFrameIds: [String: Int] = [:]
     var authorized = false
     var closing = false
     var claims: [String: Any]?
@@ -62,9 +66,16 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
     queue: DispatchQueue = DispatchQueue(label: "com.opensteer.phone-browser.writer", qos: .userInitiated),
     onRetire: @escaping (Int, String) -> Void = { _, _ in },
     onDetach: @escaping (Int, String) -> Void = { _, _ in },
-    scheduleWriteTimeout: ((Int, @escaping () -> Void) -> Void)? = nil) {
+    scheduleWriteTimeout: ((Int, @escaping () -> Void) -> Void)? = nil,
+    scheduleMedia: ((Int, @escaping () -> Void) -> () -> Void)? = nil) {
     self.now = now; self.queue = queue; self.onRetire = onRetire; self.onDetach = onDetach
     self.scheduleWriteTimeout = scheduleWriteTimeout ?? { milliseconds, work in queue.asyncAfter(deadline: .now() + .milliseconds(milliseconds), execute: work) }
+    self.scheduleMedia = scheduleMedia ?? { milliseconds, work in
+      let item = DispatchWorkItem(block: work)
+      queue.asyncAfter(deadline: .now() + .milliseconds(milliseconds), execute: item)
+      return { item.cancel() }
+    }
+    _ = media
   }
 
   public func setObserver(_ observer: (([String: Any]) -> Void)?) {
@@ -98,8 +109,10 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
     tickets.removeAll(); permits.removeAll(); channels.removeAll(); agents.removeAll(); actions.removeAll()
   }
 
-  /// Returns the adopted stream's identity, for `offline(reason:stream:)`.
-  @discardableResult public func adopt(_ welcome: [String: Any], sender: @escaping Sender, close: @escaping () -> Void) throws -> UUID {
+  /// Returns the adopted stream's identity, for `offline(reason:stream:)`. `openMedia` opens the
+  /// Host's media uplink with the tickets this stream brings.
+  @discardableResult public func adopt(_ welcome: [String: Any], sender: @escaping Sender, close: @escaping () -> Void,
+    openMedia: ((String) -> PhoneBrowserMediaSocket?)? = nil) throws -> UUID {
     lock.lock(); defer { lock.unlock() }
     if admission.fence != nil { offline(reason: "stream-replaced") }
     guard ledger != nil else { throw PhoneBrowserFailure.unavailable }
@@ -107,7 +120,8 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
     _ = try WireField.int(welcome, "browserWireVersion", range: 2...2)
     try admission.adopt(welcome, now: now())
     streamRevision = UUID()
-    self.keys = keys; self.sender = sender; closeTransport = close
+    self.keys = keys; self.sender = sender; closeTransport = close; self.openMedia = openMedia
+    media.activate()
     armLease()
     observer?(online(admission.fence!))
     return streamRevision
@@ -128,6 +142,7 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
     leaseTimer?.cancel(); leaseTimer = nil
     admission.release()
     streamRevision = UUID()
+    media.release(); openMedia = nil
     sender = nil; closeTransport?(); closeTransport = nil
     keys.removeAll(); retireChannels()
     onRetire(admission.epoch, reason)
@@ -147,9 +162,17 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
       "browser.health.request": ["requestId"], "browser.attach": ["requestId", "attachTicket", "capability", "channelId"],
       "browser.close": ["requestId", "capability", "channelId"], "browser.client-message": ["capability", "channelId", "message"],
       "browser.profile.delete": ["requestId", "capability", "binding", "deletionId"],
+      "browser.media.uplink": ["ticket"],
     ]
     guard let extra = fields[type], let fence = admission.fence,
       Set(frame.keys).isSubset(of: Set(Array(fence.fields.keys) + ["type"] + extra)) else { throw PhoneBrowserFailure.forbidden }
+    if type == "browser.media.uplink" {
+      // The ticket is a credential: it opens the media uplink here and never reaches JavaScript.
+      let ticket = try WireField.string(frame, "ticket")
+      guard ticket.utf8.count <= 16_384 else { throw PhoneBrowserFailure.forbidden }
+      media.connect(ticket: ticket)
+      return
+    }
     if type == "host.auxiliary.lease-renewed" {
       try admission.renew(until: PhoneBrowserAdmission.milliseconds(frame, "streamLeaseExpiresAt"), now: now())
       if frame["browserAttachPublicKeys"] != nil { keys = try Self.parseKeys(frame) }
@@ -370,11 +393,25 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
     if admission.fence != nil { armLease() }
   }
 
-  public func frameWriter(epoch: Int, channelId: String) throws -> any PhoneBrowserFrameWriter {
+  public func resultWriter(epoch: Int, channelId: String) throws -> any PhoneBrowserResultWriter {
     lock.lock(); defer { lock.unlock() }
     guard let channel = channels[channelId], channel.authorized, !channel.closing, let fence = admission.fence else { throw PhoneBrowserFailure.forbidden }
     try admission.check(epoch: epoch, now: now(), capability: channel.capability)
     return Writer(connection: self, epoch: epoch, channelId: channelId, fence: fence, revision: streamRevision)
+  }
+
+  private func openMediaSocket(_ ticket: String) -> PhoneBrowserMediaSocket? {
+    lock.lock(); defer { lock.unlock() }
+    return openMedia?(ticket)
+  }
+
+  /// Asks the Host for a fresh single-use media uplink ticket on the module stream.
+  private func requestMediaTicket() -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    guard let fence = admission.fence, let sender,
+      let data = try? FrameDecoder.encode(fence.fields.merging(["type": "browser.media.uplink.request"]) { _, next in next }) else { return false }
+    sender(.string(String(decoding: data, as: UTF8.self))) { _ in }
+    return true
   }
 
   public func checkChannel(epoch: Int, channelId: String) throws {
@@ -424,21 +461,19 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
     }
   }
 
-  private func write(epoch: Int, channelId: String, fence: AuxiliaryFence, revision: UUID, header: [String: Any]?, message: [String: Any]?, completion: @escaping (Bool) -> Void, pixels: Data, dataPath: [String]? = nil,
+  private func write(epoch: Int, channelId: String, fence: AuxiliaryFence, revision: UUID, message: [String: Any], completion: @escaping (Bool) -> Void, pixels: Data, dataPath: [String],
     withValidity: (((() -> Void) -> Bool))? = nil) {
-    let pendingKey = "\(epoch):\(revision):\(channelId)"
     lock.lock()
-    guard pixels.count <= PhoneBrowserFrames.maxFrameBytes,
-      header == nil ? pendingResults < 64 : !pendingFrames.contains(pendingKey) else { lock.unlock(); completion(false); return }
-    if header != nil { pendingFrames.insert(pendingKey) } else { pendingResults += 1 }
-    let timeout = message.flatMap { $0["requestId"] as? String }.flatMap { actions[$0] }.map { max(0, $0.deadline - now()) } ?? 30_000
+    guard pixels.count <= Self.maxPixelResultBytes, pendingResults < 64 else { lock.unlock(); completion(false); return }
+    pendingResults += 1
+    let timeout = (message["requestId"] as? String).flatMap { actions[$0] }.map { max(0, $0.deadline - now()) } ?? 30_000
     lock.unlock()
     var completed = false
     let finished: (Bool) -> Void = { [self] success in
       lock.lock()
       guard !completed else { lock.unlock(); return }
       completed = true
-      if header != nil { pendingFrames.remove(pendingKey) } else { pendingResults -= 1 }
+      pendingResults -= 1
       lock.unlock(); completion(success)
     }
     scheduleWriteTimeout(Int(timeout)) { [self] in
@@ -451,42 +486,26 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
       let send = {
       lock.lock(); defer { lock.unlock() }
       do {
-        guard !completed, revision == streamRevision, fence == admission.fence, var channel = channels[channelId], channel.authorized,
+        guard !completed, revision == streamRevision, fence == admission.fence, let channel = channels[channelId], channel.authorized,
           !channel.closing, let sender else { throw PhoneBrowserFailure.unavailable }
         try admission.check(epoch: epoch, now: now(), capability: channel.capability)
-        if let header {
-          let frameId = try WireField.int(header, "frameId", range: 0...9_007_199_254_740_991)
-          let surfaceId = try WireField.string(header, "surfaceId")
-          guard header["watchToken"] == nil, frameId > (channel.lastFrameIds[surfaceId] ?? -1) else { throw PhoneBrowserFailure.forbidden }
-          var outer = fence.fields
-          outer.merge(["type": "browser.frame", "channelId": channelId, "capability": channel.capability, "sequence": channel.sequence + 1]) { _, next in next }
-          let frame = try PhoneBrowserFrames.envelope(header: header, payload: pixels)
-          let relay = try PhoneBrowserFrames.relay(header: outer, frame: frame)
-          channel.sequence += 1; channel.lastFrameIds[surfaceId] = frameId
-          channels[channelId] = channel
-          sender(.data(relay)) { finished($0 == nil) }
-        } else if var message {
-          guard message["type"] as? String == "agent.result", let requestId = message["requestId"] as? String,
-            let action = actions[requestId], message["attachmentId"] as? String == action.attachmentId,
-            let request = action.message["request"] as? [String: Any],
-            (request["action"] as? [String: Any])?["type"] as? String == "page.capture" else { throw PhoneBrowserFailure.forbidden }
-          try checkAction(epoch: epoch, channelId: channelId, sessionId: action.sessionId,
-            attachmentId: action.attachmentId, actorToken: action.actorToken, requestId: requestId)
-          if let dataPath {
-            func inserting(_ object: [String: Any], path: ArraySlice<String>) -> [String: Any]? {
-              guard let key = path.first else { return nil }
-              var result = object
-              if path.count == 1 { result[key] = pixels.base64EncodedString(); return result }
-              guard let child = object[key] as? [String: Any], let next = inserting(child, path: path.dropFirst()) else { return nil }
-              result[key] = next; return result
-            }
-            guard let result = inserting(message, path: dataPath[...]) else { throw PhoneBrowserFailure.invalidFrame }
-            message = result
-          }
-          let outer = fence.fields.merging(["type": "browser.server-message", "channelId": channelId, "capability": channel.capability, "message": message]) { _, next in next }
-          let data = try FrameDecoder.encode(outer)
-          sender(.string(String(decoding: data, as: UTF8.self))) { finished($0 == nil) }
-        } else { throw PhoneBrowserFailure.invalidFrame }
+        guard message["type"] as? String == "agent.result", let requestId = message["requestId"] as? String,
+          let action = actions[requestId], message["attachmentId"] as? String == action.attachmentId,
+          let request = action.message["request"] as? [String: Any],
+          (request["action"] as? [String: Any])?["type"] as? String == "page.capture" else { throw PhoneBrowserFailure.forbidden }
+        try checkAction(epoch: epoch, channelId: channelId, sessionId: action.sessionId,
+          attachmentId: action.attachmentId, actorToken: action.actorToken, requestId: requestId)
+        func inserting(_ object: [String: Any], path: ArraySlice<String>) -> [String: Any]? {
+          guard let key = path.first else { return nil }
+          var result = object
+          if path.count == 1 { result[key] = pixels.base64EncodedString(); return result }
+          guard let child = object[key] as? [String: Any], let next = inserting(child, path: path.dropFirst()) else { return nil }
+          result[key] = next; return result
+        }
+        guard let result = inserting(message, path: dataPath[...]) else { throw PhoneBrowserFailure.invalidFrame }
+        let outer = fence.fields.merging(["type": "browser.server-message", "channelId": channelId, "capability": channel.capability, "message": result]) { _, next in next }
+        let data = try FrameDecoder.encode(outer)
+        sender(.string(String(decoding: data, as: UTF8.self))) { finished($0 == nil) }
       } catch { finished(false) }
       }
       if let withValidity {
@@ -495,7 +514,7 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
     }
   }
 
-  private final class Writer: PhoneBrowserFrameWriter {
+  private final class Writer: PhoneBrowserResultWriter {
     private weak var connection: PhoneBrowserConnection?
     private let epoch: Int
     private let channelId: String
@@ -504,19 +523,16 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
     init(connection: PhoneBrowserConnection, epoch: Int, channelId: String, fence: AuxiliaryFence, revision: UUID) {
       self.connection = connection; self.epoch = epoch; self.channelId = channelId; self.fence = fence; self.revision = revision
     }
-    func writeFrame(header: [String: Any], pixels: Data, completion: @escaping (Bool) -> Void) {
-      guard let connection else { completion(false); return }
-      connection.write(epoch: epoch, channelId: channelId, fence: fence, revision: revision, header: header, message: nil, completion: completion, pixels: pixels)
-    }
     func writePixelResult(message: [String: Any], dataPath: [String], pixels: Data, completion: @escaping (Bool) -> Void) {
-      guard let connection, pixels.count <= PhoneBrowserFrames.maxFrameBytes else { completion(false); return }
-      connection.write(epoch: epoch, channelId: channelId, fence: fence, revision: revision, header: nil, message: message, completion: completion, pixels: pixels, dataPath: dataPath)
+      guard let connection else { completion(false); return }
+      connection.write(epoch: epoch, channelId: channelId, fence: fence, revision: revision, message: message,
+        completion: completion, pixels: pixels, dataPath: dataPath)
     }
     func writePixelResult(message: [String: Any], dataPath: [String], pixels: Data,
       withValidity: @escaping (() -> Void) -> Bool, completion: @escaping (Bool) -> Void) {
-      guard let connection, pixels.count <= PhoneBrowserFrames.maxFrameBytes else { completion(false); return }
-      connection.write(epoch: epoch, channelId: channelId, fence: fence, revision: revision, header: nil,
-        message: message, completion: completion, pixels: pixels, dataPath: dataPath, withValidity: withValidity)
+      guard let connection else { completion(false); return }
+      connection.write(epoch: epoch, channelId: channelId, fence: fence, revision: revision, message: message,
+        completion: completion, pixels: pixels, dataPath: dataPath, withValidity: withValidity)
     }
   }
 
@@ -554,4 +570,11 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
     }
     leaseTimer = timer; timer.resume()
   }
+}
+
+/// Writes an agent's `page.capture` result, its picture base64-encoded at `dataPath`.
+public protocol PhoneBrowserResultWriter: AnyObject {
+  func writePixelResult(message: [String: Any], dataPath: [String], pixels: Data, completion: @escaping (Bool) -> Void)
+  func writePixelResult(message: [String: Any], dataPath: [String], pixels: Data,
+    withValidity: @escaping (() -> Void) -> Bool, completion: @escaping (Bool) -> Void)
 }

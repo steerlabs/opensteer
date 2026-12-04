@@ -13,6 +13,8 @@ import {
   encodeFrameRecord,
   encodeKeyReqRecord,
   encodePosterRecord,
+  encodeRateRecord,
+  type MediaCodecValue,
   type MediaRecord,
 } from "@opensteer/media";
 import { MediaHub, mediaCloseCodes, targetKeyOf } from "./media-hub.js";
@@ -58,6 +60,11 @@ function makeSocketReader(ws: WebSocket) {
     async nextRecord(timeoutMs = 3_000, label = "media record"): Promise<MediaRecord> {
       return decodeMediaRecord(await this.nextRaw(timeoutMs, label));
     },
+    /** Everything received so far, without waiting, added to `into`. */
+    drainInto(into: MediaRecord[]): MediaRecord[] {
+      into.push(...queue.splice(0).map((raw) => decodeMediaRecord(raw)));
+      return into;
+    },
     waitClose(timeoutMs = 3_000): Promise<{ code: number; reason: string }> {
       if (closed) return Promise.resolve(closed);
       return new Promise((resolve, reject) => {
@@ -80,6 +87,79 @@ function connectWs(url: string, headers: Record<string, string> = {}): Promise<W
     ws.once("open", () => resolve(ws));
     ws.once("error", reject);
   });
+}
+
+function subscribe(
+  ws: WebSocket,
+  body: {
+    readonly requestId: string;
+    readonly sessionId: string;
+    readonly surfaceId: string;
+    readonly mode: "control" | "watch";
+    readonly maxLongSide?: number;
+    readonly viewLongSide?: number;
+  },
+): void {
+  ws.send(
+    encodeControlRecord({
+      type: MediaRecordType.SUBSCRIBE,
+      stream: 0,
+      body: { maxLongSide: 4096, viewLongSide: 2560, ...body },
+    }),
+  );
+}
+
+function frame(
+  stream: number,
+  epoch: number,
+  sequence: number,
+  options: {
+    readonly key?: boolean;
+    readonly keySequence?: number;
+    readonly codec?: MediaCodecValue;
+    readonly width?: number;
+    readonly height?: number;
+    readonly bytes?: number;
+  } = {},
+): Uint8Array {
+  const key = options.key ?? false;
+  const payload = new Uint8Array(options.bytes ?? 6);
+  payload.set([0, 0, 0, 1, key ? 0x65 : 0x41, sequence & 0xff].slice(0, payload.byteLength));
+  return encodeFrameRecord(
+    {
+      flags: key ? MediaFrameFlags.KEY : MediaFrameFlags.NONE,
+      codec: options.codec ?? MediaCodec.H264_ANNEX_B,
+      stream,
+      epoch,
+      sequence,
+      keySequence: options.keySequence ?? (key ? sequence : 1),
+      ptsMicros: sequence * 16_666,
+      width: options.width ?? 1280,
+      height: options.height ?? 800,
+    },
+    payload,
+  );
+}
+
+function config(stream: number, epoch: number, geometryRevision = 1): Uint8Array {
+  return encodeControlRecord({
+    type: MediaRecordType.CONFIG,
+    stream,
+    body: {
+      epoch,
+      codec: MediaCodec.H264_ANNEX_B,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+      captureWidth: 1280,
+      captureHeight: 800,
+      deviceScaleFactor: 1,
+      geometryRevision,
+    },
+  });
+}
+
+function sequenceOf(record: MediaRecord): number | null {
+  return record.type === MediaRecordType.FRAME ? record.header.sequence : null;
 }
 
 describe("MediaHub + registerMediaRoutes", () => {
@@ -127,7 +207,6 @@ describe("MediaHub + registerMediaRoutes", () => {
         targetKey: targetKeyOf(sessionId, surfaceId),
         producerId: "runner-1",
         state: tabState,
-        codecHint: MediaCodec.H264_ANNEX_B,
         documentId: "doc-1",
       }),
       startProducer: async (req) => {
@@ -151,11 +230,14 @@ describe("MediaHub + registerMediaRoutes", () => {
       },
     });
 
-    const detachProducer = hub.attachLocalProducer("runner-1", {
+    const producerCloses: Array<{ code: number; reason: string }> = [];
+    const producer = hub.attachLocalProducer("runner-1", {
       send: (rec) => {
         producerOutbound.push(decodeMediaRecord(rec));
       },
-      close: () => undefined,
+      close: (code, reason) => {
+        producerCloses.push({ code, reason });
+      },
     });
 
     const app = fastify();
@@ -169,9 +251,15 @@ describe("MediaHub + registerMediaRoutes", () => {
     const wsUrl = `${addr.replace("http://", "ws://")}/v1/media`;
 
     cleanups.push(async () => {
-      detachProducer();
+      producer.detach();
       await app.close();
     });
+
+    const viewer = async () => {
+      const ws = await connectWs(wsUrl);
+      cleanups.push(() => ws.close());
+      return { ws, reader: makeSocketReader(ws) };
+    };
 
     return {
       hub,
@@ -179,440 +267,538 @@ describe("MediaHub + registerMediaRoutes", () => {
       starts,
       stops,
       posters,
+      producer,
       producerOutbound,
+      producerCloses,
+      viewer,
       setTabState: (s: "live" | "asleep" | "starting") => {
         tabState = s;
       },
       advance: (ms: number) => {
         nowMs += ms;
       },
-      ingest: (raw: Uint8Array) => hub.ingestProducerRecord("runner-1", raw),
+      ingest: (raw: Uint8Array) => producer.ingest(raw),
+      /** The producer-bound records of `type` since `from`. */
+      sent: (type: number, from = 0) => producerOutbound.slice(from).filter((r) => r.type === type),
     };
   }
 
-  it("streams cold start, replays GOP on joiner, resumes delta on reconnect, and lingers warm", async () => {
-    const h = await createHarness();
-    const v1 = await connectWs(h.wsUrl);
-    cleanups.push(() => v1.close());
-    const r1 = makeSocketReader(v1);
-
-    // 1. Viewer 1 subscribes to cold tab
-    v1.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: { requestId: "req-1", sessionId: "bsn_1", surfaceId: "tab_1", mode: "control" },
-      }),
-    );
-
-    const open1 = await r1.nextRecord();
-    expect(open1.type).toBe(MediaRecordType.OPEN);
-    if (open1.type !== MediaRecordType.OPEN) throw new Error("expected OPEN");
-    const stream = open1.stream;
-    expect(stream).toBeGreaterThan(0);
-
-    const stateStart = await r1.nextRecord();
-    expect(stateStart).toEqual({
+  /** Subscribes and reads OPEN + STATE starting; returns the stream handle. */
+  async function openCold(
+    v: { ws: WebSocket; reader: ReturnType<typeof makeSocketReader> },
+    surfaceId: string,
+    extra: { mode?: "control" | "watch"; maxLongSide?: number; viewLongSide?: number } = {},
+  ): Promise<number> {
+    subscribe(v.ws, {
+      requestId: `req-${surfaceId}`,
+      sessionId: "bsn_1",
+      surfaceId,
+      mode: extra.mode ?? "control",
+      ...(extra.maxLongSide !== undefined ? { maxLongSide: extra.maxLongSide } : {}),
+      ...(extra.viewLongSide !== undefined ? { viewLongSide: extra.viewLongSide } : {}),
+    });
+    const open = await v.reader.nextRecord();
+    if (open.type !== MediaRecordType.OPEN) throw new Error("expected OPEN");
+    expect(await v.reader.nextRecord()).toEqual({
       type: MediaRecordType.STATE,
-      stream,
+      stream: open.stream,
       body: { state: "starting", epoch: 0 },
     });
+    return open.stream;
+  }
+
+  it("joins with CONFIG, STATE and poster, then one keyframe request; the joiner's first frame is that keyframe", async () => {
+    const h = await createHarness();
+    const v1 = await h.viewer();
+    const stream = await openCold(v1, "tab_join");
     expect(h.starts).toEqual([
-      { stream, sessionId: "bsn_1", surfaceId: "tab_1", maxLongSide: 2560 },
+      { stream, sessionId: "bsn_1", surfaceId: "tab_join", maxLongSide: 2560 },
     ]);
+    // A cold start owes the first picture already: no KEYREQ.
+    expect(h.sent(MediaRecordType.KEYREQ)).toEqual([]);
 
-    // 2. Producer sends CONFIG + IDR(1) + P(2) + POSTER
-    const cfg = encodeControlRecord({
-      type: MediaRecordType.CONFIG,
-      stream,
-      body: {
-        epoch: 1,
-        codec: MediaCodec.H264_ANNEX_B,
-        viewportWidth: 1280,
-        viewportHeight: 800,
-        captureWidth: 2560,
-        captureHeight: 1600,
-        deviceScaleFactor: 2,
-        geometryRevision: 1,
-      },
-    });
-    const f1 = encodeFrameRecord(
-      {
-        flags: MediaFrameFlags.KEY,
-        codec: MediaCodec.H264_ANNEX_B,
-        stream,
-        epoch: 1,
-        sequence: 1,
-        keySequence: 1,
-        ptsMicros: 1_000,
-        width: 2560,
-        height: 1600,
-      },
-      new Uint8Array([0, 0, 0, 1, 0x67, 0x64]),
+    h.ingest(config(stream, 1));
+    h.ingest(frame(stream, 1, 1, { key: true }));
+    h.ingest(frame(stream, 1, 2));
+    h.ingest(
+      encodePosterRecord(
+        { mime: MediaPosterMime.JPEG, stream, epoch: 1, width: 640, height: 400 },
+        new Uint8Array([0xff, 0xd8, 0x11, 0xff, 0xd9]),
+      ),
     );
-    const f2 = encodeFrameRecord(
-      {
-        flags: MediaFrameFlags.NONE,
-        codec: MediaCodec.H264_ANNEX_B,
-        stream,
-        epoch: 1,
-        sequence: 2,
-        keySequence: 1,
-        ptsMicros: 17_666,
-        width: 2560,
-        height: 1600,
-      },
-      new Uint8Array([0, 0, 0, 1, 0x41, 0x99]),
-    );
-    const poster = encodePosterRecord(
-      { mime: MediaPosterMime.JPEG, stream, epoch: 1, width: 640, height: 400 },
-      new Uint8Array([0xff, 0xd8, 0x11, 0xff, 0xd9]),
-    );
-
-    h.ingest(cfg);
-    h.ingest(f1);
-    h.ingest(f2);
-    h.ingest(poster);
-
-    expect((await r1.nextRecord()).type).toBe(MediaRecordType.CONFIG);
-    expect(await r1.nextRecord()).toEqual({
+    expect((await v1.reader.nextRecord()).type).toBe(MediaRecordType.CONFIG);
+    expect(await v1.reader.nextRecord()).toEqual({
       type: MediaRecordType.STATE,
       stream,
       body: { state: "live", epoch: 1 },
     });
-    const recv1 = await r1.nextRecord();
-    const recv2 = await r1.nextRecord();
-    expect(recv1.type === MediaRecordType.FRAME && recv1.header.sequence).toBe(1);
-    expect(recv2.type === MediaRecordType.FRAME && recv2.header.sequence).toBe(2);
-    // Producer received cumulative ACKs immediately
-    expect(h.producerOutbound).toContainEqual({
+    expect(sequenceOf(await v1.reader.nextRecord())).toBe(1);
+    expect(sequenceOf(await v1.reader.nextRecord())).toBe(2);
+    expect(h.sent(MediaRecordType.ACK).at(-1)).toEqual({
       type: MediaRecordType.ACK,
       stream,
       epoch: 1,
       sequence: 2,
     });
-    // Poster fed TabStills without hitting active live viewer
-    expect(h.posters).toEqual([{ sessionId: "bsn_1", surfaceId: "tab_1", bytes: 5 }]);
+    // The poster feeds tab stills without reaching a viewer that already has frames.
+    expect(h.posters).toEqual([{ sessionId: "bsn_1", surfaceId: "tab_join", bytes: 5 }]);
 
-    // 3. Viewer 2 joins warm stream -> gets OPEN, CONFIG, STATE live, REPLAY_THROUGH(2), f1, f2 (0 extra starts!)
-    const v2 = await connectWs(h.wsUrl);
-    cleanups.push(() => v2.close());
-    const r2 = makeSocketReader(v2);
-    v2.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: { requestId: "req-2", sessionId: "bsn_1", surfaceId: "tab_1", mode: "watch" },
-      }),
-    );
-    expect((await r2.nextRecord()).type).toBe(MediaRecordType.OPEN);
-    expect((await r2.nextRecord()).type).toBe(MediaRecordType.CONFIG);
-    expect((await r2.nextRecord()).type).toBe(MediaRecordType.STATE);
-    expect(await r2.nextRecord()).toEqual({
-      type: MediaRecordType.REPLAY_THROUGH,
-      stream,
-      body: { epoch: 1, sequence: 2 },
+    // A second viewer joins the warm stream: CONFIG, STATE, poster, and the producer is asked
+    // for one keyframe. Nothing is replayed.
+    const keyReqsBefore = h.producerOutbound.length;
+    const v2 = await h.viewer();
+    subscribe(v2.ws, {
+      requestId: "j-2",
+      sessionId: "bsn_1",
+      surfaceId: "tab_join",
+      mode: "watch",
     });
-    const j1 = await r2.nextRecord();
-    const j2 = await r2.nextRecord();
-    expect(j1.type === MediaRecordType.FRAME && j1.header.sequence).toBe(1);
-    expect(j2.type === MediaRecordType.FRAME && j2.header.sequence).toBe(2);
+    expect((await v2.reader.nextRecord()).type).toBe(MediaRecordType.OPEN);
+    expect((await v2.reader.nextRecord()).type).toBe(MediaRecordType.CONFIG);
+    expect((await v2.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
+    expect((await v2.reader.nextRecord()).type).toBe(MediaRecordType.POSTER);
+    expect(h.sent(MediaRecordType.KEYREQ, keyReqsBefore)).toEqual([
+      { type: MediaRecordType.KEYREQ, stream, epoch: 1 },
+    ]);
     expect(h.starts).toHaveLength(1);
 
-    // 4. Both viewers unsubscribe -> stream stays warm for 20s; reconnecting with have=(1,1) gets only delta f2!
-    v1.send(encodeControlRecord({ type: MediaRecordType.UNSUBSCRIBE, stream, body: { stream } }));
-    v2.send(encodeControlRecord({ type: MediaRecordType.UNSUBSCRIBE, stream, body: { stream } }));
+    // Deltas still in flight from before the keyframe never reach the joiner.
+    h.ingest(frame(stream, 1, 3));
+    h.ingest(frame(stream, 1, 4, { key: true }));
+    expect(sequenceOf(await v2.reader.nextRecord())).toBe(4);
+    expect(sequenceOf(await v1.reader.nextRecord())).toBe(3);
+    expect(sequenceOf(await v1.reader.nextRecord())).toBe(4);
+
+    // Both leave: the stream stays warm, then stops.
+    v1.ws.send(
+      encodeControlRecord({ type: MediaRecordType.UNSUBSCRIBE, stream, body: { stream } }),
+    );
+    v2.ws.send(
+      encodeControlRecord({ type: MediaRecordType.UNSUBSCRIBE, stream, body: { stream } }),
+    );
+    await vi.waitFor(() => expect(h.hub.viewerCount).toBe(2));
     await vi.waitFor(() => {
-      // Wait for WS UNSUBSCRIBE frames to flush; stream remains warm without stopping producer.
-      expect(v1.bufferedAmount + v2.bufferedAmount).toBe(0);
+      h.advance(1);
+      h.hub.sweep();
+      expect(h.stops).toHaveLength(0);
+      expect(v1.ws.bufferedAmount + v2.ws.bufferedAmount).toBe(0);
     });
-    expect(h.stops).toHaveLength(0);
 
-    v1.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: {
-          requestId: "req-3",
-          sessionId: "bsn_1",
-          surfaceId: "tab_1",
-          mode: "control",
-          have: {
-            epoch: 1,
-            sequence: 1,
-            ...(open1.body.instanceId ? { instanceId: open1.body.instanceId } : {}),
-          },
-        },
-      }),
-    );
-    expect((await r1.nextRecord()).type).toBe(MediaRecordType.OPEN);
-    expect((await r1.nextRecord()).type).toBe(MediaRecordType.STATE);
-    const deltaOnly = await r1.nextRecord();
-    expect(deltaOnly.type === MediaRecordType.FRAME && deltaOnly.header.sequence).toBe(2);
+    // A returning viewer inside the linger window is a join: poster, KEYREQ, no restart.
+    const keyReqsBeforeReturn = h.producerOutbound.length;
+    subscribe(v1.ws, {
+      requestId: "j-3",
+      sessionId: "bsn_1",
+      surfaceId: "tab_join",
+      mode: "control",
+    });
+    expect((await v1.reader.nextRecord()).type).toBe(MediaRecordType.OPEN);
+    await vi.waitFor(() => {
+      h.advance(100);
+      h.hub.sweep();
+      expect(h.sent(MediaRecordType.KEYREQ, keyReqsBeforeReturn)).toHaveLength(1);
+    });
     expect(h.starts).toHaveLength(1);
-
-    // 5. Unsubscribe and expire warm linger -> producer stops cleanly
-    v1.send(encodeControlRecord({ type: MediaRecordType.UNSUBSCRIBE, stream, body: { stream } }));
+    v1.ws.send(
+      encodeControlRecord({ type: MediaRecordType.UNSUBSCRIBE, stream, body: { stream } }),
+    );
     await vi.waitFor(() => {
       h.advance(21_000);
       h.hub.sweep();
-      expect(h.stops).toEqual([{ stream, sessionId: "bsn_1", surfaceId: "tab_1" }]);
+      expect(h.stops).toEqual([{ stream, sessionId: "bsn_1", surfaceId: "tab_join" }]);
     });
     expect(h.hub.streamCount).toBe(0);
   });
 
-  it("handles tab sleep without waking and serves KEYREQ from ring before hitting producer", async () => {
+  it("never sends a joining viewer a delta before its first keyframe, whatever arrives first", async () => {
     const h = await createHarness();
-    const v1 = await connectWs(h.wsUrl);
-    cleanups.push(() => v1.close());
-    const r1 = makeSocketReader(v1);
+    const v1 = await h.viewer();
+    const stream = await openCold(v1, "tab_delta");
 
-    v1.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: { requestId: "req-1", sessionId: "bsn_2", surfaceId: "tab_2", mode: "control" },
-      }),
+    // Deltas ahead of the first keyframe of a cold start reach nobody.
+    h.ingest(frame(stream, 1, 1));
+    h.ingest(frame(stream, 1, 2));
+    h.ingest(frame(stream, 1, 3, { key: true }));
+    expect((await v1.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
+    expect(sequenceOf(await v1.reader.nextRecord())).toBe(3);
+
+    const v2 = await h.viewer();
+    subscribe(v2.ws, {
+      requestId: "d-2",
+      sessionId: "bsn_1",
+      surfaceId: "tab_delta",
+      mode: "watch",
+    });
+    expect((await v2.reader.nextRecord()).type).toBe(MediaRecordType.OPEN);
+    expect((await v2.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
+    for (let sequence = 4; sequence < 10; sequence += 1) h.ingest(frame(stream, 1, sequence));
+    h.ingest(frame(stream, 1, 10, { key: true }));
+    const first = await v2.reader.nextRecord();
+    expect(first.type === MediaRecordType.FRAME && first.header.flags & MediaFrameFlags.KEY).toBe(
+      MediaFrameFlags.KEY,
     );
-    const open = await r1.nextRecord();
-    if (open.type !== MediaRecordType.OPEN) throw new Error("expected OPEN");
-    const stream = open.stream;
-    await r1.nextRecord(); // starting
+    expect(sequenceOf(first)).toBe(10);
+  });
+
+  it("reports failed / no-picture to every viewer after 3.5 s without a picture, and live again on the next frame", async () => {
+    const h = await createHarness();
+    const v1 = await h.viewer();
+    const v2 = await h.viewer();
+    const stream = await openCold(v1, "tab_deadline");
+    subscribe(v2.ws, {
+      requestId: "dl-2",
+      sessionId: "bsn_1",
+      surfaceId: "tab_deadline",
+      mode: "watch",
+    });
+    expect((await v2.reader.nextRecord()).type).toBe(MediaRecordType.OPEN);
+    expect((await v2.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
+
+    h.advance(3_499);
+    h.hub.sweep();
+    h.advance(1);
+    h.hub.sweep();
+    const failed = {
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "failed", epoch: 0, reason: "no-picture" },
+    };
+    expect(await v1.reader.nextRecord()).toEqual(failed);
+    expect(await v2.reader.nextRecord()).toEqual(failed);
+    // Said once, and the producer is not restarted or asked again: its TabStream retries.
+    h.advance(1_000);
+    h.hub.sweep();
+    expect(h.starts).toHaveLength(1);
+    expect(h.sent(MediaRecordType.KEYREQ)).toEqual([]);
+
+    h.ingest(frame(stream, (2 << 16) | 1, 1, { key: true }));
+    const live = { type: MediaRecordType.STATE, stream, body: { state: "live", epoch: 0x20001 } };
+    expect(await v1.reader.nextRecord()).toEqual(live);
+    expect(await v2.reader.nextRecord()).toEqual(live);
+    expect(sequenceOf(await v1.reader.nextRecord())).toBe(1);
+    expect(sequenceOf(await v2.reader.nextRecord())).toBe(1);
+
+    // A join on a live stream owes a picture too, and a joiner sees `failed` if it never comes.
+    const v3 = await h.viewer();
+    subscribe(v3.ws, {
+      requestId: "dl-3",
+      sessionId: "bsn_1",
+      surfaceId: "tab_deadline",
+      mode: "watch",
+    });
+    expect((await v3.reader.nextRecord()).type).toBe(MediaRecordType.OPEN);
+    expect((await v3.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
+    await vi.waitFor(() => expect(h.sent(MediaRecordType.KEYREQ)).toHaveLength(1));
+    h.advance(3_500);
+    h.hub.sweep();
+    expect((await v3.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
+
+    // Long past the TabStream's own retries the producer is presumed gone: the stream ends
+    // retryably and viewers subscribe again onto a fresh one.
+    h.advance(11_500);
+    h.hub.sweep();
+    const closed = await v3.reader.nextRecord();
+    expect(closed).toEqual({
+      type: MediaRecordType.CLOSE,
+      stream,
+      body: { reason: "no-picture", code: mediaCloseCodes.tryAgain, tryAgain: true },
+    });
+    expect(h.stops).toHaveLength(1);
+  });
+
+  it("skips a slow viewer to the newest keyframe without affecting a fast one, and closes one that stays stuck", async () => {
+    const h = await createHarness();
+    const fast = await h.viewer();
+    const slow = await h.viewer();
+    const stream = await openCold(fast, "tab_pace");
+    subscribe(slow.ws, {
+      requestId: "p-2",
+      sessionId: "bsn_1",
+      surfaceId: "tab_pace",
+      mode: "watch",
+    });
+    expect((await slow.reader.nextRecord()).type).toBe(MediaRecordType.OPEN);
+    expect((await slow.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
+
+    h.ingest(frame(stream, 1, 1, { key: true }));
+    expect((await fast.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
+    expect((await slow.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
+    const fastSeen: number[] = [];
+    const slowSeen: number[] = [];
+    fastSeen.push(sequenceOf(await fast.reader.nextRecord())!);
+    slowSeen.push(sequenceOf(await slow.reader.nextRecord())!);
+    fast.ws.send(encodeAckRecord(stream, 1, 1));
+
+    // The slow viewer acknowledges nothing; the fast one acknowledges every frame.
+    for (let sequence = 2; sequence <= 12; sequence += 1) {
+      h.advance(16);
+      h.ingest(frame(stream, 1, sequence));
+      fastSeen.push(sequenceOf(await fast.reader.nextRecord())!);
+      fast.ws.send(encodeAckRecord(stream, 1, sequence));
+    }
+    expect(fastSeen).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    const slowFrames: MediaRecord[] = [];
+    await vi.waitFor(() =>
+      expect(slow.reader.drainInto(slowFrames).map(sequenceOf)).toEqual([2, 3, 4, 5, 6]),
+    );
+
+    // Once it drains, the Host asks for one keyframe and the slow viewer resumes there.
+    const keyReqsBefore = h.producerOutbound.length;
+    slow.ws.send(encodeAckRecord(stream, 1, 6));
+    await vi.waitFor(() => expect(h.sent(MediaRecordType.KEYREQ, keyReqsBefore)).toHaveLength(1));
+    h.ingest(frame(stream, 1, 13));
+    h.ingest(frame(stream, 1, 14, { key: true }));
+    expect(sequenceOf(await fast.reader.nextRecord())).toBe(13);
+    expect(sequenceOf(await fast.reader.nextRecord())).toBe(14);
+    expect(sequenceOf(await slow.reader.nextRecord())).toBe(14);
+
+    // A viewer that never acknowledges again is closed and reconnects; the fast one stays.
+    fast.ws.send(encodeAckRecord(stream, 1, 14));
+    for (let sequence = 15; sequence <= 22; sequence += 1) {
+      h.advance(16);
+      h.ingest(frame(stream, 1, sequence));
+      expect(sequenceOf(await fast.reader.nextRecord())).toBe(sequence);
+      fast.ws.send(encodeAckRecord(stream, 1, sequence));
+    }
+    h.advance(15_000);
+    h.hub.sweep();
+    const slowRecords: MediaRecord[] = [];
+    await vi.waitFor(() =>
+      expect(
+        slow.reader.drainInto(slowRecords).filter((r) => r.type === MediaRecordType.CLOSE),
+      ).toEqual([
+        {
+          type: MediaRecordType.CLOSE,
+          stream,
+          body: { reason: "slow-viewer", code: mediaCloseCodes.tryAgain, tryAgain: true },
+        },
+      ]),
+    );
+    expect(fast.ws.readyState).toBe(WebSocket.OPEN);
+    expect(h.hub.streamCount).toBe(1);
+  });
+
+  it("turns JPEG keyframes into tab stills at most once a second, always ending on the newest", async () => {
+    const h = await createHarness();
+    const v1 = await h.viewer();
+    const stream = await openCold(v1, "tab_jpeg");
+    const jpeg = (sequence: number, bytes: number) =>
+      frame(stream, 1, sequence, { key: true, codec: MediaCodec.JPEG, bytes });
+
+    h.ingest(jpeg(1, 100));
+    h.advance(300);
+    h.ingest(jpeg(2, 200));
+    h.advance(300);
+    h.ingest(jpeg(3, 300));
+    expect(h.posters).toEqual([{ sessionId: "bsn_1", surfaceId: "tab_jpeg", bytes: 100 }]);
+    h.advance(399);
+    h.hub.sweep();
+    expect(h.posters).toHaveLength(1);
+    h.advance(1);
+    h.hub.sweep();
+    expect(h.posters.at(-1)).toEqual({ sessionId: "bsn_1", surfaceId: "tab_jpeg", bytes: 300 });
+    h.advance(5_000);
+    h.hub.sweep();
+    expect(h.posters).toHaveLength(2);
+  });
+
+  it("never encodes above the smallest picture any viewer decodes, and never sends one larger", async () => {
+    const h = await createHarness({ warmLingerMs: 0 });
+    const desktop = await h.viewer();
+    const phone = await h.viewer();
+    const stream = await openCold(desktop, "tab_cap", { maxLongSide: 4096, viewLongSide: 2560 });
+    expect(h.starts[0]?.maxLongSide).toBe(2560);
+    h.ingest(frame(stream, 1, 1, { key: true, width: 2560, height: 1600 }));
+    expect((await desktop.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
+    expect(sequenceOf(await desktop.reader.nextRecord())).toBe(1);
+    desktop.ws.send(encodeAckRecord(stream, 1, 1));
+
+    // A phone that decodes at most 1920 joins: the producer is capped at once, without hysteresis.
+    const before = h.producerOutbound.length;
+    subscribe(phone.ws, {
+      requestId: "cap-2",
+      sessionId: "bsn_1",
+      surfaceId: "tab_cap",
+      mode: "watch",
+      maxLongSide: 1920,
+      viewLongSide: 1170,
+    });
+    expect((await phone.reader.nextRecord()).type).toBe(MediaRecordType.OPEN);
+    await vi.waitFor(() =>
+      expect(h.sent(MediaRecordType.RATE, before).at(-1)).toMatchObject({ maxLongSide: 1920 }),
+    );
+
+    // A keyframe still at the old size never reaches the phone; the resized one does.
+    h.ingest(frame(stream, 1, 2, { key: true, width: 2560, height: 1600 }));
+    h.ingest(config(stream, 2, 2));
+    h.ingest(frame(stream, 2, 1, { key: true, width: 1920, height: 1200 }));
+    const phoneRecords: MediaRecord[] = [];
+    await vi.waitFor(() =>
+      expect(
+        phone.reader
+          .drainInto(phoneRecords)
+          .filter((r) => r.type === MediaRecordType.FRAME)
+          .map((r) => r.type === MediaRecordType.FRAME && r.header.width),
+      ).toEqual([1920]),
+    );
+
+    // A larger view on the phone cannot lift its own decode limit.
+    phone.ws.send(encodeRateRecord({ stream, maxBitrateBps: 0, maxFps: 0, maxLongSide: 3840 }));
+    h.advance(500);
+    h.hub.sweep();
+    expect(h.sent(MediaRecordType.RATE).at(-1)).toMatchObject({ maxLongSide: 1920 });
+
+    // Once the phone leaves, the desktop's own view sets the size again.
+    const beforeLeave = h.producerOutbound.length;
+    phone.ws.send(
+      encodeControlRecord({ type: MediaRecordType.UNSUBSCRIBE, stream, body: { stream } }),
+    );
+    await vi.waitFor(() =>
+      expect(h.sent(MediaRecordType.RATE, beforeLeave).at(-1)).toMatchObject({ maxLongSide: 2560 }),
+    );
+  });
+
+  it("keeps a sleeping tab asleep, forwards a viewer's KEYREQ once, and restarts cleanly on wake", async () => {
+    const h = await createHarness();
+    const v1 = await h.viewer();
+    const stream = await openCold(v1, "tab_sleep");
 
     const epoch1 = (1 << 16) | 1;
-    const f1 = encodeFrameRecord(
-      {
-        flags: MediaFrameFlags.KEY,
-        codec: MediaCodec.H264_ANNEX_B,
-        stream,
-        epoch: epoch1,
-        sequence: 1,
-        keySequence: 1,
-        ptsMicros: 500,
-        width: 1280,
-        height: 720,
-      },
-      new Uint8Array([0, 0, 0, 1, 0x65, 0x01]),
+    h.ingest(frame(stream, epoch1, 1, { key: true }));
+    await v1.reader.nextRecord(); // live
+    await v1.reader.nextRecord(); // f1
+
+    // A decoder that lost its state asks for a keyframe; the producer is asked once.
+    v1.ws.send(encodeKeyReqRecord(stream, epoch1));
+    v1.ws.send(encodeKeyReqRecord(stream, epoch1));
+    await vi.waitFor(() =>
+      expect(h.sent(MediaRecordType.KEYREQ)).toEqual([
+        { type: MediaRecordType.KEYREQ, stream, epoch: epoch1 },
+      ]),
     );
-    h.ingest(f1);
-    await r1.nextRecord(); // live
-    await r1.nextRecord(); // f1
+    h.ingest(frame(stream, epoch1, 2));
+    h.ingest(frame(stream, epoch1, 3, { key: true }));
+    expect(sequenceOf(await v1.reader.nextRecord())).toBe(3);
 
-    // Viewer requests KEYREQ -> served straight from ring without sending KEYREQ to producer!
-    const outboundBefore = h.producerOutbound.length;
-    v1.send(encodeKeyReqRecord(stream, epoch1));
-    expect((await r1.nextRecord()).type).toBe(MediaRecordType.REPLAY_THROUGH);
-    const replayed = await r1.nextRecord();
-    expect(replayed.type === MediaRecordType.FRAME && replayed.header.sequence).toBe(1);
-    expect(h.producerOutbound.slice(outboundBefore)).toEqual([]);
-
-    // Ack and verify sleep stops producer and emits STATE asleep
-    v1.send(encodeAckRecord(stream, epoch1, 1));
-    h.hub.notifyTargetAsleep("bsn_2", "tab_2");
-    expect(await r1.nextRecord()).toEqual({
+    h.hub.notifyTargetAsleep("bsn_1", "tab_sleep");
+    expect(await v1.reader.nextRecord()).toEqual({
       type: MediaRecordType.STATE,
       stream,
       body: { state: "asleep", epoch: epoch1 },
     });
-    expect(h.stops).toEqual([{ stream, sessionId: "bsn_2", surfaceId: "tab_2" }]);
+    expect(h.stops).toEqual([{ stream, sessionId: "bsn_1", surfaceId: "tab_sleep" }]);
+    // Asleep owes no picture.
+    h.advance(20_000);
+    h.hub.sweep();
+    expect(h.hub.streamCount).toBe(1);
 
-    // P0-7: waking the tab resumes streaming cleanly without unsubscribing
-    h.hub.notifyTargetAwake("bsn_2", "tab_2");
-    expect(await r1.nextRecord()).toEqual({
+    h.hub.notifyTargetAwake("bsn_1", "tab_sleep");
+    expect(await v1.reader.nextRecord()).toEqual({
       type: MediaRecordType.STATE,
       stream,
       body: { state: "starting", epoch: epoch1 },
     });
     expect(h.starts).toHaveLength(2);
 
-    // P0-4: producer restarts in generation 2 with sequence resetting to 1 without teardown!
     const epoch2 = (2 << 16) | 1;
-    const f2Key = encodeFrameRecord(
-      {
-        flags: MediaFrameFlags.KEY,
-        codec: MediaCodec.H264_ANNEX_B,
-        stream,
-        epoch: epoch2,
-        sequence: 1,
-        keySequence: 1,
-        ptsMicros: 1000,
-        width: 1280,
-        height: 720,
-      },
-      new Uint8Array([0, 0, 0, 1, 0x65, 0x02]),
-    );
-    h.ingest(f2Key);
-    expect(await r1.nextRecord()).toEqual({
+    h.ingest(frame(stream, epoch2, 1, { key: true }));
+    expect(await v1.reader.nextRecord()).toEqual({
       type: MediaRecordType.STATE,
       stream,
       body: { state: "live", epoch: epoch2 },
     });
-    const resumedFrame = await r1.nextRecord();
-    expect(
-      resumedFrame.type === MediaRecordType.FRAME &&
-        resumedFrame.header.epoch === epoch2 &&
-        resumedFrame.header.sequence === 1,
-    ).toBe(true);
+    const resumed = await v1.reader.nextRecord();
+    expect(resumed.type === MediaRecordType.FRAME && resumed.header.epoch).toBe(epoch2);
   });
 
   it("P0-8 & P0-9: handles same-viewer duplicate SUBSCRIBE in place and closes viewer on auth session end", async () => {
     const h = await createHarness({ warmLingerMs: 500 });
-    const v1 = await connectWs(h.wsUrl);
-    cleanups.push(() => v1.close());
-    const r1 = makeSocketReader(v1);
+    const v1 = await h.viewer();
 
-    v1.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: { requestId: "req-a", sessionId: "bsn_3", surfaceId: "tab_3", mode: "control" },
-      }),
-    );
-    const openA = await r1.nextRecord();
-    expect(openA.type).toBe(MediaRecordType.OPEN);
-    await r1.nextRecord(); // starting
+    subscribe(v1.ws, {
+      requestId: "req-a",
+      sessionId: "bsn_3",
+      surfaceId: "tab_3",
+      mode: "control",
+    });
+    expect((await v1.reader.nextRecord()).type).toBe(MediaRecordType.OPEN);
+    await v1.reader.nextRecord(); // starting
 
     // Duplicate SUBSCRIBE on the same viewer replaces in-place without arming warm linger or tearing down.
-    v1.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: { requestId: "req-b", sessionId: "bsn_3", surfaceId: "tab_3", mode: "control" },
-      }),
-    );
-    const openB = await r1.nextRecord();
-    expect(openB.type).toBe(MediaRecordType.OPEN);
-    await r1.nextRecord(); // starting
+    subscribe(v1.ws, {
+      requestId: "req-b",
+      sessionId: "bsn_3",
+      surfaceId: "tab_3",
+      mode: "control",
+    });
+    expect((await v1.reader.nextRecord()).type).toBe(MediaRecordType.OPEN);
+    await v1.reader.nextRecord(); // starting
     h.advance(1_000);
     h.hub.sweep();
     expect(h.hub.streamCount).toBe(1);
 
     // Ending the viewer's auth session immediately closes the media socket with loginEnded.
     h.hub.closeAuthSession("auth-1");
-    const closed = await r1.waitClose();
+    const closed = await v1.reader.waitClose();
     expect(closed.code).toBe(mediaCloseCodes.loginEnded);
   });
 
   it("closes with updateRequired (4010) on unsupported media wire version", async () => {
     const h = await createHarness();
-    const v1 = await connectWs(h.wsUrl);
-    cleanups.push(() => v1.close());
-    const r1 = makeSocketReader(v1);
+    const v1 = await h.viewer();
 
     const badVersion = encodeAckRecord(1, 0, 1);
     badVersion[0] = 99;
-    v1.send(badVersion);
-    const closed = await r1.waitClose();
+    v1.ws.send(badVersion);
+    const closed = await v1.reader.waitClose();
     expect(closed.code).toBe(mediaCloseCodes.updateRequired);
+  });
+
+  it("refuses a SUBSCRIBE without the device's decode limit as a protocol violation", async () => {
+    const h = await createHarness();
+    const v1 = await h.viewer();
+    v1.ws.send(
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: { requestId: "old", sessionId: "bsn_1", surfaceId: "tab_old", mode: "control" },
+      } as never),
+    );
+    expect((await v1.reader.waitClose()).code).toBe(mediaCloseCodes.protocolViolation);
   });
 
   it("P0-3 & P1-1: restarts producer with monotonic minGeneration on sleep->wake and uplink reconnect", async () => {
     const h = await createHarness();
-    const v1 = await connectWs(h.wsUrl);
-    cleanups.push(() => v1.close());
-    const r1 = makeSocketReader(v1);
-
-    v1.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: { requestId: "req-gen", sessionId: "bsn_gen", surfaceId: "tab_gen", mode: "control" },
-      }),
-    );
-    const open = await r1.nextRecord();
-    expect(open.type).toBe(MediaRecordType.OPEN);
-    if (open.type !== MediaRecordType.OPEN) throw new Error("expected OPEN");
-    const stream = open.stream;
-    await r1.nextRecord(); // starting
+    const v1 = await h.viewer();
+    const stream = await openCold(v1, "tab_gen");
 
     const gen1Epoch = (1 << 16) | 1;
-    h.ingest(
-      encodeControlRecord({
-        type: MediaRecordType.CONFIG,
-        stream,
-        body: {
-          epoch: gen1Epoch,
-          codec: MediaCodec.H264_ANNEX_B,
-          viewportWidth: 1280,
-          viewportHeight: 800,
-          captureWidth: 1280,
-          captureHeight: 800,
-          deviceScaleFactor: 1,
-          geometryRevision: 1,
-        },
-      }),
-    );
-    h.ingest(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.KEY,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream,
-          epoch: gen1Epoch,
-          sequence: 1,
-          keySequence: 1,
-          ptsMicros: 1_000,
-          width: 1280,
-          height: 800,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x65, 0x01]),
-      ),
-    );
-    await r1.nextRecord(1_000, "gen1Cfg"); // CONFIG
-    await r1.nextRecord(1_000, "gen1Live"); // live
-    await r1.nextRecord(1_000, "gen1Frame"); // frame
+    h.ingest(config(stream, gen1Epoch));
+    h.ingest(frame(stream, gen1Epoch, 1, { key: true }));
+    await v1.reader.nextRecord(1_000, "gen1Cfg");
+    await v1.reader.nextRecord(1_000, "gen1Live");
+    await v1.reader.nextRecord(1_000, "gen1Frame");
 
-    // P1-1: Sleep -> Wake must request minGeneration = 2 so new TabStream emits > gen1Epoch cleanly!
-    h.hub.notifyTargetAsleep("bsn_gen", "tab_gen");
-    await r1.nextRecord(1_000, "asleep"); // asleep
-    h.hub.notifyTargetAwake("bsn_gen", "tab_gen");
-    await r1.nextRecord(1_000, "wakeStarting"); // starting
+    // Sleep -> Wake must request minGeneration = 2 so new TabStream emits > gen1Epoch cleanly!
+    h.hub.notifyTargetAsleep("bsn_1", "tab_gen");
+    await v1.reader.nextRecord(1_000, "asleep");
+    h.hub.notifyTargetAwake("bsn_1", "tab_gen");
+    await v1.reader.nextRecord(1_000, "wakeStarting");
     expect(h.starts.at(-1)?.minGeneration).toBe(2);
 
     const gen2Epoch = (2 << 16) | 1;
-    h.ingest(
-      encodeControlRecord({
-        type: MediaRecordType.CONFIG,
-        stream,
-        body: {
-          epoch: gen2Epoch,
-          codec: MediaCodec.H264_ANNEX_B,
-          viewportWidth: 1280,
-          viewportHeight: 800,
-          captureWidth: 1280,
-          captureHeight: 800,
-          deviceScaleFactor: 1,
-          geometryRevision: 2,
-        },
-      }),
-    );
-    h.ingest(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.KEY,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream,
-          epoch: gen2Epoch,
-          sequence: 1,
-          keySequence: 1,
-          ptsMicros: 2_000,
-          width: 1280,
-          height: 800,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x65, 0x02]),
-      ),
-    );
-    const wakeCfg = await r1.nextRecord(1_000, "wakeCfg");
+    h.ingest(config(stream, gen2Epoch, 2));
+    h.ingest(frame(stream, gen2Epoch, 1, { key: true }));
+    const wakeCfg = await v1.reader.nextRecord(1_000, "wakeCfg");
     expect(wakeCfg.type === MediaRecordType.CONFIG && wakeCfg.body.epoch).toBe(gen2Epoch);
-    const wakeLive = await r1.nextRecord(1_000, "wakeLive");
+    const wakeLive = await v1.reader.nextRecord(1_000, "wakeLive");
     expect(wakeLive.type === MediaRecordType.STATE && wakeLive.body.state).toBe("live");
-    const wakeFrame = await r1.nextRecord(1_000, "wakeFrame");
+    const wakeFrame = await v1.reader.nextRecord(1_000, "wakeFrame");
     expect(wakeFrame.type === MediaRecordType.FRAME && wakeFrame.header.epoch).toBe(gen2Epoch);
 
-    // P0-3: Producer detaches -> enters grace -> reattaches inside 5s -> Hub re-issues startProducer(minGeneration=3)
-    // AND arms first-frame deadline so streams never freeze silently!
+    // Producer detaches -> enters grace -> reattaches inside 5s -> Hub re-issues startProducer(minGeneration=3).
     h.hub.notifyProducerLost("runner-1", "uplink-closed");
-    const graceState = await r1.nextRecord(1_000, "graceState");
+    const graceState = await v1.reader.nextRecord(1_000, "graceState");
     expect(graceState.type === MediaRecordType.STATE && graceState.body.state).toBe("starting");
 
     const uplinkUrl = new URL("/internal/v1/media", h.wsUrl);
@@ -624,357 +810,78 @@ describe("MediaHub + registerMediaRoutes", () => {
     await vi.waitFor(() => {
       expect(h.starts.at(-1)?.minGeneration).toBe(3);
     });
-    await r1.nextRecord(1_000, "restartStarting"); // starting from restart
+    await v1.reader.nextRecord(1_000, "restartStarting");
 
     const gen3Epoch = (3 << 16) | 1;
-    uplinkWs.send(
-      encodeControlRecord({
-        type: MediaRecordType.CONFIG,
-        stream,
-        body: {
-          epoch: gen3Epoch,
-          codec: MediaCodec.H264_ANNEX_B,
-          viewportWidth: 1280,
-          viewportHeight: 800,
-          captureWidth: 1280,
-          captureHeight: 800,
-          deviceScaleFactor: 1,
-          geometryRevision: 3,
-        },
-      }),
-    );
-    uplinkWs.send(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.KEY,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream,
-          epoch: gen3Epoch,
-          sequence: 1,
-          keySequence: 1,
-          ptsMicros: 3_000,
-          width: 1280,
-          height: 800,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x65, 0x03]),
-      ),
-    );
-    const reCfg = await r1.nextRecord(3_000, "reCfg");
+    uplinkWs.send(config(stream, gen3Epoch, 3));
+    uplinkWs.send(frame(stream, gen3Epoch, 1, { key: true }));
+    const reCfg = await v1.reader.nextRecord(3_000, "reCfg");
     expect(reCfg.type === MediaRecordType.CONFIG && reCfg.body.epoch).toBe(gen3Epoch);
-    const reLive = await r1.nextRecord(3_000, "reLive");
+    const reLive = await v1.reader.nextRecord(3_000, "reLive");
     expect(reLive.type === MediaRecordType.STATE && reLive.body.state).toBe("live");
-    const reFrame = await r1.nextRecord(3_000, "reFrame");
+    const reFrame = await v1.reader.nextRecord(3_000, "reFrame");
     expect(reFrame.type === MediaRecordType.FRAME && reFrame.header.epoch).toBe(gen3Epoch);
   });
 
-  it("P1-5, P1-7 & P2: re-evaluates resolution on join/leave, answers unknown streams with CLOSE, and preserves delta resume without resending CONFIG", async () => {
-    const h = await createHarness({ warmLingerMs: 0 });
-    const vWatch = await connectWs(h.wsUrl);
-    const vControl = await connectWs(h.wsUrl);
-    cleanups.push(
-      () => vWatch.close(),
-      () => vControl.close(),
-    );
-    const rWatch = makeSocketReader(vWatch);
-    const rControl = makeSocketReader(vControl);
-
-    // 1. Watch thumbnail joins at 256px.
-    vWatch.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: {
-          requestId: "watch-1",
-          sessionId: "bsn_res",
-          surfaceId: "tab_res",
-          mode: "watch",
-          maxLongSide: 256,
-        },
-      }),
-    );
-    const openWatch = await rWatch.nextRecord();
-    if (openWatch.type !== MediaRecordType.OPEN) {
-      throw new Error(`Expected OPEN, got ${openWatch.type}`);
-    }
-    const stream = openWatch.stream;
-    const instanceId = openWatch.body.instanceId ?? "";
-    await rWatch.nextRecord(); // starting
-    expect(h.starts[0]?.maxLongSide).toBe(256);
-
-    h.ingest(
-      encodeControlRecord({
-        type: MediaRecordType.CONFIG,
-        stream,
-        body: {
-          epoch: 1,
-          codec: MediaCodec.H264_ANNEX_B,
-          viewportWidth: 1280,
-          viewportHeight: 800,
-          captureWidth: 256,
-          captureHeight: 160,
-          deviceScaleFactor: 1,
-          geometryRevision: 1,
-        },
-      }),
-    );
-    h.ingest(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.KEY,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream,
-          epoch: 1,
-          sequence: 1,
-          keySequence: 1,
-          ptsMicros: 1_000,
-          width: 256,
-          height: 160,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x65, 0x01]),
-      ),
-    );
-    await rWatch.nextRecord(); // CONFIG
-    await rWatch.nextRecord(); // live
-    await rWatch.nextRecord(); // frame 1
-
-    // 2. High-res control viewer joins -> Hub IMMEDIATELY sends RATE upgrade to producer!
-    const outboundBeforeJoin = h.producerOutbound.length;
-    vControl.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: {
-          requestId: "ctrl-1",
-          sessionId: "bsn_res",
-          surfaceId: "tab_res",
-          mode: "control",
-          maxLongSide: 1920,
-          have: { epoch: 1, sequence: 1, instanceId: instanceId! },
-        },
-      }),
-    );
-    expect((await rControl.nextRecord()).type).toBe(MediaRecordType.OPEN);
-    expect((await rControl.nextRecord()).type).toBe(MediaRecordType.STATE); // live (delta caught up!)
-
-    const rateOnJoin = h.producerOutbound
-      .slice(outboundBeforeJoin)
-      .find((rec) => rec.type === MediaRecordType.RATE);
-    expect(rateOnJoin?.type === MediaRecordType.RATE && rateOnJoin.maxLongSide).toBe(1920);
-
-    // 3. First live frame after delta resume must NOT resend CONFIG!
-    h.ingest(
-      encodeFrameRecord(
-        {
-          flags: 0,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream,
-          epoch: 1,
-          sequence: 2,
-          keySequence: 1,
-          ptsMicros: 2_000,
-          width: 256,
-          height: 160,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x41, 0x02]),
-      ),
-    );
-    const nextForControl = await rControl.nextRecord();
-    expect(nextForControl.type).toBe(MediaRecordType.FRAME);
-
-    // 4. Control viewer leaves -> Hub immediately drops producer resolution back to 256px.
-    const outboundBeforeLeave = h.producerOutbound.length;
-    vControl.send(
-      encodeControlRecord({
-        type: MediaRecordType.UNSUBSCRIBE,
-        stream,
-        body: { stream, requestId: "ctrl-1" },
-      }),
-    );
-    await vi.waitFor(() => {
-      const rateOnLeave = h.producerOutbound
-        .slice(outboundBeforeLeave)
-        .find((rec) => rec.type === MediaRecordType.RATE);
-      expect(rateOnLeave?.type === MediaRecordType.RATE && rateOnLeave.maxLongSide).toBe(256);
-    });
-
-    // 5. P1-7: Unknown producer stream handle receives CLOSE(unknown-stream) immediately!
-    const outboundBeforeOrphan = h.producerOutbound.length;
-    h.ingest(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.KEY,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream: 999,
-          epoch: 1,
-          sequence: 1,
-          keySequence: 1,
-          ptsMicros: 1_000,
-          width: 640,
-          height: 480,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x65, 0x99]),
-      ),
-    );
-    const closeOrphan = h.producerOutbound
-      .slice(outboundBeforeOrphan)
-      .find((rec) => rec.type === MediaRecordType.CLOSE && rec.stream === 999);
-    expect(closeOrphan?.type === MediaRecordType.CLOSE && closeOrphan.body.reason).toBe(
-      "unknown-stream",
-    );
+  it("P1-7: answers frames for an unknown stream handle with CLOSE(unknown-stream)", async () => {
+    const h = await createHarness();
+    h.ingest(frame(999, 1, 1, { key: true }));
+    expect(h.sent(MediaRecordType.CLOSE)).toEqual([
+      { type: MediaRecordType.CLOSE, stream: 999, body: { reason: "unknown-stream" } },
+    ]);
   });
 
-  it("P1-1: drops and ACKs stale-epoch and stale-generation frames without tearing down or satisfying restart readiness", async () => {
+  it("P1-1: drops and ACKs stale-epoch and stale-generation frames without tearing down or paying the restart's picture", async () => {
     const h = await createHarness();
-    const v1 = await connectWs(h.wsUrl);
-    cleanups.push(() => v1.close());
-    const r1 = makeSocketReader(v1);
-
-    v1.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: {
-          requestId: "req-stale",
-          sessionId: "bsn_stale",
-          surfaceId: "tab_stale",
-          mode: "control",
-        },
-      }),
-    );
-    const open = await r1.nextRecord();
-    if (open.type !== MediaRecordType.OPEN) throw new Error("expected OPEN");
-    const stream = open.stream;
-    await r1.nextRecord(); // starting
+    const v1 = await h.viewer();
+    const stream = await openCold(v1, "tab_stale");
 
     const gen1Epoch1 = (1 << 16) | 1;
     const gen1Epoch2 = (1 << 16) | 2;
     const gen2Epoch1 = (2 << 16) | 1;
 
-    // Gen 1 becomes live at epoch 0x00010002.
-    h.ingest(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.KEY,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream,
-          epoch: gen1Epoch2,
-          sequence: 1,
-          keySequence: 1,
-          ptsMicros: 1_000,
-          width: 1280,
-          height: 720,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x65, 0x01]),
-      ),
-    );
-    await r1.nextRecord(); // live
-    await r1.nextRecord(); // f1
+    h.ingest(frame(stream, gen1Epoch2, 1, { key: true }));
+    await v1.reader.nextRecord(); // live
+    await v1.reader.nextRecord(); // f1
 
-    // Late frame from earlier local epoch (0x00010001 < 0x00010002) is silently dropped + ACKed.
-    const outboundBeforeOldEpoch = h.producerOutbound.length;
-    h.ingest(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.NONE,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream,
-          epoch: gen1Epoch1,
-          sequence: 5,
-          keySequence: 1,
-          ptsMicros: 1_500,
-          width: 1280,
-          height: 720,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x41, 0x05]),
-      ),
-    );
+    // Late frame from earlier local epoch is silently dropped + ACKed.
+    const before = h.producerOutbound.length;
+    h.ingest(frame(stream, gen1Epoch1, 5));
     expect(h.hub.streamCount).toBe(1);
-    expect(h.producerOutbound.slice(outboundBeforeOldEpoch)).toContainEqual({
-      type: MediaRecordType.ACK,
-      stream,
-      epoch: gen1Epoch1,
-      sequence: 5,
-    });
+    expect(h.sent(MediaRecordType.ACK, before)).toEqual([
+      { type: MediaRecordType.ACK, stream, epoch: gen1Epoch1, sequence: 5 },
+    ]);
 
-    // Sleep -> wake restarts stream requiring minGeneration = 2.
-    h.hub.notifyTargetAsleep("bsn_stale", "tab_stale");
-    await r1.nextRecord(); // asleep
-    h.hub.notifyTargetAwake("bsn_stale", "tab_stale");
-    await r1.nextRecord(); // starting
+    h.hub.notifyTargetAsleep("bsn_1", "tab_stale");
+    await v1.reader.nextRecord(); // asleep
+    h.hub.notifyTargetAwake("bsn_1", "tab_stale");
+    await v1.reader.nextRecord(); // starting
     expect(h.starts.at(-1)?.minGeneration).toBe(2);
 
-    // Pre-restart stale-generation keyframe (gen 1, even with higher localEpoch 3) MUST be
-    // silently dropped + ACKed and MUST NOT satisfy firstFrameReceived (stream stays starting).
-    const gen1Epoch3 = (1 << 16) | 3;
-    const outboundBeforeStaleGen = h.producerOutbound.length;
-    h.ingest(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.KEY,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream,
-          epoch: gen1Epoch3,
-          sequence: 1,
-          keySequence: 1,
-          ptsMicros: 2_000,
-          width: 1280,
-          height: 720,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x65, 0x02]),
-      ),
-    );
-    expect(h.hub.streamCount).toBe(1);
-    expect(h.producerOutbound.slice(outboundBeforeStaleGen)).toContainEqual({
-      type: MediaRecordType.ACK,
+    // A pre-restart generation's keyframe is dropped + ACKed and leaves the picture owed.
+    const beforeStale = h.producerOutbound.length;
+    h.ingest(frame(stream, (1 << 16) | 3, 1, { key: true }));
+    expect(h.sent(MediaRecordType.ACK, beforeStale)).toHaveLength(1);
+    h.advance(3_500);
+    h.hub.sweep();
+    expect(await v1.reader.nextRecord()).toEqual({
+      type: MediaRecordType.STATE,
       stream,
-      epoch: gen1Epoch3,
-      sequence: 1,
+      body: { state: "failed", epoch: gen1Epoch2, reason: "no-picture" },
     });
 
-    // Real gen-2 keyframe arrives -> transitions to live and delivers to viewer cleanly!
-    h.ingest(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.KEY,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream,
-          epoch: gen2Epoch1,
-          sequence: 1,
-          keySequence: 1,
-          ptsMicros: 3_000,
-          width: 1280,
-          height: 720,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x65, 0x03]),
-      ),
-    );
-    const liveRec = await r1.nextRecord();
-    expect(liveRec).toEqual({
+    h.ingest(frame(stream, gen2Epoch1, 1, { key: true }));
+    expect(await v1.reader.nextRecord()).toEqual({
       type: MediaRecordType.STATE,
       stream,
       body: { state: "live", epoch: gen2Epoch1 },
     });
-    const frameRec = await r1.nextRecord();
+    const frameRec = await v1.reader.nextRecord();
     expect(frameRec.type === MediaRecordType.FRAME && frameRec.header.epoch).toBe(gen2Epoch1);
 
-    // Same-epoch non-monotonic sequence (seq <= lastSequence) STILL tears down as invalid.
-    h.ingest(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.NONE,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream,
-          epoch: gen2Epoch1,
-          sequence: 1,
-          keySequence: 1,
-          ptsMicros: 3_500,
-          width: 1280,
-          height: 720,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x41, 0x01]),
-      ),
-    );
-    const closeRec = await r1.nextRecord();
+    // Same-epoch non-monotonic sequence still tears down as invalid.
+    h.ingest(frame(stream, gen2Epoch1, 1));
+    const closeRec = await v1.reader.nextRecord();
     expect(closeRec.type === MediaRecordType.CLOSE && closeRec.body.reason).toBe(
       "invalid-media-record",
     );
@@ -992,21 +899,8 @@ describe("MediaHub + registerMediaRoutes", () => {
     cleanups.push(() => uplink1.close());
     const uplink1Reader = makeSocketReader(uplink1);
 
-    const v1 = await connectWs(h.wsUrl);
-    cleanups.push(() => v1.close());
-    const r1 = makeSocketReader(v1);
-
-    v1.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: { requestId: "req-rev", sessionId: "bsn_rev", surfaceId: "tab_rev", mode: "control" },
-      }),
-    );
-    const open = await r1.nextRecord();
-    if (open.type !== MediaRecordType.OPEN) throw new Error("expected OPEN");
-    const stream = open.stream;
-    await r1.nextRecord(); // starting
+    const v1 = await h.viewer();
+    const stream = await openCold(v1, "tab_rev");
 
     // Mismatched auxiliaryStreamId is ignored: neither uplink nor stream closes.
     h.hub.notifyProducerLost("runner-1", "revoked", "aux-stale");
@@ -1019,8 +913,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     const uplinkClose = await uplink1Reader.waitClose();
     expect(uplinkClose.code).toBe(mediaCloseCodes.accessEnded);
 
-    const viewerClose = await r1.nextRecord();
-    expect(viewerClose).toEqual({
+    expect(await v1.reader.nextRecord()).toEqual({
       type: MediaRecordType.CLOSE,
       stream,
       body: { reason: "revoked", code: mediaCloseCodes.accessEnded, tryAgain: false },
@@ -1035,21 +928,11 @@ describe("MediaHub + registerMediaRoutes", () => {
     cleanups.push(() => uplink2.close());
     const uplink2Reader = makeSocketReader(uplink2);
 
-    v1.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: { requestId: "req-det", sessionId: "bsn_det", surfaceId: "tab_det", mode: "control" },
-      }),
-    );
-    const open2 = await r1.nextRecord();
-    if (open2.type !== MediaRecordType.OPEN) throw new Error("expected OPEN");
-    await r1.nextRecord(); // starting
-
+    await openCold(v1, "tab_det");
     h.hub.notifyProducerLost("runner-1", "transport-disconnected", "aux-1");
     const uplink2Close = await uplink2Reader.waitClose();
     expect(uplink2Close.code).toBe(mediaCloseCodes.tryAgain);
-    const graceState = await r1.nextRecord();
+    const graceState = await v1.reader.nextRecord();
     expect(graceState.type === MediaRecordType.STATE && graceState.body.state).toBe("starting");
     expect(h.hub.streamCount).toBe(1);
   });
@@ -1096,26 +979,14 @@ describe("MediaHub + registerMediaRoutes", () => {
     cleanups.push(() => v1.close());
     const r1 = makeSocketReader(v1);
 
-    v1.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: { requestId: "h-1", sessionId: "bsn_h", surfaceId: "tab_h", mode: "watch" },
-      }),
-    );
+    subscribe(v1, { requestId: "h-1", sessionId: "bsn_h", surfaceId: "tab_h", mode: "watch" });
     const open1 = await r1.nextRecord();
     if (open1.type !== MediaRecordType.OPEN) throw new Error("expected OPEN");
     await r1.nextRecord(); // starting
     expect(activeHolds).toBe(1);
 
     // Duplicate in-place SUBSCRIBE acquires new hold and releases old hold cleanly (still 1).
-    v1.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: { requestId: "h-2", sessionId: "bsn_h", surfaceId: "tab_h", mode: "control" },
-      }),
-    );
+    subscribe(v1, { requestId: "h-2", sessionId: "bsn_h", surfaceId: "tab_h", mode: "control" });
     await r1.nextRecord(); // OPEN
     await r1.nextRecord(); // starting
     expect(totalAcquired).toBe(2);
@@ -1132,13 +1003,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     await vi.waitFor(() => expect(activeHolds).toBe(0));
 
     // Teardown (e.g. target closed) also releases the hold cleanly.
-    v1.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: { requestId: "h-3", sessionId: "bsn_h", surfaceId: "tab_h", mode: "watch" },
-      }),
-    );
+    subscribe(v1, { requestId: "h-3", sessionId: "bsn_h", surfaceId: "tab_h", mode: "watch" });
     await r1.nextRecord(); // OPEN
     await r1.nextRecord(); // starting
     expect(activeHolds).toBe(1);
@@ -1148,128 +1013,176 @@ describe("MediaHub + registerMediaRoutes", () => {
     expect(reauthFlags).toEqual([false, false, false]);
   });
 
-  it("marks STATE live with caughtUp: true when a reconnecting viewer already holds the latest frame", async () => {
+  it("treats an in-process producer like an uplink: superseded, detached into grace, restarted on return", async () => {
     const h = await createHarness();
-    const v1 = await connectWs(h.wsUrl);
-    cleanups.push(() => v1.close());
-    const r1 = makeSocketReader(v1);
+    const v1 = await h.viewer();
+    const stream = await openCold(v1, "tab_local");
+    expect(h.starts).toEqual([
+      { stream, sessionId: "bsn_1", surfaceId: "tab_local", maxLongSide: 2560 },
+    ]);
+    const gen1 = (1 << 16) | 1;
+    h.ingest(config(stream, gen1));
+    h.ingest(frame(stream, gen1, 1, { key: true }));
+    expect((await v1.reader.nextRecord()).type).toBe(MediaRecordType.CONFIG);
+    expect((await v1.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
+    expect(sequenceOf(await v1.reader.nextRecord())).toBe(1);
 
-    v1.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: { requestId: "cu-1", sessionId: "bsn_cu", surfaceId: "tab_cu", mode: "control" },
-      }),
-    );
-    const open1 = await r1.nextRecord();
-    if (open1.type !== MediaRecordType.OPEN) throw new Error("expected OPEN");
-    await r1.nextRecord(); // starting
-
-    h.ingest(
-      encodeControlRecord({
-        type: MediaRecordType.CONFIG,
-        stream: open1.stream,
-        body: {
-          epoch: 1,
-          codec: MediaCodec.H264_ANNEX_B,
-          viewportWidth: 1280,
-          viewportHeight: 800,
-          captureWidth: 2560,
-          captureHeight: 1600,
-          deviceScaleFactor: 2,
-          geometryRevision: 1,
-        },
-      }),
-    );
-    h.ingest(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.KEY,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream: open1.stream,
-          epoch: 1,
-          sequence: 1,
-          keySequence: 1,
-          ptsMicros: 1_000,
-          width: 2560,
-          height: 1600,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x65, 0x01]),
-      ),
-    );
-    h.ingest(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.NONE,
-          codec: MediaCodec.H264_ANNEX_B,
-          stream: open1.stream,
-          epoch: 1,
-          sequence: 2,
-          keySequence: 1,
-          ptsMicros: 17_666,
-          width: 2560,
-          height: 1600,
-        },
-        new Uint8Array([0, 0, 0, 1, 0x41, 0x02]),
-      ),
-    );
-    await r1.nextRecord(); // CONFIG
-    const liveInitial = await r1.nextRecord();
-    expect(liveInitial.type === MediaRecordType.STATE && liveInitial.body.caughtUp).toBeUndefined();
-    await r1.nextRecord(); // FRAME 1
-    await r1.nextRecord(); // FRAME 2
-
-    // Viewer reconnects at the exact head (epoch=1, seq=2) on a static page -> caughtUp: true!
-    const v2 = await connectWs(h.wsUrl);
-    cleanups.push(() => v2.close());
-    const r2 = makeSocketReader(v2);
-    v2.send(
-      encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: {
-          requestId: "cu-2",
-          sessionId: "bsn_cu",
-          surfaceId: "tab_cu",
-          mode: "control",
-          have: { epoch: 1, sequence: 2, instanceId: open1.body.instanceId! },
-        },
-      }),
-    );
-    const open2 = await r2.nextRecord();
-    expect(open2.type).toBe(MediaRecordType.OPEN);
-    const stateCaughtUp = await r2.nextRecord();
-    expect(stateCaughtUp).toEqual({
+    // A newer producer replaces the first, which is closed; the stream restarts on the newer one.
+    const second: MediaRecord[] = [];
+    const secondLink = h.hub.attachLocalProducer("runner-1", {
+      send: (record) => second.push(decodeMediaRecord(record)),
+      close: () => undefined,
+    });
+    expect(h.producerCloses).toEqual([
+      { code: mediaCloseCodes.tryAgain, reason: "Superseded by a newer media producer" },
+    ]);
+    expect(await v1.reader.nextRecord()).toEqual({
       type: MediaRecordType.STATE,
-      stream: open1.stream,
-      body: { state: "live", epoch: 1, caughtUp: true },
+      stream,
+      body: { state: "starting", epoch: gen1 },
+    });
+    expect(h.starts.at(-1)?.minGeneration).toBe(2);
+
+    // The superseded producer's late records reach nobody and are not answered.
+    const acksBefore = h.sent(MediaRecordType.ACK).length;
+    h.ingest(frame(stream, (2 << 16) | 1, 1, { key: true }));
+    expect(h.sent(MediaRecordType.ACK)).toHaveLength(acksBefore);
+    expect(second).toEqual([]);
+
+    const gen2 = (2 << 16) | 1;
+    secondLink.ingest(config(stream, gen2, 2));
+    secondLink.ingest(frame(stream, gen2, 1, { key: true }));
+    expect((await v1.reader.nextRecord()).type).toBe(MediaRecordType.CONFIG);
+    expect(await v1.reader.nextRecord()).toEqual({
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "live", epoch: gen2 },
+    });
+    const gen2Frame = await v1.reader.nextRecord();
+    expect(gen2Frame.type === MediaRecordType.FRAME && gen2Frame.header.epoch).toBe(gen2);
+    expect(second).toEqual([{ type: MediaRecordType.ACK, stream, epoch: gen2, sequence: 1 }]);
+
+    // The viewer asks for a keyframe, so a picture is owed when the producer goes.
+    v1.ws.send(encodeKeyReqRecord(stream, gen2));
+    await vi.waitFor(() =>
+      expect(second.filter((record) => record.type === MediaRecordType.KEYREQ)).toHaveLength(1),
+    );
+
+    // A detach is producer grace, not a silent drop: viewers are told and the stream stays.
+    secondLink.detach();
+    expect(await v1.reader.nextRecord()).toEqual({
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "starting", epoch: gen2, reason: "uplink-closed" },
+    });
+    expect(h.hub.streamCount).toBe(1);
+
+    // A producer back within the grace restarts the stream with the next generation, and the
+    // picture deadline counts from the restart, not from the keyframe owed before it.
+    h.advance(3_000);
+    h.hub.sweep();
+    const thirdLink = h.hub.attachLocalProducer("runner-1", {
+      send: () => undefined,
+      close: () => undefined,
+    });
+    expect(h.starts.at(-1)?.minGeneration).toBe(3);
+    expect(await v1.reader.nextRecord()).toEqual({
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "starting", epoch: gen2 },
+    });
+    h.advance(1_000);
+    h.hub.sweep();
+    const gen3 = (3 << 16) | 1;
+    thirdLink.ingest(frame(stream, gen3, 1, { key: true }));
+    expect(await v1.reader.nextRecord()).toEqual({
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "live", epoch: gen3 },
+    });
+    expect(sequenceOf(await v1.reader.nextRecord())).toBe(1);
+
+    // One that does not come back ends the stream retryably once the grace is out.
+    thirdLink.detach();
+    expect((await v1.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
+    h.advance(5_000);
+    h.hub.sweep();
+    expect(await v1.reader.nextRecord()).toEqual({
+      type: MediaRecordType.CLOSE,
+      stream,
+      body: { reason: "producer-lost", code: mediaCloseCodes.tryAgain, tryAgain: true },
+    });
+    expect(h.stops).toEqual([{ stream, sessionId: "bsn_1", surfaceId: "tab_local" }]);
+    expect(h.hub.streamCount).toBe(0);
+  });
+
+  it("starts nothing for a producer without a media link, and starts it when one attaches", async () => {
+    const h = await createHarness();
+    h.producer.detach();
+    const v1 = await h.viewer();
+    const stream = await openCold(v1, "tab_unlinked");
+    expect(h.starts).toEqual([]);
+
+    // The picture deadline still runs: the viewer is told, not left waiting.
+    h.advance(3_500);
+    h.hub.sweep();
+    expect(await v1.reader.nextRecord()).toEqual({
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "failed", epoch: 0, reason: "no-picture" },
     });
 
-    // Viewer reconnecting behind head (epoch=1, seq=1) gets delta frame 2 and caughtUp is NOT set.
-    const v3 = await connectWs(h.wsUrl);
-    cleanups.push(() => v3.close());
-    const r3 = makeSocketReader(v3);
-    v3.send(
+    const link = h.hub.attachLocalProducer("runner-1", {
+      send: () => undefined,
+      close: () => undefined,
+    });
+    expect(h.starts).toEqual([
+      {
+        stream,
+        sessionId: "bsn_1",
+        surfaceId: "tab_unlinked",
+        maxLongSide: 2560,
+        minGeneration: 2,
+      },
+    ]);
+    expect(await v1.reader.nextRecord()).toEqual({
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "starting", epoch: 0 },
+    });
+    link.ingest(frame(stream, (2 << 16) | 1, 1, { key: true }));
+    expect(await v1.reader.nextRecord()).toEqual({
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "live", epoch: (2 << 16) | 1 },
+    });
+    expect(sequenceOf(await v1.reader.nextRecord())).toBe(1);
+  });
+
+  it("takes each stream's codec from its producer's OPEN and CONFIG", async () => {
+    const h = await createHarness();
+    const join = async (requestId: string) => {
+      const v = await h.viewer();
+      subscribe(v.ws, { requestId, sessionId: "bsn_1", surfaceId: "tab_codec", mode: "watch" });
+      const open = await v.reader.nextRecord();
+      if (open.type !== MediaRecordType.OPEN) throw new Error("expected OPEN");
+      return open;
+    };
+
+    // Nothing is assumed before the producer says.
+    const first = await join("codec-1");
+    expect(first.body.codec).toBeUndefined();
+
+    h.ingest(
       encodeControlRecord({
-        type: MediaRecordType.SUBSCRIBE,
-        stream: 0,
-        body: {
-          requestId: "cu-3",
-          sessionId: "bsn_cu",
-          surfaceId: "tab_cu",
-          mode: "control",
-          have: { epoch: 1, sequence: 1, instanceId: open1.body.instanceId! },
-        },
+        type: MediaRecordType.OPEN,
+        stream: first.stream,
+        body: { codec: MediaCodec.JPEG },
       }),
     );
-    await r3.nextRecord(); // OPEN
-    const stateDelta = await r3.nextRecord();
-    expect(stateDelta).toEqual({
-      type: MediaRecordType.STATE,
-      stream: open1.stream,
-      body: { state: "live", epoch: 1 },
-    });
-    const deltaFrame = await r3.nextRecord();
-    expect(deltaFrame.type === MediaRecordType.FRAME && deltaFrame.header.sequence).toBe(2);
+    expect((await join("codec-2")).body.codec).toBe(MediaCodec.JPEG);
+
+    h.ingest(config(first.stream, (1 << 16) | 1));
+    expect((await join("codec-3")).body.codec).toBe(MediaCodec.H264_ANNEX_B);
   });
 });

@@ -1,12 +1,11 @@
 import {
-  browserTabPicture,
   pageSiteLabel,
   reportRunPlacePicture,
   type HostClient,
   type RunPlacePicture,
   type RunPlacePictureReport,
 } from "@opensteer/client/host";
-import { useRunPlaceDisplay, type RunPlaceView } from "@opensteer/client/react";
+import { useRunPlaceDisplay, useTabStill, type RunPlaceView } from "@opensteer/client/react";
 import type { TabKind } from "@opensteer/core";
 import { useCallback, useState, type ReactNode } from "react";
 import { Image, StyleSheet, View } from "react-native";
@@ -58,8 +57,8 @@ export function PlaceSurface(props: SurfaceProps): ReactNode {
 }
 
 /**
- * Whether a form's own view has drawn its place: a tab's view restores the
- * picture the conversation kept as it mounts, a Mac app's or phone's only
+ * Whether a form's own view has drawn its place: a tab's view starts from the
+ * tab's still or its media surface's last picture, a Mac app's or phone's only
  * once its first frame decodes.
  */
 export function usePainted(place: RunPlaceView) {
@@ -67,27 +66,37 @@ export function usePainted(place: RunPlaceView) {
 }
 
 function BrowserSurface(props: SurfaceProps): ReactNode {
-  const { place } = props;
+  const { place, hostClient, onPainted, threadId } = props;
   const tabId = place.placeKey;
   const sessionId = place.pageSession ?? "";
-  // Not drawing live (inactive behind an alert or the app switcher), it shows the kept picture.
-  const kept = props.active ? null : browserTabPicture(props.hostClient, tabId);
-  return kept ? (
+  // The Home's still of the tab: what shows until the media link draws, and while not live.
+  const still = useTabStill(hostClient, tabId, `${place.title}|${place.site ?? ""}`);
+  const report = useCallback(
+    (picture: RunPlacePictureReport) => {
+      onPainted(picture.kind === "drawn");
+      reportRunPlacePicture(hostClient, threadId, tabId, picture);
+    },
+    [hostClient, onPainted, tabId, threadId],
+  );
+  // Not drawing live (inactive behind an alert or the app switcher), it shows the tab's still.
+  return !props.active && still ? (
     <Image
       accessibilityIgnoresInvertColors
       fadeDuration={0}
-      source={{ uri: kept.uri }}
+      source={{ uri: still.uri }}
       style={StyleSheet.absoluteFill}
     />
   ) : (
     <BrowserStream
       active={props.active}
-      hostClient={props.hostClient}
-      label={props.place.title}
+      hostClient={hostClient}
+      label={place.title}
+      onPicture={report}
       preserveLastFrame
       previewSessionId={tabId}
       session={{ id: sessionId, state: "ready" }}
       sharedWatch
+      still={still}
       tabId={tabId}
     />
   );

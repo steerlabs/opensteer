@@ -80,14 +80,19 @@ class NavigateRecord : DocumentRef() {
 class DialogRecord : DocumentRef() { @Field var dialogId = ""; @Field var accept = false; @Field var promptText: String? = null }
 class UploadRecord : DocumentRef() { @Field var chooserId = ""; @Field var stagedFileIds: List<String> = emptyList() }
 class ViewerRecord : DocumentRef() { @Field var channelId = ""; @Field var message: Map<String, Any?> = emptyMap() }
-class DemandRecord : TabRef() {
+/** The Host's `media.start` for a live tab: its stream handle, picture budget and least generation. */
+class MediaStartRecord : TabRef() {
   @Field var channelId = ""
-  @Field var density = 1.0
-  @Field var frames = false
-  @Field var frameWindow: Int? = null
-  @Field var maxFps = 8
+  @Field(key = "stream") var encodedStream = -1.0
+  @Field var maxLongSide = 0
+  @Field var maxFps = 0
+  @Field var minGeneration: Int? = null
+  val stream: Long get() = NativeIntegers.parse(encodedStream, 0xffff_ffffL)
 }
-class AckRecord : TabRef() { @Field var channelId = ""; @Field var token = "" }
+class MediaStopRecord : EpochRecord() {
+  @Field(key = "stream") var encodedStream = -1.0
+  val stream: Long get() = NativeIntegers.parse(encodedStream, 0xffff_ffffL)
+}
 class ClipRecord : Record { @Field var x = 0.0; @Field var y = 0.0; @Field var width = 0.0; @Field var height = 0.0 }
 class CaptureRecord : DocumentRef() {
   @Field var channelId = ""

@@ -1539,52 +1539,6 @@ export const RunnerBrowserModuleSchema = z
       .transform((version) => (version === 1 ? version : undefined))
       .optional(),
     /**
-     * A viewer may follow a target without pictures (`stream.subscribe` with
-     * `frames: false`): it gets the target's dialogs and changes and starts no
-     * screencast. Natively shown desktop pages need it.
-     */
-    targetControl: z
-      .number()
-      .int()
-      .positive()
-      .transform((version) => (version === 1 ? version : undefined))
-      .optional(),
-    /** Targeted capture density changes preserve page geometry and held input. */
-    rasterDemand: z
-      .number()
-      .int()
-      .positive()
-      .transform((version) => (version === 1 ? version : undefined))
-      .optional(),
-    /** Runtime supports cumulative `stream.consumed` screencast flow control. */
-    streamBackpressure: z
-      .number()
-      .int()
-      .positive()
-      .transform((version) => (version === 1 ? version : undefined))
-      .optional(),
-    /** Runtime supports hardware-accelerated H.264 browser video streaming. */
-    browserVideo: z
-      .number()
-      .int()
-      .positive()
-      .transform((version) => (version === 1 ? version : undefined))
-      .optional(),
-    /** Runner supports the dedicated `/internal/v1/media` binary streaming plane. */
-    mediaPlane: z
-      .number()
-      .int()
-      .positive()
-      .transform((version) => (version === 1 ? (1 as const) : undefined))
-      .optional(),
-    /** Explicit top-left capture regions and capture-revision aiming. */
-    captureRegion: z
-      .number()
-      .int()
-      .positive()
-      .transform((version) => (version === 1 ? version : undefined))
-      .optional(),
-    /**
      * The editing contract (`editing.ts`): keystrokes with text, commands,
      * live compositions, verified text edits and editing context. V1 includes an
      * isolated engine clipboard; v2 advertises that separately.

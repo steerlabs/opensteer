@@ -59,7 +59,6 @@ const runtime = new BrowserRuntime({
 const attach = runtime.attach.bind(runtime);
 runtime.attach = async (ticket, sink) => {
   const attached = await attach(ticket, {
-    sendFrame: (frame) => sink.sendFrame(frame),
     sendServer: (message) => {
       if (message.type.startsWith("clipboard."))
         record("output", {

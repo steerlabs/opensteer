@@ -7,6 +7,7 @@ import {
   useBrowserViewerSurface,
   usePlaceActivity,
   useTab,
+  useTabStill,
   useTabStrip,
 } from "@opensteer/client/react";
 import {
@@ -17,6 +18,7 @@ import {
   restartPooledBrowser,
   browserSiteForTab,
   browserTabTitle,
+  browserViewState,
   parseNavigationInput,
   webSearchUrl,
   type BrowserCommand,
@@ -305,6 +307,8 @@ export function BrowserPage(props: {
     if (size.width > 0 && size.height > 0) setAspect(size.width / size.height);
   }, []);
   const feed = useBrowserFeedState(hostClient, session.id, tabId);
+  // The Home's still of the page: what the view shows while the media link has drawn nothing yet.
+  const still = useTabStill(hostClient, tabId, catalogTab?.documentId ?? "");
   const subscribePasskeys = useCallback(
     (listener: () => void) =>
       hostClient.browserPasskeys?.subscribe(session.id, tabId, listener) ?? (() => {}),
@@ -446,8 +450,12 @@ export function BrowserPage(props: {
     },
     [autofill],
   );
+  // Keys, text and clipboard need only the admitted control socket, never a current picture.
   const channelReady =
-    interactive && props.connected && session.state === "ready" && feed.status === "live";
+    interactive &&
+    props.connected &&
+    session.state === "ready" &&
+    browserViewState(feed, null, "control").keyboard;
   const ready = channelReady;
   // A tap the page answers by focusing a field brings the keyboard up, as a
   // tap on a field does in Safari. Only a page that reports its fields can say
@@ -1087,6 +1095,7 @@ export function BrowserPage(props: {
                   }}
                   session={session}
                   stalePulse={refusals}
+                  still={still}
                 />
               </Animated.View>
             </Animated.View>

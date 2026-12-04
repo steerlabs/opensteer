@@ -332,7 +332,6 @@ test.each([false, true])(
         expect(socket.sent.map((raw) => JSON.parse(raw))).toContainEqual({
           type: "stream.subscribe",
           surfaceId: f.surfaceId,
-          frames: false,
         });
         act(publish);
       };

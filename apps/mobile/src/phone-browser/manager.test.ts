@@ -610,14 +610,9 @@ describe("phone browser manager", () => {
 
   test("watching suspended tabs never resumes, captures, or enables debugging", async () => {
     const fixture = await setup("android");
-    await fixture.client({
-      type: "stream.subscribe",
-      surfaceId: fixture.surfaceId,
-      frameWindow: 1,
-    });
-    await fixture.client({ type: "stream.demand", surfaceId: fixture.surfaceId, density: 1 });
+    await fixture.client({ type: "stream.subscribe", surfaceId: fixture.surfaceId });
     expect(fixture.presentation().state).toBe("retained");
-    expect([...fixture.native.capture.values()]).toEqual([false]);
+    expect(fixture.native.calls.map((entry) => entry.method)).not.toContain("captureOnce");
     expect(fixture.native.authorizations.size).toBe(0);
     await fixture.client({
       type: "input.key",
@@ -1246,36 +1241,78 @@ describe("phone browser manager", () => {
     });
   });
 
-  test("captures only admitted live subscriptions, keeps the 8fps bound and preserves Watch credit", async () => {
+  test("follows a subscribed tab for its viewer and sends no picture over the relay", async () => {
     const fixture = await setup();
-    await fixture.client({
-      type: "stream.subscribe",
-      surfaceId: fixture.surfaceId,
-      frameWindow: 1,
-    });
-    await fixture.client({ type: "stream.demand", surfaceId: fixture.surfaceId, density: 0.75 });
+    const methods = () => fixture.native.calls.map((entry) => entry.method);
+    await fixture.client({ type: "stream.subscribe", surfaceId: fixture.surfaceId });
     await fixture.present();
-    expect([...fixture.native.capture.values()]).toEqual([true]);
-    fixture.native.transportBlocked = true;
-    expect(fixture.native.captureFrame(fixture.channelId(), fixture.surfaceId)).toBe(true);
-    expect(fixture.native.captureFrame(fixture.channelId(), fixture.surfaceId)).toBe(false);
-    const token = uuid();
-    await fixture.client({ type: "stream.ack", surfaceId: fixture.surfaceId, token });
-    expect(
-      fixture.native.calls.findLast((entry) => entry.method === "ackFrame")?.input,
-    ).toMatchObject({ token, epoch: fixture.native.epoch });
-    expect(fixture.native.captureFrame(fixture.channelId(), fixture.surfaceId)).toBe(false);
-    fixture.native.drainTransport();
-    expect(fixture.native.captureFrame(fixture.channelId(), fixture.surfaceId)).toBe(true);
-    fixture.native.drainTransport();
-    expect(
-      fixture.native.calls
-        .filter((entry) => entry.method === "setCaptureDemand")
-        .every((entry) => (entry.input as { maxFps: number }).maxFps === 8),
-    ).toBe(true);
+    // Pictures of a phone's tabs travel only over the media link, on the Host's media.start.
+    expect(methods()).not.toContain("captureOnce");
+    expect(methods()).not.toContain("startMedia");
+    expect(fixture.native.transportQueueBytes).toBe(0);
     await fixture.client({ type: "stream.unsubscribe", surfaceId: fixture.surfaceId });
-    expect([...fixture.native.capture.values()]).toEqual([false]);
     expect(fixture.presentation().state).toBe("live-visible");
+    expect(fixture.server().filter((message) => message.type === "browser.error")).toEqual([]);
+  });
+
+  test("the Host's media commands start, re-budget and stop a live tab's native producer, also for a watcher", async () => {
+    const fixture = await setup();
+    await fixture.present();
+    await fixture.attach({ access: "read" });
+    const start = {
+      type: "media.start",
+      stream: 7,
+      surfaceId: fixture.surfaceId,
+      maxLongSide: 1280,
+      maxBitrateBps: 2_500_000,
+      maxFps: 30,
+    };
+    await fixture.client(start);
+    const producer = fixture.native.media.get(7);
+    expect(producer).toMatchObject({
+      ...fixture.reference(),
+      channelId: fixture.channelId(),
+      stream: 7,
+      maxLongSide: 1280,
+      maxFps: 30,
+    });
+    expect(producer).not.toHaveProperty("minGeneration");
+    await fixture.client({ ...start, maxLongSide: 720, minGeneration: 2 });
+    expect(fixture.native.media.get(7)).toMatchObject({ maxLongSide: 720, minGeneration: 2 });
+    await fixture.client({ type: "media.stop", stream: 7, surfaceId: fixture.surfaceId });
+    expect(fixture.native.media.size).toBe(0);
+    // A stream whose tab is already gone stops without naming it.
+    await fixture.client({ type: "media.stop", stream: 8, surfaceId: `bsf_${uuid()}` });
+    expect(fixture.server().filter((message) => message.type === "browser.error")).toEqual([]);
+    expect(fixture.native.transportQueueBytes).toBe(0);
+  });
+
+  test("a suspended tab gets no producer and a closed channel ends the producers it started", async () => {
+    const fixture = await setup();
+    const start = {
+      type: "media.start",
+      stream: 9,
+      surfaceId: fixture.surfaceId,
+      maxLongSide: 1280,
+      maxBitrateBps: 2_500_000,
+      maxFps: 30,
+    };
+    await fixture.client(start);
+    expect(fixture.server().at(-1)).toMatchObject({
+      type: "browser.error",
+      error: { reason: "target-suspended" },
+    });
+    expect(fixture.native.media.size).toBe(0);
+    await fixture.present();
+    await fixture.client(start);
+    expect([...fixture.native.media.keys()]).toEqual([9]);
+    const stopped = () =>
+      fixture.native.calls
+        .filter((entry) => entry.method === "stopMedia")
+        .map((entry) => (entry.input as { stream: number }).stream);
+    await fixture.relay({ ...fixture.currentEnvelope(), type: "browser.close", requestId: uuid() });
+    expect(stopped()).toEqual([9]);
+    expect(fixture.native.media.size).toBe(0);
   });
 
   test("plain clipboard and editing contexts are scoped to the drawn document and requesting channel", async () => {
@@ -1576,7 +1613,6 @@ describe("phone browser manager", () => {
     expect(fixture.manager.hasLiveSession(fixture.sessionId)).toBe(false);
     expect(fixture.native.epoch).toBeGreaterThan(oldEpoch);
     expect(fixture.native.pipes.size).toBe(0);
-    expect(fixture.native.capture.size).toBe(0);
     await leaving;
     await pending;
     release.resolve();

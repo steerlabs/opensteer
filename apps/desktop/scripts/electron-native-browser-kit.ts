@@ -106,13 +106,8 @@ export function createNativeBrowserE2EKit(options: {
   const presentationEvents: unknown[] = [];
   const workspaceCommands: unknown[] = [];
   const incomingMessages: BrowserServerMessage[] = [];
-  const outgoing: {
-    owner: number;
-    type: string;
-    surfaceId?: string | undefined;
-    frames?: boolean | undefined;
-    captureRegion?: true | undefined;
-  }[] = [];
+  /** Messages the app sent the Host: JSON by type, and each media-link subscribe as `media.subscribe`. */
+  const outgoing: { owner: number; type: string; surfaceId?: string | undefined }[] = [];
   let shell: ElectronAppWindow | null = null;
   let currentCase: NativeCaseId = artifacts.selected.values().next().value ?? "M01";
   let captured = 0;

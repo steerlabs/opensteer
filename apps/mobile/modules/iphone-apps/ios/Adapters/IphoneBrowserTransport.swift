@@ -69,7 +69,9 @@ public final class IphoneBrowserTransport: @unchecked Sendable {
     return Int64(clockDate.timeIntervalSince1970 * 1000) + Int64((DispatchTime.now().uptimeNanoseconds - clockTick) / 1_000_000)
   }
 
-  func adopt(_ welcome: [String: Any], socket: URLSessionWebSocketTask) throws {
+  /// `openMedia` opens the Host's `/internal/v1/media` with a ticket as Bearer.
+  func adopt(_ welcome: [String: Any], socket: URLSessionWebSocketTask,
+    openMedia: @escaping (String) -> URLSessionWebSocketTask?) throws {
     let date = try WireField.date(welcome, "serverTime")
     let heartbeat = try WireField.int(welcome, "heartbeatIntervalMs", range: 1_000...300_000)
     clockLock.lock(); clockDate = date; clockTick = DispatchTime.now().uptimeNanoseconds; clockLock.unlock()
@@ -77,7 +79,8 @@ public final class IphoneBrowserTransport: @unchecked Sendable {
     let adopted = try connection.adopt(welcome, sender: { [weak socket] message, completion in
       guard let socket else { completion(PhoneBrowserFailure.unavailable); return }
       socket.send(message, completionHandler: completion)
-    }, close: { [weak socket] in socket?.cancel(with: .goingAway, reason: nil) })
+    }, close: { [weak socket] in socket?.cancel(with: .goingAway, reason: nil) },
+      openMedia: { ticket in openMedia(ticket).map(IphoneMediaSocket.init) })
     lock.lock(); if self.socket === socket { stream = adopted }; lock.unlock()
   }
 
@@ -134,11 +137,54 @@ public final class IphoneBrowserTransport: @unchecked Sendable {
     offline(reason: "storage-unavailable")
   }
 
-  public func frameWriter(epoch: Int, channelId: String) throws -> any PhoneBrowserFrameWriter {
-    try connection.frameWriter(epoch: epoch, channelId: channelId)
+  public func resultWriter(epoch: Int, channelId: String) throws -> any PhoneBrowserResultWriter {
+    try connection.resultWriter(epoch: epoch, channelId: channelId)
   }
 
   public func allocationPermit(_ handle: String, epoch: Int) throws -> PhoneBrowserConnection.Permit {
     try connection.permit(handle, epoch: epoch)
+  }
+}
+
+/// The media uplink's URLSession WebSocket. It counts as open once the Host answers a ping, since
+/// the Host says nothing on a new uplink.
+final class IphoneMediaSocket: PhoneBrowserMediaSocket, @unchecked Sendable {
+  private let task: URLSessionWebSocketTask
+  private let lock = NSLock()
+  private var ended = false
+
+  init(_ task: URLSessionWebSocketTask) {
+    self.task = task
+    task.maximumMessageSize = 64 * 1_024
+  }
+
+  func start(opened: @escaping () -> Void, received: @escaping (Data) -> Void, closed: @escaping () -> Void) {
+    let end = { [self] in
+      lock.lock(); let first = !ended; ended = true; lock.unlock()
+      guard first else { return }
+      task.cancel(with: .goingAway, reason: nil)
+      closed()
+    }
+    task.resume()
+    task.sendPing { error in if error == nil { opened() } else { end() } }
+    func next() {
+      task.receive { result in
+        switch result {
+        case .success(.data(let record)): received(record); next()
+        case .success: next()
+        case .failure: end()
+        }
+      }
+    }
+    next()
+  }
+
+  func send(_ record: Data, completion: @escaping (Bool) -> Void) {
+    task.send(.data(record)) { completion($0 == nil) }
+  }
+
+  func close() {
+    lock.lock(); ended = true; lock.unlock()
+    task.cancel(with: .normalClosure, reason: nil)
   }
 }

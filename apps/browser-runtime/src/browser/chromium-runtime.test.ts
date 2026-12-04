@@ -68,7 +68,7 @@ import {
   waitForAsync,
 } from "./chromium.test-support.js";
 
-it("adopts a frozen Chromium document, streams it, and edits its unsent draft", async () => {
+it("adopts a frozen Chromium document, follows it, and edits its unsent draft", async () => {
   const launcher = new PlaywrightChromiumLauncher({
     chromiumSandbox: false,
     executablePath,
@@ -157,7 +157,6 @@ it("adopts a frozen Chromium document, streams it, and edits its unsent draft", 
   expect(await control("complete", 2)).toEqual(completed);
   const subscribe = JSON.stringify({ type: "stream.subscribe", surfaceId });
   await attached.handle(subscribe);
-  await waitFor(() => view.frames.length > 0);
   expect(await page.targetId()).toBe(target);
   const draft = async () =>
     evaluationValue(
@@ -721,12 +720,12 @@ describe("real Chromium runtime", () => {
     const z = await create("z");
     for (const surfaceId of [x, y.surfaceId, z.surfaceId])
       await controller.handle({ type: "stream.subscribe", surfaceId });
-    await waitFor(() =>
-      [x, y.surfaceId, z.surfaceId].every((id) =>
-        sink.frames.some((frame) => frame.header.surfaceId === id),
-      ),
-    );
-    timings.firstFramesMs = elapsed();
+    expect([x, y.surfaceId, z.surfaceId].map((id) => controller.sleepProtection(id))).toEqual([
+      "viewer",
+      "viewer",
+      "viewer",
+    ]);
+    timings.subscribedMs = elapsed();
     expect(ledger.active()?.surface.id).toBe(x);
     const sizesBefore = [x, y.surfaceId, z.surfaceId].map((id) => ledger.viewportOf(id));
     await controller.handle({
@@ -799,10 +798,9 @@ describe("real Chromium runtime", () => {
       surfaceId: y.surfaceId,
       pointer: { x: 0.15, y: 0.15 },
     });
-    expect(
-      sink.frames.findLast((frame) => frame.header.surfaceId === y.surfaceId)?.header
-        .geometryRevision,
-    ).toBe(pointer?.type === "browser.activity" ? pointer.geometryRevision : -1);
+    expect(ledger.binding(y.surfaceId)?.surface.geometryRevision).toBe(
+      pointer?.type === "browser.activity" ? pointer.geometryRevision : -1,
+    );
     const candidates: unknown[] = [];
     const candidateFor = async (
       mode: string,
@@ -1106,7 +1104,6 @@ describe("real Chromium runtime", () => {
           z,
           sizesBefore,
           selectedAfter: ledger.active()?.surface.id,
-          frames: sink.frames.map(({ header }) => header),
           activity: sink.messages.filter((message) => message.type === "browser.activity"),
           candidates,
           timings,
@@ -1122,89 +1119,6 @@ describe("real Chromium runtime", () => {
         2,
       ),
     );
-    for (const [name, id] of [
-      ["x", x],
-      ["y", y.surfaceId],
-      ["z", z.surfaceId],
-    ] as const) {
-      const frame = sink.frames.findLast((frame) => frame.header.surfaceId === id);
-      if (frame) await writeFile(join(directory, `targeted-${name}.jpg`), frame.data);
-    }
-    // The viewer already holds the inventories sent before this window, so a frame of
-    // a geometry they announced is in order whenever it lands.
-    const announcedBefore = sink.tabs.rows.get(y.surfaceId)?.geometryRevision ?? -1;
-    const order: { type: string; revision: number }[] = [];
-    let releaseList: (() => void) | undefined;
-    let blockList = false;
-    sink.sendServerImplementation = async (message) => {
-      if (message.type === "browser.tabs" && message.stream.op === "change") {
-        if (blockList) {
-          blockList = false;
-          await new Promise<void>((resolve) => {
-            releaseList = resolve;
-          });
-        }
-        order.push({
-          type: "inventory",
-          revision: sink.tabs.rows.get(y.surfaceId)?.geometryRevision ?? 0,
-        });
-      }
-    };
-    sink.sendFrameImplementation = async (frame) => {
-      if (frame.header.surfaceId === y.surfaceId)
-        order.push({ type: "frame", revision: frame.header.geometryRevision ?? 0 });
-    };
-    const framesBeforePaint = sink.frames.length;
-    await request(
-      "Runtime.evaluate",
-      { expression: "document.body.style.background = 'rgb(1, 2, 3)'; true", returnByValue: true },
-      y.cdpSession,
-    );
-    await waitFor(() =>
-      sink.frames.slice(framesBeforePaint).some((frame) => frame.header.surfaceId === y.surfaceId),
-    );
-    expect(order).toContainEqual({ type: "frame", revision: announcedBefore });
-    // Hold the next list only now: one held during the repaint would also hold its frame.
-    blockList = true;
-    const resizeFirst = request(
-      "Emulation.setDeviceMetricsOverride",
-      { width: 900, height: 700, deviceScaleFactor: 1, mobile: false },
-      y.cdpSession,
-    );
-    await waitFor(() => releaseList !== undefined);
-    const resizeSecond = controller.handle({
-      type: "viewport.set",
-      surfaceId: y.surfaceId,
-      width: 1280,
-      height: 800,
-    });
-    releaseList!();
-    await Promise.all([resizeFirst, resizeSecond]);
-    const beforeResize = sink.frames.length;
-    await request(
-      "Emulation.setDeviceMetricsOverride",
-      { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
-      y.cdpSession,
-    );
-    const resized = ledger.binding(y.surfaceId)!.surface.geometryRevision;
-    await waitFor(() =>
-      sink.frames
-        .slice(beforeResize)
-        .some(
-          (frame) =>
-            frame.header.surfaceId === y.surfaceId &&
-            frame.header.geometryRevision === resized &&
-            frame.header.viewportWidth === 1280,
-        ),
-    );
-    let announced = announcedBefore;
-    for (const event of order) {
-      if (event.type === "inventory") announced = event.revision;
-      else expect(event.revision).toBeLessThanOrEqual(announced);
-    }
-    await writeFile(join(directory, "geometry-order.json"), JSON.stringify(order, null, 2));
-    sink.sendServerImplementation = null;
-    sink.sendFrameImplementation = null;
     const stableInventory = ledger.inventoryRevision;
     await request(
       "Runtime.evaluate",
@@ -1671,8 +1585,7 @@ for (const type of ["mousedown", "mouseup", "mousemove"]) {
     expect(pointerLog.at(-1)).toEqual({ type: "mousemove", buttons: 0 });
 
     // The agent sizes the person's page in one Browser Harness run. The size
-    // outlives that run's CDP session: the person's reload and their frames
-    // still show it.
+    // outlives that run's CDP session: the person's reload still shows it.
     const viewerSize = async () =>
       (
         await person.cdp.send<{ result?: { value?: unknown } }>("Runtime.evaluate", {
@@ -1712,24 +1625,10 @@ for (const type of ["mousedown", "mouseup", "mousemove"]) {
     await person.cdp.send("Runtime.evaluate", {
       expression: "window.reloadMark = true",
     });
-    const framesBeforeReload = sink.frames.length;
     await controller.handle({ type: "navigation.reload" });
     await viewerLoaded(`${origin}/opener`);
     const sizeAfterAgentDetached = await viewerSize();
     expect(sizeAfterAgentDetached).toEqual(emulated);
-    await waitFor(() =>
-      sink.frames
-        .slice(framesBeforeReload)
-        .some((frame) => frame.header.surfaceId === person.surface.id),
-    );
-    const frameAfterReload = sink.frames
-      .slice(framesBeforeReload)
-      .filter((frame) => frame.header.surfaceId === person.surface.id)
-      .at(-1)?.header;
-    expect(frameAfterReload).toMatchObject({
-      viewportHeight: 768,
-      viewportWidth: 1024,
-    });
 
     // Legacy input brings an answering popup forward at its opener's size.
     const previousPopups = new Set(ledger.snapshot().map((surface) => surface.id));
@@ -1850,10 +1749,6 @@ for (const type of ["mousedown", "mouseup", "mousemove"]) {
             requested: emulated,
             harnessSaw: JSON.parse(emulating.stdout),
             viewerSizeAfterPersonReload: sizeAfterAgentDetached,
-            frameAfterReload: {
-              viewportWidth: frameAfterReload?.viewportWidth,
-              viewportHeight: frameAfterReload?.viewportHeight,
-            },
           },
           personPopup: {
             cameForward: true,
@@ -2420,7 +2315,7 @@ for (const type of ["mousedown", "mouseup", "mousemove"]) {
     });
     await pendingRequest.promise;
   });
-  it("navigates, streams, inputs, handles dialogs, tracks popups, and closes cleanly", async () => {
+  it("navigates, inputs, handles dialogs, tracks popups, and closes cleanly", async () => {
     const site = createServer((request, response) => {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       response.end(
@@ -2500,8 +2395,6 @@ for (const type of ["mousedown", "mouseup", "mousemove"]) {
 
     await controller.handle({ type: "navigation.go", url: origin });
     await waitFor(() => ledger.active()?.surface.title === "Runtime integration");
-    await waitFor(() => sink.frames.length > 0);
-    expect(sink.frames.at(-1)?.data.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
 
     const active = ledger.active();
     if (!active) throw new Error("Expected an active Chromium surface.");
@@ -2512,7 +2405,6 @@ for (const type of ["mousedown", "mouseup", "mousemove"]) {
       });
       return result.result?.value;
     };
-    const initialFrameId = sink.frames.at(-1)?.header.frameId ?? 0;
     await controller.handle({
       height: 650,
       surfaceId: active.surface.id,
@@ -2523,14 +2415,6 @@ for (const type of ["mousedown", "mouseup", "mousemove"]) {
       const viewport = await readViewport();
       return JSON.stringify(viewport) === JSON.stringify({ height: 650, width: 900 });
     });
-    await waitFor(() =>
-      sink.frames.some(
-        (frame) =>
-          frame.header.frameId > initialFrameId &&
-          frame.header.viewportHeight === 650 &&
-          frame.header.viewportWidth === 900,
-      ),
-    );
     // Restore the test's baseline through the same ordered human command so
     // the existing pointer assertions continue to exercise 800x600.
     await controller.handle({

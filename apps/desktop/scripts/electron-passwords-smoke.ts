@@ -569,7 +569,6 @@ async function harness(options: { profile?: string; personalLease?: boolean } = 
     replaceSiteCookies: (site, cookies, deadline) =>
       browser!.replaceSiteCookies(site, cookies, deadline),
     sink: {
-      sendFrame: async () => undefined,
       sendServer: async (message) => {
         messages.push(message);
         traffic.push(JSON.stringify({ direction: "runtime-to-host", message }));

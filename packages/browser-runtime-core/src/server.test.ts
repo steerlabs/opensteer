@@ -225,7 +225,6 @@ describe("BrowserRuntimeServer", () => {
       const attached = await attach(
         ticket,
         {
-          sendFrame: (frame) => sink.sendFrame(frame),
           sendServer: (message) => {
             messages.push(message);
             return sink.sendServer(message);

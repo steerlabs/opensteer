@@ -80,7 +80,7 @@ describe("LocalBrowserRuntimeBridge", () => {
       if (silent.size && request.headers["x-opensteer-browser-bridge-token"])
         (socket as unknown as { _socket: { pause(): void } })._socket.pause();
     });
-    const sink = { onClosed() {}, onFrame() {}, onServerMessage() {} };
+    const sink = { onClosed() {}, onServerMessage() {} };
     try {
       const taken = BrowserChannelIdSchema.parse(`bch_${randomUUID()}`);
       await f.bridge.attach(taken, "abc.def.ghi", sink);
@@ -106,7 +106,6 @@ describe("LocalBrowserRuntimeBridge", () => {
         await expect(
           f.bridge.attach(BrowserChannelIdSchema.parse(`bch_${randomUUID()}`), "abc.def.ghi", {
             onClosed() {},
-            onFrame() {},
             onServerMessage() {},
           }),
         ).resolves.toEqual({ type: "browser.attached" });
@@ -134,7 +133,6 @@ describe("LocalBrowserRuntimeBridge", () => {
     const operation = f.bridge
       .attach(BrowserChannelIdSchema.parse(`bch_${randomUUID()}`), "abc.def.ghi", {
         onClosed() {},
-        onFrame() {},
         onServerMessage() {},
       })
       .then((result) => {
@@ -168,7 +166,7 @@ describe("LocalBrowserRuntimeBridge", () => {
       socket.send(JSON.stringify({ type: "browser.error", error }));
       f.sockets.once("connection", (next) => next.close(1011, "runtime stopped"));
     });
-    const sink = { onClosed() {}, onFrame() {}, onServerMessage() {} };
+    const sink = { onClosed() {}, onServerMessage() {} };
     try {
       await expect(
         f.bridge.attach(BrowserChannelIdSchema.parse(`bch_${randomUUID()}`), "abc.def.ghi", sink),
@@ -198,7 +196,7 @@ describe("LocalBrowserRuntimeBridge", () => {
     }
   });
 
-  it("M5/S8: enforces raw ingress text and binary frame bounds before JSON parsing while accepting boundary frames", async () => {
+  it("M5/S8: enforces raw ingress text bounds before JSON parsing and refuses binary frames", async () => {
     const f = await fixture();
     const address = f.sockets.options.server!.address();
     if (!address || typeof address === "string") throw new Error("missing port");
@@ -207,7 +205,6 @@ describe("LocalBrowserRuntimeBridge", () => {
       runtimeId: "runtime_test",
       url: new URL(`http://127.0.0.1:${address.port}`),
       maxTextFrameBytes: 128,
-      maxBinaryFrameBytes: 256,
     });
     const keys = generateKeyPairSync("ed25519");
     bounded.setAttachPublicKeys([
@@ -218,7 +215,6 @@ describe("LocalBrowserRuntimeBridge", () => {
     ]);
     try {
       const receivedText: unknown[] = [];
-      const receivedBinary: Buffer[] = [];
       const textDelivered = Promise.withResolvers<unknown>();
       const closed = Promise.withResolvers<number>();
       let serverSocket: import("ws").WebSocket | undefined;
@@ -229,7 +225,6 @@ describe("LocalBrowserRuntimeBridge", () => {
       const ch = BrowserChannelIdSchema.parse(`bch_${randomUUID()}`);
       await bounded.attach(ch, "abc.def.ghi", {
         onClosed: (_id, code) => closed.resolve(code),
-        onFrame: (_id, frame) => receivedBinary.push(frame),
         onServerMessage: (_id, msg) => {
           receivedText.push(msg);
           textDelivered.resolve(msg);
@@ -257,9 +252,7 @@ describe("LocalBrowserRuntimeBridge", () => {
         parseSpy.mockRestore();
       }
 
-      // Valid small binary frame (<= 256 bytes) is accepted and delivered, then an oversized
-      // binary frame (> 256 bytes) closes the channel with 1007 before decode.
-      const binaryDelivered = Promise.withResolvers<Buffer>();
+      // Pictures travel over the media link: any binary frame on a browser channel closes it.
       const closedBinary = Promise.withResolvers<number>();
       let binSocket: import("ws").WebSocket | undefined;
       f.sockets.once("connection", (socket) => {
@@ -269,39 +262,11 @@ describe("LocalBrowserRuntimeBridge", () => {
       const ch2 = BrowserChannelIdSchema.parse(`bch_${randomUUID()}`);
       await bounded.attach(ch2, "abc.def.ghi", {
         onClosed: (_id, code) => closedBinary.resolve(code),
-        onFrame: (_id, frame) => {
-          receivedBinary.push(frame);
-          binaryDelivered.resolve(frame);
-        },
         onServerMessage: (_id, msg) => receivedText.push(msg),
       });
-      const headerJson = Buffer.from(
-        JSON.stringify({
-          encoding: "jpeg",
-          frameId: 1,
-          rasterHeight: 100,
-          rasterWidth: 100,
-          surfaceId: BrowserSurfaceIdSchema.parse(`surface_${randomUUID()}`),
-          viewportHeight: 100,
-          viewportWidth: 100,
-        }),
-        "utf8",
-      );
-      const headerLen = Buffer.alloc(4);
-      headerLen.writeUInt32BE(headerJson.byteLength, 0);
-      const okBinary = Buffer.concat([
-        headerLen,
-        headerJson,
-        Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
-      ]);
-      expect(okBinary.byteLength).toBeLessThanOrEqual(256);
-      binSocket!.send(okBinary, { binary: true });
-      expect((await binaryDelivered.promise).equals(okBinary)).toBe(true);
-      expect(receivedBinary).toHaveLength(1);
-
-      binSocket!.send(Buffer.alloc(257, 1), { binary: true });
+      binSocket!.send(Buffer.from([0xff, 0xd8, 0xff, 0xd9]), { binary: true });
       expect(await closedBinary.promise).toBe(1007);
-      expect(receivedBinary).toHaveLength(1);
+      expect(receivedText).toHaveLength(1);
     } finally {
       bounded.closeAll();
       await f.close();

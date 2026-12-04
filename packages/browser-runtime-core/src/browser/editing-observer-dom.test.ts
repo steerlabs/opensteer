@@ -355,12 +355,25 @@ it("refuses exact edits and commands under a context rotated within the same coa
     const bindingCountBeforeBurst = bindingCalls.length;
 
     // 1) Burst of own keystrokes via observer.input() coalesces publish into rAF (finishInput(false)).
+    // The burst shares one bracket: one begin before its first key, one finish once the page's
+    // lane has no more keys (the controller settles it then).
+    const bracketCalls = (name: string) =>
+      cdp.sent.filter(
+        (entry) =>
+          entry.method === "Runtime.evaluate" &&
+          String(entry.parameters?.expression).startsWith(`globalThis.editingOwner?.${name}(`),
+      ).length;
     for (const ch of ["a", "b"]) {
       await observer.input(async () => {
         field.value += ch;
         field.setSelectionRange(field.value.length, field.value.length);
       });
     }
+    expect([bracketCalls("beginInput"), bracketCalls("finishInput")]).toEqual([1, 0]);
+    expect(observer.inputOpen).toBe(true);
+    await observer.settleInput();
+    expect([bracketCalls("beginInput"), bracketCalls("finishInput")]).toEqual([1, 1]);
+    expect(observer.inputOpen).toBe(false);
     expect(field.value).toBe("helloab");
     expect(bindingCalls.length).toBe(bindingCountBeforeBurst);
 

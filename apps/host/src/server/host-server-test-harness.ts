@@ -1,6 +1,7 @@
 import { HarnessAuthenticationCoordinator } from "../identity/harness-authentication-coordinator.js";
 import { RealtimeHub } from "@opensteer/orchestration";
 import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
+import { MediaHub, mediaCloseCodes } from "../media/media-hub.js";
 import { ResourceRevisions } from "../runtime/personal-resource-revisions.js";
 import { unroutedShellControlStream } from "../shell/shell-control-stream.test-support.js";
 import type { HostServerDependencies } from "../server.js";
@@ -50,6 +51,19 @@ export function hostServerTestDependencies(
     computerApps: new ComputerAppHub({
       knownDefinitionIds: () => new Set(),
       onChanged: () => undefined,
+    }),
+    // A real hub with no browser behind it: a test that serves pictures passes its browser
+    // service's own (`browser.media`).
+    mediaHub: new MediaHub({
+      authorizeViewer: async () => ({
+        allowed: false,
+        code: mediaCloseCodes.accessEnded,
+        reason: "Browser session not found",
+      }),
+      startProducer: async () => {
+        throw new Error("This fixture has no browser");
+      },
+      stopProducer: async () => undefined,
     }),
     placeContext: {
       assertIncludable: async (input) => {

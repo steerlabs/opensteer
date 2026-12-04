@@ -138,13 +138,8 @@ vi.mock("@expo/ui/community/menu", () => ({
   MenuView: (props: { readonly children?: ReactNode }) => props.children,
 }));
 vi.mock("../computers/phone-display-native.js", () => ({
-  browserVideoBinary: () => false,
-  browserVideoFunctions: (instance: unknown) => instance,
   macWindowVideoSupported: () => true,
-  mediaPlaneBinary: () => false,
-  nativeBrowserVideoView: () => null,
   nativeMediaSurfaceView: () => null,
-  nativePictureView: () => null,
 }));
 vi.mock("../client/mobile-client.js", () => ({
   operationDetail: (_error: unknown, fallback: string) => fallback,

@@ -128,24 +128,21 @@ struct BrowserClip: Record {
   @Field var width: Double = 0
   @Field var height: Double = 0
 }
-struct BrowserCaptureDemand: Record {
+/// The Host's `media.start` for a live tab: its stream handle, picture budget and least generation.
+struct BrowserMediaStartInput: Record {
   @Field var epoch: Int = -1
   @Field var tabId: String = ""
-  @Field var channelId: String = ""
-  @Field var density: Double = 1
-  @Field var frames: Bool = false
-  @Field var frameWindow: Int = 1
-  @Field var maxFps: Int = 8
   @Field var sessionId: String = ""
   @Field var generation: Int = -1
+  @Field var channelId: String = ""
+  @Field var stream: Double = -1
+  @Field var maxLongSide: Int = 0
+  @Field var maxFps: Int = 0
+  @Field var minGeneration: Int?
 }
-struct BrowserAckInput: Record {
+struct BrowserMediaStopInput: Record {
   @Field var epoch: Int = -1
-  @Field var tabId: String = ""
-  @Field var channelId: String = ""
-  @Field var token: String = ""
-  @Field var sessionId: String = ""
-  @Field var generation: Int = -1
+  @Field var stream: Double = -1
 }
 struct BrowserUploadInput: Record {
   @Field var documentId: String = ""

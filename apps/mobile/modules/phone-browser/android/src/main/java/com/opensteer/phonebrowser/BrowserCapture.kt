@@ -9,86 +9,64 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
+/** Pictures of a tab's WebView: an agent's one-off capture, and the media producer's JPEGs. One at a time. */
 internal class BrowserCapture(private val pool: PhoneBrowserPool) {
   private val encoder = Executors.newSingleThreadExecutor()
-  private val credits = mutableMapOf<String, CaptureCredit>()
   private val busy = AtomicBoolean()
-  private var scheduled = false
-  private var active = true
-  private var turn = 0
-  private val tick = Runnable { scheduled = false; captureNext() }
 
-  fun demand(input: DemandRecord) {
-    val tab = pool.check(input)
-    PhoneBrowserNative.authority?.requireViewer(input.epoch, input.channelId, input.sessionId) ?: throw BrowserFailure("forbidden")
-    if (input.maxFps != 8 || input.frameWindow != null && input.frameWindow != 1) throw BrowserFailure("invalid-demand")
-    if (input.frames && PhoneBrowserNative.sink == null) throw BrowserFailure("unsupported-operation")
-    if (input.frames && pool.ledger.state(tab.id) != TabState.LIVE) throw BrowserFailure("target-suspended")
-    if (input.frames) {
-      val browser = tab.view ?: throw BrowserFailure("target-suspended")
-      CaptureRaster.size(browser.width.toDouble(),browser.height.toDouble(),tab.rendererGeometry.getOrNull(0) ?: browser.width.toDouble()/browser.scale,tab.rendererGeometry.getOrNull(1) ?: browser.height.toDouble()/browser.scale,input.density,true)
-    }
-    credits.getOrPut(tab.id) { CaptureCredit() }.demand(input.channelId, input.density, input.frames)
-    schedule()
-  }
-  fun ack(input: AckRecord) {
-    pool.check(input)
-    PhoneBrowserNative.authority?.requireViewer(input.epoch, input.channelId, input.sessionId) ?: throw BrowserFailure("forbidden")
-    PhoneBrowserNative.authority?.acknowledge(input.epoch, input.channelId, input.token) ?: throw BrowserFailure("forbidden")
-    (credits[input.tabId] ?: throw BrowserFailure("stale-frame")).ack(input.channelId, input.token)
-    schedule()
-  }
-  fun completed(artifact: PhoneBrowserArtifact) {
-    pool.main.post {
-      if (pool.gate.epoch == artifact.epoch) {
-        try { credits[artifact.tabId]?.ack(artifact.channelId, artifact.token ?: return@post) } catch (_: BrowserFailure) { }
-        schedule()
-      }
-    }
-  }
-  private fun schedule() {
-    if (!active || scheduled || busy.get() || credits.values.none { it.density() != null }) return
-    scheduled = true
-    pool.main.postDelayed(tick, 125)
-  }
-  private fun captureNext() {
-    if (!active || busy.get()) return
-    val candidates = credits.keys.filter { id -> credits[id]?.density() != null && pool.tabs[id]?.let { pool.ledger.state(id) == TabState.LIVE && it.document.isDone && !it.document.isCompletedExceptionally && it.documentId != null } == true }
-    if (candidates.isEmpty()) return
-    val id = candidates[turn++ % candidates.size]
-    val tab = pool.tabs.getValue(id)
-    val credit = credits.getValue(id)
-    val channel = credit.channel() ?: return
-    if (PhoneBrowserNative.authority?.frameWritable(pool.gate.epoch, channel) != true) { schedule(); return }
-    if (PhoneBrowserNative.sink == null) { credit.demand(channel, 1.0, false); schedule(); return }
-    val token = UUID.randomUUID().toString()
-    val density = credit.density() ?: return
-    credit.issue(channel, token)
-    val epoch = pool.gate.epoch
-    encode(tab, epoch, channel, null, token, "jpeg", 0.75, density, null, cssRaster = true).whenComplete { _, error ->
-      pool.main.post {
-        if (error != null && pool.gate.epoch == epoch) {
-          if (error is BrowserFailure && error.reason in setOf("stale-geometry", "capture-busy")) {
-            try { credit.ack(channel, token) } catch (_: BrowserFailure) { }
-          } else credit.demand(channel, 1.0, false)
-        }
-        schedule()
-      }
-    }
-  }
+  val idle: Boolean get() = !busy.get()
+
   fun once(input: CaptureRecord): String {
     val future = pool.ui(input.epoch) {
       val tab = pool.check(input, true, true)
       if (input.format !in setOf("jpeg", "png") || input.quality != null && (!input.quality!!.isFinite() || input.quality!! !in 0.0..100.0)) throw BrowserFailure("unsupported-operation")
       PhoneBrowserNative.authority?.requireAttachment(input.epoch, input.attachmentId, input.sessionId, input.tabId) ?: throw BrowserFailure("forbidden")
       PhoneBrowserNative.authority?.requireViewer(input.epoch, input.channelId, input.sessionId, true) ?: throw BrowserFailure("forbidden")
-      if (PhoneBrowserNative.authority?.frameWritable(input.epoch, input.channelId) != true) throw BrowserFailure("capture-busy")
-      encode(tab, input.epoch, input.channelId, input.requestId, null, input.format, (input.quality ?: 80.0) / 100.0, 1.0, input.clip, input.attachmentId)
+      if (PhoneBrowserNative.authority?.captureWritable(input.epoch, input.channelId) != true) throw BrowserFailure("capture-busy")
+      encode(tab, input.epoch, input.channelId, input.requestId, input.format, (input.quality ?: 80.0) / 100.0, input.clip, input.attachmentId)
     }
     return try { pool.await(future) } catch (error: Throwable) { future.completeExceptionally(error); throw error }
   }
-  private fun encode(tab: NativeTab, epoch: Int, channel: String, request: String?, token: String?, format: String, quality: Double, density: Double, clip: ClipRecord?, attachment: String? = null, cssRaster: Boolean = false): CompletableFuture<String> {
-    if (!active || !busy.compareAndSet(false, true)) throw BrowserFailure("capture-busy")
+
+  /**
+   * The media producer's picture of a live tab, on the main thread: the WebView drawn no larger than
+   * `longSide`, JPEG-encoded off it. `done` hears null when it cannot be taken or no longer holds.
+   */
+  fun media(tab: NativeTab, longSide: Int, done: (MediaProducerPicture?) -> Unit) {
+    val browser = tab.view
+    val document = tab.documentId
+    if (!pool.isForeground || browser == null || document == null || pool.ledger.state(tab.id) != TabState.LIVE ||
+      !tab.document.isDone || tab.document.isCompletedExceptionally || browser.width <= 0 || browser.height <= 0 || !busy.compareAndSet(false, true)) return done(null)
+    val geometryRevision = tab.geometryRevision
+    val generation = tab.generation
+    val cssWidth = tab.rendererGeometry.getOrNull(0) ?: (browser.width / browser.scale.toDouble().coerceAtLeast(0.01))
+    val cssHeight = tab.rendererGeometry.getOrNull(1) ?: (browser.height / browser.scale.toDouble().coerceAtLeast(0.01))
+    val shrink = minOf(1.0, longSide.toDouble() / maxOf(browser.width, browser.height))
+    val width = (browser.width * shrink).roundToInt().coerceIn(1, MediaProducer.MAX_DIMENSION)
+    val height = (browser.height * shrink).roundToInt().coerceIn(1, MediaProducer.MAX_DIMENSION)
+    val bitmap = try {
+      Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bitmap ->
+        val canvas = Canvas(bitmap)
+        canvas.scale(width.toFloat() / browser.width, height.toFloat() / browser.height)
+        browser.draw(canvas)
+      }
+    } catch (_: Throwable) { busy.set(false); return done(null) }
+    val geometry = MediaProducerGeometry.of(cssWidth.roundToInt().coerceAtLeast(1), cssHeight.roundToInt().coerceAtLeast(1),
+      width, height, browser.width / cssWidth.coerceAtLeast(0.01), geometryRevision)
+    encoder.execute {
+      val jpeg = try {
+        ByteArrayOutputStream().use { output -> if (bitmap.compress(Bitmap.CompressFormat.JPEG, 75, output)) output.toByteArray() else null }
+      } catch (_: Throwable) { null } finally { bitmap.recycle() }
+      pool.main.post {
+        busy.set(false)
+        val current = tab.live && tab.generation == generation && tab.documentId == document && tab.geometryRevision == geometryRevision
+        done(if (jpeg != null && jpeg.size <= MediaProducer.MAX_JPEG_BYTES && current) MediaProducerPicture(jpeg, geometry) else null)
+      }
+    }
+  }
+
+  private fun encode(tab: NativeTab, epoch: Int, channel: String, request: String, format: String, quality: Double, clip: ClipRecord?, attachment: String): CompletableFuture<String> {
+    if (!busy.compareAndSet(false, true)) throw BrowserFailure("capture-busy")
     val result = CompletableFuture<String>()
     try {
       val sink = PhoneBrowserNative.sink ?: throw BrowserFailure("unsupported-operation")
@@ -105,8 +83,8 @@ internal class BrowserCapture(private val pool: PhoneBrowserPool) {
       val y = (clip?.y ?: 0.0) * cssScale
       val width = (clip?.width?.times(cssScale) ?: browser.width.toDouble())
       val height = (clip?.height?.times(cssScale) ?: browser.height.toDouble())
-      if (listOf(x,y,width,height,density).any { !it.isFinite() } || x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > browser.width + 0.01 || y + height > browser.height + 0.01) throw BrowserFailure("invalid-viewport")
-      val raster = CaptureRaster.size(width,height,geometrySnapshot.width,geometrySnapshot.height,density,cssRaster)
+      if (listOf(x,y,width,height).any { !it.isFinite() } || x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > browser.width + 0.01 || y + height > browser.height + 0.01) throw BrowserFailure("invalid-viewport")
+      val raster = CaptureRaster.size(width,height)
       val rasterWidth = raster.first
       val rasterHeight = raster.second
       val bitmap = Bitmap.createBitmap(rasterWidth, rasterHeight, Bitmap.Config.ARGB_8888)
@@ -128,26 +106,20 @@ internal class BrowserCapture(private val pool: PhoneBrowserPool) {
           if (result.isDone) throw BrowserFailure("timeout")
           pool.gate.check(epoch)
           if (tab.documentId != document || tab.geometryRevision != geometry || tab.generation != generation) throw BrowserFailure("stale-geometry")
-          if (attachment != null) PhoneBrowserNative.authority?.requireAttachment(epoch,attachment,tab.sessionId,tab.id) ?: throw BrowserFailure("forbidden")
+          PhoneBrowserNative.authority?.requireAttachment(epoch,attachment,tab.sessionId,tab.id) ?: throw BrowserFailure("forbidden")
           pool.ui(epoch) {
             if (!tab.live || tab.documentId != document || tab.geometryRevision != geometry) throw BrowserFailure("stale-geometry")
-            val versions = tab.frameRevisions.getOrPut(channel) { mutableListOf() }
-            versions.add(revision); while (versions.size > 2) versions.removeAt(0)
           }
-          sink.deliver(PhoneBrowserArtifact(reference, epoch, tab.sessionId, tab.id, generation, document, geometry, revision, rasterWidth, rasterHeight, "image/$format", geometrySnapshot, bytes, channel, request, attachment, token,
+          sink.deliver(PhoneBrowserArtifact(reference, epoch, tab.sessionId, tab.id, generation, document, geometry, revision, rasterWidth, rasterHeight, "image/$format", geometrySnapshot, bytes, channel, request, attachment,
             { pool.gate.epoch == epoch && tab.live && tab.generation == generation && tab.documentId == document && tab.geometryRevision == geometry }))
           pool.gate.check(epoch)
           result.complete(reference)
         } catch (error: Throwable) { result.completeExceptionally(error) }
-        finally { bitmap.recycle(); busy.set(false); pool.main.post { schedule() } }
+        finally { bitmap.recycle(); busy.set(false) }
       }
     } catch (error: Throwable) { busy.set(false); result.completeExceptionally(error) }
     return result
   }
-  fun invalidate(tab: NativeTab) { credits[tab.id]?.invalidate() }
-  fun committed() { schedule() }
-  fun retire(tab: NativeTab) { credits.remove(tab.id)?.stop() }
-  fun stop() { active = false; pool.main.removeCallbacks(tick); scheduled = false; credits.values.forEach { it.stop() }; credits.clear() }
-  fun foreground(value: Boolean) { if (!value) stop() else { active = true; schedule() } }
-  fun close() { stop(); encoder.shutdownNow() }
+
+  fun close() { encoder.shutdownNow() }
 }

@@ -41,7 +41,6 @@ class RuntimeConnection extends EventEmitter implements BrowserRuntimeConnection
     this.attachment = Promise.resolve()
       .then(() =>
         runtime.attach(ticket, {
-          sendFrame: async () => {},
           sendServer: async (message) => {
             RuntimeConnection.received.push(message);
             if (this.readyState === 1)
@@ -164,7 +163,6 @@ integration("the Host's shadow comparison of catalog and runtime", () => {
                 placementKey: "shadow-test",
                 cdpBoundary: true,
                 sharedControl: true,
-                targetControl: true,
                 stateImport: true,
                 surfaceState: 1,
                 tabRestoreVersion: true,

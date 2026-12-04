@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 
 /**
- * A picture of a tab that passed through the Home for another reason: a frame a viewer was
- * sent, or what an agent looked at. It is kept as it arrived, never copied or re-encoded until
- * someone asks for its still.
+ * A picture of a tab that passed through the Home for another reason: the poster a media stream
+ * sends for its viewers, or what an agent looked at. It is kept as it arrived, never copied or
+ * re-encoded until someone asks for its still.
  */
 export type TabPictureSource =
-  | { readonly kind: "frame"; readonly data: Uint8Array }
+  | { readonly kind: "poster"; readonly data: Uint8Array }
   | { readonly kind: "capture"; readonly base64: string };
 
 /** A tab's still as the person's own app reads it: small, and named so it is fetched once. */
@@ -39,7 +39,7 @@ const keptBytes = 24 * 1024 * 1024;
  * Nothing is captured for it and no tab is woken or marked used by it: a tab nobody has
  * watched and no agent has looked at has no still. A picture belongs to one document, so a tab
  * that navigates loses its still until it is seen again; a closed tab's is dropped. Keeping a
- * picture is a Map write on the frame path and no more.
+ * picture is a Map write on the poster path and no more.
  */
 export class TabStills {
   readonly #entries = new Map<string, Entry>();
@@ -48,7 +48,7 @@ export class TabStills {
   #count = 0;
 
   keep(tabId: string, documentId: string, source: TabPictureSource): void {
-    const bytes = source.kind === "frame" ? source.data.byteLength : source.base64.length;
+    const bytes = source.kind === "poster" ? source.data.byteLength : source.base64.length;
     if (bytes > keptBytes) return;
     this.#forget(tabId);
     this.#count += 1;
@@ -97,7 +97,7 @@ export class TabStills {
 
 async function encode(entry: Entry): Promise<TabStill> {
   const input =
-    entry.source.kind === "frame"
+    entry.source.kind === "poster"
       ? Buffer.from(
           entry.source.data.buffer,
           entry.source.data.byteOffset,

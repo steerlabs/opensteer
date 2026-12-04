@@ -3,25 +3,20 @@ import { registerRootComponent } from "expo";
 import * as SplashScreen from "expo-splash-screen";
 import { useEffect, useRef, useState, type ComponentRef, type RefObject } from "react";
 import { AppState, Dimensions, Platform, Text, View } from "react-native";
-import type { BrowserFrameStore, BrowserFrameView } from "@opensteer/client/host";
-import { BrowserSurfaceIdSchema } from "@opensteer/protocol";
-import { useNativeBrowserPicture } from "../../../../src/browser/native-browser-picture.js";
 import { decodeDisplayFrame } from "../../../../src/computers/phone-display.js";
 import {
   decoderFunctions,
   NativeDisplay,
-  nativePictureView,
   phoneDisplayBinary,
   type DisplayFrameMetadata,
   type NativeDecoder,
 } from "../../../../src/computers/phone-display-native.js";
 
-// A Metro entry for a Release build of the real app binary. The native module,
-// picture hook and frame hand-off are production code; only the frame store and
-// the coordinator that screenshots the simulator are fixtures.
+// A Metro entry for a Release build of the real app binary. The native module and
+// frame hand-off are production code; only the coordinator that screenshots the
+// simulator is a fixture.
 void SplashScreen.hideAsync().catch(() => undefined);
 const coordinator = `http://${Platform.OS === "android" ? "10.0.2.2" : "127.0.0.1"}:18766`;
-const backdrop: Color = [128, 128, 128];
 type Color = readonly [number, number, number];
 type Rect = { x: number; y: number; width: number; height: number };
 type Probe = { x: number; y: number; color: Color; label: string };
@@ -61,56 +56,13 @@ function accessUnits(bytes: Uint8Array): Uint8Array[] {
   }
   return starts.map((start, i) => bytes.subarray(start, starts[i + 1] ?? bytes.length));
 }
-/** The bytes behind a header in one buffer, as the browser watch hands them over. */
+/** The bytes behind a header in one buffer, as a display socket hands them over. */
 function offsetBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
   const prefix = 7;
   const buffer = new ArrayBuffer(prefix + bytes.byteLength + 5);
   new Uint8Array(buffer).fill(0xee);
   new Uint8Array(buffer, prefix, bytes.byteLength).set(bytes);
   return new Uint8Array(buffer, prefix, bytes.byteLength);
-}
-
-class FixtureFrames implements BrowserFrameStore {
-  private readonly frames = new Map<string, BrowserFrameView>();
-  private readonly listeners = new Set<{ tab: string | undefined; listener: () => void }>();
-  get = (_session: string, tab?: string) => this.frames.get(tab ?? "") ?? null;
-  subscribe = (_session: string, listener: () => void, tab?: string) => {
-    const entry = { tab, listener };
-    this.listeners.add(entry);
-    return () => void this.listeners.delete(entry);
-  };
-  put(tab: string, frame: BrowserFrameView) {
-    this.frames.set(tab, frame);
-    for (const entry of this.listeners)
-      if (entry.tab === undefined || entry.tab === tab) entry.listener();
-  }
-}
-
-const tabs = [
-  BrowserSurfaceIdSchema.parse("fixture-tab-one"),
-  BrowserSurfaceIdSchema.parse("fixture-tab-two"),
-] as const;
-let frameId = 0;
-function browserFrame(
-  tab: (typeof tabs)[number],
-  bytes: Uint8Array,
-  width: number,
-  height: number,
-  revision: number,
-): BrowserFrameView {
-  return {
-    data: offsetBytes(bytes),
-    header: {
-      encoding: "jpeg",
-      frameId: ++frameId,
-      geometryRevision: revision,
-      rasterWidth: width,
-      rasterHeight: height,
-      surfaceId: tab,
-      viewportWidth: width * 10,
-      viewportHeight: height * 10,
-    },
-  };
 }
 
 /** Aspect-fit, centred: computed here independently of the native layout it checks. */
@@ -127,21 +79,6 @@ const at = (rect: Rect, fx: number, fy: number) => ({
   x: rect.x + rect.width * fx,
   y: rect.y + rect.height * fy,
 });
-function redBlue(rect: Rect): Probe[] {
-  return [
-    { ...at(rect, 0.25, 0.5), color: [255, 0, 0], label: "red left half" },
-    { ...at(rect, 0.75, 0.5), color: [0, 0, 255], label: "blue right half" },
-  ];
-}
-function greenYellow(rect: Rect): Probe[] {
-  return [
-    { ...at(rect, 0.5, 0.25), color: [0, 255, 0], label: "green top half" },
-    { ...at(rect, 0.5, 0.75), color: [255, 255, 0], label: "yellow bottom half" },
-  ];
-}
-const blank = (probes: Probe[]): Probe[] =>
-  probes.map((probe) => ({ ...probe, color: backdrop, label: `${probe.label} cleared` }));
-
 type Waiter<T> = { test: (value: T) => boolean; resolve: (value: T) => void };
 function deferredStream<T>() {
   const seen: T[] = [];
@@ -175,83 +112,19 @@ function deferredStream<T>() {
   };
 }
 
-function BrowserPicture(props: {
-  frames: FixtureFrames;
-  tab: string;
-  visible: boolean;
-  settle: (delivery: BrowserFrameView) => void;
-  drawn: (delivery: BrowserFrameView | null) => void;
-  cleared: (generation: number) => void;
-}) {
-  const [Picture] = useState(nativePictureView);
-  const picture = useNativeBrowserPicture({
-    enabled: Picture !== null,
-    visible: props.visible,
-    frames: props.frames,
-    sessionId: "fixture-session",
-    tabId: props.tab,
-    settle: props.settle,
-  });
-  const report = props.drawn;
-  useEffect(() => report(picture.drawn), [picture.drawn, report]);
-  if (Picture === null) return <Text>no picture view</Text>;
-  return (
-    <Picture
-      ref={picture.view}
-      onCleared={(event) => {
-        props.cleared(event.nativeEvent.generation);
-        picture.cleared(event);
-      }}
-      style={{ flex: 1 }}
-    />
-  );
-}
-
 function Journey() {
-  const frames = useRef(new FixtureFrames()).current;
-  const [box, setBox] = useState({ width: 300, height: 200 });
-  const [visible, setVisible] = useState(true);
-  const [tab, setTab] = useState<(typeof tabs)[number]>(tabs[0]);
-  const [pictureMounted, setPictureMounted] = useState(true);
   const [videoMounted, setVideoMounted] = useState(false);
   const [status, setStatus] = useState("starting");
-  const pictureBox = useRef<ComponentRef<typeof View>>(null);
   const videoBox = useRef<ComponentRef<typeof View>>(null);
   const decoder = useRef<NativeDecoder | null>(null);
-  const drawn = useRef(deferredStream<BrowserFrameView | null>()).current;
-  const cleared = useRef(deferredStream<number>()).current;
-  const settled = useRef(new Map<number, number>()).current;
   const ready = useRef(deferredStream<{ epoch: string; width: number; height: number }>()).current;
   const keyframes = useRef(deferredStream<string>()).current;
-  const settle = useRef((delivery: BrowserFrameView) => {
-    settled.set(delivery.header.frameId, (settled.get(delivery.header.frameId) ?? 0) + 1);
-    log("settled", { frameId: delivery.header.frameId });
-  }).current;
-  const reportDrawn = useRef((delivery: BrowserFrameView | null) => {
-    log(
-      "drawn",
-      delivery && {
-        frameId: delivery.header.frameId,
-        raster: [delivery.header.rasterWidth, delivery.header.rasterHeight],
-      },
-    );
-    drawn.push(delivery);
-  }).current;
-  const reportCleared = useRef((generation: number) => {
-    log("cleared", { generation });
-    cleared.push(generation);
-  }).current;
-
   useEffect(() => {
     const measure = (view: RefObject<ComponentRef<typeof View> | null>) =>
       new Promise<Rect>((resolve, reject) => {
         if (view.current === null) return reject(new Error("view not mounted"));
         view.current.measureInWindow((x, y, width, height) => resolve({ x, y, width, height }));
       });
-    const settledLayout = () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      );
     const check = async (
       step: string,
       probes: Probe[],
@@ -301,134 +174,6 @@ function Journey() {
     const expect = async (step: string, condition: boolean, details: unknown = {}) => {
       await post("/assert", { step, passed: condition, details });
     };
-    const drawnFrame = (frame: BrowserFrameView | null, what: string) =>
-      drawn.next((value) => value === frame, what, 4_000, true);
-
-    const pictures = async () => {
-      await expect("binary declares presentation version", phoneDisplayBinary());
-      await expect("named picture view resolves", nativePictureView() !== null);
-      const [redBlueJpeg, greenYellowJpeg] = await Promise.all([
-        fixture("red-blue-64x48.jpg"),
-        fixture("green-yellow-48x64.jpg"),
-      ]);
-
-      // First picture, handed over as a Uint8Array whose byteOffset is not zero.
-      const first = browserFrame(tabs[0], redBlueJpeg, 64, 48, 1);
-      await expect(
-        "frame bytes start past the buffer start",
-        (first.data as Uint8Array).byteOffset > 0,
-        { byteOffset: (first.data as Uint8Array).byteOffset },
-      );
-      frames.put(tabs[0], first);
-      await drawnFrame(first, "first picture drawn");
-      await expect(
-        "drawn picture settled once when drawn",
-        settled.get(first.header.frameId) === 1,
-      );
-      let area = await measure(pictureBox);
-      const firstRect = fit(area, 64, 48);
-      await check("picture-first", [
-        ...redBlue(firstRect),
-        { x: area.x + 3, y: area.y + area.height / 2, color: backdrop, label: "letterbox" },
-      ]);
-
-      // A burst across new geometry: the queue keeps one decode and the newest waiting.
-      const burst = [
-        browserFrame(tabs[0], greenYellowJpeg, 48, 64, 2),
-        browserFrame(tabs[0], redBlueJpeg, 64, 48, 3),
-        browserFrame(tabs[0], greenYellowJpeg, 48, 64, 4),
-      ] as const;
-      const before = drawn.seen.length;
-      for (const frame of burst) frames.put(tabs[0], frame);
-      await drawnFrame(burst[2], "newest burst picture drawn");
-      const during = drawn.seen.slice(before).filter((value) => value !== null);
-      // An intermediate picture may be drawn only if it truly reached the screen; the last drawn must be the newest.
-      await expect("burst ends on newest geometry", during.at(-1) === burst[2], {
-        drawn: during.map((value) => value?.header.frameId),
-      });
-      await expect(
-        "burst settled every delivery exactly once",
-        burst.every((frame) => settled.get(frame.header.frameId) === 1),
-        { settled: Object.fromEntries(settled) },
-      );
-      await expect(
-        "input header is the drawn raster",
-        during.at(-1)?.header.rasterWidth === 48 && during.at(-1)?.header.rasterHeight === 64,
-      );
-      await check("picture-new-geometry", greenYellow(fit(area, 48, 64)));
-
-      // The view's own size changes; the shown picture re-lays out without a new delivery.
-      setBox({ width: 200, height: 300 });
-      await settledLayout();
-      area = await measure(pictureBox);
-      await expect(
-        "box resized",
-        Math.round(area.width) === 200 && Math.round(area.height) === 300,
-        area,
-      );
-      await check("picture-view-resized", greenYellow(fit(area, 48, 64)));
-
-      // Hidden: pixels and the input picture go together; deliveries return at once.
-      const shownProbes = greenYellow(fit(area, 48, 64));
-      setVisible(false);
-      await drawnFrame(null, "drawn cleared on hide");
-      await check("picture-hidden", blank(shownProbes));
-      const hiddenFrame = browserFrame(tabs[0], redBlueJpeg, 64, 48, 5);
-      frames.put(tabs[0], hiddenFrame);
-      await expect(
-        "hidden delivery returned at once",
-        settled.get(hiddenFrame.header.frameId) === 1,
-      );
-      setVisible(true);
-      await settledLayout();
-      await check(
-        "picture-shown-again-waits-for-a-new-delivery",
-        [...shownProbes, ...redBlue(fit(area, 64, 48))],
-        { never: true, ms: 800 },
-      );
-      const afterShow = browserFrame(tabs[0], redBlueJpeg, 64, 48, 6);
-      frames.put(tabs[0], afterShow);
-      await drawnFrame(afterShow, "picture after showing again");
-      await check("picture-shown-again", redBlue(fit(area, 64, 48)));
-
-      // Another tab: the old tab's pixels go before anything aims at the new one.
-      setTab(tabs[1]);
-      await drawnFrame(null, "drawn cleared on tab change");
-      await check("picture-tab-changed", blank(redBlue(fit(area, 64, 48))));
-      const otherTab = browserFrame(tabs[1], greenYellowJpeg, 48, 64, 1);
-      frames.put(tabs[1], otherTab);
-      await drawnFrame(otherTab, "other tab picture drawn");
-      await check("picture-other-tab", greenYellow(fit(area, 48, 64)));
-
-      // Background: the view clears itself and tells JavaScript, which stops aiming at it.
-      const clearedBefore = cleared.seen.length;
-      await background("picture-left-foreground", greenYellow(fit(area, 48, 64)));
-      // The event may already have arrived while another app was in front.
-      if (cleared.seen.length === clearedBefore)
-        await cleared
-          .next(() => true, "native cleared event after background", 6_000)
-          .catch(() => undefined);
-      await expect("native cleared on background", cleared.seen.length > clearedBefore, {
-        cleared: cleared.seen,
-      });
-      await drawnFrame(null, "drawn cleared on background");
-      await check("picture-after-background", blank(greenYellow(fit(area, 48, 64))));
-      const afterBackground = browserFrame(tabs[1], redBlueJpeg, 64, 48, 2);
-      frames.put(tabs[1], afterBackground);
-      await drawnFrame(afterBackground, "picture after returning to foreground");
-      await check("picture-after-foreground", redBlue(fit(area, 64, 48)));
-
-      // Unmount: every delivery this view took is returned exactly once.
-      setPictureMounted(false);
-      await settledLayout();
-      const counts = [...settled.values()];
-      await expect(
-        "every delivery settled exactly once",
-        counts.length === frameId && counts.every((count) => count === 1),
-        { frameId, settled: Object.fromEntries(settled) },
-      );
-    };
-
     const video = async () => {
       setVideoMounted(true);
       await keyframes.next(() => true, "keyframe request when the display joins the window");
@@ -648,7 +393,6 @@ function Journey() {
     void (async () => {
       try {
         await post("/start", { platform: Platform.OS, version: Platform.Version });
-        await pictures();
         await video();
         setStatus("done");
         await post("/done", { failed: false });
@@ -673,18 +417,6 @@ function Journey() {
         gap: 24,
       }}
     >
-      <View ref={pictureBox} collapsable={false} style={{ ...box, backgroundColor: "#808080" }}>
-        {pictureMounted ? (
-          <BrowserPicture
-            frames={frames}
-            tab={tab}
-            visible={visible}
-            settle={settle}
-            drawn={reportDrawn}
-            cleared={reportCleared}
-          />
-        ) : null}
-      </View>
       <View
         ref={videoBox}
         collapsable={false}

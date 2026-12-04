@@ -121,6 +121,9 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "thread-closed": "This task is closed.",
   "draft-unverified": "The draft may have changed or been discarded. Edit to recover your message.",
   "browser-session-closed": "This tab is closed.",
+  "browser-tab-closed": "This tab is closed.",
+  // Only a page that took no input at all for minutes fills its lane: the rest is delivered.
+  "browser-input-overload": "The page isn't responding.",
   "browser-capture-limit": "Too many pages are being watched.",
   "browser-input-owner-conflict": "Someone else is using this page.",
   "personal-remote-access-off": "Turn on Remote access to add a computer.",
@@ -254,8 +257,6 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
     case "unconfirmed":
       return result(`Couldn't confirm ${issue.happened ?? "this change"}.`, "check");
     case "rejected": {
-      if (issue.reason === "browser-typing-overload")
-        return result("Typing stopped. Some of it may not have arrived: check the text.");
       const reason = rejectionDetail(issue.reason);
       return result(
         reason

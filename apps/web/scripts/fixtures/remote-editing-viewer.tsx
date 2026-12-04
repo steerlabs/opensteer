@@ -17,6 +17,11 @@ import {
 } from "@opensteer/protocol";
 import { editingClipboardPartCount } from "@opensteer/protocol/editing";
 import { BrowserViewport } from "../../src/components/browser/browser-viewport.js";
+import {
+  browserPictureSource,
+  registerBrowserPictureSource,
+} from "../../src/components/browser/browser-picture.js";
+import { mockPictureSource } from "../../src/components/browser/mock-picture-source.js";
 import { viewerEditingPlatform } from "../../src/components/remote-editing/remote-editing-proxy.js";
 import { desktopBridge } from "../../src/desktop/desktop-bridge.js";
 import {
@@ -143,7 +148,11 @@ if (mode === "host") {
     if (pageTab) await host.activateTab(pageTab.tabId);
   }
   client = host;
-} else client = new MockHostClient({ latencyMs: 0 });
+} else {
+  const mock = new MockHostClient({ latencyMs: 0 });
+  registerBrowserPictureSource(mock, mockPictureSource(mock));
+  client = mock;
+}
 const session = client
   .getSnapshot()
   .browserSessions.find(
@@ -243,6 +252,8 @@ const field = (sensitive = false) =>
   });
 if (mode === "mock") field();
 const release = client.retainBrowserViewer(session.id, surfaceId);
+const pictureSource = browserPictureSource(client);
+let presented = false;
 const root = createRoot(document.getElementById("root")!);
 const render = () =>
   root.render(
@@ -256,10 +267,9 @@ const render = () =>
           "synchronized"
       }
       occluded={false}
-      // As BrowserView does: each picture shown is the credit for the next.
-      onFramePresented={(frame) => {
-        const token = frame.header.watchToken;
-        if (token) client.acceptBrowserWatchFrame(session.id, token, surfaceId);
+      pictureSource={pictureSource}
+      onFramePresented={() => {
+        presented = true;
       }}
       onOpenLink={(url) => {
         void client.openTab({ kind: "page", url, guest: true }).then(() => openedLinks.push(url));
@@ -361,7 +371,7 @@ const api: RemoteEditingJourneyApi = {
   edit: (edit) => target.send({ kind: "edit", edit }),
   openedLinks: () => openedLinks,
   ready: () =>
-    !!frames.get(session.id, surfaceId) &&
+    presented &&
     (query.has("baseline") && query.get("viewer") !== "2"
       ? !target.get().negotiated
       : target.get().negotiated),

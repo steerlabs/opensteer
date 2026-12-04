@@ -330,7 +330,7 @@ export function sendToTab(
       else reject(refusal instanceof Error ? refusal : new Error("The tab is unavailable."));
     };
     try {
-      release = hostClient.retainBrowserViewer(sessionId, tabId, { captureRegion: true });
+      release = hostClient.retainBrowserViewer(sessionId, tabId);
     } catch (error) {
       reject(error instanceof Error ? error : new Error(String(error)));
       return;

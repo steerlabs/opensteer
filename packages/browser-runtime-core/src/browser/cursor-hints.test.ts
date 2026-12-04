@@ -75,16 +75,32 @@ it("normalizes Electron names without exporting custom cursor data", () => {
   expect(normalizeElectronCursor("toString")).toBe("default");
 });
 
-it("refuses a refresh for a point that has not reached the engine", async () => {
+it("asks a CDP page once more after its point rests, and never polls", async () => {
   vi.useFakeTimers();
-  const { hints, publish } = setup();
+  const { cdp, hints, publish } = setup();
+  const evaluations = () => cdp.sent.filter((c) => c.method === "Runtime.evaluate").length;
   hints.point(point);
-  hints.refresh(point.consumerToken, 3, 2);
   await vi.advanceTimersByTimeAsync(0);
-  expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ cursorSequence: 1 }));
-  hints.refresh(point.consumerToken, 4, 1);
-  await vi.advanceTimersByTimeAsync(100);
-  expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ cursorSequence: 4 }));
+  expect(evaluations()).toBe(1);
+  expect(publish).toHaveBeenLastCalledWith(
+    expect.objectContaining({ cursor: "pointer", cursorSequence: 1 }),
+  );
+  // A hover that restyles the page under a resting pointer is seen by the one rest query.
+  cdp.responses.set("Runtime.evaluate", { result: { value: "text" } });
+  await vi.advanceTimersByTimeAsync(299);
+  expect(evaluations()).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(evaluations()).toBe(2);
+  expect(publish).toHaveBeenLastCalledWith(
+    expect.objectContaining({ cursor: "text", cursorSequence: 1 }),
+  );
+  // Nothing more while the pointer rests: the viewer is pushed answers, never polled.
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(evaluations()).toBe(2);
+  // The next move is asked again, and rests again once.
+  hints.point({ ...point, cursorSequence: 2 });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(evaluations()).toBe(4);
   hints.close();
 });
 
@@ -115,9 +131,22 @@ it("uses native events only while controller input has unambiguous ownership", a
   expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: "default" }));
   publish.mockClear();
   for (const listener of listeners) listener("text");
-  hints.refresh(point.consumerToken, 2, 1);
-  await vi.advanceTimersByTimeAsync(100);
+  await vi.advanceTimersByTimeAsync(1_000);
   expect(publish).not.toHaveBeenCalled();
+  // Electron says each change itself: a resting pointer is asked again only when it does.
+  hints.point({ ...point, cursorSequence: 2 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(publish).toHaveBeenLastCalledWith(
+    expect.objectContaining({ cursor: "pointer", cursorSequence: 2 }),
+  );
+  publish.mockClear();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(publish).not.toHaveBeenCalled();
+  for (const listener of listeners) listener("pointer");
+  await vi.advanceTimersByTimeAsync(100);
+  expect(publish).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ cursor: "pointer", cursorSequence: 2 }),
+  );
   hints.close();
   expect(listeners.size).toBe(0);
 });
@@ -172,7 +201,6 @@ it("expires a stalled query without accumulating concurrent renderer work", asyn
   await vi.advanceTimersByTimeAsync(500);
   expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: "default" }));
   hints.point({ ...point, cursorSequence: 2 });
-  hints.refresh(point.consumerToken, 3, 2);
   await vi.advanceTimersByTimeAsync(1000);
   expect(cdp.sent.filter((command) => command.method === "Runtime.evaluate")).toHaveLength(1);
   hints.close();
@@ -182,7 +210,7 @@ it("expires a stalled query without accumulating concurrent renderer work", asyn
   expect(publish).not.toHaveBeenCalled();
 });
 
-it("keeps stationary refreshes valid across slow queries and waits for queued scrolling", async () => {
+it("answers a slow query and asks again once queued scrolling or typing ends", async () => {
   vi.useFakeTimers();
   const { hints, cdp, publish } = setup();
   const response = Promise.withResolvers<unknown>();
@@ -190,21 +218,19 @@ it("keeps stationary refreshes valid across slow queries and waits for queued sc
   hints.point(point);
   await vi.advanceTimersByTimeAsync(0);
   await vi.advanceTimersByTimeAsync(300);
-  hints.refresh(point.consumerToken, 1, 1);
   response.resolve({ result: { value: "pointer" } });
   await vi.advanceTimersByTimeAsync(0);
   expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: "pointer" }));
   const resume = hints.pause();
+  expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: "default" }));
   publish.mockClear();
   cdp.responses.set("Runtime.evaluate", { result: { value: "text" } });
-  hints.refresh(point.consumerToken, 2, 1);
-  await vi.advanceTimersByTimeAsync(300);
+  await vi.advanceTimersByTimeAsync(1_000);
   expect(publish).not.toHaveBeenCalled();
   resume();
-  hints.refresh(point.consumerToken, 2, 1);
   await vi.advanceTimersByTimeAsync(0);
   expect(publish).toHaveBeenLastCalledWith(
-    expect.objectContaining({ cursor: "text", cursorSequence: 2 }),
+    expect.objectContaining({ cursor: "text", cursorSequence: 1 }),
   );
   hints.close();
 });

@@ -1,8 +1,4 @@
-import {
-  BrowserRuntime,
-  type BrowserAttachment,
-  type BrowserFrame,
-} from "@opensteer/browser-runtime-core";
+import { BrowserRuntime, type BrowserAttachment } from "@opensteer/browser-runtime-core";
 import {
   FakeContext,
   FakeLaunchedBrowser,
@@ -10,7 +6,6 @@ import {
   FakePage,
   FakeTicketVerifier,
   flushMicrotasks,
-  jpeg,
   testSessionFilesRoot,
   validClaims,
 } from "@opensteer/browser-runtime-core/test-support";
@@ -75,7 +70,7 @@ class ViewerSocket implements WebSocketClient {
   }
 }
 
-it("brings the runtime's pictures to a targeted viewer, as the Host does", async () => {
+it("admits a targeted viewer and carries its input, with no picture on its socket, as the Host does", async () => {
   const page = new FakePage();
   const claims = validClaims({
     sessionId,
@@ -91,7 +86,6 @@ it("brings the runtime's pictures to a targeted viewer, as the Host does", async
     ticketVerifier: new FakeTicketVerifier(claims),
   });
   const failures: unknown[] = [];
-  const relayed: BrowserFrame[] = [];
   let attachment: BrowserAttachment | undefined;
   const host = new BaselineViewerHost(
     (message) => attachment!.handle(message),
@@ -99,10 +93,6 @@ it("brings the runtime's pictures to a targeted viewer, as the Host does", async
   );
   attachment = await runtime.attach("baseline", {
     sendServer: async (message) => host.runtimeMessage(message),
-    sendFrame: async (frame) => {
-      relayed.push(frame);
-      host.runtimeFrame(frame);
-    },
   });
   const surfaceId = host.tabStream.meta!.activeId!;
   const socket = new ViewerSocket();
@@ -113,36 +103,32 @@ it("brings the runtime's pictures to a targeted viewer, as the Host does", async
     () => 60_000,
   );
   const release = store.retain(sessionId, surfaceId);
-  let picture = 0;
-  const paint = async () => {
-    page.cdpSession.emit("Page.screencastFrame", {
-      data: jpeg(900, 600).toString("base64"),
-      metadata: { deviceHeight: 600, deviceWidth: 900 },
-      sessionId: ++picture,
-    });
-    for (let turn = 0; turn < 10; turn++) await flushMicrotasks();
-  };
   try {
     socket.open(host);
     await vi.waitFor(() =>
-      expect(page.cdpSession.sent.map(({ method }) => method)).toContain("Page.startScreencast"),
+      expect(store.get(sessionId, surfaceId)).toMatchObject({ admitted: true, error: null }),
     );
-    expect(store.get(sessionId, surfaceId)).toMatchObject({ admitted: true, error: null });
-
-    await paint();
-    expect(relayed).toHaveLength(1);
-    const first = store.get(sessionId, surfaceId);
-    expect(first).toMatchObject({ status: "live", error: null });
-    expect(first.frame?.header).toMatchObject({ frameId: relayed[0]!.header.frameId, surfaceId });
-
-    // A second picture waits for the viewer to be done with the first, then follows.
-    await paint();
-    expect(store.get(sessionId, surfaceId).frame?.header.frameId).toBe(relayed[0]!.header.frameId);
-    store.accept(sessionId, surfaceId, first.frame!.header.watchToken!);
     for (let turn = 0; turn < 10; turn++) await flushMicrotasks();
-    expect(store.get(sessionId, surfaceId)).toMatchObject({ status: "live", error: null });
-    expect(store.get(sessionId, surfaceId).frame?.header.frameId).toBe(
-      relayed.at(-1)!.header.frameId,
+    // Following the page asks it for no picture: pictures come over the media link.
+    expect(page.cdpSession.sent.map(({ method }) => method)).not.toContain("Page.startScreencast");
+    const surface = host.tabStream.rows.get(surfaceId)!;
+    store.send(sessionId, surfaceId, {
+      type: "input.pointer",
+      action: "move",
+      button: "none",
+      surfaceId,
+      x: 0.5,
+      y: 0.5,
+      viewportWidth: 900,
+      viewportHeight: 600,
+      geometryRevision: surface.geometryRevision,
+      modifiers: [],
+    });
+    await vi.waitFor(() =>
+      expect(
+        page.cdpSession.sent.findLast(({ method }) => method === "Input.dispatchMouseEvent")
+          ?.parameters,
+      ).toMatchObject({ type: "mouseMoved", x: 450, y: 300 }),
     );
     expect(failures).toEqual([]);
   } finally {

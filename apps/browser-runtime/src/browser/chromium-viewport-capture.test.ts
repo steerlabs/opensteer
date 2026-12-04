@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { readImageDimensions } from "@opensteer/browser-runtime-core";
 import { chromium } from "playwright-core";
+import { waitForBrowserState } from "./browser-test-lifecycle.js";
 import { asRecord, evaluationValue, startFollowSession } from "./chromium.test-support.js";
 import { PlaywrightChromiumLauncher } from "./playwright-launcher.js";
 
@@ -198,21 +199,17 @@ describe("passive Chromium viewport capture", () => {
     await expect(f.capture()).rejects.toThrow(/bounded agent transport/);
   });
 
-  it("keeps watcher frames flowing at their original size during captures", async () => {
+  it("keeps a watcher's pictures flowing at their original size during captures", async () => {
     const f = await fixture();
     await f.evaluate(recorder);
-    await f.controller.handle({ type: "stream.subscribe" });
+    await f.controller.handle({ type: "stream.subscribe", surfaceId: f.rootSurfaceId });
+    await f.watch(f.rootSurfaceId);
     await f.evaluate(
       "window.paint=0;window.paintFrame=()=>{document.body.style.background=++paint%2?'#aaa':'#bbb';requestAnimationFrame(paintFrame)};requestAnimationFrame(paintFrame)",
     );
-    await deadline(
-      f.frameAt(
-        f.rootSurfaceId,
-        await f.pageState(f.rootSurfaceId).then((s) => ({ width: s.width, height: s.height })),
-      ),
-      "Watcher never received its first frame",
-      1_500,
-    );
+    const pictured = (since: number) =>
+      waitForBrowserState(() => f.pictures(f.rootSurfaceId).some((picture) => picture.at >= since));
+    await deadline(pictured(0), "Watcher never received its first picture", 1_500);
     const at = performance.now();
     await Promise.all(
       Array.from({ length: 4 }, () =>
@@ -220,18 +217,13 @@ describe("passive Chromium viewport capture", () => {
       ),
     );
     const size = await f.pageState(f.rootSurfaceId);
-    await deadline(
-      f.frameAt(f.rootSurfaceId, { width: size.width, height: size.height }, at),
-      "Watcher received no frame during capture",
-      1_500,
-    );
+    await deadline(pictured(at), "Watcher received no picture during capture", 1_500);
     expect(
-      f.frames
-        .filter((frame) => frame.at >= at)
+      f
+        .pictures(f.rootSurfaceId)
+        .filter((picture) => picture.at >= at)
         .every(
-          (frame) =>
-            frame.header.viewportWidth === size.width &&
-            frame.header.viewportHeight === size.height,
+          (picture) => picture.deviceWidth === size.width && picture.deviceHeight === size.height,
         ),
     ).toBe(true);
   });

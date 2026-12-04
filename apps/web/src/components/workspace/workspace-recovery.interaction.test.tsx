@@ -320,6 +320,14 @@ describe("the review's findings", () => {
   });
 
   it("7 · the phone browser's menu offers Fit when the page is another size", async () => {
+    // Pictures decode and draw here as in a browser.
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({ close: vi.fn() })),
+    );
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
     const rect = Element.prototype.getBoundingClientRect;
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
       this: Element,

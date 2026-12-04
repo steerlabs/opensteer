@@ -64,9 +64,10 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
   readonly pipes = new Map<string, NativeDocumentRef & { attachmentId: string }>();
   readonly authorizations = new Set<string>();
   readonly actionAttachments = new Map<string, Input<"attachAgent">>();
-  readonly capture = new Map<string, boolean>();
   readonly submitted: string[] = [];
   readonly dialogsAnswered: string[] = [];
+  /** Native media producers by Host stream handle, each picturing one live tab. */
+  readonly media = new Map<number, Input<"startMedia">>();
   readonly calls: { method: string; input: unknown }[] = [];
   readonly #listeners = new Set<(event: PhoneBrowserNativeEvent) => Promise<void>>();
   readonly #ticketChannels = new Map<string, string>();
@@ -140,12 +141,12 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
     this.pipes.clear();
     this.authorizations.clear();
     this.actionAttachments.clear();
-    this.capture.clear();
     this.permits.clear();
     this.#channelClaims.clear();
     this.#permitChannels.clear();
     this.#ticketChannels.clear();
     this.#actionPermits.clear();
+    this.media.clear();
     this.drainTransport();
     return this.epoch;
   }
@@ -216,8 +217,6 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
   }
   async closeChannel(input: Input<"closeChannel">) {
     this.#check(input, "closeChannel");
-    for (const key of this.capture.keys())
-      if (key.startsWith(`${input.channelId}:`)) this.capture.delete(key);
     this.#channelClaims.delete(input.channelId);
     if (this.#pendingPicture?.channelId === input.channelId) this.drainTransport();
   }
@@ -327,6 +326,8 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
   async destroyTab(input: Input<"destroyTab">) {
     this.#tab(input, "destroyTab");
     this.tabs.delete(input.tabId);
+    for (const [stream, producer] of this.media)
+      if (producer.tabId === input.tabId) this.media.delete(stream);
     if (this.#covered === input.tabId) this.#covered = null;
   }
   async suspendTab(input: Input<"suspendTab">) {
@@ -454,18 +455,14 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
   async applyViewerInput(input: Input<"applyViewerInput">) {
     this.#document(input, "applyViewerInput");
   }
-  async setCaptureDemand(input: Input<"setCaptureDemand">) {
-    const tab = this.#tab(input, "setCaptureDemand");
-    this.capture.set(`${input.channelId}:${input.tabId}`, input.frames && tab.state === "live");
+  async startMedia(input: Input<"startMedia">) {
+    if (this.#tab(input, "startMedia").state !== "live")
+      throw new PhoneBrowserError("target-suspended", "The native view is not live.");
+    this.media.set(input.stream, input);
   }
-  async ackFrame(input: Input<"ackFrame">) {
-    this.#tab(input, "ackFrame");
-  }
-  captureFrame(channelId: string, tabId: string, byteLength = 524288): boolean {
-    return (
-      !!this.capture.get(`${channelId}:${tabId}`) &&
-      this.#queuePicture(channelId, tabId, byteLength)
-    );
+  async stopMedia(input: Input<"stopMedia">) {
+    this.#check(input, "stopMedia");
+    this.media.delete(input.stream);
   }
   #queuePicture(channelId: string, tabId: string, byteLength: number): boolean {
     if (this.#pendingPicture || this.transportQueueBytes) return false;

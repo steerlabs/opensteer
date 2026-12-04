@@ -1,23 +1,25 @@
 /**
- * Real Electron 45 end-to-end `/v1/media` plane smoke (runs inside a disposable macOS VM).
+ * Real Electron end-to-end `/v1/media` plane smoke. Runs only inside a disposable macOS VM.
  *
- * Exercises the exact shipping capture, encode, transport, presentation, and Chromium
- * WebCodecs `VideoDecoder` pipeline:
+ * Exercises the shipping capture, encode, transport and Chromium WebCodecs `VideoDecoder`:
  *   WebContentsView -> TabCaptureHost (hidden encoder renderer + MediaStreamTrackProcessor
  *   + hardware VideoToolbox VideoEncoder) -> MessagePortMain (40-byte media-wire v1) ->
  *   Chromium renderer VideoDecoder + Canvas pixel verification.
  *
- * Proves:
- * 1. Resting static page (`/red`) emits OPEN + CONFIG (H.264 Annex B) + IDR keyframe and
- *    decodes red pixels rapidly with zero DOM mutation.
- * 2. Repeated rapid `did-navigate` (`/red` <-> `/blue`) never deadlocks capture and delivers
- *    post-navigation blue pixels cleanly.
- * 3. Connecting-device viewport resize (`640x900` narrow and `1440x900` wider than Host stage)
- *    updates `CONFIG` dimensions cleanly and decodes resized frames at the new aspect ratio.
- * 4. Native `/v1/media` pointer input (`TabStream.resolvePoint` with `captureRevision` &
- *    `geometryRevision`, ZERO legacy screencast active) clicks the page button reliably.
- * 5. Stop + restart with `minGeneration: 2` (sleep->wake / uplink reconnect) cleanly resumes
- *    with strictly monotonic epoch `>= (2 << 16) | 1` and decodes a fresh H.264 keyframe.
+ * Proves, against docs/browser-streaming.md:
+ * 1. A static page resting hidden (in the resting window, never on screen) gives a first H.264
+ *    keyframe within 800 ms of the stream starting, and decodes; a keyframe request on it once it
+ *    is quiet is answered with an IDR at once.
+ * 2. Repeated rapid `did-navigate` (`/red` <-> `/blue`) never deadlocks capture.
+ * 3. After a resize (`640x900`, then `1440x900`) a correctly sized keyframe follows within 300 ms.
+ * 4. Pointer input aimed at the streamed picture (mapped by the runtime's `browser/pointer.ts`
+ *    and fenced by `geometryRevision`) clicks the page button, also right after a resize.
+ * 5. Stop + restart with `minGeneration: 2` resumes with a strictly higher epoch.
+ * 6. With no viewer, a cross-site navigation still converges placement and capture: a stream
+ *    started afterwards, without a resize, gets its first picture within 1 s, with the page's
+ *    capture geometry.
+ * 7. A page that navigates cross-site while streamed has its capture geometry back within 1 s
+ *    of the commit, and its stream keeps delivering.
  */
 
 import assert from "node:assert/strict";
@@ -38,6 +40,7 @@ import {
 import {
   decodeMediaRecord,
   encodeAckRecord,
+  encodeKeyReqRecord,
   isKeyFrame,
   MediaCodec,
   MediaRecordType,
@@ -192,6 +195,23 @@ window.__sampleCenter = () => {
 </body>
 </html>`;
 
+interface Received {
+  readonly stream: number;
+  readonly at: number;
+  readonly key: boolean;
+  readonly epoch: number;
+  readonly width: number;
+  readonly height: number;
+  readonly config: MediaConfigBody | null;
+}
+
+const cards = (label: string) =>
+  Array.from(
+    { length: 12 },
+    (_, index) =>
+      `<article style="margin:12px auto;max-width:560px;padding:16px;border-radius:8px;background:#1b1f23;color:#e8e8e8;font:15px system-ui">${label} card ${index + 1}: Lorem ipsum dolor sit amet.</article>`,
+  ).join("");
+
 async function run(): Promise<void> {
   ipcMain.on("opensteer-media-encoder:event", (_event, payload: unknown) => {
     process.stdout.write(
@@ -211,31 +231,41 @@ async function run(): Promise<void> {
   progress("app-ready");
 
   const server = createServer((req, res) => {
+    const html = (body: string) =>
+      res
+        .writeHead(200, { "content-type": "text/html; charset=utf-8" })
+        .end(`<!doctype html><html><body style="margin:0;background:#000">${body}</body></html>`);
     if (req.url === "/viewer") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(viewerHtml);
       return;
     }
     if (req.url === "/red") {
-      res
-        .writeHead(200, { "content-type": "text/html; charset=utf-8" })
-        .end(
-          `<!doctype html><html><body style="margin:0;width:100vw;height:100vh;background:#dc2626"></body></html>`,
-        );
+      html(`<div style="width:100vw;height:100vh;background:#dc2626"></div>`);
       return;
     }
-    res
-      .writeHead(200, { "content-type": "text/html; charset=utf-8" })
-      .end(
-        `<!doctype html><html><body style="margin:0;width:100vw;height:100vh;background:#2563eb">` +
-          `<button id="btn" style="position:fixed;inset:0;width:100vw;height:100vh;border:0;background:#2563eb;cursor:pointer" ` +
-          `onclick="window.__clicks=(window.__clicks||0)+1"></button>` +
-          `</body></html>`,
+    // A page with real content that nothing animates or repaints.
+    if (req.url === "/static") {
+      html(cards("static"));
+      return;
+    }
+    // A page that keeps loading and painting for a while, as a real site does.
+    if (req.url === "/slow") {
+      html(
+        `${cards("slow")}<script>let n=0;const t=setInterval(()=>{document.body.insertAdjacentHTML("beforeend",'<article style="color:#e8e8e8">late '+(++n)+'</article>');if(n>=6)clearInterval(t)},300)</script>`,
       );
+      return;
+    }
+    html(
+      `<button id="btn" style="position:fixed;inset:0;width:100vw;height:100vh;border:0;background:#2563eb;cursor:pointer" ` +
+        `onclick="window.__clicks=(window.__clicks||0)+1"></button>`,
+    );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   assert(address && typeof address === "object");
   const origin = `http://127.0.0.1:${address.port}`;
+  // 127.0.0.1 and localhost are different sites: navigating between them swaps the renderer.
+  const crossOrigin = `http://localhost:${address.port}`;
   progress("http-server-ready");
 
   // Viewer renderer window using real Chromium WebCodecs VideoDecoder + Canvas readback.
@@ -252,10 +282,11 @@ async function run(): Promise<void> {
   await viewerWin.loadURL(`${origin}/viewer`);
   progress("viewer-ready");
 
-  // Capture binary records coming directly off TabCaptureHost's real MessagePortMain.
+  // Binary records straight off TabCaptureHost's real MessagePortMain, acknowledged as the Host does.
   const ports = new Map<number, MessagePortMain>();
+  const configs = new Map<string, MediaConfigBody>();
+  const received: Received[] = [];
   let openCount = 0;
-  let lastConfig: MediaConfigBody | null = null;
   let keyframeCount = 0;
   let totalFrameCount = 0;
   let lastFrameEpoch = 0;
@@ -284,10 +315,19 @@ async function run(): Promise<void> {
           if (rec.type === MediaRecordType.OPEN) {
             openCount += 1;
           } else if (rec.type === MediaRecordType.CONFIG) {
-            lastConfig = rec.body;
+            configs.set(`${stream}:${rec.body.epoch}`, rec.body);
           } else if (rec.type === MediaRecordType.FRAME) {
-            totalFrameCount += 1;
             const key = isKeyFrame(rec.header);
+            received.push({
+              stream,
+              at: performance.now(),
+              key,
+              epoch: rec.header.epoch,
+              width: rec.header.width,
+              height: rec.header.height,
+              config: configs.get(`${stream}:${rec.header.epoch}`) ?? null,
+            });
+            totalFrameCount += 1;
             if (key) keyframeCount += 1;
             lastFrameEpoch = rec.header.epoch;
             port.postMessage(encodeAckRecord(stream, rec.header.epoch, rec.header.sequence));
@@ -320,6 +360,10 @@ async function run(): Promise<void> {
   const launched = await launcher.launch(launchReq);
   const firstPage = launched.context.pages()[0];
   assert(firstPage, "expected root Electron page");
+  const captureEvents: Array<{ readonly at: number; readonly set: boolean }> = [];
+  firstPage.capture?.subscribe(() =>
+    captureEvents.push({ at: performance.now(), set: firstPage.capture?.read() != null }),
+  );
 
   const cdpRouter = new SessionCdpRouter(launched.cdp);
   const filesRoot = await mkdtemp(path.join(tmpdir(), "opensteer-media-smoke-files-"));
@@ -341,6 +385,7 @@ async function run(): Promise<void> {
   await waitFor(() => firstPage.url() === `${origin}/red`, 10_000, "navigate-/red");
   const rootSurface = ledger.snapshot()[0];
   assert(rootSurface, "expected root surface in ledger");
+  const surfaceId = rootSurface.id;
 
   const controller = new BrowserController({
     cdpRouter,
@@ -366,12 +411,20 @@ async function run(): Promise<void> {
       launched.replaceSiteCookies(site, cookies, deadline),
     signIns: new HostSignIns({ authority: undefined, runtimeId: "electron-media-smoke" }),
     ledger,
-    sink: {
-      sendFrame: async () => undefined,
-      sendServer: async () => undefined,
-    },
+    sink: { sendServer: async () => undefined },
   });
   await controller.start();
+
+  const startStream = (stream: number, minGeneration?: number) =>
+    controller.handle({
+      type: "media.start",
+      stream,
+      surfaceId,
+      maxLongSide: 1920,
+      maxBitrateBps: 2_500_000,
+      maxFps: 30,
+      ...(minGeneration !== undefined ? { minGeneration } : {}),
+    });
 
   const sampleCenter = async () =>
     (await viewerWin.webContents.executeJavaScript("window.__sampleCenter()")) as null | {
@@ -385,251 +438,228 @@ async function run(): Promise<void> {
       lastSeq: number;
       lastError: string | null;
     };
-
-  try {
-    // 1. Resting static `/red` page -> start media stream (ZERO legacy screencast!).
-    progress("test-1-resting-red-start");
-    await controller.handle({
-      type: "media.start",
-      stream: 1,
-      surfaceId: rootSurface.id,
-      maxLongSide: 1920,
-      maxBitrateBps: 2_500_000,
-      maxFps: 30,
-    });
-
-    await waitFor(
-      () => openCount >= 1 && lastConfig !== null && keyframeCount >= 1,
-      15_000,
-      () =>
-        `first-h264-keyframe(open=${openCount},cfg=${lastConfig !== null},keys=${keyframeCount},frames=${totalFrameCount})`,
-    );
-    assert.equal(lastConfig!.codec, MediaCodec.H264_ANNEX_B);
-    assert.equal(lastConfig!.viewportWidth, 1280);
-    assert.equal(lastConfig!.viewportHeight, 800);
-
-    let redSample: Awaited<ReturnType<typeof sampleCenter>> = null;
-    const redDeadline = Date.now() + 10_000;
-    while (Date.now() < redDeadline) {
-      redSample = await sampleCenter();
-      if (redSample && redSample.r > 180 && redSample.b < 80) break;
+  const sampleUntil = async (
+    accept: (sample: NonNullable<Awaited<ReturnType<typeof sampleCenter>>>) => boolean,
+    label: string,
+  ) => {
+    let sample: Awaited<ReturnType<typeof sampleCenter>> = null;
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      sample = await sampleCenter();
+      if (sample && accept(sample)) return sample;
       await delay(50);
     }
-    assert(
-      redSample && redSample.r > 180 && redSample.b < 80 && redSample.lastError === null,
-      `Expected decoded red pixels on resting tab, got ${JSON.stringify(redSample)}`,
-    );
-    progress("test-1-resting-red-passed");
+    throw new Error(`${label}: got ${JSON.stringify(sample)}`);
+  };
 
-    // 2. Repeated rapid `did-navigate` (`/red` -> `/blue` -> `/red` -> `/blue`) -> never deadlocks!
+  const firstKeyAfter = async (
+    stream: number,
+    since: number,
+    label: string,
+    matches: (frame: Received) => boolean = () => true,
+  ): Promise<Received> => {
+    const find = () =>
+      received.find(
+        (frame) => frame.stream === stream && frame.at >= since && frame.key && matches(frame),
+      );
+    await waitFor(() => find() !== undefined, 10_000, label);
+    return find()!;
+  };
+  const within = (ms: number, budgetMs: number, label: string) => {
+    process.stdout.write(
+      `${JSON.stringify({ event: "media-plane-smoke.timing", label, ms: Math.round(ms), budgetMs })}\n`,
+    );
+    assert(ms <= budgetMs, `${label} took ${Math.round(ms)} ms; the budget is ${budgetMs} ms`);
+  };
+  const shows = (frame: Received, width: number, height: number) =>
+    frame.config?.viewportWidth === width &&
+    frame.config.viewportHeight === height &&
+    Math.abs(frame.width / frame.height - width / height) < 0.02;
+  const resizeTo = async (width: number, height: number) => {
+    const since = performance.now();
+    await controller.handle({ type: "viewport.set", surfaceId, width, height });
+    const frame = await firstKeyAfter(1, since, `picture-${width}x${height}`, (candidate) =>
+      shows(candidate, width, height),
+    );
+    within(frame.at - since, 300, `resize to ${width}x${height}: correctly sized picture`);
+    return frame;
+  };
+  /** How long the page's capture, cleared at or after `since`, took to be set again. */
+  const captureBack = async (since: number, budgetMs: number, label: string) => {
+    const cleared = () => captureEvents.findLast((event) => !event.set && event.at >= since);
+    const back = () => {
+      const at = cleared()?.at;
+      return at === undefined ? undefined : captureEvents.find((e) => e.set && e.at > at);
+    };
+    await waitFor(() => back() !== undefined, 5_000, `${label}: capture set again`);
+    within(back()!.at - cleared()!.at, budgetMs, `${label}: capture set again`);
+  };
+
+  try {
+    // 1. A static page resting hidden: this smoke never mounts it, so it stays in its resting
+    // window, off screen. First picture within 800 ms, and a keyframe on request.
+    progress("test-1-hidden-static-first-picture");
+    await delay(1_500);
+    const started1 = performance.now();
+    await startStream(1);
+    const first1 = await firstKeyAfter(1, started1, "first-h264-keyframe");
+    within(first1.at - started1, 800, "hidden static page: first picture");
+    assert(openCount >= 1 && first1.config, "expected OPEN and CONFIG before the picture");
+    assert.equal(first1.config.codec, MediaCodec.H264_ANNEX_B);
+    assert.equal(first1.config.viewportWidth, 1280);
+    assert.equal(first1.config.viewportHeight, 800);
+    await sampleUntil(
+      (sample) => sample.r > 180 && sample.b < 80 && sample.lastError === null,
+      "Expected decoded red pixels on the hidden static page",
+    );
+
+    await waitFor(
+      () => performance.now() - received.findLast((frame) => frame.stream === 1)!.at >= 1_000,
+      15_000,
+      "static page quiet",
+    );
+    const asked1 = performance.now();
+    ports.get(1)!.postMessage(encodeKeyReqRecord(1, lastFrameEpoch));
+    const idr = await firstKeyAfter(1, asked1, "keyframe-request-idr");
+    within(idr.at - asked1, 300, "static page: keyframe request answered");
+    progress("test-1-hidden-static-first-picture-passed");
+
+    // 2. Repeated rapid `did-navigate` (`/red` -> `/blue` -> ...) never deadlocks capture.
     progress("test-2-rapid-navigations");
     for (const target of ["/blue", "/red", "/blue", "/red", "/blue"]) {
       await cdp.send("Page.navigate", { url: `${origin}${target}` });
       await waitFor(() => firstPage.url() === `${origin}${target}`, 10_000, `nav-${target}`);
     }
-    let blueSample: Awaited<ReturnType<typeof sampleCenter>> = null;
-    const blueDeadline = Date.now() + 15_000;
-    while (Date.now() < blueDeadline) {
-      blueSample = await sampleCenter();
-      if (blueSample && blueSample.b > 180 && blueSample.r < 80) break;
-      await delay(50);
-    }
-    assert(
-      blueSample && blueSample.b > 180 && blueSample.r < 80 && blueSample.lastError === null,
-      `Expected decoded blue pixels after rapid navigations, got ${JSON.stringify(blueSample)}`,
+    await sampleUntil(
+      (sample) => sample.b > 180 && sample.r < 80 && sample.lastError === null,
+      "Expected decoded blue pixels after rapid navigations",
     );
     progress("test-2-rapid-navigations-passed");
 
-    // 3. Connecting-device viewport width resize (narrow phone 640x900, then wide 1440x900).
+    // 3. A connecting device resizes the page (narrow phone, then wider than the Host stage).
     progress("test-3-viewport-resizes");
-    await controller.handle({
-      type: "viewport.set",
-      surfaceId: rootSurface.id,
-      width: 640,
-      height: 900,
-    });
-    await waitFor(
-      () => lastConfig?.viewportWidth === 640 && lastConfig?.viewportHeight === 900,
-      10_000,
-      "config-640x900",
+    const narrow = await resizeTo(640, 900);
+    await sampleUntil(
+      (sample) => sample.lastEpoch >= narrow.epoch && sample.height > sample.width,
+      "Expected a portrait decoded frame for 640x900",
     );
-    const narrowEpoch = lastConfig!.epoch;
-    let narrowSample: Awaited<ReturnType<typeof sampleCenter>> = null;
-    const narrowDeadline = Date.now() + 10_000;
-    while (Date.now() < narrowDeadline) {
-      narrowSample = await sampleCenter();
-      if (
-        narrowSample &&
-        narrowSample.lastEpoch >= narrowEpoch &&
-        narrowSample.height > narrowSample.width
-      ) {
-        break;
-      }
-      await delay(50);
-    }
-    assert(
-      narrowSample && narrowSample.height > narrowSample.width,
-      `Expected portrait decoded frame for 640x900, got ${JSON.stringify(narrowSample)}`,
-    );
-
-    await controller.handle({
-      type: "viewport.set",
-      surfaceId: rootSurface.id,
-      width: 1440,
-      height: 900,
-    });
-    await waitFor(
-      () => lastConfig?.viewportWidth === 1440 && lastConfig?.viewportHeight === 900,
-      10_000,
-      "config-1440x900",
-    );
-    const wideEpoch = lastConfig!.epoch;
-    let wideSample: Awaited<ReturnType<typeof sampleCenter>> = null;
-    const wideDeadline = Date.now() + 10_000;
-    while (Date.now() < wideDeadline) {
-      wideSample = await sampleCenter();
-      if (wideSample && wideSample.lastEpoch >= wideEpoch && wideSample.width > wideSample.height) {
-        break;
-      }
-      await delay(50);
-    }
-    assert(
-      wideSample && wideSample.width > wideSample.height,
-      `Expected landscape decoded frame for 1440x900, got ${JSON.stringify(wideSample)}`,
+    const wide = await resizeTo(1440, 900);
+    await sampleUntil(
+      (sample) => sample.lastEpoch >= wide.epoch && sample.width > sample.height,
+      "Expected a landscape decoded frame for 1440x900",
     );
     progress("test-3-viewport-resizes-passed");
 
-    // 4. Native `/v1/media` pointer input fencing (TabStream.resolvePoint, ZERO legacy screencast!).
+    // 4. Pointer input aimed at the streamed picture, mapped by the runtime's browser/pointer.ts.
     progress("test-4-native-media-pointer-input");
-    const activeCfg = lastConfig!;
-    assert(
-      activeCfg.captureRevision !== undefined,
-      `Expected captureRevision on CONFIG after static-page resize, got ${JSON.stringify(activeCfg)}`,
-    );
-    await controller.handle({
-      type: "input.pointer",
-      surfaceId: rootSurface.id,
-      targeted: true,
-      action: "down",
-      button: "left",
-      clickCount: 1,
-      x: 0.5,
-      y: 0.5,
-      viewportWidth: activeCfg.viewportWidth,
-      viewportHeight: activeCfg.viewportHeight,
-      geometryRevision: activeCfg.geometryRevision,
-      captureRevision: activeCfg.captureRevision,
-    });
-    await controller.handle({
-      type: "input.pointer",
-      surfaceId: rootSurface.id,
-      targeted: true,
-      action: "up",
-      button: "left",
-      clickCount: 1,
-      x: 0.5,
-      y: 0.5,
-      viewportWidth: activeCfg.viewportWidth,
-      viewportHeight: activeCfg.viewportHeight,
-      geometryRevision: activeCfg.geometryRevision,
-      captureRevision: activeCfg.captureRevision,
-    });
-    const clickResult = (await cdp.send("Runtime.evaluate", {
-      expression: "window.__clicks || 0",
-      returnByValue: true,
-    })) as { result?: { value?: unknown } };
+    const click = async (config: MediaConfigBody) => {
+      assert(
+        config.captureRevision !== undefined,
+        `Expected captureRevision on ${JSON.stringify(config)}`,
+      );
+      for (const action of ["down", "up"] as const) {
+        await controller.handle({
+          type: "input.pointer",
+          surfaceId,
+          targeted: true,
+          action,
+          button: "left",
+          clickCount: 1,
+          x: 0.5,
+          y: 0.5,
+          viewportWidth: config.viewportWidth,
+          viewportHeight: config.viewportHeight,
+          geometryRevision: config.geometryRevision,
+          captureRevision: config.captureRevision,
+        });
+      }
+      const result = (await cdp.send("Runtime.evaluate", {
+        expression: "window.__clicks || 0",
+        returnByValue: true,
+      })) as { result?: { value?: unknown } };
+      return result.result?.value;
+    };
+    assert.equal(await click(wide.config!), 1, "Expected the first click to reach the page");
+    // A resize on a static page brings a picture with a new captureRevision that takes clicks at once.
+    const resized = await resizeTo(1024, 768);
+    assert.notEqual(resized.config!.captureRevision, wide.config!.captureRevision);
     assert.equal(
-      clickResult.result?.value,
-      1,
-      `Expected /v1/media TabStream.resolvePoint click to increment window.__clicks to 1, got ${JSON.stringify(clickResult)}`,
-    );
-
-    // P1-2: A subsequent resize on a completely static page must emit a fresh CONFIG with updated
-    // captureRevision and accept pointer clicks immediately without stalling.
-    const prevCaptureRev = activeCfg.captureRevision;
-    await controller.handle({
-      type: "viewport.set",
-      surfaceId: rootSurface.id,
-      width: 1024,
-      height: 768,
-    });
-    await waitFor(
-      () =>
-        lastConfig?.viewportWidth === 1024 &&
-        lastConfig?.viewportHeight === 768 &&
-        lastConfig.captureRevision !== undefined &&
-        lastConfig.captureRevision !== prevCaptureRev,
-      10_000,
-      "static-page-resize-1024x768-config",
-    );
-    const resizedCfg = lastConfig!;
-    for (const action of ["down", "up"] as const) {
-      await controller.handle({
-        type: "input.pointer",
-        surfaceId: rootSurface.id,
-        targeted: true,
-        action,
-        button: "left",
-        clickCount: 1,
-        x: 0.5,
-        y: 0.5,
-        viewportWidth: resizedCfg.viewportWidth,
-        viewportHeight: resizedCfg.viewportHeight,
-        geometryRevision: resizedCfg.geometryRevision,
-        ...(resizedCfg.captureRevision !== undefined
-          ? { captureRevision: resizedCfg.captureRevision }
-          : {}),
-      });
-    }
-    const clickResult2 = (await cdp.send("Runtime.evaluate", {
-      expression: "window.__clicks || 0",
-      returnByValue: true,
-    })) as { result?: { value?: unknown } };
-    assert.equal(
-      clickResult2.result?.value,
+      await click(resized.config!),
       2,
-      `Expected second click after static-page resize to reach 2, got ${JSON.stringify(clickResult2)}`,
+      "Expected the click after a resize to reach the page",
     );
     progress("test-4-native-media-pointer-input-passed");
 
-    // 5. Stop + restart with `minGeneration: 2` (sleep->wake / uplink reconnect).
+    // 5. Stop + restart with `minGeneration: 2` (sleep -> wake / uplink reconnect).
     progress("test-5-monotonic-restart");
     const prevEpoch = lastFrameEpoch;
     const prevDecoded = (await sampleCenter())?.decodedCount ?? 0;
-    await controller.handle({ type: "media.stop", stream: 1, surfaceId: rootSurface.id });
-    await controller.handle({
-      type: "media.start",
-      stream: 1,
-      surfaceId: rootSurface.id,
-      maxLongSide: 1920,
-      maxBitrateBps: 2_500_000,
-      maxFps: 30,
-      minGeneration: 2,
-    });
+    await controller.handle({ type: "media.stop", stream: 1, surfaceId });
+    await startStream(1, 2);
     const minExpectedEpoch = (2 << 16) | 1;
     await waitFor(
       () => lastFrameEpoch >= minExpectedEpoch && lastFrameEpoch > prevEpoch,
       15_000,
       "gen2-frame",
     );
-    let gen2Sample: Awaited<ReturnType<typeof sampleCenter>> = null;
-    const gen2Deadline = Date.now() + 10_000;
-    while (Date.now() < gen2Deadline) {
-      gen2Sample = await sampleCenter();
-      if (
-        gen2Sample &&
-        gen2Sample.decodedCount > prevDecoded &&
-        gen2Sample.lastEpoch >= minExpectedEpoch
-      ) {
-        break;
-      }
-      await delay(50);
-    }
-    assert(
-      gen2Sample && gen2Sample.lastEpoch >= minExpectedEpoch && gen2Sample.lastError === null,
-      `Expected decoded gen2 frame >= ${minExpectedEpoch}, got ${JSON.stringify(gen2Sample)}`,
+    const gen2Sample = await sampleUntil(
+      (sample) =>
+        sample.decodedCount > prevDecoded &&
+        sample.lastEpoch >= minExpectedEpoch &&
+        sample.lastError === null,
+      `Expected a decoded gen2 frame >= ${minExpectedEpoch}`,
     );
     progress("test-5-monotonic-restart-passed");
+
+    // 6. Nobody watching: a cross-site navigation still converges placement and capture, and a
+    // stream started afterwards without a resize gets its first picture from capture.
+    progress("test-6-cross-site-navigation-without-viewer");
+    await controller.handle({ type: "media.stop", stream: 1, surfaceId });
+    const crossUrl = `${crossOrigin}/static`;
+    const navigated6 = performance.now();
+    await firstPage.nativeSurface!.navigate(crossUrl);
+    assert.equal(firstPage.url(), crossUrl);
+    await captureBack(navigated6, 1_000, "cross-site navigation with no viewer");
+    await delay(2_000);
+    const capture6 = firstPage.capture?.read();
+    assert(capture6, "The capture went null while nobody watched.");
+    const started6 = performance.now();
+    await startStream(3);
+    const first6 = await firstKeyAfter(
+      3,
+      started6,
+      "first picture after a cross-site navigation",
+      (frame) => frame.config?.captureRevision === capture6.revision,
+    );
+    within(
+      first6.at - started6,
+      1_000,
+      "cross-site navigation with no viewer, then subscribe: first picture",
+    );
+    progress("test-6-cross-site-navigation-without-viewer-passed");
+
+    // 7. The page navigates cross-site while streamed and keeps its geometry and its picture.
+    progress("test-7-cross-site-navigation-while-streamed");
+    const slowUrl = `${origin}/slow`;
+    const navigated7 = performance.now();
+    const navigation = firstPage.nativeSurface!.navigate(slowUrl);
+    await waitFor(() => firstPage.url() === slowUrl, 10_000, "commit-/slow");
+    await captureBack(navigated7, 1_000, "cross-site navigation while streamed");
+    const capture7 = firstPage.capture!.read()!;
+    const committed7 = performance.now();
+    await waitFor(
+      () =>
+        received.some(
+          (frame) =>
+            frame.stream === 3 &&
+            frame.at >= committed7 &&
+            frame.config?.captureRevision === capture7.revision,
+        ),
+      1_500,
+      "a picture of the new document with its capture geometry",
+    );
+    await navigation;
+    progress("test-7-cross-site-navigation-while-streamed-passed");
 
     process.stdout.write(
       `${JSON.stringify({
@@ -638,15 +668,13 @@ async function run(): Promise<void> {
         keyframeCount,
         totalFrameCount,
         finalEpoch: lastFrameEpoch,
-        finalDecoded: gen2Sample.decodedCount,
-        finalSize: { width: gen2Sample.width, height: gen2Sample.height },
+        gen2Decoded: gen2Sample.decodedCount,
       })}\n`,
     );
   } finally {
     // Clean teardown on both pass and failure so no child GPU process outlives the smoke.
-    await controller
-      .handle({ type: "media.stop", stream: 1, surfaceId: rootSurface.id })
-      .catch(() => undefined);
+    for (const stream of [1, 3])
+      await controller.handle({ type: "media.stop", stream, surfaceId }).catch(() => undefined);
     await controller.close().catch(() => undefined);
     for (const port of ports.values()) port.close();
     await Promise.allSettled(decodeChain);
@@ -658,7 +686,7 @@ async function run(): Promise<void> {
   }
 }
 
-void withTimeout(run(), 120_000, {
+void withTimeout(run(), 150_000, {
   timeoutError: () => new Error(`Electron media-plane smoke stalled at ${stage}`),
 }).then(
   async () => {
