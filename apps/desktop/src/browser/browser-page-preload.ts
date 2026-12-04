@@ -48,10 +48,35 @@ const sessionStorageByteLimit = 262_144;
 
 let editingOwner: EditingOwner | null = null;
 let faviconOwner: FaviconOwner | null = null;
+const maxInlineCopyChars = 4 * 1024 * 1024;
 let remoteCopyObserved = false;
 
-const onRemoteCopy = (): void => {
-  ipcRenderer.send("opensteer:clipboard-copy");
+function selectedCopyText(): string {
+  let active: Element | null = document.activeElement;
+  while (active instanceof HTMLElement && active.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) {
+    if (active instanceof HTMLInputElement && active.type.toLowerCase() === "password") return "";
+    const start = active.selectionStart;
+    const end = active.selectionEnd;
+    if (typeof start === "number" && typeof end === "number" && end > start) {
+      return active.value.slice(start, end);
+    }
+  }
+  return document.getSelection()?.toString() ?? "";
+}
+
+const onRemoteCopy = (event: ClipboardEvent): void => {
+  // Ignore synthetic `copy` events dispatched by page script; only trusted browser copy
+  // actions (`document.execCommand('copy')` / native Copy) can trigger observation.
+  if (!event.isTrusted) return;
+  const text = event.defaultPrevented ? "" : selectedCopyText();
+  if (!event.defaultPrevented && text.length > maxInlineCopyChars) return;
+  ipcRenderer.send("opensteer:clipboard-copy", {
+    defaultPrevented: event.defaultPrevented,
+    ...(text ? { text } : {}),
+  });
 };
 
 function setRemoteCopyObservation(enabled: boolean): void {

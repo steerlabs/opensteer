@@ -284,17 +284,26 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     this.#pagePolicyPreloadPath = options.pagePolicyPreloadPath;
     this.#clipboard = options.clipboard;
     this.#clipboardWrites = new ElectronClipboardWrites({
-      webContentsId: (page) => {
+      webContentsInfo: (page) => {
         if (!(page instanceof ElectronBrowserPage)) return null;
         const contents = page.view.webContents;
-        return contents && !contents.isDestroyed() ? contents.id : null;
+        if (!contents || contents.isDestroyed()) return null;
+        let origin: string | null = null;
+        try {
+          const parsed = new URL(contents.getURL());
+          if (parsed.origin && parsed.origin !== "null") origin = parsed.origin;
+        } catch {
+          origin = null;
+        }
+        return { id: contents.id, origin };
       },
     });
     this.#downloads = options.downloads;
     this.#views = new ElectronBrowserViewPool();
     this.#wakeSeeds = new WakeSeeds(ipcMain);
     this.#pageBridge = new ElectronPageBridge(ipcMain, {
-      onClipboardCopy: (webContentsId) => this.#clipboardWrites.notifyWriteAttempt(webContentsId),
+      onClipboardCopy: (webContentsId, payload) =>
+        this.#clipboardWrites.notifyTrustedCopy(webContentsId, payload),
     });
     this.#videoEncoder = new ElectronVideoEncoderHost(
       path.join(path.dirname(this.#pagePolicyPreloadPath), "browser-video-encoder-preload.cjs"),
@@ -485,7 +494,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
       acceptLanguages: browserAcceptLanguages(app.getPreferredSystemLanguages()),
       browserProductToken: this.#browserProductToken,
       isConnectionWebContents: (id) => this.#connectionWebContents.has(id),
-      onClipboardWriteAttempt: (id) => this.#clipboardWrites.notifyWriteAttempt(id),
+      onClipboardWriteRequest: (id) => this.#clipboardWrites.prepareWriteRequest(id),
       homeAddresses: () => this.#home,
       onMainFrameRequest: (id, method) => {
         if (this.#methods.has(id)) this.#methods.set(id, method);

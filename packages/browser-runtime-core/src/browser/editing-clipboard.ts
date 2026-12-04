@@ -390,7 +390,7 @@ class PageClipboardWriteCoordinator {
       this.#inFlight = token;
       let scope: PageClipboardWriteScope;
       try {
-        scope = await this.#writer.begin(page, async (items) => {
+        scope = await this.#writer.begin(page, owner, async (items) => {
           if (!token.valid || this.#agents > 0 || page.isClosed() || !items.length) return;
           await publish(items);
         });

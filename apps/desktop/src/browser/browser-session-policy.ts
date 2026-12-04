@@ -59,8 +59,14 @@ export interface BrowserSessionPolicyOptions {
   readonly onMainFrameRequest?: (webContentsId: number, method: string) => void;
   /** Whether a WebContents is currently controlled by a connected agent (cancels `chrome-extension:` requests and denies clipboard writes). */
   readonly isConnectionWebContents?: (webContentsId: number) => boolean;
-  /** Notifies when a human-controlled page passes a sanitized clipboard write permission check. */
-  readonly onClipboardWriteAttempt?: (webContentsId: number) => void;
+  /**
+   * Called in `setPermissionRequestHandler` right before granting a human page's
+   * `clipboard-sanitized-write` request. Returns `undefined` when no remote scope
+   * is active; otherwise resolves with a callback invoked right after `callback(true)`.
+   */
+  readonly onClipboardWriteRequest?: (
+    webContentsId: number,
+  ) => Promise<() => void> | (() => void) | undefined;
   /** This Home's addresses, as the Home last told this browser (G1). */
   readonly homeAddresses?: () => ThisHomeAddressSet;
   readonly acceptLanguages?: string;
@@ -233,16 +239,34 @@ export function applyBrowserSessionPolicy(
     if (permission === "clipboard-sanitized-write") {
       if (!contents || contents.isDestroyed?.() || typeof contents.id !== "number") return false;
       if (options.isConnectionWebContents?.(contents.id) === true) return false;
-      options.onClipboardWriteAttempt?.(contents.id);
     }
     return true;
   };
   session.setPermissionCheckHandler((contents, permission) =>
     allowPermission(contents, permission),
   );
-  session.setPermissionRequestHandler((contents, permission, callback) =>
-    callback(allowPermission(contents, permission)),
-  );
+  session.setPermissionRequestHandler((contents, permission, callback) => {
+    if (!allowPermission(contents, permission)) {
+      callback(false);
+      return;
+    }
+    if (permission === "clipboard-sanitized-write" && contents && options.onClipboardWriteRequest) {
+      const prepared = options.onClipboardWriteRequest(contents.id);
+      if (prepared) {
+        void Promise.resolve(prepared)
+          .then((afterGrant) => {
+            const stillAllowed = allowPermission(contents, permission);
+            callback(stillAllowed);
+            if (stillAllowed) afterGrant();
+          })
+          .catch(() => {
+            callback(allowPermission(contents, permission));
+          });
+        return;
+      }
+    }
+    callback(true);
+  });
   const acceptCh = new AcceptChStore();
   const headerState = { provider: options.provider === true, acceptCh };
   sessionHeaderStates.set(session, headerState);

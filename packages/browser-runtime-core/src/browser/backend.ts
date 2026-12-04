@@ -448,6 +448,7 @@ export interface EngineClipboardScope {
 export interface PageClipboardWriter {
   begin(
     page: BrowserPage,
+    owner: string,
     publish: (items: readonly EngineClipboardItem[]) => Promise<void>,
   ): Promise<PageClipboardWriteScope>;
 }

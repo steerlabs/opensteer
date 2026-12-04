@@ -139,7 +139,7 @@ it("coordinates read-only page clipboard writes across owners and invalidates on
   let invalidated = 0;
   let finished = 0;
   const writer: PageClipboardWriter = {
-    begin: async (_page, publish) => {
+    begin: async (_page, _owner, publish) => {
       latestPublish = publish;
       return {
         invalidate: () => {
@@ -190,7 +190,7 @@ it("coordinates read-only page clipboard writes across owners and invalidates on
   // Invalidation while writer.begin() is still awaiting discards the scope immediately.
   let resolveBegin!: () => void;
   const slowWriter: PageClipboardWriter = {
-    begin: vi.fn(async (_page, publish) => {
+    begin: vi.fn(async (_page, _owner, publish) => {
       await new Promise<void>((resolve) => {
         resolveBegin = resolve;
       });

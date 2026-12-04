@@ -2430,7 +2430,7 @@ describe("BrowserController", () => {
       cdpRouter,
       claims: validClaims({ editingVersion: 2, clipboard: false }),
       clipboardWrites: {
-        begin: async (_page, publish) => {
+        begin: async (_page, _owner, publish) => {
           began++;
           publishWrite = publish;
           return {
