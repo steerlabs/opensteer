@@ -1272,6 +1272,20 @@ const doorRoutes = new Map<string, DoorRoute>([
     },
   ],
   [
+    "POST /mcp",
+    {
+      kind: "not a Home command",
+      why: "connected agents’ MCP endpoint: a direct tool goes through AgentSessionService.run(), opensteer_command through the door",
+    },
+  ],
+  [
+    "DELETE /mcp",
+    {
+      kind: "not a Home command",
+      why: "ends a connected agent’s MCP transport session, not anything of the Home’s",
+    },
+  ],
+  [
     "POST /internal/v1/mcp",
     {
       kind: "not a Home command",

@@ -733,6 +733,181 @@ integration("Opensteer Connect lifecycle PostgreSQL boundary", () => {
       ),
     ).rejects.toMatchObject({ code: "forbidden" });
   });
+
+  it("bumps generation on tunnel recreation, clears failed operationKind, and rehomes legacy Connect domains", async () => {
+    const fixture = await deploymentFixture(database, ownerAccountId);
+    const legacyDomain = "opensteerapp.test";
+    const newDomain = "opensteerconnect.test";
+    const deletedAliases: Array<{ deploymentId: string; hostname: string }> = [];
+    let currentTunnelId = "11111111-1111-4111-8111-111111111111";
+    const ensured: EnsureCloudflareConnectInput[] = [];
+    const deleted: DeleteCloudflareConnectInput[] = [];
+    let failNextRotate = false;
+    const customProvider: ConnectResourceProvider = {
+      async ensure(input) {
+        ensured.push(input);
+        return {
+          connectorToken: `token-${currentTunnelId}-${ensured.length}`.padEnd(40, "x"),
+          dnsRecordId: (input.deploymentId === fixture.deploymentId ? "d" : "e").repeat(32),
+          hostname: input.hostname,
+          tunnelId: currentTunnelId,
+          tunnelName: `opensteer-${input.deploymentId.slice("dep_".length)}`,
+        };
+      },
+      async readConnectorToken(resource) {
+        return `token-${resource.tunnelId}`.padEnd(40, "x");
+      },
+      async rotateConnectorToken() {
+        if (failNextRotate) {
+          failNextRotate = false;
+          throw new Error("Transient Cloudflare rotation failure");
+        }
+        return `rotated-${currentTunnelId}`.padEnd(40, "x");
+      },
+      async delete(input) {
+        deleted.push(input);
+      },
+      async deleteDnsAlias(input) {
+        deletedAliases.push(input);
+      },
+    };
+
+    // Provision originally under the legacy domain.
+    const legacyLifecycle = new ConnectLifecycleService(database, customProvider, {
+      managedConnectDomain: legacyDomain,
+    });
+    const first = await legacyLifecycle.provision(
+      ownerAccountId,
+      fixture.deploymentId,
+      provisionRequest(fixture, connectOperationId()),
+    );
+    expect(first.connectorCredentialGeneration).toBe(1);
+    expect(first.routeOrigin).toBe(
+      `https://connect-${fixture.deploymentId.slice("dep_".length)}.${legacyDomain}`,
+    );
+
+    // A failed rotate clears operationKind so a subsequent provision is not stuck.
+    failNextRotate = true;
+    await expect(
+      legacyLifecycle.rotateCredential(ownerAccountId, fixture.deploymentId, {
+        hostInstanceId: fixture.hostInstanceId,
+        operationId: connectOperationId(),
+      }),
+    ).rejects.toMatchObject({ code: "internal" });
+
+    // Upgrade to the new domain with legacyDomain configured, AND simulate tunnel recreation.
+    currentTunnelId = "22222222-2222-4222-8222-222222222222";
+    const currentLifecycle = new ConnectLifecycleService(database, customProvider, {
+      legacyManagedConnectDomains: [legacyDomain],
+      managedConnectDomain: newDomain,
+    });
+    const rehomed = await currentLifecycle.provision(
+      ownerAccountId,
+      fixture.deploymentId,
+      provisionRequest(fixture, connectOperationId()),
+    );
+    const expectedNewOrigin = `https://connect-${fixture.deploymentId.slice("dep_".length)}.${newDomain}`;
+    const expectedLegacyOrigin = `https://connect-${fixture.deploymentId.slice("dep_".length)}.${legacyDomain}`;
+    expect(rehomed.connectorCredentialGeneration).toBe(2);
+    expect(rehomed.routeOrigin).toBe(expectedNewOrigin);
+    expect(rehomed.legacyRouteOrigins).toEqual([expectedLegacyOrigin]);
+    expect(rehomed.legacyRouteOriginsExpiresAt).toBeTruthy();
+
+    // Rotating credentials during the 30-day grace window preserves BOTH legacyRouteOrigins and
+    // legacyRouteOriginsExpiresAt on both fresh and replayed calls.
+    const rotateOpId = connectOperationId();
+    const rotated = await currentLifecycle.rotateCredential(ownerAccountId, fixture.deploymentId, {
+      hostInstanceId: fixture.hostInstanceId,
+      operationId: rotateOpId,
+    });
+    expect(rotated.connectorCredentialGeneration).toBe(3);
+    expect(rotated.legacyRouteOrigins).toEqual([expectedLegacyOrigin]);
+    expect(rotated.legacyRouteOriginsExpiresAt).toBe(rehomed.legacyRouteOriginsExpiresAt);
+    const rotatedReplay = await currentLifecycle.rotateCredential(
+      ownerAccountId,
+      fixture.deploymentId,
+      {
+        hostInstanceId: fixture.hostInstanceId,
+        operationId: rotateOpId,
+      },
+    );
+    expect(rotatedReplay.legacyRouteOrigins).toEqual([expectedLegacyOrigin]);
+    expect(rotatedReplay.legacyRouteOriginsExpiresAt).toBe(rehomed.legacyRouteOriginsExpiresAt);
+    // Both current and legacy route origins validate during the 30-day grace window.
+    await expect(
+      currentLifecycle.requireCurrentRoute(fixture.deploymentId, expectedNewOrigin),
+    ).resolves.toBeUndefined();
+    await expect(
+      currentLifecycle.requireCurrentRoute(fixture.deploymentId, expectedLegacyOrigin),
+    ).resolves.toBeUndefined();
+
+    // Sweep isolates per-deployment errors and persists a recreated tunnelId if ensure() recreates it.
+    const secondFixture = await deploymentFixture(database, ownerAccountId, "host-second");
+    const secondTunnelId = "44444444-4444-4444-8444-444444444444";
+    const prevTunnelId = currentTunnelId;
+    currentTunnelId = secondTunnelId;
+    await legacyLifecycle.provision(
+      ownerAccountId,
+      secondFixture.deploymentId,
+      provisionRequest(secondFixture, connectOperationId()),
+    );
+    await currentLifecycle.provision(
+      ownerAccountId,
+      secondFixture.deploymentId,
+      provisionRequest(secondFixture, connectOperationId()),
+    );
+    currentTunnelId = prevTunnelId;
+    const recreatedTunnelId = "33333333-3333-4333-8333-333333333333";
+    let failFirstSweepDeployment = true;
+    const sweepProvider: ConnectResourceProvider = {
+      ...customProvider,
+      async ensure(input) {
+        if (failFirstSweepDeployment) {
+          failFirstSweepDeployment = false;
+          throw new Error("transient cloudflare failure");
+        }
+        const base = await customProvider.ensure(input);
+        return {
+          ...base,
+          tunnelId:
+            input.deploymentId === fixture.deploymentId ? recreatedTunnelId : secondTunnelId,
+        };
+      },
+    };
+    const sweepLifecycle = new ConnectLifecycleService(database, sweepProvider, {
+      legacyManagedConnectDomains: [legacyDomain],
+      managedConnectDomain: newDomain,
+    });
+    const sweepErrors: string[] = [];
+    const afterGrace = new Date(Date.now() + 31 * 24 * 60 * 60 * 1_000);
+    // First pass fails on the first deployment but still sweeps the second deployment cleanly.
+    const sweptFirstPass = await sweepLifecycle.sweepExpiredLegacyHostnames(
+      afterGrace,
+      (deploymentId) => sweepErrors.push(deploymentId),
+    );
+    expect(sweptFirstPass).toBe(1);
+    expect(sweepErrors).toHaveLength(1);
+    // Second pass sweeps the remaining deployment and stores its recreated tunnelId.
+    const sweptSecondPass = await sweepLifecycle.sweepExpiredLegacyHostnames(afterGrace);
+    expect(sweptSecondPass).toBe(1);
+    const updatedRow = await database
+      .selectFrom("deploymentConnectResources")
+      .select(["credentialGeneration", "tunnelId", "legacyHostname"])
+      .where("deploymentId", "=", fixture.deploymentId)
+      .executeTakeFirstOrThrow();
+    expect(updatedRow.legacyHostname).toBeNull();
+    expect(updatedRow.tunnelId).toBe(recreatedTunnelId);
+    // Recreating a tunnel during sweep bumps credentialGeneration so a repair replaces the token.
+    expect(Number(updatedRow.credentialGeneration)).toBe(4);
+    expect(deletedAliases).toContainEqual({
+      deploymentId: fixture.deploymentId,
+      hostname: new URL(expectedLegacyOrigin).hostname,
+    });
+
+    // Revoking deletes by stored hostname.
+    await currentLifecycle.revoke(ownerAccountId, fixture.deploymentId, revokeRequest(fixture));
+    expect(deleted.at(-1)?.hostname).toBe(new URL(expectedNewOrigin).hostname);
+  });
 });
 
 class FakeConnectProvider implements ConnectResourceProvider {

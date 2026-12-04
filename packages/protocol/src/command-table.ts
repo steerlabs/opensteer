@@ -910,9 +910,11 @@ export const commandTable: CommandTable = {
     scope: "home",
     step: "B",
     faces: two({ class: "widen-other", step: "none" }, { class: "narrow" }),
-    // Turning it off or unlinking narrows; anything else may open the Home to another client.
+    // Turning it off, unlinking or repairing an existing Connect route widens nothing; anything else may open the Home to another client.
     face: (c) =>
-      c.intent.action === "unlink" || (c.intent.action === "configure" && c.intent.mode === "off")
+      c.intent.action === "unlink" ||
+      c.intent.action === "repair" ||
+      (c.intent.action === "configure" && c.intent.mode === "off")
         ? 1
         : 0,
     governsKinds: ["home"],
@@ -989,6 +991,16 @@ export const commandTable: CommandTable = {
     faces: [personView],
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.agent),
+  },
+  "connection.token.create": {
+    family: "connections",
+    scope: "other-connection",
+    step: "none",
+    // A new principal's credential, shown once to the person who made it: never an agent's, not even to ask.
+    faces: [personView],
+    governsKinds: ["connection"],
+    governs: () => resource("connection"),
+    effect: "database",
   },
   "connection.update": {
     family: "connections",

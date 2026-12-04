@@ -70,6 +70,7 @@ import { harnessView, requireMachineAccessManagement } from "./administration/au
 import {
   connectionCredentialPrefix,
   connectionRequestOrigin,
+  mcpResourcePath,
   registerConnectionRoutes,
   createConnectionRpcHandlers,
   handleConnectionCommand,
@@ -795,9 +796,8 @@ export async function createHostServer(
         loopbackOriginAliases: isLoopbackHostname(
           new URL(dependencies.discovery.document.canonicalOrigin).hostname,
         ),
-        remoteOrigin: async () =>
-          (await dependencies.personalRemoteAccess?.service.status())?.route?.document.route
-            .origin ?? null,
+        remoteOrigins: async () =>
+          (await dependencies.personalRemoteAccess?.service.remoteOrigins()) ?? [],
         // Per client address as this Host's proxy policy vetted it: behind Remote access through
         // the account, the address the tunnel's edge saw.
         admit: (kind: ConnectionRouteLimit, address: string) =>
@@ -2007,6 +2007,11 @@ export async function createHostServer(
           name: "connected_agent_linked",
           properties: { kind: normalizeTelemetryConnectedAgentKind(command.decision.label) },
         });
+      } else if (command.type === "connection.token.create") {
+        dependencies.personalTelemetry?.emit({
+          name: "connected_agent_linked",
+          properties: { kind: normalizeTelemetryConnectedAgentKind(command.label) },
+        });
       }
       // The person's other devices may be showing the list.
       if (context.session) dependencies.realtime.publishConnectionsChanged(context.session.user.id);
@@ -3071,6 +3076,12 @@ export async function createHostServer(
               message: "Agent connections are unavailable.",
             });
           },
+          "connections.attempts.list": async () => {
+            throw new OpensteerError({
+              code: "not_found",
+              message: "Agent connections are unavailable.",
+            });
+          },
           "connections.activity": async () => {
             throw new OpensteerError({
               code: "not_found",
@@ -3237,10 +3248,11 @@ export async function createHostServer(
       .send(await dependencies.triggers.watchScripts.get(token, params.revisionId));
   });
 
-  app.route({
-    bodyLimit: agentToolPayloadMaxSerializedBytes + 32 * 1_024,
-    handler: async (request, reply) => {
+  const handleMcpRoute =
+    (connectionsOnly: boolean) => async (request: FastifyRequest, reply: FastifyReply) => {
       const token = requireBearerToken(request);
+      if (connectionsOnly && (!connectionRoutes || !token.startsWith(connectionCredentialPrefix)))
+        throw new OpensteerError({ code: "unauthorized", message: "Authorization is required" });
       // The connection routes already authenticated this credential for this route.
       const connectionOrigin =
         connectionRoutes && token.startsWith(connectionCredentialPrefix)
@@ -3254,7 +3266,18 @@ export async function createHostServer(
         token,
         connectionOrigin,
       );
-    },
+    };
+
+  app.route({
+    bodyLimit: agentToolPayloadMaxSerializedBytes + 32 * 1_024,
+    handler: handleMcpRoute(true),
+    method: ["GET", "POST", "DELETE"],
+    url: mcpResourcePath,
+  });
+
+  app.route({
+    bodyLimit: agentToolPayloadMaxSerializedBytes + 32 * 1_024,
+    handler: handleMcpRoute(false),
     method: ["GET", "POST", "DELETE"],
     url: hostInternalRoutePaths.mcp,
   });

@@ -401,6 +401,8 @@ export interface DeploymentConnectResourceTable {
   tunnelName: string;
   tunnelId: string | null;
   dnsRecordId: string | null;
+  legacyHostname: Generated<string | null>;
+  legacyUntil: Generated<Date | null>;
   localOrigin: string;
   credentialGeneration: BigInteger;
   operationId: ConnectOperationId | null;

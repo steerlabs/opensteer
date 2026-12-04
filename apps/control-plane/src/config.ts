@@ -218,6 +218,7 @@ const AccountEnvironmentSchema = z
     OPENSTEER_WEBSITE_ORIGIN: BareOriginSchema.default(new URL("https://opensteer.com")),
     OPENSTEER_ANDROID_APP_URL: z.url().optional(),
     OPENSTEER_CONNECT_DOMAIN: DeploymentDomainSchema,
+    OPENSTEER_CONNECT_LEGACY_DOMAINS: z.string().trim().max(4_096).optional(),
     OPENSTEER_CONNECT_CLOUDFLARE_ACCOUNT_ID: CloudflareIdentifierSchema,
     OPENSTEER_CONNECT_CLOUDFLARE_API_TOKEN: z.string().trim().min(20).max(2_048),
     OPENSTEER_CONNECT_CLOUDFLARE_ZONE_ID: CloudflareIdentifierSchema,
@@ -280,6 +281,10 @@ export interface ControlPlaneConfig {
   };
   readonly portalOrigin: URL;
   readonly connectDomain: string;
+  readonly legacyManagedConnectDomains?: readonly {
+    readonly domain: string;
+    readonly zoneId: string;
+  }[];
   /**
    * Where the portal sends someone who wants a private, on-their-computer
    * Opensteer. Purely navigational: without it the portal simply offers no
@@ -407,6 +412,10 @@ export function loadControlPlaneConfig(
     cloudComputers.appsDomainTrial = checked.isTrial;
   }
   const hostedApps = hostedAppsConfig(parsed, cloudComputers);
+  const legacyConnectDomains = legacyManagedConnectDomainsConfig(
+    parsed.OPENSTEER_CONNECT_LEGACY_DOMAINS,
+    parsed.OPENSTEER_CONNECT_DOMAIN,
+  );
   const config = {
     ...(cloudComputers ? { cloudComputers } : {}),
     ...(hostedApps ? { hostedApps } : {}),
@@ -431,6 +440,9 @@ export function loadControlPlaneConfig(
     ...(hostedOAuthConfig(parsed) ? { hostedOAuth: hostedOAuthConfig(parsed)! } : {}),
     portalOrigin: parsed.OPENSTEER_PORTAL_ORIGIN,
     connectDomain: parsed.OPENSTEER_CONNECT_DOMAIN,
+    ...(legacyConnectDomains.length > 0
+      ? { legacyManagedConnectDomains: legacyConnectDomains }
+      : {}),
     ...(parsed.OPENSTEER_DESKTOP_DOWNLOAD_URL
       ? { desktopDownloadUrl: parsed.OPENSTEER_DESKTOP_DOWNLOAD_URL }
       : {}),
@@ -674,6 +686,46 @@ function telemetryPosthogConfig(parsed: z.infer<typeof AccountEnvironmentSchema>
     throw new Error("OPENSTEER_TELEMETRY_POSTHOG_HOST must use HTTPS in production");
   }
   return { apiKey, host: resolvedHost };
+}
+
+function legacyManagedConnectDomainsConfig(
+  raw: string | undefined,
+  currentConnectDomain: string,
+): readonly { readonly domain: string; readonly zoneId: string }[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const entries: { readonly domain: string; readonly zoneId: string }[] = [];
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const colon = trimmed.indexOf(":");
+    if (colon <= 0 || colon !== trimmed.lastIndexOf(":")) {
+      throw new Error(
+        "OPENSTEER_CONNECT_LEGACY_DOMAINS entries must use domain:zoneId separated by commas",
+      );
+    }
+    const domain = DeploymentDomainSchema.parse(trimmed.slice(0, colon));
+    const zoneId = CloudflareIdentifierSchema.parse(trimmed.slice(colon + 1).trim());
+    if (
+      domain === currentConnectDomain ||
+      domain.endsWith(`.${currentConnectDomain}`) ||
+      currentConnectDomain.endsWith(`.${domain}`)
+    ) {
+      throw new Error("OPENSTEER_CONNECT_LEGACY_DOMAINS must not overlap OPENSTEER_CONNECT_DOMAIN");
+    }
+    for (const existing of seen) {
+      if (
+        domain === existing ||
+        domain.endsWith(`.${existing}`) ||
+        existing.endsWith(`.${domain}`)
+      ) {
+        throw new Error(`OPENSTEER_CONNECT_LEGACY_DOMAINS overlaps domain ${domain}`);
+      }
+    }
+    seen.add(domain);
+    entries.push({ domain, zoneId });
+  }
+  return entries;
 }
 
 /** Prevents direct runtime construction from drifting from the signed registry. */

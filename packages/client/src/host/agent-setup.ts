@@ -28,6 +28,66 @@ export function cursorInstallLink(address: string): string {
   return `cursor://anysphere.cursor-deeplink/mcp/install?${new URLSearchParams({ name: "opensteer", config })}`;
 }
 
+/** Adds Opensteer to Gemini CLI for every project of the person running it. */
+export function geminiAddCommand(address: string): string {
+  return `gemini mcp add --transport http --scope user opensteer ${shellWord(address)}`;
+}
+
+/** Adds Opensteer to VS Code's MCP servers for its Copilot agent. */
+export function vscodeAddCommand(address: string): string {
+  const server = JSON.stringify({
+    name: "opensteer",
+    type: "http",
+    url: httpAddress(address).replaceAll("'", "%27"),
+  });
+  return `code --add-mcp ${quoted(server)}`;
+}
+
+export function openCodeAddCommand(address: string): string {
+  return `opencode mcp add opensteer --url ${quotedAddress(address)}`;
+}
+
+export function devinAddCommand(address: string): string {
+  return `devin mcp add -s user opensteer ${shellWord(address)}`;
+}
+
+/** Adds Opensteer to the agents the person picks, with the `add-mcp` installer. */
+export function addMcpCommand(address: string): string {
+  return `npx add-mcp ${quotedAddress(address)} --name opensteer -g`;
+}
+
+/** What a person pastes into an agent that can change its own settings. */
+export function setupPrompt(address: string): string {
+  return `Add the Opensteer MCP server at ${httpAddress(address)} (Streamable HTTP, sign in with OAuth). When it’s connected, use Opensteer to tell me what you can do.`;
+}
+
+/** The first thing to ask a newly connected agent. */
+export const tryItPrompt =
+  "Use Opensteer: check what you can use, then suggest three things you could do for me.";
+
+/**
+ * How an agent that can't sign in uses an access token: a config file entry, an installer
+ * command, or the two values on their own. The token is quoted as it was made: only the
+ * characters `connection.token.create` returns.
+ */
+export function accessTokenSetup(
+  address: string,
+  token: string,
+): { readonly json: string; readonly command: string; readonly raw: string } {
+  if (!/^ost_mcp_[A-Za-z0-9_-]{43}$/u.test(token)) throw new TypeError("Not an access token.");
+  const url = httpAddress(address);
+  const header = `Bearer ${token}`;
+  return {
+    json: JSON.stringify(
+      { mcpServers: { opensteer: { url, headers: { Authorization: header } } } },
+      null,
+      2,
+    ),
+    command: `npx add-mcp ${quotedAddress(url)} --name opensteer --header ${quoted(`Authorization: ${header}`)} -g`,
+    raw: token,
+  };
+}
+
 /** What one add-an-agent guide offers to copy or open, beside its written steps. */
 export type ExternalAgentSetup =
   /** A web page that opens the agent's own form, filled in. */
@@ -48,8 +108,195 @@ export function externalAgentSetup(guideId: string, address: string): ExternalAg
       return { kind: "command", value: codexAddCommand(address) };
     case "cursor":
       return { kind: "app-link", value: cursorInstallLink(address) };
+    case "vscode":
+      return { kind: "command", value: vscodeAddCommand(address) };
+    case "gemini-cli":
+      return { kind: "command", value: geminiAddCommand(address) };
+    case "opencode":
+      return { kind: "command", value: openCodeAddCommand(address) };
+    case "devin-local":
+      return { kind: "command", value: devinAddCommand(address) };
     default:
       return null;
+  }
+}
+
+/**
+ * The agents Connect an agent offers as tiles, in order. `reach: "internet"` marks agents that
+ * connect from their maker's servers and so can't use a private-network or loopback address.
+ * "more" opens `moreAgents`.
+ */
+export const connectTiles = [
+  { id: "claude", name: "Claude", reach: "internet" },
+  { id: "chatgpt", name: "ChatGPT", reach: "internet" },
+  { id: "claude-code", name: "Claude Code", reach: "any" },
+  { id: "codex", name: "Codex", reach: "any" },
+  { id: "cursor", name: "Cursor", reach: "any" },
+  { id: "vscode", name: "VS Code", reach: "any" },
+  { id: "gemini-cli", name: "Gemini CLI", reach: "any" },
+  { id: "grok", name: "Grok", reach: "internet" },
+  { id: "opencode", name: "OpenCode", reach: "any" },
+  { id: "zed", name: "Zed", reach: "any" },
+  { id: "devin-local", name: "Devin", reach: "any" },
+  { id: "more", name: "Other", reach: "any" },
+] as const satisfies readonly ConnectAgent[];
+
+/** The agents behind the Other tile. "other" is any MCP client, named by no directory entry. */
+export const moreAgents = [
+  { id: "perplexity", name: "Perplexity", reach: "internet" },
+  { id: "mistral", name: "Mistral Le Chat", reach: "internet" },
+  { id: "other", name: "Any MCP client", reach: "any" },
+] as const satisfies readonly ConnectAgent[];
+
+export interface ConnectAgent {
+  readonly id: string;
+  readonly name: string;
+  readonly reach: "internet" | "any";
+}
+
+/** One agent a setup card can be shown for: a tile, or an entry behind Other. */
+export type ConnectAgentId =
+  Exclude<(typeof connectTiles)[number]["id"], "more"> | (typeof moreAgents)[number]["id"];
+
+/** The agent a tile or deep link names, or null for one Connect doesn't offer. */
+export function connectAgent(id: string): ConnectAgent | null {
+  if (id === "more") return null;
+  return [...connectTiles, ...moreAgents].find((entry) => entry.id === id) ?? null;
+}
+
+/** The one thing a setup card's first step offers. */
+export type SetupAction =
+  /** Opens the agent's own page with Opensteer filled in. */
+  | { readonly kind: "link"; readonly label: string; readonly href: string }
+  /** A command to copy into a terminal. */
+  | { readonly kind: "command"; readonly value: string }
+  /** The address to copy, with the agent's own page to paste it into when there is one. */
+  | {
+      readonly kind: "address";
+      readonly value: string;
+      readonly open?: { readonly label: string; readonly href: string };
+    }
+  /** An app link: opened where the app can be, copied where it can't. */
+  | { readonly kind: "app-link"; readonly label: string; readonly value: string };
+
+export interface SetupCard {
+  readonly action: SetupAction;
+  /** The one thing left to do inside the agent. */
+  readonly step: string;
+  /** A rarer case, behind a disclosure: its question, then its answer. */
+  readonly note: { readonly summary: string; readonly body: string } | null;
+  /** Whether the card offers an access token for an agent that can't sign in. */
+  readonly tokenFallback: boolean;
+  /** Whether its first action tells the Home this agent's sign-in is expected. */
+  readonly expectsSignIn: boolean;
+}
+
+/** How to connect one agent at `address`: one action, one step, and at most one footnote. */
+export function setupCard(id: ConnectAgentId, address: string): SetupCard {
+  const card = (action: SetupAction, step: string, note: SetupCard["note"] = null): SetupCard => ({
+    action,
+    step,
+    note,
+    tokenFallback: id === "other",
+    expectsSignIn: id !== "other",
+  });
+  const url = httpAddress(address);
+  switch (id) {
+    case "claude":
+      return card(
+        { kind: "link", label: "Open Claude", href: claudeConnectorLink(url) },
+        "Click Add, then Connect.",
+        {
+          summary: "Team or Enterprise?",
+          body: "An Owner adds it first in Organization settings → Connectors. Free plans allow one custom connector.",
+        },
+      );
+    case "chatgpt":
+      return card(
+        {
+          kind: "address",
+          value: url,
+          open: { label: "Open ChatGPT", href: "https://chatgpt.com/plugins" },
+        },
+        "Add a custom MCP server, paste the address, choose OAuth, then Create.",
+        {
+          summary: "Business or Enterprise?",
+          body: "An admin allows Create plugins with MCPs in Workspace settings → Permissions & roles.",
+        },
+      );
+    case "claude-code":
+      return card(
+        { kind: "command", value: claudeCodeAddCommand(url) },
+        "Then open /mcp in Claude Code to sign in.",
+      );
+    case "codex":
+      return card(
+        { kind: "command", value: codexAddCommand(url) },
+        "Then run codex mcp login opensteer.",
+        {
+          summary: "Using the ChatGPT desktop app?",
+          body: "Open Settings → MCP servers → Add server, and choose Streamable HTTP.",
+        },
+      );
+    case "cursor":
+      return card(
+        { kind: "app-link", label: "Add to Cursor", value: cursorInstallLink(url) },
+        "Then sign in under Customize → MCPs.",
+      );
+    case "vscode":
+      return card({ kind: "command", value: vscodeAddCommand(url) }, "Sign in when Copilot asks.");
+    case "gemini-cli":
+      return card(
+        { kind: "command", value: geminiAddCommand(url) },
+        "Then run /mcp auth opensteer in Gemini CLI.",
+      );
+    case "grok":
+      return card(
+        {
+          kind: "address",
+          value: url,
+          open: { label: "Open Grok", href: "https://grok.com/connectors" },
+        },
+        "Choose New Connector → Custom, paste the address, and sign in.",
+        {
+          summary: "Business or Enterprise?",
+          body: "A team admin adds it first in console.x.ai under Grok Business → Connectors.",
+        },
+      );
+    case "opencode":
+      return card(
+        { kind: "command", value: openCodeAddCommand(url) },
+        "Then run opencode mcp auth opensteer.",
+      );
+    case "zed":
+      return card(
+        { kind: "address", value: url },
+        "In Zed, open Settings → AI → MCP Servers → Add Remote Server, and paste it.",
+      );
+    case "devin-local":
+      return card(
+        { kind: "command", value: devinAddCommand(url) },
+        "Then run devin mcp login opensteer.",
+      );
+    case "perplexity":
+      return card(
+        { kind: "address", value: url },
+        "In Plugins, choose Add custom → Add MCP connector → Remote, paste it, and set Authentication to OAuth.",
+        {
+          summary: "Enterprise?",
+          body: "An admin turns on Allow members to add custom connectors in Organization settings → Connectors.",
+        },
+      );
+    case "mistral":
+      return card(
+        { kind: "address", value: url },
+        "Open Connectors → Add Connector → Custom MCP Connector, paste it as Server URL, and sign in.",
+      );
+    case "other":
+      return card({ kind: "address", value: url }, "Add a remote MCP server and choose OAuth.", {
+        summary: "No OAuth?",
+        body: "Use an access token instead.",
+      });
   }
 }
 
@@ -59,6 +306,16 @@ function httpAddress(address: string): string {
   if (url.protocol !== "https:" && url.protocol !== "http:")
     throw new TypeError("An agent address is an http or https URL.");
   return url.href;
+}
+
+/** An address as one single-quoted shell word, with no quote left inside it. */
+function quotedAddress(address: string): string {
+  return quoted(httpAddress(address).replaceAll("'", "%27"));
+}
+
+/** Any text as one single-quoted shell word. */
+function quoted(text: string): string {
+  return `'${text.replaceAll("'", `'\\''`)}'`;
 }
 
 /**

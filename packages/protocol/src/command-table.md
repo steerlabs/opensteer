@@ -111,12 +111,13 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `personal.accountLink.unlink` | same | identity | ask | ask | ask | nf | — |  |
 | `session.revoke` | another signed-in client ← `sessionId` | narrow | now | ask | now | nf | B | `server.ts:2452` |
 
-## Connected agents (6)
+## Connected agents (7)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Step | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `connection.authorize` | a pending consent ← its request id | widen-other / narrow | now/ask | ask | nf | nf | — | the ask points at the consent screen itself; review G2: denying a consent ends the ask (`apps/host/src/mcp/connections/connection-oauth.ts:374-408`) |
 | `connection.intent.create` | what the person is connecting ← its directory id | person-view | nf | nf | nf | nf | — | the person's own choice of what to connect; an agent must not mark its own sign-in expected |
+| `connection.token.create` | a new token connection ← label, accessMode, grant | person-view | nf | nf | nf | nf | — | creates a direct access token shown once to the person; never available to agents or Runs |
 | `connection.update` | a connection, a chat included ← `connectionId`; grant ⊆ and mode ≤ narrow / otherwise widen-other | narrow / widen-other | now/ask | ask | now/ask | now/ask | B | on the branch a chat's grant and mode are edited here (`channel-handlers.ts:64-65` comment); (c)(d): own connection only — a chat is another principal, not_found |
 | `connection.revoke` | a connection, a chat included ← `connectionId` (a chat's Disconnect) | narrow | now | ask | now | now | B | (c)(d): own connection only; a chat is another principal, not_found |
 | `connection.remove` | a revoked or expired entry in the list, a chat included | preference | now | ask | nf | nf | B |  |

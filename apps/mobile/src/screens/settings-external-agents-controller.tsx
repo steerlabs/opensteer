@@ -1,42 +1,54 @@
 import {
-  grantDevices,
-  agentHomeName,
+  accessTokenIdempotencyKey,
   agentSignInRow,
   agentWords,
   arrivedConnection,
   arrivedExpectedSignIn,
   arrivedSignIn,
+  attemptAgentName,
+  connectAddress,
+  connectAgent,
   connectedAgentsView,
+  createAccessToken,
   expectAgentConnection,
-  externalAgentGuides,
   externalAgentsReach,
-  guideAddress,
-  guideExpectsSignIn,
+  genericConnectAddress,
+  grantDevices,
   phoneSentence,
+  quietAttempt,
+  remoteAccessFailureMessage,
+  remoteRepairRunning,
+  requestPersonalRemoteAccess,
+  tokenConnectAddress,
   connectedAgentNamePart,
+  type ConnectAgentId,
   type ConnectedAgentRow,
-  type ExternalAgentGuide,
 } from "@opensteer/client/host";
 import {
   useAgentSignIns,
   useConnectedAgents,
+  useConnectionAttempts,
   usePersonalRemoteAccess,
+  useReachStallTick,
 } from "@opensteer/client/react";
 import { useNavigation } from "@react-navigation/native";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMobileState } from "../ui/mobile-client-context.js";
 import { ExternalAgentMark } from "./external-agent-mark.js";
-import { ExternalAgentSetupSheet } from "./external-agent-setup-sheet.js";
+import { ConnectAgentSheet, type ConnectSheetTab } from "./external-agent-setup-sheet.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import { readGateSections } from "./read-gate-sections.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 import { useSettingsHost } from "./use-settings-host.js";
 
+/** Where Connect's Agent tab is: its tiles, the agents behind Other, or one agent's card. */
+export type ConnectPicked = null | "more" | ConnectAgentId;
+
 /**
  * Connected agents: sign-ins waiting for an answer, who is connected and what each can use,
- * those whose Disconnect outcome still shows, and how to add one. The list is the shared view
+ * those whose Disconnect outcome still shows, and Connect an agent. The list is the shared view
  * model web draws, read only while this page is open. A sign-in the person just chose to
- * connect opens straight into its consent, from the page or its setup sheet.
+ * connect opens straight into its consent, from the page or the Connect sheet.
  */
 export function ExternalAgentsSettingsController(): ReactNode {
   const navigation = useNavigation();
@@ -48,14 +60,40 @@ export function ExternalAgentsSettingsController(): ReactNode {
   const agents = useConnectedAgents(host);
   const remote = usePersonalRemoteAccess(personal ? host : null);
   const reach = externalAgentsReach({ identity: snapshot?.identityConfig ?? null, remote });
-  const [guide, setGuide] = useState<ExternalAgentGuide | null>(null);
+  // Try again appears the moment reconnecting has gone on too long, not at the next redraw.
+  useReachStallTick(reach);
+  const [connecting, setConnecting] = useState(false);
+  const [tab, setTab] = useState<ConnectSheetTab>("agent");
+  const [picked, setPicked] = useState<ConnectPicked>(null);
+  const [tokenName, setTokenName] = useState("");
+  const [openedAt, setOpenedAt] = useState(() => new Date());
   const [baseline, setBaseline] = useState<ReadonlySet<string> | null>(null);
   const signIns = useAgentSignIns(host);
-  // The sign-ins waiting when the setup sheet opened: one not among them arrived while it was.
+  // The sign-ins waiting when Connect opened: one not among them arrived while it was.
   const [waitingBefore, setWaitingBefore] = useState<ReadonlySet<string> | null>(null);
   const [asked, setAsked] = useState(false);
+  const [repairing, setRepairing] = useState(false);
+  const [repairError, setRepairError] = useState<string | null>(null);
+  // The token made in Connect, shown once: held here, so only Done or closing the sheet loses it.
+  const [made, setMade] = useState<{ readonly token: string; readonly url: string } | null>(null);
+  // A token is being made: its answer is shown once, so the open sheet stays to receive it.
+  const [creatingToken, setCreatingToken] = useState(false);
+  // Only an open sheet reveals: a token is never held over a closed one.
+  const revealing = connecting && (made !== null || creatingToken);
+  // One key per token the person is making: a retry, even after switching tabs, returns the same.
+  const tokenKey = useRef<string | null>(null);
+  // Which opening of the sheet this is: a token answered after it closed belongs to none.
+  const sheet = useRef(0);
+  const close = () => {
+    sheet.current += 1;
+    setConnecting(false);
+    setBaseline(null);
+    setMade(null);
+    setCreatingToken(false);
+    tokenKey.current = null;
+  };
   const openSignIn = (requestId: string) => {
-    setGuide(null);
+    close();
     if (deploymentId) navigation.navigate("AgentAuthorization", { deploymentId, requestId });
   };
   const seenSignIns = useRef<ReadonlySet<string> | null>(null);
@@ -66,31 +104,65 @@ export function ExternalAgentsSettingsController(): ReactNode {
       ...(seenSignIns.current ?? []),
       ...signIns.map(({ requestId }) => requestId),
     ]);
-    if (expected === null) return;
-    setGuide(null);
+    // A token being shown keeps the sheet: the sign-in waits on this page to be reviewed.
+    if (expected === null || revealing) return;
+    sheet.current += 1;
+    setConnecting(false);
+    setBaseline(null);
     if (deploymentId)
       navigation.navigate("AgentAuthorization", { deploymentId, requestId: expected.requestId });
-  }, [deploymentId, navigation, signIns]);
-  const arrivedUnasked = guide === null ? null : arrivedSignIn(signIns, waitingBefore);
+  }, [deploymentId, navigation, revealing, signIns]);
+  const arrivedUnasked = connecting ? arrivedSignIn(signIns, waitingBefore) : null;
   const connections = agents.connections;
-  const arrived = guide === null ? null : arrivedConnection(connections, baseline);
+  const arrived =
+    connecting && tab !== "token" && !revealing ? arrivedConnection(connections, baseline) : null;
+  const watching = connecting && asked && arrivedUnasked === null && arrived === null;
+  const attempts = useConnectionAttempts(host, watching, openedAt);
+  const quiet = watching
+    ? quietAttempt({
+        attempts,
+        openedAt,
+        arrived: false,
+        now: new Date(),
+        selectedAgent: tab === "agent" && picked !== "more" ? picked : null,
+      })
+    : null;
   const names = {
     profiles: host?.getSnapshot().browserProfiles ?? [],
     devices: grantDevices(host?.getSnapshot().machines ?? []),
   };
   const view = connectedAgentsView(connections ?? [], names, agents.revoked);
   // A list read before whose refresh failed changes nothing until it is read again
-  // (`readGateSections`): no setup starts against it, and one open closes.
+  // (`readGateSections`): no Connect starts against it, and one open closes, unless it is
+  // showing the one copy of a token.
   const readFailed = agents.readFailed && connections !== null;
   useEffect(() => {
-    if (!readFailed) return;
-    setGuide(null);
+    if (!readFailed || revealing) return;
+    sheet.current += 1;
+    setConnecting(false);
     setBaseline(null);
-  }, [readFailed]);
-  const addDisabled = connections === null || readFailed || reach.kind !== "ready";
+  }, [readFailed, revealing]);
+  const connectDisabled =
+    connections === null || readFailed || reach.kind === "loading" || reach.kind === "unavailable";
   const openRemoteAccess = () => {
-    setGuide(null);
+    close();
     if (deploymentId) navigation.navigate("SettingsAccount", { deploymentId });
+  };
+  const openConnect = () => {
+    // Connect starts from the loaded list, so a later arrival is the new agent.
+    if (connections === null || connectDisabled) return;
+    setBaseline(new Set(connections.map((connection) => connection.id)));
+    setWaitingBefore(new Set((signIns ?? []).map(({ requestId }) => requestId)));
+    setOpenedAt(new Date());
+    setAsked(false);
+    setTab("agent");
+    setPicked(null);
+    setTokenName("");
+    setMade(null);
+    setCreatingToken(false);
+    tokenKey.current = null;
+    sheet.current += 1;
+    setConnecting(true);
   };
   const open = (row: ConnectedAgentRow) => {
     if (deploymentId) navigation.navigate("ConnectedAgent", { deploymentId, connectionId: row.id });
@@ -106,14 +178,55 @@ export function ExternalAgentsSettingsController(): ReactNode {
       detail: phoneSentence(row.lineParts),
       opens: true,
       lead: (
-        <ExternalAgentMark initial={row.identity.initial} providerId={row.identity.providerId} />
+        <ExternalAgentMark
+          initial={row.identity.initial}
+          providerId={row.identity.providerId}
+          token={row.connection.credential === "token"}
+        />
       ),
       onPress: () => open(row),
     }));
   const unreadable = connections === null && agents.error !== null;
+  const empty =
+    connections !== null &&
+    (signIns ?? []).length === 0 &&
+    view.connected.length === 0 &&
+    view.disconnected.length === 0;
   const sections: NativeSettingsSection[] = [
-    { key: "lead", title: "", rows: [], footer: { text: agentWords("agents.lead") } },
+    {
+      key: "connect",
+      title: "",
+      rows: [
+        {
+          key: "connect",
+          kind: "button",
+          label: agentWords("agents.connect.action"),
+          opens: true,
+          disabled: connectDisabled,
+          lead: <ExternalAgentMark providerId={null} />,
+          onPress: openConnect,
+        },
+      ],
+      ...(empty ? { footer: { text: agentWords("agents.connect.hero") } } : {}),
+    },
   ];
+  // Busy from the press until the Home's repair settles, not only until it is admitted.
+  const repairBusy = repairing || remoteRepairRunning(remote.status);
+  const reachRows = reachSection({
+    reach,
+    repairing: repairBusy,
+    repairError,
+    onTurnOn: openRemoteAccess,
+    onRepair: () => {
+      if (!host || repairBusy) return;
+      setRepairing(true);
+      setRepairError(null);
+      void requestPersonalRemoteAccess(host, { action: "repair" })
+        .catch((reason: unknown) => setRepairError(remoteAccessFailureMessage(reason)))
+        .finally(() => setRepairing(false));
+    },
+  });
+  if (reachRows) sections.push(reachRows);
   if (signIns !== null && signIns.length > 0)
     sections.push({
       key: "waiting",
@@ -172,59 +285,7 @@ export function ExternalAgentsSettingsController(): ReactNode {
       title: agentWords("agents.section.disconnected"),
       rows: agentRows(view.disconnected),
     });
-  if (reach.kind === "needs-remote" || reach.kind === "unavailable")
-    sections.push({
-      key: "notice",
-      title: "",
-      rows: [
-        {
-          key: "notice",
-          kind: "text",
-          label:
-            reach.kind === "needs-remote"
-              ? agentWords("remoteAccess.turnOnFirst.title")
-              : agentWords("remoteAccess.unreadable"),
-          detail:
-            reach.kind === "needs-remote"
-              ? agentWords("remoteAccess.turnOnFirst.detail")
-              : reach.detail,
-        },
-        ...(reach.kind === "needs-remote"
-          ? [
-              {
-                key: "turn-on",
-                kind: "button" as const,
-                label: agentWords("remoteAccess.turnOnFirst.action"),
-                onPress: openRemoteAccess,
-              },
-            ]
-          : []),
-      ],
-    });
-  sections.push({
-    key: "add",
-    title: agentWords("agents.section.add"),
-    rows: externalAgentGuides.map((entry): NativeSettingsRow => ({
-      key: entry.id,
-      kind: "button",
-      label: entry.name,
-      detail: entry.summary,
-      opens: true,
-      disabled: addDisabled,
-      lead: <ExternalAgentMark providerId={entry.providerId} />,
-      onPress: () => {
-        // Setup starts from the loaded list, so a later arrival is the new agent.
-        if (connections === null || reach.kind !== "ready") return;
-        setBaseline(new Set(connections.map((connection) => connection.id)));
-        setWaitingBefore(new Set((signIns ?? []).map(({ requestId }) => requestId)));
-        setAsked(false);
-        setGuide(entry);
-      },
-    })),
-    ...(personal && reach.kind === "ready" && snapshot
-      ? { footer: { text: agentWords("agents.reachNote", { home: agentHomeName(snapshot) }) } }
-      : {}),
-  });
+  const pickedAgent = picked && picked !== "more" ? connectAgent(picked) : null;
   return (
     <>
       <NativeSettingsPage
@@ -236,8 +297,14 @@ export function ExternalAgentsSettingsController(): ReactNode {
           },
         })}
       />
-      <ExternalAgentSetupSheet
-        address={guide !== null && reach.kind === "ready" ? guideAddress(guide, reach) : null}
+      <ConnectAgentSheet
+        address={
+          tab === "token"
+            ? tokenConnectAddress(reach)
+            : tab === "agent" && pickedAgent
+              ? connectAddress(pickedAgent, reach)
+              : genericConnectAddress(reach)
+        }
         arrived={
           arrivedUnasked === null
             ? null
@@ -247,19 +314,128 @@ export function ExternalAgentsSettingsController(): ReactNode {
               }
         }
         connected={arrived}
-        guide={guide}
-        onClose={() => {
-          setGuide(null);
-          setBaseline(null);
+        onClose={close}
+        made={made}
+        onCreateToken={async ({ accessMode, label }) => {
+          const url = tokenConnectAddress(reach);
+          if (!host || url === null) throw new Error("Opensteer can’t be reached.");
+          const opening = sheet.current;
+          setCreatingToken(true);
+          try {
+            const created = await createAccessToken(host, {
+              idempotencyKey: (tokenKey.current ??= accessTokenIdempotencyKey()),
+              label,
+              accessMode,
+              grant: { scope: "selected", tasks: false, resources: [] },
+            });
+            // The sheet closed while the Home answered: nothing is left to show the token in.
+            if (sheet.current !== opening) return;
+            setBaseline((current) => new Set([...(current ?? []), created.connection.id]));
+            setMade({ token: created.token, url });
+          } finally {
+            // A later opening of the sheet starts clean, and its own make holds its own.
+            if (sheet.current === opening) setCreatingToken(false);
+          }
         }}
-        onExpect={() => {
+        onTokenChanged={() => {
+          tokenKey.current = null;
+        }}
+        onExpect={(agentId) => {
           setAsked(true);
-          if (host && guide && guideExpectsSignIn(guide))
-            void expectAgentConnection(host, guide.id).catch(() => undefined);
+          if (host && agentId && agentId !== "other")
+            void expectAgentConnection(host, agentId).catch(() => undefined);
         }}
-        waiting={asked}
+        onPick={setPicked}
         onRemoteAccess={openRemoteAccess}
+        onTab={setTab}
+        onUseToken={(name) => {
+          if ((name ?? "") !== tokenName) tokenKey.current = null;
+          setTokenName(name ?? "");
+          setTab("token");
+        }}
+        open={connecting}
+        picked={picked}
+        quiet={quiet ? { name: attemptAgentName(quiet) } : null}
+        reach={reach}
+        tab={tab}
+        tokenName={tokenName}
+        waiting={asked}
       />
     </>
   );
+}
+
+/**
+ * Where agents reach Opensteer, said only when they can't: Remote access off (with the way to
+ * turn it on), healing (with Try again once it stalls), or unreadable.
+ */
+function reachSection(input: {
+  readonly reach: ReturnType<typeof externalAgentsReach>;
+  readonly repairing: boolean;
+  readonly repairError: string | null;
+  readonly onTurnOn: () => void;
+  readonly onRepair: () => void;
+}): NativeSettingsSection | null {
+  const { reach } = input;
+  if (reach.kind === "unavailable")
+    return {
+      key: "notice",
+      title: "",
+      rows: [
+        {
+          key: "notice",
+          kind: "text",
+          label: agentWords("remoteAccess.unreadable"),
+          detail: reach.detail,
+        },
+      ],
+    };
+  if (reach.kind === "off")
+    return {
+      key: "notice",
+      title: "",
+      rows: [
+        {
+          key: "notice",
+          kind: "text",
+          label: agentWords("remoteAccess.strip.off"),
+          detail: agentWords("remoteAccess.strip.offDetail"),
+        },
+        {
+          key: "turn-on",
+          kind: "button",
+          label: agentWords("remoteAccess.strip.on"),
+          onPress: input.onTurnOn,
+        },
+      ],
+    };
+  if (reach.kind !== "connecting") return null;
+  return {
+    key: "notice",
+    title: "",
+    rows: [
+      {
+        key: "notice",
+        kind: "text",
+        label: reach.stalled
+          ? agentWords("remoteAccess.strip.stalled")
+          : agentWords("remoteAccess.strip.healing"),
+      },
+      // Try again stays in place while it runs, and can't be pressed again until it settles.
+      ...(reach.stalled
+        ? [
+            {
+              key: "repair",
+              kind: "button" as const,
+              label: input.repairing
+                ? agentWords("remoteAccess.strip.healing")
+                : agentWords("common.tryAgain"),
+              disabled: input.repairing,
+              onPress: input.onRepair,
+            },
+          ]
+        : []),
+    ],
+    ...(input.repairError ? { footer: { text: input.repairError, tone: "danger" as const } } : {}),
+  };
 }

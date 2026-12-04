@@ -136,7 +136,16 @@ export class DesktopPersonalRemoteAccessService {
     } else if (result.state !== "disabled" && result.state !== "enabled") {
       throw new Error(result.detail ?? "Opensteer Connect could not be reconciled.");
     }
-    return this.#set(fromHost(parsedRuntime, await this.#host.status()));
+    return this.#set(
+      fromHost(
+        parsedRuntime,
+        await this.#host.status(),
+        undefined,
+        null,
+        false,
+        components.management.isHealthy,
+      ),
+    );
   }
 
   configure(
@@ -243,12 +252,61 @@ export class DesktopPersonalRemoteAccessService {
       const result = await management.rotate(operationId);
       if (result.state !== "enabled")
         throw new Error(result.detail ?? "Connect credential rotation failed.");
-      return this.#set(fromHost(runtime, await this.#host.status()));
+      return this.#set(
+        fromHost(runtime, await this.#host.status(), undefined, null, false, management.isHealthy),
+      );
+    });
+  }
+
+  repair(operationId?: ConnectOperationId): Promise<DesktopPersonalRemoteAccessStatus> {
+    return this.#serialize(async () => {
+      const runtime = await this.#requireRuntime();
+      const management = this.#connectFor(runtime).management;
+      if (!management) throw new Error("Connect is unavailable in this build.");
+      this.#set(fromHost(runtime, await this.#host.status(), "provisioning", null, true));
+      const result = await management.repair(operationId);
+      const hostStatus = await this.#host.status();
+      if (result.state !== "enabled" && result.state !== "disabled")
+        throw new Error(result.detail ?? "Opensteer Connect could not be reconnected.");
+      return this.#set(fromHost(runtime, hostStatus, undefined, null, false, management.isHealthy));
     });
   }
 
   resumeDesiredConnect(): Promise<DesktopPersonalRemoteAccessStatus> {
-    return this.initialize();
+    if (this.#shutdown) return Promise.resolve(this.#status);
+    const management = this.#connectInstance?.value.management;
+    if (!management) return this.initialize();
+    return this.#serialize(async () => {
+      const runtime = await this.#runtime.current();
+      if (!runtime) return this.#set(emptyStatus());
+      const parsedRuntime = PersonalHostRuntimeRecordSchema.parse(runtime);
+      const result = await management.nudge();
+      const hostStatus = await this.#host.status();
+      if (result.state !== "disabled" && result.state !== "enabled") {
+        throw new Error(result.detail ?? "Opensteer Connect could not be reconnected.");
+      }
+      return this.#set(
+        fromHost(parsedRuntime, hostStatus, undefined, null, false, management.isHealthy),
+      );
+    });
+  }
+
+  noteConnectorReach(healthy: boolean): void {
+    if (this.#shutdown || this.#status.mode !== "connect") return;
+    if (
+      this.#status.phase !== "ready" &&
+      this.#status.phase !== "offline" &&
+      !(healthy && this.#status.phase === "error" && this.#status.retryable)
+    )
+      return;
+    const nextPhase = healthy ? "ready" : "offline";
+    if (this.#status.phase === nextPhase && (!healthy || this.#status.detail === null)) return;
+    this.#set({
+      ...this.#status,
+      detail: healthy ? null : this.#status.detail,
+      phase: nextPhase,
+      retryable: !healthy,
+    });
   }
 
   shutdown(signal?: AbortSignal): Promise<void> {
@@ -315,7 +373,9 @@ export class DesktopPersonalRemoteAccessService {
     if (result.state !== "enabled") {
       throw new Error(result.detail ?? "Opensteer Connect could not be enabled.");
     }
-    return this.#set(fromHost(runtime, await this.#host.status()));
+    return this.#set(
+      fromHost(runtime, await this.#host.status(), undefined, null, false, connect.isHealthy),
+    );
   }
 
   async #requireRuntime(): Promise<PersonalHostRuntimeRecord> {
@@ -409,13 +469,22 @@ function fromHost(
   phase?: DesktopPersonalRemoteAccessStatus["phase"],
   detail: string | null = null,
   retryable = false,
+  connectHealthy?: boolean,
 ): DesktopPersonalRemoteAccessStatus {
+  const derivedPhase =
+    host.mode === "off"
+      ? "off"
+      : host.mode === "connect"
+        ? connectHealthy === false
+          ? "offline"
+          : "ready"
+        : "ready";
   return DesktopPersonalRemoteAccessStatusSchema.parse({
     deploymentId: runtime.discovery.deploymentId,
     detail,
     generation: host.generation,
     mode: host.mode,
-    phase: phase ?? (host.mode === "off" ? "off" : host.mode === "connect" ? "ready" : "ready"),
+    phase: phase ?? derivedPhase,
     retryable,
     routeOrigin: host.route?.document.route.origin ?? null,
     schemaVersion: 1,

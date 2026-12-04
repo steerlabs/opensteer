@@ -1,61 +1,46 @@
 import { useActiveConnectedAgentSessions } from "@opensteer/client/react";
 import { useEffect, useRef, useState } from "react";
-import { Link, Route, Routes, useNavigate, useParams } from "react-router";
+import { Link, Route, Routes, useNavigate, useParams, useSearchParams } from "react-router";
 import {
   grantDevices,
-  agentSentence,
   agentSignInRow,
-  agentText,
   agentWords,
-  arrivedConnection,
   arrivedExpectedSignIn,
-  arrivedSignIn,
   chatScreenHost,
   connectedAgentNamePart,
   connectedAgentsView,
-  expectAgentConnection,
-  externalAgentAddresses,
-  externalAgentGuides,
-  externalAgentSetup,
   externalAgentsReach,
-  guideAddress,
-  guideExpectsSignIn,
-  guideStep,
+  remoteRepairRunning,
   type AgentSignInRow,
   type ConnectedAgentRow,
   type ConnectedAgentNow,
-  type ExternalAgentGuide,
-  type ExternalAgentsReach,
   type HostClient,
 } from "@opensteer/client/host";
 import {
   useAgentSignIns,
   useConnectedAgents,
   usePersonalRemoteAccess,
+  useReachStallTick,
 } from "@opensteer/client/react";
-import type { AgentConnection, AgentConnectionPendingSignIn } from "@opensteer/protocol";
 import { ReadGate } from "../../read-gate.js";
 import { useShell } from "../../app-shell.js";
-import { CopyBlock } from "../../copy-block.js";
-import { Dialog } from "../../dialog.js";
-import { ExternalLink } from "../../external-link.js";
 import { AgentConsent } from "../../mcp-authorization.js";
 import { Icon } from "../../icon.js";
-import { ProviderLogo } from "../../provider-brand.js";
+import { useWebRemoteAccess } from "../../../account/remote-access-port.js";
 import {
   SectionHeader,
   SettingsError,
-  SettingsGroup,
-  SettingsRow,
   SettingsUnreadable,
   type SettingsView,
 } from "../primitives.js";
 import { SentenceText } from "../../../ui/address-text.js";
 import { AgentMark } from "../agent-mark.js";
+import { ConnectAgentDialog, ConnectHero, ReachStrip } from "./connect-agent-dialog.js";
 import { ConnectedAgentPage } from "./connected-agent-page.js";
 
-const remoteAccessPath = "/settings/account";
 const notReading = { status: null, error: null } as const;
+/** `?connect=<agent>` opens Connect an agent, preset to that agent; `any` opens it plain. */
+const connectParam = "connect";
 
 export function ExternalAgentsSection({
   client,
@@ -98,6 +83,11 @@ function ConnectedAgentRoute({ client }: { readonly client: HostClient }) {
   return <ConnectedAgentPage client={client} connectionId={connectionId ?? ""} />;
 }
 
+/**
+ * Connected agents: who is waiting, who is connected, and (collapsed) who was. Connecting one is
+ * a dialog of its own, opened from the header, or from the tiles when there is nobody yet. The
+ * page says where agents reach Opensteer only when they can't: Remote access off, or healing.
+ */
 function ConnectedAgentsList({
   client,
   view,
@@ -107,11 +97,32 @@ function ConnectedAgentsList({
 }) {
   const shell = useShell();
   const navigate = useNavigate();
+  const [search, setSearch] = useSearchParams();
+  const connecting = search.get(connectParam);
+  const openConnect = (agent: string | null) =>
+    setSearch(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.set(connectParam, agent ?? "any");
+        return next;
+      },
+      { replace: true },
+    );
+  const closeConnect = () =>
+    setSearch(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete(connectParam);
+        return next;
+      },
+      { replace: true },
+    );
   const agents = useConnectedAgents(client);
   const signIns = useAgentSignIns(client);
-  // A sign-in the person just chose to connect opens straight into its consent, here or from the
-  // setup dialog; one already waiting when the page opened stays a row.
+  // A sign-in the person just chose to connect opens straight into its consent; one already
+  // waiting when the page opened stays a row. While Connect is open, it owns arrivals.
   const seenSignIns = useRef<ReadonlySet<string> | null>(null);
+  const dialogOpen = connecting !== null;
   useEffect(() => {
     if (signIns === null) return;
     const arrived = arrivedExpectedSignIn(signIns, seenSignIns.current);
@@ -119,8 +130,8 @@ function ConnectedAgentsList({
       ...(seenSignIns.current ?? []),
       ...signIns.map(({ requestId }) => requestId),
     ]);
-    if (arrived) void navigate(`waiting/${arrived.requestId}`);
-  }, [navigate, signIns]);
+    if (arrived && !dialogOpen) void navigate(`waiting/${arrived.requestId}`);
+  }, [dialogOpen, navigate, signIns]);
   const waiting = (signIns ?? []).map((signIn) => agentSignInRow(signIn));
   const chatHost = chatScreenHost(client);
   const { view: active } = useActiveConnectedAgentSessions(chatHost);
@@ -133,32 +144,46 @@ function ConnectedAgentsList({
   const identity = shell.snapshot.identityConfig;
   const personal = identity?.exposure === "loopback";
   const remote = usePersonalRemoteAccess(personal ? client : null);
-  const reach = externalAgentsReach({ identity, remote: personal ? remote : notReading });
+  const remoteAccess = useWebRemoteAccess(remote);
   // A loopback address is only reachable from the computer the Host runs on.
-  const thisComputer =
-    identity && personal && !view.facts.remote
-      ? externalAgentAddresses({ identity, remoteAccess: null }).thisComputer
-      : null;
-  const [guide, setGuide] = useState<ExternalAgentGuide | null>(null);
+  const reach = externalAgentsReach({
+    identity,
+    remote: personal ? remote : notReading,
+    local: personal && !view.facts.remote,
+  });
+  // Try again appears the moment reconnecting has gone on too long, not at the next redraw.
+  useReachStallTick(reach);
+  const repairRunning = personal && remoteRepairRunning(remote.status);
+  const [showEnded, setShowEnded] = useState(false);
   const names = {
     profiles: shell.snapshot.browserProfiles,
     devices: grantDevices(shell.snapshot.machines),
   };
   const list = connectedAgentsView(agents.connections ?? [], names, agents.revoked);
-  // Setup takes its baseline from the loaded list, so it waits for the first read.
-  // A list read before whose refresh failed changes nothing until it is read again (`ReadGate`):
-  // no setup starts against it, and one open closes.
   const readFailed = agents.readFailed && agents.connections !== null;
-  useEffect(() => {
-    if (readFailed) setGuide(null);
-  }, [readFailed]);
-  const available = (entry: ExternalAgentGuide) =>
+  const empty =
     agents.connections !== null &&
-    !readFailed &&
-    (reach.kind === "ready" || (entry.reach === "any" && thisComputer !== null));
+    waiting.length === 0 &&
+    list.connected.length === 0 &&
+    list.disconnected.length === 0;
   return (
     <>
-      <SectionHeader title={agentWords("agents.settings.label")} lead={agentWords("agents.lead")} />
+      <SectionHeader
+        title={agentWords("agents.settings.label")}
+        action={
+          agents.connections !== null && !empty ? (
+            <button
+              className="btn btn--primary btn--small"
+              disabled={readFailed}
+              onClick={() => openConnect(null)}
+              type="button"
+            >
+              <Icon name="plus" />
+              {agentWords("agents.connect.action")}
+            </button>
+          ) : null
+        }
+      />
       {agents.connections === null && agents.error ? (
         <SettingsUnreadable label="your connected agents" onRetry={() => void agents.refresh?.()} />
       ) : null}
@@ -166,7 +191,30 @@ function ConnectedAgentsList({
         failed={readFailed}
         message={agentWords("agent.readFailed")}
         onRetry={() => void agents.refresh?.()}
+        // Connect closes when the list behind it fails to read, except while it shows a token
+        // once: that refresh follows the token's own creation, and must not take it away.
+        overlay={
+          dialogOpen ? (
+            <ConnectAgentDialog
+              client={client}
+              connections={agents.connections}
+              initialAgent={connecting === "any" ? null : connecting}
+              onClose={closeConnect}
+              reach={reach}
+              remoteAccess={remoteAccess}
+              repairRunning={repairRunning}
+              signIns={signIns}
+            />
+          ) : null
+        }
       >
+        <ReachStrip
+          client={client}
+          reach={reach}
+          remoteAccess={remoteAccess}
+          repairRunning={repairRunning}
+        />
+        {empty ? <ConnectHero onConnect={openConnect} /> : null}
         {waiting.length > 0 ? <WaitingRows rows={waiting} /> : null}
         {list.connected.length > 0 ? (
           <AgentRows
@@ -181,56 +229,25 @@ function ConnectedAgentsList({
           />
         ) : null}
         {list.disconnected.length > 0 ? (
-          <AgentRows
-            heading={agentWords("agents.section.disconnected")}
-            id="connected-agents-ended"
-            rows={list.disconnected}
-          />
+          <section aria-labelledby="connected-agents-ended" className="settings-group">
+            <h2 className="settings-group__title" id="connected-agents-ended">
+              <button
+                aria-controls="connected-agents-ended-list"
+                aria-expanded={showEnded}
+                className="connected-agents__toggle"
+                onClick={() => setShowEnded(!showEnded)}
+                type="button"
+              >
+                {agentWords("agents.section.disconnected")}
+                <span className="connected-agents__count">{list.disconnected.length}</span>
+                <Icon name={showEnded ? "chevron-down" : "chevron-right"} />
+              </button>
+            </h2>
+            {showEnded ? (
+              <AgentList id="connected-agents-ended-list" rows={list.disconnected} />
+            ) : null}
+          </section>
         ) : null}
-        <SettingsGroup
-          heading={agentWords("agents.section.add")}
-          headingId="external-agents-add"
-          note={
-            reach.kind === "ready" && reach.personal
-              ? agentWords("agents.reachNote", { home: view.name })
-              : null
-          }
-        >
-          {reach.kind === "needs-remote" ? (
-            <SettingsRow
-              title={agentWords("remoteAccess.turnOnFirst.title")}
-              detail={agentWords("remoteAccess.turnOnFirst.detail")}
-              action={
-                <Link className="btn btn--small btn--primary" to={remoteAccessPath}>
-                  {agentWords("remoteAccess.turnOnFirst.action")}
-                </Link>
-              }
-            />
-          ) : null}
-          {externalAgentGuides.map((entry) => (
-            <SettingsRow
-              key={entry.id}
-              title={
-                <>
-                  {entry.providerId ? <ProviderLogo providerId={entry.providerId} /> : null}
-                  {entry.name}
-                </>
-              }
-              detail={entry.summary}
-              action={
-                <button
-                  aria-label={`Add ${entry.name}`}
-                  className="btn btn--small"
-                  disabled={!available(entry)}
-                  onClick={() => setGuide(entry)}
-                  type="button"
-                >
-                  Add
-                </button>
-              }
-            />
-          ))}
-        </SettingsGroup>
       </ReadGate>
       <SettingsError
         message={
@@ -238,18 +255,6 @@ function ConnectedAgentsList({
           (reach.kind === "unavailable" ? reach.detail : null)
         }
       />
-      {guide && available(guide) ? (
-        <ExternalAgentSetup
-          client={client}
-          connections={agents.connections}
-          guide={guide}
-          onClose={() => setGuide(null)}
-          onReview={(requestId) => void navigate(`waiting/${requestId}`)}
-          reach={reach}
-          signIns={signIns}
-          thisComputer={guide.reach === "any" ? thisComputer : null}
-        />
-      ) : null}
     </>
   );
 }
@@ -272,45 +277,59 @@ function AgentRows({
           {heading}
         </h2>
       ) : null}
-      <ul className="card connected-agents__list">
-        {rows.map((row) => {
-          const state = work?.get(row.id);
-          return (
-            <li key={row.id}>
-              <Link className="card__row connected-agents__row" to={row.id}>
-                <AgentMark identity={row.identity} />
-                <span className="card__row-body">
-                  <span className="card__row-title">
-                    <span>
-                      <SentenceText
-                        parts={[
-                          connectedAgentNamePart({
-                            name: row.identity.label,
-                            who: row.identity.who,
-                          }),
-                        ]}
-                        quoteNames={!row.connection.bridge}
-                      />
-                    </span>
-                  </span>
-                  <span className={`card__row-detail connected-agents__line--${row.tone}`}>
-                    <SentenceText parts={row.lineParts} />
+      <AgentList rows={rows} {...(work ? { work } : {})} />
+    </section>
+  );
+}
+
+function AgentList({
+  id,
+  rows,
+  work,
+}: {
+  readonly id?: string;
+  readonly rows: readonly ConnectedAgentRow[];
+  readonly work?: ReadonlyMap<string, ConnectedAgentNow["state"]>;
+}) {
+  return (
+    <ul className="card connected-agents__list" id={id}>
+      {rows.map((row) => {
+        const state = work?.get(row.id);
+        return (
+          <li key={row.id}>
+            <Link className="card__row connected-agents__row" to={row.id}>
+              <AgentMark identity={row.identity} token={row.connection.credential === "token"} />
+              <span className="card__row-body">
+                <span className="card__row-title">
+                  <span>
+                    <SentenceText
+                      parts={[
+                        connectedAgentNamePart({
+                          name: row.identity.label,
+                          who: row.identity.who,
+                        }),
+                      ]}
+                      quoteNames={!row.connection.bridge}
+                    />
                   </span>
                 </span>
-                {state ? (
-                  <span
-                    className={`chip chip--${state === "needs-you" ? "warn" : "ok"} connected-agents__work`}
-                  >
-                    {state === "needs-you" ? agentWords("agent.status.needsYou") : "Working"}
-                  </span>
-                ) : null}
-                <Icon className="connected-agents__chevron" name="chevron-right" />
-              </Link>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
+                <span className={`card__row-detail connected-agents__line--${row.tone}`}>
+                  <SentenceText parts={row.lineParts} />
+                </span>
+              </span>
+              {state ? (
+                <span
+                  className={`chip chip--${state === "needs-you" ? "warn" : "ok"} connected-agents__work`}
+                >
+                  {state === "needs-you" ? agentWords("agent.status.needsYou") : "Working"}
+                </span>
+              ) : null}
+              <Icon className="connected-agents__chevron" name="chevron-right" />
+            </Link>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -342,180 +361,5 @@ function WaitingRows({ rows }: { readonly rows: readonly AgentSignInRow[] }) {
         ))}
       </ul>
     </section>
-  );
-}
-
-/**
- * How to add one agent: its link or command where Opensteer has one (else the address), the
- * step inside the agent, and the approval after it. Its first action tells the Home this agent's
- * sign-in is expected; the sign-in then opens straight into its consent (the list does that).
- * What changes while it is open: a sign-in that arrived without being expected, to review, and a
- * connection approved on another device, which `host.connections-changed` delivers everywhere.
- */
-function ExternalAgentSetup({
-  client,
-  connections,
-  guide,
-  onClose,
-  onReview,
-  reach,
-  signIns,
-  thisComputer,
-}: {
-  readonly client: HostClient;
-  readonly connections: readonly AgentConnection[] | null;
-  readonly guide: ExternalAgentGuide;
-  readonly onClose: () => void;
-  readonly onReview: (requestId: string) => void;
-  readonly reach: ExternalAgentsReach;
-  readonly signIns: readonly AgentConnectionPendingSignIn[] | null;
-  readonly thisComputer: string | null;
-}) {
-  const baseline = useRef<ReadonlySet<string> | null>(null);
-  if (baseline.current === null && connections)
-    baseline.current = new Set(connections.map(({ id }) => id));
-  const connected = arrivedConnection(connections, baseline.current);
-  const waitingBefore = useRef<ReadonlySet<string> | null>(null);
-  if (waitingBefore.current === null && signIns)
-    waitingBefore.current = new Set(signIns.map(({ requestId }) => requestId));
-  const arrived = arrivedSignIn(signIns, waitingBefore.current);
-  const [asked, setAsked] = useState(false);
-  const address = reach.kind === "ready" ? guideAddress(guide, reach) : null;
-  // Without Remote access an app on this computer still adds it at the loopback address.
-  const setup =
-    address?.kind === "address"
-      ? (address.setup ?? null)
-      : address === null && thisComputer
-        ? externalAgentSetup(guide.id, thisComputer)
-        : null;
-  // Runs inside the press, before the link opens or the value is copied.
-  const expect = () => {
-    setAsked(true);
-    if (guideExpectsSignIn(guide))
-      void expectAgentConnection(client, guide.id).catch(() => undefined);
-  };
-  return (
-    <Dialog
-      title={`Add ${guide.name}`}
-      onClose={onClose}
-      footer={
-        <button className={connected ? "btn btn--primary" : "btn"} onClick={onClose} type="button">
-          {connected ? "Done" : "Close"}
-        </button>
-      }
-    >
-      {address?.kind === "blocked" ? (
-        <p className="notice">
-          <span>
-            {address.detail} <Link to={remoteAccessPath}>Open Account settings</Link>
-          </span>
-        </p>
-      ) : (
-        <>
-          <ol className="add-computer__steps">
-            <li>
-              {setup?.kind === "link" ? (
-                <>
-                  {agentWords("agents.add.openLink", { product: guide.name })}
-                  <div className="external-agent-setup__action">
-                    <ExternalLink className="btn btn--primary" href={setup.value} onOpen={expect}>
-                      {agentWords("agents.add.open", { product: guide.name })}
-                      <Icon name="external-link" />
-                    </ExternalLink>
-                  </div>
-                </>
-              ) : setup?.kind === "command" ? (
-                <>
-                  {agentWords("agents.add.runCommand")}
-                  <CopyBlock
-                    className="external-agent-setup__address external-agent-setup__command"
-                    label={agentWords("agents.add.command")}
-                    onCopy={expect}
-                    value={setup.value}
-                  />
-                </>
-              ) : setup?.kind === "app-link" ? (
-                <>
-                  {agentWords("agents.add.installLink", { product: guide.name })}
-                  {/* Copied, never opened from here: the desktop app opens only web pages. */}
-                  <CopyBlock
-                    className="external-agent-setup__address"
-                    label={agentWords("agents.add.installLinkLabel")}
-                    onCopy={expect}
-                    value={setup.value}
-                  />
-                  <p className="settings-footnote external-agent-setup__hint">
-                    {agentWords("agents.add.installLinkHint", { product: guide.name })}
-                  </p>
-                </>
-              ) : (
-                <>
-                  {agentWords("agents.add.copyAddress")}
-                  {address ? (
-                    <CopyBlock
-                      className="external-agent-setup__address"
-                      label={
-                        !thisComputer
-                          ? "Address"
-                          : reach.kind === "ready" && reach.reach === "private-network"
-                            ? "On your private network"
-                            : "From anywhere"
-                      }
-                      onCopy={expect}
-                      value={address.url}
-                    />
-                  ) : null}
-                  {thisComputer ? (
-                    <CopyBlock
-                      className="external-agent-setup__address"
-                      label="From an app on this computer"
-                      onCopy={expect}
-                      value={thisComputer}
-                    />
-                  ) : null}
-                </>
-              )}
-            </li>
-            <li>{guideStep(guide, setup)}</li>
-            <li>{agentText("agents.add.step3", { name: guide.name })}</li>
-          </ol>
-          <div className="external-agent-setup__status" role="status">
-            {connected ? (
-              <>
-                <Icon name="check-circle" />{" "}
-                <SentenceText
-                  parts={agentSentence("agents.add.connected", {
-                    agent: { name: connected.label },
-                  })}
-                />
-              </>
-            ) : arrived ? (
-              <>
-                <span>
-                  <SentenceText
-                    parts={agentSentence("agents.add.arrived", {
-                      agent: agentSignInRow(arrived).nameParts[0]!,
-                    })}
-                    quoteNames
-                  />
-                </span>
-                <button
-                  className="btn btn--small btn--primary"
-                  onClick={() => onReview(arrived.requestId)}
-                  type="button"
-                >
-                  {agentWords("agents.add.review")}
-                </button>
-              </>
-            ) : asked ? (
-              <>
-                <span aria-hidden className="spinner spinner--tiny" />
-                {agentWords("agents.add.waiting", { product: guide.name })}
-              </>
-            ) : null}
-          </div>
-        </>
-      )}
-    </Dialog>
   );
 }

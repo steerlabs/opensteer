@@ -1,112 +1,189 @@
 import {
+  accessTokenSetup,
   agentSentence,
-  agentText,
   agentWords,
-  guideStep,
+  connectAgent,
+  connectBlocked,
+  connectionAccessModeOptions,
+  connectionModeDescriptions,
+  connectTiles,
+  moreAgents,
   phoneSentence,
-  type ExternalAgentGuide,
-  type ExternalAgentSetup,
-  type guideAddress,
+  setupCard,
+  setupPrompt,
+  tryItPrompt,
+  type ExternalAgentsReach,
   type SentencePart,
+  type SetupCard,
 } from "@opensteer/client/host";
-import type { ReactNode } from "react";
-import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from "react-native";
-import { color, radius, space } from "../theme.js";
-import { useCopy } from "../ui/copy-mark.js";
-import {
-  AppText,
-  CodeBlock,
-  monoFontFamily,
-  PrimaryButton,
-  SecondaryButton,
-} from "../ui/primitives.js";
+import type { ThreadAccessMode } from "@opensteer/core";
+import { useState, type ReactNode } from "react";
+import { ActivityIndicator, Linking, Pressable, Share, StyleSheet, View } from "react-native";
+import { color, material, radius, space } from "../theme.js";
+import { AppText, CodeBlock, Field, PrimaryButton, SecondaryButton } from "../ui/primitives.js";
 import { Sheet } from "../ui/sheet.js";
 import { Symbol } from "../ui/symbol.js";
 import { ExternalAgentMark } from "./external-agent-mark.js";
-import { CopyableAddressText } from "../ui/copyable-address-text.js";
+import type { ConnectPicked } from "./settings-external-agents-controller.js";
+
+/** The phone leaves out Command: a terminal command is rarely run from a phone. */
+export type ConnectSheetTab = "agent" | "prompt" | "url" | "token";
+const tabs: readonly ConnectSheetTab[] = ["agent", "prompt", "url", "token"];
 
 /**
- * How to add one agent: three plain steps, the first its link or command where Opensteer has
- * one (else the address). Pressing that first action tells the Home this agent's sign-in is
- * expected (`onExpect`), and the sheet says it is waiting; the sign-in then opens straight into
- * its consent (the page does that). What else changes while it is open: a sign-in that arrived
- * without being expected, to review, and the new connection once approved on another device.
- * Its bar's Close is its one way out.
+ * Connect an agent, on the phone: the same tabs, tiles, setup cards and token as the web's
+ * dialog, from the same client data. Its first action tells the Home this agent's sign-in is
+ * expected (`onExpect`); that sign-in then opens its consent screen (the page does that). What
+ * else changes while it is open: a sign-in nobody chose, to review; an app that reached
+ * Opensteer without signing in, with a token to offer; and the new connection.
  */
-export function ExternalAgentSetupSheet(props: {
-  readonly guide: ExternalAgentGuide | null;
-  /** Null while the address is still being read. */
-  readonly address: ReturnType<typeof guideAddress> | null;
+export function ConnectAgentSheet(props: {
+  readonly open: boolean;
+  readonly reach: ExternalAgentsReach;
+  readonly tab: ConnectSheetTab;
+  readonly onTab: (tab: ConnectSheetTab) => void;
+  readonly picked: ConnectPicked;
+  readonly onPick: (picked: ConnectPicked) => void;
+  /** The address the chosen agent (or a generic client) uses; null while there is none. */
+  readonly address: string | null;
   /** The connection this sheet was waiting for, once it exists. */
   readonly connected: { readonly label: string } | null;
-  /** Its first action was pressed: the sheet waits for the agent to ask. */
+  /** Something was copied or opened: the sheet waits for the agent to ask. */
   readonly waiting: boolean;
   /** A sign-in that arrived while it was open without being expected, to review. */
   readonly arrived: { readonly name: SentencePart; readonly onReview: () => void } | null;
+  /** An app reached Opensteer and didn't sign in; its name when Opensteer knows it. */
+  readonly quiet: { readonly name: string | null } | null;
   /** Runs inside the first action's press, before the link opens or anything is copied. */
-  readonly onExpect: () => void;
+  readonly onExpect: (agentId: string | null) => void;
+  readonly onUseToken: (name: string | null) => void;
+  readonly tokenName: string;
+  /**
+   * The token made here, shown once. The page holds it, so no tab, sign-in or refresh replaces
+   * it: only Done or closing the sheet does.
+   */
+  readonly made: { readonly token: string; readonly url: string } | null;
+  /** Makes the token, under the one key the page keeps for it; `made` then holds it. */
+  readonly onCreateToken: (input: {
+    readonly label: string;
+    readonly accessMode: ThreadAccessMode;
+  }) => Promise<void>;
+  /** What the token is for changed: the next one made is a new token. */
+  readonly onTokenChanged: () => void;
   readonly onClose: () => void;
   readonly onRemoteAccess: () => void;
 }): ReactNode {
-  const guide = props.guide;
-  const setup = props.address?.kind === "address" ? (props.address.setup ?? null) : null;
+  const { reach } = props;
   return (
-    <Sheet open={guide !== null} onClose={props.onClose} title={guide ? `Add ${guide.name}` : ""}>
-      {guide === null ? null : (
+    <Sheet onClose={props.onClose} open={props.open} title={agentWords("agents.connect.title")}>
+      {!props.open ? null : (
         <View style={styles.body}>
-          <View style={styles.hero}>
-            <ExternalAgentMark providerId={guide.providerId} size={56} />
-            <AppText role="secondary" tone="muted" style={styles.center}>
-              {guide.summary}
-            </AppText>
-          </View>
-          {props.connected === null ? (
+          {props.made !== null ? (
             <>
-              {setup === null ? (
-                <Step number={1} title={agentWords("agents.add.copyAddress")}>
-                  <AddressStep
-                    address={props.address}
-                    onCopy={props.onExpect}
-                    onRemoteAccess={props.onRemoteAccess}
-                  />
-                </Step>
-              ) : (
-                <SetupStep guide={guide} onExpect={props.onExpect} setup={setup} />
-              )}
-              <Step number={2} title={guideStep(guide, setup)} />
-              <Step number={3} title={agentText("agents.add.step3", { name: guide.name })} />
-              {props.arrived !== null ? (
+              <TokenReveal token={props.made.token} url={props.made.url} />
+              <PrimaryButton label={agentWords("agents.connect.done")} onPress={props.onClose} />
+            </>
+          ) : props.connected !== null ? (
+            <Connected label={props.connected.label} />
+          ) : reach.kind === "off" && reach.thisComputer === null ? (
+            <TurnOn onTurnOn={props.onRemoteAccess} />
+          ) : (
+            <>
+              <View accessibilityRole="tablist" style={styles.tabs}>
+                {tabs.map((id) => (
+                  <Pressable
+                    accessibilityLabel={
+                      id === "token" ? agentWords("agents.connect.tab.tokenLabel") : undefined
+                    }
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: props.tab === id }}
+                    key={id}
+                    onPress={() => props.onTab(id)}
+                    style={[styles.tab, props.tab === id && styles.tabChosen]}
+                  >
+                    <AppText role="secondaryMedium" tone={props.tab === id ? "default" : "muted"}>
+                      {agentWords(`agents.connect.tab.${id}`)}
+                    </AppText>
+                  </Pressable>
+                ))}
+              </View>
+              {reach.kind === "connecting" ? (
                 <View accessibilityLiveRegion="polite" style={styles.status}>
-                  <AppText role="secondary" style={styles.statusText}>
-                    {phoneSentence(
-                      agentSentence("agents.add.arrived", { agent: props.arrived.name }),
-                      { quoteNames: true },
-                    )}
+                  <ActivityIndicator color={color.muted} size="small" />
+                  <AppText role="secondary" style={styles.grow} tone="muted">
+                    {agentWords("remoteAccess.strip.healing")}
+                  </AppText>
+                </View>
+              ) : reach.kind === "off" ? (
+                <View accessibilityLiveRegion="polite" style={styles.status}>
+                  <Symbol name="globe" size={14} tint={color.muted} />
+                  <AppText role="secondary" style={styles.grow} tone="muted">
+                    {agentWords("agents.connect.offLocal")}
                   </AppText>
                   <SecondaryButton
                     compact
-                    label={agentWords("agents.add.review")}
-                    onPress={props.arrived.onReview}
+                    label={agentWords("remoteAccess.strip.on")}
+                    onPress={props.onRemoteAccess}
                   />
                 </View>
-              ) : props.waiting ? (
-                <View accessibilityLiveRegion="polite" style={styles.status}>
-                  <ActivityIndicator color={color.muted} size="small" />
-                  <AppText role="secondary" style={styles.statusText} tone="muted">
-                    {agentWords("agents.add.waiting", { product: guide.name })}
-                  </AppText>
-                </View>
+              ) : null}
+              {props.tab === "agent" ? (
+                <AgentTab
+                  address={props.address}
+                  onExpect={props.onExpect}
+                  onPick={props.onPick}
+                  onRemoteAccess={props.onRemoteAccess}
+                  onUseToken={() => props.onUseToken(null)}
+                  picked={props.picked}
+                  reach={reach}
+                />
+              ) : props.tab === "prompt" ? (
+                <Panel lead={agentWords("agents.connect.prompt.lead")}>
+                  {props.address ? (
+                    <CodeBlock
+                      label={agentWords("agents.connect.copyPrompt")}
+                      onCopy={() => props.onExpect(null)}
+                      text={setupPrompt(props.address)}
+                    />
+                  ) : (
+                    <Placeholder />
+                  )}
+                </Panel>
+              ) : props.tab === "url" ? (
+                <Panel lead={agentWords("agents.connect.url.lead")}>
+                  {props.address ? (
+                    <CodeBlock
+                      label={agentWords("agents.connect.address")}
+                      onCopy={() => props.onExpect(null)}
+                      text={props.address}
+                    />
+                  ) : (
+                    <Placeholder />
+                  )}
+                </Panel>
+              ) : (
+                <TokenTab
+                  address={props.address}
+                  initialName={props.tokenName}
+                  key={props.tokenName}
+                  onChanged={props.onTokenChanged}
+                  onCreate={props.onCreateToken}
+                />
+              )}
+              {props.tab !== "token" ? (
+                <Status
+                  arrived={props.arrived}
+                  onUseToken={() => props.onUseToken(props.quiet?.name ?? null)}
+                  product={
+                    props.tab === "agent" && props.picked && props.picked !== "more"
+                      ? (connectAgent(props.picked)?.name ?? null)
+                      : null
+                  }
+                  quiet={props.quiet}
+                  waiting={props.waiting}
+                />
               ) : null}
             </>
-          ) : (
-            <View accessibilityLiveRegion="polite" style={styles.done}>
-              <Symbol name="checkmark.circle.fill" size={40} tint={color.green} />
-              <AppText role="title" style={styles.center}>
-                {phoneSentence(
-                  agentSentence("agents.add.connected", { agent: { name: props.connected.label } }),
-                )}
-              </AppText>
-            </View>
           )}
         </View>
       )}
@@ -114,11 +191,411 @@ export function ExternalAgentSetupSheet(props: {
   );
 }
 
-function Step(props: {
-  readonly children?: ReactNode;
-  readonly number: number;
-  readonly title: string;
+function AgentTab(props: {
+  readonly address: string | null;
+  readonly picked: ConnectPicked;
+  readonly reach: ExternalAgentsReach;
+  readonly onPick: (picked: ConnectPicked) => void;
+  readonly onExpect: (agentId: string | null) => void;
+  readonly onRemoteAccess: () => void;
+  readonly onUseToken: () => void;
 }): ReactNode {
+  const { picked, reach } = props;
+  if (picked === null || picked === "more")
+    return (
+      <View style={styles.stack}>
+        {picked === "more" ? (
+          <BackRow label={agentWords("agents.connect.back")} onPress={() => props.onPick(null)} />
+        ) : null}
+        <View style={styles.tiles}>
+          {(picked === "more" ? moreAgents : connectTiles).map((agent) => (
+            <View key={agent.id} style={styles.tileCell}>
+              <Pressable
+                accessibilityLabel={agent.name}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: reach.kind === "loading" }}
+                disabled={reach.kind === "loading"}
+                onPress={() => props.onPick(agent.id as ConnectPicked)}
+                style={({ pressed }) => [styles.tile, pressed && styles.tilePressed]}
+              >
+                <ExternalAgentMark agentId={agent.id} providerId={null} size={40} />
+                <AppText numberOfLines={1} role="caption" tone="soft">
+                  {agent.name}
+                </AppText>
+                {connectBlocked(agent, reach) ? (
+                  <View style={styles.lock}>
+                    <Symbol name="lock" size={12} tint={color.muted} />
+                  </View>
+                ) : null}
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      </View>
+    );
+  const agent = connectAgent(picked)!;
+  const blocked = connectBlocked(agent, reach);
+  const card = props.address ? setupCard(picked, props.address) : null;
+  const expect = () => props.onExpect(card?.expectsSignIn ? agent.id : null);
+  return (
+    <View style={styles.stack}>
+      <BackRow
+        label={agentWords("agents.connect.back")}
+        onPress={() => props.onPick(moreAgents.some(({ id }) => id === picked) ? "more" : null)}
+      />
+      <View style={styles.cardHead}>
+        <ExternalAgentMark agentId={agent.id} providerId={null} size={40} />
+        <AppText role="title">{agent.name}</AppText>
+      </View>
+      {blocked !== null ? (
+        <View style={styles.stack}>
+          <AppText role="secondary" tone="soft">
+            {agentWords(
+              blocked === "remote-off" ? "agents.connect.lockedOff" : "agents.connect.lockedCloud",
+              { product: agent.name },
+            )}
+          </AppText>
+          <View style={styles.start}>
+            <SecondaryButton
+              compact
+              label={
+                blocked === "remote-off"
+                  ? agentWords("remoteAccess.panel.title")
+                  : agentWords("agents.connect.switch")
+              }
+              onPress={props.onRemoteAccess}
+            />
+          </View>
+        </View>
+      ) : card === null ? (
+        <Placeholder />
+      ) : (
+        <>
+          <Step number={1}>
+            <SetupAction card={card} name={agent.name} onExpect={expect} />
+          </Step>
+          <Step number={2}>
+            <AppText role="body">{card.step}</AppText>
+          </Step>
+          {card.note ? <Note card={card} onUseToken={props.onUseToken} /> : null}
+        </>
+      )}
+    </View>
+  );
+}
+
+function SetupAction(props: {
+  readonly card: SetupCard;
+  readonly name: string;
+  readonly onExpect: () => void;
+}): ReactNode {
+  const { action } = props.card;
+  if (action.kind === "link")
+    return (
+      <View style={styles.start}>
+        <PrimaryButton
+          compact
+          label={action.label}
+          onPress={() => {
+            props.onExpect();
+            void Linking.openURL(action.href).catch(() => undefined);
+          }}
+        />
+      </View>
+    );
+  if (action.kind === "command")
+    return (
+      <CodeBlock
+        label={agentWords("agents.connect.command")}
+        onCopy={props.onExpect}
+        text={action.value}
+      />
+    );
+  if (action.kind === "address")
+    return (
+      <View style={styles.stack}>
+        <CodeBlock
+          label={agentWords("agents.connect.address")}
+          onCopy={props.onExpect}
+          text={action.value}
+        />
+        {action.open ? (
+          <View style={styles.start}>
+            <SecondaryButton
+              compact
+              label={action.open.label}
+              onPress={() => {
+                props.onExpect();
+                void Linking.openURL(action.open!.href).catch(() => undefined);
+              }}
+            />
+          </View>
+        ) : null}
+      </View>
+    );
+  // An app's own link is copied, never opened from here: it belongs to the computer's app.
+  return (
+    <View style={styles.stack}>
+      <CodeBlock
+        label={agentWords("agents.connect.installLink")}
+        onCopy={props.onExpect}
+        text={action.value}
+      />
+      <AppText role="caption" tone="muted">
+        {agentWords("agents.connect.installHint", { product: props.name })}
+      </AppText>
+    </View>
+  );
+}
+
+/** A rarer case, folded away until asked for. */
+function Note(props: { readonly card: SetupCard; readonly onUseToken: () => void }): ReactNode {
+  const [open, setOpen] = useState(false);
+  const note = props.card.note!;
+  return (
+    <View style={styles.note}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        hitSlop={space[8]}
+        onPress={() => setOpen(!open)}
+        style={styles.noteHead}
+      >
+        <Symbol name={open ? "chevron.down" : "chevron.right"} size={12} tint={color.muted} />
+        <AppText role="secondary" tone="muted">
+          {note.summary}
+        </AppText>
+      </Pressable>
+      {open ? (
+        <View style={styles.stack}>
+          <AppText role="secondary" tone="soft">
+            {note.body}
+          </AppText>
+          {props.card.tokenFallback ? (
+            <View style={styles.start}>
+              <SecondaryButton
+                compact
+                label={agentWords("agents.connect.useTokenInstead")}
+                onPress={props.onUseToken}
+              />
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function Status(props: {
+  readonly arrived: { readonly name: SentencePart; readonly onReview: () => void } | null;
+  readonly quiet: { readonly name: string | null } | null;
+  readonly waiting: boolean;
+  readonly product: string | null;
+  readonly onUseToken: () => void;
+}): ReactNode {
+  if (props.arrived)
+    return (
+      <View accessibilityLiveRegion="polite" style={styles.status}>
+        <AppText role="secondary" style={styles.grow}>
+          {phoneSentence(agentSentence("agents.connect.arrived", { agent: props.arrived.name }), {
+            quoteNames: true,
+          })}
+        </AppText>
+        <SecondaryButton
+          compact
+          label={agentWords("agents.connect.review")}
+          onPress={props.arrived.onReview}
+        />
+      </View>
+    );
+  if (props.quiet)
+    return (
+      <View accessibilityLiveRegion="polite" style={styles.status}>
+        <AppText role="secondary" style={styles.grow}>
+          {props.quiet.name
+            ? agentWords("agents.connect.quiet", { product: props.quiet.name })
+            : agentWords("agents.connect.quietUnknown")}
+        </AppText>
+        <SecondaryButton
+          compact
+          label={agentWords("agents.connect.useToken")}
+          onPress={props.onUseToken}
+        />
+      </View>
+    );
+  if (!props.waiting) return null;
+  return (
+    <View accessibilityLiveRegion="polite" style={styles.status}>
+      <ActivityIndicator color={color.muted} size="small" />
+      <AppText role="secondary" style={styles.grow} tone="muted">
+        {props.product
+          ? agentWords("agents.connect.waiting", { product: props.product })
+          : agentWords("agents.connect.waitingAny")}
+      </AppText>
+    </View>
+  );
+}
+
+function Connected(props: { readonly label: string }): ReactNode {
+  return (
+    <View accessibilityLiveRegion="polite" style={styles.done}>
+      <Symbol name="checkmark.circle.fill" size={40} tint={color.green} />
+      <AppText role="title" style={styles.center}>
+        {phoneSentence(agentSentence("agents.connect.connected", { agent: { name: props.label } }))}
+      </AppText>
+      <View style={styles.fill}>
+        <CodeBlock label={agentWords("agents.connect.tryIt")} text={tryItPrompt} />
+      </View>
+    </View>
+  );
+}
+
+/** Remote access is off: turned on from Account, where signing in and linking happen. */
+function TurnOn(props: { readonly onTurnOn: () => void }): ReactNode {
+  return (
+    <View style={styles.done}>
+      <View style={styles.glyph}>
+        <Symbol name="globe" size={22} tint={color.text} />
+      </View>
+      <AppText role="title" style={styles.center}>
+        {agentWords("remoteAccess.panel.title")}
+      </AppText>
+      <AppText role="secondary" style={styles.center} tone="muted">
+        {agentWords("remoteAccess.panel.detail")}
+      </AppText>
+      <PrimaryButton compact label={agentWords("remoteAccess.strip.on")} onPress={props.onTurnOn} />
+    </View>
+  );
+}
+
+/**
+ * An access token for an agent that can't sign in: a name and how freely it may act. It starts
+ * with nothing to use, and the person chooses that on its page once it exists.
+ */
+function TokenTab(props: {
+  readonly address: string | null;
+  readonly initialName: string;
+  readonly onChanged: () => void;
+  readonly onCreate: (input: {
+    readonly label: string;
+    readonly accessMode: ThreadAccessMode;
+  }) => Promise<void>;
+}): ReactNode {
+  const [name, setName] = useState(props.initialName);
+  const [mode, setMode] = useState<ThreadAccessMode>("approval-required");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const create = () => {
+    if (!name.trim() || busy || !props.address) return;
+    setBusy(true);
+    setError(null);
+    void props
+      .onCreate({ label: name, accessMode: mode })
+      .catch(() => setError(agentWords("agents.token.failed")))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <View style={styles.stack}>
+      <Field
+        input={{
+          editable: !busy,
+          maxLength: 120,
+          onChangeText: (text) => {
+            setName(text);
+            props.onChanged();
+          },
+          placeholder: agentWords("agents.token.namePlaceholder"),
+          value: name,
+        }}
+        label={agentWords("agents.token.name")}
+      />
+      <View style={styles.stack}>
+        <AppText role="secondaryMedium" tone="soft">
+          {agentWords("agents.token.safety")}
+        </AppText>
+        <View accessibilityRole="radiogroup" style={styles.tabs}>
+          {connectionAccessModeOptions("agent").map((option) => (
+            <Pressable
+              accessibilityRole="radio"
+              accessibilityState={{ checked: mode === option.mode, disabled: busy }}
+              disabled={busy}
+              key={option.mode}
+              onPress={() => {
+                setMode(option.mode);
+                props.onChanged();
+              }}
+              style={[styles.tab, mode === option.mode && styles.tabChosen]}
+            >
+              <AppText
+                numberOfLines={1}
+                role="secondaryMedium"
+                tone={mode === option.mode ? "default" : "muted"}
+              >
+                {option.label}
+              </AppText>
+            </Pressable>
+          ))}
+        </View>
+        <AppText role="caption" tone="muted">
+          {connectionModeDescriptions[mode]}
+        </AppText>
+      </View>
+      {error ? (
+        <AppText role="secondary" tone="danger">
+          {error}
+        </AppText>
+      ) : null}
+      <PrimaryButton
+        busy={busy}
+        disabled={!name.trim() || !props.address}
+        label={busy ? agentWords("agents.token.creating") : agentWords("agents.token.create")}
+        onPress={create}
+      />
+    </View>
+  );
+}
+
+type TokenFormat = "json" | "command" | "raw";
+
+/** The token, once: as a config entry, an installer command, or the bare token, to copy or share. */
+function TokenReveal(props: { readonly token: string; readonly url: string }): ReactNode {
+  const [format, setFormat] = useState<TokenFormat>("json");
+  const setup = accessTokenSetup(props.url, props.token);
+  const text = format === "json" ? setup.json : format === "command" ? setup.command : setup.raw;
+  return (
+    <View style={[styles.stack, styles.reveal]}>
+      <View style={styles.noteHead}>
+        <Symbol name="key" size={14} tint={color.amber} />
+        <AppText role="secondaryMedium">{agentWords("agents.token.once")}</AppText>
+      </View>
+      <View accessibilityRole="radiogroup" style={styles.tabs}>
+        {(["json", "command", "raw"] as const).map((id) => (
+          <Pressable
+            accessibilityRole="radio"
+            accessibilityState={{ checked: format === id }}
+            key={id}
+            onPress={() => setFormat(id)}
+            style={[styles.tab, format === id && styles.tabChosen]}
+          >
+            <AppText role="secondaryMedium" tone={format === id ? "default" : "muted"}>
+              {agentWords(`agents.token.${id}`)}
+            </AppText>
+          </Pressable>
+        ))}
+      </View>
+      <CodeBlock label={agentWords(`agents.token.${format}`)} text={text} />
+      <View style={styles.start}>
+        <SecondaryButton
+          compact
+          label={agentWords("agents.token.share")}
+          onPress={() => void Share.share({ message: text }).catch(() => undefined)}
+        />
+      </View>
+    </View>
+  );
+}
+
+function Step(props: { readonly number: number; readonly children: ReactNode }): ReactNode {
   return (
     <View style={styles.step}>
       <View accessibilityElementsHidden importantForAccessibility="no" style={styles.number}>
@@ -126,145 +603,119 @@ function Step(props: {
           {String(props.number)}
         </AppText>
       </View>
-      <View style={styles.stepBody}>
-        <AppText accessibilityLabel={`Step ${props.number}. ${props.title}`} role="body">
-          {props.title}
-        </AppText>
-        {props.children}
-      </View>
+      <View style={styles.grow}>{props.children}</View>
     </View>
   );
 }
 
-/** The first step where Opensteer has the agent's own link or command. */
-function SetupStep(props: {
-  readonly guide: ExternalAgentGuide;
-  readonly setup: ExternalAgentSetup;
-  readonly onExpect: () => void;
-}): ReactNode {
-  const { guide, setup } = props;
-  if (setup.kind === "link")
-    return (
-      <Step number={1} title={agentWords("agents.add.openLink", { product: guide.name })}>
-        <View style={styles.action}>
-          <PrimaryButton
-            compact
-            label={agentWords("agents.add.open", { product: guide.name })}
-            onPress={() => {
-              props.onExpect();
-              void Linking.openURL(setup.value).catch(() => undefined);
-            }}
-          />
-        </View>
-      </Step>
-    );
-  if (setup.kind === "command")
-    return (
-      <Step number={1} title={agentWords("agents.add.runCommand")}>
-        <CodeBlock
-          label={agentWords("agents.add.command")}
-          onCopy={props.onExpect}
-          text={setup.value}
-        />
-      </Step>
-    );
-  // An app's own link is copied, never opened from here: it belongs to the computer's app.
+function Panel(props: { readonly lead: string; readonly children: ReactNode }): ReactNode {
   return (
-    <Step number={1} title={agentWords("agents.add.installLink", { product: guide.name })}>
-      <CodeBlock
-        label={agentWords("agents.add.installLinkLabel")}
-        onCopy={props.onExpect}
-        text={setup.value}
-      />
-      <AppText role="caption" tone="muted">
-        {agentWords("agents.add.installLinkHint", { product: guide.name })}
+    <View style={styles.stack}>
+      <AppText role="secondary" tone="soft">
+        {props.lead}
       </AppText>
-    </Step>
+      {props.children}
+    </View>
   );
 }
 
-function AddressStep(props: {
-  readonly address: ReturnType<typeof guideAddress> | null;
-  readonly onCopy: () => void;
-  readonly onRemoteAccess: () => void;
-}): ReactNode {
-  const { copied, copy } = useCopy();
-  const address = props.address;
-  if (address === null)
-    return (
-      <AppText role="secondary" tone="muted">
-        Finding your address…
-      </AppText>
-    );
-  if (address.kind === "blocked")
-    return (
-      <View style={styles.blocked}>
-        <AppText role="secondary" tone="soft">
-          {address.detail}
-        </AppText>
-        <SecondaryButton compact label="Open Account" onPress={props.onRemoteAccess} />
-      </View>
-    );
+function BackRow(props: { readonly label: string; readonly onPress: () => void }): ReactNode {
   return (
-    <View style={styles.address}>
-      {/* Copied whole by its button: drawn text holds joiners, so it is not selectable. */}
-      <CopyableAddressText
-        layoutStyle={styles.urlRoom}
-        role="caption"
-        style={styles.url}
-        value={address.url}
-      />
-      <Pressable
-        accessibilityLabel={copied ? "Copied" : "Copy address"}
-        accessibilityRole="button"
-        hitSlop={space[8]}
-        onPress={() => {
-          props.onCopy();
-          void copy(address.url);
-        }}
-        style={({ pressed }) => [styles.copy, pressed && styles.copyPressed]}
-      >
-        <AppText role="secondaryMedium" tone="ember">
-          {copied ? "Copied" : "Copy"}
-        </AppText>
-      </Pressable>
-    </View>
+    <Pressable
+      accessibilityRole="button"
+      hitSlop={space[8]}
+      onPress={props.onPress}
+      style={styles.noteHead}
+    >
+      <Symbol name="chevron.left" size={12} tint={color.ember} />
+      <AppText role="secondaryMedium" tone="ember">
+        {props.label}
+      </AppText>
+    </Pressable>
   );
+}
+
+/** Where a value goes once there is a live one to give. */
+function Placeholder(): ReactNode {
+  return <View style={styles.placeholder} />;
 }
 
 const styles = StyleSheet.create({
-  action: { alignItems: "flex-start" },
-  address: {
-    alignItems: "center",
-    backgroundColor: color.surfaceCode,
-    borderColor: color.lineStrong,
-    borderRadius: radius.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexDirection: "row",
-    gap: space[12],
-    paddingLeft: space[12],
-    paddingVertical: space[4],
-  },
-  blocked: { alignItems: "flex-start", gap: space[10] },
-  body: { gap: space[24], paddingHorizontal: space[20], paddingTop: space[12] },
+  body: { gap: space[20], paddingHorizontal: space[20], paddingTop: space[12] },
+  cardHead: { alignItems: "center", flexDirection: "row", gap: space[12] },
   center: { textAlign: "center" },
-  copy: { borderRadius: radius.xs, paddingHorizontal: space[12], paddingVertical: space[8] },
-  copyPressed: { backgroundColor: color.surfacePressed },
-  done: { alignItems: "center", gap: space[16], paddingTop: space[8] },
-  hero: { alignItems: "center", gap: space[12] },
+  done: { alignItems: "center", gap: space[14], paddingTop: space[8] },
+  fill: { alignSelf: "stretch" },
+  glyph: {
+    ...material.plate,
+    alignItems: "center",
+    borderRadius: radius.md,
+    height: 48,
+    justifyContent: "center",
+    width: 48,
+  },
+  grow: { flex: 1 },
+  lock: { position: "absolute", right: space[6], top: space[6] },
+  note: { gap: space[8] },
+  noteHead: { alignItems: "center", alignSelf: "flex-start", flexDirection: "row", gap: space[6] },
   number: {
     alignItems: "center",
-    backgroundColor: color.surfaceRaised,
+    borderColor: color.lineStrong,
     borderRadius: radius.full,
-    height: 28,
+    borderWidth: StyleSheet.hairlineWidth,
+    height: 24,
     justifyContent: "center",
-    width: 28,
+    width: 24,
   },
-  status: { alignItems: "center", flexDirection: "row", gap: space[10], paddingLeft: space[2] },
-  statusText: { flex: 1 },
-  step: { flexDirection: "row", gap: space[14] },
-  stepBody: { flex: 1, gap: space[10], paddingTop: space[2] },
-  url: { color: color.text, fontFamily: monoFontFamily },
-  // Beside its Copy button, the address takes the rest of the row and wraps there.
-  urlRoom: { flex: 1 },
+  placeholder: {
+    ...material.quiet,
+    borderRadius: radius.sm,
+    height: 72,
+  },
+  reveal: {
+    ...material.plate,
+    borderRadius: radius.md,
+    padding: space[14],
+  },
+  stack: { gap: space[10] },
+  start: { alignItems: "flex-start" },
+  status: {
+    ...material.quiet,
+    alignItems: "center",
+    borderRadius: radius.sm,
+    flexDirection: "row",
+    gap: space[10],
+    paddingHorizontal: space[14],
+    paddingVertical: space[12],
+  },
+  step: { flexDirection: "row", gap: space[12] },
+  tab: {
+    alignItems: "center",
+    borderColor: "transparent",
+    borderRadius: radius.xs,
+    borderWidth: StyleSheet.hairlineWidth,
+    flex: 1,
+    paddingHorizontal: space[8],
+    paddingVertical: space[8],
+  },
+  tabChosen: material.selected,
+  tabs: {
+    ...material.quiet,
+    borderRadius: radius.sm,
+    flexDirection: "row",
+    gap: space[2],
+    padding: space[2],
+  },
+  tile: {
+    ...material.plate,
+    alignItems: "center",
+    borderRadius: radius.md,
+    gap: space[8],
+    paddingBottom: space[10],
+    paddingHorizontal: space[6],
+    paddingTop: space[14],
+  },
+  tileCell: { padding: space[4], width: "33.333%" },
+  tilePressed: material.selected,
+  tiles: { flexDirection: "row", flexWrap: "wrap", marginHorizontal: -space[4] },
 });

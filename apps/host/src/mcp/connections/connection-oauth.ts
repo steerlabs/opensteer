@@ -16,10 +16,14 @@ import type {
 import { isIdentityStillVerified } from "@opensteer/database/agent-directory-verification";
 import {
   agentConnectionConsentRefusals,
-  agentConnectionVerificationChangedMessage,
+  agentConnectionLegacyMcpPath,
   agentConnectionMcpPath,
+  agentConnectionResource,
   agentConnectionSignInStatusPath,
+  agentConnectionVerificationChangedMessage,
+  type AgentConnection,
   type AgentConnectionPendingSignIn,
+  type AgentConnectionRoute,
   type AgentConnectionSignInStatus,
   type HostApiCommand,
 } from "@opensteer/protocol";
@@ -45,10 +49,13 @@ import {
   resolveConsentIdentity,
   unverifiedConsentIdentity,
 } from "./consent-identity.js";
+import { ConnectionAttemptLog } from "./connection-attempts.js";
 
 export const mcpResourcePath = agentConnectionMcpPath;
+export const mcpLegacyResourcePath = agentConnectionLegacyMcpPath;
 export const mcpIssuerPath = "/oauth/mcp";
 export const mcpResourceMetadataPath = `/.well-known/oauth-protected-resource${agentConnectionMcpPath}`;
+export const mcpLegacyResourceMetadataPath = `/.well-known/oauth-protected-resource${agentConnectionLegacyMcpPath}`;
 export const mcpServerMetadataPath = "/.well-known/oauth-authorization-server/oauth/mcp";
 export const mcpStatusPath = agentConnectionSignInStatusPath;
 /** The scopes a client may name. Every connection may refresh, whichever it names. */
@@ -152,6 +159,7 @@ interface Consent {
   readonly authorization: Authorization;
   readonly client: Client;
   readonly origin: string;
+  readonly route: AgentConnectionRoute;
   readonly createdAt: number;
   expiresAt: number;
   readonly identityAtConsent: AgentConnectionIdentityAtConsent;
@@ -245,6 +253,7 @@ export class ConnectionOAuthRedirectError extends ConnectionOAuthError {
 
 export class ConnectionOAuth {
   readonly authenticator: ConnectionAuthenticator;
+  readonly attempts: ConnectionAttemptLog;
   readonly #consents = new Map<string, Consent>();
   /** Requests answered and sent back to the agent, so a late read says so instead of "expired". */
   readonly #answered = new Map<string, number>();
@@ -260,6 +269,7 @@ export class ConnectionOAuth {
   constructor(options: ConnectionOAuthOptions) {
     this.#options = options;
     this.authenticator = new ConnectionAuthenticator(options.store);
+    this.attempts = new ConnectionAttemptLog(() => this.#now());
   }
   get store() {
     return this.#options.store;
@@ -331,6 +341,7 @@ export class ConnectionOAuth {
     this.#answered.clear();
     this.#codes.clear();
     this.#intents.clear();
+    this.attempts.clear();
   }
 
   register(origin: string, input: unknown) {
@@ -397,6 +408,7 @@ export class ConnectionOAuth {
     origin: string,
     input: unknown,
     address: string,
+    route?: AgentConnectionRoute,
   ): Promise<{ readonly location: string; readonly browser: string }> {
     const boundary = AuthorizationSchema.pick({ client_id: true, state: true })
       .extend({ redirect_uri: RedirectValueSchema })
@@ -425,8 +437,9 @@ export class ConnectionOAuth {
             : "invalid_request",
       );
     }
+    const resolvedRoute = route ?? routeKindForOrigin(origin);
     const resource = origin + mcpResourcePath;
-    if (!matchesResource(parsed.data.resource, resource)) throw refusal("invalid_target");
+    if (!matchesResource(parsed.data.resource, origin)) throw refusal("invalid_target");
     const authorization = { ...parsed.data, resource };
     const identity = resolveConsentIdentity({
       directory: (await this.#options.directory?.get()) ?? null,
@@ -456,6 +469,7 @@ export class ConnectionOAuth {
       authorization,
       client,
       origin,
+      route: resolvedRoute,
       createdAt: now,
       expiresAt: now + consentTtl,
       identityAtConsent: identity,
@@ -636,7 +650,7 @@ export class ConnectionOAuth {
             label: decision.label,
             clientName: pending.client.name,
             accessMode: decision.accessMode,
-            resource: pending.authorization.resource,
+            resource: agentConnectionResource[pending.route],
             // It becomes a connection only once the agent finishes signing in.
             expiresAt: new Date(this.#now() + agentConnectionSignInWindowMilliseconds),
             clientFingerprint: pending.clientFingerprint,
@@ -793,10 +807,50 @@ export class ConnectionOAuth {
     pending.expiresAt = expiresAt;
     return pending.completion;
   }
-  async exchange(origin: string, input: unknown) {
+  /**
+   * Creates a direct access-token connection for an agent or script that cannot sign in with OAuth.
+   * Both the connection id and bearer token are deterministically derived from the Home signing key
+   * and idempotency key so a retried command returns the same token without storing raw secrets.
+   */
+  async createToken(
+    userId: UserId,
+    command: Extract<HostApiCommand, { type: "connection.token.create" }>,
+  ): Promise<{
+    readonly type: "connection.token.create";
+    readonly connection: AgentConnection;
+    readonly token: string;
+  }> {
+    const idSeed = sign(
+      null,
+      Buffer.from(`opensteer-mcp-direct-id-v1.${userId}.${command.idempotencyKey}`),
+      this.#options.signingKey,
+    );
+    const connectionId = `mcn_${uuidV8FromBytes(createHash("sha256").update(idSeed).digest())}`;
+    const tokenSeed = sign(
+      null,
+      Buffer.from(`opensteer-mcp-direct-v1.${connectionId}`),
+      this.#options.signingKey,
+    );
+    const token =
+      connectionCredentialPrefix + createHash("sha256").update(tokenSeed).digest("base64url");
+    const { connection, created } = await this.store.createToken({
+      userId,
+      connectionId,
+      label: command.label,
+      accessMode: command.accessMode,
+      grant: command.grant,
+      tokenHash: credentialHash(token),
+    });
+    if (created) {
+      this.#options.onMaintenanceChanged?.();
+      this.#notice();
+    }
+    return { type: "connection.token.create" as const, connection, token };
+  }
+  async exchange(origin: string, input: unknown, route?: AgentConnectionRoute) {
     const grant = z.object({ grant_type: z.string() }).safeParse(input);
     if (grant.success && grant.data.grant_type === "refresh_token")
-      return this.#refresh(origin, input);
+      return this.#refresh(origin, input, route);
     // Spend a presented code before checking its binding, even on a failed exchange.
     const rawCode = z.object({ code: z.string().max(256) }).safeParse(input);
     const key = rawCode.success ? credentialHash(rawCode.data.code) : "";
@@ -821,8 +875,7 @@ export class ConnectionOAuth {
       !equalChallenge(token.code_verifier, pending.authorization.code_challenge)
     )
       throw new ConnectionOAuthError("invalid_grant");
-    if (!matchesResource(token.resource, pending.authorization.resource))
-      throw new ConnectionOAuthError("invalid_target");
+    if (!matchesResource(token.resource, origin)) throw new ConnectionOAuthError("invalid_target");
     const tokens = issuedTokens(
       connectionCredentialPrefix + opaqueId(),
       connectionRefreshPrefix + opaqueId(),
@@ -836,20 +889,19 @@ export class ConnectionOAuth {
    * A refresh token for a new pair. The pair is derived from the token presented, so a retry of
    * the same refresh, inside its short window, is given the very same pair again.
    */
-  async #refresh(origin: string, input: unknown) {
+  async #refresh(origin: string, input: unknown, route?: AgentConnectionRoute) {
     const parsed = RefreshSchema.safeParse(input);
     if (!parsed.success) throw new ConnectionOAuthError("invalid_request");
     const token = parsed.data;
-    const resource = origin + mcpResourcePath;
-    if (!matchesResource(token.resource, resource))
-      throw new ConnectionOAuthError("invalid_target");
+    if (!matchesResource(token.resource, origin)) throw new ConnectionOAuthError("invalid_target");
     this.#client(token.client_id, origin);
     if (!refreshPattern.test(token.refresh_token)) throw new ConnectionOAuthError("invalid_grant");
     const successor = this.#successor(token.refresh_token);
+    const resolvedRoute = route ?? routeKindForOrigin(origin);
     const result = await this.store.refresh({
       presentedHash: credentialHash(token.refresh_token),
       clientFingerprint: credentialHash(token.client_id),
-      resource,
+      resource: agentConnectionResource[resolvedRoute],
       successor,
     });
     if (result.kind === "reused") {
@@ -913,8 +965,35 @@ export function presentIdentity(identity: AgentConnectionIdentityAtConsent) {
   const presentation = describeIdentity(identity);
   return { ...presentation, origins: [...presentation.origins] };
 }
-function matchesResource(requested: unknown, canonical: string): boolean {
-  return requested === undefined || requested === canonical || requested === `${canonical}/`;
+function matchesResource(requested: unknown, origin: string): boolean {
+  if (requested === undefined) return true;
+  if (typeof requested !== "string") return false;
+  const canonical = origin + mcpResourcePath;
+  const legacy = origin + mcpLegacyResourcePath;
+  return (
+    requested === canonical ||
+    requested === `${canonical}/` ||
+    requested === legacy ||
+    requested === `${legacy}/`
+  );
+}
+function routeKindForOrigin(origin: string): AgentConnectionRoute {
+  try {
+    const url = new URL(origin);
+    if (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+      return "local";
+    }
+  } catch {
+    // Non-loopback origins are remote.
+  }
+  return "remote";
+}
+function uuidV8FromBytes(digest: Buffer): string {
+  const bytes = Buffer.from(digest.subarray(0, 16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x80;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 function equalChallenge(verifier: string, challenge: string): boolean {
   const actual = Buffer.from(credentialHashBase64(verifier));

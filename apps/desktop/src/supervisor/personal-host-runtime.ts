@@ -9,6 +9,7 @@ import {
   verifyHostDiscoveryEnvelope,
 } from "@opensteer/deployment-authority";
 import { ConnectLocalOriginSchema } from "@opensteer/control-plane-protocol";
+import { PersonalRemoteConnectorReportSchema } from "@opensteer/protocol";
 import { z } from "zod";
 
 /**
@@ -55,6 +56,7 @@ export const PersonalHostConnectProjectionSchema = z
   .strictObject({
     accessRoute: PersonalHostAccessRouteEnvelopeSchema.nullable(),
     authority: PersonalHostRuntimeRecordSchema,
+    connector: PersonalRemoteConnectorReportSchema.optional(),
     state: PersonalHostConnectProjectionStateSchema,
   })
   .superRefine((projection, context) => {

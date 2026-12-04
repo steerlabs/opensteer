@@ -1627,30 +1627,431 @@ a.connected-agents__row:focus-visible {
   margin-top: var(--space-10);
 }
 
-/* External agent setup: the address under its step, and the one live line under the steps. */
-.external-agent-setup__address,
-.external-agent-setup__action {
-  margin-top: var(--space-8);
-}
-.external-agent-setup__action .btn {
-  gap: var(--space-6);
-}
-.external-agent-setup__hint {
-  margin: var(--space-6) 0 0;
-}
-.external-agent-setup__status {
-  display: flex;
+/* ---- Connected agents: connect ----
+   One dialog to connect an agent: a tab bar, quiet logo tiles, one setup card at a time with
+   its live status line, and the access token revealed once. Every colour is a token. */
+
+.connected-agents__toggle {
+  display: inline-flex;
   align-items: center;
   gap: var(--space-6);
-  min-height: 20px;
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--text-md);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
 }
-.external-agent-setup__status svg {
+.connected-agents__toggle:focus-visible {
+  outline: none;
+  border-radius: var(--radius-xs);
+  box-shadow: var(--ring-ember);
+}
+.connected-agents__toggle .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+.connected-agents__count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.reach-strip .card__row-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.connect-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-16);
+  padding: var(--space-24);
+  text-align: center;
+}
+.connect-hero__tiles {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.connect-hero__tile {
+  border: 1px solid var(--rim-plate);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out);
+}
+.connect-hero__tile:hover {
+  background: var(--sheen) var(--fill-plate-hover);
+}
+.connect-hero__tile:focus-visible {
+  outline: none;
+  box-shadow: var(--ring-ember);
+}
+.connect-hero__line {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+}
+.connect-hero .btn,
+.connect-steps .btn {
+  gap: var(--space-6);
+}
+
+.connect-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+  min-width: 0;
+}
+.connect-tabs {
+  display: flex;
+  width: 100%;
+}
+.segmented__option[role="tab"] {
+  text-align: center;
+}
+.connect-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+  min-width: 0;
+}
+.connect-lead {
+  margin: 0;
+  color: var(--text-soft);
+}
+.connect-back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  align-self: flex-start;
+}
+
+.connect-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+@media (max-width: 520px) {
+  .connect-tiles {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.connect-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-8);
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-14) var(--space-8) var(--space-10);
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-md);
+  background: var(--sheen) var(--fill-quiet);
+  color: var(--text-soft);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+.connect-tile:hover:not(:disabled) {
+  background: var(--sheen) var(--fill-plate-hover);
+  color: var(--text);
+}
+.connect-tile:focus-visible {
+  outline: none;
+  box-shadow: var(--ring-ember);
+}
+.connect-tile:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.connect-tile__name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.connect-tile__logo {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  box-shadow: var(--edge-plate);
+  color: var(--text);
+}
+.connect-tile__logo > svg {
+  width: 22px;
+  height: 22px;
+}
+.connect-tile__lock {
+  position: absolute;
+  top: var(--space-6);
+  right: var(--space-6);
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.connect-setup {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.connect-setup__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  padding: var(--space-12) var(--space-16) 0 var(--space-8);
+}
+.connect-setup__title {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-strong);
+}
+.connect-setup__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-16);
+}
+.connect-setup__locked {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  margin: 0;
+  color: var(--text-soft);
+}
+.connect-setup__locked .icon {
+  flex: none;
   width: 16px;
   height: 16px;
+  margin-top: var(--space-2);
+  color: var(--muted);
+}
+
+.connect-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  margin: 0;
+  padding: var(--space-16);
+  list-style: none;
+  counter-reset: connect-step;
+}
+.connect-steps > li {
+  position: relative;
+  min-width: 0;
+  min-height: 22px;
+  padding-left: calc(22px + var(--space-12));
+  color: var(--text);
+  counter-increment: connect-step;
+}
+.connect-steps > li::before {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-full);
+  color: var(--text-soft);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  content: counter(connect-step);
+}
+.connect-steps__stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+.connect-note {
+  color: var(--text-soft);
+  font-size: var(--text-md);
+}
+.connect-note > summary {
+  width: fit-content;
+  color: var(--muted);
+  cursor: pointer;
+}
+.connect-note > summary:hover {
+  color: var(--text-soft);
+}
+.connect-note > p {
+  margin: var(--space-6) 0 var(--space-8);
+}
+.connect-note > .computers-copy-block + .computers-copy-block {
+  margin-top: var(--space-8);
+}
+.connect-copy > code {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.connect-copy--prose > code {
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+}
+.connect-copy-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+.connect-skeleton {
+  display: block;
+  width: 60%;
+  height: 14px;
+  border-radius: var(--radius-xs);
+  background: var(--fill-quiet);
+}
+.connect-skeleton--tall {
+  width: 100%;
+  height: 72px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.connect-status,
+.connect-reach {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  min-height: 48px;
+  margin: 0;
+  padding: var(--space-12) var(--space-16);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--fill-quiet);
+  color: var(--text-soft);
+  font-size: var(--text-md);
+}
+.connect-setup + .connect-status {
+  margin-top: calc(-1 * var(--space-14));
+  border-top: 0;
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+}
+.connect-status[hidden] {
+  display: none;
+}
+.connect-status__text {
+  flex: 1;
+  min-width: 0;
+}
+.connect-status .icon,
+.connect-reach .icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+.connect-status--done {
+  border-color: var(--green-line);
+  background: var(--green-wash);
+  color: var(--text);
+}
+.connect-status--done .icon {
   color: var(--green);
+}
+.connect-done {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+}
+.connect-consent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+}
+
+.connect-turn-on {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-10);
+  padding: var(--space-16) 0 var(--space-8);
+  text-align: center;
+}
+.connect-turn-on__glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: var(--radius-md);
+  background: var(--sheen) var(--surface-raised);
+  box-shadow: var(--edge-plate);
+  color: var(--text);
+}
+.connect-turn-on__glyph .icon {
+  width: 22px;
+  height: 22px;
+}
+.connect-turn-on__title {
+  margin: var(--space-6) 0 0;
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-strong);
+}
+.connect-turn-on .connect-note {
+  align-self: stretch;
+  margin-top: var(--space-12);
+  text-align: left;
+}
+
+.connect-token {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+}
+.connect-safety {
+  display: flex;
+  width: 100%;
+}
+.connect-reveal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-16);
+  border: 1px solid var(--rim-attention);
+  border-radius: var(--radius-md);
+  background: var(--sheen) var(--fill-quiet);
+  box-shadow: var(--edge-attention);
+}
+.connect-reveal__once {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  margin: 0;
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+.connect-reveal__once .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--amber);
+}
+
+.agent-consent__title {
+  margin: 0;
 }
 
 /* ---- Who a connected agent is: verified, or the name it gave itself ---- */

@@ -30,6 +30,7 @@ export * from "./use-connected-agent-row-distinctions.js";
 export * from "./use-connected-agent-sessions.js";
 export * from "./use-session-stop.js";
 export * from "./use-connected-agents.js";
+export * from "./use-connection-attempts.js";
 export * from "./use-approved-app-names.js";
 export { useVoice, useVoiceOn, useVoiceValue, VoiceContext } from "./use-voice.js";
 
@@ -67,6 +68,7 @@ export * from "./use-client-read.js";
 export * from "./use-client-action.js";
 export * from "./use-message-outbox.js";
 export * from "./use-quiet-moment.js";
+export * from "./use-reach-stall-tick.js";
 export * from "./use-unreadable-resources.js";
 export * from "./use-cloud-computer.js";
 export * from "./use-owner-view-reconnect.js";

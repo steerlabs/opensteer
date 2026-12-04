@@ -17,6 +17,7 @@ const TunnelSchema = z
     id: TunnelIdSchema,
     name: z.string().min(1).max(256),
     config_src: z.literal("cloudflare"),
+    deleted_at: z.string().nullable().optional(),
     metadata: z.record(z.string(), z.unknown()).nullish(),
   })
   .passthrough();
@@ -53,7 +54,9 @@ interface CloudflareConnectProviderConfig {
   readonly accountId: string;
   readonly apiToken: string;
   readonly credentialDerivationSecret: string;
+  readonly managedDomain?: string;
   readonly zoneId: string;
+  readonly legacyDomains?: readonly { readonly domain: string; readonly zoneId: string }[];
   readonly workersRouteBypass?: boolean;
   readonly fetch?: typeof globalThis.fetch;
   readonly requestTimeoutMs?: number;
@@ -74,6 +77,8 @@ export interface EnsureCloudflareConnectInput {
   readonly deploymentId: string;
   readonly expected?: CloudflareConnectResource;
   readonly hostname: string;
+  /** Optional retired hostname kept alive on the same tunnel during domain rehoming. */
+  readonly legacyHostname?: string;
   /** Loopback origin as interpreted on the machine running cloudflared. */
   readonly localOrigin: string;
 }
@@ -82,10 +87,18 @@ export interface DeleteCloudflareConnectInput {
   readonly deploymentId: string;
   readonly expected?: CloudflareConnectResource;
   readonly hostname: string;
+  /** Optional retired hostname whose DNS record should also be removed on revoke. */
+  readonly legacyHostname?: string;
+}
+
+export interface DeleteCloudflareConnectAliasInput {
+  readonly deploymentId: string;
+  readonly hostname: string;
 }
 
 export interface ConnectResourceProvider {
   delete(input: DeleteCloudflareConnectInput): Promise<void>;
+  deleteDnsAlias?(input: DeleteCloudflareConnectAliasInput): Promise<void>;
   ensure(input: EnsureCloudflareConnectInput): Promise<ProvisionedCloudflareConnect>;
   readConnectorToken(resource: CloudflareConnectResource): Promise<string>;
   rotateConnectorToken(
@@ -105,6 +118,8 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
   readonly #apiToken: string;
   readonly #fetch: typeof globalThis.fetch;
   readonly #credentialDerivationSecret: string;
+  readonly #legacyDomains: readonly { readonly domain: string; readonly zoneId: string }[];
+  readonly #managedDomain: string | undefined;
   readonly #timeoutMs: number;
   readonly #zoneId: string;
   readonly #workersRouteBypass: boolean;
@@ -112,6 +127,13 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
   constructor(config: CloudflareConnectProviderConfig) {
     this.#accountId = CloudflareIdSchema.parse(config.accountId);
     this.#zoneId = CloudflareIdSchema.parse(config.zoneId);
+    this.#managedDomain = config.managedDomain ? managedHostname(config.managedDomain) : undefined;
+    this.#legacyDomains = (config.legacyDomains ?? [])
+      .map((entry) => ({
+        domain: managedHostname(entry.domain),
+        zoneId: CloudflareIdSchema.parse(entry.zoneId),
+      }))
+      .sort((left, right) => right.domain.length - left.domain.length);
     this.#apiToken = z.string().trim().min(20).max(2_048).parse(config.apiToken);
     this.#workersRouteBypass = z.boolean().parse(config.workersRouteBypass ?? false);
     this.#credentialDerivationSecret = z
@@ -131,20 +153,44 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
   async ensure(input: EnsureCloudflareConnectInput): Promise<ProvisionedCloudflareConnect> {
     const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
     const hostname = managedHostname(input.hostname);
+    const legacyHostname =
+      input.legacyHostname && input.legacyHostname !== hostname
+        ? managedHostname(input.legacyHostname)
+        : undefined;
     const localOrigin = loopbackOrigin(input.localOrigin);
     const tunnelName = connectTunnelName(deploymentId);
     const dnsComment = dnsOwnershipComment(deploymentId);
+    const zoneId = this.#zoneIdForHostname(hostname);
     let tunnelId: string | undefined;
     let dnsRecordId: string | undefined;
     if (input.expected) {
-      if (input.expected.hostname !== hostname || input.expected.tunnelName !== tunnelName) {
+      const rehoming = legacyHostname !== undefined && input.expected.hostname === legacyHostname;
+      if (
+        (input.expected.hostname !== hostname && !rehoming) ||
+        input.expected.tunnelName !== tunnelName
+      ) {
         throw new TypeError("Stored Connect resource does not match the Deployment identity");
       }
-      tunnelId = TunnelIdSchema.parse(input.expected.tunnelId);
-      dnsRecordId = CloudflareIdSchema.parse(input.expected.dnsRecordId);
-      await this.#requireTunnel(tunnelId, tunnelName);
-      await this.#requireDnsRecord(dnsRecordId, hostname, tunnelId, dnsComment);
-    } else {
+      const expectedTunnelId = TunnelIdSchema.parse(input.expected.tunnelId);
+      const expectedDnsRecordId = CloudflareIdSchema.parse(input.expected.dnsRecordId);
+      if (await this.#requireTunnelIfPresent(expectedTunnelId, tunnelName)) {
+        tunnelId = expectedTunnelId;
+      }
+      if (tunnelId && !rehoming) {
+        if (
+          await this.#requireDnsRecordIfPresent(
+            expectedDnsRecordId,
+            hostname,
+            tunnelId,
+            dnsComment,
+            zoneId,
+          )
+        ) {
+          dnsRecordId = expectedDnsRecordId;
+        }
+      }
+    }
+    if (!tunnelId) {
       const existingTunnel = await this.#findTunnel(tunnelName);
       if (existingTunnel) {
         tunnelId = existingTunnel.id;
@@ -153,17 +199,22 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
         tunnelId = tunnel.id;
       }
     }
-    await this.#configureTunnel(tunnelId, hostname, localOrigin);
+    const ingressHostnames = legacyHostname ? [hostname, legacyHostname] : [hostname];
+    await this.#configureTunnel(tunnelId, ingressHostnames, localOrigin);
     if (!dnsRecordId) {
-      const existingRecord = await this.#findDnsRecord(hostname, tunnelId, dnsComment);
+      const existingRecord = await this.#findDnsRecord(hostname, tunnelId, dnsComment, zoneId);
       if (existingRecord) {
         dnsRecordId = existingRecord.id;
       } else {
-        const record = await this.#createDnsRecord(hostname, tunnelId, dnsComment);
+        const record = await this.#createDnsRecord(hostname, tunnelId, dnsComment, zoneId);
         dnsRecordId = record.id;
       }
     }
-    if (this.#workersRouteBypass) await this.#ensureWorkersRouteBypass(hostname);
+    if (legacyHostname) {
+      const legacyZoneId = this.#zoneIdForHostname(legacyHostname);
+      await this.#findDnsRecord(legacyHostname, tunnelId, dnsComment, legacyZoneId);
+    }
+    if (this.#workersRouteBypass) await this.#ensureWorkersRouteBypass(hostname, zoneId);
     const connectorToken = await this.#connectorToken(tunnelId);
     return {
       connectorToken,
@@ -219,8 +270,13 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
   async delete(input: DeleteCloudflareConnectInput): Promise<void> {
     const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
     const hostname = managedHostname(input.hostname);
+    const legacyHostname =
+      input.legacyHostname && input.legacyHostname !== hostname
+        ? managedHostname(input.legacyHostname)
+        : undefined;
     const tunnelName = connectTunnelName(deploymentId);
     const dnsComment = dnsOwnershipComment(deploymentId);
+    const zoneId = this.#zoneIdForHostname(hostname);
     let tunnelId: string | undefined;
     let dnsRecordId: string | undefined;
     let workersRouteId: string | undefined;
@@ -237,21 +293,30 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
         hostname,
         input.expected.tunnelId,
         dnsComment,
+        zoneId,
       );
       if (!dnsExists) dnsRecordId = undefined;
     } else {
       tunnelId = (await this.#findTunnel(tunnelName))?.id;
-      const dnsRecord = await this.#findDnsRecordForDeletion(hostname, tunnelId, dnsComment);
+      const dnsRecord = await this.#findDnsRecordForDeletion(
+        hostname,
+        tunnelId,
+        dnsComment,
+        zoneId,
+      );
       dnsRecordId = dnsRecord?.id;
     }
     if (this.#workersRouteBypass) {
-      workersRouteId = (await this.#findWorkersRouteBypass(hostname))?.id;
+      workersRouteId = (await this.#findWorkersRouteBypass(hostname, zoneId))?.id;
     }
     if (dnsRecordId) {
-      await this.#deleteIfPresent(`/zones/${this.#zoneId}/dns_records/${dnsRecordId}`);
+      await this.#deleteIfPresent(`/zones/${zoneId}/dns_records/${dnsRecordId}`);
     }
     if (workersRouteId) {
-      await this.#deleteIfPresent(`/zones/${this.#zoneId}/workers/routes/${workersRouteId}`);
+      await this.#deleteIfPresent(`/zones/${zoneId}/workers/routes/${workersRouteId}`);
+    }
+    if (legacyHostname) {
+      await this.deleteDnsAlias({ deploymentId, hostname: legacyHostname });
     }
     if (tunnelId) {
       await this.#deleteIfPresent(
@@ -259,6 +324,33 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
       );
       await this.#deleteIfPresent(`/accounts/${this.#accountId}/cfd_tunnel/${tunnelId}`);
     }
+  }
+
+  async deleteDnsAlias(input: DeleteCloudflareConnectAliasInput): Promise<void> {
+    const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
+    const hostname = managedHostname(input.hostname);
+    const dnsComment = dnsOwnershipComment(deploymentId);
+    const zoneId = this.#zoneIdForHostname(hostname);
+    const dnsRecord = await this.#findDnsRecordForDeletion(hostname, undefined, dnsComment, zoneId);
+    if (dnsRecord) {
+      await this.#deleteIfPresent(`/zones/${zoneId}/dns_records/${dnsRecord.id}`);
+    }
+    if (this.#workersRouteBypass) {
+      const workersRoute = await this.#findWorkersRouteBypass(hostname, zoneId);
+      if (workersRoute) {
+        await this.#deleteIfPresent(`/zones/${zoneId}/workers/routes/${workersRoute.id}`);
+      }
+    }
+  }
+
+  #zoneIdForHostname(hostname: string): string {
+    if (this.#managedDomain && hostname.endsWith(`.${this.#managedDomain}`)) {
+      return this.#zoneId;
+    }
+    for (const entry of this.#legacyDomains) {
+      if (hostname.endsWith(`.${entry.domain}`)) return entry.zoneId;
+    }
+    return this.#zoneId;
   }
 
   async #createTunnel(name: string) {
@@ -295,6 +387,11 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
       { method: "GET" },
       TunnelSchema,
     );
+    // Cloudflare soft-deletes tunnels: GET /cfd_tunnel/{id} still returns HTTP 200
+    // with a non-null `deleted_at` timestamp, while the tunnel is permanently dead.
+    if (tunnel.deleted_at !== undefined && tunnel.deleted_at !== null) {
+      throw new CloudflareResourceNotFoundError();
+    }
     if (tunnel.name !== name) {
       throw new Error("Cloudflare tunnel identity does not match Opensteer state");
     }
@@ -311,22 +408,35 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
     }
   }
 
-  async #findDnsRecord(hostname: string, tunnelId: string, dnsComment: string) {
+  async #findDnsRecord(hostname: string, tunnelId: string, dnsComment: string, zoneId: string) {
     const records = await this.#request(
-      `/zones/${this.#zoneId}/dns_records?type=CNAME&name=${encodeURIComponent(hostname)}&per_page=2`,
+      `/zones/${zoneId}/dns_records?type=CNAME&name=${encodeURIComponent(hostname)}&per_page=2`,
       { method: "GET" },
       z.array(DnsRecordSchema).max(2),
     );
     if (records.length > 1) throw new Error("Cloudflare DNS route is not unique");
     const record = records[0];
-    if (
-      record &&
-      (record.name !== hostname ||
-        record.content !== `${tunnelId}.cfargotunnel.com` ||
-        record.comment !== dnsComment ||
-        record.proxied !== true)
-    ) {
+    if (!record) return undefined;
+    if (record.name !== hostname || record.comment !== dnsComment || record.proxied !== true) {
       throw new Error("Cloudflare DNS name is already assigned to another resource");
+    }
+    const target = `${tunnelId}.cfargotunnel.com`;
+    if (record.content !== target) {
+      return this.#request(
+        `/zones/${zoneId}/dns_records/${record.id}`,
+        {
+          method: "PATCH",
+          body: {
+            comment: dnsComment,
+            content: target,
+            name: hostname,
+            proxied: true,
+            ttl: 1,
+            type: "CNAME",
+          },
+        },
+        DnsRecordSchema,
+      );
     }
     return record;
   }
@@ -335,9 +445,10 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
     hostname: string,
     tunnelId: string | undefined,
     dnsComment: string,
+    zoneId: string,
   ) {
     const records = await this.#request(
-      `/zones/${this.#zoneId}/dns_records?type=CNAME&name=${encodeURIComponent(hostname)}&per_page=2`,
+      `/zones/${zoneId}/dns_records?type=CNAME&name=${encodeURIComponent(hostname)}&per_page=2`,
       { method: "GET" },
       z.array(DnsRecordSchema).max(2),
     );
@@ -359,14 +470,21 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
     return record;
   }
 
-  async #configureTunnel(tunnelId: string, hostname: string, localOrigin: string): Promise<void> {
+  async #configureTunnel(
+    tunnelId: string,
+    hostnames: readonly string[],
+    localOrigin: string,
+  ): Promise<void> {
     await this.#request(
       `/accounts/${this.#accountId}/cfd_tunnel/${tunnelId}/configurations`,
       {
         method: "PUT",
         body: {
           config: {
-            ingress: [{ hostname, service: localOrigin }, { service: "http_status:404" }],
+            ingress: [
+              ...hostnames.map((hostname) => ({ hostname, service: localOrigin })),
+              { service: "http_status:404" },
+            ],
           },
         },
       },
@@ -374,9 +492,9 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
     );
   }
 
-  async #createDnsRecord(hostname: string, tunnelId: string, dnsComment: string) {
+  async #createDnsRecord(hostname: string, tunnelId: string, dnsComment: string, zoneId: string) {
     return this.#request(
-      `/zones/${this.#zoneId}/dns_records`,
+      `/zones/${zoneId}/dns_records`,
       {
         method: "POST",
         body: {
@@ -392,12 +510,12 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
     );
   }
 
-  async #ensureWorkersRouteBypass(hostname: string): Promise<void> {
+  async #ensureWorkersRouteBypass(hostname: string, zoneId: string): Promise<void> {
     const pattern = workersRoutePattern(hostname);
-    const existing = await this.#findWorkersRouteBypass(hostname);
+    const existing = await this.#findWorkersRouteBypass(hostname, zoneId);
     if (existing) return;
     const created = await this.#request(
-      `/zones/${this.#zoneId}/workers/routes`,
+      `/zones/${zoneId}/workers/routes`,
       { method: "POST", body: { pattern } },
       WorkersRouteSchema,
     );
@@ -406,10 +524,10 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
     }
   }
 
-  async #findWorkersRouteBypass(hostname: string) {
+  async #findWorkersRouteBypass(hostname: string, zoneId: string) {
     const pattern = workersRoutePattern(hostname);
     const routes = await this.#request(
-      `/zones/${this.#zoneId}/workers/routes`,
+      `/zones/${zoneId}/workers/routes`,
       { method: "GET" },
       z.array(WorkersRouteSchema).max(1_000),
     );
@@ -427,9 +545,10 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
     hostname: string,
     tunnelId: string,
     dnsComment: string,
+    zoneId: string,
   ): Promise<void> {
     const record = await this.#request(
-      `/zones/${this.#zoneId}/dns_records/${recordId}`,
+      `/zones/${zoneId}/dns_records/${recordId}`,
       { method: "GET" },
       DnsRecordSchema,
     );
@@ -448,9 +567,10 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
     hostname: string,
     tunnelId: string,
     dnsComment: string,
+    zoneId: string,
   ): Promise<boolean> {
     try {
-      await this.#requireDnsRecord(recordId, hostname, tunnelId, dnsComment);
+      await this.#requireDnsRecord(recordId, hostname, tunnelId, dnsComment, zoneId);
       return true;
     } catch (error) {
       if (error instanceof CloudflareResourceNotFoundError) return false;

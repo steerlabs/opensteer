@@ -224,8 +224,36 @@ export const PersonalHostAccountUnlinkStepRequestSchema = z.strictObject({
   schemaVersion: z.literal(1),
 });
 
+export const PersonalRemoteConnectorStateSchema = z.enum([
+  "stopped",
+  "starting",
+  "healthy",
+  "degraded",
+  "restarting",
+  "rejected",
+  "fenced",
+  "stopping",
+]);
+export type PersonalRemoteConnectorState = z.infer<typeof PersonalRemoteConnectorStateSchema>;
+
+export const PersonalRemoteConnectorReportSchema = z.strictObject({
+  observedAt: IsoDateTimeSchema,
+  state: PersonalRemoteConnectorStateSchema,
+});
+export type PersonalRemoteConnectorReport = z.infer<typeof PersonalRemoteConnectorReportSchema>;
+
+export const PersonalRemoteReachStateSchema = z.enum(["live", "connecting", "down"]);
+export type PersonalRemoteReachState = z.infer<typeof PersonalRemoteReachStateSchema>;
+
+export const PersonalRemoteReachSchema = z.object({
+  since: IsoDateTimeSchema,
+  state: PersonalRemoteReachStateSchema,
+});
+export type PersonalRemoteReach = z.infer<typeof PersonalRemoteReachSchema>;
+
 export const PublishPersonalConnectProjectionRequestSchema = z
   .strictObject({
+    connector: PersonalRemoteConnectorReportSchema.optional(),
     expectedAccessRoute: PersonalHostAccessRouteEnvelopeSchema.nullable(),
     schemaVersion: z.literal(2),
     state: z.enum(["disabled", "offline", "ready"]),
@@ -246,6 +274,7 @@ export type PublishPersonalConnectProjectionRequest = z.infer<
 export const PersonalRemoteAdministrationIntentSchema = z.discriminatedUnion("action", [
   DesktopConfigurePersonalRemoteAccessInputSchema.safeExtend({ action: z.literal("configure") }),
   z.strictObject({ action: z.literal("rotate") }),
+  z.strictObject({ action: z.literal("repair") }),
   z.strictObject({ action: z.literal("unlink") }),
   /** Tries the failed operation the caller saw again; refused once another change replaced it. */
   z.strictObject({ action: z.literal("recover"), operationId: z.string().uuid() }),
@@ -258,6 +287,7 @@ const personalRemoteAdministrationIntentViewSchema = z.discriminatedUnion("actio
   z.object(PersonalRemoteAdministrationIntentSchema.options[0].shape),
   z.object(PersonalRemoteAdministrationIntentSchema.options[1].shape),
   z.object(PersonalRemoteAdministrationIntentSchema.options[2].shape),
+  z.object(PersonalRemoteAdministrationIntentSchema.options[3].shape),
   // Rows admitted before recover named its operation hold a bare recover.
   z.object({ action: z.literal("recover") }),
 ]);
@@ -282,6 +312,8 @@ export const PersonalRemoteAdministrationStatusSchema = z.object({
   authorityEnvelope: IssuePersonalHostAccountLinkChallengeResponseSchema.shape.authorityEnvelope,
   executorConnected: z.boolean(),
   operation: PersonalRemoteAdministrationOperationSchema.nullable(),
+  /** Live Connect reachability; null when Remote access is off or in Private mode. */
+  reach: PersonalRemoteReachSchema.nullable().optional(),
   revision: z.number().int().nonnegative(),
 });
 export type PersonalRemoteAdministrationStatus = z.infer<
