@@ -1,11 +1,14 @@
 /** Weight in ms for a file without a recorded duration; also each recorded file's startup allowance. */
 export const unknownDuration = { tests: 1_500, integration: 3_000 };
 
-// Total duration alone can put a bulk seed beside several browser/runtime or
-// migration suites, exhausting their operation budgets. No suite needs this today.
+// Total duration alone can put tight 30 s workerd/plugin-engine setups beside
+// multi-minute browser/runtime or recovery suites, exhausting their operation budgets.
 export const integrationContention = {
-  files: [],
-  maxCompanionDuration: 30_000,
+  files: [
+    "apps/host/src/commands/tool-parity.integration.test.ts",
+    "tests/plugin-runtime.integration.test.ts",
+  ],
+  maxCompanionDuration: 45_000,
 };
 
 /** Longest-processing-time first; stable ties make independently computed shards agree. */
