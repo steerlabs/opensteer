@@ -2256,6 +2256,12 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         return mockRefusal(error);
       }
     },
+    "connections.attempts.list": async ({ since }) =>
+      rpcSuccess({
+        attempts: client.connectionAttempts.filter(
+          (attempt) => since === undefined || Date.parse(attempt.at) > Date.parse(since),
+        ),
+      }),
     "personal.remoteAccess.get": async () => rpcSuccess(client.remoteAdministration),
     "personal.accountLink.get": async () =>
       rpcSuccess({
@@ -3612,6 +3618,11 @@ async function executeMockCommand(
       return rpcSuccess({ type: command.type });
     case "connection.intent.create":
       return rpcSuccess({ type: command.type, expiresAt: client.expectConnection(command.agent) });
+    case "connection.token.create": {
+      const created = client.createTokenConnection(command);
+      for (const listener of client.connectionsListeners) listener();
+      return rpcSuccess({ type: command.type, ...created });
+    }
     case "session.revoke":
       await client.revokeSession(command.sessionId);
       return rpcSuccess({ type: command.type });
@@ -5463,6 +5474,30 @@ export class MockHostClient implements HostClient {
   arriveSignIn(signIn: MockPendingSignIn): void {
     this.#state.arriveSignIn(signIn);
   }
+  /** An app reached the Home's MCP address and failed to sign in, as the Home records it. */
+  recordConnectionAttempt(attempt: import("@opensteer/protocol").AgentConnectionAttempt): void {
+    this.#state.connectionAttempts.push(attempt);
+  }
+  /** The desktop moves the latest Remote access change on, as the Home then reports it. */
+  setPersonalRemoteOperationState(state: "running" | "succeeded" | "failed"): void {
+    const operation = this.#state.remoteAdministration.operation;
+    if (!operation) throw new Error("No Remote access change to move on.");
+    this.#state.remoteAdministration = {
+      ...this.#state.remoteAdministration,
+      operation: { ...operation, state },
+      revision: this.#state.remoteAdministration.revision + 1,
+    };
+    for (const listener of this.#state.remoteAdministrationListeners) listener();
+  }
+  /** How reachable Connect is now, as the Home reports it; null reads as reachable. */
+  setPersonalRemoteReach(reach: import("@opensteer/protocol").PersonalRemoteReach | null): void {
+    this.#state.remoteAdministration = {
+      ...this.#state.remoteAdministration,
+      reach,
+      revision: this.#state.remoteAdministration.revision + 1,
+    };
+    for (const listener of this.#state.remoteAdministrationListeners) listener();
+  }
   /** What the page that started a sign-in reads at `/oauth/mcp/status`. */
   signInStatus(requestId: string): import("@opensteer/protocol").AgentConnectionSignInStatus {
     return this.#state.signInStatus(requestId);
@@ -6673,6 +6708,48 @@ class MockHostState {
     }
   >();
   readonly #intents = new Map<string, { readonly createdAt: string; readonly expiresAt: string }>();
+  /** Failed MCP attempts the Home kept for Connect (`connections.attempts.list`). */
+  connectionAttempts: import("@opensteer/protocol").AgentConnectionAttempt[] = [];
+  readonly #tokens = new Map<
+    string,
+    { readonly connection: import("@opensteer/protocol").AgentConnection; readonly token: string }
+  >();
+  /**
+   * An access token, as the Home makes one: an ordinary connection that signs in with a token.
+   * The same idempotency key returns the same connection and token.
+   */
+  createTokenConnection(command: Extract<HostApiCommand, { type: "connection.token.create" }>) {
+    const earlier = this.#tokens.get(command.idempotencyKey);
+    if (earlier) return earlier;
+    throwModeRefusal(connectionModeRefusal("agent", command.accessMode));
+    const now = this.now();
+    const connection: import("@opensteer/protocol").AgentConnection = {
+      id: `mcn_${crypto.randomUUID()}`,
+      userId: this.snapshot.user!.id,
+      label: outsideName(command.label, 120) || "Access token",
+      clientName: outsideName(command.label, 120) || "Access token",
+      accessMode: command.accessMode,
+      grant: command.grant,
+      grantRevision: 1,
+      consentVersion: 2,
+      client: { fingerprint: null, redirectOrigin: null },
+      credential: "token",
+      state: "active",
+      lastActionUncertain: false,
+      revokedAt: null,
+      createdAt: now.toISOString(),
+      connectedAt: now.toISOString(),
+      lastUsedAt: null,
+      expiresAt: new Date(now.getTime() + 90 * 24 * 60 * 60_000).toISOString(),
+    };
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const bytes = crypto.getRandomValues(new Uint8Array(43));
+    const token = `ost_mcp_${Array.from(bytes, (byte) => alphabet[byte % 64]).join("")}`;
+    this.connections.push(connection);
+    const created = { connection, token };
+    this.#tokens.set(command.idempotencyKey, created);
+    return created;
+  }
   /** Another sign-in arrives, as an agent starting one does: every app's list reads it. */
   arriveSignIn(signIn: MockPendingSignIn): void {
     this.#signIns.set(signIn.consent.requestId, {

@@ -140,17 +140,37 @@ is shown is what it can call: the listing and the call ask the same consent rule
 
 ### How a connected agent connects
 
-Over OAuth 2 with PKCE (S256) and a public client (`apps/host/src/mcp/connections/`).
+Connected agents reach the Home at `<origin>/mcp` (`/internal/v1/mcp` stays as the Runners' path
+and a legacy alias for connected agents; `/mcp` rejects non-connection credentials). A connected
+agent signs in over OAuth 2 with PKCE (S256) and a public client, or uses a direct access token the
+person creates in Opensteer (`apps/host/src/mcp/connections/`).
 
 - **Registration** is stateless. The `client_id` the Home returns is a document the Home signed,
   listing the client's name and up to five redirect addresses (`https:`, or `http:` on loopback).
   Client ID metadata documents are not built.
-- **Tokens.** An access token lasts an hour; a refresh token rotates on each use. Both are kept
-  only as hashes (`agent_connection_tokens`), the retired refresh tokens a while longer so their
-  reuse is recognised. A connection is live from the moment its sign-in finishes until it is
-  revoked or goes 90 days unused (`connectionState`); an access token's own expiry is never a
+- **Route-kind resource binding.** OAuth connections bind to the route kind they signed in on
+  (`opensteer:mcp/local` on loopback, `opensteer:mcp/remote` on HTTPS), so active access tokens
+  keep working across `/mcp` and `/internal/v1/mcp` or while a legacy domain alias is still routed
+  alongside a rehomed origin, while still separating loopback from remote routes. Stateless OAuth
+  `client_id` tokens remain bound to the origin that issued them, so refresh stays pinned to that
+  origin and re-signing in is required once a retired legacy domain stops routing. Protected-
+  resource metadata is served per path (`/.well-known/oauth-protected-resource/mcp`,
+  `/.well-known/oauth-protected-resource/internal/v1/mcp`, and bare
+  `/.well-known/oauth-protected-resource` pointing to `/mcp`).
+- **Tokens.** An OAuth access token lasts an hour; a refresh token rotates on each use. A person can
+  also create a direct access token (`connection.token.create`, `personView` — `not_found` to all
+  agents and Runs) for MCP clients that do not implement OAuth: it uses the same `ost_mcp_` bearer
+  format, binds to `opensteer:mcp/any`, holds the same `AgentGrant` and safety mode, and is shown
+  once. All tokens are kept only as hashes (`agent_connection_tokens`), retired refresh tokens a
+  while longer so their reuse is recognised. A connection is live from creation until it is revoked
+  or goes 90 days unused (`connectionState`); an OAuth access token's own expiry is never a
   connection event. A reused refresh token, other than one retry of the last within 30 seconds,
   revokes the connection through the same transaction as the person's Disconnect.
+- **Silent-401 diagnostics.** Unauthenticated or rejected requests to `/mcp` that do not proceed to
+  OAuth (`/register` or `/authorize`) are recorded in a bounded in-memory ring buffer
+  (`connections.attempts.list`, owner session only, storing agent family, route, timestamp and
+  reason — never raw headers or secrets) so the Connect dialog can offer an access token when an
+  agent does not support OAuth.
 - **The sign-in belongs to the browser that started it.** Each `/authorize` mints a new binding
   for that browser's cookie (a `__Host-` cookie on HTTPS; never a value the browser sends), and
   only that browser reads the sign-in's 6-digit code and finishes it; a request id from a link or a
@@ -980,6 +1000,20 @@ names a Home's kind from one table (`homeKindWords`, `packages/control-plane-pro
 The Host never opens a device's files. The hosting device creates the Agent home folder and
 serves bounded listings, previews and bytes over its authenticated channel. Devices always dial
 the Home; nothing dials a device.
+
+**Remote access self-heal.** When Remote access is on through Opensteer Connect, the Mac app keeps
+that already-committed route reachable across sleep/wake, offline boots, network switches and
+deleted Cloudflare tunnels without asking the person to toggle it off and on. Just like liveness
+refresh for an already-committed Connect route (`alreadyCommittedConnectRoute`), re-provisioning
+its tunnel credential (`connect-repair` in `requireRemoteAccessOperation`) is admitted without a
+fresh door operation **only** when `mode === "connect"` and the Account returns either the exact
+committed origin or its signed rehome target for this deployment (widening nothing, and recorded as
+`remote-access.connect-repaired` in activity). The person's explicit retry sends
+`personal.remoteAccess.request` with `{ action: "repair" }`. The Home tracks live connector health
+in memory (`reach`: `live`, `connecting`, or `down`) from the desktop app's projection reports so
+clients never claim Remote access is live while the tunnel is down. During a Connect domain
+migration (`OPENSTEER_CONNECT_LEGACY_DOMAINS`), the Account keeps the retired hostname on the same
+tunnel for 30 days and the Home accepts both origins so existing connected agents do not break.
 
 ### The Linux Home
 

@@ -515,11 +515,16 @@ textarea.text-input {
     color var(--duration-fast) var(--ease-out);
 }
 
-.segmented__option:hover:not([aria-disabled="true"], [aria-checked="true"]) {
+.segmented__option:hover:not(
+    [aria-disabled="true"],
+    [aria-checked="true"],
+    [aria-selected="true"]
+  ) {
   color: var(--text-soft);
 }
 
-.segmented__option[aria-checked="true"] {
+.segmented__option[aria-checked="true"],
+.segmented__option[aria-selected="true"] {
   border-color: var(--rim-selected);
   background: var(--sheen) var(--fill-plate-hover);
   box-shadow: var(--edge-plate);

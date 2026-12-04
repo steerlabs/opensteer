@@ -77,6 +77,7 @@ import {
 } from "@opensteer/core";
 import { AutomaticModelsViewSchema } from "./automatic-models.js";
 import {
+  AgentConnectionAttemptSchema,
   AgentConnectionSchema,
   BridgeSendersSchema,
   AgentConnectionIdSchema,
@@ -961,6 +962,17 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     agent: AgentDirectoryEntryIdSchema,
     type: z.literal("connection.intent.create"),
   }),
+  /**
+   * Creates a direct access token for a connected agent that cannot sign in with OAuth.
+   * Shown once to the person who created it; never offered to any agent or Run.
+   */
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    label: z.string().trim().min(1).max(120),
+    accessMode: ThreadAccessModeSchema,
+    grant: AgentGrantSchema,
+    type: z.literal("connection.token.create"),
+  }),
   /** Changes take effect on the agent's next call; a narrowing stops its live work. */
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
@@ -1515,6 +1527,11 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     type: z.literal("connection.intent.create"),
     expiresAt: z.iso.datetime({ offset: true }),
   }),
+  z.object({
+    type: z.literal("connection.token.create"),
+    connection: AgentConnectionSchema,
+    token: z.string().regex(/^ost_mcp_[A-Za-z0-9_-]{43}$/),
+  }),
   z.object({ type: z.literal("session.revoke") }),
   z.object({
     enrollmentId: z.string().min(1).max(256),
@@ -1852,6 +1869,12 @@ const hostApiGroup3 = defineRpc({
     "GET",
     emptyInputSchema,
     z.object({ authorizations: z.array(AgentConnectionPendingSignInSchema).max(100) }),
+  ),
+  /** Recent failed MCP connection attempts kept in Host memory for Connect diagnostics. */
+  "connections.attempts.list": declaration(
+    "GET",
+    z.strictObject({ since: z.iso.datetime({ offset: true }).optional() }),
+    z.object({ attempts: z.array(AgentConnectionAttemptSchema).max(64) }),
   ),
   "personal.remoteAccess.get": declaration(
     "GET",

@@ -247,6 +247,9 @@ interface PersonalRemoteAccessTable {
   generation: ColumnType<string, number | string, number | string>;
   mode: "off" | "connect" | "private";
   routeOrigin: string | null;
+  legacyRouteOrigins: ColumnType<readonly string[], string | undefined, string>;
+  legacyRouteOriginsExpiresAt: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  pendingRehomeOrigin: ColumnType<string | null, string | null | undefined, string | null>;
   updatedAt: Timestamp;
 }
 
@@ -1926,6 +1929,8 @@ export interface AgentConnectionTable {
   clientName: string;
   accessMode: ThreadAccessMode;
 
+  /** How this connected agent authenticates over MCP; null for a messaging bridge. */
+  credential: Generated<"oauth" | "token" | null>;
   resource: string;
   createdAt: Timestamp;
   /** When its sign-in finished (the first token exchange); null for a bridge or an unfinished one. */
@@ -1973,13 +1978,13 @@ export interface AgentConnectionTable {
   bridgeEndedBy: Generated<BridgeEndedBy | null>;
 }
 
-/** A connected agent's access and refresh tokens, by hash. */
+/** A connected agent's access, refresh, and direct tokens, by hash. */
 export interface AgentConnectionTokenTable {
   tokenHash: string;
   connectionId: string;
-  kind: "access" | "refresh";
+  kind: "access" | "refresh" | "direct";
   createdAt: Timestamp;
-  /** An access token's end; null for a refresh token, which lasts until it is used. */
+  /** An access token's end; null for refresh and direct tokens. */
   expiresAt: NullableTimestamp;
   /** A refresh token that was exchanged: kept so that its reuse is recognised. */
   retiredAt: NullableTimestamp;

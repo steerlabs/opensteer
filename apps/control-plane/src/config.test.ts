@@ -695,4 +695,37 @@ describe("control-plane configuration", () => {
       }),
     ).toThrow(/HTTPS in production/);
   });
+
+  it("validates optional OPENSTEER_CONNECT_LEGACY_DOMAINS entries", () => {
+    expect(loadControlPlaneConfig(validEnvironment).legacyManagedConnectDomains).toBeUndefined();
+    const zone1 = "c".repeat(32);
+    const zone2 = "e".repeat(32);
+    expect(
+      loadControlPlaneConfig({
+        ...validEnvironment,
+        OPENSTEER_CONNECT_LEGACY_DOMAINS: `connect.opensteerapp.com:${zone1}, legacy.opensteer.test:${zone2}`,
+      }).legacyManagedConnectDomains,
+    ).toEqual([
+      { domain: "connect.opensteerapp.com", zoneId: zone1 },
+      { domain: "legacy.opensteer.test", zoneId: zone2 },
+    ]);
+    for (const invalid of [
+      "connect.opensteerapp.com",
+      `connect.opensteerapp.com:not-a-zone-id`,
+      `${validEnvironment.OPENSTEER_CONNECT_DOMAIN}:${zone1}`,
+      `opensteer.com:${zone1}`,
+      `sub.${validEnvironment.OPENSTEER_CONNECT_DOMAIN}:${zone1}`,
+      `connect.opensteerapp.com:${zone1},connect.opensteerapp.com:${zone2}`,
+      `opensteerapp.com:${zone1},connect.opensteerapp.com:${zone2}`,
+    ]) {
+      expect(
+        () =>
+          loadControlPlaneConfig({
+            ...validEnvironment,
+            OPENSTEER_CONNECT_LEGACY_DOMAINS: invalid,
+          }),
+        invalid,
+      ).toThrow();
+    }
+  });
 });

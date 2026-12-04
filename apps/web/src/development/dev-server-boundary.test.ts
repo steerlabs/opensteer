@@ -44,6 +44,15 @@ describe("development Web boundary", () => {
         expect.objectContaining({ target: localHostProxyRoutes["/internal/v1/mcp"].target }),
       );
     }
+    const mcpPattern = new RegExp("^/mcp(?:[/?]|$)");
+    expect(localHostProxyRoutes).toHaveProperty(
+      "^/mcp(?:[/?]|$)",
+      expect.objectContaining({ target: localHostProxyRoutes["/internal/v1/mcp"].target }),
+    );
+    expect(mcpPattern.test("/mcp")).toBe(true);
+    expect(mcpPattern.test("/mcp/")).toBe(true);
+    expect(mcpPattern.test("/mcp?session=1")).toBe(true);
+    expect(mcpPattern.test("/mcp-authorization?request=abc")).toBe(false);
   });
 
   it("does not publish the supervisor-only bootstrap document", () => {

@@ -32,11 +32,16 @@ import {
 export class MemoryConnectProvider implements ConnectResourceProvider {
   readonly #tunnels = new Map<
     string,
-    { readonly id: string; readonly name: string; ingress: string | null; secret: number }
+    {
+      readonly id: string;
+      readonly name: string;
+      ingress: { readonly hostnames: readonly string[]; readonly localOrigin: string } | null;
+      secret: number;
+    }
   >();
   readonly #records = new Map<
     string,
-    { readonly id: string; readonly hostname: string; readonly content: string; comment: string }
+    { readonly id: string; readonly hostname: string; content: string; comment: string }
   >();
   /** Every call, in order, with what it was asked: the journey's evidence of what was provisioned. */
   readonly calls: { readonly call: string; readonly deploymentId?: string }[] = [];
@@ -45,23 +50,44 @@ export class MemoryConnectProvider implements ConnectResourceProvider {
     const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
     this.calls.push({ call: "ensure", deploymentId });
     const hostname = managedHostname(input.hostname);
+    const legacyHostname =
+      input.legacyHostname && input.legacyHostname !== hostname
+        ? managedHostname(input.legacyHostname)
+        : undefined;
     const localOrigin = loopbackOrigin(input.localOrigin);
     const tunnelName = connectTunnelName(deploymentId);
     const dnsComment = dnsOwnershipComment(deploymentId);
     let tunnel;
     let record;
     if (input.expected) {
-      if (input.expected.hostname !== hostname || input.expected.tunnelName !== tunnelName) {
+      const rehoming = legacyHostname !== undefined && input.expected.hostname === legacyHostname;
+      if (
+        (input.expected.hostname !== hostname && !rehoming) ||
+        input.expected.tunnelName !== tunnelName
+      ) {
         throw new TypeError("Stored Connect resource does not match the Deployment identity");
       }
-      tunnel = this.#requireTunnel(TunnelIdSchema.parse(input.expected.tunnelId), tunnelName);
-      record = this.#requireRecord(
-        CloudflareIdSchema.parse(input.expected.dnsRecordId),
-        hostname,
-        tunnel.id,
-        dnsComment,
-      );
-    } else {
+      try {
+        tunnel = this.#requireTunnel(TunnelIdSchema.parse(input.expected.tunnelId), tunnelName);
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== connectResourceNotFoundMessage)
+          throw error;
+      }
+      if (tunnel && !rehoming) {
+        try {
+          record = this.#requireRecord(
+            CloudflareIdSchema.parse(input.expected.dnsRecordId),
+            hostname,
+            tunnel.id,
+            dnsComment,
+          );
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== connectResourceNotFoundMessage)
+            throw error;
+        }
+      }
+    }
+    if (!tunnel) {
       // A retry after a lost answer finds what the first attempt made, by its name.
       tunnel = [...this.#tunnels.values()].find((candidate) => candidate.name === tunnelName);
       if (!tunnel) {
@@ -69,16 +95,18 @@ export class MemoryConnectProvider implements ConnectResourceProvider {
         this.#tunnels.set(tunnel.id, tunnel);
       }
     }
-    tunnel.ingress = localOrigin;
+    tunnel.ingress = {
+      hostnames: legacyHostname ? [hostname, legacyHostname] : [hostname],
+      localOrigin,
+    };
     if (!record) {
       record = [...this.#records.values()].find((candidate) => candidate.hostname === hostname);
-      if (
-        record &&
-        (record.content !== `${tunnel.id}.cfargotunnel.com` || record.comment !== dnsComment)
-      ) {
+      if (record && record.comment !== dnsComment) {
         throw new Error("Cloudflare DNS name is already assigned to another resource");
       }
-      if (!record) {
+      if (record) {
+        record.content = `${tunnel.id}.cfargotunnel.com`;
+      } else {
         record = {
           comment: dnsComment,
           content: `${tunnel.id}.cfargotunnel.com`,
@@ -86,6 +114,17 @@ export class MemoryConnectProvider implements ConnectResourceProvider {
           id: randomUUID().replaceAll("-", ""),
         };
         this.#records.set(record.id, record);
+      }
+    }
+    if (legacyHostname) {
+      const legacyRecord = [...this.#records.values()].find(
+        (candidate) => candidate.hostname === legacyHostname,
+      );
+      if (legacyRecord && legacyRecord.comment !== dnsComment) {
+        throw new Error("Cloudflare DNS name is already assigned to another resource");
+      }
+      if (legacyRecord) {
+        legacyRecord.content = `${tunnel.id}.cfargotunnel.com`;
       }
     }
     return {
@@ -120,6 +159,10 @@ export class MemoryConnectProvider implements ConnectResourceProvider {
     const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
     this.calls.push({ call: "delete", deploymentId });
     const hostname = managedHostname(input.hostname);
+    const legacyHostname =
+      input.legacyHostname && input.legacyHostname !== hostname
+        ? managedHostname(input.legacyHostname)
+        : undefined;
     const tunnelName = connectTunnelName(deploymentId);
     if (input.expected) {
       if (input.expected.hostname !== hostname || input.expected.tunnelName !== tunnelName) {
@@ -127,12 +170,30 @@ export class MemoryConnectProvider implements ConnectResourceProvider {
       }
       this.#records.delete(CloudflareIdSchema.parse(input.expected.dnsRecordId));
       this.#tunnels.delete(TunnelIdSchema.parse(input.expected.tunnelId));
+      if (legacyHostname) {
+        await this.deleteDnsAlias({ deploymentId, hostname: legacyHostname });
+      }
       return;
     }
     for (const [id, record] of this.#records)
-      if (record.hostname === hostname) this.#records.delete(id);
+      if (record.hostname === hostname || (legacyHostname && record.hostname === legacyHostname))
+        this.#records.delete(id);
     for (const [id, tunnel] of this.#tunnels)
       if (tunnel.name === tunnelName) this.#tunnels.delete(id);
+  }
+
+  async deleteDnsAlias(input: {
+    readonly deploymentId: string;
+    readonly hostname: string;
+  }): Promise<void> {
+    const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
+    const hostname = managedHostname(input.hostname);
+    const dnsComment = dnsOwnershipComment(deploymentId);
+    for (const [id, record] of this.#records) {
+      if (record.hostname === hostname && record.comment === dnsComment) {
+        this.#records.delete(id);
+      }
+    }
   }
 
   #requireTunnel(tunnelId: string, name: string) {

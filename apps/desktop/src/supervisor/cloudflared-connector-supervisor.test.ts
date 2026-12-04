@@ -8,9 +8,11 @@ import { createId, type HostInstanceId } from "@opensteer/core";
 import { hostKeyFingerprint } from "@opensteer/deployment-authority";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  classifyConnectorLine,
   CloudflaredConnectorSupervisor,
   type CloudflaredChildProcess,
   type CloudflaredConnectorConfiguration,
+  type CloudflaredConnectorStatus,
   type SpawnCloudflared,
 } from "./cloudflared-connector-supervisor.js";
 import { openDesktopPrivateFilesystem } from "../secrets/desktop-private-files.js";
@@ -225,15 +227,93 @@ describe("CloudflaredConnectorSupervisor", () => {
     await fixture.supervisor.stop();
     expect(fixture.spawn.calls[0]!.child.signals).toEqual(["SIGTERM", "SIGKILL"]);
   });
+
+  it("classifies real cloudflared credential rejection lines and stops restarting on rejected", async () => {
+    for (const line of [
+      "2026-12-04T12:00:00Z ERR Unauthorized: Tunnel not found",
+      "Provided Tunnel token is not valid",
+      "failed to parse tunnel token: invalid base64",
+      "ERR Tunnel has been deleted",
+    ]) {
+      expect(classifyConnectorLine(line), line).toBe("rejected");
+    }
+    expect(classifyConnectorLine("INF Registered tunnel connection connIndex=0")).toBeNull();
+
+    const statuses: CloudflaredConnectorStatus[] = [];
+    const fixture = await supervisorFixture({
+      onStatus: (status) => statuses.push(status),
+      restartBackoffBaseMs: 5,
+      restartBackoffMaximumMs: 10,
+    });
+    await fixture.supervisor.start(
+      connectorConfiguration(fixture.connection, 1, tunnelToken("deleted-tunnel")),
+    );
+    fixture.spawn.calls[0]!.child.stderr.write("ERR Unauthorized: Tunnel not found\n");
+    await expect.poll(() => fixture.supervisor.status.state, { timeout: 1_000 }).toBe("rejected");
+    // Must not schedule any restart after rejection.
+    expect(fixture.spawn.calls).toHaveLength(1);
+    expect(statuses.map((status) => status.state)).not.toContain("restarting");
+    expect(statuses.at(-1)?.state).toBe("rejected");
+    await fixture.supervisor.stop();
+  });
+
+  it("transitions to rejected after three consecutive quick non-zero exits", async () => {
+    const fixture = await supervisorFixture({
+      restartBackoffBaseMs: 5,
+      restartBackoffMaximumMs: 10,
+    });
+    fixture.health.ready = false;
+    const startPromise = fixture.supervisor.start(
+      connectorConfiguration(fixture.connection, 1, tunnelToken("quick-crash")),
+    );
+    await expect.poll(() => fixture.spawn.calls.length, { timeout: 1_000 }).toBe(1);
+    fixture.spawn.calls[0]!.child.crash(1);
+    await expect(startPromise).rejects.toThrow(/stopped unexpectedly/u);
+    // Start failure after spawn keeps Connect active and schedules a restart.
+    expect(fixture.supervisor.status.state).toBe("restarting");
+
+    await expect.poll(() => fixture.spawn.calls.length, { timeout: 1_000 }).toBe(2);
+    fixture.spawn.calls[1]!.child.crash(1);
+
+    await expect.poll(() => fixture.spawn.calls.length, { timeout: 1_000 }).toBe(3);
+    fixture.spawn.calls[2]!.child.crash(1);
+
+    await expect.poll(() => fixture.supervisor.status.state, { timeout: 1_000 }).toBe("rejected");
+    expect(fixture.spawn.calls).toHaveLength(3);
+    await fixture.supervisor.stop();
+  });
+
+  it("keeps active and schedules restart when startup exceeds its readiness deadline", async () => {
+    const fixture = await supervisorFixture({
+      restartBackoffBaseMs: 10,
+      restartBackoffMaximumMs: 20,
+      startupTimeoutMs: 40,
+    });
+    fixture.health.ready = false;
+    await expect(
+      fixture.supervisor.start(
+        connectorConfiguration(fixture.connection, 1, tunnelToken("slow-network")),
+      ),
+    ).rejects.toThrow(/startup deadline/u);
+    expect(fixture.supervisor.status.state).toBe("restarting");
+
+    // Once the network returns, the scheduled restart brings the connector up.
+    fixture.health.ready = true;
+    await expect.poll(() => fixture.supervisor.status.state, { timeout: 1_000 }).toBe("healthy");
+    expect(fixture.spawn.calls.length).toBeGreaterThanOrEqual(2);
+    await fixture.supervisor.stop();
+  });
 });
 
 async function supervisorFixture(
   options: {
     readonly healthFailureThreshold?: number;
     readonly healthIntervalMs?: number;
+    readonly onStatus?: (status: CloudflaredConnectorStatus) => void;
     readonly restartBackoffBaseMs?: number;
     readonly restartBackoffMaximumMs?: number;
     readonly shutdownTimeoutMs?: number;
+    readonly startupTimeoutMs?: number;
   } = {},
 ) {
   const resourcesDirectory = await mkdtemp(path.join(tmpdir(), "opensteer-connect-resources-"));
@@ -276,6 +356,7 @@ async function supervisorFixture(
       : { healthFailureThreshold: options.healthFailureThreshold }),
     healthIntervalMs: options.healthIntervalMs ?? 100,
     healthRequestTimeoutMs: 50,
+    ...(options.onStatus ? { onStatus: options.onStatus } : {}),
     privateFiles,
     resourcesDirectory,
     runtime: { current: async () => runtimeState.current },
@@ -284,7 +365,7 @@ async function supervisorFixture(
     restartResetAfterMs: 10_000,
     shutdownTimeoutMs: options.shutdownTimeoutMs ?? 50,
     spawn,
-    startupTimeoutMs: 200,
+    startupTimeoutMs: options.startupTimeoutMs ?? 200,
   });
   return {
     binaryPath,

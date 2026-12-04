@@ -10,6 +10,7 @@ import {
   rpcSuccess,
   type AgentConnection,
   type AgentConnectionConsent,
+  type AgentConnectionRoute,
   type HostApiHandlers,
   type HostApiCommand,
   type HostApiServerContext,
@@ -26,6 +27,8 @@ import {
   mcpBrowserCookieSeconds,
   mcpSecureBrowserCookie,
   mcpIssuerPath,
+  mcpLegacyResourceMetadataPath,
+  mcpLegacyResourcePath,
   mcpScopes,
   mcpStatusPath,
   mcpResourcePath,
@@ -40,6 +43,7 @@ export interface ConnectionRoutesOptions {
   readonly canonicalOrigin: string;
   readonly loopbackOriginAliases: boolean;
   readonly remoteOrigin?: (() => Promise<string | null>) | undefined;
+  readonly remoteOrigins?: (() => Promise<readonly string[]>) | undefined;
   /**
    * Whether one more unauthenticated sign-in request from this client address fits its limit
    * (`signInClientAddress`). Absent, nothing is limited (tests).
@@ -55,11 +59,17 @@ export const connectionRouteLimits: Readonly<Record<ConnectionRouteLimit, number
   token: 60,
 };
 
-/** Headers select an allowed route, never the owner or their consent. */
-export async function connectionRequestOrigin(
+async function allowedRemoteOrigins(options: ConnectionRoutesOptions): Promise<readonly string[]> {
+  if (options.remoteOrigins) return options.remoteOrigins();
+  const single = await options.remoteOrigin?.();
+  return single ? [single] : [];
+}
+
+/** Headers select an allowed route and its kind (`local` vs `remote`), never the owner or consent. */
+export async function connectionRequestTarget(
   request: FastifyRequest,
   options: ConnectionRoutesOptions,
-): Promise<string> {
+): Promise<{ readonly origin: string; readonly route: AgentConnectionRoute }> {
   const origin = exchangeRouteOrigin(request);
   const url = new URL(origin);
   if (
@@ -67,17 +77,30 @@ export async function connectionRequestOrigin(
     request.headers.host.toLowerCase() !== url.host.toLowerCase()
   )
     throw forbiddenRoute();
-  if (origin === options.canonicalOrigin) return origin;
   const canonical = new URL(options.canonicalOrigin);
+  if (origin === options.canonicalOrigin) {
+    const local =
+      url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    return { origin, route: local ? "local" : "remote" };
+  }
   if (
     options.loopbackOriginAliases &&
     url.protocol === "http:" &&
     url.port === canonical.port &&
     ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
   )
-    return origin;
-  if (url.protocol === "https:" && origin === (await options.remoteOrigin?.())) return origin;
+    return { origin, route: "local" };
+  if (url.protocol === "https:" && (await allowedRemoteOrigins(options)).includes(origin))
+    return { origin, route: "remote" };
   throw forbiddenRoute();
+}
+
+/** Headers select an allowed route, never the owner or their consent. */
+export async function connectionRequestOrigin(
+  request: FastifyRequest,
+  options: ConnectionRoutesOptions,
+): Promise<string> {
+  return (await connectionRequestTarget(request, options)).origin;
 }
 /**
  * The client address a sign-in request counts against, as far as the route it arrived by vouches
@@ -90,7 +113,7 @@ async function signInClientAddress(
   options: ConnectionRoutesOptions,
 ): Promise<string> {
   const throughEdge =
-    origin !== options.canonicalOrigin && origin === (await options.remoteOrigin?.());
+    origin !== options.canonicalOrigin && (await allowedRemoteOrigins(options)).includes(origin);
   return edgeRouteClientAddress(request, throughEdge);
 }
 function forbiddenRoute() {
@@ -106,33 +129,52 @@ export function registerConnectionRoutes(
 ): void {
   const { oauth } = options;
   app.addHook("onClose", async () => oauth.close());
+  const getTarget = (request: FastifyRequest) => connectionRequestTarget(request, options);
   const getOrigin = (request: FastifyRequest) => connectionRequestOrigin(request, options);
   app.addHook("onRequest", async (request, reply) => {
-    if (request.url.split("?", 1)[0] !== mcpResourcePath) return;
+    const path = request.url.split("?", 1)[0];
+    const isPublicPath = path === mcpResourcePath;
+    const isLegacyPath = path === mcpLegacyResourcePath;
+    if (!isPublicPath && !isLegacyPath) return;
     const header = request.headers.authorization;
-    // Runs and programs reach this path on the runtime origin, which a
-    // self-hosted gateway may keep private; the MCP service checks them there.
-    // Only connected agents, and requests that must learn how to become one,
-    // are bound to an approved connection route.
-    const connecting =
-      !header ||
-      (typeof header === "string" &&
-        /^Bearer /i.test(header) &&
-        header.slice(7).startsWith(connectionCredentialPrefix));
-    if (!connecting) return;
-    const origin = await getOrigin(request);
-    if (!header)
+    const isConnectionBearer =
+      typeof header === "string" &&
+      /^Bearer /i.test(header) &&
+      header.slice(7).startsWith(connectionCredentialPrefix);
+    // On `/internal/v1/mcp`, Runs and programs reach this path with internal tokens; pass those
+    // through untouched. On public `/mcp`, only connected agents (`ost_mcp_`) are ever accepted.
+    if (isLegacyPath && header && !isConnectionBearer) return;
+    const target = await getTarget(request);
+    const { origin, route } = target;
+    const metadataPath = isPublicPath ? mcpResourceMetadataPath : mcpLegacyResourceMetadataPath;
+    const recordAttempt = async (
+      reason: "no-credential" | "rejected-credential" | "other-credential",
+    ) => {
+      const address = await signInClientAddress(request, origin, options);
+      const userAgent =
+        typeof request.headers["user-agent"] === "string"
+          ? request.headers["user-agent"]
+          : undefined;
+      oauth.attempts.record({ address, userAgent, route, reason });
+    };
+    if (!header) {
+      await recordAttempt("no-credential");
       return reply
         .code(401)
-        .header("www-authenticate", challenge(origin))
+        .header("www-authenticate", challenge(origin, metadataPath))
         .send({ error: "unauthorized" });
-    // Resource binding is checked once for this request; the MCP handler
+    }
+    if (!isConnectionBearer) {
+      await recordAttempt("other-credential");
+      return reply
+        .code(401)
+        .header("www-authenticate", challenge(origin, metadataPath))
+        .send({ error: "unauthorized" });
+    }
+    // Route-kind binding is checked once for this request; the MCP handler
     // forwards this caller through authInfo, never through a transport session.
     try {
-      const connection = await oauth.authenticator.authenticate(
-        header.slice(7),
-        origin + mcpResourcePath,
-      );
+      const connection = await oauth.authenticator.authenticate(header.slice(7), route);
       const caller: ConnectionCaller = {
         ...connection,
         kind: "connection",
@@ -155,9 +197,10 @@ export function registerConnectionRoutes(
         extra: { caller },
       };
     } catch {
+      await recordAttempt("rejected-credential");
       return reply
         .code(401)
-        .header("www-authenticate", challenge(origin))
+        .header("www-authenticate", challenge(origin, metadataPath))
         .send({ error: "unauthorized" });
     }
   });
@@ -169,6 +212,7 @@ export function registerConnectionRoutes(
     const path = request.url.split("?", 1)[0];
     if (
       path === mcpResourceMetadataPath ||
+      path === mcpLegacyResourceMetadataPath ||
       serverMetadataPaths.includes(path ?? "") ||
       path === "/.well-known/oauth-protected-resource" ||
       path === `${mcpIssuerPath}/register` ||
@@ -176,8 +220,11 @@ export function registerConnectionRoutes(
     ) {
       reply.header("access-control-allow-origin", "*");
     }
-    if (request.url.split("?", 1)[0] === mcpResourcePath && reply.statusCode === 401)
-      reply.header("www-authenticate", challenge(await getOrigin(request)));
+    if ((path === mcpResourcePath || path === mcpLegacyResourcePath) && reply.statusCode === 401) {
+      const metadataPath =
+        path === mcpResourcePath ? mcpResourceMetadataPath : mcpLegacyResourceMetadataPath;
+      reply.header("www-authenticate", challenge(await getOrigin(request), metadataPath));
+    }
     return payload;
   });
   for (const path of [mcpResourceMetadataPath, "/.well-known/oauth-protected-resource"])
@@ -191,6 +238,16 @@ export function registerConnectionRoutes(
         scopes_supported: [...mcpScopes],
       });
     });
+  app.get(mcpLegacyResourceMetadataPath, async (request, reply) => {
+    const origin = await getOrigin(request);
+    return reply.header("cache-control", "no-store").send({
+      resource: origin + mcpLegacyResourcePath,
+      authorization_servers: [origin + mcpIssuerPath],
+      bearer_methods_supported: ["header"],
+      resource_name: "Opensteer",
+      scopes_supported: [...mcpScopes],
+    });
+  });
   for (const path of serverMetadataPaths)
     app.get(path, async (request, reply) => {
       const issuer = (await getOrigin(request)) + mcpIssuerPath;
@@ -245,7 +302,9 @@ export function registerConnectionRoutes(
       signInClientAddress(request, origin, options);
     routes.post(`${mcpIssuerPath}/register`, { bodyLimit: 16_384 }, async (request, reply) => {
       const origin = await getOrigin(request);
-      await admit("register", await addressOf(request, origin));
+      const address = await addressOf(request, origin);
+      await admit("register", address);
+      oauth.attempts.signInStarted(address);
       return reply
         .code(201)
         .header("cache-control", "no-store")
@@ -253,11 +312,12 @@ export function registerConnectionRoutes(
     });
     routes.get(`${mcpIssuerPath}/authorize`, async (request, reply) => {
       const parameters = new URL(request.url, options.canonicalOrigin).searchParams;
-      const origin = await getOrigin(request);
+      const { origin, route } = await getTarget(request);
       const address = await addressOf(request, origin);
       await admit("authorize", address);
+      oauth.attempts.signInStarted(address);
       // A new binding for each sign-in: a value this browser already sends is never reused.
-      const started = await oauth.authorize(origin, uniqueParameters(parameters), address);
+      const started = await oauth.authorize(origin, uniqueParameters(parameters), address, route);
       return reply
         .header("cache-control", "no-store")
         .header("referrer-policy", "no-referrer")
@@ -310,7 +370,7 @@ export function registerConnectionRoutes(
       }
     });
     routes.post(`${mcpIssuerPath}/token`, { bodyLimit: 24_576 }, async (request, reply) => {
-      const origin = await getOrigin(request);
+      const { origin, route } = await getTarget(request);
       await admit("token", await addressOf(request, origin));
       const media = request.headers["content-type"]?.split(";", 1)[0];
       const body: unknown =
@@ -324,7 +384,7 @@ export function registerConnectionRoutes(
       return reply
         .header("cache-control", "no-store")
         .header("pragma", "no-cache")
-        .send(await oauth.exchange(origin, body));
+        .send(await oauth.exchange(origin, body, route));
     });
   });
 }
@@ -361,8 +421,8 @@ function setBrowserCookie(origin: string, value: string): string {
     ...(secure ? ["Secure"] : []),
   ].join("; ");
 }
-function challenge(origin: string) {
-  return `Bearer resource_metadata="${origin}${mcpResourceMetadataPath}"`;
+function challenge(origin: string, metadataPath: string = mcpResourceMetadataPath) {
+  return `Bearer resource_metadata="${origin}${metadataPath}"`;
 }
 function uniqueParameters(parameters: URLSearchParams): Record<string, string> {
   const result: Record<string, string> = {};
@@ -389,6 +449,7 @@ export function createConnectionRpcHandlers(
   | "connections.list"
   | "connections.authorization.get"
   | "connections.authorizations.list"
+  | "connections.attempts.list"
   | "connections.activity"
   | "threads.activity"
 > {
@@ -445,6 +506,12 @@ export function createConnectionRpcHandlers(
     },
     "connections.authorizations.list": async (_input, context) =>
       rpcSuccess({ authorizations: await oauth.pending(requireOwner(context).user.id) }),
+    "connections.attempts.list": async (input, context) => {
+      await oauth.store.requireOwner(requireOwner(context).user.id);
+      return rpcSuccess({
+        attempts: [...oauth.attempts.list(input.since ? new Date(input.since) : undefined)],
+      });
+    },
     "connections.authorization.get": async (input, context) => {
       const ownerId = requireOwner(context).user.id;
       const consent = await oauth.consent(input.requestId, ownerId);
@@ -473,7 +540,8 @@ export type ConnectionCommand = Extract<
       | "connection.update"
       | "connection.remove"
       | "connection.uncertain.acknowledge"
-      | "connection.intent.create";
+      | "connection.intent.create"
+      | "connection.token.create";
   }
 >;
 export function isConnectionCommand(command: HostApiCommand): command is ConnectionCommand {
@@ -483,7 +551,8 @@ export function isConnectionCommand(command: HostApiCommand): command is Connect
     command.type === "connection.update" ||
     command.type === "connection.remove" ||
     command.type === "connection.uncertain.acknowledge" ||
-    command.type === "connection.intent.create"
+    command.type === "connection.intent.create" ||
+    command.type === "connection.token.create"
   );
 }
 /** What a connection change leaves for the runtime once it committed. */
@@ -568,6 +637,8 @@ export async function handleConnectionCommand(
         type: "connection.intent.create" as const,
         ...(await oauth.expect(session.user.id, command.agent)),
       };
+    case "connection.token.create":
+      return oauth.createToken(session.user.id, command);
   }
 }
 function requireOwner(context: HostApiServerContext) {

@@ -545,6 +545,7 @@ const migrationProvider = {
       "0041_desktop_telemetry": desktopTelemetryMigration,
       "0042_hosted_apps": hostedAppsMigration,
       "0043_hosted_app_operations": hostedAppOperationsMigration,
+      "0044_connect_legacy_domains": connectLegacyDomainsMigration,
     };
   },
 };
@@ -854,6 +855,17 @@ export const desktopTelemetryMigration: Migration = {
     await sql`
       create index if not exists telemetry_events_install_occurred
       on public.telemetry_events (install_id, occurred_at desc)
+    `.execute(database);
+  },
+};
+
+/** Keep retired Connect domains alive for 30 days during domain rehoming. */
+export const connectLegacyDomainsMigration: Migration = {
+  async up(database) {
+    await sql`
+      alter table public.deployment_connect_resources
+        add column if not exists legacy_hostname text,
+        add column if not exists legacy_until timestamptz
     `.execute(database);
   },
 };

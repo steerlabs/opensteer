@@ -661,17 +661,19 @@ integration("external MCP OAuth over HTTP", () => {
       expect(response.statusCode, response.body).toBe(200);
       const { access_token: token } = response.json();
       const hash = credentialHash(token);
-      await expect(f.connections.authenticate(hash, canonical)).resolves.toMatchObject({
+      await expect(f.connections.authenticate(hash, "local")).resolves.toMatchObject({
         userId: f.owner.user.id,
       });
-      await expect(f.connections.authenticate(hash, canonical + "/")).resolves.toBeNull();
+      // A local-route token is bound to the local route kind and never authenticates as remote.
+      await expect(f.connections.authenticate(hash, "remote")).resolves.toBeNull();
     }
     for (const resource of [
       "https://agent.example" + mcpResourcePath,
       canonical + "//",
       canonical + "?other=/",
       canonical + "#/",
-      canonical.replace("/v1/", "/v1/./"),
+      origin + "/./mcp",
+      origin + "/internal/v1/./mcp",
     ]) {
       const { authorization } = await f.request({ parameters: { resource } });
       expect(new URL(authorization.headers.location!).searchParams.get("error")).toBe(
@@ -2021,5 +2023,95 @@ integration("external MCP OAuth over HTTP", () => {
     await expect(f.oauth.consent(begun.requestId, f.owner.user.id)).resolves.toMatchObject({
       requestId: begun.requestId,
     });
+  });
+
+  it("creates person-only direct access tokens, replays idempotently, works across local and remote routes, and ends on Disconnect", async () => {
+    const f = await fixture();
+    const idempotencyKey = "token-create-1";
+    const createCommand = {
+      type: "connection.token.create" as const,
+      idempotencyKey,
+      label: "T3 Code",
+      accessMode: "approval-required" as const,
+      grant: { scope: "everything" as const },
+    };
+    const created = await injectRpcRequest(f.app, "commands.dispatch", createCommand, f.headers);
+    expect(created.statusCode, created.body).toBe(200);
+    const payload = created.json().data;
+    expect(payload.type).toBe("connection.token.create");
+    expect(payload.token).toMatch(/^ost_mcp_[A-Za-z0-9_-]{43}$/u);
+    expect(payload.connection).toMatchObject({
+      label: "T3 Code",
+      credential: "token",
+      accessMode: "approval-required",
+      grant: { scope: "everything" },
+    });
+
+    // Idempotent replay within 10 minutes returns the exact same connection and bearer token.
+    const replayed = await injectRpcRequest(f.app, "commands.dispatch", createCommand, f.headers);
+    expect(replayed.statusCode, replayed.body).toBe(200);
+    expect(replayed.json().data).toEqual(payload);
+
+    // Reusing the same idempotencyKey with a different label, accessMode, or grant is refused.
+    for (const mismatched of [
+      { ...createCommand, label: "Other Agent" },
+      { ...createCommand, accessMode: "full-access" as const },
+      { ...createCommand, grant: { scope: "selected" as const, tasks: true, resources: [] } },
+    ]) {
+      const conflict = await injectRpcRequest(f.app, "commands.dispatch", mismatched, f.headers);
+      expect(conflict.statusCode, conflict.body).toBe(409);
+    }
+
+    // Direct token authenticates on both local and remote routes.
+    await expect(f.oauth.authenticator.authenticate(payload.token, "local")).resolves.toMatchObject(
+      { connectionId: payload.connection.id },
+    );
+    await expect(
+      f.oauth.authenticator.authenticate(payload.token, "remote"),
+    ).resolves.toMatchObject({ connectionId: payload.connection.id });
+
+    // Appears in connections.list with credential: "token".
+    const listed = await injectRpcRequest(f.app, "connections.list", {}, f.headers);
+    expect(listed.json().data.connections).toContainEqual(
+      expect.objectContaining({ id: payload.connection.id, credential: "token", label: "T3 Code" }),
+    );
+
+    // Disconnect revokes it cleanly through the exact same transaction.
+    const revoked = await injectRpcRequest(
+      f.app,
+      "commands.dispatch",
+      {
+        type: "connection.revoke",
+        connectionId: payload.connection.id,
+        idempotencyKey: "revoke-token-1",
+      },
+      f.headers,
+    );
+    expect(revoked.statusCode, revoked.body).toBe(200);
+    await expect(f.oauth.authenticator.authenticate(payload.token, "local")).rejects.toMatchObject({
+      code: "unauthorized",
+    });
+    // After revocation, replaying the old idempotencyKey fails with conflict.
+    const afterRevoke = await injectRpcRequest(
+      f.app,
+      "commands.dispatch",
+      createCommand,
+      f.headers,
+    );
+    expect(afterRevoke.statusCode).toBe(409);
+
+    // Silent-401 attempts are listed through connections.attempts.list for the owner.
+    const unauth = await f.app.inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { host: new URL(origin).host, "user-agent": "Cursor/0.50" },
+      payload: {},
+    });
+    expect(unauth.statusCode).toBe(401);
+    const attempts = await injectRpcRequest(f.app, "connections.attempts.list", {}, f.headers);
+    expect(attempts.statusCode, attempts.body).toBe(200);
+    expect(attempts.json().data.attempts).toContainEqual(
+      expect.objectContaining({ agent: "cursor", reason: "no-credential", route: "local" }),
+    );
   });
 });

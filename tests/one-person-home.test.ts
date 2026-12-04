@@ -42,7 +42,7 @@ const otherProducts: readonly { readonly file: string; readonly line: string }[]
   { file: "packages/database/src/baseline-schema.ts", line: `"organization_id" text,` },
   { file: "packages/database/src/schema.ts", line: "organizationId: string | null;" },
   // Claude's and Perplexity's settings are called this in their apps.
-  { file: "packages/client/src/host/connected-agents.ts", line: "Organization settings" },
+  { file: "packages/client/src/host/agent-setup.ts", line: "Organization settings" },
 ];
 
 it("names no organization, work Home or work policy in the product's source", () => {

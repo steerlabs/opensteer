@@ -150,13 +150,17 @@ export function AgentConsent({
   onConnected,
   fetch,
   finish = assign,
+  variant = "page",
 }: {
   readonly client: HostClient;
   readonly requestId: string | null;
   readonly onConnected?: (connectionId: string) => void;
   readonly fetch?: typeof globalThis.fetch;
   readonly finish?: (url: string) => void;
+  /** Inside another surface's own heading (Connect an agent): its title is a second level. */
+  readonly variant?: "page" | "embedded";
 }) {
+  const embedded = variant === "embedded";
   const profiles = useHostSelector(client, selectProfiles);
   const profileHomes = useHostSelector(client, selectProfileHomes);
   const machines = useHostSelector(client, selectMachines);
@@ -370,24 +374,28 @@ export function AgentConsent({
       ) : null}
       {load.kind === "expired" ? (
         <ConsentEnded
+          embedded={embedded}
           detail={agentWords("consent.edge.expired.detailUnnamed")}
           title={agentWords("consent.edge.expired.title")}
         />
       ) : null}
       {load.kind === "ended" ? (
         <ConsentEnded
+          embedded={embedded}
           detail={agentWords("consent.code.ended")}
           title={agentWords("consent.edge.expired.title")}
         />
       ) : null}
       {load.kind === "answered" ? (
         <ConsentEnded
+          embedded={embedded}
           detail={agentWords("consent.edge.answered.detail")}
           title={agentWords("consent.edge.answered.title")}
         />
       ) : null}
       {load.kind === "failed" ? (
         <ConsentEnded
+          embedded={embedded}
           detail={agentWords("consent.edge.failed.detail")}
           onRetry={() => setAttempt((n) => n + 1)}
           title={agentWords("consent.edge.failed.title")}
@@ -398,6 +406,7 @@ export function AgentConsent({
       ) : null}
       {load.kind === "ready" && !answered ? (
         <ConsentForm
+          embedded={embedded}
           busy={busy}
           changed={changed}
           code={
@@ -439,16 +448,18 @@ export function AgentConsent({
 
 function ConsentEnded({
   detail,
+  embedded,
   onRetry,
   title,
 }: {
   readonly detail: string;
+  readonly embedded: boolean;
   readonly onRetry?: () => void;
   readonly title: string;
 }) {
   return (
     <>
-      <SectionHeader title={title} lead={detail} />
+      <ConsentHeading embedded={embedded} lead={detail} title={title} />
       {onRetry ? (
         <div>
           <button className="btn" onClick={onRetry} type="button">
@@ -504,6 +515,25 @@ function ConsentAnswered({
   );
 }
 
+/** The consent's title: the page's own heading, or a second level inside another surface. */
+function ConsentHeading({
+  embedded,
+  lead,
+  title,
+}: {
+  readonly embedded: boolean;
+  readonly lead?: string;
+  readonly title: string;
+}) {
+  if (!embedded) return <SectionHeader title={title} {...(lead ? { lead } : {})} />;
+  return (
+    <header className="settings-section__header">
+      <h2 className="settings-section__title agent-consent__title">{title}</h2>
+      {lead ? <p className="settings-section__lead">{lead}</p> : null}
+    </header>
+  );
+}
+
 function ConsentForm({
   busy,
   changed,
@@ -517,7 +547,9 @@ function ConsentForm({
   onDecide,
   onLabel,
   onMode,
+  embedded,
 }: {
+  readonly embedded: boolean;
   readonly busy: "allow" | "deny" | null;
   /** Its verification changed since the person last read it, and it was read again. */
   readonly changed: boolean;
@@ -569,7 +601,7 @@ function ConsentForm({
             large
           />
         ) : null}
-        <SectionHeader title={heading.title} />
+        <ConsentHeading embedded={embedded} title={heading.title} />
       </div>
       {/* Verified: its labelled origins say where access goes. Not: its claim, then where. */}
       {identity.who.verified ? (
@@ -617,6 +649,38 @@ function ConsentForm({
             />
           </span>
         </p>
+      ) : null}
+      {code ? (
+        <div className="field agent-consent__code-field">
+          <label className="field__label" htmlFor="agent-consent-code">
+            {agentWords("consent.code.label")}
+          </label>
+          <span className="field__hint" id="agent-consent-code-prompt">
+            <SentenceText parts={agentSentence("consent.code.prompt", { agent: named })} />
+          </span>
+          <span className="visually-hidden" id="agent-consent-code-warning">
+            {agentWords("consent.code.warning")}
+          </span>
+          <input
+            aria-describedby="agent-consent-code-prompt agent-consent-code-warning"
+            aria-invalid={code.wrong}
+            autoComplete="one-time-code"
+            className="text-input agent-consent__code-input"
+            disabled={disabled}
+            id="agent-consent-code"
+            inputMode="numeric"
+            onChange={(event) => code.onChange(event.target.value)}
+            placeholder={agentWords("consent.code.placeholder")}
+            spellCheck={false}
+            type="text"
+            value={code.value}
+          />
+          {code.wrong ? (
+            <p className="notice notice--error" role="alert">
+              {agentWords("consent.code.mismatch")}
+            </p>
+          ) : null}
+        </div>
       ) : null}
       {grants ? (
         <>
@@ -673,36 +737,6 @@ function ConsentForm({
           value={label}
         />
       </label>
-      {code ? (
-        <div className="field agent-consent__code-field">
-          <label className="field__label" htmlFor="agent-consent-code">
-            {agentWords("consent.code.label")}
-          </label>
-          <span className="field__hint" id="agent-consent-code-prompt">
-            <SentenceText parts={agentSentence("consent.code.prompt", { agent: named })} />
-          </span>
-          <input
-            aria-describedby="agent-consent-code-prompt"
-            aria-invalid={code.wrong}
-            autoComplete="one-time-code"
-            className="text-input agent-consent__code-input"
-            disabled={disabled}
-            id="agent-consent-code"
-            inputMode="numeric"
-            onChange={(event) => code.onChange(event.target.value)}
-            placeholder={agentWords("consent.code.placeholder")}
-            spellCheck={false}
-            type="text"
-            value={code.value}
-          />
-          {code.wrong ? (
-            <p className="notice notice--error" role="alert">
-              {agentWords("consent.code.mismatch")}
-            </p>
-          ) : null}
-          <span className="field__hint">{agentWords("consent.code.warning")}</span>
-        </div>
-      ) : null}
       <p className="settings-footnote">
         {grants ? (
           <SentenceText

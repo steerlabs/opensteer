@@ -268,17 +268,17 @@ describe("external agent addresses", () => {
     [
       personal,
       { mode: "connect", origin: "https://mac.connect.example" },
-      { url: "https://mac.connect.example/internal/v1/mcp", reach: "internet" },
+      { url: "https://mac.connect.example/mcp", reach: "internet" },
     ],
     [
       personal,
       { mode: "private", origin: "https://mac.tailnet.example" },
-      { url: "https://mac.tailnet.example/internal/v1/mcp", reach: "private-network" },
+      { url: "https://mac.tailnet.example/mcp", reach: "private-network" },
     ],
   ] as const)("Personal %#", (identity, remoteAccess, remote) => {
     expect(externalAgentAddresses({ identity, remoteAccess })).toEqual({
       remote,
-      thisComputer: "http://127.0.0.1:4310/internal/v1/mcp",
+      thisComputer: "http://127.0.0.1:4310/mcp",
     });
   });
 });

@@ -1822,7 +1822,7 @@ describe("Opensteer MCP spine", () => {
       if (status === 401)
         expect(response.setHeader).toHaveBeenCalledWith(
           "www-authenticate",
-          `Bearer resource_metadata="${route}/.well-known/oauth-protected-resource/internal/v1/mcp"`,
+          `Bearer resource_metadata="${route}/.well-known/oauth-protected-resource/mcp"`,
         );
     }
   });

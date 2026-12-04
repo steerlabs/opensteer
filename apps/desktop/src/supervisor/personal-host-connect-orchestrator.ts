@@ -13,6 +13,7 @@ import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import type { PersonalHostConnectControlPlane } from "@opensteer/client/connections";
 import type {
   CloudflaredConnectorConfiguration,
+  CloudflaredConnectorState,
   CloudflaredConnectorStatus,
 } from "./cloudflared-connector-supervisor.js";
 import type {
@@ -198,6 +199,10 @@ export class PersonalHostConnectTeardownCoordinator {
   }
 }
 
+const defaultRetryBackoffMs = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
+const defaultRepairCooldownMs = 15_000;
+const maxSelfHealRepairCooldownMs = 15 * 60_000;
+
 /**
  * Durable intent and retry coordinator between one Desktop-owned Host, the
  * Account Connect API, protected credential storage, and cloudflared.
@@ -205,25 +210,46 @@ export class PersonalHostConnectTeardownCoordinator {
 export class PersonalHostConnectOrchestrator {
   readonly #controlPlane: Pick<PersonalHostConnectControlPlane, "provision" | "rotate">;
   readonly #deploymentId: DeploymentId;
+  readonly #livenessIntervalMs: number;
   readonly #newOperationId: () => ConnectOperationId;
+  readonly #now: () => Date;
+  readonly #onConnectorReachChange: ((healthy: boolean) => void) | undefined;
   readonly #projection: PersonalHostConnectProjectionSink;
+  readonly #repairCooldownMs: number;
+  readonly #retryBackoffMs: readonly number[];
+  readonly #jitter: (delayMs: number) => number;
   readonly #runtime: PersonalHostRuntimeSource;
   readonly #routes: PersonalHostConnectRouteSource;
   readonly #store: ConnectStore;
   readonly #supervisor: PersonalHostConnectorSupervisor;
   readonly #teardown: PersonalHostConnectTeardownCoordinator;
   #stopping = false;
+  #quiesced = false;
+  #generationEpoch = 0;
+  #inEnsureConnector = false;
   #activeConfiguration: string | null = null;
   #activeIdentity: string | null = null;
-  #livenessTimer: ReturnType<typeof setTimeout> | null = null;
+  #lastPublishedAuthority: PersonalHostRuntimeRecord | null = null;
+  #lastPublishedRoute: PersonalHostConnectProjection["accessRoute"] = null;
+  #lastRepairAtMs = Number.NEGATIVE_INFINITY;
+  #consecutiveSelfHealRepairs = 0;
+  #failureCount = 0;
+  #reconcileTimer: ReturnType<typeof setTimeout> | null = null;
+  #transitionPublishTail: Promise<void> = Promise.resolve();
   readonly #mutations = new MutationQueue();
   #status: PersonalHostConnectStatus;
 
   constructor(options: {
     readonly controlPlane: Pick<PersonalHostConnectControlPlane, "provision" | "rotate">;
     readonly deploymentId: DeploymentId | string;
+    readonly jitter?: (delayMs: number) => number;
+    readonly livenessIntervalMs?: number;
     readonly newOperationId?: () => ConnectOperationId;
+    readonly now?: () => Date;
+    readonly onConnectorReachChange?: (healthy: boolean) => void;
     readonly projection: PersonalHostConnectProjectionSink;
+    readonly repairCooldownMs?: number;
+    readonly retryBackoffMs?: readonly number[];
     readonly runtime: PersonalHostRuntimeSource;
     readonly routes: PersonalHostConnectRouteSource;
     readonly store: ConnectStore;
@@ -232,9 +258,20 @@ export class PersonalHostConnectOrchestrator {
   }) {
     this.#controlPlane = options.controlPlane;
     this.#deploymentId = DeploymentIdSchema.parse(options.deploymentId);
+    this.#livenessIntervalMs =
+      options.livenessIntervalMs ?? connectLivenessRefreshIntervalMilliseconds;
     this.#newOperationId =
       options.newOperationId ?? (() => ConnectOperationIdSchema.parse(`cop_${randomUUID()}`));
+    this.#now = options.now ?? (() => new Date());
+    this.#onConnectorReachChange = options.onConnectorReachChange;
     this.#projection = options.projection;
+    this.#repairCooldownMs = options.repairCooldownMs ?? defaultRepairCooldownMs;
+    this.#retryBackoffMs =
+      options.retryBackoffMs && options.retryBackoffMs.length > 0
+        ? options.retryBackoffMs
+        : defaultRetryBackoffMs;
+    this.#jitter =
+      options.jitter ?? ((delayMs) => Math.round(delayMs * (0.85 + Math.random() * 0.3)));
     this.#runtime = options.runtime;
     this.#routes = options.routes;
     this.#store = options.store;
@@ -252,18 +289,29 @@ export class PersonalHostConnectOrchestrator {
     return this.#status;
   }
 
+  get connectorState(): CloudflaredConnectorState {
+    return this.#supervisor.status.state;
+  }
+
+  get isHealthy(): boolean {
+    return this.#supervisor.status.state === "healthy";
+  }
+
   reconcile(): Promise<PersonalHostConnectStatus> {
+    this.#quiesced = false;
     return this.#execute(async () => {
       const runtime = await this.#runtime.current();
       if (!runtime) {
-        this.#stopLivenessRefresh();
         await this.#stopConnector();
+        this.#scheduleReconcile("retry");
         return this.#setStatus("unavailable", null, "No Desktop-owned Personal Host is running.");
       }
       const authority = this.#parseRuntime(runtime);
       let state = await this.#store.load(this.#deploymentId);
       if (!state) {
-        this.#stopLivenessRefresh();
+        this.#stopReconcileTimer();
+        this.#failureCount = 0;
+        this.#clearPublishedRoute();
         await this.#stopConnector();
         return this.#setStatus("disabled", null, null);
       }
@@ -273,7 +321,101 @@ export class PersonalHostConnectOrchestrator {
     });
   }
 
+  /** Clears retry backoff and triggers an immediate reconciliation pass (e.g., on wake or online). */
+  nudge(): Promise<PersonalHostConnectStatus> {
+    if (this.#stopping) return Promise.resolve(this.#status);
+    this.#quiesced = false;
+    this.#failureCount = 0;
+    this.#stopReconcileTimer();
+    return this.reconcile();
+  }
+
+  /** Re-provisions an already-enabled Connect route (e.g., after tunnel rejection or user Try again). */
+  repair(operationId?: ConnectOperationId): Promise<PersonalHostConnectStatus> {
+    this.#quiesced = false;
+    this.#consecutiveSelfHealRepairs = 0;
+    return this.#repairInternal(operationId);
+  }
+
+  #repairInternal(
+    operationId?: ConnectOperationId,
+    requiredEpoch?: number,
+  ): Promise<PersonalHostConnectStatus> {
+    return this.#execute(async () => {
+      if (
+        requiredEpoch !== undefined &&
+        (this.#quiesced || requiredEpoch !== this.#generationEpoch)
+      )
+        return this.#status;
+      const authority = await this.#requireCurrentRuntime();
+      const current = await this.#store.load(this.#deploymentId, authority);
+      if (!current || current.desiredState === "disabled") {
+        this.#stopReconcileTimer();
+        this.#clearPublishedRoute();
+        await this.#stopConnector();
+        return this.#setStatus("disabled", null, null);
+      }
+      if (current.desiredState === "rotating" && current.pendingOperation?.kind === "rotate") {
+        return this.#reconcileState(current);
+      }
+      const nextOperationId =
+        operationId ??
+        (current.pendingOperation?.kind === "repair" ||
+        current.pendingOperation?.kind === "provision"
+          ? current.pendingOperation.operationId
+          : this.#newOperationId());
+      const state = await this.#store.save(this.#deploymentId, {
+        ...current,
+        desiredState: "enabled",
+        pendingOperation: { kind: "repair", operationId: nextOperationId },
+      });
+      return this.#reconcileState(state);
+    });
+  }
+
+  /** Receives live transitions from `CloudflaredConnectorSupervisor` to keep reach honest and self-heal rejections. */
+  onConnectorStatus(connectorStatus: CloudflaredConnectorStatus): void {
+    if (
+      this.#stopping ||
+      this.#quiesced ||
+      this.#inEnsureConnector ||
+      connectorStatus.state === "stopping"
+    )
+      return;
+    const epoch = this.#generationEpoch;
+    const healthy = connectorStatus.state === "healthy";
+    if (healthy) this.#consecutiveSelfHealRepairs = 0;
+    this.#onConnectorReachChange?.(healthy);
+    const authority = this.#lastPublishedAuthority;
+    const route = this.#lastPublishedRoute;
+    if (authority && route) {
+      const projectionState = healthy ? "ready" : "offline";
+      const connector = {
+        observedAt: this.#now().toISOString(),
+        state: connectorStatus.state,
+      } as const;
+      this.#transitionPublishTail = this.#transitionPublishTail
+        .then(async () => {
+          if (this.#stopping || this.#quiesced || this.#generationEpoch !== epoch) return;
+          await this.#publish(authority, projectionState, route, connector);
+        })
+        .catch(() => undefined);
+    }
+    if (connectorStatus.state === "rejected") {
+      const nowMs = this.#now().getTime();
+      if (nowMs - this.#lastRepairAtMs >= this.#nextSelfHealCooldownMs()) {
+        this.#lastRepairAtMs = nowMs;
+        this.#consecutiveSelfHealRepairs += 1;
+        void this.#repairInternal(undefined, epoch).catch(() => undefined);
+      } else {
+        this.#scheduleReconcile("retry");
+      }
+    }
+  }
+
   enable(): Promise<PersonalHostConnectStatus> {
+    this.#quiesced = false;
+    this.#consecutiveSelfHealRepairs = 0;
     return this.#execute(async () => {
       let authority = await this.#requireCurrentRuntime();
       let state = await this.#store.load(this.#deploymentId);
@@ -324,7 +466,8 @@ export class PersonalHostConnectOrchestrator {
   /** Stop the local process without changing durable enabled intent. */
   async shutdown(signal?: AbortSignal): Promise<PersonalHostConnectStatus> {
     this.#stopping = true;
-    this.#stopLivenessRefresh();
+    this.#stopReconcileTimer();
+    this.#clearPublishedRoute();
     // Quitting preserves enabled intent. It must never configure a route or
     // require a ready Host/Account merely to stop a local connector. Account
     // liveness expires normally when the Host stops refreshing it.
@@ -335,10 +478,14 @@ export class PersonalHostConnectOrchestrator {
   }
 
   /** Serializes behind any active reconciliation and permanently disarms its
-   * liveness timer before an external owner starts authority reduction. */
+   * liveness timer and background self-heal before an external owner starts authority reduction. */
   quiesce(): Promise<PersonalHostConnectStatus> {
+    this.#quiesced = true;
+    this.#generationEpoch += 1;
+    this.#stopReconcileTimer();
     return this.#execute(async () => {
-      this.#stopLivenessRefresh();
+      this.#stopReconcileTimer();
+      this.#clearPublishedRoute();
       await this.#stopConnector();
       return this.#setStatus("stopped", null, null);
     });
@@ -354,7 +501,11 @@ export class PersonalHostConnectOrchestrator {
         return await operation();
       } catch (error) {
         const fenced = isAuthorityFence(error);
-        if (fenced) this.#stopLivenessRefresh();
+        if (fenced || this.#quiesced) {
+          this.#stopReconcileTimer();
+        } else if (!this.#stopping) {
+          this.#scheduleReconcile("retry");
+        }
         this.#setStatus(
           fenced ? "fenced" : "error",
           this.#status.generation,
@@ -367,50 +518,127 @@ export class PersonalHostConnectOrchestrator {
   }
 
   async #reconcileState(input: DesktopConnectCredentialState): Promise<PersonalHostConnectStatus> {
-    if (input.desiredState === "disabled") this.#stopLivenessRefresh();
+    if (input.desiredState === "disabled") this.#stopReconcileTimer();
     if (input.desiredState === "disabled" || input.pendingOperation?.kind === "revoke") {
       await this.#routes.disableConnect();
       await this.#teardown.disable();
+      this.#clearPublishedRoute();
       this.#activeConfiguration = null;
       this.#activeIdentity = null;
+      this.#failureCount = 0;
+      this.#consecutiveSelfHealRepairs = 0;
       return this.#setStatus("disabled", null, null);
     }
     const state = await this.#reconcileStateRecord(input);
     if (this.#stopping) return this.#status;
     if (!state) {
-      this.#stopLivenessRefresh();
+      this.#stopReconcileTimer();
+      this.#clearPublishedRoute();
       return this.#setStatus("disabled", null, null);
     }
     if (state.desiredState === "disabled") {
-      this.#stopLivenessRefresh();
+      this.#stopReconcileTimer();
+      this.#clearPublishedRoute();
       return this.#setStatus("disabled", null, null);
     }
     if (!state.credential) {
       throw new Error("Opensteer Connect has no usable connector credential.");
     }
-    await this.#ensureConnector(state);
+    try {
+      await this.#ensureConnector(state);
+    } catch (error) {
+      if (this.#lastPublishedAuthority && this.#lastPublishedRoute) {
+        const connector = {
+          observedAt: this.#now().toISOString(),
+          state: this.#supervisor.status.state,
+        } as const;
+        await this.#publish(
+          this.#lastPublishedAuthority,
+          "offline",
+          this.#lastPublishedRoute,
+          connector,
+        ).catch(() => undefined);
+      }
+      this.#onConnectorReachChange?.(false);
+      // If the tunnel credential was rejected during startup (e.g., deleted while app was closed),
+      // onConnectorStatus was suppressed by #inEnsureConnector: trigger one repair pass right here.
+      if (
+        this.#supervisor.status.state === "rejected" &&
+        !this.#stopping &&
+        !this.#quiesced &&
+        input.pendingOperation?.kind !== "repair"
+      ) {
+        const nowMs = this.#now().getTime();
+        if (nowMs - this.#lastRepairAtMs >= this.#nextSelfHealCooldownMs()) {
+          this.#lastRepairAtMs = nowMs;
+          this.#consecutiveSelfHealRepairs += 1;
+          const repairState = await this.#store.save(this.#deploymentId, {
+            ...state,
+            desiredState: "enabled",
+            pendingOperation: { kind: "repair", operationId: this.#newOperationId() },
+          });
+          return this.#reconcileState(repairState);
+        }
+      }
+      throw error;
+    }
     if (this.#stopping) return this.#status;
     const route = await this.#routes.configureConnect(state.credential.routeOrigin);
-    await this.#publish(state.authority, "ready", route);
-    this.#scheduleLivenessRefresh();
+    const connectorState = this.#supervisor.status.state;
+    const healthy = connectorState === "healthy";
+    const projectionState = healthy ? "ready" : "offline";
+    await this.#publish(state.authority, projectionState, route, {
+      observedAt: this.#now().toISOString(),
+      state: connectorState,
+    });
+    this.#lastPublishedAuthority = state.authority;
+    this.#lastPublishedRoute = route;
+    this.#onConnectorReachChange?.(healthy);
+    if (healthy) {
+      this.#failureCount = 0;
+      this.#consecutiveSelfHealRepairs = 0;
+      this.#scheduleReconcile("liveness");
+    } else {
+      this.#scheduleReconcile("retry");
+    }
     return this.#setStatus("enabled", state.credential.connectorCredentialGeneration, null);
   }
 
-  #scheduleLivenessRefresh(): void {
-    if (this.#stopping || this.#livenessTimer !== null) return;
-    this.#livenessTimer = setTimeout(() => {
-      this.#livenessTimer = null;
-      void this.reconcile().catch((error: unknown) => {
-        if (!isAuthorityFence(error)) this.#scheduleLivenessRefresh();
-      });
-    }, connectLivenessRefreshIntervalMilliseconds);
-    this.#livenessTimer.unref?.();
+  #scheduleReconcile(mode: "liveness" | "retry"): void {
+    if (this.#stopping || this.#quiesced) return;
+    this.#stopReconcileTimer();
+    const epoch = this.#generationEpoch;
+    const delayMs =
+      mode === "liveness"
+        ? this.#livenessIntervalMs
+        : this.#jitter(
+            this.#retryBackoffMs[Math.min(this.#failureCount, this.#retryBackoffMs.length - 1)]!,
+          );
+    if (mode === "retry") this.#failureCount += 1;
+    this.#reconcileTimer = setTimeout(() => {
+      this.#reconcileTimer = null;
+      if (this.#stopping || this.#quiesced || this.#generationEpoch !== epoch) return;
+      void this.reconcile().catch(() => undefined);
+    }, delayMs);
+    this.#reconcileTimer.unref?.();
   }
 
-  #stopLivenessRefresh(): void {
-    if (this.#livenessTimer === null) return;
-    clearTimeout(this.#livenessTimer);
-    this.#livenessTimer = null;
+  #stopReconcileTimer(): void {
+    if (this.#reconcileTimer === null) return;
+    clearTimeout(this.#reconcileTimer);
+    this.#reconcileTimer = null;
+  }
+
+  #clearPublishedRoute(): void {
+    this.#lastPublishedAuthority = null;
+    this.#lastPublishedRoute = null;
+  }
+
+  #nextSelfHealCooldownMs(): number {
+    return Math.min(
+      this.#repairCooldownMs * 2 ** Math.min(this.#consecutiveSelfHealRepairs, 10),
+      maxSelfHealRepairCooldownMs,
+    );
   }
 
   async #reconcileStateRecord(
@@ -420,7 +648,7 @@ export class PersonalHostConnectOrchestrator {
     if (!operation) return input;
     const authority = await this.#assertCurrentAuthority(input.authority);
     const discovery = authority.discovery;
-    if (operation.kind === "provision") {
+    if (operation.kind === "provision" || operation.kind === "repair") {
       const credential = await this.#controlPlane.provision(this.#deploymentId, {
         hostInstanceId: discovery.hostInstanceId,
         localOrigin: authority.localOrigin,
@@ -473,25 +701,32 @@ export class PersonalHostConnectOrchestrator {
       this.#activeConfiguration === exact &&
       supervisorState !== "fenced" &&
       supervisorState !== "stopped" &&
-      supervisorState !== "stopping"
+      supervisorState !== "stopping" &&
+      supervisorState !== "rejected"
     ) {
       return;
     }
-    if (
-      this.#activeIdentity === identity &&
-      this.#activeConfiguration !== null &&
-      supervisorState !== "fenced" &&
-      supervisorState !== "stopped" &&
-      supervisorState !== "stopping"
-    ) {
-      await this.#supervisor.rotateToken(configuration);
-    } else {
-      await this.#stopConnector();
-      if (this.#stopping) return;
-      await this.#supervisor.start(configuration);
+    this.#inEnsureConnector = true;
+    try {
+      if (
+        this.#activeIdentity === identity &&
+        this.#activeConfiguration !== null &&
+        supervisorState !== "fenced" &&
+        supervisorState !== "stopped" &&
+        supervisorState !== "stopping" &&
+        supervisorState !== "rejected"
+      ) {
+        await this.#supervisor.rotateToken(configuration);
+      } else {
+        await this.#stopConnector();
+        if (this.#stopping) return;
+        await this.#supervisor.start(configuration);
+      }
+      this.#activeIdentity = identity;
+      this.#activeConfiguration = exact;
+    } finally {
+      this.#inEnsureConnector = false;
     }
-    this.#activeIdentity = identity;
-    this.#activeConfiguration = exact;
   }
 
   async #stopConnector(): Promise<void> {
@@ -504,10 +739,16 @@ export class PersonalHostConnectOrchestrator {
     authority: PersonalHostRuntimeRecord,
     state: "disabled" | "offline" | "ready",
     accessRoute: PersonalHostConnectProjection["accessRoute"],
+    connector?: PersonalHostConnectProjection["connector"],
   ): Promise<void> {
     await this.#assertCurrentAuthority(authority);
     await this.#projection.publish(
-      PersonalHostConnectProjectionSchema.parse({ accessRoute, authority, state }),
+      PersonalHostConnectProjectionSchema.parse({
+        accessRoute,
+        authority,
+        ...(connector ? { connector } : {}),
+        state,
+      }),
     );
     await this.#assertCurrentAuthority(authority);
   }

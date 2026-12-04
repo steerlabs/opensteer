@@ -94,8 +94,24 @@ export async function startControlPlane(
     });
     const connectLifecycle = new ConnectLifecycleService(
       database,
-      dependencies.connectProvider ?? new CloudflareConnectProvider(config.connectCloudflare),
-      { managedConnectDomain: config.connectDomain },
+      dependencies.connectProvider ??
+        new CloudflareConnectProvider({
+          ...config.connectCloudflare,
+          managedDomain: config.connectDomain,
+          ...(config.legacyManagedConnectDomains
+            ? { legacyDomains: config.legacyManagedConnectDomains }
+            : {}),
+        }),
+      {
+        managedConnectDomain: config.connectDomain,
+        ...(config.legacyManagedConnectDomains
+          ? {
+              legacyManagedConnectDomains: config.legacyManagedConnectDomains.map(
+                ({ domain }) => domain,
+              ),
+            }
+          : {}),
+      },
     );
     const cloud = config.cloudComputers;
     const stripe = cloud
@@ -368,7 +384,26 @@ export async function startControlPlane(
     backupTimer?.unref();
     runBackupErasure();
 
+    let legacySweepPass: Promise<void> | undefined;
+    const runLegacySweep = () => {
+      if (legacySweepPass) return;
+      legacySweepPass = connectLifecycle
+        .sweepExpiredLegacyHostnames(new Date(), (deploymentId, error) =>
+          server.log.error(
+            { err: error, deploymentId },
+            "Legacy Connect hostname sweep failed for deployment",
+          ),
+        )
+        .then(() => undefined)
+        .catch((error) => server.log.error({ err: error }, "Legacy Connect hostname sweep failed"))
+        .finally(() => {
+          legacySweepPass = undefined;
+        });
+    };
+    runLegacySweep();
+
     const cleanup = setInterval(() => {
+      runLegacySweep();
       void Promise.all([
         store.purgeExpiredAdoptionResults(),
         personalRemoteAccount.purgeExpired(),
@@ -388,6 +423,7 @@ export async function startControlPlane(
           clearInterval(backupTimer);
           await billingPass;
           await backupPass;
+          await legacySweepPass;
           await cloudComputerClaimer?.close();
           await notificationDelivery?.close();
           hostedApps?.gateway.close();

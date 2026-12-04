@@ -72,6 +72,11 @@ import {
   applyAgentConnectionTokens,
 } from "./agent-connection-tokens-migration.js";
 import {
+  agentConnectionCredentialsMigrationName,
+  applyAgentConnectionCredentials,
+} from "./agent-connection-credentials-migration.js";
+export { agentConnectionCredentialsMigrationName } from "./agent-connection-credentials-migration.js";
+import {
   applyConnectedAgentModes,
   connectedAgentModesMigrationName,
 } from "./connected-agent-modes-migration.js";
@@ -1269,6 +1274,9 @@ export function migrationProvider(options?: {
                 async up(database) {
                   await sql.raw(APP_HOSTED_OPERATIONS_SQL).execute(database);
                 },
+              },
+              [agentConnectionCredentialsMigrationName]: {
+                up: applyAgentConnectionCredentials,
               },
             }
           : {}),

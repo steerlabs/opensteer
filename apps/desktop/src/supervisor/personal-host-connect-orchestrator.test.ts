@@ -480,9 +480,147 @@ describe("PersonalHostConnectOrchestrator", () => {
     expect(fixture.orchestrator.status.state).toBe("fenced");
     expect(fixture.controlPlane.calls).toHaveLength(0);
   });
+
+  it("publishes honest offline/ready transitions and automatically repairs on rejected connector", async () => {
+    const fixture = await orchestratorFixture();
+    await fixture.orchestrator.enable();
+    expect(fixture.projections).toHaveLength(1);
+    expect(fixture.projections[0]).toMatchObject({
+      connector: { state: "healthy" },
+      state: "ready",
+    });
+
+    // Transient degradation reports offline truthfully without reprovisioning.
+    fixture.supervisor.status = { ...fixture.supervisor.status, state: "restarting" };
+    fixture.orchestrator.onConnectorStatus(fixture.supervisor.status);
+    await fixture.projection.waitForCalls(2);
+    expect(fixture.projections[1]).toMatchObject({
+      connector: { state: "restarting" },
+      state: "offline",
+    });
+    expect(fixture.controlPlane.calls).toHaveLength(1);
+
+    // Rejected connector reports offline, persists repair, reprovisions, and restarts healthy.
+    fixture.supervisor.status = { ...fixture.supervisor.status, state: "rejected" };
+    fixture.orchestrator.onConnectorStatus(fixture.supervisor.status);
+    await fixture.projection.waitForCalls(4);
+    expect(fixture.projections[2]).toMatchObject({
+      connector: { state: "rejected" },
+      state: "offline",
+    });
+    expect(fixture.projections[3]).toMatchObject({
+      connector: { state: "healthy" },
+      state: "ready",
+    });
+    expect(fixture.controlPlane.calls.filter((call) => call.kind === "provision")).toHaveLength(2);
+    expect(fixture.supervisor.startCalls).toHaveLength(2);
+    await fixture.orchestrator.shutdown();
+  });
+
+  it("retries non-fence failures with backoff and lets nudge() reconcile immediately", async () => {
+    vi.useFakeTimers();
+    try {
+      const fixture = await orchestratorFixture({
+        jitter: (ms) => ms,
+        retryBackoffMs: [2_000, 5_000],
+      });
+      fixture.controlPlane.failNextProvision = true;
+      await expect(fixture.orchestrator.enable()).rejects.toThrow(/response was lost/u);
+      expect(fixture.orchestrator.status.state).toBe("error");
+
+      // Backoff retry fires after 2 s and brings Connect up cleanly.
+      const ready = fixture.projection.waitForCalls(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await ready;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fixture.orchestrator.status.state).toBe("enabled");
+
+      // A nudge() clears backoff and refreshes immediately.
+      const nudged = fixture.projection.waitForCalls(2);
+      await fixture.orchestrator.nudge();
+      await nudged;
+      expect(fixture.projections.map(({ state }) => state)).toEqual(["ready", "ready"]);
+      await fixture.orchestrator.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("self-heals when the tunnel credential is rejected during cold startup inside reconcile()", async () => {
+    const fixture = await orchestratorFixture();
+    await fixture.store.save(
+      fixture.deploymentId,
+      enabledState(fixture.authority, credential(fixture.authority, 1)),
+    );
+    fixture.supervisor.rejectNextStart = true;
+
+    const status = await fixture.orchestrator.reconcile();
+    expect(status.state).toBe("enabled");
+    expect(fixture.controlPlane.calls.filter((call) => call.kind === "provision")).toHaveLength(1);
+    expect(fixture.supervisor.startCalls).toHaveLength(2);
+    expect(fixture.projections.at(-1)).toMatchObject({
+      connector: { state: "healthy" },
+      state: "ready",
+    });
+    await fixture.orchestrator.shutdown();
+  });
+
+  it("disarms background repair and connector transitions after quiesce()", async () => {
+    const fixture = await orchestratorFixture();
+    await fixture.orchestrator.enable();
+    expect(fixture.controlPlane.calls).toHaveLength(1);
+
+    await fixture.orchestrator.quiesce();
+    fixture.supervisor.status = { ...fixture.supervisor.status, state: "rejected" };
+    fixture.orchestrator.onConnectorStatus(fixture.supervisor.status);
+    await Promise.resolve();
+    await Promise.resolve();
+    // Late rejected event after quiesce must not trigger provision or publish.
+    expect(fixture.controlPlane.calls).toHaveLength(1);
+    expect(fixture.projections).toHaveLength(1);
+  });
+
+  it("applies exponential backoff on consecutive self-heal repairs and resets once healthy", async () => {
+    let nowMs = Date.parse("2026-12-04T12:00:00.000Z");
+    const fixture = await orchestratorFixture({
+      now: () => new Date(nowMs),
+      repairCooldownMs: 15_000,
+    });
+    await fixture.orchestrator.enable();
+    expect(fixture.controlPlane.calls).toHaveLength(1);
+
+    // First rejection triggers an immediate self-heal (cooldown = 15s -> consecutive becomes 1).
+    fixture.supervisor.rejectNextStart = true;
+    fixture.supervisor.status = { ...fixture.supervisor.status, state: "rejected" };
+    fixture.orchestrator.onConnectorStatus(fixture.supervisor.status);
+    await vi.waitFor(() => expect(fixture.controlPlane.calls).toHaveLength(2));
+
+    // At +15s, second cooldown is 30s (15s * 2^1), so another rejection does NOT re-provision yet.
+    nowMs += 15_000;
+    fixture.supervisor.status = { ...fixture.supervisor.status, state: "rejected" };
+    fixture.orchestrator.onConnectorStatus(fixture.supervisor.status);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fixture.controlPlane.calls).toHaveLength(2);
+
+    // At +30s total, the backed-off self-heal fires and succeeds, resetting consecutive count to 0.
+    nowMs += 15_000;
+    fixture.supervisor.rejectNextStart = false;
+    fixture.orchestrator.onConnectorStatus(fixture.supervisor.status);
+    await vi.waitFor(() => expect(fixture.controlPlane.calls).toHaveLength(3));
+    await vi.waitFor(() => expect(fixture.orchestrator.status.state).toBe("enabled"));
+    await fixture.orchestrator.shutdown();
+  });
 });
 
-async function orchestratorFixture() {
+async function orchestratorFixture(
+  options: {
+    readonly jitter?: (delayMs: number) => number;
+    readonly now?: () => Date;
+    readonly repairCooldownMs?: number;
+    readonly retryBackoffMs?: readonly number[];
+  } = {},
+) {
   const dataDirectory = await mkdtemp(path.join(tmpdir(), "opensteer-connect-orchestrator-"));
   temporaryDirectories.push(dataDirectory);
   const authority = personalHostRuntime();
@@ -514,8 +652,14 @@ async function orchestratorFixture() {
   const orchestrator = new PersonalHostConnectOrchestrator({
     controlPlane,
     deploymentId,
+    ...(options.jitter ? { jitter: options.jitter } : {}),
     newOperationId,
+    ...(options.now ? { now: options.now } : {}),
     projection,
+    ...(options.repairCooldownMs !== undefined
+      ? { repairCooldownMs: options.repairCooldownMs }
+      : {}),
+    ...(options.retryBackoffMs ? { retryBackoffMs: options.retryBackoffMs } : {}),
     routes,
     runtime: { current: async () => runtime.current },
     store,
@@ -616,6 +760,7 @@ class FakeControlPlane implements PersonalHostConnectControlPlane {
 class FakeSupervisor implements PersonalHostConnectorSupervisor {
   readonly rotateCalls: CloudflaredConnectorConfiguration[] = [];
   readonly startCalls: CloudflaredConnectorConfiguration[] = [];
+  rejectNextStart = false;
   status: CloudflaredConnectorStatus = emptySupervisorStatus();
 
   async rotateToken(configuration: CloudflaredConnectorConfiguration): Promise<void> {
@@ -625,6 +770,11 @@ class FakeSupervisor implements PersonalHostConnectorSupervisor {
 
   async start(configuration: CloudflaredConnectorConfiguration): Promise<void> {
     this.startCalls.push(configuration);
+    if (this.rejectNextStart) {
+      this.rejectNextStart = false;
+      this.status = { ...supervisorStatus(configuration), state: "rejected" };
+      throw new Error("Opensteer Connect tunnel credential was rejected.");
+    }
     this.status = supervisorStatus(configuration);
   }
 

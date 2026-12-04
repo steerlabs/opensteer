@@ -10,19 +10,23 @@ const ReadFailed = createContext(false);
  * page shows again), the page's body is a disabled fieldset, and a dialog opened inside it closes
  * without acting (`useReadFailed`, which `Dialog` obeys). Links still go where they go. Used by
  * every page that shows what a Home last said and lets a person act on it: Messaging and a
- * connected agent's page.
+ * connected agent's page. `overlay` (a dialog the page opened) is drawn under the same rule but
+ * outside the disabled fieldset, so a dialog that `holdsSecret` stays usable through a failure.
  */
 export function ReadGate({
   children,
   failed,
   message,
   onRetry,
+  overlay = null,
 }: {
   readonly children: ReactNode;
   readonly failed: boolean;
   /** What failed, in the page's words. */
   readonly message: string;
   readonly onRetry: () => void;
+  /** Drawn over the page: obeys `failed` through `useReadFailed`, not the disabled fieldset. */
+  readonly overlay?: ReactNode;
 }) {
   return (
     <ReadFailed.Provider value={failed}>
@@ -38,6 +42,7 @@ export function ReadGate({
       <fieldset className="read-gate" disabled={failed}>
         {children}
       </fieldset>
+      {overlay}
     </ReadFailed.Provider>
   );
 }

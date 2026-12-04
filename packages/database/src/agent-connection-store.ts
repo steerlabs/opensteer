@@ -22,8 +22,11 @@ import {
 } from "@opensteer/core";
 import {
   agentConnectionConsentRefusals,
+  agentConnectionResource,
   agentConnectionVerificationChangedMessage,
   type AgentConnection,
+  type AgentConnectionResource,
+  type AgentConnectionRoute,
   type AgentConnectionState,
 } from "@opensteer/protocol";
 import {
@@ -161,7 +164,8 @@ export class AgentConnectionStore {
           label: outsideName(input.label, 120) || outsideName(input.clientName, 100) || "Agent",
           clientName: outsideName(input.clientName, 100) || "Agent",
           accessMode,
-          resource: input.resource,
+          credential: "oauth",
+          resource: normalizeConnectionResource(input.resource),
           createdAt: this.now(),
           expiresAt:
             input.expiresAt ??
@@ -183,6 +187,87 @@ export class AgentConnectionStore {
         .returningAll()
         .executeTakeFirstOrThrow();
       return view(row, "active");
+    });
+  }
+  /**
+   * Creates a direct access-token connection for an agent or script that cannot sign in with
+   * OAuth. Same row, grant, safety mode, 90-day idle expiry and Disconnect transaction as an
+   * OAuth connection; an idempotent replay within the 10-minute window returns the same row.
+   */
+  async createToken(input: {
+    readonly userId: UserId;
+    readonly connectionId: string;
+    readonly label: string;
+    readonly accessMode: AgentConnection["accessMode"];
+    readonly grant: AgentGrant;
+    readonly tokenHash: string;
+  }): Promise<{ readonly connection: AgentConnection; readonly created: boolean }> {
+    return commitPersonalMutation(this.database, async (tx) => {
+      await requirePersonalOwner(tx, input.userId);
+      assertConnectionMode("agent", input.accessMode);
+      const grant = AgentGrantSchema.parse(input.grant);
+      await assertGrantable(tx, input.userId, grant);
+      const now = this.now();
+      const cleanLabel = outsideName(input.label, 120) || "Agent";
+      const inserted = await tx
+        .insertInto("agentConnections")
+        .values({
+          id: input.connectionId,
+          userId: input.userId,
+          label: cleanLabel,
+          clientName: outsideName(input.label, 100) || "Agent",
+          accessMode: input.accessMode,
+          credential: "token",
+          resource: agentConnectionResource.any,
+          createdAt: now,
+          connectedAt: now,
+          expiresAt: new Date(now.getTime() + agentConnectionIdleMilliseconds),
+          lastUsedAt: null,
+          revokedAt: null,
+          grant: jsonValue(grant),
+          consentVersion: 2,
+          clientFingerprint: null,
+          redirectUri: null,
+          identityAtConsent: null,
+        })
+        .onConflict((conflict) => conflict.column("id").doNothing())
+        .returningAll()
+        .executeTakeFirst();
+      if (inserted) {
+        await tx
+          .insertInto("agentConnectionTokens")
+          .values({
+            tokenHash: input.tokenHash,
+            connectionId: inserted.id,
+            kind: "direct",
+            createdAt: now,
+            expiresAt: null,
+            retiredAt: null,
+          })
+          .execute();
+        return { connection: view(inserted, "active"), created: true };
+      }
+      const existing = await tx
+        .selectFrom("agentConnections")
+        .selectAll()
+        .where("id", "=", input.connectionId)
+        .executeTakeFirst();
+      if (
+        existing &&
+        existing.userId === input.userId &&
+        existing.credential === "token" &&
+        existing.revokedAt === null &&
+        existing.label === cleanLabel &&
+        existing.accessMode === input.accessMode &&
+        isDeepStrictEqual(AgentGrantSchema.parse(existing.grant), grant) &&
+        now.getTime() - existing.createdAt.getTime() <= agentConnectionSignInWindowMilliseconds
+      ) {
+        return { connection: view(existing, "active"), created: false };
+      }
+      throw new OpensteerError({
+        code: "conflict",
+        message: "That access token request can no longer be replayed.",
+      });
     });
   }
   /**
@@ -427,10 +512,11 @@ export class AgentConnectionStore {
         .execute();
       // What any trade needs, a retry's included: the client and resource it was issued to, a
       // connection still within its idle deadline, and an owner who may act.
+      const expectedResource = normalizeConnectionResource(input.resource);
       const bound = async () =>
         connection.connectedAt !== null &&
         connection.clientFingerprint === input.clientFingerprint &&
-        connection.resource === input.resource &&
+        connection.resource === expectedResource &&
         connection.expiresAt.getTime() > now.getTime() &&
         (await tx
           .selectFrom("agentConnections")
@@ -482,7 +568,7 @@ export class AgentConnectionStore {
    */
   async authenticate(
     tokenHash: string,
-    resource?: string,
+    resource?: AgentConnectionRoute | string,
   ): Promise<(AgentConnection & { readonly heldGrant: AgentGrant }) | null> {
     if (databaseOperation() && !this.database.isTransaction)
       return withDatabaseTransaction(this.database, (tx) =>
@@ -505,8 +591,15 @@ export class AgentConnectionStore {
             .selectFrom("agentConnectionTokens")
             .select("agentConnectionTokens.connectionId")
             .where("agentConnectionTokens.tokenHash", "=", tokenHash)
-            .where("agentConnectionTokens.kind", "=", "access")
-            .where("agentConnectionTokens.expiresAt", ">", now),
+            .where((tokenEb) =>
+              tokenEb.or([
+                tokenEb("agentConnectionTokens.kind", "=", "direct"),
+                tokenEb.and([
+                  tokenEb("agentConnectionTokens.kind", "=", "access"),
+                  tokenEb("agentConnectionTokens.expiresAt", ">", now),
+                ]),
+              ]),
+            ),
         ),
       )
       .where("bridgeAccountId", "is", null)
@@ -514,7 +607,10 @@ export class AgentConnectionStore {
       .where("connectedAt", "is not", null)
       .where("expiresAt", ">", now)
       .where(ownerCanAct);
-    if (resource !== undefined) query = query.where("resource", "=", resource);
+    if (resource !== undefined) {
+      const normalized = normalizeConnectionResource(resource);
+      query = query.where("resource", "in", [normalized, agentConnectionResource.any]);
+    }
     const found = await query.executeTakeFirst();
     if (!found) return null;
     const { coverage, ...row } = found;
@@ -528,7 +624,7 @@ export class AgentConnectionStore {
         lastUsedAt: now,
         expiresAt: sql<Date>`case when exists (
           select 1 from agent_connection_tokens refresh
-          where refresh.connection_id = agent_connections.id and refresh.kind = 'refresh'
+          where refresh.connection_id = agent_connections.id and refresh.kind in ('refresh', 'direct')
             and refresh.retired_at is null)
           then ${new Date(now.getTime() + agentConnectionIdleMilliseconds)}::timestamptz
           else agent_connections.expires_at end`,
@@ -1026,6 +1122,7 @@ function connectionView(
     ...(row.verificationWithdrawnAt
       ? { verificationWithdrawnAt: row.verificationWithdrawnAt.toISOString() }
       : {}),
+    ...(row.credential ? { credential: row.credential } : {}),
     createdAt: row.createdAt.toISOString(),
     ...(row.connectedAt ? { connectedAt: row.connectedAt.toISOString() } : {}),
     lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
@@ -1068,8 +1165,32 @@ function connectionView(
   };
 }
 
-/** The resource a bridge's row names where an MCP connection names its resource URL. */
+/** The resource a bridge's row names where an MCP connection names its resource kind. */
 export const bridgeResource = "opensteer:bridge";
+
+/** Maps a route kind or legacy origin+path URL to its stored logical MCP resource identifier. */
+export function normalizeConnectionResource(
+  value: AgentConnectionRoute | string,
+): AgentConnectionResource {
+  if (value === "local") return agentConnectionResource.local;
+  if (value === "remote") return agentConnectionResource.remote;
+  if (
+    value === agentConnectionResource.local ||
+    value === agentConnectionResource.remote ||
+    value === agentConnectionResource.any
+  ) {
+    return value;
+  }
+  try {
+    const url = new URL(value);
+    if (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+      return agentConnectionResource.local;
+    }
+  } catch {
+    // Non-URL resource values map to remote.
+  }
+  return agentConnectionResource.remote;
+}
 
 function bridgeProviderLabel(provider: string): string {
   return channelProviderCatalog.find((entry) => entry.provider === provider)?.label ?? provider;

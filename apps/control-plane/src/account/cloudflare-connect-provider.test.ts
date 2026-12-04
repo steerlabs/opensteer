@@ -8,6 +8,7 @@ const tunnelId = "11111111-1111-4111-8111-111111111111";
 const dnsRecordId = "c".repeat(32);
 const deploymentId = "dep_11111111-1111-4111-8111-111111111111";
 const hostname = "d-11111111-1111-4111-8111-111111111111.connect.opensteer.test";
+const tunnelName = "opensteer-11111111-1111-4111-8111-111111111111";
 const dnsComment = `Opensteer Connect:${deploymentId}`;
 
 describe("CloudflareConnectProvider", () => {
@@ -555,6 +556,241 @@ describe("CloudflareConnectProvider", () => {
         localOrigin: "http://127.0.0.1:4310",
       }),
     ).rejects.toThrow("too large");
+  });
+
+  it("recreates a deleted tunnel on 404 and PATCHes our owned CNAME to the new tunnel", async () => {
+    const missingTunnelId = "22222222-2222-4222-8222-222222222222";
+    const recreatedTunnelId = "33333333-3333-4333-8333-333333333333";
+    const existingDnsId = "c".repeat(32);
+    const patchedBodies: unknown[] = [];
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (method === "GET" && url.pathname.endsWith(`/cfd_tunnel/${missingTunnelId}`)) {
+        return new Response("not found", { status: 404 });
+      }
+      if (method === "GET" && url.pathname.endsWith("/cfd_tunnel")) {
+        return envelope([]);
+      }
+      if (method === "POST" && url.pathname.endsWith("/cfd_tunnel")) {
+        return envelope({
+          config_src: "cloudflare",
+          id: recreatedTunnelId,
+          name: tunnelName,
+        });
+      }
+      if (
+        method === "PUT" &&
+        url.pathname.endsWith(`/cfd_tunnel/${recreatedTunnelId}/configurations`)
+      ) {
+        return envelope({});
+      }
+      if (method === "GET" && url.pathname.endsWith("/dns_records")) {
+        return envelope([
+          {
+            comment: `Opensteer Connect:${deploymentId}`,
+            content: `${missingTunnelId}.cfargotunnel.com`,
+            id: existingDnsId,
+            name: hostname,
+            proxied: true,
+            type: "CNAME",
+          },
+        ]);
+      }
+      if (method === "PATCH" && url.pathname.endsWith(`/dns_records/${existingDnsId}`)) {
+        const body = JSON.parse(String(init?.body));
+        patchedBodies.push(body);
+        return envelope({ ...body, id: existingDnsId });
+      }
+      if (method === "GET" && url.pathname.endsWith(`/cfd_tunnel/${recreatedTunnelId}/token`)) {
+        return envelope("t".repeat(48));
+      }
+      throw new Error(`Unexpected Cloudflare call: ${method} ${url.pathname}`);
+    });
+
+    const provisioned = await createProvider(fetch).ensure({
+      deploymentId,
+      expected: {
+        dnsRecordId: existingDnsId,
+        hostname,
+        tunnelId: missingTunnelId,
+        tunnelName,
+      },
+      hostname,
+      localOrigin: "http://127.0.0.1:4310",
+    });
+
+    expect(provisioned.tunnelId).toBe(recreatedTunnelId);
+    expect(provisioned.dnsRecordId).toBe(existingDnsId);
+    expect(patchedBodies).toEqual([
+      {
+        comment: `Opensteer Connect:${deploymentId}`,
+        content: `${recreatedTunnelId}.cfargotunnel.com`,
+        name: hostname,
+        proxied: true,
+        ttl: 1,
+        type: "CNAME",
+      },
+    ]);
+  });
+
+  it("rehomes a legacy hostname onto the current zone while keeping dual-hostname ingress", async () => {
+    const legacyZoneId = "e".repeat(32);
+    const legacyHostname = `connect-${deploymentId.slice("dep_".length)}.opensteerapp.test`;
+    const newDnsId = "f".repeat(32);
+    const legacyDnsId = "1".repeat(32);
+    let ingressWritten: unknown;
+    const deletedPaths: string[] = [];
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (method === "GET" && url.pathname.endsWith(`/cfd_tunnel/${tunnelId}`)) {
+        return envelope({ config_src: "cloudflare", id: tunnelId, name: tunnelName });
+      }
+      if (method === "PUT" && url.pathname.endsWith(`/cfd_tunnel/${tunnelId}/configurations`)) {
+        ingressWritten = JSON.parse(String(init?.body));
+        return envelope({});
+      }
+      if (method === "GET" && url.pathname === `/client/v4/zones/${zoneId}/dns_records`) {
+        return envelope([]);
+      }
+      if (method === "POST" && url.pathname === `/client/v4/zones/${zoneId}/dns_records`) {
+        return envelope({
+          comment: `Opensteer Connect:${deploymentId}`,
+          content: `${tunnelId}.cfargotunnel.com`,
+          id: newDnsId,
+          name: hostname,
+          proxied: true,
+          type: "CNAME",
+        });
+      }
+      if (method === "GET" && url.pathname === `/client/v4/zones/${legacyZoneId}/dns_records`) {
+        return envelope([
+          {
+            comment: `Opensteer Connect:${deploymentId}`,
+            content: `${tunnelId}.cfargotunnel.com`,
+            id: legacyDnsId,
+            name: legacyHostname,
+            proxied: true,
+            type: "CNAME",
+          },
+        ]);
+      }
+      if (method === "DELETE") {
+        deletedPaths.push(url.pathname);
+        return envelope({});
+      }
+      if (method === "GET" && url.pathname.endsWith(`/cfd_tunnel/${tunnelId}/token`)) {
+        return envelope("r".repeat(48));
+      }
+      throw new Error(`Unexpected Cloudflare call: ${method} ${url.pathname}`);
+    });
+
+    const provider = new CloudflareConnectProvider({
+      accountId,
+      apiToken: "api-token-secret-value",
+      credentialDerivationSecret: "derivation-secret-value-that-is-at-least-32-bytes",
+      fetch,
+      legacyDomains: [{ domain: "opensteerapp.test", zoneId: legacyZoneId }],
+      zoneId,
+    });
+    const rehomed = await provider.ensure({
+      deploymentId,
+      expected: {
+        dnsRecordId: legacyDnsId,
+        hostname: legacyHostname,
+        tunnelId,
+        tunnelName,
+      },
+      hostname,
+      legacyHostname,
+      localOrigin: "http://127.0.0.1:4310",
+    });
+    expect(rehomed).toMatchObject({ dnsRecordId: newDnsId, hostname, tunnelId });
+    expect(ingressWritten).toEqual({
+      config: {
+        ingress: [
+          { hostname, service: "http://127.0.0.1:4310" },
+          { hostname: legacyHostname, service: "http://127.0.0.1:4310" },
+          { service: "http_status:404" },
+        ],
+      },
+    });
+
+    await provider.deleteDnsAlias({ deploymentId, hostname: legacyHostname });
+    expect(deletedPaths).toEqual([`/client/v4/zones/${legacyZoneId}/dns_records/${legacyDnsId}`]);
+  });
+
+  it("recreates a soft-deleted tunnel when Cloudflare returns 200 with non-null deleted_at", async () => {
+    const softDeletedTunnelId = "44444444-4444-4444-8444-444444444444";
+    const recreatedTunnelId = "55555555-5555-4555-8555-555555555555";
+    const existingDnsId = "c".repeat(32);
+    const patchedBodies: unknown[] = [];
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (method === "GET" && url.pathname.endsWith(`/cfd_tunnel/${softDeletedTunnelId}`)) {
+        return envelope({
+          config_src: "cloudflare",
+          deleted_at: "2026-12-04T10:00:00Z",
+          id: softDeletedTunnelId,
+          name: tunnelName,
+        });
+      }
+      if (method === "GET" && url.pathname.endsWith("/cfd_tunnel")) {
+        return envelope([]);
+      }
+      if (method === "POST" && url.pathname.endsWith("/cfd_tunnel")) {
+        return envelope({
+          config_src: "cloudflare",
+          deleted_at: null,
+          id: recreatedTunnelId,
+          name: tunnelName,
+        });
+      }
+      if (
+        method === "PUT" &&
+        url.pathname.endsWith(`/cfd_tunnel/${recreatedTunnelId}/configurations`)
+      ) {
+        return envelope({});
+      }
+      if (method === "GET" && url.pathname.endsWith("/dns_records")) {
+        return envelope([
+          {
+            comment: `Opensteer Connect:${deploymentId}`,
+            content: `${softDeletedTunnelId}.cfargotunnel.com`,
+            id: existingDnsId,
+            name: hostname,
+            proxied: true,
+            type: "CNAME",
+          },
+        ]);
+      }
+      if (method === "PATCH" && url.pathname.endsWith(`/dns_records/${existingDnsId}`)) {
+        const body = JSON.parse(String(init?.body));
+        patchedBodies.push(body);
+        return envelope({ ...body, id: existingDnsId });
+      }
+      if (method === "GET" && url.pathname.endsWith(`/cfd_tunnel/${recreatedTunnelId}/token`)) {
+        return envelope("s".repeat(48));
+      }
+      throw new Error(`Unexpected Cloudflare call: ${method} ${url.pathname}`);
+    });
+
+    const provisioned = await createProvider(fetch).ensure({
+      deploymentId,
+      expected: {
+        dnsRecordId: existingDnsId,
+        hostname,
+        tunnelId: softDeletedTunnelId,
+        tunnelName,
+      },
+      hostname,
+      localOrigin: "http://127.0.0.1:4310",
+    });
+
+    expect(provisioned.tunnelId).toBe(recreatedTunnelId);
+    expect(patchedBodies).toHaveLength(1);
   });
 });
 

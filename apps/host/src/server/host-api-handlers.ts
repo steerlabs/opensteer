@@ -128,6 +128,7 @@ export function createHostApiHandlers(
   | "connections.list"
   | "connections.authorization.get"
   | "connections.authorizations.list"
+  | "connections.attempts.list"
   | "connections.activity"
   | "threads.activity"
   | `team.${string}`
@@ -225,11 +226,9 @@ export function createHostApiHandlers(
     | "connections.list"
     | "connections.authorization.get"
     | "connections.authorizations.list"
+    | "connections.attempts.list"
     | "connections.activity"
     | "threads.activity"
-    | "connections.activity"
-    | "threads.activity"
-    | `team.${string}`
     | `team.${string}`
   >;
 }

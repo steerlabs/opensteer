@@ -646,11 +646,13 @@ export function connectedAgentDetail(
             ...(identity.clientName !== identity.label
               ? [aboutRow(agentWords("agent.about.says"), [{ name: identity.clientName }])]
               : []),
-            aboutRow(agentWords("agent.about.origin"), [
-              identity.origin === null
-                ? agentWords("agent.about.originUnknown")
-                : { address: identity.origin },
-            ]),
+            connection.credential === "token"
+              ? aboutRow(agentWords("agent.about.signsIn"), [agentWords("agents.row.token")])
+              : aboutRow(agentWords("agent.about.origin"), [
+                  identity.origin === null
+                    ? agentWords("agent.about.originUnknown")
+                    : { address: identity.origin },
+                ]),
           ]),
       aboutRow(agentWords("agent.about.connected"), [formatDay(connection.createdAt)]),
       ...(row.phase === "active" && connection.expiresAt

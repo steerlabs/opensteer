@@ -2017,6 +2017,30 @@
       }
     },
     {
+      "type": "connection.token.create",
+      "family": "connections",
+      "governs": "a new token connection ← label, accessMode, grant",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "—",
+      "note": "creates a direct access token shown once to the person; never available to agents or Runs",
+      "effect": {
+        "where": "database",
+        "why": "connection-routes.ts:643: inserts agent_connections and direct token hash in one transaction",
+        "ongoing": false
+      }
+    },
+    {
       "type": "connection.update",
       "family": "connections",
       "governs": "a connection, a chat included ← `connectionId`; grant ⊆ and mode ≤ narrow / otherwise widen-other",
@@ -3946,7 +3970,7 @@
     "harness.authentication.logout connectionSlot": "same class; omitted: the account's own slot",
     "personal.remoteAccess.request intent.mode": "face: configure with off narrows, any other mode widen-other",
     "personal.remoteAccess.request intent.privateOrigin": "same class as its mode (widen-other unless off)",
-    "personal.remoteAccess.request intent.action": "face: unlink narrow; configure by mode; rotate and recover widen-other",
+    "personal.remoteAccess.request intent.action": "face: unlink and repair narrow; configure by mode; rotate and recover widen-other",
     "personal.accountLink.approve challenge.completionFormat": "same class (identity): the person's own link",
     "personal.accountLink.approve challenge.account.issuer": "same class (identity): the person's own link",
     "personal.accountLink.approve challenge.authorityEnvelope.document.canonicalOrigin": "same class (identity): the person's own link",
@@ -3967,6 +3991,14 @@
     "connection.authorize decision.grant.resources.[].target.kind": "same class as the approve face (widen-other); the person's screen",
     "connection.authorize decision.grant.resources.[].access": "same class as the approve face (widen-other); the person's screen",
     "connection.authorize decision.confirmationCode": "secret path, the person's to type (or the page that started the sign-in reads it); omitted: an approval is refused until it is given (connection-oauth.ts decide)",
+    "connection.token.create accessMode": "person-view: only the person creates a token connection; agents get not_found",
+    "connection.token.create grant.scope": "person-view: only the person creates a token connection; agents get not_found",
+    "connection.token.create grant.tasks": "person-view: only the person creates a token connection; agents get not_found",
+    "connection.token.create grant.resources.[].kind": "person-view: only the person creates a token connection; agents get not_found",
+    "connection.token.create grant.resources.[].access": "person-view: only the person creates a token connection; agents get not_found",
+    "connection.token.create grant.resources.[].app.kind": "person-view: only the person creates a token connection; agents get not_found",
+    "connection.token.create grant.resources.[].app.definitionId": "person-view: only the person creates a token connection; agents get not_found",
+    "connection.token.create grant.resources.[].target.kind": "person-view: only the person creates a token connection; agents get not_found",
     "connection.update label": "stored face; omitted: unchanged",
     "connection.update accessMode": "stored face: at or below the stored mode with a grant no larger narrow, else widen-other; omitted: unchanged",
     "connection.update grant": "stored face: a grant inside the stored one narrow, else widen-other (store's `narrowed`, connection-routes.ts:382-389); omitted: unchanged",

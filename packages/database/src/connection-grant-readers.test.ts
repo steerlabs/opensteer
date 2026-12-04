@@ -13,9 +13,9 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     reason: "The one statement itself (readConnectionStanding).",
   },
   "packages/database/src/agent-connection-store.ts": {
-    count: 3,
+    count: 4,
     reason:
-      "The person's list of connections and the row an edit locks and rewrites: drawn for the person and written, never an admission. And the row an access token authenticates, which the MCP route builds its caller from as it always did (a write's `returning` before access tokens moved to their own table); every admission still reads the one statement.",
+      "The person's list of connections, the row an edit locks and rewrites, and the idempotent replay check on `createToken` (verifying label, mode, and grant match): drawn for the person and written, never an admission. And the row an access token authenticates, which the MCP route builds its caller from as it always did (a write's `returning` before access tokens moved to their own table); every admission still reads the one statement.",
   },
 };
 
