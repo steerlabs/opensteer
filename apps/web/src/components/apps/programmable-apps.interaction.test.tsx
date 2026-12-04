@@ -65,8 +65,9 @@ describe("Web programmable apps & UI surfaces", () => {
       expect(node.textContent).toContain("LinkedIn Room");
     });
 
-    // Open LinkedIn Room controls dialog
-    clickButton(node, "App settings and API access for LinkedIn Room");
+    // Open LinkedIn Room controls dialog from its menu
+    clickButton(node, "LinkedIn Room options");
+    clickButton(document.body, "Customize");
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain("Opensteer API access");
       expect(document.body.textContent).toContain("v2 · Current");

@@ -181,30 +181,212 @@
   text-overflow: ellipsis;
 }
 
-/* Apps: every app the person published, with what runs it and its controls. */
-.app-row {
-  cursor: default;
+/* Apps: every app the person published, as a grid of faces. Each tile is its
+   cover (pressing it opens the app), its name, one line of what it is doing,
+   and the chat that made it; the rest waits behind its ⋯. */
+/* Wider than a page of words: the grid fits a fourth column. */
+.page__inner.apps-page {
+  container: apps-page / inline-size;
+  max-width: 68rem;
 }
 
-.app-row__side {
+.apps-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-16) var(--space-24);
+}
+
+.apps-head__words {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.apps-head .page__title {
+  margin: 0;
+}
+
+.apps-head__summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-lg);
+  font-variant-numeric: tabular-nums;
+}
+
+.apps-head__running {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  color: var(--green);
+}
+
+.apps-head__running::before {
+  content: "·";
+  margin-right: var(--space-2);
+  color: var(--muted);
+}
+
+.apps-head__tools {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-8);
+  gap: var(--space-10);
 }
 
-.app-row__actions {
+.apps-search {
   display: flex;
   align-items: center;
+  gap: var(--space-8);
+  width: 15rem;
+  min-height: 34px;
+  padding-inline: var(--space-10);
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-sm);
+  background: var(--fill-plate);
+  color: var(--muted);
+  transition: border-color var(--duration-fast) var(--ease-out);
+}
+
+.apps-search:focus-within {
+  border-color: var(--ember-line);
+  box-shadow: var(--ring-ember);
+}
+
+.apps-search > svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.apps-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-lg);
+}
+
+.apps-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-lg);
+}
+
+.apps-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: var(--space-28) var(--space-22);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.app-tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  min-width: 0;
+}
+
+.app-tile__cover {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 10;
+  width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background:
+    radial-gradient(120% 90% at 18% 8%, rgb(255 255 255 / 14%), transparent 60%),
+    linear-gradient(150deg, var(--app-cover-from), var(--app-cover-to));
+  color: var(--text-on-color);
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out),
+    filter var(--duration-fast) var(--ease-out);
+}
+
+.app-tile__cover:hover:not(:disabled) {
+  border-color: var(--line-hover);
+  transform: translateY(-2px);
+  filter: brightness(1.08);
+}
+
+.app-tile__cover:focus-visible {
+  outline: none;
+  box-shadow: var(--ring-ember);
+  border-color: var(--ember-line);
+}
+
+.app-tile__cover:disabled {
+  cursor: default;
+}
+
+.app-tile[aria-busy="true"] .app-tile__cover {
+  opacity: 0.7;
+}
+
+.app-tile__glyph {
+  display: grid;
+  place-items: center;
+  width: 30%;
+  max-width: 4.5rem;
+  aspect-ratio: 1;
+  border-radius: var(--radius-lg);
+  background: rgb(255 255 255 / 12%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 14%);
+}
+
+.app-tile__glyph > svg {
+  width: 50%;
+  height: 50%;
+  stroke-width: 1.75;
+}
+
+.app-tile__meta {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  min-width: 0;
+  padding-inline: var(--space-2);
+}
+
+.app-tile__words {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   gap: var(--space-4);
+  min-width: 0;
 }
 
-.app-row__origin--gone {
-  color: var(--muted-dim);
+.app-tile__name {
+  margin: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-strong);
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.app-row__rename input {
+.app-tile__rename input {
   width: 100%;
   min-width: 0;
   font: inherit;
@@ -212,23 +394,186 @@
   font-weight: var(--weight-strong);
 }
 
-.app-row__failure {
+.app-tile__line {
   display: flex;
   align-items: center;
   gap: var(--space-6);
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-md);
+  white-space: nowrap;
+}
+
+.app-tile__line > * {
+  flex: none;
+}
+
+.app-tile__line > :last-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-tile__line > :not(:last-child)::after {
+  content: "·";
+  margin-left: var(--space-6);
+  color: var(--muted-dim);
+}
+
+/* A status is a flex row already: its own gap stands in for the margin. */
+.app-tile__line > .app-status:not(:last-child)::after {
+  margin-left: 0;
+}
+
+.app-tile__origin {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  align-self: flex-start;
+  max-width: 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+  text-decoration: none;
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+a.app-tile__origin:hover {
+  color: var(--text-soft);
+}
+
+.app-tile__origin > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-tile__origin--gone {
+  color: var(--muted-dim);
+}
+
+.app-tile__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-4);
+  margin-top: calc(-1 * var(--space-4));
+}
+
+.app-tile__failure {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  margin: 0;
+  padding-inline: var(--space-2);
   color: var(--red-text);
   font-size: var(--text-md);
 }
 
-/* A narrow page puts the controls under the words. */
-@container automations (max-width: 520px) {
-  .app-row {
-    grid-template-columns: auto minmax(0, 1fr);
+/* What an app is doing, as a dot and a word. */
+.app-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.app-status__dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--radius-full);
+  background: currentcolor;
+}
+
+.app-status--ok {
+  color: var(--green);
+}
+
+.app-status--ok .app-status__dot,
+.apps-head__running .app-status__dot {
+  background: var(--green);
+  box-shadow: 0 0 0 2.5px var(--green-wash);
+}
+
+.app-status--bad {
+  color: var(--red-text);
+}
+
+.app-status--warn {
+  color: var(--amber-text);
+}
+
+.app-status--muted .app-status__dot {
+  background: var(--muted-dim);
+}
+
+.app-status--busy {
+  color: var(--text-soft);
+}
+
+.app-status--busy .app-status__dot {
+  animation: app-status-pulse 1.2s var(--ease-out) infinite;
+}
+
+@keyframes app-status-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-status--busy .app-status__dot {
+    animation: none;
   }
 
-  .app-row__side {
+  .app-tile__cover:hover:not(:disabled) {
+    transform: none;
+  }
+}
+
+/* A narrow page lists the apps: a small cover beside the words. */
+@container apps-page (max-width: 560px) {
+  .apps-head__tools,
+  .apps-search {
+    width: 100%;
+  }
+
+  .apps-search {
+    flex: 1 1 12rem;
+  }
+
+  .apps-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-16);
+  }
+
+  .app-tile {
+    display: grid;
+    grid-template-columns: 4.25rem minmax(0, 1fr);
+    column-gap: var(--space-12);
+    row-gap: var(--space-6);
+    align-items: center;
+  }
+
+  .app-tile__cover {
+    aspect-ratio: 1;
+    border-radius: var(--radius-sm);
+  }
+
+  .app-tile__glyph {
+    width: 62%;
+    border-radius: var(--radius-sm);
+  }
+
+  .app-tile__actions {
+    margin-top: 0;
+  }
+
+  .app-tile__failure {
     grid-column: 2;
-    justify-content: flex-start;
   }
 }
 

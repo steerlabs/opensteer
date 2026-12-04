@@ -1,4 +1,5 @@
 import { appWindowFocused, observeAppWindowFocus } from "./desktop/window-focus.js";
+import { useMinuteClock as useSharedMinuteClock } from "@opensteer/client/react";
 import { observePageVisibility, pageVisible } from "./page-visibility.js";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
@@ -70,25 +71,7 @@ export function useMediaQuery(query: string): boolean {
  * page does no work.
  */
 export function useMinuteClock(): number {
-  const visible = usePageVisible();
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!visible) return;
-    setNow(Date.now());
-    let timer: number;
-    const schedule = () => {
-      timer = window.setTimeout(
-        () => {
-          setNow(Date.now());
-          schedule();
-        },
-        60_000 - (Date.now() % 60_000),
-      );
-    };
-    schedule();
-    return () => window.clearTimeout(timer);
-  }, [visible]);
-  return now;
+  return useSharedMinuteClock(usePageVisible());
 }
 
 /** Where a task opens, at one message when named. */

@@ -1,6 +1,16 @@
 import {
+  appCloudStatus,
+  appCover,
+  appFacts,
+  appIsServer,
+  appNeedsApiApproval,
   appNoticeTitle,
-  threadInDirectory,
+  appOrigin,
+  appServerControls,
+  appStatus,
+  markColorPaint,
+  sameAppOrigin,
+  type AppStatus,
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
@@ -9,6 +19,7 @@ import { presentClientIssue } from "@opensteer/client/feedback";
 import {
   useAppsList,
   useHostSelector,
+  useMinuteClock,
   useUiSurfaces,
   type UiSurfacesHook,
 } from "@opensteer/client/react";
@@ -27,7 +38,8 @@ import { NativeMenu } from "../thread/composer-menu.js";
 import { useAppForeground } from "../ui/foreground.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
-import { AppText, Field, SecondaryButton } from "../ui/primitives.js";
+import { IconGlyph } from "../ui/icon-glyph.js";
+import { AppText, Field, SecondaryButton, StatusDot } from "../ui/primitives.js";
 import { Screen, useListContentInsets, useReadingColumn } from "../ui/screen.js";
 import { Symbol } from "../ui/symbol.js";
 import { confirmDestructive } from "./confirm.js";
@@ -79,6 +91,8 @@ function AppsForReader(props: {
   // Read while in view only: a change elsewhere rereads nothing until the screen is back.
   const { list, state } = useAppsList(hostClient, focused && foreground);
   const surfaces = useUiSurfaces(hostClient, focused && foreground);
+  // "Updated 5m ago" stays true while the screen is in front.
+  const now = useMinuteClock(focused && foreground);
   const navigation = useNavigation();
   const openThread = useCallback(
     (threadId: string) =>
@@ -149,9 +163,10 @@ function AppsForReader(props: {
             failed={state.failures.get(item.appId)?.action ?? null}
             hostClient={hostClient}
             list={list}
+            now={now}
             onOpenTab={openTab}
             onOpenThread={openThread}
-            pending={state.pending.has(item.appId)}
+            pending={state.pending.get(item.appId) ?? null}
             surfaces={surfaces}
           />
         )}
@@ -189,61 +204,66 @@ function appActionLine(name: string, action: AppAction, check: () => void): Acti
   };
 }
 
-const stateWords: Record<App["state"], string> = {
-  failed: "Failed",
-  offline: "Computer offline",
-  running: "Running",
-  stopped: "Stopped",
+const dotTone: Record<AppStatus["tone"], "green" | "amber" | "red" | "muted" | "ember"> = {
+  ok: "green",
+  muted: "muted",
+  bad: "red",
+  warn: "amber",
+  busy: "ember",
 };
 
+/**
+ * One app: its face and name open it; one line says what it is doing and when it last changed,
+ * and a stopped server offers Start beside it. Everything else waits behind its ⋯.
+ */
 const AppRow = memo(function AppRow(props: {
   readonly app: App;
   /** The last action whose answer never came, kept until the next action or Check. */
   readonly failed: AppAction | null;
   readonly hostClient: HostClient;
   readonly list: AppsList;
+  /** The minute clock, so "Updated 5m ago" stays true. */
+  readonly now: number;
   readonly onOpenTab: (tabId: Parameters<typeof tabRoute>[1]) => void;
   readonly onOpenThread: (threadId: string) => void;
-  readonly pending: boolean;
+  readonly pending: AppAction | null;
   readonly surfaces: UiSurfacesHook;
 }): ReactNode {
   const { app, hostClient, list, surfaces } = props;
-  const busy = props.pending;
+  const busy = props.pending !== null;
   const [naming, setNaming] = useState<string | null>(null);
+  // Which computer runs it is worth saying only once there is more than one.
   const selectComputer = useCallback(
     (snapshot: HostSnapshot) =>
-      snapshot.machines.find((machine) => machine.id === app.computerId)?.name ?? null,
+      snapshot.machines.length > 1
+        ? (snapshot.machines.find((machine) => machine.id === app.computerId)?.name ??
+          "Removed computer")
+        : null,
     [app.computerId],
   );
-  const computer = useHostSelector(hostClient, selectComputer) ?? "Removed computer";
-  const selectMadeIn = useCallback(
-    (snapshot: HostSnapshot) =>
-      app.taskId === null ? null : (threadInDirectory(app.taskId, snapshot)?.title.trim() ?? ""),
+  const computer = useHostSelector(hostClient, selectComputer);
+  const selectOrigin = useCallback(
+    (snapshot: HostSnapshot) => appOrigin(snapshot, app.taskId),
     [app.taskId],
   );
-  // The chat that made this app, by its title.
-  const madeIn = useHostSelector(hostClient, selectMadeIn);
-  const server = app.kind === "server";
+  // The chat that made this app, by its title; it lends the app its mark.
+  const origin = useHostSelector(hostClient, selectOrigin, sameAppOrigin);
+  const server = appIsServer(app);
+  const status = appStatus(app, props.pending);
+  const cloud = appCloudStatus(app);
+  const run = appServerControls(app);
+  const cover = appCover(app, origin?.mark ?? null);
+  const paint = markColorPaint[cover.color];
   const grant = app.apiGrant ?? { access: "none" as const, approvedVersion: null, stale: false };
-  const isHomeSurface = surfaces.surfaces.some(
-    (binding) => binding.slot === "home" && binding.appId === app.appId,
-  );
-  const apiDetail =
-    !server && surfaces.available
-      ? grant.stale
-        ? "API approval needed"
-        : grant.access === "read-write"
-          ? "API: Read & work"
-          : grant.access === "read"
-            ? "API: Read"
-            : null
-      : null;
-  const detail = [
-    server ? "Server" : "HTML",
-    server ? stateWords[app.state] : null,
-    apiDetail,
-    isHomeSurface ? "Home" : null,
-    computer,
+  // The surfaces hook, not the list, so a bind shows the moment it is made.
+  const slots = surfaces.surfaces
+    .filter((binding) => binding.appId === app.appId)
+    .map((binding) => binding.slot);
+  const isHomeSurface = slots.includes("home");
+  const line = [
+    cloud?.label ?? null,
+    !server && surfaces.available && appNeedsApiApproval(app) ? "API approval needed" : null,
+    ...appFacts(app, { slots, computer, now: new Date(props.now) }),
   ].filter((part): part is string => part !== null);
   const rename = (name: string) => {
     const trimmed = name.trim();
@@ -266,29 +286,81 @@ const AppRow = memo(function AppRow(props: {
       onConfirm: () => void list.delete(app.appId),
       title: `Delete “${app.name}”?`,
     });
-  // Wanted running: Stop records stopped, even offline. Failed: Start tries again.
-  const wanted = app.server?.desiredState === "running";
-  const startOffered = server && (!wanted || app.state === "failed");
-  const stopOffered = server && wanted;
   return (
     <View style={styles.row}>
       <View style={styles.head}>
-        <View style={styles.glyph}>
-          <Symbol name="square.grid.2x2" size={17} tint={color.muted} />
-        </View>
-        <View style={styles.words}>
-          <AppText numberOfLines={1} role="bodyMedium">
-            {app.name}
-          </AppText>
-          <AppText numberOfLines={1} role="caption" tone="muted">
-            {detail.join(" · ")}
-          </AppText>
-        </View>
+        <Pressable
+          accessibilityLabel={`Open ${app.name}`}
+          accessibilityRole="button"
+          accessibilityState={{ busy, disabled: busy }}
+          disabled={busy}
+          onPress={open}
+          style={({ pressed }) => [styles.opener, pressed ? styles.pressed : null]}
+        >
+          <View
+            style={[styles.cover, { backgroundColor: paint.tile[1], borderColor: paint.tile[0] }]}
+          >
+            <IconGlyph color={color.text} icon={cover.icon} size={20} strokeWidth={1.8} />
+          </View>
+          <View style={styles.words}>
+            <AppText numberOfLines={1} role="bodyMedium">
+              {app.name}
+            </AppText>
+            <View style={styles.line}>
+              {status ? (
+                <View style={styles.status}>
+                  <StatusDot
+                    live={status.tone === "busy"}
+                    ring={status.tone === "muted"}
+                    size={6}
+                    tone={dotTone[status.tone]}
+                  />
+                  <AppText role="caption" tone={status.tone === "bad" ? "danger" : "soft"}>
+                    {status.label}
+                  </AppText>
+                </View>
+              ) : null}
+              <AppText numberOfLines={1} role="caption" style={styles.rest} tone="muted">
+                {`${status ? "· " : ""}${line.join(" · ")}`}
+              </AppText>
+            </View>
+          </View>
+        </Pressable>
+        {run.start && !busy ? (
+          <SecondaryButton
+            accessibilityLabel={`Start ${app.name}`}
+            compact
+            label="Start"
+            onPress={start}
+          />
+        ) : null}
         <NativeMenu
           accessibilityLabel={`${app.name} actions`}
           disabledReason={busy ? "Wait for the last change to finish." : null}
           options={[
-            [{ icon: "pencil", id: "rename", label: "Rename", onPress: () => setNaming(app.name) }],
+            [
+              ...(run.start
+                ? [
+                    {
+                      icon: "arrow.clockwise" as const,
+                      id: "start",
+                      label: "Start server",
+                      onPress: start,
+                    },
+                  ]
+                : []),
+              ...(run.stop
+                ? [
+                    {
+                      icon: "stop.circle" as const,
+                      id: "stop",
+                      label: "Stop server",
+                      onPress: stop,
+                    },
+                  ]
+                : []),
+              { icon: "pencil", id: "rename", label: "Rename", onPress: () => setNaming(app.name) },
+            ],
             ...(!server && surfaces.available
               ? [
                   [
@@ -357,7 +429,7 @@ const AppRow = memo(function AppRow(props: {
         </NativeMenu>
       </View>
       {app.taskId === null ? (
-        <AppText role="caption" tone="muted">
+        <AppText role="caption" style={styles.under} tone="muted">
           Chat deleted
         </AppText>
       ) : (
@@ -365,15 +437,15 @@ const AppRow = memo(function AppRow(props: {
           accessibilityHint="Opens the chat that made this app"
           accessibilityRole="link"
           onPress={() => props.onOpenThread(app.taskId!)}
-          style={styles.origin}
+          style={[styles.origin, styles.under]}
         >
           <AppText numberOfLines={1} role="caption" tone="ember">
-            {madeIn ? `From “${madeIn}”` : "Open its chat"}
+            {origin?.title ? `From “${origin.title}”` : "Open its chat"}
           </AppText>
         </Pressable>
       )}
       {app.state === "failed" && app.server?.lastError ? (
-        <AppText role="caption" tone="danger">
+        <AppText role="caption" style={styles.under} tone="danger">
           {app.server.lastError}
         </AppText>
       ) : null}
@@ -401,34 +473,6 @@ const AppRow = memo(function AppRow(props: {
           </View>
         </View>
       )}
-      <View style={styles.actions}>
-        <SecondaryButton
-          accessibilityLabel={`Open ${app.name}`}
-          busy={busy}
-          compact
-          disabled={busy}
-          label="Open"
-          onPress={open}
-        />
-        {startOffered ? (
-          <SecondaryButton
-            accessibilityLabel={`Start ${app.name}`}
-            compact
-            disabled={busy}
-            label="Start"
-            onPress={start}
-          />
-        ) : null}
-        {stopOffered ? (
-          <SecondaryButton
-            accessibilityLabel={`Stop ${app.name}`}
-            compact
-            disabled={busy}
-            label="Stop"
-            onPress={stop}
-          />
-        ) : null}
-      </View>
       {props.failed === null ? null : (
         <ActionLine
           line={appActionLine(app.name, props.failed, () => {
@@ -441,25 +485,28 @@ const AppRow = memo(function AppRow(props: {
   );
 });
 
+const coverSize = 44;
+
 const styles = StyleSheet.create({
   actions: { flexDirection: "row", gap: space[8] },
   centred: { textAlign: "center" },
   content: { gap: space[8], paddingTop: space[8] },
+  cover: {
+    alignItems: "center",
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    height: coverSize,
+    justifyContent: "center",
+    width: coverSize,
+  },
   empty: {
     alignItems: "center",
     gap: space[8],
     paddingHorizontal: space[16],
     paddingVertical: space[48],
   },
-  glyph: {
-    alignItems: "center",
-    backgroundColor: color.surfaceRaised,
-    borderRadius: radius.sm,
-    height: 32,
-    justifyContent: "center",
-    width: 32,
-  },
-  head: { alignItems: "center", flexDirection: "row", gap: space[12] },
+  head: { alignItems: "center", flexDirection: "row", gap: space[8] },
+  line: { alignItems: "center", flexDirection: "row", gap: space[4], minWidth: 0 },
   menu: {
     alignItems: "center",
     justifyContent: "center",
@@ -468,12 +515,25 @@ const styles = StyleSheet.create({
   },
   naming: { gap: space[8] },
   notices: { gap: space[8], paddingBottom: space[8] },
+  opener: {
+    alignItems: "center",
+    flex: 1,
+    flexDirection: "row",
+    gap: space[12],
+    minHeight: touchTarget,
+    minWidth: 0,
+  },
   origin: { alignSelf: "flex-start", justifyContent: "center", minHeight: touchTarget },
+  pressed: { opacity: 0.6 },
+  rest: { flexShrink: 1 },
   row: {
     backgroundColor: color.surface,
     borderRadius: radius.md,
-    gap: space[8],
+    gap: space[4],
     padding: space[12],
   },
+  status: { alignItems: "center", flexDirection: "row", gap: space[6] },
+  /** Lines under the head start where its words do, past the cover. */
+  under: { marginLeft: coverSize + space[12] },
   words: { flex: 1, gap: space[2], minWidth: 0 },
 });

@@ -92,6 +92,8 @@ export const primitives = {
       {props.action ? <button onClick={props.action.onPress}>{props.action.label}</button> : null}
     </div>
   ),
+  // A dot says its state by colour alone, which a journey reads from the words beside it.
+  StatusDot: () => <i data-status-dot="" />,
   SecondaryButton: (props: {
     readonly accessibilityLabel?: string;
     readonly disabled?: boolean;
