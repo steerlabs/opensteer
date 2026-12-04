@@ -537,7 +537,9 @@ vi.mock("../../modules/remote-text-input/src/remote-text-input.js", () => ({
 vi.mock("../computers/phone-display-native.js", () => ({
   browserVideoBinary: () => false,
   browserVideoFunctions: (instance: unknown) => instance,
+  mediaPlaneBinary: () => false,
   nativeBrowserVideoView: () => null,
+  nativeMediaSurfaceView: () => null,
   nativePictureView: () => null,
 }));
 vi.mock("../browser/browser-stream.js", async (importOriginal) => ({

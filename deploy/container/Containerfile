@@ -128,6 +128,7 @@ COPY packages/harness/package.json ./packages/harness/package.json
 COPY packages/identity/package.json ./packages/identity/package.json
 COPY packages/integration-catalog/package.json ./packages/integration-catalog/package.json
 COPY packages/integration-core/package.json ./packages/integration-core/package.json
+COPY packages/media/package.json ./packages/media/package.json
 COPY packages/messaging-module/package.json ./packages/messaging-module/package.json
 COPY packages/orchestration/package.json ./packages/orchestration/package.json
 COPY packages/protocol/package.json ./packages/protocol/package.json
@@ -284,6 +285,7 @@ COPY packages/harness/package.json ./packages/harness/package.json
 COPY packages/identity/package.json ./packages/identity/package.json
 COPY packages/integration-catalog/package.json ./packages/integration-catalog/package.json
 COPY packages/integration-core/package.json ./packages/integration-core/package.json
+COPY packages/media/package.json ./packages/media/package.json
 COPY packages/messaging-module/package.json ./packages/messaging-module/package.json
 COPY packages/orchestration/package.json ./packages/orchestration/package.json
 COPY packages/protocol/package.json ./packages/protocol/package.json

@@ -574,9 +574,13 @@ function BrowserStreamView({
     cacheInvalidation.current = invalidation;
     if (!unchanged) leaving.current = null;
     if (!liveDisplayed || !unchanged) return;
-    // LastPicture renders bytes as image data URIs; never store raw H.264 access units.
-    // Initial, settle, and periodic JPEG stills populate LastPicture cleanly.
-    if (liveDisplayed.source.header.encoding === "h264") return;
+    // LastPicture renders bytes as image data URIs; never store raw H.264 access units
+    // or metadata-only frames from the native `/v1/media` plane (zero bytes cross JS).
+    if (
+      liveDisplayed.source.header.encoding === "h264" ||
+      liveDisplayed.source.data.byteLength === 0
+    )
+      return;
     if (preserve) rememberBrowserLastPicture(frames, session.id, tabId, liveDisplayed.source);
     else if (interactive) leaving.current = { source: liveDisplayed.source, invalidation };
   }, [interactive, preserve, liveDisplayed?.source, frames, invalidation, session.id, tabId]);
@@ -585,7 +589,11 @@ function BrowserStreamView({
     return () => {
       const last = leaving.current;
       leaving.current = null;
-      if (last && frames.invalidationKey?.(session.id, tabId) === last.invalidation)
+      if (
+        last &&
+        last.source.data.byteLength > 0 &&
+        frames.invalidationKey?.(session.id, tabId) === last.invalidation
+      )
         rememberBrowserLastPicture(frames, session.id, tabId, last.source);
     };
   }, [active, frames, interactive, session.id, tabId]);

@@ -1242,6 +1242,9 @@ export class MediaHub {
     // 3. Warm/live stream with GOP ring: instant delta resume (scoped to instanceId) or REPLAY_THROUGH catch-up!
     const resumed = sub.pacer.beginFromRing(stream.ring, now, body.have, stream.instanceId);
     if (resumed.started) {
+      if (resumed.caughtUp) {
+        sub.hasLiveFrame = true;
+      }
       if (resumed.configRecord) {
         this.#sendBinary(viewer.socket, resumed.configRecord);
       }
@@ -1250,7 +1253,11 @@ export class MediaHub {
         encodeControlRecord({
           type: MediaRecordType.STATE,
           stream: stream.handle,
-          body: { state: "live", epoch: stream.epoch },
+          body: {
+            state: "live",
+            epoch: stream.epoch,
+            ...(resumed.caughtUp ? { caughtUp: true } : {}),
+          },
         }),
       );
       if (resumed.replayThrough) {

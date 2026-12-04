@@ -19,6 +19,7 @@
  */
 
 import {
+  MEDIA_MAX_DIMENSION,
   MediaCodec,
   MediaFrameFlags,
   MediaRecordType,
@@ -34,6 +35,7 @@ import type {
   PageMediaSession,
 } from "../browser/backend.js";
 import type { SurfaceBinding } from "../browser/surface-ledger.js";
+import { readImageDimensions } from "./frame.js";
 
 export type TabStreamState = "idle" | "starting" | "live" | "failed";
 
@@ -357,6 +359,7 @@ export class TabStream {
             }
             if (this.#nativeSession !== resolvedSession) return;
             this.#nativeSession = null;
+            void resolvedSession.close().catch(() => undefined);
             handleSessionEnded(reason);
           },
         });
@@ -396,6 +399,16 @@ export class TabStream {
         this.#state = "failed";
         return;
       }
+      let cdpEndedEarlyReason: string | null = null;
+      let cdpInstalled = false;
+      let controlUnsub: (() => void) | null = null;
+      const disposeCdpDriver = (target: CdpJpegMediaDriver, unsub: (() => void) | null) => {
+        if (this.#unsubControl === unsub) {
+          this.#unsubControl = null;
+        }
+        unsub?.();
+        return target.close().catch(() => undefined);
+      };
       const driver = new CdpJpegMediaDriver({
         stream: this.stream,
         sessionGen: startGen,
@@ -408,8 +421,14 @@ export class TabStream {
           this.#onPageScale?.(scale);
         },
         onEnded: (reason) => {
-          if (this.#closed || this.#cdpDriver !== driver) return;
+          if (this.#closed) return;
+          if (!cdpInstalled) {
+            cdpEndedEarlyReason ??= reason;
+            return;
+          }
+          if (this.#cdpDriver !== driver) return;
           this.#cdpDriver = null;
+          void disposeCdpDriver(driver, controlUnsub);
           if (reason === "uplink-closed" || reason === "unknown-stream") {
             void this.close();
             return;
@@ -418,13 +437,29 @@ export class TabStream {
         },
       });
       this.#unsubControl?.();
-      this.#unsubControl =
+      controlUnsub =
         this.#sink.registerControl?.(this.stream, (raw) => driver.onHostControl(raw)) ?? null;
-      await driver.start();
+      this.#unsubControl = controlUnsub;
+      try {
+        await driver.start();
+      } catch (startError) {
+        await disposeCdpDriver(driver, controlUnsub);
+        throw startError;
+      }
       if (this.#closed || this.#boundPage !== binding.page) {
-        await driver.close().catch(() => undefined);
+        await disposeCdpDriver(driver, controlUnsub);
         return;
       }
+      if (cdpEndedEarlyReason !== null) {
+        await disposeCdpDriver(driver, controlUnsub);
+        if (cdpEndedEarlyReason === "uplink-closed" || cdpEndedEarlyReason === "unknown-stream") {
+          void this.close();
+          return;
+        }
+        this.#scheduleRetry(cdpEndedEarlyReason);
+        return;
+      }
+      cdpInstalled = true;
       this.#cdpDriver = driver;
       this.#attempts = 0;
       this.#state = "live";
@@ -440,7 +475,11 @@ export class TabStream {
     if (native) await native.close().catch(() => undefined);
     const cdp = this.#cdpDriver;
     this.#cdpDriver = null;
-    if (cdp) await cdp.close().catch(() => undefined);
+    if (cdp) {
+      this.#unsubControl?.();
+      this.#unsubControl = null;
+      await cdp.close().catch(() => undefined);
+    }
   }
 
   #scheduleRetry(_reason: string): void {
@@ -478,6 +517,8 @@ class CdpJpegMediaDriver {
   #configSentEpoch = 0;
   #lastMaxWidth = 0;
   #lastMaxHeight = 0;
+  #lastCaptureWidth = 0;
+  #lastCaptureHeight = 0;
   #pendingAckSessionId: number | null = null;
   #pendingFrameSequence: number | null = null;
   #ackTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
@@ -633,9 +674,11 @@ class CdpJpegMediaDriver {
     this.#closed = true;
     this.#clearAckTimer();
     this.#cdp.off("Page.screencastFrame", this.#onFrame);
-    await this.#cdp.send("Page.stopScreencast").catch(() => undefined);
-    this.#releaseRender?.();
+    const release = this.#releaseRender;
     this.#releaseRender = null;
+    const stop = this.#cdp.send("Page.stopScreencast").catch(() => undefined);
+    release?.();
+    await stop;
   }
 
   #clearAckTimer(): void {
@@ -671,7 +714,8 @@ class CdpJpegMediaDriver {
     ) {
       this.#onPageScale?.(p.metadata.pageScaleFactor);
     }
-    const payload = Uint8Array.from(Buffer.from(p.data, "base64"));
+    const buffer = Buffer.from(p.data, "base64");
+    const payload = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
     if (payload.byteLength === 0) {
       void this.#cdp
         .send("Page.screencastFrameAck", { sessionId: p.sessionId })
@@ -679,22 +723,44 @@ class CdpJpegMediaDriver {
       return;
     }
 
-    const width = Math.max(
-      1,
-      Math.round(
-        typeof p.metadata?.deviceWidth === "number" && p.metadata.deviceWidth > 0
-          ? p.metadata.deviceWidth
-          : this.#config.viewportWidth,
+    // Use the actual encoded JPEG SOF raster dimensions (after `maxWidth`/`maxHeight`
+    // downscaling) so native decoders never reject a downscaled frame for size mismatch.
+    const encodedSize = readImageDimensions(buffer, "jpeg");
+    const width = Math.min(
+      MEDIA_MAX_DIMENSION,
+      Math.max(
+        1,
+        Math.round(
+          encodedSize?.width ??
+            (typeof p.metadata?.deviceWidth === "number" && p.metadata.deviceWidth > 0
+              ? p.metadata.deviceWidth
+              : this.#config.viewportWidth),
+        ),
       ),
     );
-    const height = Math.max(
-      1,
-      Math.round(
-        typeof p.metadata?.deviceHeight === "number" && p.metadata.deviceHeight > 0
-          ? p.metadata.deviceHeight
-          : this.#config.viewportHeight,
+    const height = Math.min(
+      MEDIA_MAX_DIMENSION,
+      Math.max(
+        1,
+        Math.round(
+          encodedSize?.height ??
+            (typeof p.metadata?.deviceHeight === "number" && p.metadata.deviceHeight > 0
+              ? p.metadata.deviceHeight
+              : this.#config.viewportHeight),
+        ),
       ),
     );
+
+    if (
+      this.#lastCaptureWidth !== 0 &&
+      (this.#lastCaptureWidth !== width || this.#lastCaptureHeight !== height) &&
+      this.#localEpoch < 0xffff
+    ) {
+      this.#localEpoch += 1;
+      this.#sequence = 0;
+    }
+    this.#lastCaptureWidth = width;
+    this.#lastCaptureHeight = height;
 
     const epoch = this.#wireEpoch;
     if (this.#configSentEpoch !== epoch) {

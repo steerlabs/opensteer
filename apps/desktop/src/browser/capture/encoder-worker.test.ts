@@ -2,6 +2,8 @@ import {
   MEDIA_MAX_FRAME_PAYLOAD_BYTES,
   MediaRecordType,
   decodeMediaRecord,
+  encodeAckRecord,
+  encodeKeyReqRecord,
   type MediaRecord,
 } from "@opensteer/media";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -242,6 +244,85 @@ describe("StreamEncoderWorker", () => {
       expect(env.encoders[0]!.encoded[1]!.keyFrame).toBe(true);
     } finally {
       await worker.stop();
+    }
+  });
+
+  it("enforces frame-rate cadence inside #tryEncodeNext so early ACKs and encoder output never bypass maxFps", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    };
+    try {
+      const env = setupEnvironment();
+      const worker = new StreamEncoderWorker({
+        type: "start",
+        stream: 6,
+        epoch: 1,
+        maxLongSide: 2560,
+        maxBitrateBps: 4_000_000,
+        maxFps: 10, // 100 ms minimum interval (85 ms threshold)
+        config: {
+          viewportWidth: 1280,
+          viewportHeight: 800,
+          deviceScaleFactor: 1,
+          geometryRevision: 1,
+        },
+        readable: env.readable,
+        uplinkPort: env.uplinkPort as unknown as MessagePort,
+      });
+
+      try {
+        // Frame 1 encodes immediately at t=0.
+        env.enqueueFrame(1280, 800, 1_000);
+        await flushMicrotasks();
+        expect(env.encoders[0]?.encoded).toHaveLength(1);
+
+        // Frame 2 arrives only 10 ms later -> held by cadence timer.
+        await vi.advanceTimersByTimeAsync(10);
+        env.enqueueFrame(1280, 800, 11_000);
+        await flushMicrotasks();
+        expect(env.encoders[0]!.encoded).toHaveLength(1);
+
+        // Hardware outputs Frame 1 and Host ACKs at t=15 ms -> MUST NOT bypass cadence!
+        await vi.advanceTimersByTimeAsync(5);
+        env.encoders[0]!.emitChunk({
+          type: "key",
+          timestamp: 1_000,
+          byteLength: 6,
+          copyTo(dest) {
+            dest.set([0, 0, 0, 1, 0x65, 0x01]);
+          },
+        });
+        env.uplinkPort.onmessage?.({
+          data: encodeAckRecord(6, (1 << 16) | 1, 1),
+        });
+        await flushMicrotasks();
+        expect(env.encoders[0]!.encoded).toHaveLength(1);
+
+        // Once the 100 ms cadence interval elapses, Frame 2 encodes cleanly.
+        await vi.advanceTimersByTimeAsync(90);
+        await flushMicrotasks();
+        expect(env.encoders[0]!.encoded).toHaveLength(2);
+        expect(env.encoders[0]!.encoded[1]!.keyFrame).toBe(false);
+
+        // Frame 3 arrives 5 ms after Frame 2 -> held by cadence timer until KEYREQ arrives.
+        await vi.advanceTimersByTimeAsync(5);
+        env.enqueueFrame(1280, 800, 115_000);
+        await flushMicrotasks();
+        expect(env.encoders[0]!.encoded).toHaveLength(2);
+        env.uplinkPort.onmessage?.({
+          data: encodeKeyReqRecord(6, (1 << 16) | 1),
+        });
+        await flushMicrotasks();
+        expect(env.encoders[0]!.encoded).toHaveLength(3);
+        expect(env.encoders[0]!.encoded[2]!.keyFrame).toBe(true);
+      } finally {
+        await worker.stop();
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

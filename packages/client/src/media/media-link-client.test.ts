@@ -448,4 +448,105 @@ describe("MediaLinkClient", () => {
     expect(unsub.type).toBe(MediaRecordType.UNSUBSCRIBE);
     client.dispose();
   });
+
+  it("fires onCaughtUp on STATE live with caughtUp:true and clears have when a fresh listener joins during reconnect", async () => {
+    const sent: Uint8Array[] = [];
+    let currentCallbacks: BinaryMediaTransportCallbacks | null = null;
+    let readyState: BinaryMediaTransport["readyState"] = "connecting";
+    const client = new MediaLinkClient(
+      (callbacks) => {
+        currentCallbacks = callbacks;
+        readyState = "open";
+        queueMicrotask(() => callbacks.onOpen());
+        return {
+          get readyState() {
+            return readyState;
+          },
+          send: (record) => sent.push(record),
+          close: () => {
+            readyState = "closed";
+          },
+        };
+      },
+      { autoReconnect: false },
+    );
+
+    const caughtUpEpochs: number[] = [];
+    const sub1 = client.subscribe({
+      sessionId: "bsn_cu",
+      surfaceId: "tab_cu",
+      mode: "watch",
+      callbacks: {
+        onCaughtUp: (epoch) => caughtUpEpochs.push(epoch),
+      },
+    });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    const req1 = decodeMediaRecord(sent[0]!);
+    if (req1.type !== MediaRecordType.SUBSCRIBE) throw new Error("expected SUBSCRIBE");
+
+    currentCallbacks!.onMessage(
+      encodeControlRecord({
+        type: MediaRecordType.OPEN,
+        stream: 5,
+        body: { requestId: req1.body.requestId, instanceId: "inst-cu" },
+      }),
+    );
+    currentCallbacks!.onMessage(
+      encodeFrameRecord(
+        {
+          flags: MediaFrameFlags.KEY,
+          codec: MediaCodec.H264_ANNEX_B,
+          stream: 5,
+          epoch: 4,
+          sequence: 9,
+          keySequence: 9,
+          ptsMicros: 1_000,
+          width: 1280,
+          height: 800,
+        },
+        new Uint8Array([0, 0, 0, 1, 0x65]),
+      ),
+    );
+
+    // Plain STATE live without caughtUp does not fire onCaughtUp.
+    currentCallbacks!.onMessage(
+      encodeControlRecord({
+        type: MediaRecordType.STATE,
+        stream: 5,
+        body: { state: "live", epoch: 4 },
+      }),
+    );
+    expect(caughtUpEpochs).toEqual([]);
+
+    // STATE live with caughtUp: true fires onCaughtUp(4).
+    currentCallbacks!.onMessage(
+      encodeControlRecord({
+        type: MediaRecordType.STATE,
+        stream: 5,
+        body: { state: "live", epoch: 4, caughtUp: true },
+      }),
+    );
+    expect(caughtUpEpochs).toEqual([4]);
+
+    // While disconnected (have preserved from sub1), a brand-new listener joins -> must omit have on reconnect!
+    readyState = "closed";
+    currentCallbacks!.onClose(1006, "drop");
+    const sub2 = client.subscribe({
+      sessionId: "bsn_cu",
+      surfaceId: "tab_cu",
+      mode: "watch",
+      callbacks: {},
+    });
+    const beforeReconnect = sent.length;
+    client.nudgeReconnect();
+    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(beforeReconnect));
+    const resub = decodeMediaRecord(sent[sent.length - 1]!);
+    expect(resub.type).toBe(MediaRecordType.SUBSCRIBE);
+    if (resub.type !== MediaRecordType.SUBSCRIBE) throw new Error("expected SUBSCRIBE");
+    expect(resub.body.have).toBeUndefined();
+
+    sub1.unsubscribe();
+    sub2.unsubscribe();
+    client.dispose();
+  });
 });

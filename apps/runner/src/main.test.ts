@@ -160,7 +160,12 @@ describe("reach-only Runner startup", () => {
         .toString(),
     };
     webSockets.on("connection", (socket, request) => {
+      if (request.url === "/v1/media") {
+        // Loopback Browser Runtime media pipe; unused by this health-relay test.
+        return;
+      }
       if (request.url !== "/internal/v1/runners") {
+        expect(request.url).toBe("/internal/v1/runners/auxiliary/browser");
         // A pong proves the client's socket opened before the auxiliary challenge.
         socket.once("pong", () =>
           socket.send(

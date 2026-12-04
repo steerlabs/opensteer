@@ -42,10 +42,12 @@ export function registerMediaRoutes(
 ): void {
   const viewerSockets = new WebSocketServer({
     noServer: true,
+    perMessageDeflate: false,
     maxPayload: viewerMaxPayloadBytes,
   });
   const uplinkSockets = new WebSocketServer({
     noServer: true,
+    perMessageDeflate: false,
     maxPayload: MEDIA_MAX_MESSAGE_BYTES,
   });
 
@@ -122,7 +124,7 @@ export function registerMediaRoutes(
             checking = true;
             void (async () => {
               const current = await options.authenticator.authenticateSession(request.headers, {
-                mutation: false,
+                mutation: true,
               });
               if (current.id !== session.id || current.user.id !== session.user.id) {
                 throw new OpensteerError({ code: "unauthorized", message: "Login ended" });

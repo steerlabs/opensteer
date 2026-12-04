@@ -15,11 +15,32 @@ import kotlin.math.min
 
 interface MediaSubscriptionCallbacks {
   fun onStatus(status: String, reason: String?)
+  fun onCaughtUp(epoch: Long) = Unit
   fun onConfig(config: MediaConfigBody)
   fun onReplayThrough(replay: MediaReplayThroughBody)
   fun onFrame(header: MediaFrameHeader, payload: ByteArray)
   fun onPoster(header: MediaPosterHeader, payload: ByteArray)
   fun onStreamReset() = Unit
+}
+
+internal interface MediaLinkScheduler {
+  fun post(runnable: Runnable)
+  fun postDelayed(runnable: Runnable, delayMs: Long)
+  fun removeCallbacks(runnable: Runnable)
+}
+
+private class HandlerMediaLinkScheduler(private val handler: Handler) : MediaLinkScheduler {
+  override fun post(runnable: Runnable) {
+    handler.post(runnable)
+  }
+
+  override fun postDelayed(runnable: Runnable, delayMs: Long) {
+    handler.postDelayed(runnable, delayMs)
+  }
+
+  override fun removeCallbacks(runnable: Runnable) {
+    handler.removeCallbacks(runnable)
+  }
 }
 
 interface MediaSubscriptionToken {
@@ -78,7 +99,7 @@ object NativeMediaLinkPool {
       } else {
         NativeMediaLinkClient(
           httpClient = httpClient,
-          handler = handler,
+          scheduler = HandlerMediaLinkScheduler(handler),
           endpointUrl = endpointUrl,
           initialAuthHeader = authHeader,
           apiVersion = apiVersion,
@@ -96,8 +117,8 @@ object NativeMediaLinkPool {
 }
 
 internal class NativeMediaLinkClient(
-  private val httpClient: OkHttpClient,
-  private val handler: Handler,
+  private val httpClient: OkHttpClient?,
+  private val scheduler: MediaLinkScheduler,
   private val endpointUrl: String,
   initialAuthHeader: String,
   private val apiVersion: String,
@@ -143,25 +164,32 @@ internal class NativeMediaLinkClient(
     var closed: Boolean = false
 
     fun recomputeDemand(): Pair<Boolean, Boolean> {
-      var nextMode = "watch"
-      var nextLongSide = 256
+      var hasControl = false
+      var maxControlSide = 0
+      var maxAnySide = 0
       for (listener in listeners) {
         if (listener.closed) continue
-        if (listener.mode == "control") nextMode = "control"
-        if (listener.targetLongSide > nextLongSide) nextLongSide = listener.targetLongSide
+        if (listener.mode == "control") {
+          hasControl = true
+          if (listener.targetLongSide > maxControlSide) maxControlSide = listener.targetLongSide
+        }
+        if (listener.targetLongSide > maxAnySide) maxAnySide = listener.targetLongSide
       }
-      val modeUpgraded = nextMode == "control" && mode != "control"
+      val nextMode = if (hasControl) "control" else "watch"
+      val nextLongSide = max(256, if (hasControl) maxControlSide else maxAnySide)
+      val modeChanged = nextMode != mode
       mode = nextMode
       val longSideChanged = nextLongSide != maxLongSide
       maxLongSide = nextLongSide
-      return Pair(modeUpgraded, longSideChanged)
+      return Pair(modeChanged, longSideChanged)
     }
   }
 
   private var authHeader: String = initialAuthHeader
   private var openedAuthHeader: String = ""
   private var socket: WebSocket? = null
-  private var socketOpen = false
+  internal var socketOpen = false
+  internal var sendOverrideForTesting: ((ByteArray) -> Unit)? = null
   private var updateRequired = false
   private var nextRequestId = 1L
   private var reconnectAttempts = 0
@@ -176,7 +204,7 @@ internal class NativeMediaLinkClient(
     if (!changed || updateRequired || channelsByTarget.isEmpty()) return
     if (socket == null) {
       // Disconnected/waiting after auth expiry: reconnect right away with the fresh token.
-      reconnectRunnable?.let { handler.removeCallbacks(it) }
+      reconnectRunnable?.let { scheduler.removeCallbacks(it) }
       reconnectRunnable = null
       reconnectAttempts = 0
       ensureConnectedLocked()
@@ -212,7 +240,7 @@ internal class NativeMediaLinkClient(
         callbacks = callbacks,
       )
       existing.listeners.add(handle)
-      val (modeUpgraded, longSideChanged) = existing.recomputeDemand()
+      val (modeChanged, longSideChanged) = existing.recomputeDemand()
 
       callbacks.onStatus(existing.status, existing.statusReason)
       existing.lastConfig?.let { callbacks.onConfig(it) }
@@ -224,8 +252,10 @@ internal class NativeMediaLinkClient(
 
       if (!updateRequired && socketOpen) {
         val stream = existing.stream
-        if (modeUpgraded) {
-          sendSubscribeLocked(existing)
+        if (modeChanged || (stream == null && existing.have != null)) {
+          // A newly joining listener has a fresh decoder with no history: omit `have`
+          // so the Host replays CONFIG + latest keyframe/GOP even on a static page.
+          resubscribeInPlaceLocked(existing, includeHave = false)
         } else if (stream != null) {
           if (longSideChanged) {
             sendBinaryLocked(MediaWire.encodeRate(stream, 0L, 0L, existing.maxLongSide))
@@ -233,6 +263,8 @@ internal class NativeMediaLinkClient(
           sendBinaryLocked(MediaWire.encodeKeyReq(stream, existing.lastConfig?.epoch ?: 0L))
         }
       } else if (!updateRequired) {
+        // Joining while disconnected/reconnecting: clear `have` so onOpen replays CONFIG + GOP.
+        existing.have = null
         ensureConnectedLocked()
       }
       return handle
@@ -268,84 +300,96 @@ internal class NativeMediaLinkClient(
   }
 
   private fun sendAck(handle: ListenerHandle, epoch: Long, sequence: Long) {
-    handler.post {
-      if (handle.closed || handle.channel.closed || !socketOpen) return@post
-      val stream = handle.channel.stream ?: return@post
+    scheduler.post(Runnable {
+      if (handle.closed || handle.channel.closed || !socketOpen) return@Runnable
+      val stream = handle.channel.stream ?: return@Runnable
       sendBinaryLocked(MediaWire.encodeAck(stream, epoch, sequence))
-    }
+    })
   }
 
   private fun requestKeyframe(handle: ListenerHandle, epoch: Long) {
-    handler.post {
-      if (handle.closed || handle.channel.closed || !socketOpen) return@post
-      val stream = handle.channel.stream ?: return@post
+    scheduler.post(Runnable {
+      if (handle.closed || handle.channel.closed || !socketOpen) return@Runnable
+      val stream = handle.channel.stream ?: return@Runnable
       sendBinaryLocked(MediaWire.encodeKeyReq(stream, epoch))
-    }
+    })
   }
 
   private fun setMaxLongSide(handle: ListenerHandle, maxLongSide: Int) {
     val clamped = max(128, min(4096, maxLongSide))
-    handler.post {
-      if (handle.closed || handle.channel.closed || handle.targetLongSide == clamped) return@post
+    scheduler.post(Runnable {
+      if (handle.closed || handle.channel.closed || handle.targetLongSide == clamped) return@Runnable
       handle.targetLongSide = clamped
       val (_, longSideChanged) = handle.channel.recomputeDemand()
       val stream = handle.channel.stream
       if (longSideChanged && socketOpen && stream != null) {
         sendBinaryLocked(MediaWire.encodeRate(stream, 0L, 0L, handle.channel.maxLongSide))
       }
-    }
+    })
   }
 
   private fun clearHave(handle: ListenerHandle) {
-    handler.post {
+    scheduler.post(Runnable {
       if (!handle.closed && !handle.channel.closed) handle.channel.have = null
-    }
+    })
+  }
+
+  internal fun unsubscribeTokenLocked(token: MediaSubscriptionToken) {
+    val handle = token as? ListenerHandle ?: return
+    unsubscribeLocked(handle)
   }
 
   private fun unsubscribe(handle: ListenerHandle) {
-    handler.post {
-      if (handle.closed) return@post
-      handle.closed = true
-      val channel = handle.channel
-      if (channel.closed) return@post
-      channel.listeners.removeAll { it === handle || it.closed }
+    scheduler.post(Runnable { unsubscribeLocked(handle) })
+  }
 
-      if (channel.listeners.isNotEmpty()) {
-        val (_, longSideChanged) = channel.recomputeDemand()
-        val stream = channel.stream
-        if (longSideChanged && socketOpen && stream != null) {
-          sendBinaryLocked(MediaWire.encodeRate(stream, 0L, 0L, channel.maxLongSide))
-        }
-        return@post
-      }
+  private fun unsubscribeLocked(handle: ListenerHandle) {
+    if (handle.closed) return
+    handle.closed = true
+    val channel = handle.channel
+    if (channel.closed) return
+    channel.listeners.removeAll { it === handle || it.closed }
 
-      // Last listener left: tear down this shared server subscription safely.
-      channel.closed = true
-      channel.resubscribeRunnable?.let { handler.removeCallbacks(it) }
-      channel.resubscribeRunnable = null
-      if (channelsByTarget[channel.targetKey] === channel) {
-        channelsByTarget.remove(channel.targetKey)
-      }
-      if (channelsByRequest[channel.requestId] === channel) {
-        channelsByRequest.remove(channel.requestId)
-      }
+    if (channel.listeners.isNotEmpty()) {
+      val (modeChanged, longSideChanged) = channel.recomputeDemand()
       val stream = channel.stream
-      if (stream != null && channelsByStream[stream] === channel) {
-        channelsByStream.remove(stream)
+      if (modeChanged && !updateRequired && socketOpen) {
+        // Last control viewer left while watch listeners remain: re-send SUBSCRIBE with
+        // mode="watch" (preserving `have`) so the Host downgrades cleanly without blanking.
+        resubscribeInPlaceLocked(channel, includeHave = true)
+      } else if (longSideChanged && socketOpen && stream != null) {
+        sendBinaryLocked(MediaWire.encodeRate(stream, 0L, 0L, channel.maxLongSide))
       }
-      if (socketOpen) {
-        sendBinaryLocked(MediaWire.encodeUnsubscribe(stream, channel.requestId))
-      }
-      if (channelsByTarget.isEmpty()) {
-        closeSocketLocked(1000, "Idle")
-        onEmpty(this)
-      }
+      return
+    }
+
+    // Last listener left: tear down this shared server subscription safely.
+    channel.closed = true
+    channel.resubscribeRunnable?.let { scheduler.removeCallbacks(it) }
+    channel.resubscribeRunnable = null
+    if (channelsByTarget[channel.targetKey] === channel) {
+      channelsByTarget.remove(channel.targetKey)
+    }
+    if (channelsByRequest[channel.requestId] === channel) {
+      channelsByRequest.remove(channel.requestId)
+    }
+    val stream = channel.stream
+    if (stream != null && channelsByStream[stream] === channel) {
+      channelsByStream.remove(stream)
+    }
+    if (socketOpen) {
+      sendBinaryLocked(MediaWire.encodeUnsubscribe(stream, channel.requestId))
+    }
+    if (channelsByTarget.isEmpty()) {
+      closeSocketLocked(1000, "Idle")
+      onEmpty(this)
     }
   }
 
   private fun ensureConnectedLocked() {
+    val client = httpClient ?: return
     if (updateRequired || socket != null || endpointUrl.isEmpty()) return
-    reconnectRunnable?.let { handler.removeCallbacks(it) }
+    reconnectRunnable?.let { scheduler.removeCallbacks(it) }
     reconnectRunnable = null
 
     val reqBuilder = Request.Builder().url(endpointUrl)
@@ -356,40 +400,42 @@ internal class NativeMediaLinkClient(
       reqBuilder.header("x-opensteer-api-current", apiVersion)
     }
     lateinit var ws: WebSocket
-    ws = httpClient.newWebSocket(
+    ws = client.newWebSocket(
       reqBuilder.build(),
       object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-          handler.post {
-            if (socket !== webSocket) return@post
+          scheduler.post(Runnable {
+            if (socket !== webSocket) return@Runnable
             socketOpen = true
             reconnectAttempts = 0
             for (channel in channelsByTarget.values) {
               if (!channel.closed) {
-                channel.resubscribeRunnable?.let { handler.removeCallbacks(it) }
+                channel.resubscribeRunnable?.let { scheduler.removeCallbacks(it) }
                 channel.resubscribeRunnable = null
                 sendSubscribeLocked(channel)
               }
             }
-          }
+          })
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
           val raw = bytes.toByteArray()
-          handler.post {
-            if (socket !== webSocket) return@post
+          scheduler.post(Runnable {
+            if (socket !== webSocket) return@Runnable
             handleRecordLocked(raw)
-          }
+          })
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-          handler.post { handleCloseLocked(webSocket, code, authRejected = code == 1008) }
+          scheduler.post(Runnable { handleCloseLocked(webSocket, code, authRejected = code == 1008) })
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
           val httpCode = response?.code
           val authRejected = httpCode == 401 || httpCode == 403
-          handler.post { handleCloseLocked(webSocket, if (authRejected) 1008 else 1006, authRejected) }
+          scheduler.post(Runnable {
+            handleCloseLocked(webSocket, if (authRejected) 1008 else 1006, authRejected)
+          })
         }
       },
     )
@@ -453,11 +499,11 @@ internal class NativeMediaLinkClient(
       if (channelsByTarget.isNotEmpty()) ensureConnectedLocked()
     }
     reconnectRunnable = r
-    handler.postDelayed(r, delayMs)
+    scheduler.postDelayed(r, delayMs)
   }
 
   private fun closeSocketLocked(code: Int, reason: String) {
-    reconnectRunnable?.let { handler.removeCallbacks(it) }
+    reconnectRunnable?.let { scheduler.removeCallbacks(it) }
     reconnectRunnable = null
     socketOpen = false
     socket?.close(code, reason)
@@ -465,20 +511,36 @@ internal class NativeMediaLinkClient(
     channelsByStream.clear()
   }
 
-  private fun sendSubscribeLocked(channel: SharedChannel) {
+  private fun resubscribeInPlaceLocked(channel: SharedChannel, includeHave: Boolean) {
+    channel.resubscribeRunnable?.let { scheduler.removeCallbacks(it) }
+    channel.resubscribeRunnable = null
+    if (channelsByRequest[channel.requestId] === channel) {
+      channelsByRequest.remove(channel.requestId)
+    }
+    channel.requestId = "and_sub_${nextRequestId++}"
+    channelsByRequest[channel.requestId] = channel
+    sendSubscribeLocked(channel, includeHave = includeHave)
+  }
+
+  private fun sendSubscribeLocked(channel: SharedChannel, includeHave: Boolean = true) {
     sendBinaryLocked(
       MediaWire.encodeSubscribe(
         requestId = channel.requestId,
         sessionId = channel.sessionId,
         surfaceId = channel.surfaceId,
         mode = channel.mode,
-        have = channel.have,
+        have = if (includeHave) channel.have else null,
         maxLongSide = channel.maxLongSide,
       ),
     )
   }
 
   private fun sendBinaryLocked(bytes: ByteArray) {
+    val override = sendOverrideForTesting
+    if (override != null) {
+      if (socketOpen) override(bytes)
+      return
+    }
     val ws = socket
     if (socketOpen && ws != null) {
       ws.send(bytes.toByteString())
@@ -500,7 +562,7 @@ internal class NativeMediaLinkClient(
       if (socketOpen) sendSubscribeLocked(channel) else ensureConnectedLocked()
     }
     channel.resubscribeRunnable = r
-    handler.postDelayed(r, delayMs)
+    scheduler.postDelayed(r, delayMs)
   }
 
   internal fun handleRecordLocked(raw: ByteArray) {
@@ -577,6 +639,11 @@ internal class NativeMediaLinkClient(
         if (channel.closed) return
         val mapped = if (record.body.state == "stopped" || record.body.state == "failed") "unavailable" else record.body.state
         broadcastStatusLocked(channel, mapped, record.body.reason)
+        if (mapped == "live" && record.body.caughtUp == true) {
+          for (listener in channel.listeners) {
+            if (!listener.closed) listener.callbacks.onCaughtUp(record.body.epoch)
+          }
+        }
       }
       is MediaWireRecord.ReplayThrough -> {
         val channel = channelsByStream[record.stream] ?: return

@@ -245,9 +245,11 @@ export class StreamCanvasDecoder {
     this.#reason = reason;
     if (status === "connecting" || status === "starting") {
       this.#stale = this.#hasLiveFrame;
-      // Preserve delta-resume continuity when our H.264 decoder is still configured;
-      // only require a fresh keyframe (and clear `have`) if the decoder is not ready.
-      if (!this.#decoder || this.#decoder.state !== "configured") {
+      // Preserve delta-resume continuity when our H.264 decoder is still configured
+      // or a live JPEG picture is already painted on the canvas; otherwise require a fresh keyframe.
+      const jpegReady = this.#hasLiveFrame && this.#config?.codec === MediaCodec.JPEG;
+      const h264Ready = this.#decoder !== null && this.#decoder.state === "configured";
+      if (!jpegReady && !h264Ready) {
         this.#waitingForKey = true;
         this.#lastDecoded = null;
         this.#handle?.clearHave();
@@ -265,6 +267,26 @@ export class StreamCanvasDecoder {
       this.#handle?.clearHave();
     }
     this.#publish();
+  }
+
+  onCaughtUp(epoch: number): void {
+    if (this.#closed) return;
+    if (
+      this.#status !== "live" ||
+      !this.#hasLiveFrame ||
+      !this.#stale ||
+      this.#displayedEpoch !== epoch ||
+      this.#config?.epoch !== epoch
+    ) {
+      return;
+    }
+    const jpegReady = this.#config.codec === MediaCodec.JPEG;
+    const h264Ready =
+      !this.#waitingForKey && this.#decoder !== null && this.#decoder.state === "configured";
+    if (jpegReady || h264Ready) {
+      this.#stale = false;
+      this.#publish();
+    }
   }
 
   onStreamReset(): void {
@@ -653,6 +675,7 @@ function attachSurface(cmd: Extract<ViewerWorkerCommand, { type: "attach" }>): v
     maxLongSide: cmd.maxLongSide,
     callbacks: {
       onStatus: (status, reason) => decoder.onStatus(status, reason),
+      onCaughtUp: (epoch) => decoder.onCaughtUp(epoch),
       onConfig: (config) => decoder.onConfig(config),
       onReplayThrough: (replay) => decoder.onReplayThrough(replay),
       onFrame: (header, payload) => decoder.onFrame(header, payload),

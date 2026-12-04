@@ -38,7 +38,7 @@ import type {
 } from "../computers/phone-display-native.js";
 import { BrowserStream, type BrowserStreamProps } from "./browser-stream.js";
 import { registerMobileMediaHost } from "./media-host-registry.js";
-import { getBrowserLastPicture } from "@opensteer/client/host";
+import { getBrowserLastPicture, rememberBrowserLastPicture } from "@opensteer/client/host";
 
 const native = vi.hoisted(() => ({
   gestures: null as PanResponderCallbacks | null,
@@ -2541,5 +2541,89 @@ describe("hardware H.264 browser video surface", () => {
     });
     expect(h2.container.querySelector('[data-testid="phone-media-surface"]')).toBeNull();
     expect(retainSpy2.mock.calls.at(-1)?.[2]).not.toMatchObject({ picture: false });
+  });
+
+  it("does not overwrite a valid cached preview with empty-byte metadata frames from native /v1/media JPEG streams", async () => {
+    native.mediaPlane = true;
+    const h = setup(true);
+    const synced = session("synchronized");
+    registerMobileMediaHost(h.hostClient, {
+      origin: "https://host.example.test",
+      authorization: {
+        cached: () => "Bearer tok-jpeg-preview",
+        current: async () => "Bearer tok-jpeg-preview",
+      } as never,
+    });
+
+    // Seed a valid cached JPEG preview before the native /v1/media surface reports a live JPEG frame.
+    const validPreview: BrowserFrameView = {
+      data: new Uint8Array([0xff, 0xd8, 0xaa, 0xff, 0xd9]),
+      header: {
+        encoding: "jpeg",
+        frameId: 1,
+        geometryRevision: 1,
+        rasterWidth: 640,
+        rasterHeight: 400,
+        surfaceId,
+        viewportWidth: 800,
+        viewportHeight: 600,
+      },
+    };
+    rememberBrowserLastPicture(h.hostClient.browserFrames, synced.id, surfaceId, validPreview);
+    expect(getBrowserLastPicture(h.hostClient.browserFrames, synced.id, surfaceId)?.frame).toBe(
+      validPreview,
+    );
+
+    h.render("synchronized", true, { preserveLastFrame: true });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    act(() => {
+      native.mediaSurfaceProps?.onMediaState?.({
+        nativeEvent: {
+          status: "live",
+          hasLiveFrame: true,
+          stale: false,
+          codec: 2, // JPEG on native /v1/media (zero bytes cross JS bridge)
+          epoch: 65537,
+          configEpoch: 65537,
+          geometryRevision: 1,
+          viewportWidth: 800,
+          viewportHeight: 600,
+          captureWidth: 640,
+          captureHeight: 400,
+        },
+      });
+    });
+
+    // Cached preview remains the valid JPEG image, never replaced by an empty-byte buffer.
+    const cached = getBrowserLastPicture(h.hostClient.browserFrames, synced.id, surfaceId);
+    expect(cached?.frame).toBe(validPreview);
+    expect(cached?.frame.data.byteLength).toBe(validPreview.data.byteLength);
+
+    // Unmounting an interactive surface also skips saving metadata-only empty buffers.
+    h.render("synchronized", true, { preserveLastFrame: false });
+    act(() => {
+      native.mediaSurfaceProps?.onMediaState?.({
+        nativeEvent: {
+          status: "live",
+          hasLiveFrame: true,
+          stale: false,
+          codec: 2,
+          epoch: 65537,
+          configEpoch: 65537,
+          geometryRevision: 2,
+          viewportWidth: 800,
+          viewportHeight: 600,
+          captureWidth: 640,
+          captureHeight: 400,
+        },
+      });
+    });
+    act(() => root?.unmount());
+    root = null;
+    const afterLeave = getBrowserLastPicture(h.hostClient.browserFrames, synced.id, surfaceId);
+    expect(afterLeave?.frame).toBe(validPreview);
   });
 });

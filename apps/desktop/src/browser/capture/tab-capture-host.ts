@@ -115,109 +115,126 @@ export class TabCaptureHost {
     releaseRender: () => void,
     request: PageMediaStartRequest,
   ): Promise<PageMediaSession> {
-    if (this.#closed || webContents.isDestroyed()) {
+    let renderReleased = false;
+    const releaseOnce = () => {
+      if (renderReleased) return;
+      renderReleased = true;
       releaseRender();
-      throw new Error("Target page is closed.");
-    }
-
-    const win = await this.#ensureWindow();
-    if (this.#closed || webContents.isDestroyed() || win.isDestroyed()) {
-      releaseRender();
-      throw new Error("Capture target or encoder window closed.");
-    }
-
-    // Stop any previous capture bound to this stream handle.
-    this.#stopLive(request.stream, false);
-
-    const { port1: workerPort, port2: runnerPort } = new MessageChannelMain();
-    if (!this.#portSink.attachMediaStreamPort(request.stream, runnerPort)) {
-      workerPort.close();
-      runnerPort.close();
-      releaseRender();
-      throw new Error("Runner media uplink is not available.");
-    }
-
-    const attemptId = ++this.#nextAttemptId;
-    const live: LiveCaptureSession = {
-      attemptId,
-      stream: request.stream,
-      webContents,
-      onEnded: request.onEnded,
-      releaseRender,
-      nudgeTimer: null,
-      closed: false,
     };
-    this.#live.set(request.stream, live);
 
     try {
-      await this.#acquireSerialized(win, webContents, request, workerPort, attemptId);
-    } catch (error) {
-      workerPort.close();
-      this.#stopLive(request.stream, false, "stopped", attemptId);
-      // Unconditionally tell renderer to cancel/stop through `attemptId` even if `live` was already removed.
-      if (this.#window && !this.#window.isDestroyed()) {
-        this.#window.webContents.send(commandChannel, {
-          type: "stop",
-          stream: request.stream,
-          attemptId,
-        });
+      if (this.#closed || webContents.isDestroyed()) {
+        throw new Error("Target page is closed.");
       }
-      throw error;
-    }
 
-    if (live.closed || webContents.isDestroyed()) {
-      this.#stopLive(request.stream, false, "stopped", attemptId);
-      // If `stop` ran during `getDisplayMedia`, ensure the renderer definitely tears down through `attemptId`.
-      if (this.#window && !this.#window.isDestroyed()) {
-        this.#window.webContents.send(commandChannel, {
-          type: "stop",
-          stream: request.stream,
-          attemptId,
-        });
+      const win = await this.#ensureWindow();
+      if (this.#closed || webContents.isDestroyed() || win.isDestroyed()) {
+        throw new Error("Capture target or encoder window closed.");
       }
-      throw new Error("Capture closed during startup.");
-    }
 
-    // Unconditionally invalidate so already-painted static resting tabs emit frame 1 immediately!
-    try {
-      webContents.invalidate();
-    } catch {
-      // Ignore if destroyed concurrently.
-    }
-    live.nudgeTimer = setTimeout(() => {
-      live.nudgeTimer = null;
-      if (!live.closed && !webContents.isDestroyed()) {
-        try {
-          webContents.invalidate();
-        } catch {
-          // Ignore.
+      // Stop any previous capture bound to this stream handle.
+      this.#stopLive(request.stream, false);
+
+      const { port1: workerPort, port2: runnerPort } = new MessageChannelMain();
+      let attached = false;
+      try {
+        attached = this.#portSink.attachMediaStreamPort(request.stream, runnerPort);
+      } catch (error) {
+        workerPort.close();
+        runnerPort.close();
+        throw error;
+      }
+      if (!attached) {
+        workerPort.close();
+        runnerPort.close();
+        throw new Error("Runner media uplink is not available.");
+      }
+
+      const attemptId = ++this.#nextAttemptId;
+      const live: LiveCaptureSession = {
+        attemptId,
+        stream: request.stream,
+        webContents,
+        onEnded: request.onEnded,
+        releaseRender: releaseOnce,
+        nudgeTimer: null,
+        closed: false,
+      };
+      this.#live.set(request.stream, live);
+
+      try {
+        await this.#acquireSerialized(win, webContents, request, workerPort, attemptId);
+      } catch (error) {
+        workerPort.close();
+        this.#stopLive(request.stream, false, "stopped", attemptId);
+        // Unconditionally tell renderer to cancel/stop through `attemptId` even if `live` was already removed.
+        if (this.#window && !this.#window.isDestroyed()) {
+          this.#window.webContents.send(commandChannel, {
+            type: "stop",
+            stream: request.stream,
+            attemptId,
+          });
         }
+        throw error;
       }
-    }, staticNudgeDelayMs);
-    live.nudgeTimer.unref();
 
-    return {
-      updateConfig: (epoch: number, config: PageMediaConfig) => {
-        if (live.closed || !this.#window || this.#window.isDestroyed()) return;
-        this.#window.webContents.send(commandChannel, {
-          type: "update-config",
-          stream: request.stream,
-          epoch,
-          config,
-        });
-        // Nudge Chromium's compositor so resized pages deliver a post-resize frame immediately.
-        if (!webContents.isDestroyed()) {
+      if (live.closed || webContents.isDestroyed()) {
+        this.#stopLive(request.stream, false, "stopped", attemptId);
+        // If `stop` ran during `getDisplayMedia`, ensure the renderer definitely tears down through `attemptId`.
+        if (this.#window && !this.#window.isDestroyed()) {
+          this.#window.webContents.send(commandChannel, {
+            type: "stop",
+            stream: request.stream,
+            attemptId,
+          });
+        }
+        throw new Error("Capture closed during startup.");
+      }
+
+      // Unconditionally invalidate so already-painted static resting tabs emit frame 1 immediately!
+      try {
+        webContents.invalidate();
+      } catch {
+        // Ignore if destroyed concurrently.
+      }
+      live.nudgeTimer = setTimeout(() => {
+        live.nudgeTimer = null;
+        if (!live.closed && !webContents.isDestroyed()) {
           try {
             webContents.invalidate();
           } catch {
             // Ignore.
           }
         }
-      },
-      close: async () => {
-        this.#stopLive(request.stream, false, "stopped", attemptId);
-      },
-    };
+      }, staticNudgeDelayMs);
+      live.nudgeTimer.unref();
+
+      return {
+        updateConfig: (epoch: number, config: PageMediaConfig) => {
+          if (live.closed || !this.#window || this.#window.isDestroyed()) return;
+          this.#window.webContents.send(commandChannel, {
+            type: "update-config",
+            stream: request.stream,
+            epoch,
+            config,
+          });
+          // Nudge Chromium's compositor so resized pages deliver a post-resize frame immediately.
+          if (!webContents.isDestroyed()) {
+            try {
+              webContents.invalidate();
+            } catch {
+              // Ignore.
+            }
+          }
+        },
+        close: async () => {
+          this.#stopLive(request.stream, false, "stopped", attemptId);
+        },
+      };
+    } catch (error) {
+      releaseOnce();
+      throw error;
+    }
   }
 
   close(): void {

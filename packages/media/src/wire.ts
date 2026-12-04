@@ -168,6 +168,8 @@ export interface MediaStateBody {
   readonly state: MediaStreamLifecycleState;
   readonly epoch: number;
   readonly reason?: string;
+  /** True when the Host resumed from `SUBSCRIBE.have` and the viewer already holds the latest frame. */
+  readonly caughtUp?: boolean;
 }
 
 export interface MediaSubscribeHave {
@@ -767,7 +769,19 @@ function parseStateBody(raw: unknown): MediaStateBody {
   }
   const epoch = assertU32(reqInt(o, "epoch"), "epoch");
   const reason = optString(o, "reason", 256);
-  return { state, epoch, ...(reason ? { reason } : {}) };
+  let caughtUp: boolean | undefined;
+  if (o.caughtUp !== undefined) {
+    if (typeof o.caughtUp !== "boolean") {
+      throw new MediaWireError("Expected boolean for STATE.caughtUp.");
+    }
+    caughtUp = o.caughtUp;
+  }
+  return {
+    state,
+    epoch,
+    ...(reason ? { reason } : {}),
+    ...(caughtUp !== undefined ? { caughtUp } : {}),
+  };
 }
 
 function parseSubscribeBody(raw: unknown): MediaSubscribeBody {

@@ -972,6 +972,35 @@ final class PhoneMediaSurfaceView: ExpoView {
           self.handleStatusOnMain(nextStatus, reason: nextReason)
         }
       },
+      onCaughtUp: { [weak self] epoch in
+        self?.videoQueue.async { [weak self] in
+          guard let self, self.workerGen == gen else { return }
+          let isJpeg = self.workerConfig?.codec == MediaCodec.jpeg.rawValue
+          let workerReady = self.workerCanRender
+            && self.workerConfig?.epoch == epoch
+            && (isJpeg || (!self.workerWaitingForKey && self.workerFormat != nil))
+          guard workerReady else { return }
+          DispatchQueue.main.async { [weak self] in
+            guard let self, self.subscriptionGen == gen else { return }
+            let pictureReady = self.showingVideo
+              ? (!self.mainWaitingForKey
+                && self.displayLayer.status != .failed
+                && !self.displayLayer.requiresFlushToResumeDecoding)
+              : self.showingStill
+            if self.status == "live",
+               self.hasLiveFrame,
+               self.stale,
+               pictureReady,
+               self.displayedEpoch == epoch,
+               self.window != nil,
+               !self.inBackground
+            {
+              self.stale = false
+              self.publishState()
+            }
+          }
+        }
+      },
       onConfig: { [weak self] cfg in
         self?.videoQueue.async { [weak self] in
           guard let self, self.workerGen == gen else { return }
@@ -1035,6 +1064,7 @@ final class PhoneMediaSurfaceView: ExpoView {
       guard let self else { return }
       self.workerWaitingForKey = true
       self.workerFormat = nil
+      self.workerConfig = nil
       self.workerCanRender = false
     }
     currentToken?.clearHave()
@@ -1063,7 +1093,8 @@ final class PhoneMediaSurfaceView: ExpoView {
   private func handleStatusOnVideoQueue(_ nextStatus: String) {
     if nextStatus == "connecting" || nextStatus == "starting" || nextStatus == "auth-expired" {
       workerReplayThrough = nil
-      if workerFormat == nil {
+      let isJpeg = workerConfig?.codec == MediaCodec.jpeg.rawValue
+      if !isJpeg && workerFormat == nil {
         workerWaitingForKey = true
         if nextStatus != "auth-expired" {
           workerToken?.clearHave()

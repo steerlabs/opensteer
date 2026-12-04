@@ -115,6 +115,14 @@ public struct MediaStateBody: Codable, Equatable {
   public let state: String
   public let epoch: UInt32
   public let reason: String?
+  public let caughtUp: Bool?
+
+  public init(state: String, epoch: UInt32, reason: String? = nil, caughtUp: Bool? = nil) {
+    self.state = state
+    self.epoch = epoch
+    self.reason = reason
+    self.caughtUp = caughtUp
+  }
 }
 
 public struct MediaReplayThroughBody: Codable, Equatable {

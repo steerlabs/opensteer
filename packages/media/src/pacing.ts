@@ -192,13 +192,20 @@ export class ViewerStreamPacer {
     currentInstanceId?: string,
   ): {
     readonly started: boolean;
+    readonly caughtUp: boolean;
     readonly configRecord: Uint8Array | null;
     readonly replayThrough: { readonly epoch: number; readonly sequence: number } | null;
     readonly frames: CachedMediaFrame[];
   } {
     const plan = ring.planResume(have, currentInstanceId);
     if (plan.kind === "empty") {
-      return { started: false, configRecord: null, replayThrough: null, frames: [] };
+      return {
+        started: false,
+        caughtUp: false,
+        configRecord: null,
+        replayThrough: null,
+        frames: [],
+      };
     }
 
     if (plan.kind === "delta") {
@@ -215,18 +222,36 @@ export class ViewerStreamPacer {
       }
       if (plan.caughtUp) {
         this.#clearReplay();
-        return { started: true, configRecord: null, replayThrough: null, frames: [] };
+        return {
+          started: true,
+          caughtUp: true,
+          configRecord: null,
+          replayThrough: null,
+          frames: [],
+        };
       }
       const startFrame = ring.frameAt(plan.startIndex);
       if (!startFrame) {
         this.#clearReplay();
-        return { started: true, configRecord: null, replayThrough: null, frames: [] };
+        return {
+          started: true,
+          caughtUp: true,
+          configRecord: null,
+          replayThrough: null,
+          frames: [],
+        };
       }
       this.#replayEpoch = startFrame.epoch;
       this.#replayNextSeq = startFrame.sequence;
       this.#replayThrough = ring.last()!.sequence;
       const frames = this.drainReplay(ring, nowMs);
-      return { started: true, configRecord: null, replayThrough: null, frames };
+      return {
+        started: true,
+        caughtUp: false,
+        configRecord: null,
+        replayThrough: null,
+        frames,
+      };
     }
 
     // Full GOP replay: check delivery budget so slow links request a fresh IDR instead of replaying megabytes.
@@ -238,12 +263,24 @@ export class ViewerStreamPacer {
       : this.#limits.unmeasuredReplayBytes;
     if (ring.length > 1 && plan.totalBytes > budget) {
       this.#slowSinceMs ??= nowMs;
-      return { started: false, configRecord: null, replayThrough: null, frames: [] };
+      return {
+        started: false,
+        caughtUp: false,
+        configRecord: null,
+        replayThrough: null,
+        frames: [],
+      };
     }
 
     const first = ring.frameAt(0);
     if (!first) {
-      return { started: false, configRecord: null, replayThrough: null, frames: [] };
+      return {
+        started: false,
+        caughtUp: false,
+        configRecord: null,
+        replayThrough: null,
+        frames: [],
+      };
     }
 
     this.#recoverySample = null;
@@ -260,6 +297,7 @@ export class ViewerStreamPacer {
     const frames = this.drainReplay(ring, nowMs);
     return {
       started: true,
+      caughtUp: false,
       configRecord,
       replayThrough: { epoch: plan.epoch, sequence: plan.replayThrough },
       frames,

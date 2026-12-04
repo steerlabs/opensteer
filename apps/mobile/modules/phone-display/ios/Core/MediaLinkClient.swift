@@ -3,6 +3,7 @@ import Foundation
 public struct MediaSubscriptionCallbacks {
   public let onAttached: ((MediaSubscriptionToken) -> Void)?
   public let onStatus: (String, String?) -> Void
+  public let onCaughtUp: ((UInt32) -> Void)?
   public let onConfig: (MediaConfigBody) -> Void
   public let onReplayThrough: (MediaReplayThroughBody) -> Void
   public let onFrame: (MediaFrameHeader, Data) -> Void
@@ -12,6 +13,7 @@ public struct MediaSubscriptionCallbacks {
   public init(
     onAttached: ((MediaSubscriptionToken) -> Void)? = nil,
     onStatus: @escaping (String, String?) -> Void,
+    onCaughtUp: ((UInt32) -> Void)? = nil,
     onConfig: @escaping (MediaConfigBody) -> Void,
     onReplayThrough: @escaping (MediaReplayThroughBody) -> Void,
     onFrame: @escaping (MediaFrameHeader, Data) -> Void,
@@ -20,6 +22,7 @@ public struct MediaSubscriptionCallbacks {
   ) {
     self.onAttached = onAttached
     self.onStatus = onStatus
+    self.onCaughtUp = onCaughtUp
     self.onConfig = onConfig
     self.onReplayThrough = onReplayThrough
     self.onFrame = onFrame
@@ -198,18 +201,24 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
       self.maxLongSide = maxLongSide
     }
 
-    func recomputeDemand() -> (modeUpgraded: Bool, longSideChanged: Bool) {
-      var nextMode = "watch"
-      var nextLongSide = 256
+    func recomputeDemand() -> (modeChanged: Bool, longSideChanged: Bool) {
+      var hasControl = false
+      var maxControlSide = 0
+      var maxAnySide = 0
       for listener in listeners where !listener.closed {
-        if listener.mode == "control" { nextMode = "control" }
-        if listener.targetLongSide > nextLongSide { nextLongSide = listener.targetLongSide }
+        if listener.mode == "control" {
+          hasControl = true
+          if listener.targetLongSide > maxControlSide { maxControlSide = listener.targetLongSide }
+        }
+        if listener.targetLongSide > maxAnySide { maxAnySide = listener.targetLongSide }
       }
-      let modeUpgraded = nextMode == "control" && mode != "control"
+      let nextMode = hasControl ? "control" : "watch"
+      let nextLongSide = max(256, hasControl ? maxControlSide : maxAnySide)
+      let modeChanged = nextMode != mode
       mode = nextMode
       let longSideChanged = nextLongSide != maxLongSide
       maxLongSide = nextLongSide
-      return (modeUpgraded, longSideChanged)
+      return (modeChanged, longSideChanged)
     }
   }
 
@@ -223,7 +232,8 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
   private var urlSession: URLSession?
   private var task: URLSessionWebSocketTask?
   private var pingTimer: DispatchSourceTimer?
-  private var socketOpen = false
+  var socketOpen = false
+  var sendOverrideForTesting: ((Data) -> Void)?
   private var updateRequired = false
   private var nextRequestId: UInt64 = 1
   private var reconnectAttempts = 0
@@ -301,8 +311,10 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
       }
 
       if !updateRequired && socketOpen {
-        if demand.modeUpgraded {
-          sendSubscribeLocked(existing)
+        if demand.modeChanged || (existing.stream == nil && existing.have != nil) {
+          // A newly joining listener has a fresh decoder with no history: omit `have`
+          // so the Host replays CONFIG + latest keyframe/GOP even on a static page.
+          resubscribeInPlaceLocked(existing, includeHave: false)
         } else if let stream = existing.stream {
           if demand.longSideChanged {
             sendBinaryLocked(
@@ -320,6 +332,8 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
           )
         }
       } else if !updateRequired {
+        // Joining while disconnected/reconnecting: clear `have` so onOpen replays CONFIG + GOP.
+        existing.have = nil
         ensureConnectedLocked()
       }
       return handle
@@ -403,55 +417,68 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     }
   }
 
+  func unsubscribeTokenLocked(_ token: MediaSubscriptionToken) {
+    guard let handle = token as? ListenerHandle else { return }
+    unsubscribeLocked(handle)
+  }
+
   private func unsubscribe(_ handle: ListenerHandle) {
     queue.async { [weak self] in
-      guard let self, !handle.closed else { return }
-      handle.closed = true
-      guard let channel = handle.channel, !channel.closed else { return }
-      channel.listeners.removeAll { $0 === handle || $0.closed }
+      self?.unsubscribeLocked(handle)
+    }
+  }
 
-      if !channel.listeners.isEmpty {
-        let demand = channel.recomputeDemand()
-        if demand.longSideChanged, self.socketOpen, let stream = channel.stream {
-          self.sendBinaryLocked(
-            MediaWire.encodeRate(
-              stream: stream,
-              maxBitrateBps: 0,
-              maxFps: 0,
-              maxLongSide: UInt16(channel.maxLongSide)
-            )
+  private func unsubscribeLocked(_ handle: ListenerHandle) {
+    guard !handle.closed else { return }
+    handle.closed = true
+    guard let channel = handle.channel, !channel.closed else { return }
+    channel.listeners.removeAll { $0 === handle || $0.closed }
+
+    if !channel.listeners.isEmpty {
+      let demand = channel.recomputeDemand()
+      if demand.modeChanged && !updateRequired && socketOpen {
+        // Last control viewer left while watch listeners remain: re-send SUBSCRIBE with
+        // mode="watch" (preserving `have`) so the Host downgrades cleanly without blanking.
+        resubscribeInPlaceLocked(channel, includeHave: true)
+      } else if demand.longSideChanged, socketOpen, let stream = channel.stream {
+        sendBinaryLocked(
+          MediaWire.encodeRate(
+            stream: stream,
+            maxBitrateBps: 0,
+            maxFps: 0,
+            maxLongSide: UInt16(channel.maxLongSide)
           )
-        }
-        return
+        )
       }
+      return
+    }
 
-      // Last listener left: tear down this shared server subscription safely.
-      channel.closed = true
-      channel.resubscribeWork?.cancel()
-      channel.resubscribeWork = nil
-      if self.channelsByTarget[channel.targetKey] === channel {
-        self.channelsByTarget.removeValue(forKey: channel.targetKey)
+    // Last listener left: tear down this shared server subscription safely.
+    channel.closed = true
+    channel.resubscribeWork?.cancel()
+    channel.resubscribeWork = nil
+    if channelsByTarget[channel.targetKey] === channel {
+      channelsByTarget.removeValue(forKey: channel.targetKey)
+    }
+    if channelsByRequest[channel.requestId] === channel {
+      channelsByRequest.removeValue(forKey: channel.requestId)
+    }
+    let stream = channel.stream
+    if let stream, channelsByStream[stream] === channel {
+      channelsByStream.removeValue(forKey: stream)
+    }
+    if socketOpen {
+      if let encoded = try? MediaWire.encodeControl(
+        type: .unsubscribe,
+        stream: stream ?? 0,
+        body: MediaUnsubscribeBody(stream: stream, requestId: channel.requestId)
+      ) {
+        sendBinaryLocked(encoded)
       }
-      if self.channelsByRequest[channel.requestId] === channel {
-        self.channelsByRequest.removeValue(forKey: channel.requestId)
-      }
-      let stream = channel.stream
-      if let stream, self.channelsByStream[stream] === channel {
-        self.channelsByStream.removeValue(forKey: stream)
-      }
-      if self.socketOpen {
-        if let encoded = try? MediaWire.encodeControl(
-          type: .unsubscribe,
-          stream: stream ?? 0,
-          body: MediaUnsubscribeBody(stream: stream, requestId: channel.requestId)
-        ) {
-          self.sendBinaryLocked(encoded)
-        }
-      }
-      if self.channelsByTarget.isEmpty {
-        self.closeSocketLocked(code: .normalClosure, reason: "Idle")
-        self.onEmpty(self)
-      }
+    }
+    if channelsByTarget.isEmpty {
+      closeSocketLocked(code: .normalClosure, reason: "Idle")
+      onEmpty(self)
     }
   }
 
@@ -658,13 +685,25 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     queue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: item)
   }
 
-  private func sendSubscribeLocked(_ channel: SharedChannel) {
+  private func resubscribeInPlaceLocked(_ channel: SharedChannel, includeHave: Bool) {
+    channel.resubscribeWork?.cancel()
+    channel.resubscribeWork = nil
+    if channelsByRequest[channel.requestId] === channel {
+      channelsByRequest.removeValue(forKey: channel.requestId)
+    }
+    channel.requestId = "ios_sub_\(nextRequestId)"
+    nextRequestId += 1
+    channelsByRequest[channel.requestId] = channel
+    sendSubscribeLocked(channel, includeHave: includeHave)
+  }
+
+  private func sendSubscribeLocked(_ channel: SharedChannel, includeHave: Bool = true) {
     let body = MediaSubscribeBody(
       requestId: channel.requestId,
       sessionId: channel.sessionId,
       surfaceId: channel.surfaceId,
       mode: channel.mode,
-      have: channel.have,
+      have: includeHave ? channel.have : nil,
       maxLongSide: channel.maxLongSide
     )
     if let data = try? MediaWire.encodeControl(type: .subscribe, stream: 0, body: body) {
@@ -673,6 +712,11 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
   }
 
   private func sendBinaryLocked(_ data: Data) {
+    if let sendOverrideForTesting {
+      guard socketOpen else { return }
+      sendOverrideForTesting(data)
+      return
+    }
     guard socketOpen, let task else { return }
     task.send(.data(data)) { _ in }
   }
@@ -751,6 +795,11 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
       guard let channel = channelsByStream[stream], !channel.closed else { return }
       let mapped = body.state == "stopped" || body.state == "failed" ? "unavailable" : body.state
       broadcastStatusLocked(channel, status: mapped, reason: body.reason)
+      if mapped == "live" && body.caughtUp == true {
+        for listener in channel.listeners where !listener.closed {
+          listener.callbacks.onCaughtUp?(body.epoch)
+        }
+      }
 
     case .replayThrough(let stream, let body):
       guard let channel = channelsByStream[stream], !channel.closed else { return }

@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { MediaCodec, MediaRecordType, decodeMediaRecord, encodeAckRecord } from "@opensteer/media";
+import {
+  MediaCodec,
+  MediaRecordType,
+  decodeMediaRecord,
+  encodeAckRecord,
+  encodeControlRecord,
+} from "@opensteer/media";
 import type { BrowserSurfaceId } from "@opensteer/protocol/browser";
 import type {
   BrowserPage,
@@ -363,5 +369,199 @@ describe("TabStream", () => {
     expect(updates).toHaveLength(0);
 
     await stream.close();
+  });
+
+  it("uses actual JPEG SOF dimensions instead of CSS/device dimensions when screencast downscales", async () => {
+    const sent: Uint8Array[] = [];
+    let frameHandler: ((p: unknown) => void) | undefined;
+    const makeJpegWithSof0 = (width: number, height: number): Buffer =>
+      Buffer.from([
+        0xff,
+        0xd8, // SOI
+        0xff,
+        0xc0, // SOF0
+        0x00,
+        0x0b, // length = 11
+        0x08, // precision
+        (height >> 8) & 0xff,
+        height & 0xff,
+        (width >> 8) & 0xff,
+        width & 0xff,
+        0x01,
+        0x01,
+        0x11,
+        0x00,
+        0xff,
+        0xd9, // EOI
+      ]);
+
+    const cdp = {
+      on: (event: string, fn: (p: unknown) => void) => {
+        if (event === "Page.screencastFrame") frameHandler = fn;
+      },
+      off: () => undefined,
+      send: async () => ({}),
+    } as unknown as CdpSession;
+
+    const binding = {
+      cdp,
+      page: {} as BrowserPage,
+      surface: { id: "tab_jpeg_scale" as BrowserSurfaceId, geometryRevision: 1 },
+    } as unknown as SurfaceBinding;
+
+    const stream = new TabStream({
+      stream: 15,
+      surfaceId: "tab_jpeg_scale" as BrowserSurfaceId,
+      readBinding: () => binding,
+      readViewport: () => ({ width: 1280, height: 800 }),
+      subscribeLedger: () => () => undefined,
+      sink: { sendRecord: (r) => sent.push(r) },
+    });
+
+    stream.start({ maxLongSide: 640, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.waitFor(() => expect(stream.state).toBe("live"));
+
+    // Chromium sends a 640x400 JPEG while metadata still reports full 1280x800 page dimensions.
+    frameHandler?.({
+      data: makeJpegWithSof0(640, 400).toString("base64"),
+      sessionId: 1,
+      metadata: { deviceWidth: 1280, deviceHeight: 800 },
+    });
+
+    const firstRecords = sent.map((b) => decodeMediaRecord(b));
+    const cfg1 = firstRecords.find((r) => r.type === MediaRecordType.CONFIG);
+    const frame1 = firstRecords.find((r) => r.type === MediaRecordType.FRAME);
+    expect(cfg1?.type === MediaRecordType.CONFIG && cfg1.body.captureWidth).toBe(640);
+    expect(cfg1?.type === MediaRecordType.CONFIG && cfg1.body.captureHeight).toBe(400);
+    expect(frame1?.type === MediaRecordType.FRAME && frame1.header.width).toBe(640);
+    expect(frame1?.type === MediaRecordType.FRAME && frame1.header.height).toBe(400);
+
+    // Subsequent downscale to 320x200 bumps epoch and re-emits CONFIG with the new raster size.
+    const countBefore = sent.length;
+    frameHandler?.({
+      data: makeJpegWithSof0(320, 200).toString("base64"),
+      sessionId: 2,
+      metadata: { deviceWidth: 1280, deviceHeight: 800 },
+    });
+    const nextRecords = sent.slice(countBefore).map((b) => decodeMediaRecord(b));
+    expect(nextRecords.map((r) => r.type)).toEqual([MediaRecordType.CONFIG, MediaRecordType.FRAME]);
+    const cfg2 = nextRecords[0]!;
+    const frame2 = nextRecords[1]!;
+    expect(cfg2.type === MediaRecordType.CONFIG && cfg2.body.captureWidth).toBe(320);
+    expect(cfg2.type === MediaRecordType.CONFIG && cfg2.body.captureHeight).toBe(200);
+    expect(frame2.type === MediaRecordType.FRAME && frame2.header.width).toBe(320);
+    expect(frame2.type === MediaRecordType.FRAME && frame2.header.height).toBe(200);
+    if (frame1?.type === MediaRecordType.FRAME && frame2.type === MediaRecordType.FRAME) {
+      expect(frame2.header.epoch).toBeGreaterThan(frame1.header.epoch);
+    }
+
+    await stream.close();
+  });
+
+  it("closes CDP driver, removes listeners, and releases rendering on rejected start() and onEnded retry", async () => {
+    const frameListeners = new Set<(p: unknown) => void>();
+    const controlListeners = new Set<(raw: Uint8Array) => void>();
+    let activeRenderHolds = 0;
+    let startAttempts = 0;
+    let stopScreencastCalls = 0;
+    let failNextAck = false;
+
+    const cdp = {
+      retainRendering: () => {
+        activeRenderHolds += 1;
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          activeRenderHolds -= 1;
+        };
+      },
+      on: (event: string, fn: (p: unknown) => void) => {
+        if (event === "Page.screencastFrame") frameListeners.add(fn);
+      },
+      off: (event: string, fn: (p: unknown) => void) => {
+        if (event === "Page.screencastFrame") frameListeners.delete(fn);
+      },
+      send: async (method: string) => {
+        if (method === "Page.startScreencast") {
+          startAttempts += 1;
+          if (startAttempts === 1) throw new Error("screencast-start-failed");
+        }
+        if (method === "Page.stopScreencast") {
+          stopScreencastCalls += 1;
+        }
+        if (method === "Page.screencastFrameAck" && failNextAck) {
+          failNextAck = false;
+          throw new Error("ack-failed");
+        }
+        return {};
+      },
+    } as unknown as CdpSession;
+
+    const binding = {
+      cdp,
+      page: {} as BrowserPage,
+      surface: { id: "tab_cdp_cleanup" as BrowserSurfaceId, geometryRevision: 1 },
+    } as unknown as SurfaceBinding;
+
+    const stream = new TabStream({
+      stream: 16,
+      surfaceId: "tab_cdp_cleanup" as BrowserSurfaceId,
+      readBinding: () => binding,
+      readViewport: () => ({ width: 800, height: 600 }),
+      subscribeLedger: () => () => undefined,
+      retryBaseMs: 10,
+      retryMaxMs: 20,
+      sink: {
+        sendRecord: () => undefined,
+        registerControl: (_s, cb) => {
+          controlListeners.add(cb);
+          return () => {
+            controlListeners.delete(cb);
+          };
+        },
+      },
+    });
+
+    stream.start({ maxLongSide: 1280, maxBitrateBps: 2_000_000, maxFps: 30 });
+    // Attempt 1 rejects startScreencast -> must clean up listener + render hold before attempt 2 goes live!
+    await vi.waitFor(() => expect(stream.state).toBe("live"));
+    expect(startAttempts).toBe(2);
+    expect(frameListeners.size).toBe(1);
+    expect(controlListeners.size).toBe(1);
+    expect(activeRenderHolds).toBe(1);
+
+    // Trigger onEnded via failed CDP screencastFrameAck -> old driver must close cleanly before retry attempt 3!
+    failNextAck = true;
+    const listenerBefore = [...frameListeners][0]!;
+    listenerBefore({
+      data: Buffer.from([0xff, 0xd8, 0xaa, 0xff, 0xd9]).toString("base64"),
+      sessionId: 42,
+      metadata: { deviceWidth: 800, deviceHeight: 600 },
+    });
+    const controlBefore = [...controlListeners][0]!;
+    controlBefore(encodeAckRecord(16, (2 << 16) | 1, 1));
+
+    await vi.waitFor(() => expect(startAttempts).toBe(3));
+    await vi.waitFor(() => expect(stream.state).toBe("live"));
+    expect(frameListeners.has(listenerBefore)).toBe(false);
+    expect(frameListeners.size).toBe(1);
+    expect(controlListeners.size).toBe(1);
+    expect(activeRenderHolds).toBe(1);
+    expect(stopScreencastCalls).toBeGreaterThanOrEqual(2);
+
+    // Host CLOSE(unknown-stream) closes both the active driver and TabStream with zero leaked holds/listeners.
+    const controlCurrent = [...controlListeners][0]!;
+    controlCurrent(
+      encodeControlRecord({
+        type: MediaRecordType.CLOSE,
+        stream: 16,
+        body: { reason: "unknown-stream" },
+      }),
+    );
+    await vi.waitFor(() => expect(stream.closed).toBe(true));
+    expect(frameListeners.size).toBe(0);
+    expect(controlListeners.size).toBe(0);
+    expect(activeRenderHolds).toBe(0);
   });
 });

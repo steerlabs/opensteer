@@ -261,4 +261,160 @@ final class MediaWireTests: XCTestCase {
     _ = token3
     XCTAssertEqual(joiner2Configs.count, 0)
   }
+
+  func testJoiningControlViewOmitsHaveDowngradingResubscribesWatchAndCaughtUpFires() throws {
+    let queue = DispatchQueue(label: "test.media-link-client.demand")
+    let client = NativeMediaLinkClient(
+      endpointUrl: "",
+      authHeader: "",
+      apiVersion: "1",
+      queue: queue,
+      onEmpty: { _ in }
+    )
+    var sentRecords: [MediaWireRecord] = []
+    client.socketOpen = true
+    client.sendOverrideForTesting = { data in
+      if let decoded = try? MediaWire.decode(data) {
+        sentRecords.append(decoded)
+      }
+    }
+
+    var watchCaughtUp: [UInt32] = []
+    let watchToken = client.subscribeLocked(
+      sessionId: "bsn_demand",
+      surfaceId: "tab_demand",
+      mode: "watch",
+      maxLongSide: 480,
+      callbacks: MediaSubscriptionCallbacks(
+        onStatus: { _, _ in },
+        onCaughtUp: { epoch in watchCaughtUp.append(epoch) },
+        onConfig: { _ in },
+        onReplayThrough: { _ in },
+        onFrame: { _, _ in },
+        onPoster: { _, _ in }
+      )
+    )
+    guard case .subscribe(_, let initialSub)? = sentRecords.last else {
+      return XCTFail("Expected initial SUBSCRIBE")
+    }
+    XCTAssertEqual(initialSub.mode, "watch")
+    XCTAssertEqual(initialSub.maxLongSide, 480)
+    XCTAssertNil(initialSub.have)
+
+    // Host opens stream, sends CONFIG, STATE(live), and frame 1 so `have` is populated.
+    client.handleRecordLocked(
+      try MediaWire.encodeControl(
+        type: .open,
+        stream: 5,
+        body: MediaOpenBody(
+          sessionId: "bsn_demand",
+          surfaceId: "tab_demand",
+          codec: MediaCodec.h264AnnexB.rawValue,
+          requestId: initialSub.requestId,
+          instanceId: "inst-demand"
+        )
+      )
+    )
+    let cfg = MediaConfigBody(
+      epoch: 7,
+      codec: MediaCodec.h264AnnexB.rawValue,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+      captureWidth: 1280,
+      captureHeight: 800,
+      deviceScaleFactor: 1,
+      geometryRevision: 1,
+      captureRevision: 1,
+      crop: nil
+    )
+    client.handleRecordLocked(try MediaWire.encodeControl(type: .config, stream: 5, body: cfg))
+    client.handleRecordLocked(
+      try MediaWire.encodeControl(
+        type: .state,
+        stream: 5,
+        body: MediaStateBody(state: "live", epoch: 7)
+      )
+    )
+    XCTAssertEqual(watchCaughtUp, [])
+    let frameHeader = MediaFrameHeader(
+      flags: .key,
+      codec: .h264AnnexB,
+      stream: 5,
+      epoch: 7,
+      sequence: 12,
+      keySequence: 12,
+      payloadLength: 4,
+      ptsMicros: 1_000,
+      width: 1280,
+      height: 800
+    )
+    client.handleRecordLocked(try MediaWire.encodeFrame(frameHeader, payload: Data([0, 0, 0, 1])))
+
+    // Caught-up STATE(live, caughtUp: true) notifies listeners with the exact epoch.
+    client.handleRecordLocked(
+      try MediaWire.encodeControl(
+        type: .state,
+        stream: 5,
+        body: MediaStateBody(state: "live", epoch: 7, caughtUp: true)
+      )
+    )
+    XCTAssertEqual(watchCaughtUp, [7])
+
+    // Joining control view receives cached config AND sends SUBSCRIBE(mode: "control") WITHOUT `have`!
+    var controlConfigs: [MediaConfigBody] = []
+    let controlToken = client.subscribeLocked(
+      sessionId: "bsn_demand",
+      surfaceId: "tab_demand",
+      mode: "control",
+      maxLongSide: 1920,
+      callbacks: MediaSubscriptionCallbacks(
+        onStatus: { _, _ in },
+        onConfig: { c in controlConfigs.append(c) },
+        onReplayThrough: { _ in },
+        onFrame: { _, _ in },
+        onPoster: { _, _ in }
+      )
+    )
+    XCTAssertEqual(controlConfigs, [cfg])
+    guard case .subscribe(_, let upgradeSub)? = sentRecords.last else {
+      return XCTFail("Expected upgrade SUBSCRIBE")
+    }
+    XCTAssertEqual(upgradeSub.mode, "control")
+    XCTAssertEqual(upgradeSub.maxLongSide, 1920)
+    XCTAssertNil(upgradeSub.have)
+
+    // Host replays frame 12 under the upgraded subscription so `have` is set again.
+    client.handleRecordLocked(
+      try MediaWire.encodeControl(
+        type: .open,
+        stream: 5,
+        body: MediaOpenBody(
+          sessionId: "bsn_demand",
+          surfaceId: "tab_demand",
+          codec: MediaCodec.h264AnnexB.rawValue,
+          requestId: upgradeSub.requestId,
+          instanceId: "inst-demand"
+        )
+      )
+    )
+    client.handleRecordLocked(try MediaWire.encodeFrame(frameHeader, payload: Data([0, 0, 0, 1])))
+
+    // Control view leaves while watch remains -> re-sends SUBSCRIBE(mode: "watch", maxLongSide: 480) WITH `have`!
+    client.unsubscribeTokenLocked(controlToken)
+    guard case .subscribe(_, let downgradeSub)? = sentRecords.last else {
+      return XCTFail("Expected downgrade SUBSCRIBE")
+    }
+    XCTAssertEqual(downgradeSub.mode, "watch")
+    XCTAssertEqual(downgradeSub.maxLongSide, 480)
+    XCTAssertEqual(
+      downgradeSub.have,
+      MediaHaveCursor(epoch: 7, sequence: 12, instanceId: "inst-demand")
+    )
+
+    // Last watch leaves -> sends UNSUBSCRIBE.
+    client.unsubscribeTokenLocked(watchToken)
+    guard case .unsubscribe = sentRecords.last else {
+      return XCTFail("Expected UNSUBSCRIBE when last listener leaves")
+    }
+  }
 }

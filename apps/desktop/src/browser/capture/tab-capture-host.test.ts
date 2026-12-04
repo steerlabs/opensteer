@@ -261,4 +261,66 @@ describe("TabCaptureHost", () => {
     await s2.close();
     host.close();
   });
+
+  it("releases rendering demand when #ensureWindow() or port attachment fails before #live registration", async () => {
+    const missingDir = path.join(distDir, "nonexistent-scripts");
+    const hostMissingScripts = new TabCaptureHost({
+      distDir: missingDir,
+      preloadPath: path.join(distDir, "preload.cjs"),
+      portSink: { attachMediaStreamPort: () => true },
+    });
+    const wc1 = makeWebContents(101);
+    const releaseOnWindowError = vi.fn();
+
+    await expect(
+      hostMissingScripts.startCapture(wc1 as never, releaseOnWindowError, {
+        stream: 30,
+        epoch: 1,
+        maxLongSide: 1920,
+        maxBitrateBps: 4_000_000,
+        maxFps: 60,
+        config: {
+          viewportWidth: 1280,
+          viewportHeight: 800,
+          deviceScaleFactor: 1,
+          geometryRevision: 1,
+        },
+        onEnded: () => undefined,
+      }),
+    ).rejects.toThrow();
+    expect(releaseOnWindowError).toHaveBeenCalledTimes(1);
+    hostMissingScripts.close();
+
+    // Also verify releaseRender runs exactly once if portSink.attachMediaStreamPort throws.
+    const hostThrowingSink = new TabCaptureHost({
+      distDir,
+      preloadPath: path.join(distDir, "preload.cjs"),
+      portSink: {
+        attachMediaStreamPort: () => {
+          throw new Error("port-attach-boom");
+        },
+      },
+    });
+    const wc2 = makeWebContents(102);
+    const releaseOnAttachError = vi.fn();
+
+    await expect(
+      hostThrowingSink.startCapture(wc2 as never, releaseOnAttachError, {
+        stream: 31,
+        epoch: 1,
+        maxLongSide: 1920,
+        maxBitrateBps: 4_000_000,
+        maxFps: 60,
+        config: {
+          viewportWidth: 1280,
+          viewportHeight: 800,
+          deviceScaleFactor: 1,
+          geometryRevision: 1,
+        },
+        onEnded: () => undefined,
+      }),
+    ).rejects.toThrow("port-attach-boom");
+    expect(releaseOnAttachError).toHaveBeenCalledTimes(1);
+    hostThrowingSink.close();
+  });
 });

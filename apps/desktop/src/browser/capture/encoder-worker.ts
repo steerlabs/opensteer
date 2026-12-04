@@ -133,7 +133,7 @@ export class StreamEncoderWorker {
   #closed = false;
   #firstFrameNotified = false;
   #minFrameIntervalMs = 0;
-  #lastSubmittedMs = 0;
+  #lastSubmittedMs = -Infinity;
 
   constructor(msg: Extract<WorkerInbound, { type: "start" }>) {
     this.#stream = msg.stream;
@@ -269,7 +269,6 @@ export class StreamEncoderWorker {
   }
 
   #onSourceFrame(frame: VideoFrame): void {
-    const now = performance.now();
     this.#refineStep = 0;
     this.#clearRefineTimer();
 
@@ -283,32 +282,27 @@ export class StreamEncoderWorker {
     }
 
     this.#pending.replace(frame);
-
-    const elapsed = now - this.#lastSubmittedMs;
-    const queueSize = this.#encoder?.encodeQueueSize ?? 0;
-    const cadenceWaitMs =
-      this.#lastSubmittedMs > 0 && elapsed < this.#minFrameIntervalMs * 0.85
-        ? Math.max(1, Math.ceil(this.#minFrameIntervalMs - elapsed))
-        : 0;
-
-    if (cadenceWaitMs > 0) {
-      this.#armCadenceTimer(cadenceWaitMs);
-      this.#scheduleRefine();
-      return;
-    }
-    if (!this.#credit.canEncode(now, queueSize) || this.#encoding) {
-      this.#scheduleRefine();
-      return;
-    }
-
     this.#tryEncodeNext();
     this.#scheduleRefine();
   }
 
-  #tryEncodeNext(): void {
-    if (this.#closed || this.#encoding) return;
-    this.#clearCadenceTimer();
+  #tryEncodeNext(force = false): void {
+    if (this.#closed || this.#encoding || !this.#pending.hasPending) return;
     const now = performance.now();
+    if (
+      !force &&
+      !this.#needsKey &&
+      Number.isFinite(this.#lastSubmittedMs) &&
+      this.#minFrameIntervalMs > 0
+    ) {
+      const elapsed = now - this.#lastSubmittedMs;
+      if (elapsed < this.#minFrameIntervalMs * 0.85) {
+        const cadenceWaitMs = Math.max(1, Math.ceil(this.#minFrameIntervalMs - elapsed));
+        this.#armCadenceTimer(cadenceWaitMs);
+        return;
+      }
+    }
+    this.#clearCadenceTimer();
     const queueSize = this.#encoder?.encodeQueueSize ?? 0;
     if (!this.#credit.canEncode(now, queueSize)) return;
 
@@ -648,15 +642,25 @@ export class StreamEncoderWorker {
         this.#tryEncodeNext();
       } else if (rec.type === MediaRecordType.RATE) {
         this.#ratePlan.setLimits(rec.maxFps || 60, rec.maxBitrateBps || null);
+        if (this.#encoderWidth > 0 && this.#encoderHeight > 0) {
+          const plan = this.#ratePlan.plan(this.#encoderWidth, this.#encoderHeight);
+          this.#minFrameIntervalMs = plan.fps > 0 ? 1000 / plan.fps : 0;
+        } else {
+          this.#minFrameIntervalMs = rec.maxFps > 0 ? 1000 / rec.maxFps : 0;
+        }
         if (rec.maxLongSide > 0) {
           const nextCap = clampLongSide(rec.maxLongSide);
           if (nextCap !== this.#maxLongSide) {
             this.#maxLongSide = nextCap;
             if (this.#retainedFrame && !this.#pending.hasPending) {
               this.#queueRetainedFrame();
-              this.#tryEncodeNext();
+              this.#tryEncodeNext(true);
             }
           }
+        }
+        if (this.#pending.hasPending) {
+          this.#clearCadenceTimer();
+          this.#tryEncodeNext();
         }
       } else if (rec.type === MediaRecordType.CLOSE) {
         this.#fail(rec.body.reason ?? "uplink-closed");

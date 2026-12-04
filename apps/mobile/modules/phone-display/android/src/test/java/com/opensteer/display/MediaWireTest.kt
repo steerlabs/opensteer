@@ -92,4 +92,144 @@ class MediaWireTest {
       assertEquals(99, e.version)
     }
   }
+
+  @Test
+  fun joiningControlViewOmitsHaveDowngradingResubscribesWatchAndCaughtUpFires() {
+    val scheduler = object : MediaLinkScheduler {
+      override fun post(runnable: Runnable) = runnable.run()
+      override fun postDelayed(runnable: Runnable, delayMs: Long) = Unit
+      override fun removeCallbacks(runnable: Runnable) = Unit
+    }
+    val client = NativeMediaLinkClient(
+      httpClient = null,
+      scheduler = scheduler,
+      endpointUrl = "",
+      initialAuthHeader = "",
+      apiVersion = "1",
+      onEmpty = {},
+    )
+    val sent = ArrayList<MediaWireRecord>()
+    client.socketOpen = true
+    client.sendOverrideForTesting = { raw ->
+      sent.add(MediaWire.decode(raw))
+    }
+
+    val watchCaughtUp = ArrayList<Long>()
+    val watchToken = client.subscribeLocked(
+      sessionId = "bsn_demand",
+      surfaceId = "tab_demand",
+      mode = "watch",
+      maxLongSide = 480,
+      callbacks = object : MediaSubscriptionCallbacks {
+        override fun onStatus(status: String, reason: String?) = Unit
+        override fun onCaughtUp(epoch: Long) {
+          watchCaughtUp.add(epoch)
+        }
+        override fun onConfig(config: MediaConfigBody) = Unit
+        override fun onReplayThrough(replay: MediaReplayThroughBody) = Unit
+        override fun onFrame(header: MediaFrameHeader, payload: ByteArray) = Unit
+        override fun onPoster(header: MediaPosterHeader, payload: ByteArray) = Unit
+      },
+    )
+
+    val initialSub = sent.last() as MediaWireRecord.Subscribe
+    assertEquals("watch", initialSub.body.mode)
+    assertEquals(480, initialSub.body.maxLongSide)
+    assertEquals(null, initialSub.body.have)
+
+    // Helper to build control records in wire format for feeding handleRecordLocked.
+    fun encodeControl(type: Int, stream: Long, json: String): ByteArray {
+      val jsonBytes = json.toByteArray(Charsets.UTF_8)
+      val buf = java.nio.ByteBuffer.allocate(12 + jsonBytes.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+      buf.put(0, MediaWireConstants.VERSION.toByte())
+      buf.put(1, type.toByte())
+      buf.putShort(2, 0)
+      buf.putInt(4, stream.toInt())
+      buf.putInt(8, jsonBytes.size)
+      System.arraycopy(jsonBytes, 0, buf.array(), 12, jsonBytes.size)
+      return buf.array()
+    }
+
+    client.handleRecordLocked(
+      encodeControl(
+        MediaRecordType.OPEN,
+        5L,
+        """{"sessionId":"bsn_demand","surfaceId":"tab_demand","codec":1,"requestId":"${initialSub.body.requestId}","instanceId":"inst-demand"}""",
+      ),
+    )
+    client.handleRecordLocked(
+      encodeControl(
+        MediaRecordType.CONFIG,
+        5L,
+        """{"epoch":7,"codec":1,"viewportWidth":1280,"viewportHeight":800,"captureWidth":1280,"captureHeight":800,"deviceScaleFactor":1,"geometryRevision":1}""",
+      ),
+    )
+    client.handleRecordLocked(encodeControl(MediaRecordType.STATE, 5L, """{"state":"live","epoch":7}"""))
+    assertEquals(emptyList<Long>(), watchCaughtUp)
+
+    val frameHeader = MediaFrameHeader(
+      flags = MediaFrameFlags.KEY,
+      codec = MediaCodecId.H264_ANNEX_B,
+      stream = 5L,
+      epoch = 7L,
+      sequence = 12L,
+      keySequence = 12L,
+      payloadLength = 4,
+      ptsMicros = 1_000L,
+      width = 1280,
+      height = 800,
+    )
+    client.handleRecordLocked(MediaWire.encodeFrame(frameHeader, byteArrayOf(0, 0, 0, 1)))
+
+    // STATE(live, caughtUp=true) invokes onCaughtUp(7L).
+    client.handleRecordLocked(
+      encodeControl(MediaRecordType.STATE, 5L, """{"state":"live","epoch":7,"caughtUp":true}"""),
+    )
+    assertEquals(listOf(7L), watchCaughtUp)
+
+    // Joining control view receives cached config AND sends SUBSCRIBE(mode="control") WITHOUT have!
+    val controlConfigs = ArrayList<MediaConfigBody>()
+    val controlToken = client.subscribeLocked(
+      sessionId = "bsn_demand",
+      surfaceId = "tab_demand",
+      mode = "control",
+      maxLongSide = 1920,
+      callbacks = object : MediaSubscriptionCallbacks {
+        override fun onStatus(status: String, reason: String?) = Unit
+        override fun onConfig(config: MediaConfigBody) {
+          controlConfigs.add(config)
+        }
+        override fun onReplayThrough(replay: MediaReplayThroughBody) = Unit
+        override fun onFrame(header: MediaFrameHeader, payload: ByteArray) = Unit
+        override fun onPoster(header: MediaPosterHeader, payload: ByteArray) = Unit
+      },
+    )
+    assertEquals(1, controlConfigs.size)
+    assertEquals(7L, controlConfigs[0].epoch)
+    val upgradeSub = sent.last() as MediaWireRecord.Subscribe
+    assertEquals("control", upgradeSub.body.mode)
+    assertEquals(1920, upgradeSub.body.maxLongSide)
+    assertEquals(null, upgradeSub.body.have)
+
+    // Host replays frame 12 so `have` is populated again.
+    client.handleRecordLocked(
+      encodeControl(
+        MediaRecordType.OPEN,
+        5L,
+        """{"sessionId":"bsn_demand","surfaceId":"tab_demand","codec":1,"requestId":"${upgradeSub.body.requestId}","instanceId":"inst-demand"}""",
+      ),
+    )
+    client.handleRecordLocked(MediaWire.encodeFrame(frameHeader, byteArrayOf(0, 0, 0, 1)))
+
+    // Last control leaves while watch stays -> re-sends SUBSCRIBE(mode="watch", maxLongSide=480) WITH have!
+    client.unsubscribeTokenLocked(controlToken)
+    val downgradeSub = sent.last() as MediaWireRecord.Subscribe
+    assertEquals("watch", downgradeSub.body.mode)
+    assertEquals(480, downgradeSub.body.maxLongSide)
+    assertEquals(MediaHaveCursor(7L, 12L, "inst-demand"), downgradeSub.body.have)
+
+    // Last watch leaves -> sends UNSUBSCRIBE.
+    client.unsubscribeTokenLocked(watchToken)
+    assertTrue(sent.last() is MediaWireRecord.Unsubscribe)
+  }
 }

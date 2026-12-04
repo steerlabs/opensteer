@@ -218,6 +218,26 @@ class PhoneMediaSurfaceView(
         }
       }
 
+      override fun onCaughtUp(epoch: Long) {
+        worker.post {
+          if (destroyed || subscriptionGen != gen) return@post
+          val isJpeg = workerConfig?.codec == MediaCodecId.JPEG
+          val currentSurface = surface
+          val workerReady = visible && attached && workerConfig?.epoch == epoch && (
+            isJpeg || (!waitingForKey && codec != null && currentSurface != null && currentSurface.isValid)
+          )
+          if (!workerReady) return@post
+          post {
+            if (destroyed || subscriptionGen != gen) return@post
+            val pictureReady = if (showingVideo) true else (stillBitmap != null && stillBitmap?.isRecycled == false)
+            if (status == "live" && hasLiveFrame && stale && pictureReady && displayedEpoch == epoch) {
+              stale = false
+              publishState()
+            }
+          }
+        }
+      }
+
       override fun onConfig(config: MediaConfigBody) {
         // Post CONFIG directly to worker so `waitingForKey = true` is ordered strictly BEFORE
         // the keyframe that immediately follows on the same worker FIFO queue.
@@ -271,9 +291,10 @@ class PhoneMediaSurfaceView(
     if (destroyed || subscriptionGen != gen) return
     if (nextStatus == "connecting" || nextStatus == "starting" || nextStatus == "auth-expired") {
       replayThrough = null
-      // Preserve configured MediaCodec across transient reconnects & token rotation so
-      // delta resume from the Host GOP ring succeeds without a keyframe round-trip.
-      if (codec == null) waitingForKey = true
+      // Preserve configured MediaCodec (and intact JPEG still) across transient reconnects
+      // & token rotation so delta resume from the Host GOP ring succeeds without a keyframe round-trip.
+      val isJpeg = workerConfig?.codec == MediaCodecId.JPEG
+      if (!isJpeg && codec == null) waitingForKey = true
     } else if (nextStatus == "asleep" || nextStatus == "paused" ||
       nextStatus == "unavailable" || nextStatus == "update-required"
     ) {
@@ -680,7 +701,10 @@ class PhoneMediaSurfaceView(
     visible = visibility == View.VISIBLE
     if (!visible) {
       token?.clearHave()
-      worker.post { waitingForKey = true }
+      worker.post {
+        waitingForKey = true
+        workerConfig = null
+      }
       if (hasLiveFrame && !stale) {
         stale = true
         publishState()

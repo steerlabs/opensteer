@@ -1147,4 +1147,129 @@ describe("MediaHub + registerMediaRoutes", () => {
     expect(activeHolds).toBe(0);
     expect(reauthFlags).toEqual([false, false, false]);
   });
+
+  it("marks STATE live with caughtUp: true when a reconnecting viewer already holds the latest frame", async () => {
+    const h = await createHarness();
+    const v1 = await connectWs(h.wsUrl);
+    cleanups.push(() => v1.close());
+    const r1 = makeSocketReader(v1);
+
+    v1.send(
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: { requestId: "cu-1", sessionId: "bsn_cu", surfaceId: "tab_cu", mode: "control" },
+      }),
+    );
+    const open1 = await r1.nextRecord();
+    if (open1.type !== MediaRecordType.OPEN) throw new Error("expected OPEN");
+    await r1.nextRecord(); // starting
+
+    h.ingest(
+      encodeControlRecord({
+        type: MediaRecordType.CONFIG,
+        stream: open1.stream,
+        body: {
+          epoch: 1,
+          codec: MediaCodec.H264_ANNEX_B,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+          captureWidth: 2560,
+          captureHeight: 1600,
+          deviceScaleFactor: 2,
+          geometryRevision: 1,
+        },
+      }),
+    );
+    h.ingest(
+      encodeFrameRecord(
+        {
+          flags: MediaFrameFlags.KEY,
+          codec: MediaCodec.H264_ANNEX_B,
+          stream: open1.stream,
+          epoch: 1,
+          sequence: 1,
+          keySequence: 1,
+          ptsMicros: 1_000,
+          width: 2560,
+          height: 1600,
+        },
+        new Uint8Array([0, 0, 0, 1, 0x65, 0x01]),
+      ),
+    );
+    h.ingest(
+      encodeFrameRecord(
+        {
+          flags: MediaFrameFlags.NONE,
+          codec: MediaCodec.H264_ANNEX_B,
+          stream: open1.stream,
+          epoch: 1,
+          sequence: 2,
+          keySequence: 1,
+          ptsMicros: 17_666,
+          width: 2560,
+          height: 1600,
+        },
+        new Uint8Array([0, 0, 0, 1, 0x41, 0x02]),
+      ),
+    );
+    await r1.nextRecord(); // CONFIG
+    const liveInitial = await r1.nextRecord();
+    expect(liveInitial.type === MediaRecordType.STATE && liveInitial.body.caughtUp).toBeUndefined();
+    await r1.nextRecord(); // FRAME 1
+    await r1.nextRecord(); // FRAME 2
+
+    // Viewer reconnects at the exact head (epoch=1, seq=2) on a static page -> caughtUp: true!
+    const v2 = await connectWs(h.wsUrl);
+    cleanups.push(() => v2.close());
+    const r2 = makeSocketReader(v2);
+    v2.send(
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: {
+          requestId: "cu-2",
+          sessionId: "bsn_cu",
+          surfaceId: "tab_cu",
+          mode: "control",
+          have: { epoch: 1, sequence: 2, instanceId: open1.body.instanceId! },
+        },
+      }),
+    );
+    const open2 = await r2.nextRecord();
+    expect(open2.type).toBe(MediaRecordType.OPEN);
+    const stateCaughtUp = await r2.nextRecord();
+    expect(stateCaughtUp).toEqual({
+      type: MediaRecordType.STATE,
+      stream: open1.stream,
+      body: { state: "live", epoch: 1, caughtUp: true },
+    });
+
+    // Viewer reconnecting behind head (epoch=1, seq=1) gets delta frame 2 and caughtUp is NOT set.
+    const v3 = await connectWs(h.wsUrl);
+    cleanups.push(() => v3.close());
+    const r3 = makeSocketReader(v3);
+    v3.send(
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: {
+          requestId: "cu-3",
+          sessionId: "bsn_cu",
+          surfaceId: "tab_cu",
+          mode: "control",
+          have: { epoch: 1, sequence: 1, instanceId: open1.body.instanceId! },
+        },
+      }),
+    );
+    await r3.nextRecord(); // OPEN
+    const stateDelta = await r3.nextRecord();
+    expect(stateDelta).toEqual({
+      type: MediaRecordType.STATE,
+      stream: open1.stream,
+      body: { state: "live", epoch: 1 },
+    });
+    const deltaFrame = await r3.nextRecord();
+    expect(deltaFrame.type === MediaRecordType.FRAME && deltaFrame.header.sequence).toBe(2);
+  });
 });

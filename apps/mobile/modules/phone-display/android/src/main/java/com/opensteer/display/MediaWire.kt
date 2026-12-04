@@ -104,7 +104,12 @@ data class MediaOpenBody(
   val instanceId: String? = null,
 )
 
-data class MediaStateBody(val state: String, val epoch: Long, val reason: String? = null)
+data class MediaStateBody(
+  val state: String,
+  val epoch: Long,
+  val reason: String? = null,
+  val caughtUp: Boolean? = null,
+)
 data class MediaReplayThroughBody(val epoch: Long, val sequence: Long)
 data class MediaCloseBody(
   val reason: String? = null,
@@ -113,6 +118,18 @@ data class MediaCloseBody(
   val tryAgain: Boolean? = null,
 )
 data class MediaHaveCursor(val epoch: Long, val sequence: Long, val instanceId: String? = null)
+data class MediaSubscribeBody(
+  val requestId: String,
+  val sessionId: String,
+  val surfaceId: String,
+  val mode: String,
+  val have: MediaHaveCursor? = null,
+  val maxLongSide: Int? = null,
+)
+data class MediaUnsubscribeBody(
+  val stream: Long? = null,
+  val requestId: String? = null,
+)
 
 sealed class MediaWireRecord {
   data class Frame(val header: MediaFrameHeader, val payload: ByteArray) : MediaWireRecord()
@@ -123,6 +140,8 @@ sealed class MediaWireRecord {
   data class Open(val stream: Long, val body: MediaOpenBody) : MediaWireRecord()
   data class Config(val stream: Long, val body: MediaConfigBody) : MediaWireRecord()
   data class State(val stream: Long, val body: MediaStateBody) : MediaWireRecord()
+  data class Subscribe(val stream: Long, val body: MediaSubscribeBody) : MediaWireRecord()
+  data class Unsubscribe(val stream: Long, val body: MediaUnsubscribeBody) : MediaWireRecord()
   data class ReplayThrough(val stream: Long, val body: MediaReplayThroughBody) : MediaWireRecord()
   data class Close(val stream: Long, val body: MediaCloseBody) : MediaWireRecord()
 }
@@ -328,6 +347,8 @@ object MediaWire {
       MediaRecordType.OPEN,
       MediaRecordType.CONFIG,
       MediaRecordType.STATE,
+      MediaRecordType.SUBSCRIBE,
+      MediaRecordType.UNSUBSCRIBE,
       MediaRecordType.REPLAY_THROUGH,
       MediaRecordType.CLOSE -> {
         if (data.size < MediaWireConstants.CONTROL_HEADER_BYTES) throw MediaWireFormatException("Truncated control")
@@ -383,6 +404,36 @@ object MediaWire {
               state = map["state"] as String,
               epoch = (map["epoch"] as? Number)?.toLong() ?: 0L,
               reason = map["reason"] as? String,
+              caughtUp = map["caughtUp"] as? Boolean,
+            ),
+          )
+          MediaRecordType.SUBSCRIBE -> {
+            @Suppress("UNCHECKED_CAST")
+            val haveMap = map["have"] as? Map<String, Any?>
+            val have = if (haveMap != null) {
+              MediaHaveCursor(
+                epoch = (haveMap["epoch"] as Number).toLong(),
+                sequence = (haveMap["sequence"] as Number).toLong(),
+                instanceId = haveMap["instanceId"] as? String,
+              )
+            } else null
+            MediaWireRecord.Subscribe(
+              stream = stream,
+              body = MediaSubscribeBody(
+                requestId = map["requestId"] as String,
+                sessionId = map["sessionId"] as String,
+                surfaceId = map["surfaceId"] as String,
+                mode = map["mode"] as String,
+                have = have,
+                maxLongSide = (map["maxLongSide"] as? Number)?.toInt(),
+              ),
+            )
+          }
+          MediaRecordType.UNSUBSCRIBE -> MediaWireRecord.Unsubscribe(
+            stream = stream,
+            body = MediaUnsubscribeBody(
+              stream = (map["stream"] as? Number)?.toLong(),
+              requestId = map["requestId"] as? String,
             ),
           )
           MediaRecordType.REPLAY_THROUGH -> MediaWireRecord.ReplayThrough(

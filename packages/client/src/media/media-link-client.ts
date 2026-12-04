@@ -56,6 +56,8 @@ export type MediaSubscriptionStatus =
 
 export interface MediaSubscriptionCallbacks {
   onStatus?(status: MediaSubscriptionStatus, reason?: string): void;
+  /** Fired when the Host confirms a delta-resume `SUBSCRIBE.have` is already caught up at `epoch`. */
+  onCaughtUp?(epoch: number): void;
   onConfig?(config: MediaConfigBody): void;
   onReplayThrough?(replay: { readonly epoch: number; readonly sequence: number }): void;
   onFrame?(header: MediaFrameHeader, payload: Uint8Array): void;
@@ -225,14 +227,20 @@ export class MediaLinkClient {
       }
       const nextMode = this.#effectiveMode(channel);
       const modeChanged = channel.subscribedMode !== null && nextMode !== channel.subscribedMode;
+      const needsReplayForJoiner = channel.stream === null && channel.have !== undefined;
       if (
-        modeChanged &&
+        (modeChanged || needsReplayForJoiner) &&
         !this.#updateRequired &&
         !this.#paused &&
         this.#transport?.readyState === "open"
       ) {
         this.#resubscribeInPlace(channel, false);
       } else {
+        if (channel.stream === null) {
+          // A fresh listener joined while connecting/reconnecting: clear `have` so the
+          // upcoming SUBSCRIBE replays CONFIG + keyframe/GOP instead of resuming caught-up.
+          channel.have = undefined;
+        }
         this.#syncChannelRate(channel);
         // If a second canvas joins an already-live stream, request an IDR so it paints immediately.
         if (
@@ -571,6 +579,11 @@ export class MediaLinkClient {
         const ch = this.#channelsByStream.get(record.stream);
         if (!ch || ch.closed) return;
         this.#setStatus(ch, mapLifecycleState(record.body.state), record.body.reason);
+        if (record.body.state === "live" && record.body.caughtUp === true) {
+          for (const sub of ch.subscribers) {
+            if (!sub.closed) sub.callbacks.onCaughtUp?.(record.body.epoch);
+          }
+        }
         return;
       }
       case MediaRecordType.REPLAY_THROUGH: {

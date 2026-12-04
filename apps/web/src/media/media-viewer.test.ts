@@ -652,4 +652,81 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
     attachment.detach();
     client.dispose();
   });
+
+  it("clears stale on static-page caught-up reconnect (onCaughtUp) without falsely clearing on mismatched epoch or reset", () => {
+    class ImmediateDecoder {
+      state = "unconfigured";
+      decodeQueueSize = 0;
+      ondequeue: (() => void) | null = null;
+      readonly output: (frame: unknown) => void;
+      constructor(init: { output: (frame: unknown) => void }) {
+        this.output = init.output;
+      }
+      configure() {
+        this.state = "configured";
+      }
+      decode(chunk: { timestamp: number }) {
+        this.output({
+          timestamp: chunk.timestamp,
+          displayWidth: 1280,
+          displayHeight: 800,
+          close: () => undefined,
+        });
+      }
+      close() {
+        this.state = "closed";
+      }
+    }
+    class FakeChunk {
+      readonly timestamp: number;
+      constructor(init: { timestamp: number }) {
+        this.timestamp = init.timestamp;
+      }
+    }
+    vi.stubGlobal("VideoDecoder", ImmediateDecoder);
+    vi.stubGlobal("EncodedVideoChunk", FakeChunk);
+
+    const { canvas } = makeFakeCanvas();
+    const { handle, clearedHaveCount } = makeFakeHandle();
+    const snapshots: ViewerSurfaceSnapshot[] = [];
+    const decoder = new StreamCanvasDecoder("s-reconnect", canvas, (s) => snapshots.push(s));
+    decoder.bind(handle);
+
+    const cfg = { ...sampleConfig, epoch: 3 };
+    decoder.onConfig(cfg);
+    decoder.onStatus("live");
+    decoder.onFrame(h264Header(1, true, 3), new Uint8Array([0, 0, 0, 1, 0x65]));
+    expect(snapshots.at(-1)).toMatchObject({
+      status: "live",
+      hasLiveFrame: true,
+      stale: false,
+      displayedEpoch: 3,
+    });
+
+    // Brief disconnect on a static page -> marks stale while preserving configured decoder & `have`.
+    decoder.onStatus("connecting");
+    expect(snapshots.at(-1)).toMatchObject({ status: "connecting", stale: true });
+    expect(clearedHaveCount()).toBe(0);
+
+    // Host answers STATE(live) without caughtUp -> stays stale until caught-up or frame arrives.
+    decoder.onStatus("live");
+    expect(snapshots.at(-1)).toMatchObject({ status: "live", stale: true });
+
+    // Mismatched epoch onCaughtUp must NOT clear stale.
+    decoder.onCaughtUp(99);
+    expect(snapshots.at(-1)).toMatchObject({ status: "live", stale: true });
+
+    // Matching epoch onCaughtUp clears stale immediately with zero new frames!
+    decoder.onCaughtUp(3);
+    expect(snapshots.at(-1)).toMatchObject({ status: "live", hasLiveFrame: true, stale: false });
+
+    // After onStreamReset (new stream instance), onCaughtUp MUST NOT clear stale before a new frame paints.
+    decoder.onStreamReset();
+    decoder.onStatus("connecting");
+    decoder.onStatus("live");
+    decoder.onCaughtUp(3);
+    expect(snapshots.at(-1)).toMatchObject({ status: "live", stale: true });
+
+    decoder.dispose();
+  });
 });

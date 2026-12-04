@@ -1512,9 +1512,10 @@ export class ReconnectingHostConnection {
       attach: async (stream) => {
         this.#activeBrowserRelay = relay;
         this.#mediaUplink.activate();
+        await relay.attach(stream);
+        if (this.#activeBrowserRelay !== relay) return;
         pipeActive = true;
         connectRuntimePipe();
-        await relay.attach(stream);
       },
       detach: () => {
         stopPipe();
