@@ -156,6 +156,8 @@ import {
   assertCodexFeatureBoundary,
   codexFeatureBoundary,
   codexFeatureBoundaryArgument,
+  codexFeatureBoundaryMode,
+  codexTitleFeatureBoundary,
   type CodexFeatureBoundary,
 } from "./features.js";
 import {
@@ -441,7 +443,10 @@ export class CodexHarnessDriver implements HarnessDriver {
       },
     );
     const boundary = codexProcessBoundaryArgs(
-      await codexFeatureBoundary(this.#dependencies.launch),
+      await codexFeatureBoundary(
+        this.#dependencies.launch,
+        codexFeatureBoundaryMode(context.providerState),
+      ),
       context.providerState,
     );
     const selection = [
@@ -821,7 +826,7 @@ async function authenticateCodexHarness(
     );
     client = await CodexStdioClient.start({
       appServerArgs: codexProcessBoundaryArgs(
-        await codexFeatureBoundary(launch),
+        await codexFeatureBoundary(launch, codexFeatureBoundaryMode(context.providerState)),
         context.providerState,
       ),
       config,
@@ -1006,14 +1011,8 @@ class CodexHarnessAdapter implements HarnessAdapter {
             "others",
           )),
         };
-        // 0.162.0 normalizes unified_exec back on unless managed policy pins
-        // it off. It is approved, and shell_tool=false removes the tools.
-        const features = Object.fromEntries(
-          Object.entries(await codexFeatureBoundary(this.#launch)).map(([name, approved]) => [
-            name,
-            name === "unified_exec" && approved,
-          ]),
-        );
+        const featureMode = codexFeatureBoundaryMode(context.providerState);
+        const features = await codexTitleFeatureBoundary(this.#launch, featureMode);
         signal.throwIfAborted();
         const completed = new Deferred<{ text?: string; failed?: true }>();
         let client: CodexStdioClient | undefined;
@@ -1060,6 +1059,25 @@ class CodexHarnessAdapter implements HarnessAdapter {
                 return;
               }
               if (!isRecord(message.params) || message.params.threadId !== threadId) return;
+              // Outcome guard: even if an ambient CLI ignores a tool-disabling
+              // flag, any non-message item immediately aborts and discards text.
+              if (
+                (message.method === "item/started" || message.method === "item/completed") &&
+                isRecord(message.params.item)
+              ) {
+                const itemType = message.params.item.type;
+                if (
+                  itemType !== "userMessage" &&
+                  itemType !== "reasoning" &&
+                  itemType !== "agentMessage"
+                ) {
+                  text = "";
+                  failure = `Unexpected ${typeof itemType === "string" ? itemType : "non-message"} item during Thread title generation`;
+                  void client?.close(0);
+                  completed.resolve({ failed: true });
+                  return;
+                }
+              }
               if (
                 message.method === "item/completed" &&
                 isRecord(message.params.item) &&
@@ -1090,7 +1108,12 @@ class CodexHarnessAdapter implements HarnessAdapter {
             clientInfo: { name: "opensteer_titles", version: "0.0.0" },
           });
           await client.notify("initialized", {});
-          await assertCodexFeatureBoundary(client, features, this.#config.startupTimeoutMs);
+          await assertCodexFeatureBoundary(
+            client,
+            features,
+            this.#config.startupTimeoutMs,
+            featureMode,
+          );
           const config = await codexPrivateThreadConfig(
             client,
             directory,
@@ -1269,7 +1292,8 @@ class CodexHarnessAdapter implements HarnessAdapter {
     lifetime: AbortSignal,
   ): Promise<CodexAppServer> {
     const isolateHome = isolateEngineHome(context);
-    const features = await codexFeatureBoundary(this.#launch);
+    const featureMode = codexFeatureBoundaryMode(context.providerState);
+    const features = await codexFeatureBoundary(this.#launch, featureMode);
     const workingDirectory = shared?.workingDirectory ?? context.workspacePath;
     if (shared) await mkdir(shared.workingDirectory, { recursive: true, mode: 0o700 });
     const baseEnvironment = shared?.environment ?? context.environment;
@@ -1307,6 +1331,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
       cwd: workingDirectory,
       environment,
       features,
+      featureMode,
       launch: this.#launch,
       ...(this.#log ? { log: this.#log } : {}),
       onEnded: (ended) => this.#servers.delete(ended),
@@ -2057,6 +2082,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       this.#context,
       server.features,
       this.#config.startupTimeoutMs,
+      this.#log,
     );
     this.#assertOpening();
     const resume = mode.type === "resume";
@@ -3858,11 +3884,10 @@ async function inspectCodexHarness(
       codexSourceSelection(config, context.sourceId),
       { ...context, config, launch },
     );
+    const featureMode = codexFeatureBoundaryMode(context.providerState);
+    const features = await codexFeatureBoundary(launch, featureMode);
     client = await CodexStdioClient.start({
-      appServerArgs: codexProcessBoundaryArgs(
-        await codexFeatureBoundary(launch),
-        context.providerState,
-      ),
+      appServerArgs: codexProcessBoundaryArgs(features, context.providerState),
       config,
       cwd: context.workingDirectory,
       environment: processEnvironment,
@@ -3882,6 +3907,7 @@ async function inspectCodexHarness(
       requireString(initialized.userAgent, "initialize result.userAgent"),
     );
     await client.notify("initialized", {});
+    await assertCodexFeatureBoundary(client, features, config.startupTimeoutMs, featureMode);
     const account = requireObject(
       await client.request("account/read", { refreshToken: false }),
       "account/read result",
@@ -3918,7 +3944,9 @@ async function inspectCodexHarness(
   } catch (error) {
     if (
       error instanceof OpensteerError &&
-      (error.code === "not_found" || error.details?.minimumVersion !== undefined)
+      (error.code === "not_found" ||
+        error.code === "forbidden" ||
+        error.details?.minimumVersion !== undefined)
     ) {
       return { detail: error.message, status: "unavailable" };
     }
@@ -4373,7 +4401,7 @@ async function initializeCodexHome(
 ): Promise<void> {
   const client = await CodexStdioClient.start({
     appServerArgs: codexProcessBoundaryArgs(
-      await codexFeatureBoundary(preparation.launch),
+      await codexFeatureBoundary(preparation.launch, codexFeatureBoundaryMode(providerState)),
       providerState,
     ),
     config: preparation.config,
@@ -4885,18 +4913,19 @@ async function codexThreadRuntimeConfig(
   context: HarnessSessionContext,
   features: CodexFeatureBoundary,
   timeoutMs: number,
+  log?: HarnessLog,
 ): Promise<JsonObject> {
   const configRead = requireObject(
     await client.request(
       "config/read",
-      { cwd: context.workspacePath, includeLayers: true },
+      { cwd: context.workspacePath, includeLayers: false },
       timeoutMs,
     ),
     "config/read result",
   );
   const effectiveConfig = requireObject(configRead.config, "config/read result.config");
   const isolateHome = isolateEngineHome(context);
-  assertCodexProcessBoundary(configRead, effectiveConfig, isolateHome);
+  assertCodexProcessBoundary(effectiveConfig, context.providerState, isolateHome, log);
   const configuredMcpServers = requireObject(
     effectiveConfig.mcp_servers,
     "config/read result.config.mcp_servers",
@@ -4970,39 +4999,11 @@ function setOpensteerMcpServers(runtimeConfig: JsonObject, context: HarnessSessi
 }
 
 function assertCodexProcessBoundary(
-  configRead: JsonObject,
   config: JsonObject,
+  providerState: Pick<HarnessProviderState, "kind">,
   isolateHome: boolean,
+  log?: HarnessLog,
 ): void {
-  if (!Array.isArray(configRead.layers)) {
-    throw protocolError("Codex config/read did not return configuration layers");
-  }
-  const sessionLayer = configRead.layers
-    .map((value, index) => requireObject(value, `config/read layer ${index}`))
-    .find((layer) => {
-      const name = requireObject(layer.name, "config/read layer.name");
-      return name.type === "sessionFlags";
-    });
-  if (!sessionLayer) {
-    throw protocolError("Codex config/read did not return its session override layer");
-  }
-  const sessionConfig = requireObject(sessionLayer.config, "Codex session override config");
-  const sessionTools = requireObject(sessionConfig.tools, "Codex session override config.tools");
-  const sessionUpdatePlan = requireObject(
-    sessionTools.update_plan,
-    "Codex session override config.tools.update_plan",
-  );
-  if (sessionUpdatePlan.enabled !== false) {
-    throw protocolError("Codex did not apply the native planning tool boundary");
-  }
-  if (
-    sessionConfig.web_search !== "disabled" ||
-    sessionConfig.check_for_update_on_startup !== false ||
-    sessionConfig.allow_login_shell !== false ||
-    !codexShellEnvironmentPolicyApplied(sessionConfig.shell_environment_policy)
-  ) {
-    throw protocolError("Codex did not apply the complete Opensteer process boundary");
-  }
   if (config.web_search !== "disabled") {
     throw new OpensteerError({
       code: "forbidden",
@@ -5014,11 +5015,18 @@ function assertCodexProcessBoundary(
     typeof config.instructions === "string" ||
     typeof config.model_instructions_file === "string"
   ) {
-    throw new OpensteerError({
-      code: "forbidden",
-      message:
-        "Local Codex configuration contains native model instructions that Opensteer cannot isolate",
-    });
+    if (!isolateHome && providerState.kind === "ambient") {
+      log?.("warn", "codex.native-instructions.present", {
+        hasInstructions: typeof config.instructions === "string",
+        hasModelInstructionsFile: typeof config.model_instructions_file === "string",
+      });
+    } else {
+      throw new OpensteerError({
+        code: "forbidden",
+        message:
+          "Local Codex configuration contains native model instructions that Opensteer cannot isolate",
+      });
+    }
   }
   const notify = config.notify;
   const hasNotify = Array.isArray(notify)

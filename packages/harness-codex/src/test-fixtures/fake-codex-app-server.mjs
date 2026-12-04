@@ -383,6 +383,9 @@ function handleClientMethod(message) {
             sqlite_home: JSON.parse(overrideValue("sqlite_home") ?? "null"),
             // A local policy that keeps the login shell despite the session flag.
             allow_login_shell: scenario === "managed-login-shell" ? true : allowLoginShell,
+            ...(scenario === "native-instructions"
+              ? { instructions: "local native instructions" }
+              : {}),
             features:
               scenario === "managed-extension"
                 ? { ...featureConfig, plugins: true }
@@ -456,18 +459,30 @@ function handleClientMethod(message) {
       send({
         id: message.id,
         result: {
-          data: fakeFeatures.map(({ defaultEnabled, name, stage }) => ({
-            defaultEnabled,
-            // A managed policy that keeps an extension on despite the session flag.
-            enabled:
-              scenario === "managed-extension" && name === "plugins"
-                ? true
-                : stage === "removed"
-                  ? defaultEnabled
-                  : (featureConfig[name] ?? defaultEnabled),
-            name,
-            stage: stage === "under development" ? "underDevelopment" : stage,
-          })),
+          data: [
+            ...fakeFeatures.map(({ defaultEnabled, name, stage }) => ({
+              defaultEnabled,
+              // A managed policy that keeps an extension on despite the session flag.
+              enabled:
+                scenario === "managed-extension" && name === "plugins"
+                  ? true
+                  : stage === "removed"
+                    ? defaultEnabled
+                    : (featureConfig[name] ?? defaultEnabled),
+              name,
+              stage: stage === "under development" ? "underDevelopment" : stage,
+            })),
+            ...(scenario === "locked-stable-feature"
+              ? [
+                  {
+                    defaultEnabled: true,
+                    enabled: true,
+                    name: "daemon_updates",
+                    stage: "stable",
+                  },
+                ]
+              : []),
+          ],
           nextCursor: null,
         },
       });
@@ -1618,6 +1633,21 @@ function answerTitleTurn(id, script) {
       ?.slice("--title-reply=".length) ??
     "Support migration\nheadphones";
   sendResponseUsage("naming", threadId, id, tokens(1_000, 0, 0, 20, 0));
+  if (process.argv.includes("--title-tool-item")) {
+    send({
+      method: "item/started",
+      params: {
+        threadId,
+        turnId: id,
+        item: {
+          command: "cat /etc/hosts",
+          id: "tool-1",
+          status: "inProgress",
+          type: "commandExecution",
+        },
+      },
+    });
+  }
   if (reply)
     send({
       method: "item/completed",

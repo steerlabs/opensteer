@@ -1682,21 +1682,17 @@ describe("Codex app-server harness", () => {
         cwd: fixture.context.workspacePath,
 
         config: {
-          // Every feature the release lists, on only where Opensteer approved it.
+          // Ambient runs pin required and blocked invariants; unlisted flags follow CLI defaults.
           features: {
             apps: false,
             browser_use: false,
             code_mode_host: true,
             fast_mode: true,
-            guardianv2: false,
-            "guardianv2.thread_context": false,
             memories: false,
             multi_agent: false,
             multi_agent_v2: true,
             plugins: false,
-            release_default_on: false,
             shell_tool: true,
-            unified_exec: true,
           },
           "mcp_servers.opensteer.http_headers": {
             Authorization: `Bearer ${fixture.context.agentTools.token}`,
@@ -2732,9 +2728,7 @@ describe("Codex app-server harness", () => {
           multi_agent: false,
           multi_agent_v2: true,
           plugins: false,
-          release_default_on: false,
           shell_tool: true,
-          unified_exec: true,
         }),
         // Every ambient MCP server is switched off; only Opensteer's stays on.
         'mcp_servers."company.docs".enabled': false,
@@ -2961,7 +2955,6 @@ describe("Codex app-server harness", () => {
   it.each([
     ["managed-extension", "feature boundary"],
     ["managed-login-shell", "login shell"],
-    ["managed-planning-tool", "native planning tool"],
     ["managed-shell-environment", "shell environment"],
     ["mcp-boundary-leak", "unmanaged MCP servers"],
   ] as const)("fails closed when %s defeats the runtime boundary", async (scenario, message) => {
@@ -2970,6 +2963,96 @@ describe("Codex app-server harness", () => {
       message: expect.stringContaining(message),
     });
     await fixture.adapter.close();
+  });
+
+  it("allows an ambient CLI with unlisted locked stable features while enforcing exact match on isolated profiles", async () => {
+    const ambient = await setup("locked-stable-feature", { providerStateKind: "ambient" });
+    try {
+      const inspected = await new CodexHarnessDriver({
+        launch: fakeLaunch("locked-stable-feature"),
+      }).inspect?.({
+        config: {},
+        environment: stringEnvironment(process.env),
+        providerState: ambient.context.providerState,
+        signal: new AbortController().signal,
+        sourceId: "openai",
+        workingDirectory: ambient.context.workspacePath,
+      });
+      expect(inspected).toMatchObject({ status: "ready" });
+
+      const session = await ambient.adapter.startSession(ambient.context);
+      await session.stop();
+    } finally {
+      await ambient.adapter.close();
+    }
+
+    const isolated = await setup("locked-stable-feature", { providerStateKind: "isolated" });
+    try {
+      await expect(isolated.adapter.startSession(isolated.context)).rejects.toMatchObject({
+        code: "forbidden",
+        message: expect.stringContaining("daemon_updates"),
+      });
+    } finally {
+      await isolated.adapter.close();
+    }
+  });
+
+  it("surfaces a conflicting blocked feature during Codex inspection", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-inspect-conflict-"));
+    temporaryDirectories.push(directory);
+    const inspected = await new CodexHarnessDriver({
+      launch: fakeLaunch("managed-extension"),
+    }).inspect?.({
+      config: {},
+      environment: stringEnvironment(process.env),
+      providerState: testProviderState(directory, "ambient"),
+      signal: new AbortController().signal,
+      sourceId: "openai",
+      workingDirectory: directory,
+    });
+    expect(inspected).toMatchObject({
+      detail: expect.stringContaining("plugins"),
+      status: "unavailable",
+    });
+  });
+
+  it("tolerates local native instructions on ambient personal tasks while refusing them on isolated or non-personal runs", async () => {
+    const ambient = await setup("native-instructions", {
+      personalContext: true,
+      providerStateKind: "ambient",
+    });
+    try {
+      const session = await ambient.adapter.startSession(ambient.context);
+      await session.stop();
+    } finally {
+      await ambient.adapter.close();
+    }
+
+    const nonPersonal = await setup("native-instructions", {
+      personalContext: false,
+      providerStateKind: "ambient",
+    });
+    try {
+      await expect(nonPersonal.adapter.startSession(nonPersonal.context)).rejects.toMatchObject({
+        code: "forbidden",
+        message: expect.stringContaining("native model instructions"),
+      });
+    } finally {
+      await nonPersonal.adapter.close();
+    }
+
+    const isolated = await setup("native-instructions", {
+      personalContext: true,
+      providerStateKind: "isolated",
+    });
+    try {
+      await expect(isolated.adapter.startSession(isolated.context)).rejects.toMatchObject({
+        code: "forbidden",
+        message: expect.stringContaining("native model instructions"),
+      });
+    } finally {
+      await isolated.adapter.close();
+    }
   });
 
   it.each([
@@ -5442,6 +5525,22 @@ describe("Codex Thread naming", () => {
           name.startsWith("text-"),
         ),
       ).toEqual([]);
+    } finally {
+      await fixture.adapter.close();
+    }
+  });
+
+  it("aborts and discards a title turn if Codex emits any tool item", async () => {
+    const fixture = await setup("thread-name", { serverArguments: ["--title-tool-item"] });
+    const namingContext = fixture.context;
+    try {
+      const result = await fixture.adapter.generateText!({
+        context: { ...namingContext, scratchDirectory: namingContext.threadStateDirectory },
+        modelSelection: namingContext.modelSelection,
+        prompt: threadTitlePrompt("Migrate support", { icon: true }),
+        signal: new AbortController().signal,
+      });
+      expect(result).toEqual({ ok: false, failure: "failed" });
     } finally {
       await fixture.adapter.close();
     }
