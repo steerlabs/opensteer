@@ -5286,19 +5286,25 @@ export class HttpHostClient {
   }
 
   /**
-   * The Host's notices are not replayed. After a gap, the one list kept current only by a notice
-   * and nothing else, the apps directory (`appsRevision`: `AppsList`, `useApp`), counts as changed,
-   * so each mounted reader reads once. Every other notice-fed reader already rereads on reattach on
-   * its own, and is not touched here so one reattach costs one read: schedules, automations and
-   * connected agents are `ClientRead`s, which reread on the connection's new ready revision; an open
-   * app view re-keys on its connection; browser usage and thread automations reread with the
-   * thread's new detail subscription; browser history, references and remote access on reconnect;
-   * resource kinds compare revisions.
+   * The Host's notices are not replayed. After a gap, the notice-fed app directory (`appsRevision`:
+   * `AppsList`), per-app records (`appsResyncRevision`: `useApp`), and bound UI surfaces
+   * (`appsSurfacesRevision`: `useUiSurfaces`) count as changed, so each mounted reader reads once.
+   * Every other notice-fed reader already rereads on reattach on its own, and is not touched here
+   * so one reattach costs one read: schedules, automations and connected agents are `ClientRead`s,
+   * which reread on the connection's new ready revision; an open app view re-keys on its
+   * connection; browser usage and thread automations reread with the thread's new detail
+   * subscription; browser history, references and remote access on reconnect; resource kinds
+   * compare revisions.
    */
   #noticesMissed() {
     this.#browserUsageAllStaleAt = ++this.#browserUsageEpoch;
     this.#browserUsageRead.clear();
-    this.#update({ ...this.#snapshot, appsRevision: this.#snapshot.appsRevision + 1 });
+    this.#update({
+      ...this.#snapshot,
+      appsRevision: this.#snapshot.appsRevision + 1,
+      appsResyncRevision: (this.#snapshot.appsResyncRevision ?? 0) + 1,
+      appsSurfacesRevision: (this.#snapshot.appsSurfacesRevision ?? 0) + 1,
+    });
   }
 
   #applyNotice(message: HostToClientMessage) {
@@ -5337,13 +5343,30 @@ export class HttpHostClient {
         this.browserHistory.changed(message.profileId);
         break;
       case "host.apps.changed": {
-        // An open app view rereads when its own app changed, as when the agent publishes it.
-        const appVersions = { ...this.#snapshot.appVersions };
-        for (const appId of message.appIds) appVersions[appId] = (appVersions[appId] ?? 0) + 1;
+        // Every appId refreshes its record (`useApp`, `AppsList`). Only `viewAppIds` (falling back
+        // to `appIds` for older Hosts) reload open app views (`useAppView`), so hosted deploy
+        // progress, share links, renames, and surface bindings never flicker a live app frame.
+        const appRecordVersions = { ...this.#snapshot.appRecordVersions };
+        for (const appId of message.appIds) {
+          appRecordVersions[appId] = (appRecordVersions[appId] ?? 0) + 1;
+        }
+        const viewIds = message.viewAppIds ?? message.appIds;
+        let appVersions = this.#snapshot.appVersions;
+        if (viewIds.length > 0) {
+          const nextViewVersions = { ...this.#snapshot.appVersions };
+          for (const appId of viewIds) {
+            nextViewVersions[appId] = (nextViewVersions[appId] ?? 0) + 1;
+          }
+          appVersions = nextViewVersions;
+        }
+        const surfacesChanged = message.surfacesChanged ?? true;
         this.#update({
           ...this.#snapshot,
           appsRevision: this.#snapshot.appsRevision + 1,
-          appVersions,
+          appsSurfacesRevision:
+            (this.#snapshot.appsSurfacesRevision ?? 0) + (surfacesChanged ? 1 : 0),
+          appRecordVersions,
+          ...(appVersions ? { appVersions } : {}),
         });
         break;
       }
@@ -5718,6 +5741,10 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
   return {
     tabs,
     appsRevision: 0,
+    appsResyncRevision: 0,
+    appsSurfacesRevision: 0,
+    appRecordVersions: {},
+    appVersions: {},
     personalSettings: null,
     uiTheme: null,
     can: null,

@@ -1,5 +1,6 @@
 import { contactSupport } from "../report-mail.js";
 import type { AppEntry, HostClient } from "@opensteer/client/host";
+import { useApp } from "@opensteer/client/react";
 import { AppIdSchema, type TabId } from "@opensteer/core";
 import {
   memo,
@@ -35,7 +36,10 @@ function Card(props: { readonly client: HostClient; readonly entry: AppEntry }):
   const { client, entry } = props;
   const { appId } = entry;
   const tabs = useContext(TranscriptAppTabsContext);
-  const [title, setTitle] = useState(entry.title);
+  const parsedAppId = AppIdSchema.safeParse(appId);
+  const app = useApp(client, parsedAppId.success ? parsedAppId.data : null);
+  const [frameTitle, setFrameTitle] = useState(entry.title);
+  const title = app?.name || frameTitle;
   const model = client.getSnapshot().tabs;
   // The app's one tab, while it is in the list: only the list's membership changes it.
   const readTab = useCallback((): TabId | null => {
@@ -120,7 +124,7 @@ function Card(props: { readonly client: HostClient; readonly entry: AppEntry }):
           <ActionLine line={opening.line} onDismiss={opening.dismiss} />
         </View>
       )}
-      <AppFrame appId={appId} client={client} onTitle={setTitle} />
+      <AppFrame appId={appId} client={client} onTitle={setFrameTitle} />
     </View>
   );
 }

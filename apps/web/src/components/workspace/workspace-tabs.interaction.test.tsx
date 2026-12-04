@@ -274,4 +274,68 @@ describe("an app tab", () => {
     expect(running.isConnected).toBe(false);
     expect(frames()).toEqual([]);
   });
+
+  it("deduplicates getApp across tab controls and never reloads the iframe on sharing, hosting, or renaming", async () => {
+    vi.spyOn(HTMLIFrameElement.prototype, "contentWindow", "get").mockReturnValue({
+      postMessage: vi.fn(),
+    } as unknown as Window);
+    let appKey = "";
+    let appId!: ReturnType<typeof placeList>[number]["tab"]["appId"];
+    let viewSpy!: ReturnType<typeof vi.spyOn>;
+    let getAppSpy!: ReturnType<typeof vi.spyOn>;
+    await mount((source) => {
+      const place = placeList(source.getSnapshot()).find(
+        (item) => item.kind === "app" && item.availability === "ready",
+      )!;
+      appKey = place.key;
+      appId = place.tab.appId!;
+      let ticket = 0;
+      viewSpy = vi.spyOn(source, "viewApp").mockImplementation(async (id) => ({
+        title: "App",
+        url: `https://host.test/v1/apps/${id}/dark/ticket-${++ticket}/`,
+      }));
+      getAppSpy = vi.spyOn(source, "getApp");
+      return `/?panel=browser&tab=${appKey}`;
+    });
+    await vi.waitFor(() => expect(frames()).toHaveLength(1), { timeout: 2_000 });
+    const running = frames()[0]!;
+    expect(viewSpy).toHaveBeenCalledTimes(1);
+    // AppTab, AppControlsFor, and AppShareFor all read useApp(appId), sharing a single RPC.
+    expect(getAppSpy).toHaveBeenCalledTimes(1);
+
+    // Metadata mutations (share, unshare, rename) refresh the app record without touching the frame.
+    const app = await client.getApp(appId!);
+    getAppSpy.mockClear();
+    if (app.server) {
+      await act(async () => {
+        await client.deployHostedApp(appId!);
+      });
+    }
+    await act(async () => {
+      await client.shareApp(appId!);
+    });
+    await act(async () => {
+      await client.unshareApp(appId!);
+    });
+    await act(async () => {
+      await client.renameApp(appId!, "Renamed App");
+    });
+
+    expect(frames()).toEqual([running]);
+    expect(running.isConnected).toBe(true);
+    expect(viewSpy).toHaveBeenCalledTimes(1);
+    expect(getAppSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+
+    // A genuine content/runtime change reloads the frame.
+    await act(async () => {
+      if (app.server) {
+        await client.startApp(appId!);
+      } else {
+        await client.grantAppApiAccess(appId!, app.version, "read");
+      }
+    });
+    await vi.waitFor(() => expect(viewSpy).toHaveBeenCalledTimes(2), { timeout: 2_000 });
+    expect(frames()).toHaveLength(1);
+    expect(frames()[0]).not.toBe(running);
+  });
 });

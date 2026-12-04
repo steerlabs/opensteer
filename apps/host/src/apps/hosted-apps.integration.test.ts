@@ -488,4 +488,219 @@ describeStore("Hosted server apps on Home (AppService + AppStore + HostedAppsCli
     );
     await restarted.closeHostedOperations();
   });
+
+  it("emits metadata-only changes on hosted transitions and suppresses unchanged poll broadcasts", async ({
+    storeFixture,
+  }) => {
+    const { database } = storeFixture;
+    const db = database as unknown as Kysely<DatabaseSchema>;
+    const fixture = await storeFixture.startRunFixture("hosted-apps-poll-dedup");
+    const ownerId: UserId = fixture.userId;
+    const agentHome: ComputerFolder = fixture.agentHome;
+    const store = new AppStore(db);
+    const files = serverFolderFiles({
+      "poll-app/server.py": "print('ok')\n",
+    });
+
+    const appKey = HostedAppKeySchema.parse(
+      `appkey${randomUUID().replaceAll("-", "").slice(0, 18)}`,
+    );
+    const hostedAppId = HostedAppIdSchema.parse(`had_${randomUUID()}`);
+    const baseUpdatedAt = new Date("2026-12-04T15:41:22.000Z").toISOString();
+    const buildingStartedAt = new Date("2026-12-04T15:41:28.000Z").toISOString();
+    const startingUpdatedAt = new Date("2026-12-04T15:41:35.000Z").toISOString();
+    const liveAt = new Date("2026-12-04T15:41:40.000Z").toISOString();
+
+    let registeredSummary!: HostedAppSummary;
+    let pollCount = 0;
+
+    const hostedApps: HostedAppsClientPort = {
+      async isAvailable() {
+        return true;
+      },
+      async capabilities() {
+        return {
+          enabled: true,
+          hostedAppsDomain: "apps.opensteer.test",
+          maxAppsPerAccount: 20,
+          maxArchiveBytes: 50 * 1_024 * 1_024,
+        };
+      },
+      async register(id, name) {
+        registeredSummary = {
+          hostedAppId,
+          appId: id,
+          name,
+          appKey,
+          url: `https://${appKey}.apps.opensteer.test`,
+          live: null,
+          operation: null,
+          failure: null,
+          persistentData: false,
+          envKeys: [],
+          updatedAt: baseUpdatedAt,
+          access: [],
+        };
+        return registeredSummary;
+      },
+      async deploy() {
+        return {
+          ...registeredSummary,
+          operation: { stage: "building", sourceVersion: 1, startedAt: buildingStartedAt },
+          updatedAt: buildingStartedAt,
+        };
+      },
+      async get() {
+        pollCount += 1;
+        // First 2 polls return the exact same "building" summary; 3rd moves to "starting";
+        // 4th repeats "starting"; 5th settles to live.
+        if (pollCount <= 2) {
+          return {
+            ...registeredSummary,
+            operation: { stage: "building", sourceVersion: 1, startedAt: buildingStartedAt },
+            updatedAt: buildingStartedAt,
+          };
+        }
+        if (pollCount <= 4) {
+          return {
+            ...registeredSummary,
+            operation: { stage: "starting", sourceVersion: 1, startedAt: buildingStartedAt },
+            updatedAt: startingUpdatedAt,
+          };
+        }
+        return {
+          ...registeredSummary,
+          live: { sourceVersion: 1, deployedAt: liveAt },
+          operation: null,
+          updatedAt: liveAt,
+        };
+      },
+      async remove() {},
+      async logs() {
+        return { hostedAppId, appId: registeredSummary.appId, logs: "", truncated: false };
+      },
+      async grantAccess(_id, input) {
+        return {
+          accessId: input.accessId,
+          link: hostedAppShareLink(
+            registeredSummary.url,
+            input.accessId,
+            "mockmac1234567890abcdef",
+          ),
+          createdAt: liveAt,
+          lastUsedAt: null,
+          expiresAt: input.expiresAt,
+        };
+      },
+      async revokeAccess() {
+        return 1;
+      },
+    };
+
+    const changes: Array<{
+      readonly ownerId: UserId;
+      readonly appIds: readonly string[];
+      readonly effect: unknown;
+    }> = [];
+    const service = new AppService({
+      dataDirectory: tmpdir(),
+      apps: store,
+      files,
+      agentHome: async () => agentHome,
+      tokens: { reauthorize: async (scope) => scope },
+      tunnels: new AppTunnelHub(offline),
+      tabs: { removeTabs: async () => [] },
+      changed: (owner, appIds, effect) => {
+        changes.push({ ownerId: owner, appIds, effect });
+      },
+      hostedApps,
+    });
+
+    const reservation = await store.reserve({
+      scope: { threadId: fixture.thread.id, runId: fixture.run.id, userId: ownerId },
+      creationKey: `hosted-poll:${randomUUID()}`,
+      name: "Poll App",
+      computerId: agentHome.computerId,
+    });
+    await store.commit({
+      scope: {
+        threadId: fixture.thread.id,
+        runId: fixture.run.id,
+        userId: ownerId,
+        environmentId: fixture.environmentId,
+      },
+      appId: reservation.appId,
+      name: "Poll App",
+      publishKey: `pub:${randomUUID()}`,
+      server: {
+        folder: { computerId: agentHome.computerId, path: `${agentHome.path}/poll-app` },
+        command: "python3 server.py",
+      },
+      serverGeneration: reservation.generation,
+    });
+    const appId = reservation.appId;
+
+    await service.deployHosted(
+      { kind: "person", ownerId },
+      { type: "app.host.deploy", idempotencyKey: randomUUID(), appId },
+    );
+
+    await vi.waitFor(
+      async () => {
+        const current = await service.read(ownerId, appId);
+        expect(current.hosted?.operation).toBeNull();
+        expect(current.hosted?.live?.sourceVersion).toBe(1);
+      },
+      { timeout: 15_000, interval: 100 },
+    );
+    await service.closeHostedOperations();
+
+    // All 5 polls ran, including 3 unchanged polls (2× building, 1× starting).
+    expect(pollCount).toBe(5);
+    // Exactly 5 real state transitions: packaging -> uploading -> building -> starting -> live.
+    expect(changes).toHaveLength(5);
+    for (const change of changes) {
+      expect(change).toEqual({
+        ownerId,
+        appIds: [appId],
+        effect: { view: false, tab: false, surfaces: false },
+      });
+    }
+
+    // Direct AppStore.updateHostedDeployment contract: unchanged -> updated -> missing.
+    const stored = (await store.get(ownerId, appId)).hosted!;
+    expect(await store.updateHostedDeployment(ownerId, appId, stored)).toBe("unchanged");
+    expect(
+      await store.updateHostedDeployment(ownerId, appId, {
+        ...stored,
+        updatedAt: new Date(stored.updatedAt.getTime() + 1_000),
+      }),
+    ).toBe("updated");
+
+    // Share grant, revoke, and hosted removal all emit metadata-only changes (no view reload).
+    changes.length = 0;
+    const person = { kind: "person", ownerId } as const;
+    await service.grantAccess(person, {
+      type: "app.access.grant",
+      idempotencyKey: randomUUID(),
+      appId,
+      kind: "link",
+    });
+    await service.revokeAccess(person, {
+      type: "app.access.revoke",
+      idempotencyKey: randomUUID(),
+      appId,
+    });
+    await service.removeHosted(person, {
+      type: "app.host.remove",
+      idempotencyKey: randomUUID(),
+      appId,
+    });
+    expect(changes).toEqual([
+      { ownerId, appIds: [appId], effect: { view: false, tab: false, surfaces: false } },
+      { ownerId, appIds: [appId], effect: { view: false, tab: false, surfaces: false } },
+      { ownerId, appIds: [appId], effect: { view: false, tab: false, surfaces: false } },
+    ]);
+    expect(await store.updateHostedDeployment(ownerId, appId, stored)).toBe("missing");
+  });
 });

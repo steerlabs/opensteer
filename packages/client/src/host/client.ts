@@ -873,6 +873,17 @@ export interface HostSnapshot {
   readonly tabs: import("./tab-store.js").TabStore;
   /** Bumped by host.apps.changed and every reconnect; an Apps page rereads on change. */
   readonly appsRevision: number;
+  /** Bumped on reconnects where notices may have been missed; every mounted app record rereads. */
+  readonly appsResyncRevision?: number;
+  /** Bumped when bound UI surfaces (`apps.surfaces.list`) may have changed or on reconnect. */
+  readonly appsSurfacesRevision?: number;
+  /** Per-app record revision bumped for every appId in `host.apps.changed`; `useApp` rereads. */
+  readonly appRecordVersions?: Readonly<Record<string, number>>;
+  /**
+   * Per-app view revision bumped only when an app's served content, runtime state, or API access
+   * changed (`viewAppIds` in `host.apps.changed`, or `appIds` from older Hosts); `useAppView`
+   * reloads its frame only when this changes.
+   */
   readonly appVersions?: Readonly<Record<string, number>>;
   /**
    * What each task's connected agent is doing now and where, by task id: what the Home that owns

@@ -208,5 +208,16 @@ export const UiSurfaceResetInputSchema = z.strictObject({
 });
 export const HostAppsChangedSchema = z.object({
   type: z.literal("host.apps.changed"),
+  /** Every app whose record (`apps.get`, `apps.list`) changed. */
   appIds: z.array(AppIdSchema).max(500),
+  /**
+   * Apps whose served view (content, version, runtime state, or API access) changed and should
+   * reload. Omitted by older Hosts, which clients treat as `appIds`.
+   */
+  viewAppIds: z.array(AppIdSchema).max(500).optional(),
+  /**
+   * Whether bound UI surfaces (`apps.surfaces.list`) may have changed. Omitted by older Hosts,
+   * which clients treat as true.
+   */
+  surfacesChanged: z.boolean().optional(),
 });

@@ -219,7 +219,7 @@ import {
 import { RunFileRelay } from "../agents/run-file-relay.js";
 import { AppStore } from "@opensteer/database";
 import { appCertificateNames } from "../apps/app-certificate.js";
-import { AppService } from "../apps/app-service.js";
+import { AppService, dispatchAppChange } from "../apps/app-service.js";
 import { appShareLinks } from "../apps/app-share.js";
 import { HostedAppsClient } from "../apps/hosted-apps-client.js";
 import { BrowserLocalProfiles } from "../browser/browser-local-profiles.js";
@@ -3758,11 +3758,17 @@ export async function createHostRuntime(
       dataDirectory,
       apps: new AppStore(database),
       tabs: { removeTabs: (tx, id) => tabStore.removeTabs(tx, id) },
-      changed: (owner, ids) => {
-        realtime.sendToUsers([owner], { type: "host.apps.changed", appIds: ids });
-        tabs?.appsChanged(ids);
-        announceResources("tab");
-      },
+      changed: (owner, ids, effect) =>
+        dispatchAppChange(
+          {
+            notifyRealtime: (ownerId, message) => realtime.sendToUsers([ownerId], message),
+            notifyTabs: (appIds) => tabs?.appsChanged(appIds),
+            announceTabResource: () => announceResources("tab"),
+          },
+          owner,
+          ids,
+          effect,
+        ),
       files,
       agentHome: async () => (await personalExecution()).options.agentHome,
       tokens: runToolTokens,
