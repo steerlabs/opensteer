@@ -410,6 +410,8 @@ function attachCdpSocket<Scope>(
 ): () => Promise<void> {
   const authority = options.authority(connection.scope);
   let disconnected = false;
+  // Aborted when this socket ends: a command still queued then is never written.
+  const callerGone = new AbortController();
   let commands = Promise.resolve();
   let queuedBytes = 0;
   let queuedCommands = 0;
@@ -499,11 +501,16 @@ function attachCdpSocket<Scope>(
       },
       dispatch: async (value: unknown) => {
         const request = CdpRequestSchema.parse(value);
-        const dispatching = attached.dispatch({
-          method: request.method,
-          ...(request.params ? { parameters: request.params } : {}),
-          ...(request.sessionId ? { sessionId: request.sessionId } : {}),
-        });
+        // A command is written only while its socket is open: checked as the bytes leave.
+        const dispatching = attached.dispatch(
+          {
+            method: request.method,
+            ...(request.params ? { parameters: request.params } : {}),
+            ...(request.sessionId ? { sessionId: request.sessionId } : {}),
+          },
+          undefined,
+          callerGone.signal,
+        );
         if (request.method === "Target.attachToTarget") {
           const tracked = dispatching
             .then(({ result }) => result)
@@ -542,6 +549,7 @@ function attachCdpSocket<Scope>(
   const close = (): Promise<void> => {
     if (closing) return closing;
     disconnected = true;
+    callerGone.abort(new BrowserCdpConnectionEnded("The browser connection closed."));
     poolWaiting?.abort(new BrowserCdpConnectionEnded("The browser connection ended."));
     if (expirationTimer) clearTimeout(expirationTimer);
     if (refusalTimer) clearTimeout(refusalTimer);

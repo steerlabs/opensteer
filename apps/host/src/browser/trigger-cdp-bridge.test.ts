@@ -554,6 +554,65 @@ describe("Agent CDP bridge", () => {
   });
 });
 
+it("never writes a command whose socket closed while it waited to be handed to the browser", async () => {
+  const app = Fastify();
+  applications.push(app);
+  await app.register(websocket);
+  const requestedBy = createId("user");
+  const admitted = deferred<void>();
+  const reached = deferred<void>();
+  const written: string[] = [];
+  let heldCaller: AbortSignal | undefined;
+  registerAgentCdpBridge(
+    app,
+    {
+      attachCdpForAgent: vi.fn(async () => ({
+        close: vi.fn(),
+        // As the broker does: the command waits its turn, then is written only if its caller
+        // still waits, checked as the bytes would leave.
+        dispatch: async (
+          command: { method: string },
+          _confirmed: unknown,
+          caller?: AbortSignal,
+        ) => {
+          heldCaller = caller;
+          reached.resolve();
+          await admitted.promise;
+          if (!caller?.aborted) written.push(command.method);
+          return { result: Promise.resolve({}) };
+        },
+        request: async () => ({}),
+        session: {},
+      })),
+      closeTriggerSessionsForBinding: vi.fn(async () => []),
+      openAgentSession: vi.fn(),
+    } as unknown as BrowserService,
+    {
+      authenticateExecution: vi.fn(async () => ({
+        claims: { requestedBy, runId: createId("run") },
+        lineage: null,
+      })),
+      reauthorize: vi.fn(async (scope: unknown) => scope),
+    } as unknown as RunToolTokenService,
+  );
+  const port = await listen(app);
+  const { socket, closed } = await connect(
+    `ws://127.0.0.1:${port}/internal/v1/browser-cdp/${createBrowserSessionId()}`,
+    "agent-control-token-1234567890",
+  );
+  socket.send(JSON.stringify({ id: 1, method: "Input.dispatchMouseEvent", params: {} }));
+  await reached.promise;
+  socket.close();
+  await closed;
+  // The Home has heard the socket end (its close reached the server), then the queue moves on.
+  await vi.waitFor(() => expect(heldCaller?.aborted).toBe(true));
+  admitted.resolve();
+  await vi.waitFor(() => expect(written).toEqual([]));
+  // Still nothing a moment later: the command was dropped, not delayed.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(written).toEqual([]);
+});
+
 describe("CDP bridge dispatch", () => {
   it("dispatches in arrival order and answers each command when the browser does", async () => {
     // A press its dialog blocks, then the answer that unblocks it.

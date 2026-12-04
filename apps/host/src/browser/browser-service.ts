@@ -419,12 +419,19 @@ export function standardCdpUnansweredRetry(life: AbortSignal): (error: unknown) 
   };
 }
 
-function browserCommandOutcomeUnknown(): OpensteerError {
+/**
+ * A command written to the browser whose answer did not come: it may have run. The cause says
+ * what happened, so the agent reasons from what is true: the browser went away, or it is still
+ * there and did not answer in time.
+ */
+function browserCommandOutcomeUnknown(cause: "disconnected" | "unanswered"): OpensteerError {
   return new OpensteerError({
     code: "conflict",
     reason: "outcome-unknown",
     message:
-      "The browser disconnected before confirming the action. Observe the page before trying again.",
+      cause === "disconnected"
+        ? "The browser disconnected before confirming the action. Observe the page before trying again."
+        : "The browser did not confirm the action in time. It may have run. Observe the page before trying again.",
   });
 }
 
@@ -4216,8 +4223,11 @@ export class BrowserService {
         command.surfaceId,
         durable,
       ).catch((error: unknown) => {
+        // A close written to the browser and not confirmed may have closed the page: said so,
+        // never as a change of the tab list.
         if (
           error instanceof OpensteerError &&
+          error.reason !== "outcome-unknown" &&
           (error.code === "conflict" || error.code === "not_found")
         )
           throw new OpensteerError({
@@ -7257,6 +7267,8 @@ export class BrowserService {
     dispatch(
       command: BrowserCdpRequest["command"],
       confirmed?: ConfirmedCdpDispatch,
+      /** The caller's own end: a command still queued when it ends is never written. */
+      caller?: AbortSignal,
     ): Promise<{ readonly result: Promise<unknown> }>;
     request(command: BrowserCdpRequest["command"]): Promise<unknown>;
   }> {
@@ -7332,6 +7344,8 @@ export class BrowserService {
     dispatch(
       command: BrowserCdpRequest["command"],
       confirmed?: ConfirmedCdpDispatch,
+      /** The caller's own end: a command still queued when it ends is never written. */
+      caller?: AbortSignal,
     ): Promise<{ readonly result: Promise<unknown> }>;
     request(command: BrowserCdpRequest["command"]): Promise<unknown>;
   }> {
@@ -7731,6 +7745,8 @@ export class BrowserService {
     const dispatch = async (
       requested: BrowserCdpRequest["command"],
       confirmed?: ConfirmedCdpDispatch,
+      /** The caller's own end (its socket closed): checked as the bytes leave, never after. */
+      caller?: AbortSignal,
     ): Promise<{ readonly result: Promise<unknown> }> => {
       // Refused before any effect, whatever runtime the browser runs: neither the clipboard nor
       // a browser permission is in any grant. The runtime's router refuses the same commands.
@@ -7993,7 +8009,10 @@ export class BrowserService {
                   requestId: globalThis.crypto.randomUUID(),
                   type: "cdp.command",
                 },
-                confirmed?.signal,
+                // Either end stops the write: a confirmed dispatch's own bound, and its caller's.
+                confirmed?.signal && caller
+                  ? AbortSignal.any([confirmed.signal, caller])
+                  : (confirmed?.signal ?? caller),
                 browserSend
                   ? {
                       recheck: async () => {
@@ -12164,16 +12183,21 @@ export class HostedBrowserBroker {
       );
     }
     return new Promise<BrowserCdpResponse>((resolve, reject) => {
+      // Unanswered in time. Once written the command may have run, so its outcome is unknown and
+      // nothing above retries it; before the write it is the time-out it always was.
       const timeout = parsed.replyBudget
         ? undefined
         : setTimeout(() => {
             this.#pendingCdpRequests.delete(parsed.requestId);
+            pending.removeAbort();
             reject(
-              new OpensteerError({
-                code: "timeout",
-                message: "Browser Runtime did not answer the CDP request in time.",
-                retryable: true,
-              }),
+              pending.submitted
+                ? browserCommandOutcomeUnknown("unanswered")
+                : new OpensteerError({
+                    code: "timeout",
+                    message: "Browser Runtime did not answer the CDP request in time.",
+                    retryable: true,
+                  }),
             );
           }, agentRequestTimeoutMs);
       timeout?.unref();
@@ -12332,7 +12356,7 @@ export class HostedBrowserBroker {
     for (const pending of this.#pendingCdpRequests.values()) {
       clearTimeout(pending.timeout);
       pending.removeAbort();
-      pending.reject(browserCommandOutcomeUnknown());
+      pending.reject(browserCommandOutcomeUnknown("disconnected"));
     }
     this.#pendingCdpRequests.clear();
     for (const pending of this.#pendingStateImports.values()) {
@@ -14477,9 +14501,10 @@ export class HostedBrowserBroker {
       for (const pending of this.#pendingCdpRequests.values()) {
         clearTimeout(pending.timeout);
         pending.removeAbort();
+        // Written: it may have run, so its outcome is unknown, whatever its time-out.
         pending.reject(
-          pending.submitted && pending.timeout === undefined
-            ? browserCommandOutcomeUnknown()
+          pending.submitted
+            ? browserCommandOutcomeUnknown("disconnected")
             : new OpensteerError({ code: "conflict", message: "Browser Runtime disconnected." }),
         );
       }

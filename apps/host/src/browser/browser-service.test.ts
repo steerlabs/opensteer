@@ -1254,6 +1254,136 @@ describe("BrowserService", () => {
     second.close();
   });
 
+  describe("a command already written to the browser", () => {
+    const written = async (options: { readonly cdpReplyBudget?: true } = {}) => {
+      const keys = generateKeyPairSync("ed25519");
+      const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
+        targetedStreaming: true,
+        ...options,
+      });
+      const ownerId = createId("user");
+      const repository = new MemoryBrowserRepository(ownerId);
+      const profile = await repository.createBrowserProfile({ ownerId, name: "Written" });
+      const service = freshService({ keys, runtime, repository });
+      const opened = await service.start({ ownerId, profileId: profile.id });
+      const agent = await service.attachCdpForAgent(
+        { ownerId, sessionId: opened.session.id, agentBindingId: "written-agent" },
+        () => {},
+      );
+      return { runtime, service, ownerId, sessionId: opened.session.id, agent };
+    };
+
+    it("is unknown, never a time-out to retry, when its answer does not come", async () => {
+      const w = await written();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const action = w.agent.request({
+          method: "Input.dispatchMouseEvent",
+          parameters: { type: "mousePressed", x: 1, y: 1 },
+        });
+        const settled = action.then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        // It left for the browser: from here it may have run.
+        await w.runtime.nextCommand();
+        await vi.advanceTimersByTimeAsync(15_000);
+        const error = await settled;
+        // Still connected: it says what happened, not a disconnect.
+        expect(error).toMatchObject({
+          reason: "outcome-unknown",
+          message:
+            "The browser did not confirm the action in time. It may have run. Observe the page before trying again.",
+        });
+        expect(error).not.toMatchObject({ retryable: true });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("is unknown, whatever its time-out, when its browser session ends before the answer", async () => {
+      const w = await written();
+      const action = w.agent.request({
+        method: "Input.dispatchMouseEvent",
+        parameters: { type: "mousePressed", x: 1, y: 1 },
+      });
+      const settled = action.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await w.runtime.nextCommand();
+      await w.service.stop(w.ownerId, w.sessionId);
+      expect(await settled).toMatchObject({ reason: "outcome-unknown" });
+    });
+
+    it("tells a person whose tab close the browser did not confirm that it may have closed, not that the tabs changed", async () => {
+      const w = await written();
+      w.runtime.publishTabs({
+        inventoryRevision: 7,
+        surfaces: [{ active: true, id: "page-1", title: "One", url: "about:blank" }],
+      });
+      await vi.waitFor(() =>
+        expect(w.service.pageInventory(w.sessionId)?.records.has("page-1")).toBe(true),
+      );
+      const revision = w.service.pageInventory(w.sessionId)!.inventoryRevision;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const closing = w.service
+          .closeTab(w.ownerId, {
+            type: "browser.tab.close",
+            sessionId: w.sessionId,
+            surfaceId: BrowserSurfaceIdSchema.parse("page-1"),
+            inventoryRevision: revision,
+            idempotencyKey: randomUUID(),
+          })
+          .then(
+            () => undefined,
+            (error: unknown) => error,
+          );
+        // The close left for the browser, which does not answer.
+        await vi.waitFor(() =>
+          expect(
+            w.runtime
+              .receivedCommands()
+              .some(
+                (command) =>
+                  command.type === "cdp.command" &&
+                  (command.command as { method?: string } | undefined)?.method ===
+                    browserHostMethods.closeTab,
+              ),
+          ).toBe(true),
+        );
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(await closing).toMatchObject({ reason: "outcome-unknown" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("is never written once its caller has gone, even when its dispatch has a bound of its own", async () => {
+      // A browser that runs confirmed dispatches, so only the caller's end can stop this one.
+      const w = await written({ cdpReplyBudget: true });
+      const before = w.runtime.receivedCommands().length;
+      const gone = new AbortController();
+      gone.abort(new Error("The caller's socket closed."));
+      const own = new AbortController();
+      await expect(
+        w.agent.dispatch(
+          { method: "Input.dispatchMouseEvent", parameters: { type: "mousePressed", x: 1, y: 1 } },
+          { maxBytes: 1_000_000, maxDepth: 32, maxEntries: 10_000, signal: own.signal },
+          gone.signal,
+        ),
+      ).rejects.toThrow();
+      // A write happens before the dispatch settles: none happened.
+      expect(
+        w.runtime
+          .receivedCommands()
+          .slice(before)
+          .filter((command) => command.type === "cdp.command"),
+      ).toEqual([]);
+    });
+  });
+
   it.each(["Runtime.evaluate", "Input.dispatchMouseEvent"])(
     "ignores an agent %s during a pending person navigation",
     async (method) => {
