@@ -1,3 +1,5 @@
+import type { HostClient } from "@opensteer/client/host";
+import { AppIdSchema, type TabId } from "@opensteer/core";
 import {
   appContentHeight,
   appFrameReady,
@@ -10,7 +12,19 @@ import {
   appFrameScheme,
   type AppTheme,
 } from "@opensteer/shared/appFrame";
-import { useEffect, useRef, useState } from "react";
+import {
+  appBridgeMockRpcEventType,
+  appBridgeMockRpcResultType,
+  appFrameErrorReport,
+  appUiActionRequest,
+  type AppUiAction,
+} from "@opensteer/shared/appSdk";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { composerDraftKeyFor, composerDrafts, homeDraftId } from "../composer-drafts.js";
+import {
+  currentAppFrameThemeTokens,
+  subscribeAppFrameThemeTokens,
+} from "../theme/ui-theme-controller.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { noteAppPress, openAppLink, openAppOutside, type AppLinkPlaces } from "./app-links.js";
 
@@ -103,7 +117,11 @@ export function useAppLinkPlaces(inWorkspace = true): { readonly current: AppLin
 }
 
 export function AppFrame({
+  appId,
   fill = false,
+  hostClient = null,
+  onRuntimeError,
+  recovery,
   retry,
   reopen,
   theme,
@@ -111,7 +129,12 @@ export function AppFrame({
   url,
   workspaceLinks = true,
 }: {
+  readonly appId?: string;
   readonly fill?: boolean;
+  readonly hostClient?: HostClient | null;
+  readonly onRuntimeError?: (message: string) => void;
+  /** Optional recovery controls (e.g. Reset to default Home) shown on load or runtime error. */
+  readonly recovery?: ReactNode;
   /**
    * False where the workspace cannot show the tab a link would open (a dialog
    * over Settings, which fills the window): links go to the person's browser.
@@ -129,13 +152,33 @@ export function AppFrame({
   const ready = useRef(false);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const origin = isAppOriginUrl(url) ? new URL(url).origin : "null";
   const linkPlaces = useAppLinkPlaces(workspaceLinks);
-  const sendTheme = () =>
+  const workspace = useOptionalWorkspace();
+  const contextRef = useRef({
+    appId,
+    hostClient,
+    workspace: workspaceLinks ? workspace : null,
+    onRuntimeError,
+  });
+  contextRef.current = {
+    appId,
+    hostClient,
+    workspace: workspaceLinks ? workspace : null,
+    onRuntimeError,
+  };
+  const sendTheme = () => {
+    const tokens = currentAppFrameThemeTokens();
     frame.current?.contentWindow?.postMessage(
-      { type: "opensteer-app:theme", theme },
+      {
+        type: "opensteer-app:theme",
+        theme,
+        ...(tokens ? { tokens } : {}),
+      },
       origin === "null" ? "*" : origin,
     );
+  };
   // Each document the frame loads gets its own port when it says it is ready, kept for the
   // frame's life so a re-run listener never strands the port a document already holds.
   const ports = useRef<MessagePort[]>([]);
@@ -146,11 +189,86 @@ export function AppFrame({
     [],
   );
   useEffect(() => {
+    const handleUiAction = (action: AppUiAction) => {
+      const { hostClient: client, workspace: ws } = contextRef.current;
+      if (!ws) return;
+      if (action.action === "navigate") {
+        const target = action.target;
+        if ("taskId" in target) {
+          ws.nav.openConversation(ws.nav.threadPath(target.taskId));
+        } else if ("tabId" in target) {
+          ws.nav.showPlace({ kind: "tab", tabId: target.tabId as TabId });
+        } else if ("appId" in target) {
+          const parsedAppId = AppIdSchema.safeParse(target.appId);
+          if (!parsedAppId.success || !client) return;
+          for (const tab of client.getSnapshot().tabs.rows.values()) {
+            if (tab.kind === "app" && tab.appId === parsedAppId.data) {
+              ws.nav.showPlace({ kind: "tab", tabId: tab.tabId });
+              return;
+            }
+          }
+          const show = ws.nav.beginPlaceOperation();
+          void client
+            .openTab({ kind: "app", appId: parsedAppId.data })
+            .then((tab) => show({ kind: "tab", tabId: tab.tabId }))
+            .catch(() => undefined);
+        } else if ("path" in target && target.path === "/") {
+          ws.nav.openConversation("/");
+        }
+        return;
+      }
+      if (action.action === "open-request") {
+        if (!client) return;
+        const found = client
+          .getSnapshot()
+          .waitingRequests.find((item) => item.request.id === action.requestId);
+        const threadId =
+          found?.presentation?.threadId ?? found?.request.originatingThreadId ?? null;
+        if (threadId) {
+          ws.nav.openConversation(ws.nav.threadPath(threadId), {
+            focusRequest: action.requestId,
+          });
+        }
+        return;
+      }
+      if (action.action === "draft-message") {
+        if (!client) return;
+        const snapshot = client.getSnapshot();
+        const key = composerDraftKeyFor(
+          snapshot.deploymentId,
+          snapshot.user?.id ?? null,
+          action.taskId
+            ? { kind: "thread", threadId: action.taskId }
+            : { kind: "task", draftId: homeDraftId },
+        );
+        if (key && action.text.trim()) {
+          void composerDrafts.handBack(key, {
+            edit: (existing) => (existing.trim() ? `${existing}\n\n${action.text}` : action.text),
+          });
+        }
+        if (action.taskId) {
+          ws.nav.openConversation(ws.nav.threadPath(action.taskId));
+        } else {
+          const folderQuery = action.folder ? `&folder=${encodeURIComponent(action.folder)}` : "";
+          ws.nav.openConversation(`/?compose=1${folderQuery}`);
+        }
+      }
+    };
+    let lastPressAt = 0;
     const givePort = (target: Window) => {
       const channel = new MessageChannel();
       channel.port1.onmessage = (event: MessageEvent) => {
         if (appPressReport(event.data)) {
+          lastPressAt = Date.now();
           noteAppPress(frame.current);
+          return;
+        }
+        const uiAction = appUiActionRequest(event.data);
+        if (uiAction !== null) {
+          // Defense-in-depth: require a recent trusted press reported on this shielded port.
+          if (Date.now() - lastPressAt > 2_000) return;
+          lastPressAt = 0;
+          handleUiAction(uiAction);
           return;
         }
         const link = appLinkRequest(event.data);
@@ -172,7 +290,57 @@ export function AppFrame({
         ready.current = true;
         setLoaded(true);
         setFailed(false);
+        setRuntimeError(null);
         givePort(target);
+        sendTheme();
+        return;
+      }
+      const reportedError = appFrameErrorReport(event.data);
+      if (reportedError !== null) {
+        setRuntimeError(reportedError);
+        contextRef.current.onRuntimeError?.(reportedError);
+        return;
+      }
+      if (
+        event.data &&
+        typeof event.data === "object" &&
+        (event.data as { type?: unknown }).type === appBridgeMockRpcEventType
+      ) {
+        const { hostClient: client, appId: id } = contextRef.current;
+        const parsedId = id ? AppIdSchema.safeParse(id) : null;
+        if (!client?.handleAppBridgeMock || !parsedId?.success) return;
+        const req = event.data as {
+          id?: number;
+          kind?: "info" | "rpc";
+          payload?: Record<string, unknown>;
+        };
+        if (typeof req.id !== "number" || (req.kind !== "info" && req.kind !== "rpc")) return;
+        const replyTarget = origin === "null" ? "*" : origin;
+        void client.handleAppBridgeMock(parsedId.data, req.kind, req.payload ?? {}).then(
+          (result) => {
+            target.postMessage(
+              { type: appBridgeMockRpcResultType, id: req.id, ok: true, result },
+              replyTarget,
+            );
+          },
+          (err: unknown) => {
+            const errObj = err as { code?: string; reason?: string; message?: string } | null;
+            target.postMessage(
+              {
+                type: appBridgeMockRpcResultType,
+                id: req.id,
+                ok: false,
+                error: {
+                  code: errObj?.code ?? "error",
+                  ...(errObj?.reason ? { reason: errObj.reason } : {}),
+                  message: errObj?.message ?? "Request failed",
+                },
+              },
+              replyTarget,
+            );
+          },
+        );
+        return;
       }
       const height = appContentHeight(event.data);
       if (height !== null && !fill) setHeight(height);
@@ -180,7 +348,10 @@ export function AppFrame({
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
   }, [fill, url, origin]);
-  useEffect(sendTheme, [theme]);
+  useEffect(() => {
+    sendTheme();
+    return subscribeAppFrameThemeTokens(sendTheme);
+  }, [theme, origin]);
   const parsed = new URL(url);
   const src =
     origin === "null" && globalThis.location?.protocol === "app:"
@@ -188,6 +359,31 @@ export function AppFrame({
       : url;
   return (
     <div className={fill ? "app-frame app-frame--fill" : "app-frame"}>
+      {runtimeError && !failed ? (
+        <div className="app-frame__error-strip" role="alert">
+          <span className="app-frame__error-text">App error: {runtimeError}</span>
+          <span className="app-frame__error-actions">
+            <button
+              className="btn btn--small"
+              onClick={() => {
+                setRuntimeError(null);
+                retry();
+              }}
+              type="button"
+            >
+              Reload
+            </button>
+            {recovery}
+            <button
+              className="btn btn--ghost btn--small"
+              onClick={() => setRuntimeError(null)}
+              type="button"
+            >
+              Dismiss
+            </button>
+          </span>
+        </div>
+      ) : null}
       {failed ? (
         <AppLoadFailure
           fill={fill}

@@ -127,8 +127,9 @@ import { cacheRunPlugins } from "../skills/plugin-cache.js";
 import { resolveSkillPlan } from "../skills/skill-plan.js";
 import { type AgentHomeSkills, discoverAgentHomeSkills } from "../skills/agent-home-skills.js";
 import {
-  type AgentHomeSettingsRead,
-  readAgentHomeSettings,
+  type AgentHomeSettingsSnapshot,
+  readAgentHomeSettingsSnapshot,
+  setAgentHomeTheme,
   watchAgentHomeSettings,
 } from "../settings/agent-home-settings.js";
 import { syncMemoryPassPrompts } from "../settings/memory-pass-prompts.js";
@@ -634,7 +635,7 @@ export class RunnerRuntime {
     await this.#skillObserver?.(bindingGeneration, scan).catch(() => undefined);
     return scan;
   }
-  #settingsObserver: ((read: AgentHomeSettingsRead) => Promise<void>) | undefined;
+  #settingsObserver: ((snapshot: AgentHomeSettingsSnapshot) => Promise<void>) | undefined;
   #settingsHome: string | undefined;
   #stopSettingsWatch: (() => void) | undefined;
   #settingsReports: Promise<void> = Promise.resolve();
@@ -668,7 +669,7 @@ export class RunnerRuntime {
    * Resolves once the first read is reported.
    */
   async observeAgentHomeSettings(
-    observer: ((read: AgentHomeSettingsRead) => Promise<void>) | undefined,
+    observer: ((snapshot: AgentHomeSettingsSnapshot) => Promise<void>) | undefined,
     home?: { readonly agentHome: ComputerFolder; readonly signal: AbortSignal },
   ): Promise<void> {
     this.#settingsObserver = observer;
@@ -726,9 +727,24 @@ export class RunnerRuntime {
       const home = this.#settingsHome;
       const observer = this.#settingsObserver;
       if (!home || !observer) return;
-      await observer(await readAgentHomeSettings(home)).catch(() => undefined);
+      await observer(await readAgentHomeSettingsSnapshot(home)).catch(() => undefined);
     });
     return this.#settingsReports;
+  }
+
+  /** Atomically updates `"theme"` in `<Agent home>/settings.json` and reports the refreshed state. */
+  async setUiTheme(
+    agentHome: ComputerFolder,
+    theme: import("@opensteer/core").UiThemeId | null,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const workspace = await this.#agentHome.prepare({
+      agentHome,
+      personalContext: false,
+      signal,
+    });
+    await setAgentHomeTheme(workspace.path, theme);
+    await this.#readAgentHomeSettings(workspace.path);
   }
 
   readonly #watchSupervisor: Pick<
@@ -1105,13 +1121,18 @@ export class RunnerRuntime {
     context: { readonly personalContext: boolean; readonly providerSessionId: string },
     workspace: AgentHomeWorkspace,
   ): Promise<RunFolders> {
-    if (context.personalContext)
+    if (context.personalContext) {
+      const workingDirectory = workspace.workingDirectory ?? workspace.path;
       return {
-        workingDirectory: workspace.path,
-        writableRoots: [workspace.path],
-        fileRoot: workspace.path,
+        workingDirectory,
+        writableRoots:
+          workingDirectory !== workspace.path
+            ? [workingDirectory, workspace.path]
+            : [workspace.path],
+        fileRoot: workingDirectory,
         agentHome: workspace.path,
       };
+    }
     // Shared Messaging must not trigger native discovery of the owner's home instructions.
     const workingDirectory = join(
       await (this.#messagingWorkRoot ??= mkdtemp(join(tmpdir(), "opensteer-messaging-"))),
@@ -1147,6 +1168,10 @@ export class RunnerRuntime {
       return Promise.reject(new RunFileError("This engine or machine cannot receive files."));
     const cache = this.#attachmentCache;
     const fileRoot = active.folders.fileRoot;
+    const extraRoots =
+      active.folders.agentHome && active.folders.agentHome !== fileRoot
+        ? [active.folders.agentHome]
+        : [];
     const lifetime = new AbortController();
     const linked = AbortSignal.any([
       signal,
@@ -1157,7 +1182,7 @@ export class RunnerRuntime {
     const task = (async () => {
       const directory = await cache.directory(context.threadId);
       linked.throwIfAborted();
-      return await work({ roots: [fileRoot, directory], directory, signal: linked });
+      return await work({ roots: [fileRoot, ...extraRoots, directory], directory, signal: linked });
     })();
     active.fileTasks.add(task);
     void task
@@ -3733,6 +3758,7 @@ export class RunnerRuntime {
       });
       workspace = await this.#agentHome.prepare({
         agentHome: command.agentHome,
+        ...(command.folder ? { taskFolder: command.folder } : {}),
         personalContext: context.personalContext,
         signal: active.abort.signal,
       });

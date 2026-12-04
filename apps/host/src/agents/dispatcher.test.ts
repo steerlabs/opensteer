@@ -1415,6 +1415,90 @@ describe("HostCommandDispatcher run planning", () => {
       }
     }
   });
+
+  it("refuses custom thread folders when the Runner lacks thread-folders-v1", async () => {
+    const computerId = createId("runner");
+    const environmentId = createId("environment");
+    const harnessInstanceId = createId("harnessInstance");
+    const requestedBy = createId("user");
+    const runId = createId("run");
+    const threadId = createId("thread");
+    const dispatcher = new HostCommandDispatcher({
+      executionLeaseMs: 90_000,
+      attachmentRunTokens: { issue: () => "attachment-token" } as never,
+      attachments: { listForRun: async () => [] },
+      requestResponseVault: {} as never,
+      runToolTokens: { lifetimeSeconds: 120, issue: () => "agent-token" } as never,
+      browser: {} as never,
+      egress: {} as never,
+      pluginVersions: async () => [],
+      pluginsTokens: {} as never,
+      publicUrl: new URL("https://host.example"),
+      runners: {
+        identityForEnvironment: () => ({
+          bootId: "boot-old",
+          connectionGeneration: 1,
+          capabilities: [
+            "agent-tools-plan-v1",
+            "assignments-v1",
+            "execution-plane-v2",
+            "native-session-continuation-v1",
+            "thread-state-v1",
+          ],
+          name: "Older computer",
+          runnerId: computerId,
+          modules: { agents: {} },
+        }),
+      } as never,
+      store: {
+        getHarnessInstance: async () => ({
+          config: {},
+          driverKind: "codex",
+          enabled: true,
+          environmentId,
+          id: harnessInstanceId,
+          name: "Codex",
+          sourceId: "openai",
+          runtimeRevision: 1,
+          stateKind: "ambient",
+        }),
+        loadRunDispatchContext: async () => ({
+          agentHome: { computerId, path: "/tmp/dispatcher" },
+          run: {
+            accessMode: "full",
+            environmentId,
+            harnessInstanceId,
+            id: runId,
+            requestedBy,
+          },
+          thread: { id: threadId, purpose: "task", folder: "taxes-2026" },
+        }),
+      } as never,
+      triggerControlTokens: {} as never,
+      triggers: {} as never,
+    });
+    await expect(
+      dispatcher.dispatch(
+        {
+          attempts: 1,
+          createdAt: new Date(),
+          dispatcherId: "test",
+          environmentId,
+          id: createId("command"),
+          idempotencyKey: "folder-compat-check",
+          lastError: null,
+          payload: { runId, threadId, type: "run.execute" },
+          requestedBy,
+          runId,
+          status: "dispatched",
+          threadId,
+          type: "run.execute",
+          updatedAt: new Date(),
+        } as unknown as CommandRow,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/Update this Runner to run tasks in a custom folder/iu);
+  });
 });
 function steerDispatcher(input: {
   readonly refuseSteer: OpensteerStore["refuseSteer"];

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   backgroundModelWants,
   excludedBackgroundAccounts,
+  taskTitleInstructionsFrom,
   type EnvironmentId,
   type ResolvedModelCandidate,
   type ThreadId,
@@ -171,6 +172,7 @@ export class ThreadNaming {
           return { failure: "account-changed" as const };
         deadline ??= Date.now() + 120_000;
         const expiresAt = Math.min(deadline, Date.now() + 60_000);
+        const customInstructions = taskTitleInstructionsFrom(settings);
         const result = await runners
           .backgroundText(
             {
@@ -180,7 +182,10 @@ export class ThreadNaming {
               harnessInstanceId: candidate.harnessInstanceId,
               harnessRevision: candidate.harnessRevision,
               modelSelection: candidate.runModelSelection,
-              prompt: threadTitlePrompt(input.request, { icon: input.icon }),
+              prompt: threadTitlePrompt(input.request, {
+                icon: input.icon,
+                ...(customInstructions ? { instructions: customInstructions } : {}),
+              }),
               deadline: new Date(expiresAt).toISOString(),
             },
             this.#shutdown.signal,

@@ -9,7 +9,13 @@ import {
   opensteerAgentSkillsFor,
   platformGuideForRun,
 } from "@opensteer/agent-tools";
-import type { AgentGrant, ThreadAccessMode, TaskPurpose } from "@opensteer/core";
+import {
+  uiThemeErrorText,
+  type AgentGrant,
+  type TaskPurpose,
+  type ThreadAccessMode,
+  type UiThemeError,
+} from "@opensteer/core";
 import {
   agentHomeSettingsErrorText,
   type AgentHomeSettingsError,
@@ -27,6 +33,8 @@ export function agentToolsPlanForRun(input: {
   readonly personalContext?: boolean;
   /** Why settings.json in Agent home is invalid, for the agent that can fix it. */
   readonly settingsError?: AgentHomeSettingsError | undefined;
+  /** Why the active theme file in Agent home is invalid, for the agent that can fix it. */
+  readonly themeError?: UiThemeError | undefined;
   /** The grant of the connection whose lineage this Run is in. */
   readonly grant?: AgentGrant;
 }): RunAgentToolsPlan {
@@ -53,6 +61,9 @@ export function agentToolsPlanForRun(input: {
     (input.voiceCall ? `\n\n${voiceGuide}` : "") +
     (input.settingsError
       ? `\n\nsettings.json is invalid, so background models still use its last valid version: ${agentHomeSettingsErrorText(input.settingsError)}`
+      : "") +
+    (input.themeError
+      ? `\n\nActive UI theme is invalid, so Opensteer kept the default theme: ${uiThemeErrorText(input.themeError)}`
       : "");
   const skills = [
     ...opensteerAgentSkillsFor({

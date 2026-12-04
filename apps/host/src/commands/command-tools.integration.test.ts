@@ -1368,6 +1368,41 @@ const doorRoutes = new Map<string, DoorRoute>([
     { kind: "not a Home command", why: "signing in or out: the person’s own session" },
   ],
   [
+    "POST /v1/rpc/apps.api.grant",
+    {
+      kind: "not a Home command",
+      why: "a person-only trust approval granting a specific app version access to the Opensteer App API; never exposed to agents",
+    },
+  ],
+  [
+    "POST /v1/rpc/apps.api.revoke",
+    {
+      kind: "not a Home command",
+      why: "a person-only trust revocation removing an app’s Opensteer App API access; never exposed to agents",
+    },
+  ],
+  [
+    "POST /v1/rpc/apps.rollback",
+    {
+      kind: "not a Home command",
+      why: "a person-only app version rollback from the Apps screen; never exposed to agents",
+    },
+  ],
+  [
+    "POST /v1/rpc/apps.surface.bind",
+    {
+      kind: "not a Home command",
+      why: "a person-only shell preference binding an approved app to the Home or Sidebar surface; never exposed to agents",
+    },
+  ],
+  [
+    "POST /v1/rpc/apps.surface.reset",
+    {
+      kind: "not a Home command",
+      why: "a person-only shell preference resetting the Home or Sidebar surface to stock; never exposed to agents",
+    },
+  ],
+  [
     "POST /v1/rpc/apps.view",
     { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
   ],
@@ -1426,6 +1461,13 @@ const doorRoutes = new Map<string, DoorRoute>([
   [
     "POST /v1/rpc/thread.messages.list",
     { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
+  ],
+  [
+    "POST /v1/rpc/ui.theme.set",
+    {
+      kind: "not a Home command",
+      why: "a person-only UI theme selection and raw CSS approval from Settings; never exposed to agents",
+    },
   ],
   [
     "POST /v1/rpc/attachment.upload",

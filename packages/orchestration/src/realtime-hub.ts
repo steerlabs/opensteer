@@ -25,6 +25,8 @@ export class RealtimeHub {
   readonly #connections = new Set<Connection>();
   readonly #observers = new Set<(notice: HostToClientMessage) => void>();
   readonly #scopeObservers = new Set<{ scopes: readonly string[]; wake: () => void }>();
+  readonly #resourceObservers = new Set<(kinds: ReadonlySet<PersonalResourceKind>) => void>();
+  readonly #sessionClosedObservers = new Set<(sessionId: AuthSessionId) => void>();
   readonly #reads = new Set<{ readonly scopes: readonly string[]; invalid: boolean }>();
   readonly #suspended = new Map<
     ReadonlySet<string>,
@@ -41,6 +43,16 @@ export class RealtimeHub {
     const listener = { scopes, wake };
     this.#scopeObservers.add(listener);
     return () => this.#scopeObservers.delete(listener);
+  }
+
+  observeResources(listener: (kinds: ReadonlySet<PersonalResourceKind>) => void): () => void {
+    this.#resourceObservers.add(listener);
+    return () => this.#resourceObservers.delete(listener);
+  }
+
+  onSessionClosed(listener: (sessionId: AuthSessionId) => void): () => void {
+    this.#sessionClosedObservers.add(listener);
+    return () => this.#sessionClosedObservers.delete(listener);
   }
 
   registerConnection(connection: Connection): () => void {
@@ -76,6 +88,7 @@ export class RealtimeHub {
 
   resourcesChanged(kinds: ReadonlySet<PersonalResourceKind>): void {
     for (const { sync } of this.#connections) sync.resourcesChanged(kinds);
+    for (const observer of this.#resourceObservers) observer(kinds);
   }
 
   guardRead(scopes: readonly string[]) {
@@ -117,6 +130,7 @@ export class RealtimeHub {
     for (const connection of this.#connections) {
       if (connection.sessionId === sessionId) this.#closeConnection(connection, "Session ended");
     }
+    for (const observer of this.#sessionClosedObservers) observer(sessionId);
   }
 
   closeUser(userId: UserId): void {

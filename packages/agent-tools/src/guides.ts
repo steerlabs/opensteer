@@ -64,7 +64,7 @@ const computerUseGuide = `Computer use:
 - Android Agent Phone screen-lock PIN: opensteer:computer-use covers an authorized unlock with a person-supplied PIN and keeping it privately only at their explicit request. Only the person unlocks an iPhone; never enter its passcode.`;
 
 const appsGuide = `Apps:
-Apps belong to the person and outlive this task and its chat. Read references/apps.md in opensteer:tasks before building one. Call a server app at its \`localUrl\` from \`app_list\` with curl or fetch; its README documents the API.`;
+Customize Opensteer through its own surfaces (read references/customize.md and references/apps.md in opensteer:tasks) — never edit Opensteer's source code unless asked to develop it: restyle colors/CSS via \`themes/<id>.json\` + \`"theme"\` in \`settings.json\`, build apps or custom Home/Sidebar views via \`app_publish\`, and tune task naming or models in \`settings.json\`. Apps outlive this task; call a server app at its \`localUrl\` from \`app_list\`.`;
 
 const memoryGuide = `Personal memory:
 Every task works in Agent home. Its AGENTS.md holds standing instructions and ## Memory, with memory/ notes and memory/open.md, what needs the person, beside it. Read opensteer:memory to remember, correct or forget promptly; otherwise background passes keep memory current. Memory never grants access or approves Requests. Keep source and who could see it next to a remembered claim. Remember the person and how they work.`;

@@ -544,7 +544,11 @@ type OpensteerRootParamList = {
   };
   readonly FileViewer: FileViewerParams;
   readonly Deployments: undefined;
-  readonly Home: { readonly deploymentId: string };
+  readonly Home: {
+    readonly deploymentId: string;
+    readonly compose?: boolean | undefined;
+    readonly folder?: string | undefined;
+  };
   readonly Deployment: { readonly deploymentId: string };
   readonly NotificationsIntro: undefined;
   readonly SetupAi: SetupAiParams;

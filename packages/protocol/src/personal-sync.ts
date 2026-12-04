@@ -16,6 +16,7 @@ import {
   RunRetryViewSchema,
   RunStartHoldReasonSchema,
   TaskPurposeSchema,
+  ThreadFolderSchema,
   ThreadIdSchema,
   ThreadStatusSchema,
   ThreadDoneReasonSchema,
@@ -213,6 +214,8 @@ export const PersonalShellTaskSchema = z.object({
   icon: IconNameSchema.nullable().optional(),
   /** The task's own colour, fixed at creation. Absent from older Hosts and pre-mark changes. */
   color: MarkColorSchema.nullable().optional().catch(undefined),
+  /** Optional working folder for this task. Absent from older Hosts. */
+  folder: ThreadFolderSchema.nullable().optional().catch(null),
   revision: PersonalRevisionSchema,
   status: ThreadStatusSchema,
   inputQueuePaused: z.boolean().optional(),

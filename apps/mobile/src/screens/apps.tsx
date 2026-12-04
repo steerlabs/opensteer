@@ -6,7 +6,12 @@ import {
 } from "@opensteer/client/host";
 import type { AppAction, AppsList } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
-import { useAppsList, useHostSelector } from "@opensteer/client/react";
+import {
+  useAppsList,
+  useHostSelector,
+  useUiSurfaces,
+  type UiSurfacesHook,
+} from "@opensteer/client/react";
 import type { App } from "@opensteer/core";
 import {
   StackActions,
@@ -73,6 +78,7 @@ function AppsForReader(props: {
   const insets = useListContentInsets(space[32]);
   // Read while in view only: a change elsewhere rereads nothing until the screen is back.
   const { list, state } = useAppsList(hostClient, focused && foreground);
+  const surfaces = useUiSurfaces(hostClient, focused && foreground);
   const navigation = useNavigation();
   const openThread = useCallback(
     (threadId: string) =>
@@ -146,6 +152,7 @@ function AppsForReader(props: {
             onOpenTab={openTab}
             onOpenThread={openThread}
             pending={state.pending.has(item.appId)}
+            surfaces={surfaces}
           />
         )}
       />
@@ -159,6 +166,9 @@ const doneWords: Record<AppAction, string> = {
   stop: "stopped",
   delete: "deleted",
   open: "opened",
+  "grant-api": "updated",
+  "revoke-api": "updated",
+  rollback: "rolled back",
 };
 
 /**
@@ -195,8 +205,9 @@ const AppRow = memo(function AppRow(props: {
   readonly onOpenTab: (tabId: Parameters<typeof tabRoute>[1]) => void;
   readonly onOpenThread: (threadId: string) => void;
   readonly pending: boolean;
+  readonly surfaces: UiSurfacesHook;
 }): ReactNode {
-  const { app, hostClient, list } = props;
+  const { app, hostClient, list, surfaces } = props;
   const busy = props.pending;
   const [naming, setNaming] = useState<string | null>(null);
   const selectComputer = useCallback(
@@ -213,9 +224,25 @@ const AppRow = memo(function AppRow(props: {
   // The chat that made this app, by its title.
   const madeIn = useHostSelector(hostClient, selectMadeIn);
   const server = app.kind === "server";
+  const grant = app.apiGrant ?? { access: "none" as const, approvedVersion: null, stale: false };
+  const isHomeSurface = surfaces.surfaces.some(
+    (binding) => binding.slot === "home" && binding.appId === app.appId,
+  );
+  const apiDetail =
+    !server && surfaces.available
+      ? grant.stale
+        ? "API approval needed"
+        : grant.access === "read-write"
+          ? "API: Read & work"
+          : grant.access === "read"
+            ? "API: Read"
+            : null
+      : null;
   const detail = [
     server ? "Server" : "HTML",
     server ? stateWords[app.state] : null,
+    apiDetail,
+    isHomeSurface ? "Home" : null,
     computer,
   ].filter((part): part is string => part !== null);
   const rename = (name: string) => {
@@ -262,6 +289,58 @@ const AppRow = memo(function AppRow(props: {
           disabledReason={busy ? "Wait for the last change to finish." : null}
           options={[
             [{ icon: "pencil", id: "rename", label: "Rename", onPress: () => setNaming(app.name) }],
+            ...(!server && surfaces.available
+              ? [
+                  [
+                    {
+                      icon: "lock" as const,
+                      id: "api-off",
+                      label: "API access: Off",
+                      selected: grant.access === "none",
+                      onPress: () => void list.revokeApiAccess(app.appId),
+                    },
+                    {
+                      icon: "lock" as const,
+                      id: "api-read",
+                      label: "API access: Read (data may leave app)",
+                      selected: grant.access === "read",
+                      onPress: () => void list.grantApiAccess(app.appId, app.version, "read"),
+                    },
+                    {
+                      icon: "lock" as const,
+                      id: "api-read-write",
+                      label: "API access: Read & work",
+                      selected: grant.access === "read-write",
+                      onPress: () => void list.grantApiAccess(app.appId, app.version, "read-write"),
+                    },
+                  ],
+                  [
+                    isHomeSurface
+                      ? {
+                          icon: "square.grid.2x2" as const,
+                          id: "surface-home-reset",
+                          label: "Reset default Home",
+                          onPress: () => void surfaces.reset("home"),
+                        }
+                      : {
+                          icon: "square.grid.2x2" as const,
+                          id: "surface-home-bind",
+                          label: "Use as Home",
+                          onPress: () => void surfaces.bind("home", app.appId),
+                        },
+                    ...(app.version > 1
+                      ? [
+                          {
+                            icon: "clock" as const,
+                            id: "rollback-prev",
+                            label: `Roll back to v${app.version - 1}`,
+                            onPress: () => void list.rollback(app.appId, app.version - 1),
+                          },
+                        ]
+                      : []),
+                  ],
+                ]
+              : []),
             [
               {
                 destructive: true,

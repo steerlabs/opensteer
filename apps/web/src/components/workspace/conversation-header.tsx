@@ -97,6 +97,11 @@ export function ConversationHeader({
     [runQueue, threadId],
   );
   const runId = useHostSelector(hostClient, selectRunId);
+  const selectFolder = useCallback(
+    (snapshot: HostSnapshot) => snapshot.threads.find(({ id }) => id === threadId)?.folder ?? null,
+    [threadId],
+  );
+  const threadFolder = useHostSelector(hostClient, selectFolder);
   const barRef = useRef<HTMLDivElement | null>(null);
   const yielded = useBarYield(barRef, barRanks.picture);
   // Find given up by the bar is offered under the name instead, as it is when docked.
@@ -108,7 +113,7 @@ export function ConversationHeader({
   const taskMark = useTaskMark(hostClient, threadId);
   const requesterMark = useTaskMark(hostClient, requester?.threadId ?? null);
   return (
-    <header className="conv-header">
+    <header className="conv-header" data-slot="conversation-header">
       {requester ? (
         <nav aria-label="Task lineage" className="conv-header__trail">
           <AreaLink
@@ -189,6 +194,13 @@ export function ConversationHeader({
               }}
             >
               {cause ?? standing?.failure}
+            </p>
+          ) : threadFolder ? (
+            <p
+              className="conv-header__cause conv-header__folder"
+              title={`Working folder: ${threadFolder}`}
+            >
+              {threadFolder}
             </p>
           ) : null}
         </div>
@@ -569,7 +581,7 @@ export function AreaHeader({
   // in one place beside the computer.
   const docked = work && !phone;
   return (
-    <header className="conv-header conv-header--area">
+    <header className="conv-header conv-header--area" data-slot="conversation-header">
       <div className="conv-header__bar">
         {work ? null : drawer ? <DrawerButton /> : <SidebarRestoreButton />}
         {mark ? <span className="conv-header__mark">{mark}</span> : null}

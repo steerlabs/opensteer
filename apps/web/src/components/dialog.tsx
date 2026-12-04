@@ -93,6 +93,7 @@ function DialogContent({
       <div
         ref={dialogRef}
         className={wide ? "dialog dialog--wide" : narrow ? "dialog dialog--narrow" : "dialog"}
+        data-slot="dialog"
         id={id}
         role="dialog"
         aria-modal="true"

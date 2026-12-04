@@ -3,6 +3,14 @@ import { z } from "zod";
 import { RunnerIdSchema, ThreadIdSchema } from "./ids.js";
 
 export const appMaxBytes = 5 * 1_024 * 1_024;
+export const appBundleMaxBytes = 20 * 1_024 * 1_024;
+export const appBundleMaxFiles = 500;
+export const appBundleMaxFileBytes = 5 * 1_024 * 1_024;
+export const appKvMaxKeysPerApp = 200;
+export const appKvMaxValueBytes = 32 * 1_024;
+export const appKvMaxBytesPerApp = 2 * 1_024 * 1_024;
+export const appKvMaxBytesPerOwner = 25 * 1_024 * 1_024;
+export const AppKvKeySchema = z.string().regex(/^[A-Za-z0-9._:/-]{1,200}$/u);
 export const AppIdSchema = z.string().regex(/^app_[0-9a-f-]{36}$/u);
 export const AppHostedDeploymentIdSchema = z.string().regex(/^had_[0-9a-f-]{36}$/u);
 export type AppHostedDeploymentId = z.infer<typeof AppHostedDeploymentIdSchema>;
@@ -63,6 +71,49 @@ export const AppHostedViewSchema = z.object({
 });
 export type AppHostedView = z.infer<typeof AppHostedViewSchema>;
 
+export const AppApiAccessSchema = z.enum(["none", "read", "read-write"]);
+export type AppApiAccess = z.infer<typeof AppApiAccessSchema>;
+export const AppApiGrantAccessSchema = z.enum(["read", "read-write"]);
+export type AppApiGrantAccess = z.infer<typeof AppApiGrantAccessSchema>;
+
+export const AppUiSlotSchema = z.enum(["home", "sidebar"]);
+export type AppUiSlot = z.infer<typeof AppUiSlotSchema>;
+
+export const AppBundleFileSchema = z.strictObject({
+  sha256: z.string().regex(/^[0-9a-f]{64}$/u),
+  sizeBytes: z.number().int().nonnegative().max(appBundleMaxFileBytes),
+  contentType: z.string().min(1).max(160),
+});
+export type AppBundleFile = z.infer<typeof AppBundleFileSchema>;
+export const AppBundleManifestSchema = z.record(z.string().min(1).max(512), AppBundleFileSchema);
+export type AppBundleManifest = z.infer<typeof AppBundleManifestSchema>;
+
+export const AppApiGrantViewSchema = z.object({
+  access: AppApiAccessSchema,
+  approvedVersion: z.number().int().positive().nullable(),
+  stale: z.boolean(),
+});
+export type AppApiGrantView = z.infer<typeof AppApiGrantViewSchema>;
+
+export const AppVersionSummarySchema = z.object({
+  version: z.number().int().positive(),
+  kind: z.enum(["html", "server"]),
+  fileCount: z.number().int().positive().optional(),
+  sizeBytes: z.number().int().nonnegative().nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+  active: z.boolean(),
+  approvedAccess: AppApiAccessSchema,
+});
+export type AppVersionSummary = z.infer<typeof AppVersionSummarySchema>;
+
+export const UiSurfaceBindingSchema = z.object({
+  slot: AppUiSlotSchema,
+  appId: AppIdSchema,
+  appName: z.string().trim().min(1).max(160),
+  updatedAt: z.iso.datetime({ offset: true }),
+});
+export type UiSurfaceBinding = z.infer<typeof UiSurfaceBindingSchema>;
+
 export const AppServerSpecSchema = z.strictObject({
   folder: ComputerFolderSchema,
   command: z.string().min(1).max(16_384),
@@ -90,9 +141,17 @@ export const AppPublishInputSchema = z.strictObject({
     .string()
     .min(1)
     .max(4096)
-    .describe("HTML file or server folder relative to Agent home, without traversal."),
+    .describe(
+      "HTML file, static bundle folder (with static: true), or server folder relative to Agent home, without traversal.",
+    ),
   name: AppNameSchema,
   appId: AppIdSchema.optional().describe("App ID from app_list or app_publish."),
+  static: z
+    .boolean()
+    .optional()
+    .describe(
+      "Set true to publish a static multi-file folder containing index.html (no server process, cannot be combined with start).",
+    ),
   start: z
     .string()
     .trim()
@@ -155,6 +214,14 @@ export const AppSchema = z.strictObject({
   computerId: RunnerIdSchema,
   taskId: ThreadIdSchema.nullable(),
   version: z.number().int().positive(),
+  /** Highest published version when active version was rolled back; omitted otherwise. */
+  latestVersion: z.number().int().positive().optional(),
+  /** Number of files in a static bundle version; omitted for single-file HTML and servers. */
+  bundleFileCount: z.number().int().positive().optional(),
+  /** Opensteer App Bridge API grant status for the owner's own reads. */
+  apiGrant: AppApiGrantViewSchema.optional(),
+  /** UI surface slots (`home`, `sidebar`) currently bound to this app. */
+  boundSlots: z.array(AppUiSlotSchema).max(2).optional(),
   server: AppServerSchema.nullable(),
   /** Cloud-hosted deployment of a server app, when deployed to Opensteer's cloud. */
   hosted: AppHostedViewSchema.nullable().optional(),
@@ -169,5 +236,11 @@ export const AppSchema = z.strictObject({
   updatedAt: z.iso.datetime({ offset: true }),
 });
 export type App = z.infer<typeof AppSchema>;
-export const AppListItemSchema = AppSchema.omit({ server: true, createdAt: true, access: true });
+export const AppListItemSchema = AppSchema.omit({
+  server: true,
+  createdAt: true,
+  access: true,
+  apiGrant: true,
+  boundSlots: true,
+});
 export type AppListItem = z.infer<typeof AppListItemSchema>;

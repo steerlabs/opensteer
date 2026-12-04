@@ -1,8 +1,9 @@
 import { homeFailureText } from "./failure-text.js";
-import type { App, AppId } from "@opensteer/core";
+import type { App, AppApiGrantAccess, AppId } from "@opensteer/core";
 import type { TabsClient } from "./tabs-contract.js";
 
-export type AppAction = "rename" | "start" | "stop" | "delete" | "open";
+export type AppAction =
+  "rename" | "start" | "stop" | "delete" | "open" | "grant-api" | "revoke-api" | "rollback";
 /**
  * An action on an app the list no longer shows, such as a Delete the Host
  * withdrew from the list before it could say how it ended. `message` is null
@@ -28,7 +29,14 @@ export interface AppsListState {
 export interface AppsSource {
   readonly client: Pick<
     TabsClient,
-    "listApps" | "renameApp" | "startApp" | "stopApp" | "deleteApp"
+    | "listApps"
+    | "renameApp"
+    | "startApp"
+    | "stopApp"
+    | "deleteApp"
+    | "grantAppApiAccess"
+    | "revokeAppApiAccess"
+    | "rollbackApp"
   >;
   /** HostSnapshot.appsRevision: bumped by host.apps.changed and by every reconnect. */
   readonly revision: () => number;
@@ -50,6 +58,9 @@ const pendingWords: Record<AppAction, string> = {
   stop: "Stopping",
   delete: "Deleting",
   open: "Opening",
+  "grant-api": "Updating API access for",
+  "revoke-api": "Revoking API access for",
+  rollback: "Rolling back",
 };
 const failedWords: Record<AppAction, string> = {
   rename: "renamed",
@@ -57,6 +68,9 @@ const failedWords: Record<AppAction, string> = {
   stop: "stopped",
   delete: "deleted",
   open: "opened",
+  "grant-api": "updated",
+  "revoke-api": "updated",
+  rollback: "rolled back",
 };
 /** One line naming a notice's app and action, the same on every surface. */
 export function appNoticeTitle(notice: AppActionNotice): string {
@@ -140,6 +154,27 @@ export class AppsList {
       // A deleted app never comes back, so removing it cannot undo a newer read.
       const apps = this.#state.apps?.filter((app) => app.appId !== appId) ?? null;
       this.#set({ apps });
+    });
+  }
+  grantApiAccess(appId: AppId, version: number, access: AppApiGrantAccess): Promise<boolean> {
+    return this.#act(appId, "grant-api", async (fence) => {
+      if (!this.#source.client.grantAppApiAccess)
+        throw new Error("This Home does not support Opensteer App API grants yet.");
+      this.#replace(await this.#source.client.grantAppApiAccess(appId, version, access), fence);
+    });
+  }
+  revokeApiAccess(appId: AppId, version?: number): Promise<boolean> {
+    return this.#act(appId, "revoke-api", async (fence) => {
+      if (!this.#source.client.revokeAppApiAccess)
+        throw new Error("This Home does not support Opensteer App API grants yet.");
+      this.#replace(await this.#source.client.revokeAppApiAccess(appId, version), fence);
+    });
+  }
+  rollback(appId: AppId, version: number): Promise<boolean> {
+    return this.#act(appId, "rollback", async (fence) => {
+      if (!this.#source.client.rollbackApp)
+        throw new Error("This Home does not support app version rollback yet.");
+      this.#replace(await this.#source.client.rollbackApp(appId, version), fence);
     });
   }
   /** Runs another per-app action (opening its tab) with the same pending and failure display. */

@@ -33,6 +33,7 @@ const taskFields = [
   "title",
   "icon",
   "color",
+  "folder",
   "listed",
   "purpose",
   "askedAt",

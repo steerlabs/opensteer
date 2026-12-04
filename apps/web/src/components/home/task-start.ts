@@ -19,6 +19,7 @@ import {
   MessageContentSchema,
   ModelSelectionSchema,
   ThreadAccessModeSchema,
+  ThreadFolderSchema,
 } from "@opensteer/core";
 import { classifyClientFailure, type ClientScope } from "@opensteer/client/connections";
 import {
@@ -44,6 +45,7 @@ export const SavedTaskStartSchema = z.strictObject({
   creation: z.strictObject({
     accessMode: ThreadAccessModeSchema,
     environmentId: z.string().min(1).max(200),
+    folder: ThreadFolderSchema.optional(),
     generateTitle: z.literal(true),
     harnessInstanceId: z.string().min(1).max(200),
     idempotencyKey: z.string().min(1).max(200),
@@ -178,7 +180,10 @@ export async function startTask(input: {
   let threadId = start.threadId;
   if (threadId === undefined) {
     try {
-      threadId = (await input.createThread(start.creation)).id;
+      const { folder, ...restCreation } = start.creation;
+      threadId = (
+        await input.createThread(folder !== undefined ? { ...restCreation, folder } : restCreation)
+      ).id;
     } catch (error) {
       const failure = classifyClientFailure(error);
       if (failure.kind === "rejection" && !failure.retryable) await input.records.refuse(start);

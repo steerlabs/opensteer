@@ -18,6 +18,7 @@ import { AreaLink } from "../workspace/area-link.js";
 import { taskPath } from "../workspace/navigation.js";
 import { TaskMark } from "../workspace/task-mark.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
+import { AppControlsButton } from "./app-access-controls.js";
 import { AppShareButton, AppSharedMark } from "./app-share.js";
 
 const stateWords: Record<App["state"], { readonly label: string; readonly tone: string }> = {
@@ -32,6 +33,9 @@ const pendingWords: Record<AppAction, string> = {
   start: "Starting…",
   stop: "Stopping…",
   delete: "Deleting…",
+  "grant-api": "Updating…",
+  "revoke-api": "Updating…",
+  rollback: "Rolling back…",
 };
 
 /**
@@ -205,7 +209,19 @@ function AppRow({ app, onDelete }: { readonly app: App; readonly onDelete: () =>
           <span className="automation-row__name">{app.name}</span>
         )}
         <span className="automation-row__line">
-          <span>{server ? "Server" : "HTML page"}</span>
+          <span>
+            {server
+              ? "Server"
+              : app.bundleFileCount && app.bundleFileCount > 1
+                ? `Bundle (${app.bundleFileCount} files)`
+                : "HTML page"}
+          </span>
+          {!server && app.version > 1 ? <span>v{app.version}</span> : null}
+          {!server && app.boundSlots && app.boundSlots.length > 0 ? (
+            <span>
+              {app.boundSlots.map((slot) => (slot === "home" ? "Home" : "Sidebar")).join(" & ")}
+            </span>
+          ) : null}
           {computer ? <span>{computer}</span> : null}
           {origin === null ? (
             <span className="app-row__origin app-row__origin--gone">Chat deleted</span>
@@ -254,6 +270,7 @@ function AppRow({ app, onDelete }: { readonly app: App; readonly onDelete: () =>
           >
             Open
           </button>
+          <AppControlsButton app={app} hostClient={hostClient} />
           <AppShareButton app={app} hostClient={hostClient} />
           {server ? (
             app.server?.desiredState === "running" && app.state !== "failed" ? (

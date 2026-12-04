@@ -3,7 +3,7 @@ import { harnessMinimumVersion } from "@opensteer/core";
 import type { RunnerHarnessDriver } from "@opensteer/protocol";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -2365,6 +2365,63 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     },
   );
 
+  it.each([false, true])(
+    "gates themeState and new settings keys on Host challenge uiThemes advertisement (%s)",
+    async (uiThemes) => {
+      const homeDir = await realpath(await mkdtemp(join(tmpdir(), "opensteer-theme-compat-")));
+      await mkdir(join(homeDir, "themes"), { recursive: true });
+      await writeFile(
+        join(homeDir, "themes", "rose-pink.json"),
+        JSON.stringify({ name: "Rose Pink", appearance: "light", canvas: "#fff0f6" }),
+      );
+      await writeFile(
+        join(homeDir, "settings.json"),
+        JSON.stringify({
+          backgroundModels: { naming: [{ engine: "codex" }] },
+          theme: "rose-pink",
+          taskTitleInstructions: "Lowercase only.",
+        }),
+      );
+      const host = await fakeAgentsHost({
+        agentHome: homeDir,
+        ...(uiThemes ? { uiThemes: true as const } : {}),
+      });
+      const runner = engineRecheckRunner(host.url, () => true, homeDir);
+      const abort = new AbortController();
+      const running = runner.connection.run(abort.signal);
+      try {
+        await host.until(() => host.settingsReports.length > 0, "the initial settings report");
+        const report = host.settingsReports[0]!;
+        if (uiThemes) {
+          expect(report.themeState?.active?.id).toBe("rose-pink");
+          expect(report.result).toEqual({
+            status: "valid",
+            settings: {
+              theme: "rose-pink",
+              taskTitleInstructions: "Lowercase only.",
+              backgroundModels: { naming: [{ engine: "codex" }] },
+            },
+          });
+        } else {
+          expect("themeState" in report).toBe(false);
+          expect(report.result).toEqual({
+            status: "valid",
+            settings: {
+              backgroundModels: { naming: [{ engine: "codex" }] },
+            },
+          });
+        }
+        expect(runner.errors).toEqual([]);
+      } finally {
+        abort.abort(new Error("test complete"));
+        await running;
+        await runner.runtime.close();
+        await host.close();
+        await rm(homeDir, { force: true, recursive: true });
+      }
+    },
+  );
+
   it("never reconnects while its engines are unchanged, and re-advertises one installed since its hello with its Runs held", async () => {
     // Only the heartbeat's interval is faked, so each heartbeat is one the test sends.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -2758,10 +2815,18 @@ describe("ReconnectingHostConnection engine rechecks", () => {
  * advertised, the Runs it attached and how many heartbeats it sent.
  */
 async function fakeAgentsHost(
-  arg?: string | { readonly legacyAgentHome?: string; readonly usageWindowProviderIds?: true },
+  arg?:
+    | string
+    | {
+        readonly agentHome?: string;
+        readonly legacyAgentHome?: string;
+        readonly uiThemes?: true;
+        readonly usageWindowProviderIds?: true;
+      },
 ) {
   const legacyAgentHome = typeof arg === "string" ? arg : arg?.legacyAgentHome;
   const options = typeof arg === "object" && arg !== null ? arg : {};
+  const agentHome = options.agentHome ?? legacyAgentHome;
   const unsupportedLegacyFrames = new Set([
     "runner.agent-home.report",
     "runner.output-image.publish",
@@ -2781,6 +2846,7 @@ async function fakeAgentsHost(
   const hellos: unknown[] = [];
   const agentsModules: unknown[] = [];
   const catalogs: Extract<RunnerToHostMessage, { type: "runner.harness-catalog" }>[] = [];
+  const settingsReports: Extract<RunnerToHostMessage, { type: "runner.settings.report" }>[] = [];
   const attaches: unknown[] = [];
   const heartbeats = new Map<number, number>();
   const connections = new Map<
@@ -2806,6 +2872,7 @@ async function fakeAgentsHost(
         proofFormatVersion: 2,
         runEventsVersion: 2,
         ...(options.usageWindowProviderIds ? { usageWindowProviderIds: true } : {}),
+        ...(options.uiThemes ? { uiThemes: true } : {}),
         type: "host.challenge",
       }),
     );
@@ -2839,9 +2906,7 @@ async function fakeAgentsHost(
           JSON.stringify({
             ...fence,
             allowedModules: ["agents"],
-            ...(legacyAgentHome
-              ? { agentHome: { computerId: fence.runnerId, path: legacyAgentHome } }
-              : {}),
+            ...(agentHome ? { agentHome: { computerId: fence.runnerId, path: agentHome } } : {}),
             connectionLeaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
             environmentIds: runnerEnvironmentIds(message.descriptor),
             heartbeatIntervalMs: 1_000,
@@ -2856,6 +2921,8 @@ async function fakeAgentsHost(
         heartbeats.set(generation, (heartbeats.get(generation) ?? 0) + 1);
       } else if (message.type === "runner.harness-catalog") {
         catalogs.push(message);
+      } else if (message.type === "runner.settings.report") {
+        settingsReports.push(message);
       }
       observed();
     });
@@ -2865,6 +2932,7 @@ async function fakeAgentsHost(
     rejected: rejected.promise,
     agentsModules,
     catalogs,
+    settingsReports,
     attaches,
     heartbeats: (generation: number) => heartbeats.get(generation) ?? 0,
     hellos,

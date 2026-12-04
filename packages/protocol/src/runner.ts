@@ -7,9 +7,13 @@ import {
 } from "./apps.js";
 import { RunMaintenanceSchema, isLoopbackHostname } from "@opensteer/core";
 import { DelegationModelChoiceSchema } from "@opensteer/core";
-import { ComputerFolderSchema } from "@opensteer/core";
+import { ComputerFolderSchema, ThreadFolderSchema } from "@opensteer/core";
 import { RunnerSkillMetadataReportSchema } from "./runner-skill-metadata.js";
-import { RunnerSettingsReportSchema } from "./runner-agent-home-settings.js";
+import {
+  HostSetUiThemeSchema,
+  RunnerSetUiThemeResultSchema,
+  RunnerSettingsReportSchema,
+} from "./runner-agent-home-settings.js";
 
 import { HostRunFileRequestSchema, RunnerRunFileResultSchema } from "./run-files.js";
 import {
@@ -284,6 +288,8 @@ export const runExecuteInputsMax = 32;
 const ExecuteRunSchema = runnerCommandBase.extend({
   type: z.literal("run.execute"),
   agentHome: ComputerFolderSchema,
+  /** Optional working folder for this thread (relative to agentHome, or absolute). */
+  folder: ThreadFolderSchema.optional(),
   context: RunExecutionContextSchema,
   inputs: z
     .array(HarnessInputSchema)
@@ -1312,6 +1318,10 @@ export const runnerRestartingCloseCode = 4012;
 export const runnerAgentStopCapability = "runner-agent-stop-v1" as const;
 /** A Runner that parses a connected agent session's `alwaysAsk` and `noLaunch` fields. */
 export const agentSessionGuardsCapability = "agent-session-guards-v1" as const;
+/** A Runner that accepts optional `folder` on `run.execute` to run tasks in a specific directory. */
+export const threadFoldersCapability = "thread-folders-v1" as const;
+/** A Runner that accepts `host.ui-theme.set` and reports `themeState` in `runner.settings.report`. */
+export const uiThemesCapability = "ui-themes-v1" as const;
 
 /** The person stopped agents on this computer; nothing new starts until they resume. */
 export const RunnerAgentsStoppedSchema = z.strictObject({
@@ -1886,6 +1896,8 @@ export const RunnerChallengeSchema = z.object({
   runEventsVersion: z.number().int().positive().optional(),
   /** Advertised by Hosts whose strict catalog schema accepts `usage.windows[].providerIds`. */
   usageWindowProviderIds: z.literal(true).optional(),
+  /** Advertised by Hosts whose strict settings report schema accepts `themeState`. */
+  uiThemes: z.literal(true).optional(),
   type: z.literal("host.challenge"),
 });
 export type RunnerChallenge = z.infer<typeof RunnerChallengeSchema>;
@@ -2032,6 +2044,7 @@ export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
   RunnerBackgroundTextResultSchema,
   RunnerSkillMetadataReportSchema,
   RunnerSettingsReportSchema,
+  RunnerSetUiThemeResultSchema,
   RunnerAgentHomeReportSchema,
   RunnerAppResultSchema,
   RunnerAppStateSchema,
@@ -2574,6 +2587,7 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     userId: UserIdSchema,
     command: RunnerVoiceCommandSchema,
   }),
+  HostSetUiThemeSchema,
   z.strictObject({
     type: z.literal("host.error"),
     error: ProtocolErrorSchema,

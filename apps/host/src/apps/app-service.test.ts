@@ -23,6 +23,7 @@ function fixture(app: PublishedApp) {
     deleting: async () => [],
     // No one else may open it: its access list is empty.
     access: async () => [],
+    boundSlotsByApp: async () => new Map(),
   };
   const connectionId = `rcn_${crypto.randomUUID()}` as RunnerConnectionId;
   const sync = vi.fn(async () => ({ ok: true }));
@@ -69,12 +70,15 @@ function serverApp(desiredState: "running" | "stopped" = "running"): PublishedAp
     runId: null,
     name: "Notes",
     deleting: false,
+    latestVersion: 1,
     createdAt: new Date(),
     updatedAt: new Date(),
     version: {
       version: 1,
       sha256: null,
       sizeBytes: null,
+      bundle: null,
+      apiAccess: "none",
       server: { folder: { computerId, path: "/fixture/home/notes" }, command: "node s.js" },
     },
     server: { port: 51_000, desiredState, generation: 1, lastError: null },
@@ -202,7 +206,14 @@ it("serves stored HTML with origin bootstrap while keeping the capability docume
   const server = serverApp();
   const app: PublishedApp = {
     ...server,
-    version: { version: 1, sha256, sizeBytes: bytes.length, server: null },
+    version: {
+      version: 1,
+      sha256,
+      sizeBytes: bytes.length,
+      bundle: null,
+      apiAccess: "none",
+      server: null,
+    },
     server: null,
   };
   const f = fixture(app);

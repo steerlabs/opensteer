@@ -150,6 +150,7 @@ const LegacyTaskStartRecordSchema = z.strictObject({
 const TaskStartParametersSchema = z.strictObject({
   accessMode: ThreadAccessModeSchema,
   environmentId: z.string().min(1).max(200),
+  folder: z.string().min(1).max(1_024).optional(),
   harnessInstanceId: z.string().min(1).max(200),
   idempotencyKey: z.string().min(1).max(200),
   modelSelection: ModelSelectionSchema,

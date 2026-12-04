@@ -2,7 +2,9 @@ import type { AuthSessionId } from "@opensteer/core";
 import {
   threadAccessModeAtMost,
   DEFAULT_THREAD_ACCESS_MODE,
+  isAbsoluteThreadFolder,
   isPlaceContentPart,
+  normalizeThreadFolder,
   OpensteerError,
   type UserId,
   type EnvironmentId,
@@ -133,6 +135,25 @@ export class ThreadService {
         message: "Parent task not found",
       });
     }
+    const normalizedFolder =
+      command.folder !== undefined ? normalizeThreadFolder(command.folder) : null;
+    if (command.folder !== undefined && !normalizedFolder) {
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Folder must be a valid relative subfolder or absolute path",
+      });
+    }
+    if (
+      normalizedFolder &&
+      actor.kind !== "person" &&
+      isAbsoluteThreadFolder(normalizedFolder) &&
+      actor.accessMode !== "full-access"
+    ) {
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "Folders outside Agent home require full access",
+      });
+    }
     const input = {
       ...selection,
       ...(actor.kind === "person"
@@ -147,6 +168,7 @@ export class ThreadService {
           : actor.accessMode),
       createdBy: actor.userId,
       environmentId: command.environmentId,
+      ...(normalizedFolder ? { folder: normalizedFolder } : {}),
       harnessInstanceId: command.harnessInstanceId,
       idempotencyKey: command.idempotencyKey,
       modelSelection: command.modelSelection,
@@ -226,6 +248,10 @@ export class ThreadService {
     actor: ThreadActor,
     command: Command<"thread.sendMessage">,
     clientSessionId?: string,
+    options?: {
+      readonly requireAccessMode?: import("@opensteer/core").ThreadAccessMode;
+      readonly requireListed?: true;
+    },
   ) {
     return this.options.commands.withInputAdmission(
       actor.userId,
@@ -262,6 +288,8 @@ export class ThreadService {
           idempotencyKey: command.idempotencyKey,
           policy: command.delivery ?? "queue",
           ...(command.freshContext !== undefined ? { freshContext: command.freshContext } : {}),
+          ...(options?.requireAccessMode ? { requireAccessMode: options.requireAccessMode } : {}),
+          ...(options?.requireListed ? { requireListed: true } : {}),
           requestedBy: actor.userId,
           source:
             actor.kind === "person"

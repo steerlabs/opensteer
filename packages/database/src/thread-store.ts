@@ -70,6 +70,7 @@ import {
   type ProviderSessionId,
   ProviderContinuationIdentitySchema,
   nonTerminalRunStatuses,
+  normalizeThreadFolder,
   sameProviderContinuationIdentity,
 } from "@opensteer/core";
 import { type CommandRow, type ThreadRow, type DatabaseSchema } from "./schema.js";
@@ -163,6 +164,7 @@ export interface CreateThreadInput {
   readonly accessMode?: ThreadAccessMode;
   readonly createdBy: UserId;
   readonly environmentId: EnvironmentId;
+  readonly folder?: string;
   readonly harnessInstanceId: HarnessInstanceId;
   readonly purpose?: TaskPurpose;
   readonly generateTitle?: true;
@@ -249,6 +251,8 @@ export interface EnqueueThreadInputRequest {
   readonly maintenanceNowMs?: number;
   readonly freshContext?: boolean;
   readonly requireUnassigned?: true;
+  readonly requireAccessMode?: import("@opensteer/core").ThreadAccessMode;
+  readonly requireListed?: true;
   readonly authority?: ThreadCallerAuthority;
   readonly quotedMessageId?: MessageId;
   readonly content: readonly ContentPart[];
@@ -332,6 +336,7 @@ export interface DelegateThreadRequest {
   readonly accessMode: ThreadAccessMode;
   readonly createdBy: UserId;
   readonly environmentId: EnvironmentId;
+  readonly folder?: string;
   readonly harnessInstanceId: HarnessInstanceId;
   readonly idempotencyKey: string;
   readonly modelSelection: ModelSelection;
@@ -489,6 +494,7 @@ function canonicalCreateThreadInput(input: CreateThreadInput): Readonly<Record<s
     accessMode: input.accessMode ?? DEFAULT_THREAD_ACCESS_MODE,
     createdBy: input.createdBy,
     environmentId: input.environmentId,
+    ...(input.folder ? { folder: input.folder } : {}),
     harnessInstanceId: input.harnessInstanceId,
     ...(input.generateTitle
       ? {
@@ -1306,8 +1312,18 @@ export async function createThreadInTransaction(
       .where("singletonKey", "=", "personal")
       .forNoKeyUpdate()
       .execute();
+  const normalizedFolder =
+    input.folder !== undefined ? normalizeThreadFolder(input.folder) : undefined;
+  if (input.folder !== undefined && !normalizedFolder) {
+    throw new OpensteerError({
+      code: "bad_request",
+      message: "Folder must be a valid relative subfolder or absolute path",
+    });
+  }
+  const { folder: _rawFolder, ...restInput } = input;
   const resolvedInput = {
-    ...input,
+    ...restInput,
+    ...(normalizedFolder ? { folder: normalizedFolder } : {}),
     accessMode: await resolveCreateThreadAccessMode(transaction, input),
   };
   const requestPayload = canonicalCreateThreadInput(resolvedInput);
@@ -1355,6 +1371,7 @@ export async function createThreadInTransaction(
     titleSource: input.generateTitle ? "provisional" : "chosen",
     icon: input.icon ?? null,
     iconSource: input.icon ? "chosen" : "provisional",
+    ...(resolvedInput.folder ? { folder: resolvedInput.folder } : {}),
   });
   // Work in a lineage without the person's personal context never has a personal session.
   await ensureSelectedProviderSession(transaction, thread, {

@@ -1,13 +1,17 @@
 import type {
   App,
+  AppApiGrantAccess,
   AppHostedEnv,
   AppId,
+  AppUiSlot,
+  AppVersionSummary,
   Tab,
   TabGroup,
   TabGroupId,
   TabId,
   TabLayout,
   TabTarget,
+  UiSurfaceBinding,
 } from "@opensteer/core";
 import type {
   AppHostedLogsResult,
@@ -55,6 +59,20 @@ export interface TabsClient {
   shareApp(appId: AppId, input?: { readonly expiresAt?: string }): Promise<string>;
   /** Ends one entry of the app's access list, or every one (the app is private again). */
   unshareApp(appId: AppId, accessId?: string): Promise<number>;
+  /** Lists published versions of an app, newest first. */
+  listAppVersions?(appId: AppId): Promise<AppVersionSummary[]>;
+  /** Grants Read or Read & work Opensteer API access to a static app version. */
+  grantAppApiAccess?(appId: AppId, version: number, access: AppApiGrantAccess): Promise<App>;
+  /** Revokes Opensteer API access for one version or every version of an app. */
+  revokeAppApiAccess?(appId: AppId, version?: number): Promise<App>;
+  /** Switches a static app's active version to an earlier static version. */
+  rollbackApp?(appId: AppId, version: number): Promise<App>;
+  /** Lists the owner's active custom UI surface bindings (e.g. home, sidebar). */
+  listUiSurfaces?(): Promise<UiSurfaceBinding[]>;
+  /** Binds a static app to a UI surface slot (`home` or `sidebar`). */
+  bindUiSurface?(slot: AppUiSlot, appId: AppId): Promise<UiSurfaceBinding[]>;
+  /** Resets a UI surface slot back to Opensteer's default UI. */
+  resetUiSurface?(slot: AppUiSlot): Promise<UiSurfaceBinding[]>;
   /** Snapshots and deploys a server app to Opensteer's cloud so it can be shared safely. */
   deployHostedApp(
     appId: AppId,

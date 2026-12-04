@@ -9,7 +9,13 @@ import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
 import { notSent, notSentIssue } from "../ui/connection-live.js";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
-import { emptyExecutionPreferences, provisionalThreadTitle, type UserId } from "@opensteer/core";
+import {
+  emptyExecutionPreferences,
+  isAbsoluteThreadFolder,
+  normalizeThreadFolder,
+  provisionalThreadTitle,
+  type UserId,
+} from "@opensteer/core";
 import {
   accessModeConflict,
   hostMessageOutbox,
@@ -38,7 +44,7 @@ import {
 } from "react";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
 import * as Haptics from "expo-haptics";
-import { ActivityIndicator, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import Animated, { useReducedMotion } from "react-native-reanimated";
 import {
   newTaskDraftKey,
@@ -69,7 +75,7 @@ import { useDraftPlaces } from "../thread/shelf/use-composer-shelf.js";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { bubbleSettleMs, exit } from "../ui/motion.js";
-import { Notice } from "../ui/primitives.js";
+import { AppText, Notice } from "../ui/primitives.js";
 import { homeDraftId } from "../home/home-draft.js";
 import { HomeContextLine } from "../home/home-context-line.js";
 import { delay } from "@opensteer/shared/delay";
@@ -88,7 +94,13 @@ const selectUserId = (snapshot: { readonly user: { readonly id: UserId } | null 
 export function NewTaskPane(props: {
   readonly autoFocus: boolean;
   readonly deploymentId: string;
+  /** Optional drafted task folder (relative to Agent home or absolute path). */
+  readonly folder?: string | null | undefined;
   readonly hostClient: HostClient;
+  /** Clears a custom Home bypass when a person wants to return to their custom Home app. */
+  readonly onBackToHome?: (() => void) | undefined;
+  /** Clears the drafted task folder so the task starts in Agent home instead. */
+  readonly onClearFolder?: (() => void) | undefined;
   /**
    * The Host has made the task. Answers whether the reader is now looking at
    * it, whose composer then sends the first message.
@@ -119,7 +131,10 @@ export function NewTaskPane(props: {
 function NewTask(props: {
   readonly autoFocus: boolean;
   readonly deploymentId: string;
+  readonly folder?: string | null | undefined;
   readonly hostClient: HostClient;
+  readonly onBackToHome?: (() => void) | undefined;
+  readonly onClearFolder?: (() => void) | undefined;
   readonly onStarted: (threadId: string) => boolean;
   readonly avoidKeyboard: boolean;
   readonly topInset?: number | undefined;
@@ -131,12 +146,24 @@ function NewTask(props: {
   const client = useMobileClient();
   const drafts = client.drafts;
   const { snapshot } = useHostSnapshot(props.hostClient, sameNewTaskSnapshot);
-  const { deploymentId, hostClient, onStarted, userId } = props;
+  const { deploymentId, hostClient, onClearFolder, onStarted, userId } = props;
   const draftId = homeDraftId;
   const draftKey = newTaskDraftKey(draftId);
   useSyncExternalStore(drafts.subscribe, drafts.getVersion);
   const draft = drafts.readDraft(deploymentId, userId, draftKey);
   const agentHome = snapshot.personalSettings?.agentHome.path ?? null;
+  const activeFolder = props.folder ? normalizeThreadFolder(props.folder) : null;
+  const normalizedAgentHome = agentHome ? normalizeThreadFolder(agentHome) : null;
+  const folderOutsideHome = Boolean(
+    activeFolder &&
+    isAbsoluteThreadFolder(activeFolder) &&
+    (!normalizedAgentHome ||
+      (activeFolder !== normalizedAgentHome &&
+        !activeFolder.startsWith(`${normalizedAgentHome}/`) &&
+        !activeFolder.startsWith(`${normalizedAgentHome}\\`))),
+  );
+  const [confirmedOutsideFolder, setConfirmedOutsideFolder] = useState<string | null>(null);
+  const needsOutsideConfirm = folderOutsideHome && confirmedOutsideFolder !== activeFolder;
   const text = draft?.text ?? "";
   const { scope, phase, readyRevision } = useClientConnection(hostClient.connection);
   const computer = useMobileState().rows.find((row) => row.deploymentId === deploymentId);
@@ -273,6 +300,8 @@ function NewTask(props: {
               ? null
               : accessModeConflict(live.executionPreferences.accessMode, placement);
           if (accessReason !== null) throw new NotStarted(accessReason);
+          if (needsOutsideConfirm)
+            throw new NotStarted("Confirm running this task in the folder outside Agent home.");
           const idempotencyKey = mutationIdempotencyKey("message");
           const attachments = staged.items.flatMap((item) => {
             const part = draftAttachmentPart(item);
@@ -312,6 +341,7 @@ function NewTask(props: {
             start: {
               accessMode: live.executionPreferences.accessMode,
               environmentId: chosen.environmentId,
+              ...(activeFolder ? { folder: activeFolder } : {}),
               harnessInstanceId: chosen.harnessInstanceId,
               modelSelection: chosen.modelSelection,
               idempotencyKey: mutationIdempotencyKey("thread"),
@@ -349,10 +379,11 @@ function NewTask(props: {
           const start = claimed.start;
           if (start === undefined)
             throw new NotStarted("This saved message is missing its task details.");
-          const { generateTitle, ...creation } = start;
+          const { generateTitle, folder, ...creation } = start;
           const thread = await hostClient.createThread(
             {
               ...creation,
+              ...(folder ? { folder } : {}),
               ...(generateTitle ? { generateTitle: true } : {}),
             },
             ownedScope,
@@ -363,6 +394,7 @@ function NewTask(props: {
           await drafts
             .recordTaskStarted(deploymentId, userId, draftKey, claimed.idempotencyKey, threadId)
             .catch(() => undefined);
+          onClearFolder?.();
         }
         created = true;
         const startedId = threadId;
@@ -462,6 +494,7 @@ function NewTask(props: {
       }
     },
     [
+      activeFolder,
       aiSharing,
       client,
       deploymentId,
@@ -469,6 +502,8 @@ function NewTask(props: {
       drafts,
       files,
       hostClient,
+      needsOutsideConfirm,
+      onClearFolder,
       onStarted,
       places,
       reduceMotion,
@@ -633,6 +668,62 @@ function NewTask(props: {
             }
             title={homeQuestion}
           />
+          {activeFolder ? (
+            <View style={styles.folderCard}>
+              <View style={styles.folderRow}>
+                <AppText
+                  ellipsizeMode="middle"
+                  numberOfLines={1}
+                  role="caption"
+                  style={styles.folderPath}
+                  tone={folderOutsideHome ? "default" : "muted"}
+                >
+                  {`Folder: ${activeFolder}`}
+                </AppText>
+                {onClearFolder ? (
+                  <Pressable
+                    accessibilityLabel="Clear folder"
+                    accessibilityRole="button"
+                    onPress={onClearFolder}
+                    style={styles.folderAction}
+                  >
+                    <AppText role="caption" tone="muted">
+                      Clear
+                    </AppText>
+                  </Pressable>
+                ) : null}
+              </View>
+              {needsOutsideConfirm ? (
+                <View style={styles.folderConfirmRow}>
+                  <AppText role="caption" style={styles.folderWarning} tone="muted">
+                    Outside Agent home. Review this path before starting.
+                  </AppText>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      setConfirmedOutsideFolder(activeFolder);
+                      setLine(null);
+                    }}
+                    style={styles.folderConfirmButton}
+                  >
+                    <AppText role="caption" tone="default">
+                      Confirm folder
+                    </AppText>
+                  </Pressable>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+          {props.onBackToHome ? (
+            <ActionLine
+              line={{
+                key: "back-to-home-surface",
+                text: "Drafting a new task.",
+                tone: "muted",
+                link: { label: "Back to Home", onPress: props.onBackToHome },
+              }}
+            />
+          ) : null}
           {line === null ? null : <ActionLine line={line} onDismiss={() => setLine(null)} />}
           {otherStartLine ? <ActionLine line={otherStartLine} /> : null}
           {drafts.readDraftUnsaved(deploymentId, userId, draftKey) ? <DraftUnsaved /> : null}
@@ -768,6 +859,29 @@ function sameNewTaskSnapshot(previous: HostSnapshot, next: HostSnapshot): boolea
 }
 
 const styles = StyleSheet.create({
+  folderAction: { paddingHorizontal: space[8], paddingVertical: space[4] },
+  folderCard: {
+    backgroundColor: color.surfaceElevated,
+    borderColor: color.lineStrong,
+    borderRadius: 12,
+    borderWidth: 1,
+    gap: space[8],
+    paddingHorizontal: space[12],
+    paddingVertical: space[10],
+  },
+  folderConfirmButton: {
+    alignSelf: "flex-start",
+    backgroundColor: color.emberWash,
+    borderColor: color.emberLine,
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingHorizontal: space[10],
+    paddingVertical: space[6],
+  },
+  folderConfirmRow: { gap: space[8] },
+  folderPath: { flex: 1 },
+  folderRow: { alignItems: "center", flexDirection: "row", gap: space[8] },
+  folderWarning: { color: color.textSoft },
   // The composer's content keeps its own gap between the invitation's parts.
   invitation: { gap: space[16] },
   waiting: { alignItems: "center", flex: 1, justifyContent: "center" },

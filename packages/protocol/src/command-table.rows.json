@@ -3929,6 +3929,7 @@
     "thread.create accessMode": "ownWork: a mode above the caller's asks; omitted: the parent's or the caller's mode (apps/host/src/threads/thread-service.ts:94-120)",
     "thread.create modelSelection.nativeModelId": "same class; omitted: the engine's default model (schema only)",
     "thread.create parentThreadId": "same class; omitted: a new top-level task (thread-service.ts create)",
+    "thread.create folder": "same class; omitted: runs in Agent home; absolute paths outside Agent home require the person or full-access (thread-service.ts create)",
     "thread.create generateTitle": "same class; omitted: the title as given (schema only)",
     "thread.icon.set icon": "same class",
     "thread.sendMessage content.[].auto": "same class; omitted: as the content says (schema only)",

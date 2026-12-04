@@ -1035,7 +1035,13 @@ export class TabService implements TabServicePort {
           if (target.kind === "app") {
             const current = await tx
               .selectFrom("apps")
-              .select(["deleting", "computerId", "latestVersion"])
+              .select([
+                "deleting",
+                "computerId",
+                "latestVersion",
+                "activeVersion",
+                "activeVersionBase",
+              ])
               .where("id", "=", target.appId)
               .where("ownerId", "=", ownerId)
               .executeTakeFirst();
@@ -1045,7 +1051,11 @@ export class TabService implements TabServicePort {
               (await requireSelfDeviceId(tx, current.computerId)) !== write.computerId
             )
               notFound();
-            if (current.latestVersion !== appFence!.version) conflict();
+            const servedVersion =
+              current.activeVersion !== null && current.activeVersionBase === current.latestVersion
+                ? current.activeVersion
+                : current.latestVersion;
+            if (servedVersion !== appFence!.version) conflict();
             if (appFence!.generation !== null) {
               const server = await tx
                 .selectFrom("appServers")

@@ -54,6 +54,7 @@ export function taskView(
     title: task.title,
     icon: task.icon,
     color: task.color,
+    ...(task.folder ? { folder: task.folder } : {}),
     revision: task.revision,
     status: task.status,
     inputQueuePaused: task.inputQueuePaused,

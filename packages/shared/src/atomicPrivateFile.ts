@@ -33,7 +33,10 @@ export async function securePrivateDirectory(path: string): Promise<void> {
  * hard link is the primitive that makes first-writer-wins observable: a second
  * process racing the same creation loses the link and keeps the existing file.
  */
-export async function createPrivateFileAtomically(path: string, content: string): Promise<void> {
+export async function createPrivateFileAtomically(
+  path: string,
+  content: string | Uint8Array,
+): Promise<void> {
   const temporary = await writePrivateTemporaryFile(path, content);
   try {
     await link(temporary, path);
@@ -125,12 +128,15 @@ export async function readPrivateFileText(
 
 const privateFileReadAttempts = 3;
 
-async function writePrivateTemporaryFile(path: string, content: string): Promise<string> {
+async function writePrivateTemporaryFile(
+  path: string,
+  content: string | Uint8Array,
+): Promise<string> {
   await securePrivateDirectory(dirname(path));
   const temporary = `${path}.tmp-${randomUUID()}`;
   const handle = await open(temporary, "wx", 0o600);
   try {
-    await handle.writeFile(content, "utf8");
+    await handle.writeFile(typeof content === "string" ? Buffer.from(content, "utf8") : content);
     await handle.sync();
   } finally {
     await handle.close();

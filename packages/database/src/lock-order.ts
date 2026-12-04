@@ -199,6 +199,8 @@ export const databaseLockOrder = [
   "app_servers",
   // Written under its app's row, which serializes grants and revokes.
   "app_access",
+  "app_kv",
+  "ui_surfaces",
   "app_hosted_deployments",
   "app_hosted_cleanup_queue",
   "bridge_deliveries",

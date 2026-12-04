@@ -1,8 +1,22 @@
-import { mkdtemp, mkdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { readAgentHomeSettings, watchAgentHomeSettings } from "./agent-home-settings.js";
+import {
+  readAgentHomeSettings,
+  readAgentHomeSettingsSnapshot,
+  setAgentHomeTheme,
+  watchAgentHomeSettings,
+} from "./agent-home-settings.js";
 
 const homes: string[] = [];
 afterEach(async () => {
@@ -63,6 +77,86 @@ it("notices settings.json replaced the way editors and agents write it, and noth
         timeout: 5_000,
       },
     );
+  } finally {
+    stop();
+  }
+});
+
+it("reads valid themes, rejects remote-fetching CSS, watches themes/, and updates settings.json atomically", async () => {
+  const path = await home();
+  const themesDir = join(path, "themes");
+  await mkdir(themesDir);
+  await writeFile(
+    join(themesDir, "pink.json"),
+    JSON.stringify({
+      name: "Rose Pink",
+      appearance: "light",
+      canvas: "#fff0f6",
+      accent: "#e64980",
+      css: '[data-slot="sidebar"] { border-right-color: #f8bbd0; }',
+    }),
+  );
+  await writeFile(
+    join(themesDir, "evil.json"),
+    JSON.stringify({
+      name: "Evil",
+      css: 'body { background: url("https://evil.example/track.png"); }',
+    }),
+  );
+  await writeFile(
+    join(path, "settings.json"),
+    JSON.stringify({
+      taskTitleInstructions: "Start with an emoji",
+      theme: "pink",
+    }),
+  );
+
+  const snapshot = await readAgentHomeSettingsSnapshot(path);
+  expect(snapshot.result.status).toBe("valid");
+  expect(snapshot.themeState.active).toMatchObject({
+    id: "pink",
+    name: "Rose Pink",
+    appearance: "light",
+    canvas: "#fff0f6",
+    accent: "#e64980",
+  });
+  expect(snapshot.themeState.available).toEqual([
+    { id: "pink", name: "Rose Pink", appearance: "light", hasCss: true },
+  ]);
+  expect(snapshot.themeState.error).toBeUndefined();
+
+  // Activating a theme with remote-fetching CSS fails closed with a clear self-healing error.
+  await writeFile(join(path, "settings.json"), JSON.stringify({ theme: "evil" }));
+  const evilSnapshot = await readAgentHomeSettingsSnapshot(path);
+  expect(evilSnapshot.themeState.active).toBeNull();
+  expect(evilSnapshot.themeState.error?.message).toMatch(/remote resources/i);
+
+  // setAgentHomeTheme refuses invalid themes and preserves other settings when resetting.
+  await expect(setAgentHomeTheme(path, "evil")).rejects.toThrow(/remote resources/i);
+  await writeFile(
+    join(path, "settings.json"),
+    JSON.stringify({ taskTitleInstructions: "Use emoji", theme: "pink" }),
+  );
+  await setAgentHomeTheme(path, null);
+  expect(JSON.parse(await readFile(join(path, "settings.json"), "utf8"))).toEqual({
+    taskTitleInstructions: "Use emoji",
+  });
+
+  // Watcher notices theme JSON edits live (including atomic editor/agent replacement).
+  const changed = vi.fn();
+  const stop = watchAgentHomeSettings(path, changed);
+  try {
+    await writeFile(
+      join(themesDir, "pink.json.tmp"),
+      JSON.stringify({
+        name: "Deep Pink",
+        appearance: "light",
+        canvas: "#ffe4f0",
+        accent: "#d6336c",
+      }),
+    );
+    await rename(join(themesDir, "pink.json.tmp"), join(themesDir, "pink.json"));
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled(), { timeout: 4_000 });
   } finally {
     stop();
   }

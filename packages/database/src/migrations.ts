@@ -10,6 +10,16 @@ import {
   multiMacScreenDriversMigrationName,
 } from "./multi-mac-screen-drivers-migration.js";
 export { multiMacScreenDriversMigrationName } from "./multi-mac-screen-drivers-migration.js";
+import {
+  PROGRAMMABLE_APPS_SQL,
+  programmableAppsMigrationName,
+} from "./programmable-apps-migration.js";
+export { programmableAppsMigrationName } from "./programmable-apps-migration.js";
+import {
+  THREAD_FOLDERS_AND_UI_THEMES_SQL,
+  threadFoldersAndUiThemesMigrationName,
+} from "./thread-folders-and-ui-themes-migration.js";
+export { threadFoldersAndUiThemesMigrationName } from "./thread-folders-and-ui-themes-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1238,6 +1248,16 @@ export function migrationProvider(options?: {
               [appHostedDeploymentsMigrationName]: {
                 async up(database) {
                   await sql.raw(APP_HOSTED_DEPLOYMENTS_SQL).execute(database);
+                },
+              },
+              [programmableAppsMigrationName]: {
+                async up(database) {
+                  await sql.raw(PROGRAMMABLE_APPS_SQL).execute(database);
+                },
+              },
+              [threadFoldersAndUiThemesMigrationName]: {
+                async up(database) {
+                  await sql.raw(THREAD_FOLDERS_AND_UI_THEMES_SQL).execute(database);
                 },
               },
             }

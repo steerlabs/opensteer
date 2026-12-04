@@ -2,6 +2,8 @@ import { appHostName, isAppHostSuffix, isUnderAppHostSuffix } from "./homeAddres
 
 export { isAppHostSuffix, isUnderAppHostSuffix };
 
+import { appSdkBootstrapSnippet, appThemeTokensStyle } from "./appSdk.js";
+
 /** Kept identical on HTTP and Electron's isolated app scheme. */
 export const appFrameScheme = "opensteer-app";
 export const appFrameSandbox = "allow-scripts allow-popups";
@@ -140,10 +142,29 @@ export const appFrameReadinessScript = `
   true;
 `;
 
-export function prepareAppHtml(html: string, theme: AppTheme, realOrigin = false): string {
+export interface PrepareAppHtmlOptions {
+  /** Expose the live same-origin `/__opensteer/api/*` bridge (isolated owner app only). */
+  readonly bridgeAvailable?: boolean;
+  /** Route `window.opensteer` calls over parent postMessage (dev mock preview only). */
+  readonly mockBridge?: boolean;
+  /** Signed per-document version token binding bridge API calls to this document's app version. */
+  readonly bridgeToken?: string;
+}
+
+export function prepareAppHtml(
+  html: string,
+  theme: AppTheme,
+  realOrigin = false,
+  options: PrepareAppHtmlOptions = {},
+): string {
   const doctype = /^(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/iu.exec(html);
   if (!doctype) html = "<!doctype html>" + html;
-  const bootstrap = `<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><script>
+  const sdkSnippet = appSdkBootstrapSnippet({
+    available: options.bridgeAvailable ?? realOrigin,
+    mockBridge: options.mockBridge === true,
+    ...(options.bridgeToken ? { bridgeToken: options.bridgeToken } : {}),
+  });
+  const bootstrap = `<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${appThemeTokensStyle}<script>
 (()=>{${realOrigin ? appOriginScript : ""}
   ${appThemeScript(theme)}
   const send=message=>{
@@ -198,7 +219,7 @@ export function prepareAppHtml(html: string, theme: AppTheme, realOrigin = false
     const href=url===undefined||url===null||String(url)===''||!framed()||(!isActive&&!native())||!plain(target,features)?null:departure(String(url),location.href);
     if(href===null)return apply(nativeOpen,window,arguments);
     leave(href,false);return null;
-  };
+  };${sdkSnippet}
   window.${appReadyFlag}=true;
   send({type:'opensteer-app:ready'});
   let last=0, queued=false;
@@ -211,6 +232,14 @@ export function prepareAppHtml(html: string, theme: AppTheme, realOrigin = false
   addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.type!=='opensteer-app:theme')return;
     const theme=e.data.theme;if(theme!=='light'&&theme!=='dark')return;
     document.documentElement.dataset.theme=theme;document.documentElement.style.colorScheme=theme;
+    const tokens=e.data.tokens;
+    if(tokens&&typeof tokens==='object'){
+      for(const k of ['--os-bg','--os-surface','--os-surface-2','--os-border','--os-text','--os-text-muted','--os-accent','--os-accent-fg']){
+        const v=tokens[k];
+        if(typeof v==='string'&&v.length>0&&v.length<=120)document.documentElement.style.setProperty(k,v);
+        else document.documentElement.style.removeProperty(k);
+      }
+    }
     dispatchEvent(new CustomEvent('opensteer:theme',{detail:{theme}}));schedule();
   });
   addEventListener('DOMContentLoaded',()=>{const observer=new ResizeObserver(schedule);observer.observe(document.body);observer.observe(document.documentElement);schedule()},{once:true});

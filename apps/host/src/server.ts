@@ -49,7 +49,14 @@ import {
   signOutDeviceSession,
 } from "./administration/device-removal.js";
 import { RunnerLeaveRequestSchema, RunnerLeaveResponseSchema } from "@opensteer/protocol";
-import { requirePersonalOwner, needsYouPage, personTaskReader } from "@opensteer/database";
+import {
+  findPersonalSettings,
+  readAgentHomeSettings,
+  requirePersonalOwner,
+  needsYouPage,
+  personTaskReader,
+  setApprovedUiThemeCssRevision,
+} from "@opensteer/database";
 import type { PersonalExecution } from "./runtime/personal-execution.js";
 
 import { readAutomaticModelPreview } from "./agents/automatic-models.js";
@@ -75,6 +82,7 @@ import {
 import { afterResponse } from "./server/after-response.js";
 import type { AppService } from "./apps/app-service.js";
 import { registerAppCertificateRoute } from "./apps/app-certificate.js";
+import { AppBridgeService } from "./apps/app-bridge.js";
 import { AppGateway, hasAppAuthority } from "./apps/app-gateway.js";
 import { createAppHandlers, registerAppRoutes } from "./apps/app-routes.js";
 
@@ -628,8 +636,19 @@ export async function createHostServer(
         return noSendKeys;
       }
     };
+  const appBridge = new AppBridgeService({
+    apps: dependencies.apps,
+    store: dependencies.store,
+    threads: threadService,
+    commands: dependencies.commands,
+    tabs: dependencies.tabs,
+    triggers: dependencies.triggers.service,
+    realtime: dependencies.realtime,
+    runners: dependencies.runners,
+  });
   const appGateway = new AppGateway({
     apps: dependencies.apps,
+    bridge: appBridge,
     visitors: dependencies.apps,
     ...(dependencies.plugins?.pages ? { plugins: dependencies.plugins.pages } : {}),
     identity: dependencies.authenticator.identity,
@@ -1626,6 +1645,46 @@ export async function createHostServer(
       ),
     "automaticModels.get": async (_input, context) =>
       rpcSuccess(await readAutomaticModelPreview(dependencies, requireRpcSession(context).user.id)),
+    "ui.theme.set": async (input, context) => {
+      const session = requireRpcSession(context);
+      const personal = await findPersonalSettings(dependencies.store.database);
+      if (!personal) {
+        throw new OpensteerError({
+          code: "conflict",
+          message: "Agent home is not configured yet",
+        });
+      }
+      const current = await readAgentHomeSettings(dependencies.store.database, session.user.id);
+      if (input.theme !== null && typeof input.approveCssRevision === "string") {
+        if (
+          current.uiTheme.active?.id !== input.theme ||
+          current.uiTheme.active.revision !== input.approveCssRevision
+        ) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "Theme changed on disk — review and enable custom CSS again",
+          });
+        }
+      }
+      const onlyUpdatingCssApproval =
+        input.theme !== null &&
+        input.approveCssRevision !== undefined &&
+        current.uiTheme.active?.id === input.theme &&
+        !current.uiTheme.error;
+      if (!onlyUpdatingCssApproval) {
+        await dependencies.runners.setUiTheme(
+          { agentHome: personal.agentHome, theme: input.theme },
+          context.signal,
+        );
+      }
+      const approvedCssRevision = input.theme === null ? null : (input.approveCssRevision ?? null);
+      await setApprovedUiThemeCssRevision(
+        dependencies.store.database,
+        session.user.id,
+        approvedCssRevision,
+      );
+      return rpcSuccess({ theme: input.theme, approvedCssRevision });
+    },
     "harness.authentication.get": async (input, context) => {
       const target = await admitHarnessAuthentication(requireRpcSession(context), input);
       const envelope = await harnessAuthenticationCoordinator.read(
@@ -1886,6 +1945,14 @@ export async function createHostServer(
     | "tabs.state"
     | "apps.get"
     | "apps.view"
+    | "apps.versions"
+    | "apps.api.grant"
+    | "apps.api.revoke"
+    | "apps.rollback"
+    | "apps.surfaces.list"
+    | "apps.surface.bind"
+    | "apps.surface.reset"
+    | "ui.theme.set"
     | "attachment.get"
     | "attachment.upload"
     | "attachment.content"
@@ -3499,7 +3566,7 @@ export function advertisedCapabilities(
     "task-marks-v1",
     "task-family-v1",
     "transcript-deferred-work-v1",
-    "node-detail-v1",
+    "programmable-apps-v1",
     "tool-output-detail-v1",
     "person-show-v1",
     "quiet-tasks-v1",

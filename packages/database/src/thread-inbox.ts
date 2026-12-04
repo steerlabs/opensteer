@@ -76,6 +76,7 @@ import {
   MessageContentSchema,
   MessageAuthorSchema,
   nonTerminalRunStatuses,
+  normalizeThreadFolder,
   ModelSelectionSchema,
   OpensteerError,
   ReplyTargetSchema,
@@ -2606,6 +2607,16 @@ export async function enqueueThreadInputInTransaction(
               requireUnassigned: true,
             }
           : {}),
+        ...(request.requireAccessMode
+          ? {
+              requireAccessMode: request.requireAccessMode,
+            }
+          : {}),
+        ...(request.requireListed
+          ? {
+              requireListed: true,
+            }
+          : {}),
         ...(request.quotedMessageId
           ? {
               quotedMessageId: request.quotedMessageId,
@@ -2631,6 +2642,18 @@ export async function enqueueThreadInputInTransaction(
   const preconditions = prepared ?? (await lockThreadInputPreconditions(transaction, request));
   const { executionValid, prelockedActiveRunId } = preconditions;
   let thread = preconditions.thread;
+  if (request.requireListed && !thread.listed) {
+    throw new OpensteerError({ code: "not_found", message: "Task not found." });
+  }
+  if (request.requireAccessMode && thread.accessMode !== request.requireAccessMode) {
+    throw new OpensteerError({
+      code: "forbidden",
+      reason: "task-requires-person-send",
+      message:
+        "Apps can only send directly to approval-required tasks. Ask the person to review and send this message.",
+      next: "Use window.opensteer.ui.draftMessage({ taskId, text }) to prefill Opensteer's composer.",
+    });
+  }
   if (
     request.maintenance &&
     !(await compactionIsEligible(
@@ -5717,6 +5740,14 @@ export async function delegateThreadInTransaction(
     : null;
   const listedNow = reusedRow !== null && !reusedRow.listed && listed && !managedAnchor;
   const unreadBeforeListing = listedNow ? await unreadTaskContribution(transaction, threadId) : 0;
+  const normalizedFolder =
+    input.folder !== undefined ? normalizeThreadFolder(input.folder) : undefined;
+  if (input.folder !== undefined && !normalizedFolder) {
+    throw new OpensteerError({
+      code: "bad_request",
+      message: "Folder must be a valid relative subfolder or absolute path",
+    });
+  }
   const threadRow = reusedRow
     ? listedNow
       ? await transaction
@@ -5747,6 +5778,7 @@ export async function delegateThreadInTransaction(
         titleSource: input.titleSource ?? "chosen",
         icon: null,
         iconSource: "provisional",
+        ...(normalizedFolder ? { folder: normalizedFolder } : {}),
       });
   // A new worker in a lineage without the person's personal context never has a personal
   // session, not even its first (none is queried for the person's own work).

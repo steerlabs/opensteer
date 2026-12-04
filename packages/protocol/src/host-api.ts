@@ -48,8 +48,21 @@ import {
   AppHostedLogsResultSchema,
   AppsListInputSchema,
   AppsListResultSchema,
+  AppsVersionsInputSchema,
+  AppsVersionsResultSchema,
+  AppApiGrantInputSchema,
+  AppApiRevokeInputSchema,
+  AppRollbackInputSchema,
+  UiSurfacesListResultSchema,
+  UiSurfaceBindInputSchema,
+  UiSurfaceResetInputSchema,
 } from "./apps.js";
-import { MessageOriginSchema, TabViewSchema } from "@opensteer/core";
+import {
+  MessageOriginSchema,
+  TabViewSchema,
+  ThreadFolderSchema,
+  UiThemeIdSchema,
+} from "@opensteer/core";
 import {
   TranscriptFileOpenInputSchema,
   TranscriptFileOpenSchema,
@@ -517,6 +530,8 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   z.strictObject({
     accessMode: ThreadAccessModeSchema.optional(),
     environmentId: EnvironmentIdSchema,
+    /** Optional working folder for this task (relative to Agent home, or absolute). */
+    folder: ThreadFolderSchema.optional(),
     harnessInstanceId: HarnessInstanceIdSchema,
     idempotencyKey: idempotencyKeySchema,
     modelSelection: ModelSelectionSchema,
@@ -2413,6 +2428,25 @@ const workspaceHostApi = defineRpc({
   "tabs.state": declaration("GET", z.strictObject({}), TabBootstrapSchema),
   "apps.list": declaration("GET", AppsListInputSchema, AppsListResultSchema),
   "apps.get": declaration("GET", z.strictObject({ appId: AppIdSchema }), AppViewSchema),
+  "apps.versions": declaration("GET", AppsVersionsInputSchema, AppsVersionsResultSchema),
+  "apps.api.grant": declaration("POST", AppApiGrantInputSchema, AppViewSchema),
+  "apps.api.revoke": declaration("POST", AppApiRevokeInputSchema, AppViewSchema),
+  "apps.rollback": declaration("POST", AppRollbackInputSchema, AppViewSchema),
+  "apps.surfaces.list": declaration("GET", z.strictObject({}), UiSurfacesListResultSchema),
+  "apps.surface.bind": declaration("POST", UiSurfaceBindInputSchema, UiSurfacesListResultSchema),
+  "apps.surface.reset": declaration("POST", UiSurfaceResetInputSchema, UiSurfacesListResultSchema),
+  "ui.theme.set": declaration(
+    "POST",
+    z.strictObject({
+      theme: UiThemeIdSchema.nullable(),
+      /** Explicit person approval (or revocation when null) for raw CSS on this theme revision. */
+      approveCssRevision: z.string().min(1).max(128).nullable().optional(),
+    }),
+    z.object({
+      theme: UiThemeIdSchema.nullable(),
+      approvedCssRevision: z.string().min(1).max(128).nullable().optional(),
+    }),
+  ),
   "apps.hosted.logs": declaration(
     "GET",
     z.strictObject({ appId: AppIdSchema }),

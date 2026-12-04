@@ -642,6 +642,15 @@ export function seedMockApps(input: {
       version: 1,
       server: null,
     }),
+    app("10000000-0000-4000-8000-000000000005", {
+      name: "LinkedIn Room",
+      kind: "html",
+      state: "running",
+      taskId: input.taskId as App["taskId"],
+      version: 2,
+      bundleFileCount: 3,
+      server: null,
+    }),
   ];
 }
 

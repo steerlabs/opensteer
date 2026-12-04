@@ -57,6 +57,7 @@ function fixture() {
     getAgentHomeSettings: vi.fn(async (): Promise<AgentHomeSettingsState> => ({
       settings: {},
       file: { status: "missing" },
+      uiTheme: { active: null, available: [] },
     })),
     environmentIsAvailableToUser: vi.fn(async () => true),
     applyGeneratedThreadName: vi.fn(async () => ({ events: [] })),
@@ -291,6 +292,7 @@ it.each(["excluded", "revoked"])(
           backgroundModels: { excludedAccounts: [first.harnessInstanceId as HarnessInstanceId] },
         },
         file: { status: "valid" },
+        uiTheme: { active: null, available: [] },
       });
     else f.store.environmentIsAvailableToUser.mockResolvedValue(false as never);
     releases.splice(0).forEach((release) => release());
@@ -314,3 +316,27 @@ it.each(["excluded", "revoked"])(
     await f.naming.stop();
   },
 );
+
+describe("Task title instructions", () => {
+  it("forwards settings.taskTitleInstructions into the naming prompt while preserving output rules", async () => {
+    const f = fixture();
+    f.store.getAgentHomeSettings.mockResolvedValue({
+      settings: {
+        taskTitleInstructions: "Keep titles under 4 words in lowercase.",
+      },
+      file: { status: "valid" },
+      uiTheme: { active: null, available: [] },
+    });
+
+    await f.naming.request(f.threadId);
+
+    const calls = f.runners.backgroundText.mock.calls as unknown as [{ prompt: string }][];
+    expect(calls).toHaveLength(1);
+    const prompt = calls[0]![0].prompt;
+    expect(prompt).toContain("Keep titles under 4 words in lowercase.");
+    expect(prompt).toContain("The person's naming instructions");
+    expect(prompt).toContain("<request>");
+    expect(prompt).toContain("Review the report");
+    await f.naming.stop();
+  });
+});

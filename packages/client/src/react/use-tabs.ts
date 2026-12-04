@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { App, AppId, Tab, TabId, TabLayout } from "@opensteer/core";
+import type {
+  App,
+  AppId,
+  AppUiSlot,
+  Tab,
+  TabId,
+  TabLayout,
+  UiSurfaceBinding,
+} from "@opensteer/core";
+import { homeFailureText } from "../host/failure-text.js";
 import { AppsList, type AppsListState } from "../host/apps.js";
 import type { HostClient, HostSnapshot } from "../host/client.js";
 import {
@@ -209,4 +218,137 @@ export function useApp(hostClient: HostClient, appId: AppId | null): App | null 
     };
   }, [appId, hostClient, revision]);
   return read?.appId === appId ? read.app : null;
+}
+
+export interface UiSurfacesHook {
+  readonly available: boolean;
+  readonly surfaces: readonly UiSurfaceBinding[];
+  readonly loading: boolean;
+  readonly error: string | null;
+  readonly pendingSlot: AppUiSlot | null;
+  bind(slot: AppUiSlot, appId: AppId): Promise<boolean>;
+  reset(slot: AppUiSlot): Promise<boolean>;
+  reload(): void;
+}
+
+const noUiSurfaceSubscription = () => () => undefined;
+const emptyUiSurfaces: readonly UiSurfaceBinding[] = [];
+
+/**
+ * The owner's bound UI surfaces (`home`, `sidebar`), refreshed whenever `appsRevision`
+ * changes or after `bind`/`reset`. Returns empty with no RPC calls on Hosts that do not
+ * advertise `programmable-apps-v1`.
+ */
+export function useUiSurfaces(hostClient: HostClient | null, enabled = true): UiSurfacesHook {
+  const hasSnapshot =
+    hostClient !== null &&
+    typeof hostClient.getSnapshot === "function" &&
+    typeof hostClient.subscribe === "function";
+  const store = hasSnapshot ? hostSnapshotStore(hostClient) : null;
+  const subscribe = useCallback(
+    (listener: () => void) => (store ? store.subscribe(listener) : noUiSurfaceSubscription()),
+    [store],
+  );
+  const available = useSyncExternalStore(
+    subscribe,
+    () => (hasSnapshot ? hostClient.getSnapshot().programmableAppsAvailable === true : false),
+    () => (hasSnapshot ? hostClient.getSnapshot().programmableAppsAvailable === true : false),
+  );
+  const appsRevision = useSyncExternalStore(
+    subscribe,
+    () => (hasSnapshot ? hostClient.getSnapshot().appsRevision : 0),
+    () => (hasSnapshot ? hostClient.getSnapshot().appsRevision : 0),
+  );
+  const [surfaces, setSurfaces] = useState<readonly UiSurfaceBinding[]>(emptyUiSurfaces);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pendingSlot, setPendingSlot] = useState<AppUiSlot | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+  const requestSeqRef = useRef(0);
+
+  const canRead = Boolean(enabled && available && hostClient?.listUiSurfaces);
+
+  useEffect(() => {
+    if (!canRead || !hostClient?.listUiSurfaces) {
+      requestSeqRef.current += 1;
+      setSurfaces((prev) => (prev.length === 0 ? prev : emptyUiSurfaces));
+      setLoading(false);
+      setError(null);
+      return;
+    }
+    let active = true;
+    const seq = ++requestSeqRef.current;
+    setLoading(true);
+    void hostClient.listUiSurfaces().then(
+      (list) => {
+        if (!active || seq !== requestSeqRef.current) return;
+        setSurfaces(list);
+        setLoading(false);
+        setError(null);
+      },
+      (err) => {
+        if (!active || seq !== requestSeqRef.current) return;
+        setLoading(false);
+        setError(homeFailureText(err, "Couldn't load custom UI surfaces."));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [canRead, hostClient, appsRevision, reloadTick]);
+
+  const bind = useCallback(
+    async (slot: AppUiSlot, appId: AppId): Promise<boolean> => {
+      if (!hostClient?.bindUiSurface) return false;
+      const seq = ++requestSeqRef.current;
+      setPendingSlot(slot);
+      setError(null);
+      try {
+        const next = await hostClient.bindUiSurface(slot, appId);
+        if (seq === requestSeqRef.current) setSurfaces(next);
+        return true;
+      } catch (err) {
+        if (seq === requestSeqRef.current)
+          setError(homeFailureText(err, "Couldn't apply this app to the UI surface."));
+        return false;
+      } finally {
+        setPendingSlot(null);
+      }
+    },
+    [hostClient],
+  );
+
+  const reset = useCallback(
+    async (slot: AppUiSlot): Promise<boolean> => {
+      if (!hostClient?.resetUiSurface) return false;
+      const seq = ++requestSeqRef.current;
+      setPendingSlot(slot);
+      setError(null);
+      try {
+        const next = await hostClient.resetUiSurface(slot);
+        if (seq === requestSeqRef.current) setSurfaces(next);
+        return true;
+      } catch (err) {
+        if (seq === requestSeqRef.current)
+          setError(homeFailureText(err, "Couldn't reset this UI surface."));
+        return false;
+      } finally {
+        setPendingSlot(null);
+      }
+    },
+    [hostClient],
+  );
+
+  const reload = useCallback(() => setReloadTick((tick) => tick + 1), []);
+
+  return {
+    available: canRead,
+    surfaces,
+    loading,
+    error,
+    pendingSlot,
+    bind,
+    reset,
+    reload,
+  };
 }

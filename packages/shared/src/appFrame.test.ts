@@ -240,3 +240,43 @@ it("runs the bootstrap before anything the app wrote, inside the app's own openi
     expect(document.lastIndexOf(after)).toBeGreaterThan(bootstrapAt(document));
   }
 });
+
+it("validates UI actions including real browser surface tabIds and press-gates navigate", async () => {
+  const { appUiActionRequest } = await import("./appSdk.js");
+  expect(appUiActionRequest({ action: "navigate", target: { tabId: "target-ABC123" } })).toEqual({
+    action: "navigate",
+    target: { tabId: "target-ABC123" },
+  });
+  expect(appUiActionRequest({ action: "navigate", target: { tabId: "   " } })).toBeNull();
+  expect(appUiActionRequest({ action: "navigate", target: { tabId: "bad\u0000id" } })).toBeNull();
+  expect(appUiActionRequest({ action: "navigate", target: { path: "/settings" } })).toBeNull();
+  const doc = prepareAppHtml("<!doctype html><body></body>", "dark", true);
+  expect(doc).toContain("navigate:(target)=>uiPressAction({action:'navigate',target})");
+  expect(doc).toContain("draft:(input)=>uiPressAction({action:'draft-message',...(input||{})})");
+
+  // draft-message supports folder without text and rejects traversal/control chars.
+  expect(appUiActionRequest({ action: "draft-message", folder: "taxes-2026//q1/" })).toEqual({
+    action: "draft-message",
+    text: "",
+    folder: "taxes-2026/q1",
+  });
+  expect(
+    appUiActionRequest({ action: "draft-message", folder: "/Users/me/repo", text: "Fix tests" }),
+  ).toEqual({
+    action: "draft-message",
+    text: "Fix tests",
+    folder: "/Users/me/repo",
+  });
+  expect(appUiActionRequest({ action: "draft-message", folder: "../escape" })).toBeNull();
+  expect(
+    appUiActionRequest({ action: "draft-message", folder: "/Users/me/agent-home/../.ssh" }),
+  ).toBeNull();
+  expect(
+    appUiActionRequest({ action: "draft-message", folder: "C:\\Users\\me\\..\\secret" }),
+  ).toBeNull();
+  expect(appUiActionRequest({ action: "draft-message", folder: "bad\u0000folder" })).toBeNull();
+  expect(
+    appUiActionRequest({ action: "draft-message", folder: "/Users/me/\u202e/.ssh" }),
+  ).toBeNull();
+  expect(appUiActionRequest({ action: "draft-message" })).toBeNull();
+});

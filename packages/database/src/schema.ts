@@ -758,6 +758,7 @@ export interface ThreadTable {
   icon: IconName | null;
   iconSource: ThreadIconSource;
   color: MarkColor;
+  folder: Generated<string | null>;
   environmentId: EnvironmentId;
   harnessInstanceId: HarnessInstanceId;
   modelSelection: JsonColumn<ModelSelection>;
@@ -1908,9 +1909,12 @@ export interface AppVersionTable {
   version: number;
   sha256: string | null;
   sizeBytes: number | null;
+  bundle: JsonColumn<import("@opensteer/core").AppBundleManifest | null>;
+  apiAccess: Generated<import("@opensteer/core").AppApiGrantAccess | null>;
   server: JsonColumn<import("@opensteer/core").AppServerSpec | null>;
   createdByRun: RunId | null;
   publishKey: string;
+  prunedAt: NullableTimestamp;
   createdAt: Timestamp;
 }
 
@@ -2188,6 +2192,10 @@ export interface DatabaseSchema {
     fileStatus: "valid" | "missing" | "invalid";
     fileError: JsonColumn<import("@opensteer/protocol").AgentHomeSettingsError> | null;
     settings: JsonColumn<import("@opensteer/core").AgentHomeSettings>;
+    uiTheme: JsonColumn<import("@opensteer/core").ActiveUiTheme> | null;
+    uiThemeError: JsonColumn<import("@opensteer/core").UiThemeError> | null;
+    availableThemes: JsonColumn<import("@opensteer/core").UiThemeSummary[]> | null;
+    uiThemeApprovedCssRevision: string | null;
   };
 
   personalSettings: PersonalSettingsTable;
@@ -2204,6 +2212,8 @@ export interface DatabaseSchema {
   agentDirectoryCache: AgentDirectoryCacheTable;
   apps: AppTable;
   appAccess: AppAccessTable;
+  appKv: AppKvTable;
+  uiSurfaces: UiSurfaceTable;
   appHostedDeployments: AppHostedDeploymentTable;
   appHostedCleanupQueue: AppHostedCleanupQueueTable;
   appServers: AppServerTable;
@@ -2564,6 +2574,8 @@ export interface AppTable {
   name: string;
   creationKey: string | null;
   latestVersion: Generated<number>;
+  activeVersion: Generated<number | null>;
+  activeVersionBase: Generated<number | null>;
   deleting: Generated<boolean>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
@@ -2597,6 +2609,19 @@ export interface AppHostedDeploymentTable {
 export interface AppHostedCleanupQueueTable {
   appId: import("@opensteer/core").AppId;
   createdAt: Timestamp;
+}
+export interface AppKvTable {
+  appId: import("@opensteer/core").AppId;
+  key: string;
+  value: JsonColumn<unknown>;
+  sizeBytes: number;
+  updatedAt: Timestamp;
+}
+export interface UiSurfaceTable {
+  ownerId: UserId;
+  slot: import("@opensteer/core").AppUiSlot;
+  appId: import("@opensteer/core").AppId;
+  updatedAt: Timestamp;
 }
 export interface AppServerTable {
   appId: import("@opensteer/core").AppId;
