@@ -1272,9 +1272,26 @@ function registerSource(
             geometry: surface.geometry(),
           }),
         );
+        const unsubscribeNativeDialog = surface.page.nativeSurface?.onEvent((event) => {
+          if (event.type === "dialogOpening") {
+            dialogPages.add(contentsId);
+            artifacts.event("debugger.dialog", {
+              contents: contentsId,
+              method: "native.dialogOpening",
+            });
+          } else if (event.type === "dialogClosed") {
+            dialogPages.delete(contentsId);
+            artifacts.event("debugger.dialog", {
+              contents: contentsId,
+              method: "native.dialogClosed",
+            });
+          }
+        });
         const setBounds = view.setBounds;
         const dispose = () => {
           unsubscribeCapture?.();
+          unsubscribeNativeDialog?.();
+          dialogPages.delete(contentsId);
           contents.beginFrameSubscription = originalBegin;
           contents.endFrameSubscription = originalEnd;
           view.setBounds = setBounds;

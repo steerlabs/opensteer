@@ -1570,6 +1570,13 @@ export const RunnerBrowserModuleSchema = z
       .positive()
       .transform((version) => (version === 1 ? version : undefined))
       .optional(),
+    /** Runner supports the dedicated `/internal/v1/media` binary streaming plane. */
+    mediaPlane: z
+      .number()
+      .int()
+      .positive()
+      .transform((version) => (version === 1 ? (1 as const) : undefined))
+      .optional(),
     /** Explicit top-left capture regions and capture-revision aiming. */
     captureRegion: z
       .number()

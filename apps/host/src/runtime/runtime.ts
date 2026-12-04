@@ -246,6 +246,7 @@ import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
 import { ComputerUseService } from "../computer-use/computer-use-service.js";
 import { ComputerViewService } from "../computer-use/computer-view-service.js";
 import { DisplayStreamHub } from "../computer-use/display-stream-hub.js";
+import { MediaHub } from "../media/media-hub.js";
 import { PlaceContextService } from "../computer-use/place-context-service.js";
 import { HostAuthenticator } from "../identity/auth.js";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
@@ -449,6 +450,7 @@ export interface PersonalHostRuntime {
   readonly computerUse: ComputerUseService;
   readonly computerViews: ComputerViewService;
   readonly displayStreams: DisplayStreamHub;
+  readonly mediaHub: MediaHub;
   readonly tabs: TabService;
   readonly notifications: Pick<NotificationDispatcher, "drain">;
   readonly deployment: Deployment;
@@ -2509,6 +2511,26 @@ export async function createHostRuntime(
       computerUse,
       computerViews,
     });
+    const mediaHub = new MediaHub({
+      authorizeViewer: (input) => browser.authorizeMediaViewer(input),
+      startProducer: (request) => browser.startMediaStream(request),
+      stopProducer: (request) => browser.stopMediaStream(request),
+      verifyUplinkTicket: (ticket) => runnerAuthenticator.verifyMediaUplinkTicket(ticket),
+      isUplinkCurrent: (claims) => {
+        const live = browserRelay.stream(claims.runnerId);
+        return (
+          live !== null &&
+          live.fence.auxiliaryStreamId === claims.auxiliaryStreamId &&
+          live.fence.connectionId === claims.connectionId &&
+          live.fence.bootId === claims.bootId &&
+          live.fence.connectionGeneration === claims.connectionGeneration
+        );
+      },
+      onPoster: ({ surfaceId, documentId, payload }) =>
+        browser.keepTabPoster(surfaceId, documentId, payload),
+      onLog: (event, fields) => app.log.info(fields ?? {}, event),
+    });
+    browser.setMediaHub(mediaHub);
     // The browser and messaging computers a Deployment supervises are
     // enrolled the same way any other machine is; the operator
     // minted their one-use tokens ahead of starting them.
@@ -4290,6 +4312,7 @@ export async function createHostRuntime(
         computerUse,
         computerViews,
         displayStreams,
+        mediaHub,
         placeContext,
         credentials,
         discovery: discoveryEnvelope,
@@ -4579,6 +4602,7 @@ export async function createHostRuntime(
       computerUse,
       computerViews,
       displayStreams,
+      mediaHub,
       app,
       tabs: requiredService(tabs, "Tabs"),
       browser,
@@ -4626,6 +4650,7 @@ export async function createHostRuntime(
         // finding its stream gone and being dropped in silence.
         computerViews?.shutdown();
         displayStreams?.close();
+        mediaHub.close();
         await step("computer use", () => computerUse.shutdown());
         computerApps.close();
         deviceDrivers.close();

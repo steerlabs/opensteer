@@ -1,4 +1,6 @@
-import type { WebContents } from "electron";
+import { MessageChannelMain, type WebContents } from "electron";
+import { DeploymentIdSchema } from "@opensteer/core";
+import { z } from "zod";
 import {
   DesktopCancelHostRequestInputSchema,
   DesktopCloseHostWebSocketInputSchema,
@@ -37,6 +39,44 @@ export const handleOpenHostWebSocket =
       },
     );
     return DesktopOpenHostWebSocketResultSchema.parse(result);
+  };
+
+const DesktopOpenHostMediaPortInputSchema = z.strictObject({
+  requestId: z.string().min(1).max(128),
+  expectedDeploymentId: DeploymentIdSchema.optional(),
+});
+
+export const handleOpenHostMediaPort =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    trackHostSender(context, event.sender);
+    const parsed = DesktopOpenHostMediaPortInputSchema.parse(envelope.input);
+    const { port1, port2 } = new MessageChannelMain();
+    try {
+      await context.options.hostTransport.openMediaPort(
+        event.sender.id,
+        parsed.expectedDeploymentId !== undefined
+          ? { expectedDeploymentId: parsed.expectedDeploymentId }
+          : {},
+        port1,
+      );
+      if (event.sender.isDestroyed()) {
+        port1.close();
+        port2.close();
+        return { ok: false };
+      }
+      event.sender.postMessage(
+        desktopBridgeChannels.hostMediaPort,
+        { requestId: parsed.requestId },
+        [port2],
+      );
+      return { ok: true };
+    } catch (error) {
+      port1.close();
+      port2.close();
+      throw error;
+    }
   };
 
 export const handleSendHostWebSocket =

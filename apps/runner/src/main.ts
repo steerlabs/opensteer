@@ -123,6 +123,10 @@ export async function runRunnerDaemon(
       readonly notifyAwake: () => void;
       readonly recheckEngines: () => void;
       readonly wake: () => void;
+      readonly attachMediaStreamPort: (
+        stream: number,
+        port: import("./media/media-uplink.js").MediaMessagePort,
+      ) => void;
     }) => void;
     /**
      * The Runs this Runner is doing work for, each time that changes and once
@@ -283,6 +287,7 @@ export async function runRunnerDaemon(
       notifyAwake: () => running.notifyAwake(),
       recheckEngines: () => running.recheckEngines(),
       wake: () => running.wake(),
+      attachMediaStreamPort: (stream, port) => running.attachMediaStreamPort(stream, port),
     });
     const onActivity = options.onActivity;
     if (runtime && onActivity) {

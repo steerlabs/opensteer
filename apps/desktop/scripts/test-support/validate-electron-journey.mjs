@@ -208,6 +208,9 @@ try {
     case "browser":
       assert(local("electron-follow-view.json"));
       break;
+    case "media-plane":
+      assert(log.includes('"media-plane-smoke.passed"'), "media-plane smoke missing passed event");
+      break;
   }
 } catch (error) {
   console.error(error);

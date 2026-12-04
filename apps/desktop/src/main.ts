@@ -767,6 +767,11 @@ async function runDesktop(
   const preloadPath = path.join(import.meta.dirname, "preload.cjs");
   const panelWebPreferences = desktopWebPreferences(loaded.config, bridgeToken, preloadPath);
   const agentBrowserGate = new AgentBrowserGate();
+  let attachRunnerMediaPort: (
+    runtimeId: string,
+    stream: number,
+    port: Electron.MessagePortMain,
+  ) => boolean = () => false;
   const personalLocalRuntimes: PersonalLocalRuntimePort = {
     startBrowser: (input) =>
       startLocalBrowserRuntime({
@@ -1065,6 +1070,10 @@ async function runDesktop(
         profileRoot: input.profileRoot,
         runtimeId: input.runtimeId,
         agentGate: agentBrowserGate,
+        mediaPortSink: {
+          attachMediaStreamPort: (stream, port) =>
+            attachRunnerMediaPort(input.runtimeId, stream, port),
+        },
       }),
     computerUse: computerUseForSlots,
     fork: (module, args, options) =>
@@ -1079,6 +1088,8 @@ async function runDesktop(
     userEnvironment: personalUserEnvironment,
   });
   shutdown.signal.addEventListener("abort", () => localRunner.quiesce(), { once: true });
+  attachRunnerMediaPort = (runtimeId, stream, port) =>
+    localRunner.attachMediaStreamPort(runtimeId, stream, port);
   deviceLifecycle = localRunner;
   shutdown.add({
     component: "local-runners",

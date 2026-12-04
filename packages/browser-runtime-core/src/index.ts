@@ -18,6 +18,7 @@ export * from "./security/attach-ticket.js";
 export * from "./security/replay-ledger.js";
 export * from "./server.js";
 export * from "./stream/frame.js";
+export * from "./stream/tab-stream.js";
 
 export type { BrowserOpenTiming } from "./runtime.js";
 

@@ -2,6 +2,15 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { browserScriptHousekeepingMethod } from "../browser-use/browser-repl-messages.js";
 import { StandardCdpProfileLeases } from "./standard-cdp-profile-leases.js";
 import { BrowserVideoPacing } from "./browser-video-pacing.js";
+import { MediaCodec } from "@opensteer/media";
+import {
+  mediaCloseCodes,
+  targetKeyOf,
+  type MediaHub,
+  type MediaStartProducerRequest,
+  type MediaStopProducerRequest,
+  type MediaViewerAuthorization,
+} from "../media/media-hub.js";
 import { TabStills, type TabPictureSource } from "./tab-stills.js";
 import {
   cdpCommandRefusal,
@@ -791,6 +800,7 @@ export interface BrowserRuntimeTarget {
   readonly rasterDemand?: boolean;
   readonly streamBackpressure?: boolean;
   readonly browserVideo?: boolean;
+  readonly mediaPlane?: boolean;
   readonly passkeys?: boolean;
   readonly editing?: 1 | 2 | undefined;
   readonly clipboard?: boolean | undefined;
@@ -1095,6 +1105,7 @@ export class BrowserService {
   readonly #onHistoryChanged: NonNullable<BrowserServiceOptions["onHistoryChanged"]>;
   readonly #workspaceTabs: TabStore | undefined;
   readonly #tabStills = new TabStills();
+  #mediaHub: MediaHub | undefined;
   readonly #onTabsChanged: NonNullable<BrowserServiceOptions["onTabsChanged"]>;
   /**
    * Pages whose saved URL is a destination their runtime has not committed yet (an intended
@@ -2077,7 +2088,16 @@ export class BrowserService {
         onPageChanged: () => this.#announcePresence(sessionId),
         onTabPicture: (surfaceId, documentId, source) =>
           this.#tabStills.keep(surfaceId, documentId, source),
-        onTabDocument: (surfaceId, documentId) => this.#tabStills.settle(surfaceId, documentId),
+        onTabDocument: (surfaceId, documentId, state) => {
+          this.#tabStills.settle(surfaceId, documentId);
+          this.#mediaHub?.setTargetDocument(sessionId, surfaceId, documentId);
+          if (state === "asleep") this.#mediaHub?.notifyTargetAsleep(sessionId, surfaceId);
+          else if (state === "live") this.#mediaHub?.notifyTargetAwake(sessionId, surfaceId);
+          else if (state === "removed") this.#mediaHub?.notifyTargetClosed(sessionId, surfaceId);
+        },
+        onViewerInput: (userId, surfaceId) => {
+          this.#mediaHub?.markViewerInput(userId, sessionId, surfaceId);
+        },
         onTabsChanged: (structural) => {
           if (structural) void this.#flushTabDescriptors(sessionId).catch(this.#onError);
           else this.#queueTabDescriptors(sessionId);
@@ -2095,6 +2115,7 @@ export class BrowserService {
         rasterDemand: target.rasterDemand === true,
         streamBackpressure: target.streamBackpressure === true,
         browserVideo: target.browserVideo === true,
+        mediaPlane: target.mediaPlane === true,
         passkeys: false,
         passkeyOwnOrigins: this.#passkeyOwnOrigins,
         editing: target.editing,
@@ -2127,6 +2148,7 @@ export class BrowserService {
         onTerminal: () => {
           if (this.#brokers.get(sessionId) === broker) {
             this.#brokers.delete(sessionId);
+            this.#mediaHub?.notifySessionEnded(sessionId);
             this.#dropSessionHolds(sessionId);
             this.#sessionProfiles.delete(sessionId);
           }
@@ -3829,6 +3851,7 @@ export class BrowserService {
           ...publicSession(record),
           navigationVersion: this.#brokers.get(record.id)?.navigationVersion,
           tabRestoreVersion: this.#brokers.get(record.id)?.tabRestoreVersion,
+          mediaPlaneVersion: this.#brokers.get(record.id)?.mediaPlaneVersion,
           opener: projectBrowserSessionOpener(record.opener ?? null, {
             userId: ownerId,
             visibleThreadIds: visible,
@@ -3848,6 +3871,7 @@ export class BrowserService {
       ...publicSession(record),
       navigationVersion: this.#brokers.get(record.id)?.navigationVersion,
       tabRestoreVersion: this.#brokers.get(record.id)?.tabRestoreVersion,
+      mediaPlaneVersion: this.#brokers.get(record.id)?.mediaPlaneVersion,
       opener: projectBrowserSessionOpener(record.opener ?? null, {
         userId: ownerId,
         visibleThreadIds: visible,
@@ -9051,6 +9075,175 @@ export class BrowserService {
     return promise;
   }
 
+  setMediaHub(hub: MediaHub): void {
+    this.#mediaHub = hub;
+  }
+
+  keepTabPoster(surfaceId: string, documentId: string | null, payload: Uint8Array): void {
+    if (!documentId) return;
+    this.#tabStills.keep(surfaceId, documentId, { kind: "frame", data: payload });
+  }
+
+  async authorizeMediaViewer(input: {
+    readonly userId: UserId;
+    readonly sessionId: string;
+    readonly surfaceId: string;
+    readonly mode: "control" | "watch";
+    readonly reauthorize?: boolean;
+  }): Promise<MediaViewerAuthorization> {
+    if (this.#closed) {
+      return { allowed: false, code: mediaCloseCodes.hostShutdown, reason: "Host stopping" };
+    }
+    const parsedSession = BrowserSessionIdSchema.safeParse(input.sessionId);
+    const parsedSurface = BrowserSurfaceIdSchema.safeParse(input.surfaceId);
+    if (!parsedSession.success || !parsedSurface.success) {
+      return {
+        allowed: false,
+        code: mediaCloseCodes.protocolViolation,
+        reason: "Invalid media target",
+      };
+    }
+    let persisted = await this.#repository.getBrowserSessionForOwner(
+      parsedSession.data,
+      input.userId,
+    );
+    if (!persisted) {
+      return {
+        allowed: false,
+        code: mediaCloseCodes.accessEnded,
+        reason: "Browser session not found",
+      };
+    }
+    const pool = this.#pool(persisted.runnerId);
+    let pooledViewer: BrowserPoolReservation | undefined;
+    try {
+      if (pool && !this.#ended(persisted)) {
+        const isPoolReleased = () => pool.gate.phase === "released";
+        if (isPoolReleased()) {
+          return { allowed: false, code: mediaCloseCodes.ended, reason: "Browser session ended" };
+        }
+        if (input.reauthorize) {
+          if (!pool.gate.admits) {
+            return { allowed: false, code: mediaCloseCodes.tryAgain, reason: "Browser is waking" };
+          }
+        } else if (input.mode === "control") {
+          try {
+            pooledViewer = await this.#reservePool(
+              pool.gate,
+              AbortSignal.any([this.#closing.signal, AbortSignal.timeout(this.#connectTimeoutMs)]),
+              parsedSession.data,
+            );
+          } catch {
+            if (this.#closed) {
+              return {
+                allowed: false,
+                code: mediaCloseCodes.hostShutdown,
+                reason: "Host stopping",
+              };
+            }
+            if (isPoolReleased()) {
+              return {
+                allowed: false,
+                code: mediaCloseCodes.ended,
+                reason: "Browser session ended",
+              };
+            }
+            return { allowed: false, code: mediaCloseCodes.tryAgain, reason: "Browser is waking" };
+          }
+          persisted = await this.#repository.getBrowserSessionForOwner(
+            parsedSession.data,
+            input.userId,
+          );
+          if (!persisted) {
+            return {
+              allowed: false,
+              code: mediaCloseCodes.accessEnded,
+              reason: "Browser session not found",
+            };
+          }
+        } else {
+          // Watch-only viewers must not wake a parked pooled browser, and retry while away.
+          pooledViewer = pool.gate.backgroundNow();
+          if (!pooledViewer) {
+            return { allowed: false, code: mediaCloseCodes.tryAgain, reason: "Browser is waking" };
+          }
+        }
+      }
+      const broker = this.#brokers.get(parsedSession.data);
+      if (!broker || this.#ended(persisted)) {
+        return { allowed: false, code: mediaCloseCodes.ended, reason: "Browser session ended" };
+      }
+      try {
+        await withTimeout(broker.ready(), this.#connectTimeoutMs, {
+          timeoutError: () => unavailable("Browser is reconnecting."),
+        });
+      } catch {
+        return {
+          allowed: false,
+          code: mediaCloseCodes.tryAgain,
+          reason: "Browser is reconnecting",
+        };
+      }
+      const info = broker.describeMediaSurface(parsedSurface.data);
+      if (!info.exists) {
+        return { allowed: false, code: mediaCloseCodes.ended, reason: "Tab not found" };
+      }
+      if (!info.mediaPlane) {
+        return {
+          allowed: false,
+          code: mediaCloseCodes.ended,
+          reason: "media-plane-unsupported",
+        };
+      }
+      const onDetached =
+        pooledViewer && !input.reauthorize
+          ? this.#pool(persisted.runnerId)?.gate.viewing()
+          : undefined;
+      return {
+        allowed: true,
+        targetKey: targetKeyOf(parsedSession.data, parsedSurface.data),
+        producerId: persisted.runnerId,
+        state: info.asleep ? "asleep" : "starting",
+        codecHint: info.videoCapable ? MediaCodec.H264_ANNEX_B : MediaCodec.JPEG,
+        documentId: info.documentId,
+        ...(onDetached ? { onDetached } : {}),
+      };
+    } finally {
+      pooledViewer?.release();
+    }
+  }
+
+  async startMediaStream(request: MediaStartProducerRequest): Promise<void> {
+    const parsedSession = BrowserSessionIdSchema.parse(request.sessionId);
+    const parsedSurface = BrowserSurfaceIdSchema.parse(request.surfaceId);
+    const broker = this.#brokers.get(parsedSession);
+    if (!broker) {
+      throw new OpensteerError({ code: "conflict", message: "Browser session is not connected." });
+    }
+    await broker.sendHostCommand({
+      type: "media.start",
+      stream: request.stream,
+      surfaceId: parsedSurface,
+      maxLongSide: request.maxLongSide,
+      maxBitrateBps: request.maxBitrateBps,
+      maxFps: request.maxFps,
+      ...(request.minGeneration !== undefined ? { minGeneration: request.minGeneration } : {}),
+    });
+  }
+
+  async stopMediaStream(request: MediaStopProducerRequest): Promise<void> {
+    const parsedSession = BrowserSessionIdSchema.safeParse(request.sessionId);
+    const parsedSurface = BrowserSurfaceIdSchema.safeParse(request.surfaceId);
+    if (!parsedSession.success || !parsedSurface.success) return;
+    const broker = this.#brokers.get(parsedSession.data);
+    if (!broker) return;
+    await broker.sendHostCommand({
+      type: "media.stop",
+      stream: request.stream,
+      surfaceId: parsedSurface.data,
+    });
+  }
+
   /**
    * A login that ended or expired. Its viewers reconnect with whatever
    * credential the client holds now, which is refused if there is none.
@@ -9060,6 +9253,7 @@ export class BrowserService {
       peer.close(browserViewerCloseCodes.loginEnded, "Browser login ended");
     }
     this.#authConsumers.delete(sessionId);
+    this.#mediaHub?.closeAuthSession(sessionId);
   }
 
   stop(ownerId: UserId, sessionId: BrowserSessionId): Promise<void> {
@@ -9217,6 +9411,7 @@ export class BrowserService {
     if (!broker) return;
     this.#endPersonUse(broker.groupId);
     this.#brokers.delete(sessionId);
+    this.#mediaHub?.notifySessionEnded(sessionId);
     this.#taskPageOpens.delete(sessionId);
     this.#dropSessionHolds(sessionId);
     void broker.stop().then(
@@ -9773,7 +9968,17 @@ export class BrowserService {
             onPageChanged: () => this.#announcePresence(sessionId),
             onTabPicture: (surfaceId, documentId, source) =>
               this.#tabStills.keep(surfaceId, documentId, source),
-            onTabDocument: (surfaceId, documentId) => this.#tabStills.settle(surfaceId, documentId),
+            onTabDocument: (surfaceId, documentId, state) => {
+              this.#tabStills.settle(surfaceId, documentId);
+              this.#mediaHub?.setTargetDocument(sessionId, surfaceId, documentId);
+              if (state === "asleep") this.#mediaHub?.notifyTargetAsleep(sessionId, surfaceId);
+              else if (state === "live") this.#mediaHub?.notifyTargetAwake(sessionId, surfaceId);
+              else if (state === "removed")
+                this.#mediaHub?.notifyTargetClosed(sessionId, surfaceId);
+            },
+            onViewerInput: (userId, surfaceId) => {
+              this.#mediaHub?.markViewerInput(userId, sessionId, surfaceId);
+            },
             ...(this.#workspaceTabs
               ? {
                   personTabGeneration: async (surfaceId: BrowserSurfaceId) => {
@@ -9804,6 +10009,7 @@ export class BrowserService {
             rasterDemand: target.rasterDemand === true,
             streamBackpressure: target.streamBackpressure === true,
             browserVideo: target.browserVideo === true,
+            mediaPlane: target.mediaPlane === true,
             passkeys: target.passkeys === true && this.#passkeys,
             passkeyOwnOrigins: this.#passkeyOwnOrigins,
             editing: target.editing,
@@ -9886,6 +10092,7 @@ export class BrowserService {
               this.#forgetActing(sessionId);
               this.#announcePresence(sessionId);
               this.#brokers.delete(sessionId);
+              this.#mediaHub?.notifySessionEnded(sessionId);
               this.#taskPageOpens.delete(sessionId);
               this.#shadows.get(sessionId)?.stop();
               this.#shadows.delete(sessionId);
@@ -9935,6 +10142,7 @@ export class BrowserService {
           return { session, wasExisting: false };
         } catch (error) {
           this.#brokers.delete(sessionId);
+          this.#mediaHub?.notifySessionEnded(sessionId);
           this.#taskPageOpens.delete(sessionId);
           this.#dropSessionHolds(sessionId);
           await broker.abort(`The session failed during ${stage}.`).catch(() => undefined);
@@ -11139,7 +11347,12 @@ interface HostedBrowserBrokerOptions {
   /** A picture of a tab's document this broker carried for a viewer or an agent. */
   readonly onTabPicture?: (surfaceId: string, documentId: string, source: TabPictureSource) => void;
   /** The document a tab shows now, or null once it is closed, for whoever keeps its picture. */
-  readonly onTabDocument?: (surfaceId: string, documentId: string | null) => void;
+  readonly onTabDocument?: (
+    surfaceId: string,
+    documentId: string | null,
+    state?: "live" | "asleep" | "removed",
+  ) => void;
+  readonly onViewerInput?: (userId: UserId, surfaceId: string) => void;
   readonly onActivity: (activity: BrowserRuntimeActivity) => void;
   /** The active page's title or site changed; called at most once per `pageNoticeDelayMs`. */
   readonly onPageChanged: () => void;
@@ -11153,6 +11366,7 @@ interface HostedBrowserBrokerOptions {
   readonly rasterDemand: boolean;
   readonly streamBackpressure?: boolean;
   readonly browserVideo?: boolean;
+  readonly mediaPlane?: boolean;
   readonly editing: 1 | 2 | undefined;
   readonly passkeys: boolean;
   readonly passkeyOwnOrigins: () => readonly string[];
@@ -11303,6 +11517,9 @@ export class HostedBrowserBroker {
   get tabRestoreVersion(): 1 | undefined {
     return this.#restoreTabs ? 1 : undefined;
   }
+  get mediaPlaneVersion(): 1 | undefined {
+    return this.mediaPlane ? 1 : undefined;
+  }
   get hasTabChanges(): boolean {
     return (
       this.#dirtyTabs.size > 0 ||
@@ -11357,6 +11574,7 @@ export class HostedBrowserBroker {
   readonly #onPageChanged: () => void;
   readonly #onTabPicture: HostedBrowserBrokerOptions["onTabPicture"];
   readonly #onTabDocument: HostedBrowserBrokerOptions["onTabDocument"];
+  readonly #onViewerInput: HostedBrowserBrokerOptions["onViewerInput"];
   #pageNoticeTimer: NodeJS.Timeout | null = null;
   readonly #cdpListeners = new Set<
     (event: Extract<BrowserServerMessage, { type: "cdp.event" }>["event"]) => void
@@ -11442,6 +11660,7 @@ export class HostedBrowserBroker {
   readonly rasterDemand: boolean;
   readonly streamBackpressure: boolean;
   readonly browserVideo: boolean;
+  readonly mediaPlane: boolean;
   readonly editing: 1 | 2 | undefined;
   readonly passkeys: boolean;
   readonly passkeyOwnOrigins: () => readonly string[];
@@ -11515,6 +11734,7 @@ export class HostedBrowserBroker {
     this.#onPageChanged = options.onPageChanged;
     this.#onTabPicture = options.onTabPicture;
     this.#onTabDocument = options.onTabDocument;
+    this.#onViewerInput = options.onViewerInput;
     this.cdpBoundary = options.cdpBoundary;
     this.agentActions = options.agentActions;
     this.basicInput = options.basicInput;
@@ -11525,6 +11745,7 @@ export class HostedBrowserBroker {
     this.rasterDemand = options.rasterDemand;
     this.streamBackpressure = options.streamBackpressure === true;
     this.browserVideo = options.browserVideo === true;
+    this.mediaPlane = options.mediaPlane === true;
     this.editing = options.editing;
     this.clipboard = options.clipboard;
     this.computer = options.computer;
@@ -12012,6 +12233,32 @@ export class HostedBrowserBroker {
         outlet.close();
       },
     );
+  }
+
+  describeMediaSurface(surfaceId: string): {
+    readonly exists: boolean;
+    readonly asleep: boolean;
+    readonly documentId: string | null;
+    readonly videoCapable: boolean;
+    readonly mediaPlane: boolean;
+  } {
+    const row = this.#tabs.rows.get(surfaceId);
+    if (!row) {
+      return {
+        exists: false,
+        asleep: false,
+        documentId: null,
+        videoCapable: this.browserVideo,
+        mediaPlane: this.mediaPlane,
+      };
+    }
+    return {
+      exists: true,
+      asleep: row.state === "suspended",
+      documentId: row.documentId ?? null,
+      videoCapable: this.browserVideo,
+      mediaPlane: this.mediaPlane,
+    };
   }
 
   async sendHostCommand(input: BrowserClientMessage): Promise<void> {
@@ -13010,9 +13257,19 @@ export class HostedBrowserBroker {
           this.#latestFrames.delete(id);
           this.#frameIds.delete(id);
         }
-      if (this.#onTabDocument)
-        for (const id of [...changes.updated, ...changes.removed])
-          this.#onTabDocument(id, this.#tabs.rows.get(id)?.documentId ?? null);
+      if (this.#onTabDocument) {
+        for (const id of changes.updated) {
+          const row = this.#tabs.rows.get(id);
+          this.#onTabDocument(
+            id,
+            row?.documentId ?? null,
+            row?.state === "suspended" ? "asleep" : "live",
+          );
+        }
+        for (const id of changes.removed) {
+          this.#onTabDocument(id, null, "removed");
+        }
+      }
       const changedIds = new Set([...changes.added, ...changes.updated, ...changes.removed]);
       for (const consumer of this.#consumers.values()) {
         consumer.dropPendingOutside(consumer.surfaceId);
@@ -13482,6 +13739,14 @@ export class HostedBrowserBroker {
           code: "bad_request",
           message: "Browser command is invalid.",
           cause: error,
+        }),
+      );
+    }
+    if (message.type === "media.start" || message.type === "media.stop") {
+      return Promise.reject(
+        new OpensteerError({
+          code: "forbidden",
+          message: "Media lifecycle commands are Host-only.",
         }),
       );
     }
@@ -13968,8 +14233,12 @@ export class HostedBrowserBroker {
       message.type === "clipboard.paste-data" ||
       message.type === "input.pointer" ||
       message.type === "input.wheel"
-    )
+    ) {
       message = { ...message, targeted: true };
+      if (outlet.userId && addressedSurface) {
+        this.#onViewerInput?.(outlet.userId, addressedSurface);
+      }
+    }
     if (message.type === "input.cancel" && this.#snapshot?.inputLanesVersion !== 1)
       return Promise.resolve();
     // A consumer can advance only its own generation, never choose its identity.

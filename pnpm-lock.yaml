@@ -596,6 +596,9 @@ importers:
       '@opensteer/integration-core':
         specifier: workspace:*
         version: link:../../packages/integration-core
+      '@opensteer/media':
+        specifier: workspace:*
+        version: link:../../packages/media
       '@opensteer/runner-auth':
         specifier: workspace:*
         version: link:../../packages/runner-auth
@@ -805,6 +808,9 @@ importers:
       '@opensteer/integration-core':
         specifier: workspace:*
         version: link:../../packages/integration-core
+      '@opensteer/media':
+        specifier: workspace:*
+        version: link:../../packages/media
       '@opensteer/orchestration':
         specifier: workspace:*
         version: link:../../packages/orchestration
@@ -999,6 +1005,9 @@ importers:
       '@opensteer/deployment-authority':
         specifier: workspace:*
         version: link:../../packages/deployment-authority
+      '@opensteer/media':
+        specifier: workspace:*
+        version: link:../../packages/media
       '@opensteer/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -1286,6 +1295,9 @@ importers:
       '@opensteer/integration-core':
         specifier: workspace:*
         version: link:../../packages/integration-core
+      '@opensteer/media':
+        specifier: workspace:*
+        version: link:../../packages/media
       '@opensteer/messaging-module':
         specifier: workspace:*
         version: link:../../packages/messaging-module
@@ -1371,6 +1383,9 @@ importers:
       '@opensteer/integration-core':
         specifier: workspace:*
         version: link:../../packages/integration-core
+      '@opensteer/media':
+        specifier: workspace:*
+        version: link:../../packages/media
       '@opensteer/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -1653,6 +1668,9 @@ importers:
       '@opensteer/core':
         specifier: workspace:*
         version: link:../core
+      '@opensteer/media':
+        specifier: workspace:*
+        version: link:../media
       '@opensteer/protocol':
         specifier: workspace:*
         version: link:../protocol
@@ -1833,6 +1851,9 @@ importers:
       '@opensteer/integration-core':
         specifier: workspace:*
         version: link:../integration-core
+      '@opensteer/media':
+        specifier: workspace:*
+        version: link:../media
       '@opensteer/protocol':
         specifier: workspace:*
         version: link:../protocol
@@ -2410,6 +2431,18 @@ importers:
         specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.12(@types/node@26.2.0)(esbuild@0.28.2)(happy-dom@21.0.4)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.11)(yaml@2.9.1)
+
+  packages/media:
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.2.0
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -3035,6 +3068,9 @@ importers:
       '@opensteer/core':
         specifier: workspace:*
         version: link:../core
+      '@opensteer/media':
+        specifier: workspace:*
+        version: link:../media
       '@opensteer/protocol':
         specifier: workspace:*
         version: link:../protocol

@@ -2237,6 +2237,10 @@ export interface OpensteerDesktopBridge {
   ): () => void;
   finishIntegrationAuthorization(input: DesktopFinishIntegrationAuthorizationInput): Promise<void>;
   openHostWebSocket(input: DesktopOpenHostWebSocketInput): Promise<DesktopOpenHostWebSocketResult>;
+  openHostMediaPort?(input?: {
+    readonly requestId?: string;
+    readonly expectedDeploymentId?: string;
+  }): Promise<{ readonly requestId: string }>;
   pickFolder(): Promise<DesktopPickFolderResult>;
   /** The grant as the helper sees it right now, on this Mac. */
   checkFullDiskAccess(): Promise<DesktopFullDiskAccessStatus>;

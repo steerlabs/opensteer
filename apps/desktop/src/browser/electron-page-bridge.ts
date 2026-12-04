@@ -73,7 +73,9 @@ interface PageBridgeSlot {
     (target: { readonly x: number; readonly y: number; readonly scale: number }) => void
   >;
   readonly onDestroy: Set<() => void>;
+  readonly mainFrameWaiters: Set<(ready: boolean) => void>;
   editing: EditingHooks | null;
+  handleNativeDialog: ((accept: boolean, promptText?: string) => Promise<boolean>) | null;
   disposeListeners: () => void;
 }
 
@@ -116,6 +118,9 @@ export class ElectronPageBridge {
     if (isMainFrame) {
       slot.mainFrameId = frameId;
       if (previous && previous.contextId !== contextId) slot.pageScale = 1;
+      if (slot.mainFrameWaiters.size > 0 && this.hasMainFrame(slot.webContents)) {
+        for (const resolve of slot.mainFrameWaiters) resolve(true);
+      }
       if (slot.scriptTargetWatchers.size > 0)
         this.#safeSend(frame, "opensteer:script-targets", true);
       if (slot.faviconListeners.size > 0) this.#safeSend(frame, "opensteer:favicon-watch", true);
@@ -291,11 +296,14 @@ export class ElectronPageBridge {
       faviconListeners: new Set(),
       scriptTargetWatchers: new Set(),
       onDestroy: new Set(),
+      mainFrameWaiters: new Set(),
       editing: null,
+      handleNativeDialog: null,
       disposeListeners: () => undefined,
     };
     const onRenderProcessGone = () => {
       this.#rejectAllPending(slot, "Renderer process gone.");
+      for (const resolve of slot.mainFrameWaiters) resolve(false);
       for (const [frameId, tracked] of slot.frames) {
         slot.editing?.onFrameDestroyed(frameId, tracked.contextId);
       }
@@ -320,9 +328,59 @@ export class ElectronPageBridge {
 
   hasMainFrame(webContents: WebContents): boolean {
     const slot = this.#slots.get(webContents.id);
-    if (!slot || !slot.mainFrameId) return false;
+    if (!slot || !slot.mainFrameId || webContents.isDestroyed()) return false;
+    const main = webContents.mainFrame;
+    if (!main || main.isDestroyed() || frameKey(main) !== slot.mainFrameId) return false;
     const tracked = slot.frames.get(slot.mainFrameId);
-    return tracked !== undefined && !tracked.frame.isDestroyed();
+    if (!tracked || tracked.frame.isDestroyed()) return false;
+    return (
+      tracked.frame === main ||
+      (tracked.frame.processId === main.processId && tracked.frame.routingId === main.routingId)
+    );
+  }
+
+  waitForMainFrame(
+    webContents: WebContents,
+    signal?: AbortSignal,
+    timeoutMs = 250,
+  ): Promise<boolean> {
+    if (this.hasMainFrame(webContents)) return Promise.resolve(true);
+    const slot = this.#slots.get(webContents.id);
+    if (
+      !slot ||
+      this.#closed ||
+      webContents.isDestroyed() ||
+      signal?.aborted ||
+      !webContents.mainFrame ||
+      webContents.mainFrame.isDestroyed()
+    ) {
+      return Promise.resolve(false);
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (ready: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        slot.mainFrameWaiters.delete(finish);
+        resolve(ready);
+      };
+      const onAbort = () => finish(false);
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      timer.unref?.();
+      signal?.addEventListener("abort", onAbort, { once: true });
+      slot.mainFrameWaiters.add(finish);
+    });
+  }
+
+  tryHandleNativeDialog(
+    webContents: WebContents,
+    accept: boolean,
+    promptText?: string,
+  ): Promise<boolean> {
+    const handler = this.#slots.get(webContents.id)?.handleNativeDialog;
+    return handler ? handler(accept, promptText) : Promise.resolve(false);
   }
 
   pageScale(webContents: WebContents): number {
@@ -521,7 +579,19 @@ export class ElectronPageBridge {
     webContents.on("page-title-updated", onPageTitleUpdated);
     webContents.on("render-process-gone", clearPendingDialog);
     slot.titleListeners.add(onPreloadTitle);
+    slot.handleNativeDialog = async (accept: boolean, promptText?: string): Promise<boolean> => {
+      if (!pendingNativeDialog) return false;
+      const { callback } = pendingNativeDialog;
+      pendingNativeDialog = null;
+      // Electron's -run-dialog callback must be invoked after the event unwinds.
+      await Promise.resolve();
+      callback(accept, promptText ?? "");
+      options.onDialogState?.(null);
+      emit({ type: "dialogClosed" });
+      return true;
+    };
     slot.onDestroy.add(() => {
+      slot.handleNativeDialog = null;
       clearPendingDialog();
       slot.titleListeners.delete(onPreloadTitle);
       listeners.clear();
@@ -608,14 +678,7 @@ export class ElectronPageBridge {
         return true;
       },
       handleDialog: async (accept: boolean, promptText?: string) => {
-        if (pendingNativeDialog) {
-          const { callback } = pendingNativeDialog;
-          pendingNativeDialog = null;
-          // Electron's -run-dialog callback must be invoked after the event unwinds.
-          await Promise.resolve();
-          callback(accept, promptText ?? "");
-          options.onDialogState?.(null);
-          emit({ type: "dialogClosed" });
+        if (slot.handleNativeDialog && (await slot.handleNativeDialog(accept, promptText))) {
           return;
         }
         const cdp = await options.cdp();
@@ -1211,6 +1274,8 @@ export class ElectronPageBridge {
     slot.disposeListeners();
     for (const fn of slot.onDestroy) fn();
     slot.onDestroy.clear();
+    for (const resolve of slot.mainFrameWaiters) resolve(false);
+    slot.mainFrameWaiters.clear();
     this.#rejectAllPending(slot, "Electron browser page is closed.");
     slot.frames.clear();
     slot.titleListeners.clear();

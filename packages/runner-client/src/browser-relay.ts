@@ -54,6 +54,7 @@ interface ActiveChannel {
 export class BrowserModuleRelay {
   readonly #bridge: LocalBrowserRuntimeBridge;
   readonly #stopped: () => boolean;
+  readonly #onMediaUplinkTicket: ((ticket: string) => void) | undefined;
   readonly #channels = new Map<BrowserChannelId, ActiveChannel>();
   #inventoryComplete = false;
   #capability: BrowserCapabilityLease | undefined;
@@ -61,9 +62,27 @@ export class BrowserModuleRelay {
   #stream: RunnerModuleStream | undefined;
   #streamLifetime = new AbortController();
 
-  constructor(bridge: LocalBrowserRuntimeBridge, stopped: boolean | (() => boolean) = false) {
+  constructor(
+    bridge: LocalBrowserRuntimeBridge,
+    stopped: boolean | (() => boolean) = false,
+    options: { readonly onMediaUplinkTicket?: (ticket: string) => void } = {},
+  ) {
     this.#bridge = bridge;
     this.#stopped = typeof stopped === "function" ? stopped : () => stopped;
+    this.#onMediaUplinkTicket = options.onMediaUplinkTicket;
+  }
+
+  /** Requests a fresh single-use `/internal/v1/media` ticket from the Host after an uplink drop. */
+  async requestMediaUplinkTicket(): Promise<void> {
+    const stream = this.#stream;
+    if (!stream) return;
+    await stream.send(
+      JSON.stringify({
+        ...stream.fence,
+        type: "browser.media.uplink.request",
+      }),
+      false,
+    );
   }
 
   get busy(): boolean {
@@ -157,6 +176,10 @@ export class BrowserModuleRelay {
     if (message.auxiliaryStreamId !== stream.fence.auxiliaryStreamId) {
       throw new BrowserRelayError("The Host addressed a superseded browser stream.");
     }
+    if (message.type === "browser.media.uplink") {
+      this.#onMediaUplinkTicket?.(message.ticket);
+      return;
+    }
     const handle = async () => {
       try {
         await this.#handle(message);
@@ -194,7 +217,8 @@ export class BrowserModuleRelay {
           | "host.auxiliary.challenge"
           | "host.auxiliary.lease-renewed"
           | "host.auxiliary.rejected"
-          | "host.auxiliary.welcome";
+          | "host.auxiliary.welcome"
+          | "browser.media.uplink";
       }
     >,
   ): Promise<void> {

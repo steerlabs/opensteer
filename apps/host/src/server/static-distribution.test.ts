@@ -30,6 +30,7 @@ describe("Host static Web distribution", () => {
     expect(asset.headers["etag"]).toMatch(/^"[a-f0-9]{64}"$/u);
     expect(asset.headers["content-length"]).toBe(String(Buffer.byteLength(asset.body)));
     expect(asset.headers["content-security-policy"]).toContain("default-src 'self'");
+    expect(asset.headers["content-security-policy"]).toContain("worker-src 'self' blob:");
     expect(asset.headers["permissions-policy"]).toContain("microphone=(self)");
     expect(asset.headers["permissions-policy"]).toContain("camera=()");
     expect(asset.headers["referrer-policy"]).toBe("no-referrer");

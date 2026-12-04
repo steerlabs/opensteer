@@ -96,6 +96,7 @@ import { BrowserInputLane } from "./input-lane.js";
 import { keyEventParameters } from "./key-codes.js";
 import { visualViewportMetricsSchema } from "./layout-metrics.js";
 import { ScreencastController } from "./screencast-controller.js";
+import { TabStream, type TabStreamSink } from "../stream/tab-stream.js";
 import type { ScriptTarget } from "./script-targets.js";
 import { stageFileMethod, type SessionFiles } from "./session-files.js";
 import type {
@@ -371,6 +372,12 @@ export class BrowserController {
       video: BrowserVideoCodec | undefined;
     }
   >();
+  private readonly mediaStreams = new Map<number, TabStream>();
+  private mediaSink: TabStreamSink | undefined;
+
+  setMediaSink(sink: TabStreamSink | undefined): void {
+    this.mediaSink = sink;
+  }
   private readonly inventoryLock = new AsyncMutex();
   private readonly openedTabs = new Map<string, { fingerprint: string; tabId: BrowserSurfaceId }>();
   private activitySequence = 0;
@@ -572,8 +579,20 @@ export class BrowserController {
     });
   }
 
+  private findMediaStream(surfaceId: BrowserSurfaceId): TabStream | undefined {
+    for (const stream of this.mediaStreams.values()) {
+      if (stream.surfaceId === surfaceId) return stream;
+    }
+    return undefined;
+  }
+
   sleepProtection(id: BrowserSurfaceId): "viewer" | "held-input" | "sign-in" | null {
-    if (this.targetedCasts.has(id) || this.legacySubscriptions.has(id)) return "viewer";
+    if (
+      this.targetedCasts.has(id) ||
+      this.legacySubscriptions.has(id) ||
+      this.findMediaStream(id) !== undefined
+    )
+      return "viewer";
     if (this.gestures.has(id) || this.keyOwners.has(id)) return "held-input";
     if (
       this.personOffers.has(id) ||
@@ -803,7 +822,8 @@ export class BrowserController {
     if (!this.nativePresented.has(surfaceId)) return true;
     return (
       this.targetedCasts.get(surfaceId)?.subscription === "frames" ||
-      this.legacySubscriptions.has(surfaceId)
+      this.legacySubscriptions.has(surfaceId) ||
+      this.findMediaStream(surfaceId) !== undefined
     );
   }
 
@@ -898,6 +918,8 @@ export class BrowserController {
     this.screencast.abort();
     for (const { cast } of this.targetedCasts.values()) cast.abort();
     this.targetedCasts.clear();
+    for (const media of this.mediaStreams.values()) void media.close().catch(() => undefined);
+    this.mediaStreams.clear();
     this.releaseDisconnect();
   }
 
@@ -950,6 +972,8 @@ export class BrowserController {
   private async closeOnce(): Promise<void> {
     for (const { cast } of this.targetedCasts.values()) void cast.close().catch(() => undefined);
     this.targetedCasts.clear();
+    for (const media of this.mediaStreams.values()) void media.close().catch(() => undefined);
+    this.mediaStreams.clear();
     if (this.closed) return;
     this.clipboardParts.cancel();
     this.clipboard?.invalidate();
@@ -1175,7 +1199,9 @@ export class BrowserController {
     if (
       message.type === "surface.activate" ||
       message.type === "stream.subscribe" ||
-      message.type === "stream.unsubscribe"
+      message.type === "stream.unsubscribe" ||
+      message.type === "media.start" ||
+      message.type === "media.stop"
     ) {
       // Selecting or retaining a page cannot wait behind the input that opened
       // its dialog. Selection cancels the departing producer's pending work;
@@ -1647,6 +1673,8 @@ export class BrowserController {
       case "surface.close":
       case "stream.subscribe":
       case "stream.unsubscribe":
+      case "media.start":
+      case "media.stop":
       case "dialog.respond":
         return message.surfaceId ?? this.ledger.active()?.surface.id ?? null;
       case "input.command":
@@ -1934,6 +1962,71 @@ export class BrowserController {
       await (message.type === "viewport.follow"
         ? this.ledger.followViewport(message.surfaceId, size, release)
         : this.ledger.fitViewport(message.surfaceId, size, release));
+      return;
+    }
+    if (message.type === "media.start") {
+      const existing = this.mediaStreams.get(message.stream);
+      if (existing) {
+        if (
+          !existing.closed &&
+          existing.surfaceId === message.surfaceId &&
+          (message.minGeneration === undefined ||
+            message.minGeneration <= existing.sessionGeneration)
+        ) {
+          existing.updateBudget({
+            maxLongSide: message.maxLongSide,
+            maxBitrateBps: message.maxBitrateBps,
+            maxFps: message.maxFps,
+          });
+          return;
+        }
+        // Closed, reused for a different surface, or restarted with a higher generation: replace cleanly.
+        this.mediaStreams.delete(message.stream);
+        this.syncRemoteEditing(existing.surfaceId);
+        await existing.close();
+      }
+      // Also prevent double-capturing the same surface under an orphaned older handle.
+      for (const [oldHandle, oldStream] of Array.from(this.mediaStreams.entries())) {
+        if (oldStream.surfaceId === message.surfaceId) {
+          this.mediaStreams.delete(oldHandle);
+          await oldStream.close();
+        }
+      }
+      if (!this.ledger.binding(message.surfaceId)) {
+        throw new BrowserRuntimeError("not_found", "The browser surface does not exist.");
+      }
+      const stream = new TabStream({
+        stream: message.stream,
+        surfaceId: message.surfaceId,
+        readBinding: () => this.ledger.binding(message.surfaceId) ?? null,
+        readViewport: () => this.ledger.viewportOf(message.surfaceId),
+        subscribeLedger: (listener) => this.ledger.subscribe(listener),
+        onPageScale: (scale) => this.ledger.recordPageScale(message.surfaceId, scale),
+        onClosed: () => {
+          if (this.mediaStreams.get(message.stream) === stream) {
+            this.mediaStreams.delete(message.stream);
+            this.syncRemoteEditing(message.surfaceId);
+          }
+        },
+        ...(message.minGeneration !== undefined ? { minGeneration: message.minGeneration } : {}),
+        ...(this.mediaSink ? { sink: this.mediaSink } : {}),
+      });
+      this.mediaStreams.set(message.stream, stream);
+      this.syncRemoteEditing(message.surfaceId);
+      stream.start({
+        maxLongSide: message.maxLongSide,
+        maxBitrateBps: message.maxBitrateBps,
+        maxFps: message.maxFps,
+      });
+      return;
+    }
+    if (message.type === "media.stop") {
+      const existing = this.mediaStreams.get(message.stream);
+      if (existing) {
+        this.mediaStreams.delete(message.stream);
+        this.syncRemoteEditing(existing.surfaceId);
+        await existing.close();
+      }
       return;
     }
     if (message.type === "stream.subscribe" || message.type === "stream.unsubscribe") {
@@ -2378,8 +2471,11 @@ export class BrowserController {
       // resolvePoint refuses any other page or a stale size.
       const binding = this.ledger.binding(message.surfaceId);
       if (!binding) return;
+      const mediaStream = this.findMediaStream(message.surfaceId);
       const point = (
-        this.targetedCasts.get(message.surfaceId)?.cast ?? this.screencast
+        mediaStream ??
+        this.targetedCasts.get(message.surfaceId)?.cast ??
+        this.screencast
       ).resolvePoint(
         message.surfaceId,
         message.x,
@@ -2662,7 +2758,12 @@ export class BrowserController {
     // resolvePoint refuses any other page or a stale size.
     const binding = this.ledger.binding(message.surfaceId);
     if (!binding) return;
-    const aimed = (this.targetedCasts.get(message.surfaceId)?.cast ?? this.screencast).resolvePoint(
+    const mediaStream = this.findMediaStream(message.surfaceId);
+    const aimed = (
+      mediaStream ??
+      this.targetedCasts.get(message.surfaceId)?.cast ??
+      this.screencast
+    ).resolvePoint(
       message.surfaceId,
       message.x,
       message.y,

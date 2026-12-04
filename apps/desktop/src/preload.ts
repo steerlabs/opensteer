@@ -1031,6 +1031,46 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
         DesktopOpenHostWebSocketInputSchema.parse(input),
       ),
     ),
+  openHostMediaPort: async (
+    input: {
+      readonly requestId?: string;
+      readonly expectedDeploymentId?: string;
+    } = {},
+  ): Promise<{ readonly requestId: string }> => {
+    const requestId = input.requestId ?? crypto.randomUUID();
+    const listener = (event: Electron.IpcRendererEvent, payload: unknown) => {
+      if (
+        payload &&
+        typeof payload === "object" &&
+        (payload as { requestId?: unknown }).requestId === requestId
+      ) {
+        ipcRenderer.removeListener(desktopBridgeChannels.hostMediaPort, listener);
+        const port = event.ports[0];
+        if (port) {
+          // Under contextIsolation, window.postMessage is Electron's canonical
+          // zero-copy channel to transfer a MessagePort into the renderer world.
+          window.postMessage(
+            { type: desktopBridgeChannels.hostMediaPort, requestId },
+            window.location.origin,
+            [port],
+          );
+        }
+      }
+    };
+    ipcRenderer.on(desktopBridgeChannels.hostMediaPort, listener);
+    try {
+      await invoke(desktopBridgeChannels.openHostMediaPort, {
+        requestId,
+        ...(input.expectedDeploymentId !== undefined
+          ? { expectedDeploymentId: input.expectedDeploymentId }
+          : {}),
+      });
+      return { requestId };
+    } catch (error) {
+      ipcRenderer.removeListener(desktopBridgeChannels.hostMediaPort, listener);
+      throw error;
+    }
+  },
   prepareIntegrationAuthorizationReturn: async (
     input: DesktopPrepareIntegrationAuthorizationReturnInput,
   ) =>

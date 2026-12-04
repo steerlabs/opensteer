@@ -32,10 +32,12 @@ import {
 } from "@opensteer/protocol";
 import type {
   BrowserVideoMetadata,
+  NativeMediaStatePayload,
   PictureMetadata,
   PictureOutcome,
 } from "../computers/phone-display-native.js";
 import { BrowserStream, type BrowserStreamProps } from "./browser-stream.js";
+import { registerMobileMediaHost } from "./media-host-registry.js";
 import { getBrowserLastPicture } from "@opensteer/client/host";
 
 const native = vi.hoisted(() => ({
@@ -54,6 +56,17 @@ const native = vi.hoisted(() => ({
   geometry: "side:page@0",
   /** Which presenter the installed binary offers: Image data URIs, or the native picture view. */
   presenter: "image" as "image" | "picture",
+  /** Whether the installed binary exposes the unified native `/v1/media` `PhoneMediaSurface` view. */
+  mediaPlane: false,
+  mediaSurfaceProps: null as null | {
+    endpointUrl: string;
+    authHeader: string;
+    mode: string;
+    active: boolean;
+    preserve?: boolean;
+    upscale: boolean;
+    onMediaState?: ((event: { nativeEvent: NativeMediaStatePayload }) => void) | undefined;
+  },
   /** Whether the installed binary exposes the hardware H.264 `PhoneBrowserVideo` view. */
   videoCapable: false,
   /** Queued native video decodes, settled by tests. */
@@ -246,8 +259,31 @@ vi.mock("../computers/phone-display-native.js", async () => {
       return props.accessibilityLabel ? <img alt={props.accessibilityLabel} /> : null;
     },
   );
+  const MediaSurface = (props: {
+    accessibilityLabel?: string;
+    endpointUrl: string;
+    authHeader: string;
+    mode: string;
+    active: boolean;
+    preserve?: boolean;
+    upscale: boolean;
+    onMediaState?: (event: { nativeEvent: NativeMediaStatePayload }) => void;
+  }) => {
+    native.mediaSurfaceProps = {
+      endpointUrl: props.endpointUrl,
+      authHeader: props.authHeader,
+      mode: props.mode,
+      active: props.active,
+      ...(props.preserve !== undefined ? { preserve: props.preserve } : {}),
+      upscale: props.upscale,
+      onMediaState: props.onMediaState,
+    };
+    return <div data-testid="phone-media-surface" aria-label={props.accessibilityLabel ?? ""} />;
+  };
   return {
     browserVideoBinary: () => native.videoCapable,
+    mediaPlaneBinary: () => native.mediaPlane,
+    nativeMediaSurfaceView: () => (native.mediaPlane ? MediaSurface : null),
     nativePictureView: () => (native.presenter === "picture" ? Picture : null),
     nativeBrowserVideoView: () => (native.videoCapable ? BrowserVideo : null),
     // The app's adapter itself, over this binary's calls by tag.
@@ -288,6 +324,9 @@ vi.mock("react-native", () => ({
   Pressable: ({ children, onPress }: { children?: ReactNode; onPress: () => void }) => (
     <button onClick={onPress}>{children}</button>
   ),
+  AppState: {
+    addEventListener: () => ({ remove: () => undefined }),
+  },
   StyleSheet: { create: (styles: object) => styles },
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   View: ({
@@ -331,6 +370,8 @@ afterEach(() => {
   native.layout = { height: 600, width: 400, x: 0, y: 0 };
   native.geometry = "side:page@0";
   native.presenter = "image";
+  native.mediaPlane = false;
+  native.mediaSurfaceProps = null;
   native.videoCapable = false;
   native.videoDecoded = [];
   native.videoResets = [];
@@ -430,6 +471,7 @@ function setup(interactive = true, cursor?: BrowserCursorStore) {
   };
   // The listed, awake page tab this device activated into the session.
   const listed = {
+    browserMediaAvailable: native.mediaPlane,
     tabs: tabStoreFixture([tabFixture({ tabId: surfaceId, title: "A page" })]),
   } as unknown as HostSnapshot;
   const hostClient: BrowserStreamProps["hostClient"] & Pick<HostClient, "tabViewer"> = {
@@ -2256,5 +2298,248 @@ describe("hardware H.264 browser video surface", () => {
       native.videoHandlers?.onShown?.({ nativeEvent: { epoch: 1 } });
     });
     expect(h.requestKeyframe).toHaveBeenCalledTimes(4);
+  });
+
+  it("uses unified PhoneMediaSurface (/v1/media), passes picture:false on Control WS, forwards captureRevision on input, and blocks taps when stale", async () => {
+    native.mediaPlane = true;
+    const h = setup(true);
+    const retainSpy = vi.spyOn(h.hostClient, "retainBrowserViewer");
+    registerMobileMediaHost(h.hostClient, {
+      origin: "https://host.example.test",
+      authorization: {
+        cached: () => "Bearer tok-media-1",
+        current: async () => "Bearer tok-media-1",
+      } as never,
+    });
+    const onPageSize = vi.fn();
+    const onPresentedGeometry = vi.fn();
+
+    h.render("synchronized", true, { onPageSize, onPresentedGeometry });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(h.container.querySelector('[data-testid="phone-media-surface"]')).not.toBeNull();
+    expect(native.mediaSurfaceProps?.endpointUrl).toBe("wss://host.example.test/v1/media");
+    expect(native.mediaSurfaceProps?.authHeader).toBe("Bearer tok-media-1");
+    expect(retainSpy).toHaveBeenCalledWith(
+      session("synchronized").id,
+      surfaceId,
+      expect.objectContaining({ picture: false, selected: true }),
+    );
+
+    // Native surface reports live H.264 frame with exact captureRevision=4, geometryRevision=9.
+    act(() => {
+      native.mediaSurfaceProps?.onMediaState?.({
+        nativeEvent: {
+          status: "live",
+          hasLiveFrame: true,
+          stale: false,
+          codec: 1,
+          epoch: 65537,
+          configEpoch: 65537,
+          geometryRevision: 9,
+          captureRevision: 4,
+          viewportWidth: 800,
+          viewportHeight: 600,
+          captureWidth: 1600,
+          captureHeight: 1200,
+          cropWidth: 800,
+          cropHeight: 600,
+        },
+      });
+    });
+
+    expect(onPageSize).toHaveBeenCalledWith({ width: 800, height: 600 });
+    expect(onPresentedGeometry).toHaveBeenCalledWith(9);
+    expect(native.gestures?.onStartShouldSetPanResponder?.({} as never, {} as never)).toBe(true);
+
+    // Native surface reports stale (reconnecting): PanResponder MUST refuse taps!
+    act(() => {
+      native.mediaSurfaceProps?.onMediaState?.({
+        nativeEvent: {
+          status: "connecting",
+          hasLiveFrame: true,
+          stale: true,
+          codec: 1,
+          epoch: 65537,
+          configEpoch: 65537,
+          geometryRevision: 9,
+          captureRevision: 4,
+          viewportWidth: 800,
+          viewportHeight: 600,
+          captureWidth: 1600,
+          captureHeight: 1200,
+          cropWidth: 800,
+          cropHeight: 600,
+        },
+      });
+    });
+    expect(native.gestures?.onStartShouldSetPanResponder?.({} as never, {} as never)).toBe(false);
+
+    // Hard update-required surfaces a clear update message.
+    act(() => {
+      native.mediaSurfaceProps?.onMediaState?.({
+        nativeEvent: {
+          status: "update-required",
+          reason: "Update Opensteer to view this browser tab.",
+          hasLiveFrame: false,
+          stale: false,
+        },
+      });
+    });
+    expect(h.container.textContent).toContain("Update Opensteer to view this browser tab.");
+  });
+
+  it("P0-2, P1-3, P1-7: waits for initial auth token, refreshes on auth-expired, and matches crop/upscale parity", async () => {
+    native.mediaPlane = true;
+    const h = setup(true);
+    const retainSpy = vi.spyOn(h.hostClient, "retainBrowserViewer");
+    let tokenCount = 0;
+    let resolveFirst!: (token: string) => void;
+    const firstPromise = new Promise<string>((resolve) => {
+      resolveFirst = resolve;
+    });
+    registerMobileMediaHost(h.hostClient, {
+      origin: "https://host.example.test",
+      authorization: {
+        cached: () => null,
+        current: async () => {
+          tokenCount += 1;
+          if (tokenCount === 1) return firstPromise;
+          return `Bearer tok-refreshed-${tokenCount}`;
+        },
+      },
+    });
+
+    h.render("synchronized", true);
+
+    // P1-7: Before initial token resolves, PhoneMediaSurface does NOT mount with empty authHeader,
+    // yet retainBrowserViewer ALREADY holds picture: false so it never flaps to legacy JPEG!
+    expect(h.container.querySelector('[data-testid="phone-media-surface"]')).toBeNull();
+    expect(retainSpy).toHaveBeenCalledWith(
+      session("synchronized").id,
+      surfaceId,
+      expect.objectContaining({ picture: false, selected: true }),
+    );
+
+    await act(async () => {
+      resolveFirst("Bearer tok-initial");
+      await Promise.resolve();
+    });
+    expect(native.mediaSurfaceProps?.authHeader).toBe("Bearer tok-initial");
+
+    // P1-3: Uncropped frame (no cropWidth/cropHeight) sets upscale=true; cropped frame sets upscale=false.
+    act(() => {
+      native.mediaSurfaceProps?.onMediaState?.({
+        nativeEvent: {
+          status: "live",
+          hasLiveFrame: true,
+          stale: false,
+          codec: 1,
+          epoch: 65537,
+          configEpoch: 65537,
+          geometryRevision: 3,
+          viewportWidth: 800,
+          viewportHeight: 600,
+          captureWidth: 1600,
+          captureHeight: 1200,
+        },
+      });
+    });
+    expect(native.mediaSurfaceProps?.upscale).toBe(true);
+
+    act(() => {
+      native.mediaSurfaceProps?.onMediaState?.({
+        nativeEvent: {
+          status: "live",
+          hasLiveFrame: true,
+          stale: false,
+          codec: 1,
+          epoch: 65537,
+          configEpoch: 65537,
+          geometryRevision: 3,
+          captureRevision: 7,
+          viewportWidth: 800,
+          viewportHeight: 600,
+          captureWidth: 1600,
+          captureHeight: 1200,
+          cropWidth: 640,
+          cropHeight: 480,
+        },
+      });
+    });
+    expect(native.mediaSurfaceProps?.upscale).toBe(false);
+
+    // P0-2: auth-expired triggers reactive authorization.current() refresh and passes new authHeader!
+    await act(async () => {
+      native.mediaSurfaceProps?.onMediaState?.({
+        nativeEvent: {
+          status: "auth-expired",
+          reason: "Media authorization expired",
+          hasLiveFrame: true,
+          stale: true,
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(native.mediaSurfaceProps?.authHeader).toBe("Bearer tok-refreshed-2");
+  });
+
+  it("P0-3: falls back cleanly to legacy retain when Host lacks browser-media-v1 or Runner answers media-plane-unsupported", async () => {
+    native.mediaPlane = true;
+    const h = setup(true);
+    // Simulate older Host without browser-media-v1 capability:
+    (
+      h.hostClient.getSnapshot() as unknown as { browserMediaAvailable: boolean }
+    ).browserMediaAvailable = false;
+    const retainSpy = vi.spyOn(h.hostClient, "retainBrowserViewer");
+    registerMobileMediaHost(h.hostClient, {
+      origin: "https://host.example.test",
+      authorization: {
+        cached: () => "Bearer tok-legacy",
+        current: async () => "Bearer tok-legacy",
+      } as never,
+    });
+
+    h.render("synchronized", true);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(h.container.querySelector('[data-testid="phone-media-surface"]')).toBeNull();
+    expect(retainSpy).toHaveBeenCalledWith(
+      session("synchronized").id,
+      surfaceId,
+      expect.not.objectContaining({ picture: false }),
+    );
+
+    // Now simulate new Host + older Runner that rejects /v1/media with media-plane-unsupported:
+    const h2 = setup(true);
+    const retainSpy2 = vi.spyOn(h2.hostClient, "retainBrowserViewer");
+    registerMobileMediaHost(h2.hostClient, {
+      origin: "https://host.example.test",
+      authorization: {
+        cached: () => "Bearer tok-mixed",
+        current: async () => "Bearer tok-mixed",
+      } as never,
+    });
+    h2.render("synchronized", true);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(h2.container.querySelector('[data-testid="phone-media-surface"]')).not.toBeNull();
+
+    act(() => {
+      native.mediaSurfaceProps?.onMediaState?.({
+        nativeEvent: {
+          status: "unavailable",
+          reason: "media-plane-unsupported",
+          hasLiveFrame: false,
+          stale: false,
+        },
+      });
+    });
+    expect(h2.container.querySelector('[data-testid="phone-media-surface"]')).toBeNull();
+    expect(retainSpy2.mock.calls.at(-1)?.[2]).not.toMatchObject({ picture: false });
   });
 });

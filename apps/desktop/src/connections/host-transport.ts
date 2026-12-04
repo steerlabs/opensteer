@@ -965,6 +965,147 @@ export class DesktopHostTransport extends HostTransport {
     socket.network.close(parsed.code, parsed.reason);
   }
 
+  /**
+   * Opens `/v1/media` directly from Desktop Main and bridges raw binary frames
+   * straight onto `port` (transferred to the Renderer's Viewer Web Worker)
+   * with zero JSON/Zod parsing and zero per-frame IPC copies.
+   */
+  async openMediaPort(
+    ownerId: number,
+    options: { readonly expectedDeploymentId?: DeploymentId },
+    port: {
+      on(event: "message", listener: (event: { readonly data: unknown }) => void): void;
+      on(event: "close", listener: () => void): void;
+      postMessage(message: unknown): void;
+      start(): void;
+      close(): void;
+    },
+  ): Promise<void> {
+    if (this.#disposed) throw new HostTransportError("cancelled");
+    const ownerGeneration = this.#ownerGenerations.get(ownerId) ?? 0;
+    const transport = await this.#transport(options.expectedDeploymentId, false);
+    const selected = await transport.current();
+    if (
+      options.expectedDeploymentId !== undefined &&
+      selected.resolved.deploymentId !== options.expectedDeploymentId
+    ) {
+      throw new HostTransportError("deployment-changed");
+    }
+    const generation = this.#socketGenerations.get(transport) ?? 0;
+    const connectionId = `media_${randomBytes(12).toString("hex")}`;
+    let closed = false;
+    let wsOpened = false;
+    const pendingOutbound: Uint8Array[] = [];
+
+    const end = (code: number, reason: string, _initiator: SocketEndInitiator): void => {
+      if (closed) return;
+      closed = true;
+      pendingOutbound.length = 0;
+      this.#sockets.delete(connectionId);
+      try {
+        port.postMessage({ type: "close", code, reason: boundedMessage(reason) });
+        port.close();
+      } catch {
+        // Port already closed.
+      }
+    };
+
+    const network = await transport.openSocket({ path: "/v1/media" }, (socket) => {
+      if (
+        transport.currentKey() !== selected.resolved.key ||
+        this.#disposed ||
+        generation !== (this.#socketGenerations.get(transport) ?? 0) ||
+        ownerGeneration !== (this.#ownerGenerations.get(ownerId) ?? 0)
+      ) {
+        end(4_001, "Deployment changed", "deployment-changed");
+        socket.close(4_001, "Deployment changed");
+      }
+      return {
+        open: () => {
+          if (closed) return;
+          wsOpened = true;
+          for (const queued of pendingOutbound.splice(0)) {
+            socket.send(queued);
+          }
+        },
+        message: (data) => {
+          if (closed || typeof data === "string") return;
+          try {
+            // Copy WS buffer views into an exact-size Uint8Array so Electron structured
+            // cloning never duplicates Node/ws's pooled receive slab across MessagePort.
+            const exact =
+              data instanceof Uint8Array
+                ? (() => {
+                    const out = new Uint8Array(data.byteLength);
+                    out.set(data);
+                    return out;
+                  })()
+                : data;
+            port.postMessage(exact);
+          } catch {
+            end(1_006, "Media port closed", "undeliverable");
+            socket.close(1_006, "Media port closed");
+          }
+        },
+        error: (message) => end(1_006, message, "network"),
+        close: (code, reason) => end(code, reason, "network"),
+      };
+    });
+
+    if (
+      closed ||
+      generation !== (this.#socketGenerations.get(transport) ?? 0) ||
+      ownerGeneration !== (this.#ownerGenerations.get(ownerId) ?? 0)
+    ) {
+      end(4_001, "Deployment changed", "deployment-changed");
+      network.close(4_001, "Deployment changed");
+      return;
+    }
+
+    this.#sockets.set(connectionId, {
+      end,
+      network,
+      transport,
+      ownerId,
+      diagnoseTarget: () => undefined,
+      passkeyConsumer: () => null,
+      viewerConsumer: () => null,
+    });
+
+    port.on("message", (event) => {
+      if (closed) return;
+      const data = event.data;
+      if (data instanceof Uint8Array) {
+        if (wsOpened) {
+          network.send(data);
+        } else if (pendingOutbound.length < 128) {
+          pendingOutbound.push(data);
+        }
+      } else if (data instanceof ArrayBuffer) {
+        const bytes = new Uint8Array(data);
+        if (wsOpened) {
+          network.send(bytes);
+        } else if (pendingOutbound.length < 128) {
+          pendingOutbound.push(bytes);
+        }
+      } else if (
+        data &&
+        typeof data === "object" &&
+        (data as { type?: unknown }).type === "close"
+      ) {
+        const msg = data as { code?: number; reason?: string };
+        end(msg.code ?? 1_000, msg.reason ?? "Client closed", "renderer");
+        network.close(msg.code ?? 1_000, msg.reason ?? "Client closed");
+      }
+    });
+    port.on("close", () => {
+      if (closed) return;
+      end(1_000, "Client closed", "renderer");
+      network.close(1_000, "Client closed");
+    });
+    port.start();
+  }
+
   closeSocketsForOwner(ownerId: number): void {
     this.#ownerGenerations.set(ownerId, (this.#ownerGenerations.get(ownerId) ?? 0) + 1);
     for (const socket of this.#sockets.values()) {
@@ -1130,6 +1271,7 @@ const socketDiagnosticReasons = new Set([
 function hostSocketDiagnostic(path: string): Record<string, string> {
   const { pathname, searchParams } = new URL(path, "https://host.invalid");
   if (pathname === "/v1/realtime") return { kind: "realtime" };
+  if (pathname === "/v1/media") return { kind: "media" };
   const browser = /^\/v1\/browser-sessions\/([^/]+)\/connect$/.exec(pathname);
   if (browser) {
     const session = BrowserSessionIdSchema.safeParse(browser[1]);

@@ -904,6 +904,24 @@ const BaselineBrowserClientMessageSchema = z
       save: z.boolean(),
       producerId: z.uuid().optional(),
     }),
+    /** Host → Runtime: start streaming `surfaceId` over the dedicated binary media link under `stream`. */
+    z.strictObject({
+      ...browserBase,
+      type: z.literal("media.start"),
+      stream: z.number().int().positive().max(0xffff_ffff),
+      surfaceId: BrowserSurfaceIdSchema,
+      maxLongSide: z.number().int().min(64).max(16_384),
+      maxBitrateBps: z.number().int().min(100_000).max(50_000_000),
+      maxFps: z.number().int().min(1).max(60),
+      minGeneration: z.number().int().min(1).max(0xffff).optional(),
+    }),
+    /** Host → Runtime: stop streaming `stream` (`surfaceId`). */
+    z.strictObject({
+      ...browserBase,
+      type: z.literal("media.stop"),
+      stream: z.number().int().positive().max(0xffff_ffff),
+      surfaceId: BrowserSurfaceIdSchema,
+    }),
   ])
   .superRefine((message, context) => {
     const viewport =
@@ -1620,6 +1638,7 @@ export function projectBrowserSessionOpener(
 export const HostedBrowserSessionSchema = z.object({
   navigationVersion: z.literal(1).optional(),
   tabRestoreVersion: z.literal(1).optional(),
+  mediaPlaneVersion: z.literal(1).optional(),
   opener: BrowserSessionOpenerSchema.optional(),
   access: BrowserProfileAccessSchema,
   createdAt: IsoDateTimeSchema,
@@ -1657,6 +1676,7 @@ export type HostedBrowserSession = z.infer<typeof HostedBrowserSessionSchema>;
 export const AgentBrowserSessionSummarySchema = HostedBrowserSessionSchema.omit({
   navigationVersion: true,
   tabRestoreVersion: true,
+  mediaPlaneVersion: true,
   acting: true,
   closeUnconfirmed: true,
   opener: true,

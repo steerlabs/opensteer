@@ -13,6 +13,11 @@ import { StreamedAutofill, type AutofillFieldBox } from "./streamed-autofill.js"
 import type { DesktopWindowRect } from "@opensteer/protocol/desktop";
 import { attachBrowserCanvas } from "./browser-presenter.js";
 import { BrowserCropCue } from "./browser-crop-cue.js";
+import { MediaStreamCanvas } from "../../media/media-stream-canvas.js";
+import type {
+  ViewerSurfaceSnapshot,
+  WebMediaViewerClient,
+} from "../../media/media-viewer-client.js";
 import {
   browserFrameContentRect,
   type BrowserFrameRect,
@@ -55,6 +60,8 @@ export function BrowserViewport({
   inputEpoch,
   keyboardRef,
   frames,
+  mediaViewer,
+  onMediaState,
   onFramePresented,
   pageFollowsView = true,
   phoneLayout = false,
@@ -76,6 +83,10 @@ export function BrowserViewport({
   inputEpoch?: string | undefined;
   keyboardRef?: Ref<BrowserKeyboardHandle> | undefined;
   frames: BrowserFrameStore;
+  /** Dedicated off-main-thread `/v1/media` viewer when supported. */
+  mediaViewer?: WebMediaViewerClient | null | undefined;
+  /** Lightweight media surface status/config snapshot (never called per frame). */
+  onMediaState?: ((snapshot: ViewerSurfaceSnapshot | null) => void) | undefined;
   /** Each picture once it is on screen, so a target that waits for a reply gets one. */
   onFramePresented?: ((frame: BrowserFrameView) => void) | undefined;
   /**
@@ -109,13 +120,39 @@ export function BrowserViewport({
   fitAvailableRef.current = onFitAvailable;
   // Read while hidden too: the client pauses the picture and keeps its last one
   // for the moment the page is shown again.
-  const receivedFrame = useBrowserFrame(frames, sessionId, activeSurfaceId);
-  const frame = receivedFrame?.header.surfaceId === activeSurfaceId ? receivedFrame : null;
+  const receivedFrame = useBrowserFrame(frames, sessionId, mediaViewer ? null : activeSurfaceId);
+  const [mediaFrame, setMediaFrame] = useState<BrowserFrameView | null>(null);
+  const [mediaSnapshot, setMediaSnapshot] = useState<ViewerSurfaceSnapshot | null>(null);
+  const onMediaStateRef = useRef(onMediaState);
+  onMediaStateRef.current = onMediaState;
+  useEffect(() => {
+    setMediaFrame(null);
+    setMediaSnapshot(null);
+    onMediaStateRef.current?.(null);
+  }, [sessionId, activeSurfaceId, mediaViewer]);
+
+  const frame = mediaViewer
+    ? mediaFrame
+    : receivedFrame?.header.surfaceId === activeSurfaceId
+      ? receivedFrame
+      : null;
   const [presentedSurfaceId, setPresentedSurfaceId] = useState<string | null>(null);
   const presentedFrameRef = useRef<BrowserFrameView | null>(null);
+  const mediaCanInput =
+    !mediaViewer ||
+    (mediaSnapshot?.hasLiveFrame === true &&
+      !mediaSnapshot.stale &&
+      mediaSnapshot.status !== "asleep" &&
+      mediaSnapshot.status !== "unavailable" &&
+      mediaSnapshot.status !== "update-required");
   // A hidden page keeps its last picture but takes no input against it.
   const viewportCanInput =
-    canInput && visible && presentedSurfaceId === activeSurfaceId && frame !== null && !occluded;
+    canInput &&
+    visible &&
+    presentedSurfaceId === activeSurfaceId &&
+    frame !== null &&
+    mediaCanInput &&
+    !occluded;
   const canInputRef = useRef(viewportCanInput);
   canInputRef.current = viewportCanInput;
   useImperativeHandle(keyboardRef, () => ({ focus: () => textInputRef.current?.focus() }), []);
@@ -132,6 +169,19 @@ export function BrowserViewport({
     );
     framePresentedRef.current?.(presentedFrame);
   }, []);
+  const handleMediaState = useCallback(
+    (snapshot: ViewerSurfaceSnapshot, nextFrame: BrowserFrameView | null) => {
+      setMediaSnapshot(snapshot);
+      onMediaStateRef.current?.(snapshot);
+      setMediaFrame((previous) =>
+        sameBrowserFrameGeometry(previous, nextFrame) ? previous : nextFrame,
+      );
+      if (nextFrame) {
+        markFramePresented(nextFrame);
+      }
+    },
+    [markFramePresented],
+  );
   const [cursor, setCursor] =
     useState<import("@opensteer/protocol/browser").BrowserCursor>("default");
   const cursorSequence = useRef(0);
@@ -446,9 +496,9 @@ export function BrowserViewport({
           !browserViewportFocused() ||
           surfaceId !== activeSurfaceRef.current
         )
-          return;
+          return false;
         flushMove();
-        onCommandRef.current({ ...size, surfaceId, type: "viewport.follow" });
+        return onCommandRef.current({ ...size, surfaceId, type: "viewport.follow" }) !== false;
       },
       () => pressedButton.current !== null,
     );
@@ -541,8 +591,11 @@ export function BrowserViewport({
     if (!frame || !live) {
       presentedFrameRef.current = null;
       setPresentedSurfaceId(null);
+    } else if (mediaViewer && mediaSnapshot?.hasLiveFrame && !mediaSnapshot.stale) {
+      presentedFrameRef.current = frame;
+      setPresentedSurfaceId(frame.header.surfaceId);
     }
-  }, [frame, live]);
+  }, [frame, live, mediaViewer, mediaSnapshot?.hasLiveFrame, mediaSnapshot?.stale]);
 
   useEffect(
     () => () => {
@@ -1015,7 +1068,17 @@ export function BrowserViewport({
           />
         ) : null}
         <BrowserCropCue />
-        {frame ? (
+        {mediaViewer && activeSurfaceId ? (
+          <MediaStreamCanvas
+            ariaLabel="Live browser page"
+            mediaViewer={mediaViewer}
+            mode="control"
+            onState={handleMediaState}
+            role="img"
+            sessionId={sessionId}
+            surfaceId={activeSurfaceId}
+          />
+        ) : frame ? (
           <BrowserFrameImage
             frames={frames}
             sessionId={sessionId}
@@ -1132,7 +1195,7 @@ export function browserTargetViewport(
  * layout, focus and visibility call `observe`.
  */
 function createBrowserViewportAnnouncer(
-  send: (surfaceId: BrowserTabSummary["id"], size: BrowserViewportSize) => void,
+  send: (surfaceId: BrowserTabSummary["id"], size: BrowserViewportSize) => boolean | void,
   held: () => boolean,
 ) {
   let follows = false;
@@ -1181,9 +1244,10 @@ function createBrowserViewportAnnouncer(
             held()
           )
             return;
-          lastSent = latest;
-          lastSentAt = performance.now();
-          send(surfaceId, latest);
+          if (send(surfaceId, latest) !== false) {
+            lastSent = latest;
+            lastSentAt = performance.now();
+          }
         },
         Math.max(0, Math.ceil(interval - (performance.now() - lastSentAt))),
       );

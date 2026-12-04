@@ -54,6 +54,11 @@ import {
   type ShellDataTicketClaims,
   type ShellSessionId,
 } from "@opensteer/protocol";
+import {
+  MediaUplinkTicketClaimsSchema,
+  mediaUplinkTicketTtlMs,
+  type MediaUplinkTicketClaims,
+} from "@opensteer/protocol/browser-relay";
 import { z } from "zod";
 import {
   canonicalRunnerPublicKeyPem,
@@ -92,6 +97,7 @@ export class RunnerAuthenticator {
   readonly #consumedAuxiliaryNonces = new Map<string, number>();
   /** Data-ticket nonces are isolated by audience. */
   readonly #consumedDisplayDataNonces = new Map<string, number>();
+  readonly #consumedMediaUplinkNonces = new Map<string, number>();
   readonly #consumedShellDataNonces = new Map<string, number>();
   readonly #now: () => number;
   readonly #store: Pick<
@@ -587,6 +593,32 @@ export class RunnerAuthenticator {
       DisplayDataTicketClaimsSchema,
     );
     this.#consumeNonce(this.#consumedDisplayDataNonces, claims.nonce, claims.expiresAt);
+    return claims;
+  }
+
+  issueMediaUplinkTicket(fence: RunnerAuxiliaryFrameFence): {
+    readonly claims: MediaUplinkTicketClaims;
+    readonly ticket: string;
+  } {
+    const issuedAt = this.#now();
+    const claims = MediaUplinkTicketClaimsSchema.parse({
+      ...fence,
+      audience: "opensteer-media-uplink",
+      type: "opensteer.media.uplink-ticket",
+      issuedAt: new Date(issuedAt).toISOString(),
+      expiresAt: new Date(issuedAt + mediaUplinkTicketTtlMs).toISOString(),
+      nonce: randomBytes(32).toString("base64url"),
+    });
+    return { claims, ticket: this.#signTicket("opensteer-media-uplink+jwt", claims) };
+  }
+
+  verifyMediaUplinkTicket(ticket: string): MediaUplinkTicketClaims {
+    const claims = this.#readSignedTicket(
+      ticket,
+      "opensteer-media-uplink+jwt",
+      MediaUplinkTicketClaimsSchema,
+    );
+    this.#consumeNonce(this.#consumedMediaUplinkNonces, claims.nonce, claims.expiresAt);
     return claims;
   }
 

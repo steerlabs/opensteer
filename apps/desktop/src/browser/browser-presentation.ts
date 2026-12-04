@@ -3,6 +3,7 @@ import {
   clipboard,
   Menu,
   MenuItem,
+  powerMonitor,
   type Input,
   type MenuItemConstructorOptions,
   type WebContents,
@@ -74,6 +75,7 @@ interface PageSlot {
   followEpoch: number;
   disposed: boolean;
   ignoreMenuShortcuts: boolean | null;
+  remoteOverflow: boolean;
 }
 interface Presentation {
   readonly id: DesktopBrowserPresentationId;
@@ -99,6 +101,7 @@ interface Owner {
   restore: { presentation: Presentation; revision: number } | null;
   pageHadFocus: boolean;
   hardReload: boolean;
+  screenLocked: boolean;
 }
 
 /** Main owns locality and socket authority; the engine alone writes page view bounds. */
@@ -185,6 +188,10 @@ export class DesktopBrowserPresentationManager {
       restore: null,
       pageHadFocus: false,
       hardReload: false,
+      screenLocked:
+        (process.platform === "darwin" || process.platform === "win32") &&
+        typeof powerMonitor.getSystemIdleState === "function" &&
+        powerMonitor.getSystemIdleState(1) === "locked",
       glass: null,
       autofill: null,
     };
@@ -218,6 +225,7 @@ export class DesktopBrowserPresentationManager {
       this.#owners.delete(contents.id);
     });
     const focus = (focused: boolean) => {
+      if (focused) owner.screenLocked = false;
       if (!focused && owner.current) this.#dismissAutofill(owner.current);
       this.#navigationMenu();
       this.#emit(owner, { type: "window-focus", focused });
@@ -241,16 +249,31 @@ export class DesktopBrowserPresentationManager {
       if (owner.current) this.#stage(owner.current);
     });
     // Closing the window only hides it; the tab shown there keeps rendering for
-    // a phone's Watch and an agent until the window comes back.
+    // a phone's Watch and an agent until the window comes back. Locking the
+    // screen also releases stage-follow and parks native views into `#restingHost`
+    // so a connecting device with a wider/taller viewport gets full uncropped pixels.
     const park = () => {
-      const parked = window.isDestroyed() || !window.isVisible() || window.isMinimized();
       for (const presentation of this.#presentations.values())
-        if (presentation.owner === owner)
-          for (const page of [presentation.page, presentation.switching])
-            page?.native.setParked(parked);
+        if (presentation.owner === owner) this.#stage(presentation);
     };
+    const onLockScreen = () => {
+      owner.screenLocked = true;
+      for (const presentation of this.#presentations.values())
+        if (presentation.owner === owner) this.#stage(presentation);
+    };
+    const onUnlockScreen = () => {
+      owner.screenLocked = false;
+      for (const presentation of this.#presentations.values())
+        if (presentation.owner === owner) this.#stage(presentation);
+    };
+    powerMonitor.on("lock-screen", onLockScreen);
+    powerMonitor.on("unlock-screen", onUnlockScreen);
     for (const event of ["hide", "minimize", "show", "restore"] as const)
       windowEvents.on(event, park);
+    window.once("closed", () => {
+      powerMonitor.off("lock-screen", onLockScreen);
+      powerMonitor.off("unlock-screen", onUnlockScreen);
+    });
   }
 
   isLocal(sessionId: BrowserSessionId): boolean {
@@ -655,6 +678,15 @@ export class DesktopBrowserPresentationManager {
       this.#disposePage(presentation.switching);
       presentation.switching = null;
     }
+    const owner = presentation.owner;
+    const stage = this.#dips(presentation);
+    const focused = this.#focused(owner);
+    const applied = surface.geometry();
+    const initialRemoteOverflow =
+      !focused &&
+      applied !== null &&
+      (applied.geometry.person.width > stage.width ||
+        applied.geometry.person.height > stage.height);
     const page: PageSlot = {
       surface,
       native,
@@ -667,13 +699,18 @@ export class DesktopBrowserPresentationManager {
       followEpoch: 0,
       disposed: false,
       ignoreMenuShortcuts: null,
+      remoteOverflow: initialRemoteOverflow,
       dispose: () => undefined,
     };
-    const owner = presentation.owner;
     presentation.switching = page;
     const disposeEvents = this.#observePage(presentation, page);
     page.dispose = disposeEvents;
-    const parked = !owner.window.isVisible() || owner.window.isMinimized();
+    const parked =
+      owner.screenLocked ||
+      owner.window.isDestroyed() ||
+      !owner.window.isVisible() ||
+      owner.window.isMinimized() ||
+      (!focused && page.remoteOverflow);
     try {
       // A surface change cleared this presentation's scene; its glass goes now
       // while the outgoing page remains visually on-stage (inert, unfocused)
@@ -684,7 +721,7 @@ export class DesktopBrowserPresentationManager {
       this.#passkeyChanged();
       native.mount(
         owner.window,
-        this.#dips(presentation),
+        stage,
         (placement) => {
           if (
             !this.#valid(presentation) ||
@@ -704,7 +741,7 @@ export class DesktopBrowserPresentationManager {
       );
       if (!page.disposed) {
         if (parked) native.setParked(true);
-        native.setStage(this.#dips(presentation), owner.window.isFocused());
+        native.setStage(stage, focused);
         this.#follow(presentation, page);
       }
     } catch (error) {
@@ -795,12 +832,25 @@ export class DesktopBrowserPresentationManager {
       if (event.type === "closed") closePage();
       else {
         const stage = this.#dips(presentation);
-        if (
-          presentation.owner.window.isFocused() &&
-          (event.geometry.person.width !== stage.width ||
-            event.geometry.person.height !== stage.height)
-        )
-          this.#follow(presentation, page);
+        if (this.#focused(presentation.owner)) {
+          if (
+            event.geometry.person.width !== stage.width ||
+            event.geometry.person.height !== stage.height
+          )
+            this.#follow(presentation, page);
+        } else {
+          // While this local window is unfocused or locked, a connecting device
+          // may size `geometry.person` larger than our local stage. Park into
+          // `#restingHost` so the connecting device receives uncropped full-size
+          // pixels without CDP emulation until this window is focused again.
+          const overflowsStage =
+            event.geometry.person.width > stage.width ||
+            event.geometry.person.height > stage.height;
+          if (page.remoteOverflow !== overflowsStage) {
+            page.remoteOverflow = overflowsStage;
+            this.#syncParked(presentation, page);
+          }
+        }
         if (presentation.page === page && presentation.switching === null)
           this.#placed(presentation, page);
       }
@@ -1006,18 +1056,52 @@ export class DesktopBrowserPresentationManager {
     };
   }
 
+  #focused(owner: Owner): boolean {
+    return (
+      !owner.window.isDestroyed() &&
+      owner.window.isFocused() &&
+      owner.window.isVisible() &&
+      !owner.window.isMinimized() &&
+      !owner.screenLocked
+    );
+  }
+
+  #overflowsStage(presentation: Presentation, page: PageSlot): boolean {
+    const applied = page.surface.geometry();
+    if (!applied) return false;
+    const stage = this.#dips(presentation);
+    return (
+      applied.geometry.person.width > stage.width || applied.geometry.person.height > stage.height
+    );
+  }
+
+  #syncParked(presentation: Presentation, page: PageSlot): void {
+    const owner = presentation.owner;
+    const window = owner.window;
+    const parked =
+      owner.screenLocked ||
+      window.isDestroyed() ||
+      !window.isVisible() ||
+      window.isMinimized() ||
+      (!this.#focused(owner) && page.remoteOverflow);
+    page.native.setParked(parked);
+  }
+
   #stage(presentation: Presentation): void {
     this.#passkeyChanged();
-    const focused = presentation.owner.window.isFocused();
+    const focused = this.#focused(presentation.owner);
+    const stage = this.#dips(presentation);
     for (const page of [presentation.page, presentation.switching]) {
       if (!page) continue;
-      page.native.setStage(this.#dips(presentation), focused);
+      page.remoteOverflow = focused ? false : this.#overflowsStage(presentation, page);
+      this.#syncParked(presentation, page);
+      page.native.setStage(stage, focused);
       this.#follow(presentation, page);
     }
     if (presentation.page) this.#placed(presentation, presentation.page);
   }
   #follow(presentation: Presentation, page: PageSlot): void {
-    if (!presentation.owner.window.isFocused()) {
+    if (!this.#focused(presentation.owner)) {
       page.followEpoch += 1;
       page.followPending = false;
       page.followAgain = false;
@@ -1037,7 +1121,7 @@ export class DesktopBrowserPresentationManager {
         page.disposed ||
         epoch !== page.followEpoch ||
         !this.#valid(presentation) ||
-        !presentation.owner.window.isFocused()
+        !this.#focused(presentation.owner)
       )
         return null;
       const { width, height } = this.#dips(presentation);

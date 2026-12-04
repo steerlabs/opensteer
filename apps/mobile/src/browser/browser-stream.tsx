@@ -60,7 +60,14 @@ import {
   nextMobileBrowserDecode,
   type MobileBrowserFrame,
 } from "./browser-frame.js";
-import { nativeBrowserVideoView, nativePictureView } from "../computers/phone-display-native.js";
+import {
+  nativeBrowserVideoView,
+  nativeMediaSurfaceView,
+  nativePictureView,
+  type NativeMediaStatePayload,
+} from "../computers/phone-display-native.js";
+import { hasMobileMediaHost } from "./media-host-registry.js";
+import { useMobileMediaEndpoint } from "./use-mobile-media-endpoint.js";
 import { browserPictureFence, useNativeBrowserPicture } from "./native-browser-picture.js";
 import { useNativeBrowserVideo } from "./native-browser-video.js";
 import { pictureTraceEnabled, pictureWait, tracePicture } from "./picture-trace.js";
@@ -104,7 +111,7 @@ export interface BrowserStreamProps {
   readonly onTap?: () => void;
   /** The person scrolled the page. */
   readonly onScroll?: () => void;
-  readonly session: Pick<BrowserSessionSummary, "id" | "state">;
+  readonly session: Pick<BrowserSessionSummary, "id" | "state" | "updatedAt" | "mediaPlaneVersion">;
   /** Passive Run preview: retain the last presented picture of each recently visited tab. */
   readonly preserveLastFrame?: boolean;
   /** What a preview stays one picture for while its tab is rebound to another session. */
@@ -211,9 +218,47 @@ function BrowserStreamView({
   const preserve = preserveLastFrame && !interactive;
   const frames = interactive ? hostClient.browserFrames : hostClient.browserWatchFrames;
   // Fixed for the binary's lifetime, so one presenter owns this view's receipts.
+  const [MediaSurface] = useState(nativeMediaSurfaceView);
+  const [mediaUnsupportedSessionId, setMediaUnsupportedSessionId] = useState<string | null>(null);
+  const browserMediaAvailable = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        "subscribe" in hostClient && typeof hostClient.subscribe === "function"
+          ? hostClient.subscribe(listener)
+          : () => undefined,
+      [hostClient],
+    ),
+    useCallback(() => hostClient.getSnapshot().browserMediaAvailable === true, [hostClient]),
+  );
+  const sessionKnownUnsupported =
+    typeof session.updatedAt === "string" && session.mediaPlaneVersion !== 1;
+  const hasMediaHost =
+    MediaSurface !== null &&
+    browserMediaAvailable &&
+    !sessionKnownUnsupported &&
+    mediaUnsupportedSessionId !== session.id &&
+    hasMobileMediaHost(hostClient);
+  const { endpoint: mediaEndpoint, refreshAuth: refreshMediaAuth } = useMobileMediaEndpoint(
+    hostClient,
+    hasMediaHost,
+  );
+  // Gate media plane steadily on the Host binding (not `drawn` or initial token fetch)
+  // so the control viewer hold stays on `picture: false` and never flaps to legacy JPEG.
+  const useMediaPlane = hasMediaHost;
+  const mediaIdentity = preserve ? tabId : `${session.id}:${tabId}`;
+  const [mediaState, setMediaState] = useState<NativeMediaStatePayload | null>(null);
+  useEffect(() => {
+    setMediaState(null);
+  }, [mediaIdentity, useMediaPlane]);
+  useEffect(() => {
+    if (mediaState?.status === "unavailable" && mediaState.reason === "media-plane-unsupported") {
+      setMediaUnsupportedSessionId(session.id);
+    }
+  }, [mediaState?.reason, mediaState?.status, session.id]);
   const [Picture] = useState(nativePictureView);
   const [BrowserVideo] = useState(nativeBrowserVideoView);
-  const native = Picture !== null;
+  const native = !useMediaPlane && Picture !== null;
+  const nativeOrMedia = useMediaPlane || native;
   const videoCapable = native && BrowserVideo !== null;
   const invalidation = useSyncExternalStore(
     useCallback(
@@ -225,7 +270,7 @@ function BrowserStreamView({
       [frames, session.id, tabId],
     ),
   );
-  const received = useBrowserFrame(frames, session.id, tabId, drawn && !native);
+  const received = useBrowserFrame(frames, session.id, tabId, drawn && !nativeOrMedia);
   const [slots, setSlots] = useState<FrameSlots>(emptySlots);
   const slotsRef = useRef(slots);
   slotsRef.current = slots;
@@ -253,13 +298,14 @@ function BrowserStreamView({
     try {
       const release = interactive
         ? hostClient.retainBrowserViewer(session.id, tabId, {
+            ...(useMediaPlane ? { picture: false } : {}),
             captureRegion: true,
             rasterDemand: true,
             frameWindow: native,
             selected: true,
-            ...(videoCapable ? { video: true } : {}),
+            ...(!useMediaPlane && videoCapable ? { video: true } : {}),
           })
-        : awake
+        : awake && !useMediaPlane
           ? hostClient.retainBrowserWatch(session.id, tabId, {
               captureRegion: true,
               rasterDemand: true,
@@ -283,6 +329,7 @@ function BrowserStreamView({
     session.id,
     sharedWatch,
     tabId,
+    useMediaPlane,
     videoCapable,
   ]);
   // Held apart from the picture, so the picture coming and going reuses this socket. Off screen
@@ -342,30 +389,70 @@ function BrowserStreamView({
     preserveLastFrame: preserve,
     stillFrameId: picture.drawn?.header.frameId ?? -1,
   });
-  const nativeDrawn = pickNewerFrame(video.drawn, picture.drawn, video.latestFrameId);
-  const showVideo = video.drawn !== null && nativeDrawn === video.drawn;
-  const showPicture = picture.drawn !== null && nativeDrawn === picture.drawn;
-  const frame = native
-    ? nativeDrawn
-    : received !== null && received.header.surfaceId === tabId
-      ? received
-      : null;
+  const mediaDrawn = useMemo<BrowserFrameView | null>(() => {
+    if (!useMediaPlane || !mediaState?.hasLiveFrame) return null;
+    const viewportWidth = mediaState.viewportWidth;
+    const viewportHeight = mediaState.viewportHeight;
+    const rasterWidth = mediaState.captureWidth ?? viewportWidth;
+    const rasterHeight = mediaState.captureHeight ?? viewportHeight;
+    if (!viewportWidth || !viewportHeight || !rasterWidth || !rasterHeight) return null;
+    const parsedSurface = BrowserSurfaceIdSchema.safeParse(tabId);
+    if (!parsedSurface.success) return null;
+    const hasCapture =
+      mediaState.captureRevision !== undefined ||
+      (mediaState.cropWidth !== undefined && mediaState.cropHeight !== undefined);
+    const captureWidth = mediaState.cropWidth ?? viewportWidth;
+    const captureHeight = mediaState.cropHeight ?? viewportHeight;
+    return {
+      data: new ArrayBuffer(0),
+      header: {
+        encoding: mediaState.codec === 2 ? "jpeg" : "h264",
+        frameId: Math.max(1, mediaState.epoch ?? mediaState.configEpoch ?? 1),
+        geometryRevision: mediaState.geometryRevision ?? 0,
+        rasterWidth,
+        rasterHeight,
+        surfaceId: parsedSurface.data,
+        viewportWidth,
+        viewportHeight,
+        ...(hasCapture
+          ? {
+              capture: {
+                width: captureWidth,
+                height: captureHeight,
+                revision: mediaState.captureRevision ?? 0,
+              },
+            }
+          : {}),
+      },
+    };
+  }, [mediaState, tabId, useMediaPlane]);
+  const nativeDrawn = useMediaPlane
+    ? mediaDrawn
+    : pickNewerFrame(video.drawn, picture.drawn, video.latestFrameId);
+  const showVideo = !useMediaPlane && video.drawn !== null && nativeDrawn === video.drawn;
+  const showPicture = !useMediaPlane && picture.drawn !== null && nativeDrawn === picture.drawn;
+  const frame =
+    useMediaPlane || native
+      ? nativeDrawn
+      : received !== null && received.header.surfaceId === tabId
+        ? received
+        : null;
 
   useLayoutEffect(
     () => () => {
-      if (native) return;
+      if (nativeOrMedia) return;
       const delivery = frames.get(session.id, tabId);
       if (delivery) finish(delivery);
       const decoding = slotsRef.current.decoding;
       if (decoding) decoding.settle();
     },
-    [finish, frames, native, session.id, tabId],
+    [finish, frames, nativeOrMedia, session.id, tabId],
   );
 
   // A layout effect, so pixels are gone before the next paint; they are also
   // hidden in render below.
   useLayoutEffect(() => {
-    if (native) return;
+    if (nativeOrMedia) return;
     if (!drawn || !ready || (frame === null && !preserve)) {
       const decoding = slotsRef.current.decoding;
       if (decoding) decoding.settle();
@@ -401,7 +488,7 @@ function BrowserStreamView({
     frame,
     frames,
     invalidation,
-    native,
+    nativeOrMedia,
     preserve,
     ready,
     received,
@@ -413,7 +500,7 @@ function BrowserStreamView({
   // flight at a time, the feed's value once the slot frees is the latest.
   const decodingBusy = slots.decoding !== null;
   useEffect(() => {
-    if (native || !drawn || !ready || frame === null || decodingBusy) return;
+    if (nativeOrMedia || !drawn || !ready || frame === null || decodingBusy) return;
     const next = nextMobileBrowserDecode({
       active: drawn,
       activeSurfaceId: frame.header.surfaceId,
@@ -430,7 +517,7 @@ function BrowserStreamView({
       // Too large to convert here: dropped, so the feed can move on.
       finish(frame);
     }
-  }, [drawn, decodingBusy, finish, frame, frames, invalidation, native, ready]);
+  }, [drawn, decodingBusy, finish, frame, frames, invalidation, nativeOrMedia, ready]);
 
   const loaded = (slot: FrameSlot) => {
     if (slotsRef.current.decoding !== slot) return;
@@ -459,13 +546,13 @@ function BrowserStreamView({
   const visible = drawn && ready && (frame !== null || preserve);
   const displayedSlot =
     visible &&
-    !native &&
+    !nativeOrMedia &&
     slots.displayed?.source.header.surfaceId === tabId &&
     slots.displayed.invalidation === invalidation &&
     slots.displayed.frames === frames
       ? slots.displayed
       : null;
-  const liveDisplayed: { readonly source: BrowserFrameView } | null = native
+  const liveDisplayed: { readonly source: BrowserFrameView } | null = nativeOrMedia
     ? nativeDrawn && { source: nativeDrawn }
     : displayedSlot;
   const cached =
@@ -504,7 +591,7 @@ function BrowserStreamView({
   }, [active, frames, interactive, session.id, tabId]);
   const decoding =
     visible &&
-    !native &&
+    !nativeOrMedia &&
     slots.decoding?.invalidation === invalidation &&
     slots.decoding.frames === frames
       ? slots.decoding
@@ -534,17 +621,18 @@ function BrowserStreamView({
     PixelRatio.get(),
   );
   useLayoutEffect(() => {
-    const demand = active ? frames.rasterDemand?.(session.id, tabId) : undefined;
+    const demand = active && !useMediaPlane ? frames.rasterDemand?.(session.id, tabId) : undefined;
     rasterDemand.current = demand ?? null;
     return () => {
       demand?.release();
       rasterDemand.current = null;
     };
-  }, [active, frames, session.id, tabId]);
+  }, [active, frames, session.id, tabId, useMediaPlane]);
   useLayoutEffect(() => {
     rasterDemand.current?.update(density);
-  }, [active, density, frames, session.id, tabId]);
+  }, [active, density, frames, session.id, tabId, useMediaPlane]);
 
+  const mediaStale = useMediaPlane && mediaState?.stale === true;
   const input = useRef({
     active,
     ready,
@@ -553,6 +641,7 @@ function BrowserStreamView({
     displayed,
     frame,
     feedState,
+    mediaStale,
     onScroll,
     onTap,
     onPointerDown,
@@ -566,6 +655,7 @@ function BrowserStreamView({
     displayed,
     frame,
     feedState,
+    mediaStale,
     onScroll,
     onTap,
     onPointerDown,
@@ -605,6 +695,7 @@ function BrowserStreamView({
           current.interactive &&
           current.inputEnabled &&
           current.feedState === "synchronized" &&
+          !current.mediaStale &&
           current.displayed !== null &&
           current.frame?.header.surfaceId === current.displayed.source.header.surfaceId
         );
@@ -717,6 +808,7 @@ function BrowserStreamView({
         current.interactive &&
         current.inputEnabled &&
         current.feedState === "synchronized" &&
+        !current.mediaStale &&
         current.displayed !== null
       );
     };
@@ -799,7 +891,14 @@ function BrowserStreamView({
     sleep.browser.kind === "starting" ||
     sleep.browser.kind === "restarting";
   const pictureWaits =
-    interactive && !sharedWatch && displayed !== null && feedState !== "synchronized";
+    interactive &&
+    !sharedWatch &&
+    displayed !== null &&
+    (feedState !== "synchronized" || (useMediaPlane && mediaState?.stale === true));
+  const mediaUpdateRequiredError =
+    useMediaPlane && mediaState?.status === "update-required"
+      ? (mediaState.reason ?? "Update Opensteer to view this browser tab.")
+      : null;
   // A tap on the picture while it wakes is not sent, and the picture says so.
   const [refused, setRefused] = useState(false);
   useEffect(() => {
@@ -839,7 +938,8 @@ function BrowserStreamView({
   const pulse = tapped + stalePulse;
   const words = sharedWatch
     ? null
-    : (presentationError ??
+    : (mediaUpdateRequiredError ??
+      presentationError ??
       leaseError ??
       (displayed === null
         ? browserWaits && feedError === null
@@ -886,7 +986,34 @@ function BrowserStreamView({
       }}
       style={[styles.stage, style]}
     >
-      {Picture === null ? null : (
+      {useMediaPlane && MediaSurface && mediaEndpoint ? (
+        <View key={`media:${mediaIdentity}`} pointerEvents="none" style={styles.image}>
+          <MediaSurface
+            accessibilityElementsHidden={!mediaDrawn}
+            accessibilityIgnoresInvertColors
+            accessibilityLabel={mediaDrawn ? label : undefined}
+            active={active && ready}
+            apiVersion={mediaEndpoint.apiVersion}
+            authHeader={mediaEndpoint.authHeader}
+            cornerRadius={browserCropCue.radius}
+            endpointUrl={mediaEndpoint.endpointUrl}
+            importantForAccessibility={mediaDrawn ? "auto" : "no-hide-descendants"}
+            mode={interactive ? "control" : "watch"}
+            onMediaState={(event) => {
+              setMediaState(event.nativeEvent);
+              if (event.nativeEvent.status === "auth-expired") {
+                refreshMediaAuth();
+              }
+            }}
+            preserve={preserve}
+            sessionId={session.id}
+            style={styles.image}
+            surfaceId={tabId}
+            upscale={mediaDrawn?.header.capture === undefined}
+          />
+        </View>
+      ) : null}
+      {Picture === null || useMediaPlane ? null : (
         <View
           key={preserve ? tabId : `${session.id}:${tabId}`}
           pointerEvents="none"
@@ -924,7 +1051,7 @@ function BrowserStreamView({
           />
         </View>
       )}
-      {native && liveDisplayed?.source.header.capture ? (
+      {(useMediaPlane || native) && liveDisplayed?.source.header.capture ? (
         <View
           pointerEvents="none"
           style={[styles.frame, framePlacement(stageSize, liveDisplayed.source.header)]}
@@ -990,7 +1117,8 @@ function BrowserStreamView({
               touchContacts.current > 0 ||
               !input.current.active ||
               !input.current.inputEnabled ||
-              input.current.feedState !== "synchronized"
+              input.current.feedState !== "synchronized" ||
+              input.current.mediaStale
             )
               return;
             const point = mobileBrowserPoint({
@@ -1028,7 +1156,8 @@ function BrowserStreamView({
               touchContacts.current === 0 &&
               input.current.active &&
               input.current.inputEnabled &&
-              input.current.feedState === "synchronized"
+              input.current.feedState === "synchronized" &&
+              !input.current.mediaStale
             )
               submitBrowserCommand(hostClient, session.id, {
                 ...point,

@@ -3,6 +3,9 @@ import {
   drawnBrowserFrame,
   browserPicturePresentedEvent,
 } from "../browser/browser-presenter.js";
+import { MediaStreamCanvas } from "../../media/media-stream-canvas.js";
+import type { ViewerSurfaceSnapshot } from "../../media/media-viewer-client.js";
+import { acquireWebMediaViewer } from "../../media/media-viewer-registry.js";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import { BrowserCropCue } from "../browser/browser-crop-cue.js";
 import { browserFrameContentRect } from "@opensteer/shared/browserPresentation";
@@ -11,6 +14,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -19,6 +23,7 @@ import {
   browserTabPicture,
   pageSiteLabel,
   placeActivityPoint,
+  type BrowserFrameView,
   type HostClient,
 } from "@opensteer/client/host";
 import { useRunPlaceView, type RunPlaceView } from "@opensteer/client/react";
@@ -238,6 +243,25 @@ function BrowserFinder({
   readonly usable: boolean;
 }) {
   const surfaceId = BrowserSurfaceIdSchema.safeParse(tabId).data ?? null;
+  const [mediaUnsupportedSessionId, setMediaUnsupportedSessionId] = useState<string | null>(null);
+  const browserMediaAvailable = useSyncExternalStore(
+    useCallback((listener) => hostClient.subscribe(listener), [hostClient]),
+    useCallback(() => {
+      const snapshot = hostClient.getSnapshot();
+      if (snapshot.browserMediaAvailable !== true) return false;
+      const session = snapshot.browserSessions.find((entry) => entry.id === sessionId);
+      if (session && typeof session.updatedAt === "string" && session.mediaPlaneVersion !== 1) {
+        return false;
+      }
+      return true;
+    }, [hostClient, sessionId]),
+  );
+  const mediaPlaneSupported = browserMediaAvailable && mediaUnsupportedSessionId !== sessionId;
+  const mediaViewer = useMemo(
+    () => (mediaPlaneSupported ? acquireWebMediaViewer(hostClient) : null),
+    [hostClient, mediaPlaneSupported],
+  );
+  const mediaFrameRef = useRef<BrowserFrameView | null>(null);
   const frameRef = useRef<HTMLSpanElement | null>(null);
   const imageRef = useRef<HTMLSpanElement | null>(null);
   const [shown, setShown] = useState(false);
@@ -268,7 +292,22 @@ function BrowserFinder({
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const handleMediaState = useCallback(
+    (snapshot: ViewerSurfaceSnapshot, frame: BrowserFrameView | null) => {
+      if (snapshot.status === "unavailable" && snapshot.reason === "media-plane-unsupported") {
+        setMediaUnsupportedSessionId(sessionId);
+        return;
+      }
+      mediaFrameRef.current = frame;
+      setShown(snapshot.hasLiveFrame);
+      if (frame) {
+        frameRef.current?.dispatchEvent(new Event(browserPicturePresentedEvent, { bubbles: true }));
+      }
+    },
+    [sessionId],
+  );
   useLayoutEffect(() => {
+    if (mediaViewer) return;
     const canvas = canvasRef.current;
     if (!canvas || !surfaceId) return;
     return attachBrowserCanvas(
@@ -280,15 +319,16 @@ function BrowserFinder({
       true,
       { preservePixels: true, active: enabled },
     );
-  }, [hostClient, sessionId, tabId, surfaceId, enabled]);
+  }, [hostClient, mediaViewer, sessionId, tabId, surfaceId, enabled]);
 
   useEffect(() => {
+    if (mediaViewer) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const update = () => setShown(drawnBrowserFrame(canvas) !== null);
     canvas.addEventListener(browserPicturePresentedEvent, update);
     return () => canvas.removeEventListener(browserPicturePresentedEvent, update);
-  }, []);
+  }, [mediaViewer]);
 
   // Framing follows this task's pointer, imperatively: motion is not a render.
   useEffect(() => {
@@ -297,15 +337,15 @@ function BrowserFinder({
     if (!box || !image) return;
     let pan = Number(image.dataset.pan ?? 0);
     const frameAt = () => {
-      const shown = drawnBrowserFrame(canvasRef.current);
-      if (!shown) return;
+      const current = mediaFrameRef.current ?? drawnBrowserFrame(canvasRef.current);
+      if (!current) return;
       const width = box.clientWidth;
       const height = box.clientHeight;
       const rect = browserFrameContentRect(
         { left: 0, top: 0, width, height: image.clientHeight },
-        shown.header.rasterWidth,
-        shown.header.rasterHeight,
-        shown.header.capture,
+        current.header.rasterWidth,
+        current.header.rasterHeight,
+        current.header.capture,
         "top",
         true,
       );
@@ -315,7 +355,7 @@ function BrowserFinder({
       const record = hostClient
         .placeActivity(placeKey)
         .find((activity) => activity.threadId === threadId);
-      const pointer = record ? placeActivityPoint(record, shown.header) : null;
+      const pointer = record ? placeActivityPoint(record, current.header) : null;
       if (overflow === 0) pan = 0;
       else if (pointer?.kind === "point") {
         const y = pointer.y * imageHeight - pan;
@@ -356,7 +396,19 @@ function BrowserFinder({
             style={{ position: "absolute", top: 0, left: 0, width: "100%", display: "block" }}
           />
         ) : null}
-        <canvas className={shown ? "" : "viewfinder__canvas--empty"} ref={canvasRef} />
+        {mediaViewer && surfaceId && enabled ? (
+          <MediaStreamCanvas
+            allowUpscale
+            className={shown ? "" : "viewfinder__canvas--empty"}
+            mediaViewer={mediaViewer}
+            mode="watch"
+            onState={handleMediaState}
+            sessionId={sessionId}
+            surfaceId={surfaceId}
+          />
+        ) : (
+          <canvas className={shown ? "" : "viewfinder__canvas--empty"} ref={canvasRef} />
+        )}
         <BrowserCropCue />
         {shown ? (
           <AgentCursors

@@ -1,3 +1,4 @@
+import { encodeKeyReqRecord, peekMediaRecord } from "@opensteer/media";
 import type {
   StandardCdpAttemptReconciliation,
   StandardCdpLeaseReconciliation,
@@ -62,6 +63,7 @@ import type { TabRecord } from "./browser/surface-ledger.js";
 import { LocalProfileStore, sameLocalBinding } from "./local-profile-store.js";
 import { HostRelayAuthenticator } from "./passkeys/host-relay.js";
 import type { AttachTicketVerifier } from "./security/attach-ticket.js";
+import type { TabStreamSink } from "./stream/tab-stream.js";
 export type BrowserRuntimeState = "closed" | "closing" | "idle" | "ready" | "starting";
 
 const acquisitionTimeoutMs = 18_000;
@@ -1664,6 +1666,49 @@ export class BrowserRuntime implements NativePresentationSource {
     session.channelLostUntil.unref();
   }
 
+  private mediaSink: TabStreamSink | undefined;
+  private readonly mediaControlListeners = new Map<number, (record: Uint8Array) => void>();
+  private readonly delegateMediaSink: TabStreamSink = {
+    sendRecord: (record) => {
+      this.mediaSink?.sendRecord(record);
+    },
+    registerControl: (stream, onControl) => {
+      this.mediaControlListeners.set(stream, onControl);
+      return () => {
+        if (this.mediaControlListeners.get(stream) === onControl) {
+          this.mediaControlListeners.delete(stream);
+        }
+      };
+    },
+  };
+
+  /** Shared binary media transport for loopback-connected producers (Playwright & Personal Runner). */
+  get mediaTransport(): TabStreamSink {
+    return this.delegateMediaSink;
+  }
+
+  /** Binds the binary loopback media sink used by non-utilityProcess (Playwright & Personal) streams. */
+  setMediaSink(sink: TabStreamSink | undefined): void {
+    this.mediaSink = sink;
+    if (sink) {
+      // Nudge every active stream to reset credit and emit fresh OPEN + CONFIG + IDR on pipe connect.
+      for (const [stream, onControl] of this.mediaControlListeners) {
+        onControl(encodeKeyReqRecord(stream, 0));
+      }
+    }
+  }
+
+  /** Routes an inbound Host `ACK` / `KEYREQ` / `RATE` binary record to its active stream. */
+  handleMediaControl(raw: Uint8Array): void {
+    let stream: number;
+    try {
+      stream = peekMediaRecord(raw).stream;
+    } catch {
+      return;
+    }
+    this.mediaControlListeners.get(stream)?.(raw);
+  }
+
   private createController(
     host: BrowserHost,
     claims: BrowserAttachTicketClaims,
@@ -1674,7 +1719,7 @@ export class BrowserRuntime implements NativePresentationSource {
     const hostBrowser = host.browser;
     const stateImports = host.stateImports;
     const stateHost = host;
-    return new BrowserController({
+    const controller = new BrowserController({
       sessionState: (state) => this.sleeper.setSessionState(claims.sessionId, state),
       loginAuthority: this.loginAuthority,
       nativePresentation: (surfaceId, consumerToken) => {
@@ -1720,6 +1765,8 @@ export class BrowserRuntime implements NativePresentationSource {
       signIns: host.signIns,
       sink,
     });
+    controller.setMediaSink(this.delegateMediaSink);
+    return controller;
   }
 
   private async acquireHost(

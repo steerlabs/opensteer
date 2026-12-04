@@ -82,6 +82,7 @@ import {
 import {
   handleCancelHostRequest,
   handleCloseHostWebSocket,
+  handleOpenHostMediaPort,
   handleOpenHostWebSocket,
   handleSendHostWebSocket,
 } from "./methods/host.js";
@@ -445,6 +446,7 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   register(desktopBridgeChannels.tailscaleStatus, handleTailscaleStatus(context));
   register(desktopBridgeChannels.tailscaleShare, handleTailscaleShare(context));
   register(desktopBridgeChannels.openHostWebSocket, handleOpenHostWebSocket(context));
+  register(desktopBridgeChannels.openHostMediaPort, handleOpenHostMediaPort(context));
   register(
     desktopBridgeChannels.prepareIntegrationAuthorizationReturn,
     handlePrepareIntegrationAuthorizationReturn(context),

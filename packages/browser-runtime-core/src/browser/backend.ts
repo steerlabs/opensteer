@@ -96,6 +96,42 @@ export interface PageVideoPort {
   start(budget: PageVideoBudget, callbacks: PageVideoCallbacks): Promise<PageVideoSession>;
 }
 
+export interface PageMediaConfig {
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly deviceScaleFactor: number;
+  readonly geometryRevision: number;
+  readonly captureRevision?: number;
+  readonly crop?: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  };
+}
+
+export interface PageMediaStartRequest {
+  readonly stream: number;
+  readonly epoch: number;
+  readonly maxLongSide: number;
+  readonly maxBitrateBps: number;
+  readonly maxFps: number;
+  readonly config: PageMediaConfig;
+  readonly onEnded: (reason: string) => void;
+}
+
+export interface PageMediaSession {
+  updateConfig(epoch: number, config: PageMediaConfig): void;
+  close(): Promise<void>;
+}
+
+/** Direct Worker-encoded binary media capture port (Electron). */
+export interface PageMediaPort {
+  start(request: PageMediaStartRequest): Promise<PageMediaSession>;
+  /** Live visual viewport pinch-zoom scale factor for accurate pointer coordinate mapping. */
+  readPageScale?(): number;
+}
+
 /**
  * A page's navigations as its browser side sees them. Chromium reports a commit to the page's own
  * session (Page.frameNavigated) before its browser side takes commands for that document ("Not
@@ -257,6 +293,8 @@ export interface BrowserPage {
   readonly screencastFlowControl?: boolean;
   /** Native hardware-accelerated H.264 capture port (Electron). */
   readonly video?: PageVideoPort | undefined;
+  /** Direct Worker-encoded binary media capture port (Electron v2 media plane). */
+  readonly media?: PageMediaPort | undefined;
   /** Native surface bridge for engines that expose lifecycle, titles, favicons and dialogs without CDP. */
   readonly nativeSurface?: NativeBrowserSurface;
   /** Native isolated-world editing transport (main frame + OOPIFs) without CDP `Runtime.enable`. */

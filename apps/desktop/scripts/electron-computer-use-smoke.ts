@@ -217,6 +217,7 @@ async function run(): Promise<void> {
       closeWebSocket: unused,
       current: unused,
       integrationAuthorizationOrigin: unused,
+      openMediaPort: unused,
       openWebSocket: unused,
       sendWebSocket: unused,
     },

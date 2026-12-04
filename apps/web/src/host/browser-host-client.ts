@@ -9,6 +9,11 @@ import {
 } from "@opensteer/client/host";
 import { isBrowserH264Supported } from "../components/browser/browser-presenter.js";
 import { desktopBridge } from "../desktop/desktop-bridge.js";
+import type { DesktopMediaPortOpener } from "../media/media-viewer-client.js";
+import {
+  disposeWebMediaViewer,
+  registerDesktopMediaPortOpener,
+} from "../media/media-viewer-registry.js";
 import { browserClientLifecycle } from "./browser-lifecycle.js";
 import {
   checkpointDatabaseName,
@@ -35,6 +40,7 @@ export interface BrowserHostClientOptions {
   /** The Desktop renderer states how long its hidden sockets last; a browser tab cannot. */
   readonly lifecycle?: ClientLifecycle;
   readonly webSocketFactory?: (url: string) => WebSocketClient;
+  readonly openMediaPort?: DesktopMediaPortOpener;
 }
 
 /**
@@ -95,6 +101,14 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     origin: { app: desktopBridge() ? "desktop" : "web", device: browserDevice() },
     ...(options.webSocketFactory ? { webSocketFactory: options.webSocketFactory } : {}),
   });
+  if (options.openMediaPort) {
+    registerDesktopMediaPortOpener(client, options.openMediaPort);
+  }
+  const baseDispose = client.dispose.bind(client);
+  client.dispose = () => {
+    disposeWebMediaViewer(client);
+    baseDispose();
+  };
   initializeBrowserMessageOutbox(client);
   keepCheckpointSession(client, session, savedState);
   window.addEventListener("pagehide", () => client.flushSavedState());

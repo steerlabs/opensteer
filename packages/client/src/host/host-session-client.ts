@@ -581,6 +581,7 @@ export class HttpHostClient {
       if (!listeners.size) this.#browserPopups.delete(key);
     };
   };
+  readonly mediaWebSocketUrl = (): string => this.#webSocketUrl("/v1/media");
   readonly connectComputerDisplay = (
     source: NativeViewerSource,
     options?: { readonly editing?: 1 },
@@ -1039,6 +1040,7 @@ export class HttpHostClient {
       browserProfileManageAvailable:
         this.#capabilities?.includes("browser-profile-manage-v1") === true,
       programmableAppsAvailable: this.#capabilities?.includes("programmable-apps-v1") === true,
+      browserMediaAvailable: this.#capabilities?.includes("browser-media-v1") === true,
       searchSuggestionsAvailable:
         this.#capabilities?.includes("browser-search-suggestions-v1") === true,
       iphoneAppsAvailable: this.#capabilities?.includes("iphone-apps-v1") === true,
@@ -3600,7 +3602,8 @@ export class HttpHostClient {
     if (
       options?.picture === false &&
       options.connect !== false &&
-      !this.#capabilities?.includes("browser-target-control-v1")
+      this.#capabilities !== null &&
+      !this.#capabilities.includes("browser-target-control-v1")
     )
       throw new Error("This Host does not advertise browser-target-control-v1.");
     return this.#targetedControl.retain(sessionId, surfaceId, options);
@@ -4882,6 +4885,7 @@ export class HttpHostClient {
       tabReopenAvailable: capabilities.includes("tab-reopen-v1"),
       browserProfileManageAvailable: capabilities.includes("browser-profile-manage-v1"),
       programmableAppsAvailable: capabilities.includes("programmable-apps-v1"),
+      browserMediaAvailable: capabilities.includes("browser-media-v1"),
       searchSuggestionsAvailable: capabilities.includes("browser-search-suggestions-v1"),
       iphoneAppsAvailable: capabilities.includes("iphone-apps-v1"),
       devicesAvailable: capabilities.includes("devices-v1"),
@@ -5664,6 +5668,7 @@ export class HttpHostClient {
       browserProfileManageAvailable:
         this.#capabilities?.includes("browser-profile-manage-v1") === true,
       programmableAppsAvailable: this.#capabilities?.includes("programmable-apps-v1") === true,
+      browserMediaAvailable: this.#capabilities?.includes("browser-media-v1") === true,
       searchSuggestionsAvailable:
         this.#capabilities?.includes("browser-search-suggestions-v1") === true,
       iphoneAppsAvailable: this.#capabilities?.includes("iphone-apps-v1") === true,

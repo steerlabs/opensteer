@@ -350,6 +350,7 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       rasterDemand: browser.rasterDemand === 1,
       streamBackpressure: browser.streamBackpressure === 1,
       browserVideo: browser.browserVideo === 1,
+      mediaPlane: browser.mediaPlane === 1,
       computer: { name: stream.identity.name, runnerId: placement.runnerId },
       wholeContextCdp: browser.wholeContextCdp === 1 && browser.standardCdpLeaseRecovery === 1,
       standardCdpLineage: browser.standardCdpLineage === 1,

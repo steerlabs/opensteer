@@ -15,6 +15,7 @@ export const hostInternalRoutePaths = {
   plugins: "/internal/v1/plugin-cache/:digest",
   computerPluginPackages: "/internal/v1/computer-plugin-packages/:digest",
   mcp: "/internal/v1/mcp",
+  mediaUplink: "/internal/v1/media",
   phoneUpdate: "/internal/v1/runners/agent-phone-update",
   runners: "/internal/v1/runners",
   runnerAuxiliary: "/internal/v1/runners/auxiliary/:module",

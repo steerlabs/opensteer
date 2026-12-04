@@ -9,9 +9,29 @@ import type { DesktopAutofillScene } from "@opensteer/protocol/desktop";
 import type { NativePlacement } from "./electron-browser-launcher.js";
 import { DesktopBrowserPresentationManager } from "./browser-presentation.js";
 
+const powerMonitorMock = vi.hoisted(() => {
+  const listeners = new Map<string, Set<() => void>>();
+  return {
+    on(event: string, listener: () => void) {
+      let set = listeners.get(event);
+      if (!set) {
+        set = new Set();
+        listeners.set(event, set);
+      }
+      set.add(listener);
+    },
+    off(event: string, listener: () => void) {
+      listeners.get(event)?.delete(listener);
+    },
+    emit(event: string) {
+      for (const listener of listeners.get(event) ?? []) listener();
+    },
+  };
+});
 vi.mock("electron", () => ({
   clipboard: {},
   Menu: { getApplicationMenu: () => null, buildFromTemplate: vi.fn(() => ({ popup: vi.fn() })) },
+  powerMonitor: powerMonitorMock,
 }));
 vi.mock("./electron-browser-launcher.js", () => ({
   electronPagePresentation: (page: { native: unknown }) => page.native,
@@ -1150,4 +1170,160 @@ it("orders appView above the native page and hides PageGlass while an overlay is
   f.manager.releaseOverlay(f.sender, { overlayId });
   expect(f.window.contentView.children.at(-1)).toBe(f.native.view);
   expect(glass.update).toHaveBeenLastCalledWith(rect, scene, true);
+});
+
+it("keeps focused Mac window ownership and re-follows on geometry mismatch, but yields and parks when screen locks", async () => {
+  onPlatform("darwin");
+  const f = fixture();
+  let geometry = {
+    geometry: { person: { width: rect.width, height: rect.height }, agent: null },
+    geometryRevision: 1,
+  };
+  let surfaceListener:
+    ((event: { type: "geometry"; geometry: typeof geometry.geometry }) => void) | null = null;
+  f.surface.geometry = () => geometry;
+  (f.surface as unknown as { onEvent: (listener: typeof surfaceListener) => () => void }).onEvent =
+    (listener) => {
+      surfaceListener = listener;
+      return () => {
+        surfaceListener = null;
+      };
+    };
+  f.socket("admitted");
+  await f.manager.present(f.sender, f.request);
+  await Promise.resolve();
+  f.surface.follow.mockClear();
+  f.native.setStage.mockClear();
+  f.native.setParked.mockClear();
+
+  // While focused and unlocked, the Mac window retains ownership and self-heals via follow.
+  const remoteSize = { width: 1440, height: 900 };
+  geometry = { geometry: { person: remoteSize, agent: null }, geometryRevision: 2 };
+  surfaceListener!({ type: "geometry", geometry: geometry.geometry });
+  expect(f.surface.follow).toHaveBeenCalledTimes(1);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // When the Mac screen locks, it releases stage-follow and parks into restingHost even if
+  // the window still reports focused.
+  f.surface.follow.mockClear();
+  powerMonitorMock.emit("lock-screen");
+  expect(f.native.setParked).toHaveBeenLastCalledWith(true);
+  expect(f.native.setStage).toHaveBeenLastCalledWith(rect, false);
+  surfaceListener!({ type: "geometry", geometry: geometry.geometry });
+  expect(f.surface.follow).not.toHaveBeenCalled();
+
+  // Unlocking restores focus, unparks, and re-follows.
+  powerMonitorMock.emit("unlock-screen");
+  expect(f.native.setParked).toHaveBeenLastCalledWith(false);
+  expect(f.native.setStage).toHaveBeenLastCalledWith(rect, true);
+  expect(f.surface.follow).toHaveBeenCalled();
+});
+
+it("P1-16: parks unfocused native view into restingHost when a connecting device requests a wider viewport, and unparks on focus", async () => {
+  onPlatform("darwin");
+  const f = fixture();
+  let focused = false;
+  (f.window as unknown as { isFocused: () => boolean }).isFocused = () => focused;
+  let geometry = {
+    geometry: { person: { width: rect.width, height: rect.height }, agent: null },
+    geometryRevision: 1,
+  };
+  let surfaceListener:
+    ((event: { type: "geometry"; geometry: typeof geometry.geometry }) => void) | null = null;
+  f.surface.geometry = () => geometry;
+  (f.surface as unknown as { onEvent: (listener: typeof surfaceListener) => () => void }).onEvent =
+    (listener) => {
+      surfaceListener = listener;
+      return () => {
+        surfaceListener = null;
+      };
+    };
+  f.socket("admitted");
+  await f.manager.present(f.sender, f.request);
+  await Promise.resolve();
+  f.native.setParked.mockClear();
+
+  // Connecting Mac requests 1440x900 (wider than this unfocused Mac window's stage) -> parks!
+  geometry = {
+    geometry: { person: { width: 1440, height: 900 }, agent: null },
+    geometryRevision: 2,
+  };
+  surfaceListener!({ type: "geometry", geometry: geometry.geometry });
+  expect(f.native.setParked).toHaveBeenLastCalledWith(true);
+
+  // When the local user focuses this Mac window again -> unparks and re-follows!
+  focused = true;
+  f.window.emit("focus");
+  expect(f.native.setParked).toHaveBeenLastCalledWith(false);
+  expect(f.surface.follow).toHaveBeenCalled();
+});
+
+it("P1-3: mounts already parked when initially unfocused with wider remote geometry, and clears followsPerson on hide/minimize", async () => {
+  onPlatform("darwin");
+  const f = fixture();
+  let focused = false;
+  let visible = true;
+  let minimized = false;
+  Object.assign(f.window, {
+    isFocused: () => focused,
+    isVisible: () => visible,
+    isMinimized: () => minimized,
+  });
+  f.surface.geometry = () => ({
+    geometry: { person: { width: 1440, height: 900 }, agent: null },
+    geometryRevision: 3,
+  });
+  f.socket("admitted");
+  const presented = await f.manager.present(f.sender, f.request);
+  await Promise.resolve();
+
+  // Initial mount while unfocused with existing 1440x900 > 800x600 stage must mount parked immediately.
+  expect(f.native.mount).toHaveBeenLastCalledWith(f.window, rect, expect.any(Function), true);
+  expect(f.native.setParked).toHaveBeenLastCalledWith(true);
+  expect(f.native.setStage).toHaveBeenLastCalledWith(rect, false);
+
+  // Focus unparks and follows; hiding clears followsPerson and re-parks cleanly.
+  focused = true;
+  f.window.emit("focus");
+  expect(f.native.setParked).toHaveBeenLastCalledWith(false);
+  expect(f.native.setStage).toHaveBeenLastCalledWith(rect, true);
+
+  visible = false;
+  f.window.emit("hide");
+  expect(f.native.setParked).toHaveBeenLastCalledWith(true);
+  expect(f.native.setStage).toHaveBeenLastCalledWith(rect, false);
+
+  // Restoring visibility while unfocused with overflowing stage keeps view parked,
+  // and shrinking stage while unfocused recomputes remoteOverflow inside #stage.
+  visible = true;
+  focused = false;
+  f.window.emit("show");
+  expect(f.native.setParked).toHaveBeenLastCalledWith(true);
+  expect(f.native.setStage).toHaveBeenLastCalledWith(rect, false);
+
+  f.surface.geometry = () => ({
+    geometry: { person: { width: 700, height: 500 }, agent: null },
+    geometryRevision: 4,
+  });
+  await f.manager.update(f.sender, {
+    presentationId: presented.presentationId,
+    rect: { x: 0, y: 0, width: 800, height: 600 },
+  });
+  expect(f.native.setParked).toHaveBeenLastCalledWith(false);
+
+  // Shrinking stage below existing unfocused geometry (700x500 > 600x400) immediately parks.
+  await f.manager.update(f.sender, {
+    presentationId: presented.presentationId,
+    rect: { x: 0, y: 0, width: 600, height: 400 },
+  });
+  expect(f.native.setParked).toHaveBeenLastCalledWith(true);
+
+  minimized = true;
+  f.window.emit("minimize");
+  expect(f.native.setParked).toHaveBeenLastCalledWith(true);
+  expect(f.native.setStage).toHaveBeenLastCalledWith(
+    { x: 0, y: 0, width: 600, height: 400 },
+    false,
+  );
 });

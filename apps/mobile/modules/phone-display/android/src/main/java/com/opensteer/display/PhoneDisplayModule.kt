@@ -45,6 +45,8 @@ class PhoneDisplayModule : Module() {
     // JavaScript reads this before negotiating H.264 browser video (`?video=h264`) or
     // mounting `PhoneBrowserVideo`. Older binaries omit it and stay on JPEG.
     Constant("browserVideoVersion") { 1 }
+    // JavaScript reads this before mounting the unified native `/v1/media` surface.
+    Constant("mediaPlaneVersion") { 1 }
     // The first view stays the module's default view, which older JavaScript requires by module name.
     View(PhoneDisplayView::class) {
       Events("onReady", "onNeedsKeyframe")
@@ -80,6 +82,21 @@ class PhoneDisplayModule : Module() {
         if (bytes.size > 4_194_306) { view.lost(metadata.epoch); promise.resolve(false) }
         else view.decode(metadata, promise) { bytes }
       }
+    }
+    View(PhoneMediaSurfaceView::class) {
+      Name("PhoneMediaSurface")
+      Events("onMediaState")
+      OnViewDestroys { view: PhoneMediaSurfaceView -> view.destroy() }
+      Prop("endpointUrl") { view: PhoneMediaSurfaceView, value: String -> view.setEndpointUrl(value) }
+      Prop("authHeader") { view: PhoneMediaSurfaceView, value: String -> view.setAuthHeader(value) }
+      Prop("apiVersion") { view: PhoneMediaSurfaceView, value: String -> view.setApiVersion(value) }
+      Prop("sessionId") { view: PhoneMediaSurfaceView, value: String -> view.setSessionId(value) }
+      Prop("surfaceId") { view: PhoneMediaSurfaceView, value: String -> view.setSurfaceId(value) }
+      Prop("mode") { view: PhoneMediaSurfaceView, value: String -> view.setMode(value) }
+      Prop("active") { view: PhoneMediaSurfaceView, value: Boolean -> view.setActive(value) }
+      Prop("preserve") { view: PhoneMediaSurfaceView, value: Boolean -> view.setPreserve(value) }
+      Prop("upscale") { view: PhoneMediaSurfaceView, value: Boolean -> view.setUpscale(value) }
+      Prop("cornerRadius") { view: PhoneMediaSurfaceView, value: Double -> view.setCornerRadius(value) }
     }
   }
 }

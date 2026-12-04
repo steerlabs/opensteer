@@ -1,5 +1,7 @@
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { useFreshPicture } from "./fresh-picture.js";
+import type { ViewerSurfaceSnapshot } from "../../media/media-viewer-client.js";
+import { acquireWebMediaViewer } from "../../media/media-viewer-registry.js";
 import {
   browserCloseUnconfirmed,
   browserSiteForTab,
@@ -89,10 +91,15 @@ export interface BrowserChromeSignIn {
 interface BrowserReads {
   readonly session: BrowserSessionSummary | null;
   readonly profiles: HostSnapshot["browserProfiles"];
+  readonly browserMediaAvailable: boolean;
 }
 
 function sameReads(left: BrowserReads, right: BrowserReads): boolean {
-  return left.session === right.session && left.profiles === right.profiles;
+  return (
+    left.session === right.session &&
+    left.profiles === right.profiles &&
+    left.browserMediaAvailable === right.browserMediaAvailable
+  );
 }
 
 /**
@@ -154,11 +161,12 @@ export function PlaceBrowserView({
     (snapshot: HostSnapshot): BrowserReads => ({
       profiles: snapshot.browserProfiles,
       session: snapshot.browserSessions.find((session) => session.id === sessionId) ?? null,
+      browserMediaAvailable: snapshot.browserMediaAvailable === true,
     }),
     [sessionId],
   );
   const reads = useHostSelector(hostClient, select, sameReads);
-  const { session } = reads;
+  const { session, browserMediaAvailable } = reads;
   // This tab's own row and the exact page a viewer holds: nothing else.
   const listed = useTab(hostClient, tabId);
   const whole = useHostSelector(hostClient, (snapshot) => snapshot.tabs.complete);
@@ -198,6 +206,24 @@ export function PlaceBrowserView({
   const sessionReady = !dormant && session?.state === "ready";
   const mode = useBrowserPresentationMode(hostClient, sessionId, sessionReady);
   const native = mode.mode === "native";
+  const [mediaUnsupportedSessionId, setMediaUnsupportedSessionId] = useState<string | null>(null);
+  const sessionKnownUnsupported =
+    session !== null && typeof session.updatedAt === "string" && session.mediaPlaneVersion !== 1;
+  const mediaPlaneSupported =
+    !native &&
+    browserMediaAvailable &&
+    !sessionKnownUnsupported &&
+    mediaUnsupportedSessionId !== sessionId;
+  const mediaViewer = useMemo(
+    () => (mediaPlaneSupported ? acquireWebMediaViewer(hostClient) : null),
+    [hostClient, mediaPlaneSupported],
+  );
+  const [mediaState, setMediaState] = useState<ViewerSurfaceSnapshot | null>(null);
+  useEffect(() => {
+    if (mediaState?.status === "unavailable" && mediaState.reason === "media-plane-unsupported") {
+      setMediaUnsupportedSessionId(sessionId);
+    }
+  }, [mediaState?.reason, mediaState?.status, sessionId]);
   const [paintedTab, setPaintedTab] = useState<string | null>(null);
   const [fitPreview, setFitPreview] = useState(false);
   const [finding, setFinding] = useState(false);
@@ -215,7 +241,7 @@ export function PlaceBrowserView({
     key: string;
     message: string;
   } | null>(null);
-  const viewerKey = JSON.stringify([sessionId, tabId, native]);
+  const viewerKey = JSON.stringify([sessionId, tabId, native, mediaViewer !== null]);
   const retentionError =
     retentionFailure?.hostClient === hostClient && retentionFailure.key === viewerKey
       ? retentionFailure.message
@@ -254,11 +280,11 @@ export function PlaceBrowserView({
         previous.release();
       }
       const release = hostClient.retainBrowserViewer(sessionId, tabId, {
-        picture: !native,
+        picture: !native && !mediaViewer,
         captureRegion: true,
         frameWindow: true,
         rasterDemand: true,
-        video: true,
+        video: !mediaViewer,
         selected: true,
       });
       if (previous && previous.sessionId !== sessionId) {
@@ -282,6 +308,7 @@ export function PlaceBrowserView({
   }, [
     awaitingBinding,
     hostClient,
+    mediaViewer,
     mode.error,
     mode.mode,
     native,
@@ -685,6 +712,10 @@ export function PlaceBrowserView({
   const startFailure = browserStartFailure(sleep.browser);
   // Nothing the person does helps a browser being set up or paused: its words, and no action.
   const notReady = browserNotReady(sleep.browser);
+  const mediaUpdateRequiredError =
+    mediaState?.status === "update-required"
+      ? (mediaState.reason ?? "Update Opensteer to view this browser tab.")
+      : null;
   const ended = lastingReason
     ? { title: lastingReason, detail: null }
     : closeUnconfirmed
@@ -701,7 +732,8 @@ export function PlaceBrowserView({
                   session,
                   tabListed,
                   whole,
-                  presentationError ??
+                  mediaUpdateRequiredError ??
+                    presentationError ??
                     (viewer.error ? presentClientIssue(viewer.error).title : null) ??
                     retentionError ??
                     mode.error ??
@@ -731,9 +763,11 @@ export function PlaceBrowserView({
   }, [asleepHere, prePaint, tabId]);
   const waking = prePaint && (asleepHere || wokenTab === tabId);
   // Until this viewer draws a fresh frame the picture is the page as it last was: it stays, dimmed
-  // under its own chip, and takes no input. The viewer's own feed decides, not the pill: either
-  // can come back first.
-  const stale = !picture.fresh && !native && !prePaint;
+  // under its own chip, and takes no input. The dedicated `/v1/media` plane reports `stale`
+  // directly with zero Control-WS token races.
+  const stale = mediaViewer
+    ? Boolean(mediaState?.stale) && !native && !prePaint
+    : !picture.fresh && !native && !prePaint;
   const [stalePulse, setStalePulse] = useState(0);
   // A tap or key on the picture while the browser wakes is not sent, and the picture says so.
   const [refused, setRefused] = useState(false);
@@ -1019,8 +1053,10 @@ export function PlaceBrowserView({
                 frames={hostClient.browserFrames}
                 keyboardRef={keyboardRef}
                 live={live}
+                mediaViewer={mediaViewer}
                 occluded={blocked}
                 onCommand={send}
+                onMediaState={setMediaState}
                 onOpenLink={(url) => {
                   void hostClient
                     .openTab(

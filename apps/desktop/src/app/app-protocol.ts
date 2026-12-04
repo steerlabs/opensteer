@@ -22,9 +22,9 @@ const contentSecurityPolicy = [
   "base-uri 'none'",
   "form-action 'none'",
   `frame-src ${appFrameScheme}://view http://*.localhost:* https:`,
-  // The HEIC photo decoder runs in a worker it creates from its own code; it
-  // needs neither eval nor WebAssembly (see attachments/upload-file.ts).
-  "worker-src blob:",
+  // The HEIC photo decoder and media viewer decoder run in workers loaded from self/blob;
+  // neither requires eval or WebAssembly.
+  "worker-src 'self' blob:",
   "frame-ancestors 'none'",
 ].join("; ");
 

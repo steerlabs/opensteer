@@ -80,6 +80,7 @@
         "apps/desktop/native/computer-use/Tests/Fixtures/helper-wire.json",
         "apps/desktop/native/passwords/Tests/Fixtures/passwords-wire.json",
         "packages/core/src/fixtures/notification-preview-v1.json",
+        "packages/media/fixtures/wire-vectors.json",
         "packages/runner-auth/fixtures/device-proofs.v1.json",
         "scripts/quarantine-runner.ts",
         "scripts/quarantine.ts",
