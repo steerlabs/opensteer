@@ -232,6 +232,8 @@ async function run(): Promise<void> {
       action: "down",
       button: "left",
       clickCount: 1,
+      // Aimed at the capture region as it is now, as a viewer's picture is.
+      captureRevision: active.page.capture?.read()?.revision,
       surfaceId: active.surface.id,
       type: "input.pointer",
       viewportHeight: 600,
@@ -243,6 +245,8 @@ async function run(): Promise<void> {
       action: "up",
       button: "left",
       clickCount: 1,
+      // Aimed at the capture region as it is now, as a viewer's picture is.
+      captureRevision: active.page.capture?.read()?.revision,
       surfaceId: active.surface.id,
       type: "input.pointer",
       viewportHeight: 600,
@@ -403,6 +407,7 @@ async function run(): Promise<void> {
         action,
         button: "left",
         clickCount: 1,
+        captureRevision: presented.page.capture?.read()?.revision,
         surfaceId: presented.surface.id,
         type: "input.pointer",
         viewportHeight: 600,

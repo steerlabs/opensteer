@@ -919,6 +919,8 @@ async function run(): Promise<void> {
         action,
         button: "left",
         clickCount: 1,
+        // Aimed at the capture region as it is now, as a viewer's picture is.
+        captureRevision: ledger.binding(rootSurface.id)?.page.capture?.read()?.revision,
         surfaceId: rootSurface.id,
         type: "input.pointer",
         viewportHeight: 600,
@@ -1103,6 +1105,7 @@ async function run(): Promise<void> {
       action,
       button: "left",
       clickCount: 1,
+      captureRevision: personSurface.page.capture?.read()?.revision,
       surfaceId: personSurface.surface.id,
       // A viewer's input, as the Host stamps every one (`browser-service.ts`).
       targeted: true,

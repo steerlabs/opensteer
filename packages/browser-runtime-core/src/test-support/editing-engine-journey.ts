@@ -527,6 +527,8 @@ export async function runEditingEngineJourney(
         action,
         button: "left",
         clickCount: 1,
+        // Aimed at the capture region as it is now, where the engine has one.
+        captureRevision: ledger.binding(surfaceId)?.page.capture?.read()?.revision,
         x: field.x,
         y: field.y,
         viewportWidth: 800,
