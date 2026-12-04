@@ -1065,27 +1065,45 @@ async function queuedInput(key: string) {
   return { j, home, tabId, page, counts, size, viewer, busy, keys };
 }
 
-it("refuses a pooled broker's send at its write when a restart hold began after it was queued", async () => {
-  const q = await queuedInput("write-hold");
+it("refuses a pooled broker's queued agent command at its write when a restart hold began while it waited", async () => {
+  // The Host's own commands and every agent's share one lane (`#sendCommand`): a command queues
+  // there behind another's write. A viewer's input has a lane of its own, fed one message at a
+  // time, so it never queues behind another viewer's write.
+  const j = await journey("write-hold");
   try {
-    // Two producers: each viewer sends its own messages in order, so the queued key is the
-    // other viewer's, waiting in the broker behind the first.
-    const { send } = await q.viewer();
-    const { send: other } = await q.viewer();
-    // Only this test sets the gate's facts from here on: the loop's own publications are ignored.
-    const gate = q.home.coordinator.gate;
-    const facts = gate.set.bind(gate);
-    q.home.coordinator.close();
-    const pinned = vi.spyOn(gate, "set").mockImplementation(() => {});
-    const key = (text: string) => ({
-      type: "input.key",
-      surfaceId: q.tabId,
-      key: text,
-      code: `Key${text.toUpperCase()}`,
-      modifiers: [],
-      text,
-      action: "down",
+    const brokers: HostedBrowserBroker[] = [];
+    const ready = HostedBrowserBroker.prototype.ready;
+    const captured = vi.spyOn(HostedBrowserBroker.prototype, "ready").mockImplementation(function (
+      this: HostedBrowserBroker,
+    ) {
+      brokers.push(this);
+      return ready.call(this);
     });
+    const home = await j.startHome();
+    await home.service.openTab(j.task.userId, j.command("write-hold"));
+    captured.mockRestore();
+    const broker = brokers[0]!;
+    // Only this test sets the gate's facts from here on: the loop's own publications are ignored.
+    const gate = home.coordinator.gate;
+    const facts = gate.set.bind(gate);
+    home.coordinator.close();
+    const pinned = vi.spyOn(gate, "set").mockImplementation(() => {});
+    const labels = new Map<string, string>();
+    const submitted: string[] = [];
+    /** An agent's read of the tabs, on the shared lane; the label names it at the write. */
+    const command = (label: string) => {
+      const requestId = randomUUID();
+      labels.set(requestId, label);
+      return broker.requestCdp(
+        {
+          type: "cdp.command",
+          requestId,
+          command: { method: browserHostMethods.listTabs, parameters: {} },
+        },
+        undefined,
+        { submitted: () => submitted.push(label) },
+      );
+    };
     const written: string[] = [];
     const first = Promise.withResolvers<void>();
     let holding = false;
@@ -1093,10 +1111,11 @@ it("refuses a pooled broker's send at its write when a restart hold began after 
     const spy = vi
       .spyOn(LocalBrowserRuntimeBridge.prototype, "send")
       .mockImplementation(async function (this: LocalBrowserRuntimeBridge, channel, message) {
-        if (message.type === "input.key") {
-          written.push(message.key);
-          // The first key is held on its way out: the next one queues behind it.
-          if (message.key === "a" && !holding) {
+        const label = message.type === "cdp.command" ? labels.get(message.requestId) : undefined;
+        if (label) {
+          written.push(label);
+          // The first command is held on its way out: the next one queues behind it.
+          if (label === "a" && !holding) {
             holding = true;
             await first.promise;
           }
@@ -1105,26 +1124,32 @@ it("refuses a pooled broker's send at its write when a restart hold began after 
       });
     try {
       const before = gate.held;
-      void send(key("a")).catch(() => undefined);
+      void command("a").catch(() => undefined);
       await vi.waitFor(() => expect(holding).toBe(true));
       // Admitted at queue time, before any hold: its reservation is held while it waits.
-      void other(key("b")).catch(() => undefined);
+      const b = command("b").then(
+        () => undefined,
+        (error: unknown) => error,
+      );
       await vi.waitFor(() => expect(gate.held).toBe(before + 2));
+      expect(submitted).toEqual(["a"]);
       // The restart's hold begins after that, while "b" waits behind "a".
       facts({ hold: "restart" });
       first.resolve();
+      // Refused before its write: nothing was sent, so its outcome is a refusal, never unknown.
+      expect(await b).toBeInstanceOf(BrowserPoolAdmissionClosed);
       await vi.waitFor(() => expect(gate.held).toBe(before));
-      // The hold ends; a later key is written, and "b" never was.
+      // The hold ends; a later command is written and answered, and "b" never was written.
       facts({ hold: null });
-      void other(key("c")).catch(() => undefined);
-      await vi.waitFor(() => expect(written).toContain("c"));
+      await expect(command("c")).resolves.toMatchObject({ type: "cdp.result" });
       expect(written).toEqual(["a", "c"]);
+      expect(submitted).toEqual(["a", "c"]);
     } finally {
       spy.mockRestore();
       pinned.mockRestore();
     }
   } finally {
-    await q.j.close();
+    await j.close();
   }
 });
 
