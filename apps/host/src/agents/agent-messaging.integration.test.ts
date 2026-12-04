@@ -112,8 +112,7 @@ integration("agent-to-agent messaging round trip", () => {
       },
     } as unknown as RunToolTokenService,
     execution: {
-      environmentFor: (ownerId) => execution.environmentFor(ownerId),
-      canExecute: (id) => execution.canExecute(id),
+      homeEnvironmentFor: (ownerId) => execution.homeEnvironmentFor(ownerId),
     },
   });
   beforeAll(async () => {

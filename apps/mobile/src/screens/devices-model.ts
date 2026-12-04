@@ -117,14 +117,13 @@ export function deviceListSections(input: {
   };
   const row = (device: (typeof screen.devices)[number]): DeviceListRow => {
     const kind = device.thisDevice ? null : deviceKindLabel(device.machine);
+    const temporary = device.temporary ? deviceWords("devices.temporary.badge") : null;
     return {
       key: device.machine.id,
       title: device.title,
       detail: device.thisDevice
         ? `This ${input.noun} · ${device.detail}`
-        : kind === null
-          ? device.detail
-          : `${kind} · ${device.detail}`,
+        : [kind, temporary, device.detail].filter(Boolean).join(" · "),
       symbol: deviceSymbol(device.machine, device.thisDevice),
       opens: { kind: "device", machineId: device.machine.id },
       ...(attention(device.tone) ? { tone: "attention" as const } : {}),

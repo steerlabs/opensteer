@@ -141,7 +141,7 @@ it("shares a page app by link on a networked Home, and the gateway opens it to t
         bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
         capabilities: [runEventsCapability],
         modules: {
-          agents: { environmentIds: [environmentId], harnessDrivers: [], maxConcurrentRuns: 1 },
+          agents: { environmentIds: [environmentId], harnessDrivers: [] },
         },
         name: "Hosting computer",
         runnerId: createId("runner"),

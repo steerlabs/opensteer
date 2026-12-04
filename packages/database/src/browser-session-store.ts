@@ -67,6 +67,7 @@ import {
 
 import { databaseOperationOptions } from "./operation-budget.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
+import { executionEnvironmentAdmitted } from "./resource-access.js";
 import { type DatabaseSchema } from "./schema.js";
 import {
   findCommandByIdempotency,
@@ -768,27 +769,23 @@ export async function readBrowserSessionCut(
             )
             .leftJoin("runners", "runners.id", "providerSessions.runnerId")
             .leftJoin("threads", "threads.id", "runs.threadId")
+            .leftJoin("executionEnvironments", "executionEnvironments.id", "threads.environmentId")
             .leftJoin("users", "users.id", "runs.requestedBy")
-            // Thread admission: the thread's environment is on the owner's agent home computer.
-            .leftJoin("executionEnvironments", (join) =>
-              join
-                .onRef("executionEnvironments.id", "=", "threads.environmentId")
-                .onRef(
-                  "executionEnvironments.runnerId",
-                  "=",
-                  "personalSettings.agentHomeComputerId",
-                ),
-            )
             .select([
               "runs.id as runId",
+              // The task's own computer: the Run's binding must be on it.
+              "executionEnvironments.runnerId as environmentRunnerId",
               "personalSettings.ownerId as personalOwnerId",
               "users.disabledAt",
-              "executionEnvironments.id as admittedEnvironmentId",
+              // Thread admission: the one predicate over the task's environment.
+              executionEnvironmentAdmitted(
+                sql.ref("threads.environmentId"),
+                sql.ref("runs.requestedBy"),
+              ).as("threadAdmitted"),
               "runs.finishIntent",
               "runs.harnessInstanceId as runHarnessInstanceId",
               "runs.status as runStatus",
               "runs.bindingGeneration as runBindingGeneration",
-              "personalSettings.agentHomeComputerId",
               "providerSessions.bindingGeneration",
               "providerSessions.harnessInstanceId as providerSessionHarnessInstanceId",
               "providerSessions.leaseExpiresAt",
@@ -835,11 +832,7 @@ export async function readBrowserSessionCut(
       const fact = factsByRun.get(runId);
       if (!fact) return "no-run";
       if (fact.finishIntent !== null) return "finishing";
-      if (
-        fact.personalOwnerId === null ||
-        fact.disabledAt !== null ||
-        fact.admittedEnvironmentId === null
-      )
+      if (fact.personalOwnerId === null || fact.disabledAt !== null || fact.threadAdmitted !== true)
         return "thread";
       if (cancelled.has(runId)) return "cancelled";
       if (!["starting", "running", "waiting"].includes(fact.runStatus)) return "status";
@@ -848,7 +841,7 @@ export async function readBrowserSessionCut(
         fact.bindingGeneration !== fact.runBindingGeneration ||
         fact.runHarnessInstanceId !== fact.providerSessionHarnessInstanceId ||
         fact.runnerId === null ||
-        fact.runnerId !== fact.agentHomeComputerId ||
+        fact.runnerId !== fact.environmentRunnerId ||
         fact.revokedAt !== null ||
         ["stopped", "broken"].includes(fact.providerSessionStatus ?? "stopped")
       )

@@ -31,7 +31,6 @@ function runner(overrides: Partial<MachineRunnerInput> = {}): MachineRunnerInput
       agents: {
         environmentIds: [createId("environment")],
         harnessDrivers: [],
-        maxConcurrentRuns: 2,
       },
     },
     name: "Laptop",
@@ -202,6 +201,20 @@ describe("Machines projection", () => {
         runners: [runner({ revokedAt: new Date() })],
       }),
     ).toEqual([]);
+  });
+
+  it("says a temporary computer is temporary, and nothing on any other", () => {
+    const [temporary, permanent] = projectMachines({
+      apps: new Map(),
+      access: new Map(),
+      deploymentOwnsMainComputer: false,
+      pendingRunners: [],
+      threadsByEnvironment: new Map(),
+      runners: [runner({ ephemeral: true }), runner({ ephemeral: false })],
+    });
+    expect(temporary?.lifecycle).toBe("temporary");
+    expect(permanent).not.toHaveProperty("lifecycle");
+    expect(MachineListSummarySchema.parse(temporary)).toEqual(temporary);
   });
 
   it("shows an unredeemed enrollment as the modules it will be allowed", () => {

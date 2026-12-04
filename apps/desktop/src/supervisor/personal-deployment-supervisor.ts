@@ -2560,7 +2560,6 @@ function runnerSpec(
       OPENSTEER_DEPLOYMENT_KIND: "personal",
       OPENSTEER_ENVIRONMENT_ID: manifest.environmentId,
       OPENSTEER_HOST_URL: `http://127.0.0.1:${manifest.hostPort}`,
-      OPENSTEER_MAX_CONCURRENT_RUNS: "4",
       OPENSTEER_MODE: "production",
       OPENSTEER_NATIVE_FS_HELPER: release.entrypoints.nativeFsHelper,
       OPENSTEER_NODE_EXECUTABLE: release.entrypoints.node,

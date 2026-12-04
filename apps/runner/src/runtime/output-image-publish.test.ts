@@ -216,7 +216,6 @@ describe("RunnerRuntime output image publishing", () => {
         deploymentShape: { kind: "personal" },
         environmentId,
         harnesses: registry,
-        maxConcurrentRuns: 1,
         nativeFsHelperBinary: testNativeFsHelperBinary,
         nodeExecutable: process.execPath,
         plugins: async () => ({
@@ -259,7 +258,7 @@ describe("RunnerRuntime output image publishing", () => {
       });
 
       const command = RunnerCommandSchema.parse({
-        agentHome: { computerId: runnerId, path: agentHomePath },
+        workspace: { kind: "agent-home", folder: { computerId: runnerId, path: agentHomePath } },
         commandId: createId("command"),
         context: {
           accessMode: "full-access",

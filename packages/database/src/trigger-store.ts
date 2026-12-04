@@ -1,3 +1,4 @@
+import { environmentAgentsOff } from "./device-store.js";
 import { automationProposalThreads, closeAutomationProposals } from "./command-proposal-reach.js";
 import { lockRequestThreads } from "./request-persistence.js";
 import { outsideName } from "@opensteer/shared/outsideName";
@@ -71,6 +72,7 @@ import {
   meetsConnectionFloor,
   sendEligible,
   type AgentConnectionAuthority,
+  type ComputerTarget,
 } from "./resource-access.js";
 import { lineageExecutionStanding } from "./execution-authority.js";
 import { PrincipalIdSchema } from "@opensteer/channel-core";
@@ -216,10 +218,12 @@ async function triggerBindingAuthorityHolds(
   }
   if (!row.originConnectionId) return true;
   try {
+    // Its lineage still holds the anchor task's computer, in the same standing statement.
     const connection = await liveDelegatingConnection(
       database,
       row.createdBy,
       row.originConnectionId,
+      { computer: { threadId: row.anchorThreadId } },
     );
     return meetsConnectionFloor(connection, row.admittedGrantRevision, row.admittedAccessMode);
   } catch (error) {
@@ -278,11 +282,11 @@ export async function assertActiveTriggerExecutionBinding(
   // Its chat's standing, read once: one that waits holds the automation (`triggerChatIsWaiting`),
   // anything else that is not live ends it.
   const connection = row.originConnectionId
-    ? await liveDelegatingConnection(database, row.createdBy, row.originConnectionId).catch(
-        (error: unknown) => {
-          throw connectionIsWaiting(error) ? new TriggerChatWaiting() : ended();
-        },
-      )
+    ? await liveDelegatingConnection(database, row.createdBy, row.originConnectionId, {
+        computer: { threadId: row.anchorThreadId },
+      }).catch((error: unknown) => {
+        throw connectionIsWaiting(error) ? new TriggerChatWaiting() : ended();
+      })
     : null;
   if (input.rejectHeldAnchor && row.threadUnconfirmedStopRunId != null)
     throw new TriggerAnchorStopHeld();
@@ -341,7 +345,9 @@ export async function assertActiveWatchBinding(
     throw ended();
   // Its lineage's standing, read once, as the execution binding reads it.
   const connection = row.originConnectionId
-    ? await liveDelegatingConnection(database, row.createdBy, row.originConnectionId).catch(() => {
+    ? await liveDelegatingConnection(database, row.createdBy, row.originConnectionId, {
+        computer: { threadId: row.anchorThreadId },
+      }).catch(() => {
         throw ended();
       })
     : null;
@@ -379,7 +385,9 @@ export async function createTriggerInTransaction(
   await sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(["trigger-create", input.createdBy, input.idempotencyKey])}, 0))`.execute(
     transaction,
   );
-  const admitted = await admitTriggerActor(transaction, input.createdBy, input);
+  const admitted = await admitTriggerActor(transaction, input.createdBy, input, {
+    threadId: input.anchorThreadId,
+  });
   input = admitted.input;
   const assertAnchorScope = async (anchorThreadId: ThreadId) => {
     if (!admitted.connection) return;
@@ -632,7 +640,11 @@ export class TriggerStore {
       });
     }
     return commitPersonalMutation(this.#database, async (transaction) => {
-      input = (await admitTriggerActor(transaction, input.ownerId, input)).input;
+      input = (
+        await admitTriggerActor(transaction, input.ownerId, input, {
+          triggerId: input.triggerId,
+        })
+      ).input;
       await lockWatchAnchorPlacementForTrigger(transaction, input.triggerId);
       const trigger = await lockTriggerForMutation(transaction, input);
       // Its program would run in the person's Agent home: nothing of it is set, or made to run
@@ -794,7 +806,15 @@ export class TriggerStore {
     return commitPersonalMutation(
       this.#database,
       async (transaction) => {
-        input = (await admitTriggerActor(transaction, input.ownerId, input)).input;
+        input = (
+          await admitTriggerActor(
+            transaction,
+            input.ownerId,
+            input,
+            // Turning it on starts work on its anchor's computer; pausing or archiving only narrows.
+            input.status === "active" ? { triggerId: input.triggerId } : undefined,
+          )
+        ).input;
         const ending = input.status === "paused" || input.status === "archived";
         const observedActive = ending
           ? await transaction
@@ -1098,7 +1118,11 @@ export class TriggerStore {
     }
     const nextFireAt = new Date(parsed.data);
     return commitPersonalMutation(this.#database, async (transaction) => {
-      input = (await admitTriggerActor(transaction, input.ownerId, input)).input;
+      input = (
+        await admitTriggerActor(transaction, input.ownerId, input, {
+          triggerId: input.triggerId,
+        })
+      ).input;
       const trigger = await lockTriggerForMutation(transaction, input);
       await requireTriggerExecutionAuthority(transaction, trigger);
       if (
@@ -1368,6 +1392,15 @@ export class TriggerStore {
         const activations: WatchActivationContext[] = [];
         let unavailable = false;
         let halted = false;
+        // A watch is an automation's program: on a computer whose Agents switch is off it is held,
+        // still desired but not sent to the Runner, until the switch is on again (the switch's
+        // change reconciles this computer's watches).
+        const { agentsOff } =
+          rows.length === 0
+            ? { agentsOff: false }
+            : await transaction
+                .selectNoFrom(environmentAgentsOff(input.environmentId).as("agentsOff"))
+                .executeTakeFirstOrThrow();
         for (const row of rows) {
           const trigger = await transaction
             .selectFrom("triggers")
@@ -1405,6 +1438,7 @@ export class TriggerStore {
               .execute();
             continue;
           }
+          if (agentsOff) continue;
           if (row.observed === "halted") {
             continue;
           }
@@ -1707,7 +1741,9 @@ export class TriggerStore {
             ? { actorConnectionId: input.actorConnectionId }
             : {}
           : input;
-        const admitted = await admitTriggerActor(transaction, input.ownerId, actorInput);
+        const admitted = await admitTriggerActor(transaction, input.ownerId, actorInput, {
+          triggerId: input.triggerId,
+        });
         await lockWatchAnchorPlacementForTrigger(transaction, input.triggerId);
         const trigger = await lockTriggerForMutation(transaction, {
           actorThreadId: input.actorThreadId,
@@ -2190,7 +2226,11 @@ export class TriggerStore {
     readonly triggerId: TriggerId;
   }): Promise<TriggerOccurrence> {
     return commitPersonalMutation(this.#database, async (transaction) => {
-      input = (await admitTriggerActor(transaction, input.ownerId, input)).input;
+      input = (
+        await admitTriggerActor(transaction, input.ownerId, input, {
+          triggerId: input.triggerId,
+        })
+      ).input;
       const trigger = await lockTriggerForMutation(transaction, input);
       if (trigger.status === "archived") throw conflict("Archived automation cannot run");
       if (trigger.kind === "watch") {
@@ -4096,6 +4136,7 @@ async function automationHandoffWitness(
     transaction,
     trigger.createdBy,
     trigger.originConnectionId,
+    { computer: { threadId: trigger.anchorThreadId } },
   );
   const thread = await transaction
     .selectFrom("threads")
@@ -4484,6 +4525,11 @@ async function admitTriggerActor<
   transaction: Transaction<DatabaseSchema>,
   ownerId: UserId,
   input: Input,
+  /**
+   * The computer the mutation starts work on (its automation's anchor task's): the actor's
+   * lineage must still hold it, read in its standing statement. Absent for what only narrows.
+   */
+  computer?: ComputerTarget,
 ): Promise<{ readonly input: Input; readonly connection: AgentConnectionAuthority | null }> {
   if (input.commandIdentity?.admit) {
     await input.commandIdentity.admit(transaction);
@@ -4495,7 +4541,12 @@ async function admitTriggerActor<
     .where("id", "=", input.actorConnectionId)
     .forShare()
     .executeTakeFirst();
-  const connection = await liveDelegatingConnection(transaction, ownerId, input.actorConnectionId);
+  const connection = await liveDelegatingConnection(
+    transaction,
+    ownerId,
+    input.actorConnectionId,
+    computer ? { computer } : undefined,
+  );
   return { input, connection };
 }
 

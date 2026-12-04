@@ -250,6 +250,29 @@ it("shows Asleep status and calm explanation on Devices list and device page", a
   expect(document.querySelector(".computer-status__dot--waiting")).not.toBeNull();
 });
 
+it("shows the Run tasks switch on a connected Mac and toggles it through machine.access.update", async () => {
+  await mount(devicesRoute);
+  const laptop = client.getSnapshot().machines.find((m) => m.name === "Alex's MacBook Pro")!;
+  await act(async () => goTo!(deviceRoute(laptop.id)));
+  await vi.waitFor(() => {
+    if (!document.querySelector("#device-use-agents"))
+      throw new Error("Run tasks switch never rendered on device page");
+  });
+  expect(document.querySelector("#device-use-agents")?.textContent).toBe("Run tasks");
+  expect(document.querySelector("#device-use-agents-detail")?.textContent).toBe(
+    "Start and run tasks here",
+  );
+  const toggle = document.querySelector<HTMLInputElement>(
+    'input[aria-labelledby="device-use-agents"]',
+  )!;
+  expect(toggle.checked).toBe(true);
+  await act(async () => toggle.click());
+  await vi.waitFor(() => {
+    const env = client.getSnapshot().environments.find((e) => e.runnerId === laptop.id);
+    if (env?.can.executeTasks !== false) throw new Error("agents switch did not turn off");
+  });
+});
+
 it("shows a Mac whose person stopped agents on it as stopped, on Devices and on its page", async () => {
   const agentsStoppedSince = new Date().toISOString();
   let targetId = "";
@@ -295,4 +318,47 @@ it("shows a Mac whose person stopped agents on it as stopped, on Devices and on 
     if (!document.body.textContent?.includes(line()))
       throw new Error(`Device page never showed the Stop: ${document.body.textContent}`);
   });
+});
+
+it("shows a Temporary badge in Devices and its one-sentence notice on the device page", async () => {
+  await mount(devicesRoute);
+  let runnerId = "";
+  await act(async () => {
+    const minted = await client.dispatch({
+      allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
+      ephemeral: true,
+      idempotencyKey: mutationIdempotencyKey("temp-server-add"),
+      name: "Cloud GPU",
+      type: "runner.enrollment.createLocal",
+    });
+    if (minted.type !== "runner.enrollment.createLocal") throw new Error("Nothing was minted");
+    runnerId = client.connectLocalRunner(minted.token);
+  });
+
+  await vi.waitFor(
+    () => {
+      const row = [...document.querySelectorAll(".devices-row")].find((entry) =>
+        entry.textContent?.includes("Cloud GPU"),
+      );
+      if (!row?.textContent?.includes("Temporary"))
+        throw new Error(`Devices list never showed Temporary badge: ${document.body.textContent}`);
+    },
+    { timeout: 2_000 },
+  );
+
+  await act(async () => goTo!(deviceRoute(runnerId)));
+  await vi.waitFor(
+    () => {
+      if (
+        !document.body.textContent?.includes("Temporary") ||
+        !document.body.textContent?.includes(
+          "This computer is removed once it has been disconnected for 10 minutes. A restart or a short network drop keeps it.",
+        )
+      )
+        throw new Error(
+          `Device page never showed Temporary badge and notice: ${document.body.textContent}`,
+        );
+    },
+    { timeout: 2_000 },
+  );
 });

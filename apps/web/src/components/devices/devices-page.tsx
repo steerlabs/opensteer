@@ -283,6 +283,11 @@ function DeviceListRow({ row }: { readonly row: DeviceScreenRow }) {
             <span className="devices-row__name">{row.title}</span>
             {row.thisDevice ? <HerePin /> : null}
             {badge ? <span className="chip devices-row__badge">{badge}</span> : null}
+            {row.temporary ? (
+              <span className="chip devices-row__badge">
+                {deviceWords("devices.temporary.badge")}
+              </span>
+            ) : null}
           </span>
           <span className="card__row-detail devices-row__status">
             <span aria-hidden className={`status-dot status-dot--${toneDots[row.tone]}`} />

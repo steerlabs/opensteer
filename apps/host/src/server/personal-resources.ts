@@ -451,7 +451,7 @@ export class PersonalResources {
     }: { limit: number } & NonNullable<Parameters<OpensteerStore["listEnvironmentsForUser"]>[2]>,
   ): Promise<DetailEnvironment[]> {
     const rows = await store.listEnvironmentsForUser(ownerId, limit, options);
-    return rows.map((environment) => {
+    return rows.map(({ agentsOn, temporary: _temporary, ...environment }) => {
       const runner = this.#dependencies.runners.identityForEnvironment(environment.id);
       const toolFailure = runner && runnerAgentToolsFailure([...runner.capabilities]);
       return {
@@ -471,8 +471,9 @@ export class PersonalResources {
         ),
         status: runner ? "connected" : "disconnected",
         can: {
-          executeTasks:
-            !!runner && !toolFailure && this.#dependencies.execution.canExecute(environment.id),
+          // Every computer of the person's that runs tasks (the rows are admitted already),
+          // connected, and with its Agents switch on.
+          executeTasks: !!runner && !toolFailure && agentsOn,
         },
         ...(() => {
           const runnerId = runner?.runnerId ?? environment.runnerId;

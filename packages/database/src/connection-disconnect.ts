@@ -39,7 +39,12 @@ import {
   connectionState,
   liveConnection,
 } from "./connection-liveness.js";
-import { ConnectionWaiting, grantAsHeld, grantCoverage } from "./resource-access.js";
+import {
+  ConnectionWaiting,
+  grantAsHeld,
+  grantCoverage,
+  lineageHoldsComputer,
+} from "./resource-access.js";
 
 export interface ConnectionCleanup {
   readonly connectionId: string;
@@ -172,11 +177,13 @@ export async function connectionAttempts(
         and (a.terminal_evidence_at is null or a.contact_lost_at is not null)
     ),
     eligible_threads as (
+      -- The tasks its work may still run in: its own (or, for everything, the person's), on a
+      -- computer its grant still holds (lineageHoldsComputer).
       select t.id from threads t cross join floor f
       where not f.disconnected and (
         (f.grant->>'scope' = 'everything' and t.origin_connection_id is null) or
         t.origin_connection_id = f.id
-      )
+      ) and ${lineageHoldsComputer(sql`f.grant`, sql`f.bridge_senders`, sql`t.environment_id`, sql`f.user_id`)}
     ),
     cdp_attempts as (
       select c.id, c.witness, b.runner_id

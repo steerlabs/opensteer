@@ -29,6 +29,9 @@ services:
     cpus: 2
     mem_limit: 2g
     memswap_limit: 2g
+    # Out of memory, the kernel takes a Run (its process tree raises its own score to 1000) or
+    # the plugin engine first, never PostgreSQL or the Host.
+    oom_score_adj: -500
     image: postgres:18-alpine@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15
     user: "70:70"
     network_mode: none
@@ -82,6 +85,7 @@ services:
     cpus: 2
     mem_limit: 2g
     memswap_limit: 2g
+    oom_score_adj: -500
     image: ${OPENSTEER_HOME_HOST_IMAGE:?Host image required}
     environment:
       OPENSTEER_DEPLOYMENT_KIND: personal

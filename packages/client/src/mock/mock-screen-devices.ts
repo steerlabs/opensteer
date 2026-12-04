@@ -67,6 +67,7 @@ export function mockIphoneScreenDevice(
       browser: unsupported,
       files: unsupported,
       apps: { ...availability, supported: true, configurable: true, enabled: state !== "apps-off" },
+      agents: unsupported,
     },
     phoneDisplay: {
       definitionId: "iphone-screen",

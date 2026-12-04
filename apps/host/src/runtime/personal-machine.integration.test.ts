@@ -5,7 +5,7 @@ import {
 } from "@opensteer/database/test-support/database";
 import { startPersonalMachineHost } from "./personal-machine.test-support.js";
 
-it("issues only reachable-computer grants beside the hosting Personal Runner", async () => {
+it("issues the computer grant, which runs tasks, beside the hosting Personal Runner", async () => {
   const database = await cloneTestDatabase("host");
   let host: Awaited<ReturnType<typeof startPersonalMachineHost>> | undefined;
   try {
@@ -29,14 +29,21 @@ it("issues only reachable-computer grants beside the hosting Personal Runner", a
       .select("allowedModules")
       .where("idempotencyKey", "=", "reachable")
       .executeTakeFirstOrThrow();
-    expect(enrollment.allowedModules).toEqual(["browser", "integrations", "messaging", "shell"]);
+    // A computer the person connects runs tasks, whatever its app asked for.
+    expect(enrollment.allowedModules).toEqual([
+      "agents",
+      "browser",
+      "integrations",
+      "messaging",
+      "shell",
+    ]);
     const execution = await host.api["commands.dispatch"]({
       type: "runner.enrollment.createLocal",
       allowedModules: ["agents"],
-      idempotencyKey: "execution-denied",
+      idempotencyKey: "execution-computer",
       name: "Another execution computer",
     });
-    expect(execution).toMatchObject({ ok: false, error: { code: "forbidden" } });
+    expect(execution).toMatchObject({ ok: true });
     expect(
       await host.store.database
         .selectFrom("runners")

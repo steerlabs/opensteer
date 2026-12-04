@@ -624,8 +624,6 @@ integration.sequential("conversation delivery", () => {
                 ],
               },
             ],
-
-            maxConcurrentRuns: 4,
           },
         },
       };

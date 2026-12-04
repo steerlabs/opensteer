@@ -17,11 +17,11 @@ describe("Runner control frame bounds for automation scripts (AA14.6)", () => {
     const frame = {
       command: {
         commandId: "cmd_00000000-0000-4000-8000-000000000001",
+        workspace: {
+          kind: "agent-home",
+          folder: { computerId: "rnr_00000000-0000-4000-8000-000000000001", path: "/home/agent" },
+        },
         context: {
-          agentHome: {
-            computerId: "rnr_00000000-0000-4000-8000-000000000001",
-            path: "/home/agent",
-          },
           anchorThreadId: "thr_00000000-0000-4000-8000-000000000001",
           browserCdp: { token: "t".repeat(512), url: "wss://home.example/internal/v1/trigger-cdp" },
           event: {

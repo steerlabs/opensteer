@@ -94,7 +94,7 @@ export async function readMacosGrants(bridge: OpensteerDesktopBridge): Promise<M
 
 export function missingMacosGrant(
   grants: MacosGrants,
-  capability: "browser" | "apps" | "files",
+  capability: "browser" | "apps" | "files" | "agents",
 ): boolean {
   if (!grants) return false;
   if (capability === "apps") return !grants.accessibility || !grants.screenRecording;

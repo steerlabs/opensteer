@@ -206,6 +206,16 @@ export class ThreadService {
         message: "The selected place to run this work no longer exists",
       });
     }
+    if (
+      normalizedFolder &&
+      !isAbsoluteThreadFolder(normalizedFolder) &&
+      environment.kind !== "main"
+    ) {
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Relative task folders are only supported on the Home computer",
+      });
+    }
     if (!this.options.runners.isAvailable(command.environmentId)) {
       throw new OpensteerError({
         code: "conflict",

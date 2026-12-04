@@ -116,11 +116,7 @@ export const DesktopLocalExecutionStatusSchema = z
     /** The operating system's name for this computer; the default machine name. */
     computerName: z.string().trim().min(1).max(120),
     deploymentId: DeploymentIdSchema,
-    /** Whether this Deployment's grant lets this computer run agents (server only). */
-    mayRunAgents: z.boolean(),
     platform: DesktopLocalExecutionPlatformSchema,
-    /** Whether the Runner is asked to advertise `agents` while it runs here. */
-    runAgents: z.boolean(),
     runner: z.strictObject({
       detail: z.string().min(1).max(2_000),
       enrolled: z.boolean(),
@@ -128,7 +124,7 @@ export const DesktopLocalExecutionStatusSchema = z
       runnerId: RunnerIdSchema.nullable(),
       state: DesktopRunnerStateSchema,
     }),
-    schemaVersion: z.literal(4),
+    schemaVersion: z.literal(5),
   })
   .superRefine((status, context) => {
     if (
@@ -158,11 +154,6 @@ export type DesktopDeviceSessionBinding = z.infer<typeof DesktopDeviceSessionBin
 export const DesktopStartLocalRunnerInputSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
   enrollmentToken: z.string().min(32).max(4_096).optional(),
-  /**
-   * Whether the Runner advertises `agents`. Starting a running slot with the
-   * other value restarts it with the other module set; identity is untouched.
-   */
-  runAgents: z.boolean(),
   runnerName: z.string().trim().min(1).max(120),
 });
 export type DesktopStartLocalRunnerInput = z.infer<typeof DesktopStartLocalRunnerInputSchema>;

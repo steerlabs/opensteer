@@ -1624,7 +1624,7 @@ describeStore("PostgreSQL store", (it) => {
         tokenHash: mainTokenHash,
       }),
       store.createRunnerEnrollment({
-        allowedModules: ["browser", "integrations", "messaging", "shell"],
+        allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
         createdBy: ownerId,
         expiresAt: new Date(Date.now() + 60_000),
         id: localEnrollmentId,
@@ -1882,7 +1882,7 @@ describeStore("PostgreSQL store", (it) => {
     // nothing else, and it arrives only while there is a route to arrive on.
     await enablePersonalRemoteAccess();
     await enrollTestRunner(store, {
-      allowedModules: ["browser", "integrations", "messaging", "shell"],
+      allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
       createdBy: ownerId,
       environmentId: createId("environment"),
       modules: reachOnlyModules,
@@ -1943,13 +1943,19 @@ describeStore("PostgreSQL store", (it) => {
         tokenHash: `sha256:${createHash("sha256").update(`personal-${input.suffix}`).digest("base64url")}`,
       });
     }
-    it("issues a non-Main Personal enrollment only for the reachable grant", async ({
+    it("issues a non-Main Personal enrollment only for the computer or phone grant", async ({
       storeFixture,
     }) => {
       const { store } = storeFixture;
       await personalDeployment(storeFixture);
       const ownerId = await store.createUser("Alex");
-      for (const allowedModules of [["agents"], ["agents", "shell"], ["browser"]] as const) {
+      // A computer the person connects runs tasks: the grant without agents is no longer one.
+      for (const allowedModules of [
+        ["agents"],
+        ["agents", "shell"],
+        ["browser"],
+        ["browser", "integrations", "messaging", "shell"],
+      ] as const) {
         await expect(
           enrollment(storeFixture, {
             allowedModules,
@@ -1959,7 +1965,7 @@ describeStore("PostgreSQL store", (it) => {
           }),
         ).rejects.toMatchObject({
           code: "forbidden",
-          message: "Only reachable computers can join a Personal Deployment.",
+          message: "Only computers and phones can join a Personal Deployment.",
         });
       }
       // A bearer caller reaching the managed path is the same refusal: it is
@@ -1975,17 +1981,17 @@ describeStore("PostgreSQL store", (it) => {
         code: "forbidden",
       });
 
-      // The issuance caller supplies the full reachable grant; storage does
+      // The issuance caller supplies the full computer grant; storage does
       // not turn an empty grant into a different one.
       await expect(
         enrollment(storeFixture, {
-          allowedModules: ["browser", "integrations", "messaging", "shell"],
+          allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
           createdBy: ownerId,
           runnerKind: "local",
           suffix: "reachable",
         }),
       ).resolves.toMatchObject({
-        allowedModules: ["browser", "integrations", "messaging", "shell"],
+        allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
       });
       await expect(
         enrollment(storeFixture, {
@@ -2021,7 +2027,7 @@ describeStore("PostgreSQL store", (it) => {
       const runnerId = createId("runner");
       const environmentId = createId("environment");
       await enrollTestRunner(store, {
-        allowedModules: ["browser", "integrations", "messaging", "shell"],
+        allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
         createdBy: ownerId,
         environmentId,
         modules: reachOnlyModules,
@@ -2038,7 +2044,7 @@ describeStore("PostgreSQL store", (it) => {
         runnerKind: "local",
       });
       await expect(store.authenticateRunnerConnection(descriptor)).resolves.toMatchObject({
-        allowedModules: ["browser", "integrations", "messaging", "shell"],
+        allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
       });
 
       // The grant widens behind the store's back — a restored backup, a
@@ -2053,7 +2059,7 @@ describeStore("PostgreSQL store", (it) => {
         .executeTakeFirstOrThrow();
       await expect(store.authenticateRunnerConnection(descriptor)).rejects.toMatchObject({
         code: "forbidden",
-        message: "Only reachable computers can join a Personal Deployment.",
+        message: "Only computers and phones can join a Personal Deployment.",
       });
     });
     it("records a changed capability advertisement as a durable machine change", async ({
@@ -2074,7 +2080,7 @@ describeStore("PostgreSQL store", (it) => {
       };
       await enrollTestRunner(store, {
         ...shape,
-        allowedModules: ["browser", "integrations", "messaging", "shell"],
+        allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
         createdBy: ownerId,
         tokenSuffix: "capability-change",
       });
@@ -2115,7 +2121,7 @@ describeStore("PostgreSQL store", (it) => {
       // Minting the enrollment needs no route: a person may write down a
       // computer before there is any way for it to arrive.
       await store.createRunnerEnrollment({
-        allowedModules: ["browser", "integrations", "messaging", "shell"],
+        allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
         createdBy: ownerId,
         expiresAt: new Date(Date.now() + 60_000),
         id: `ren_${randomUUID()}`,
@@ -2254,24 +2260,43 @@ describeStore("PostgreSQL store", (it) => {
     ).resolves.toEqual(new Map([[first.environmentId, 2]]));
     await expect(store.countLiveThreadsByEnvironment([])).resolves.toEqual(new Map());
   });
-  it("keeps reachable computers out of execution environments and resolves the hosting enrollment creator", async ({
+  it("binds a connected computer's execution environment once it runs tasks, and resolves the hosting enrollment creator", async ({
     storeFixture,
   }) => {
-    const { store, enablePersonalRemoteAccess } = storeFixture;
+    const { store, enablePersonalRemoteAccess, database } = storeFixture;
     await enablePersonalRemoteAccess();
     const ownerId = await store.createUser("Local Runner owner");
     const localEnvironmentId = createId("environment");
+    const localRunnerId = createId("runner");
+    // Enrolled while it ran no agents: it has no environment to name yet.
     await enrollTestRunner(store, {
-      allowedModules: ["browser", "integrations", "messaging", "shell"],
+      allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
       modules: reachOnlyModules,
       createdBy: ownerId,
       environmentId: localEnvironmentId,
       name: "Local Runner",
-      runnerId: createId("runner"),
+      runnerId: localRunnerId,
       runnerKind: "local",
       tokenSuffix: "environment-runner-owner-local",
     });
     await expect(store.environmentRunnerOwner(localEnvironmentId)).resolves.toBeNull();
+    // Its first advertisement of agents binds the environment, as the person's own.
+    await store.authenticateRunnerConnection(
+      testRunnerDescriptor({
+        environmentId: localEnvironmentId,
+        name: "Local Runner",
+        runnerId: localRunnerId,
+        runnerKind: "local",
+      }),
+    );
+    await expect(
+      database
+        .selectFrom("executionEnvironments")
+        .select(["kind", "runnerId"])
+        .where("id", "=", localEnvironmentId)
+        .executeTakeFirst(),
+    ).resolves.toEqual({ kind: "local", runnerId: localRunnerId });
+    await expect(store.environmentRunnerOwner(localEnvironmentId)).resolves.toBe(ownerId);
     await expect(store.environmentRunnerOwner(createId("environment"))).resolves.toBeNull();
     const deploymentEnvironmentId = createId("environment");
     const deploymentRunnerId = createId("runner");
@@ -2317,7 +2342,7 @@ describeStore("PostgreSQL store", (it) => {
     const tokenHash = `sha256:${createHash("sha256").update("expired-token").digest("base64url")}`;
     const keys = generateKeyPairSync("ed25519");
     await store.createRunnerEnrollment({
-      allowedModules: ["browser", "integrations", "messaging", "shell"],
+      allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
       createdBy: ownerId,
       expiresAt: new Date(Date.now() - 1_000),
       id: `ren_${randomUUID()}`,
@@ -2703,7 +2728,7 @@ describeStore("PostgreSQL store", (it) => {
     const tokenHash = `sha256:${createHash("sha256").update(rawToken).digest("base64url")}`;
     const firstExpiry = new Date(Date.now() + 60_000);
     const first = await store.createRunnerEnrollment({
-      allowedModules: ["browser", "integrations", "messaging", "shell"],
+      allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
       createdBy: ownerId,
       expiresAt: firstExpiry,
       id: `ren_${randomUUID()}`,
@@ -2714,7 +2739,7 @@ describeStore("PostgreSQL store", (it) => {
       tokenHash,
     });
     const replay = await store.createRunnerEnrollment({
-      allowedModules: ["browser", "integrations", "messaging", "shell"],
+      allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
       createdBy: ownerId,
       expiresAt: new Date(firstExpiry.getTime() + 30_000),
       id: `ren_${randomUUID()}`,
@@ -2727,7 +2752,7 @@ describeStore("PostgreSQL store", (it) => {
     expect(replay).toEqual(first);
     await expect(
       store.createRunnerEnrollment({
-        allowedModules: ["browser", "integrations", "messaging", "shell"],
+        allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
         createdBy: ownerId,
         expiresAt: firstExpiry,
         id: `ren_${randomUUID()}`,
@@ -3496,7 +3521,7 @@ async function nativeProfileFixture(fixture: StoreFixture, name: string) {
   await fixture.enablePersonalRemoteAccess();
   const runnerId = createId("runner");
   await enrollTestRunner(store, {
-    allowedModules: ["browser", "integrations", "messaging", "shell"],
+    allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
     modules: reachOnlyModules,
     createdBy: ownerId,
     environmentId: createId("environment"),

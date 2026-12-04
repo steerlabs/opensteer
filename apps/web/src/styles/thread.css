@@ -1188,6 +1188,30 @@ label.action-row input {
   flex: none;
 }
 
+/* Quiet read-only computer name on an existing task: no button chrome. */
+.exec-computer-label {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-8);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.2;
+}
+
+.exec-computer-label svg {
+  width: 12px;
+  height: 12px;
+  color: var(--muted-dim);
+  flex: none;
+}
+
+.exec-computer-label.is-unavailable,
+.exec-computer-label.is-unavailable svg {
+  color: var(--red);
+}
+
 /* A folded part leaves the row entirely. The control reduced to its engine's
    mark has already dropped its chevron, and is a square button its tooltip
    names. */

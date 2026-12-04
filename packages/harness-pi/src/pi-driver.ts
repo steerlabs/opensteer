@@ -6,7 +6,7 @@ import { readBoundedRegularFile } from "@opensteer/shared/privateFiles";
 import { engineDiagnosticSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { mkdir, open as openFile, realpath, rm, stat, symlink } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   attachmentMaxBytes,
   attachmentImageMaxPixels,
@@ -1021,7 +1021,8 @@ class PiHarnessSession implements HarnessSession {
       mode.type === "resume" ? await this.#verifyResumeTarget(mode.reference) : undefined;
     await this.#connectToolServers();
     await mkdir(resolve(context.threadStateDirectory), { mode: 0o700, recursive: true });
-    const instructionsPath = join(resolve(context.threadStateDirectory), piInstructionsFileName);
+    const instructionsPath = piInstructionsPath(context);
+    await mkdir(dirname(instructionsPath), { mode: 0o700, recursive: true });
     const skillCatalog = await renderHarnessSkillCatalog(context.skills);
     await replacePrivateFileAtomically(
       instructionsPath,
@@ -1662,6 +1663,8 @@ class PiHarnessSession implements HarnessSession {
         [...this.#connections.values()].map((connection) => connection.close()),
       );
       this.#connections.clear();
+      // The person's instructions do not outlive the session on this computer's disk.
+      await rm(piInstructionsPath(this.#context), { force: true }).catch(() => undefined);
       this.#closeEventStream();
       if (notifyOwner && this.#providerSessionReference) this.#onClose(this);
     }
@@ -2078,6 +2081,17 @@ function piThinkingOption(selection: ModelSelection): string | undefined {
 /** The exact id this account's provider answers to, never the canonical one. */
 function piModelSelectionId(selection: ModelSelection): string {
   return selection.nativeModelId ?? selection.modelId;
+}
+
+/** The session's instructions file: written at its start, removed when it stops or closes. */
+export function piInstructionsPath(context: HarnessSessionContext): string {
+  if (context.runInstructionsDirectory) {
+    return join(
+      resolve(context.runInstructionsDirectory),
+      `pi-${basename(resolve(context.threadStateDirectory))}.md`,
+    );
+  }
+  return join(resolve(context.threadStateDirectory), piInstructionsFileName);
 }
 
 export function piInstructions(

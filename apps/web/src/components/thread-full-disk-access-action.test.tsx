@@ -223,9 +223,7 @@ function localStatus(runnerId: string): NonNullable<ShellContext["localExecution
     available: true,
     computerName: "Alex's MacBook Pro",
     deploymentId: createId("deployment"),
-    mayRunAgents: true,
     platform: "macos",
-    runAgents: false,
     runner: {
       detail: "Ready",
       enrolled: true,
@@ -233,7 +231,7 @@ function localStatus(runnerId: string): NonNullable<ShellContext["localExecution
       runnerId: RunnerIdSchema.parse(runnerId),
       state: "running",
     },
-    schemaVersion: 4,
+    schemaVersion: 5,
   };
 }
 

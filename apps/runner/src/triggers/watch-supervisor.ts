@@ -310,7 +310,7 @@ export class WatchSupervisor {
       await this.#report(active);
       try {
         workspace = await this.#agentHome.prepare({
-          agentHome: active.desired.agentHome,
+          workspace: active.desired.workspace,
           signal: active.abort.signal,
         });
       } catch (error) {

@@ -46,6 +46,8 @@ export interface MachineRunnerInput {
   readonly facts?: DeviceFacts | null;
   readonly ownedByViewer?: boolean;
   readonly enrollmentId: string;
+  /** A temporary computer: it exists only while it is connected. */
+  readonly ephemeral?: boolean;
   readonly id: string;
   readonly kind: "main" | "local" | "managed";
   readonly lastSeenAt: Date | null;
@@ -435,6 +437,7 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
       ownership: runner.ownerKind === "user" ? "mine" : "deployment",
       pinnedThreads: stakes.pinnedThreads,
       revocable: !personalMain,
+      ...(runner.ephemeral ? { lifecycle: "temporary" as const } : {}),
       runtimeVersion: runner.runtimeVersion,
       status:
         runner.phoneUpdate === "awaiting-user"
@@ -714,6 +717,13 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
           !!self?.modules.shell,
           access.files,
           self?.modules.shell?.readiness === "ready",
+          device.kind !== "home",
+        ),
+        // Runs tasks when its own Runner offers agents; always on, and fixed, on the Home.
+        agents: capability(
+          !!self?.modules.agents,
+          device.kind === "home" || access.agents,
+          self?.modules.agents?.readiness === "ready",
           device.kind !== "home",
         ),
       },

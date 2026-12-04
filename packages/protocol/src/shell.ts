@@ -1,5 +1,6 @@
 import { DeviceRefusalContextSchema } from "./devices.js";
 import {
+  ComputerFolderSchema,
   IsoDateTimeSchema,
   RunIdSchema,
   RunnerIdSchema,
@@ -8,6 +9,7 @@ import {
   type RunnerId,
 } from "@opensteer/core";
 import { z } from "zod";
+import type { LiveMachineFacts } from "./runner.js";
 import {
   RunnerAuxiliaryChallengeSchema,
   RunnerAuxiliaryFrameFenceSchema,
@@ -221,6 +223,8 @@ export const MachineAccessPolicySchema = z
   .strictObject({
     browser: z.boolean().optional(),
     apps: z.boolean().optional(),
+    /** Whether tasks run on this computer. Omitted reads as on. */
+    agents: z.boolean().optional(),
     keepAwakeWhilePluggedIn: z.boolean().optional(),
     reach: MachineAccessReachSchema,
     commands: z.boolean(),
@@ -245,15 +249,19 @@ export const MachineAccessPolicyViewSchema = z
   });
 export type MachineAccessPolicy = z.infer<typeof MachineAccessPolicySchema>;
 
-export function deviceAccess(policy: Pick<MachineAccessPolicy, "browser" | "apps" | "reach">): {
+export function deviceAccess(
+  policy: Pick<MachineAccessPolicy, "browser" | "apps" | "agents" | "reach">,
+): {
   browser: boolean;
   apps: boolean;
   files: boolean;
+  agents: boolean;
 } {
   return {
     browser: policy.browser ?? true,
     apps: policy.apps ?? true,
     files: policy.reach !== "nobody",
+    agents: policy.agents ?? true,
   };
 }
 
@@ -514,14 +522,47 @@ export const machineAccessMaxMachines = 32;
 /** The serialized machineAccess JSON budget, well inside the primary frame. */
 export const machineAccessMaxSerializedBytes = 128 * 1_024;
 
+/**
+ * Exact shape of `LiveMachineFactsSchema` from `./runner.js` (type-checked against
+ * `LiveMachineFacts`). Kept local here because `runner.ts` evaluates `RunnerShellModuleSchema`
+ * from this module at import time, so a value import of `./runner.js` would form an ESM cycle.
+ */
+const machineAccessLiveFactsSchema = z.strictObject({
+  memoryTotalBytes: z
+    .number()
+    .int()
+    .positive()
+    .max(2 ** 50),
+  memoryAvailableBytes: z
+    .number()
+    .int()
+    .nonnegative()
+    .max(2 ** 50),
+  cpuCount: z.number().int().positive().max(65_536),
+  loadAverage1m: z.number().nonnegative().max(1_000_000).optional(),
+  power: z
+    .strictObject({
+      source: z.enum(["ac", "battery"]),
+      batteryPercent: z.number().int().min(0).max(100).optional(),
+    })
+    .optional(),
+  runningTasks: z.number().int().nonnegative(),
+}) satisfies z.ZodType<LiveMachineFacts>;
+
 export const MachineAccessRunMachineSchema = z.strictObject({
+  /** Agent home folder on the Home computer, carried only on the Home's entry. */
+  agentHomePath: ComputerFolderSchema.shape.path.optional(),
   alias: MachineAliasSchema,
   commands: z.boolean(),
   forwarding: z.boolean(),
   /** The macOS grant as the machine last announced it; null where none exists. */
   fullDiskAccess: z.boolean().nullable(),
+  /** Present only on the Home computer's own entry. */
+  home: z.literal(true).optional(),
   hostPublicKey: ShellHostPublicKeySchema,
   lastSeenAt: IsoDateTimeSchema.nullable(),
+  /** Last reported live memory, CPU, power and running-task facts, when connected. */
+  live: machineAccessLiveFactsSchema.optional(),
   name: z.string().min(1).max(160),
   platform: RunnerShellModuleSchema.shape.platform,
   runnerId: RunnerIdSchema,
@@ -542,7 +583,11 @@ export type MachineAccessRunMachine = z.infer<typeof MachineAccessRunMachineSche
  */
 export const MachineAccessRunContextSchema = z
   .strictObject({
+    /** False when this Run is on a computer other than the Home computer; true or absent on the Home. */
+    callerIsHome: z.boolean().optional(),
     callerMachineName: z.string().min(1).max(160),
+    /** Live memory, CPU, power and running-task facts for this Run's own computer. */
+    live: machineAccessLiveFactsSchema.optional(),
     machines: z.array(MachineAccessRunMachineSchema).max(machineAccessMaxMachines),
     /** Reachable computers beyond the budget, counted rather than listed. */
     omittedMachines: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -573,37 +618,42 @@ function serializedByteLength(value: unknown): number {
 /**
  * Keeps a Run's reachable-machine list inside both budgets.
  *
- * Which machines survive is decided by name, with the runner id breaking ties,
- * because that is the order a person reads them in and the one a Deployment
- * that grows a machine can predict; alias allocation is a separate question and
- * stays ordered by runner id. Dropping is from the end and always whole — never
- * from the middle, and never by truncating a share path or a machine's policy —
- * until the count and the serialized size both hold. The size measured is the
- * complete `machineAccess` object, including the Run computer name and omission count, because that
- * whole object is what travels inside the Run command.
+ * Which machines survive is decided by name, with the Home computer kept first
+ * so away Runs drop it last and the runner id breaking ties, because that is the
+ * order a person reads them in and the one a Deployment that grows a machine can
+ * predict; alias allocation is a separate question and stays ordered by runner id.
+ * Dropping is from the end and always whole — never from the middle, and never by
+ * truncating a share path or a machine's policy — until the count and the
+ * serialized size both hold. The size measured is the complete `machineAccess`
+ * object, including the Run computer name, caller facts and omission count,
+ * because that whole object is what travels inside the Run command.
  */
 export function budgetReachableMachines(
   callerMachineName: string,
   machines: readonly MachineAccessRunMachine[],
+  options?: {
+    readonly callerIsHome?: boolean;
+    readonly live?: LiveMachineFacts;
+  },
 ): MachineAccessRunContext {
   const eligible = [...machines].sort(
     (left, right) =>
+      (left.home ? 0 : 1) - (right.home ? 0 : 1) ||
       left.name.localeCompare(right.name, "en") ||
       (left.runnerId < right.runnerId ? -1 : left.runnerId > right.runnerId ? 1 : 0),
   );
   const kept = eligible.slice(0, machineAccessMaxMachines);
-  const budgeted = () =>
-    serializedByteLength({
-      callerMachineName,
-      machines: kept,
-      omittedMachines: eligible.length - kept.length,
-    });
-  while (kept.length > 0 && budgeted() > machineAccessMaxSerializedBytes) kept.pop();
-  return MachineAccessRunContextSchema.parse({
+  const candidate = () => ({
+    ...(options?.callerIsHome !== undefined ? { callerIsHome: options.callerIsHome } : {}),
     callerMachineName,
+    ...(options?.live !== undefined ? { live: options.live } : {}),
     machines: kept,
     omittedMachines: eligible.length - kept.length,
   });
+  while (kept.length > 0 && serializedByteLength(candidate()) > machineAccessMaxSerializedBytes) {
+    kept.pop();
+  }
+  return MachineAccessRunContextSchema.parse(candidate());
 }
 
 function machineAliasSlug(name: string): string {

@@ -30,6 +30,7 @@ import {
 } from "@opensteer/shared/files/native-fs-helper";
 import { attachmentFileName } from "../attachments/attachment-cache.js";
 import { runnerFileRequest } from "../attachments/host-http.js";
+import { AgentInstructionsError, readAgentHomeInstructions } from "./agent-home.js";
 
 const outputImageFilenamePattern = /^[a-f0-9]{64}\.(png|jpg|jpeg|gif|webp|avif|svg)$/u;
 
@@ -276,10 +277,41 @@ export class HomeFilesHandler {
           return await this.#download(request, signal);
         case "host.home-files.write":
           return await this.#write(request, signal);
+        case "host.home-files.instructions":
+          return await this.#instructions(signal);
       }
     } catch (error) {
       signal.throwIfAborted();
       throw mapHelperError(error);
+    }
+  }
+
+  /**
+   * Agent home's AGENTS.md by the read a Run here makes, so a Run away from the Home starts with
+   * exactly what it would have here. Only a read that may succeed when asked again (Agent home not
+   * ready yet, AGENTS.md changing while read) is `revision_mismatch` or `unavailable`; a file the
+   * read refuses is `file_too_large` or `bad_request`, as a Run here would fail.
+   */
+  async #instructions(
+    signal: AbortSignal,
+  ): Promise<Extract<RunnerHomeFileData, { readonly kind: "instructions" }>> {
+    const home = this.#agentHomePath;
+    if (!home) throw new HomeFilesError("unavailable", "Agent home is not ready on this computer");
+    try {
+      const read = await readAgentHomeInstructions(home);
+      signal.throwIfAborted();
+      return { kind: "instructions", text: read?.text ?? null };
+    } catch (error) {
+      signal.throwIfAborted();
+      const message =
+        error instanceof Error && error.message
+          ? error.message.slice(0, 500)
+          : "Agent home instructions could not be read";
+      if (error instanceof AgentInstructionsError && error.reason === "changed")
+        throw new HomeFilesError("revision_mismatch", message);
+      if (error instanceof AgentInstructionsError && error.reason === "too-large")
+        throw new HomeFilesError("file_too_large", message);
+      throw new HomeFilesError("bad_request", message);
     }
   }
 

@@ -17,8 +17,6 @@ export function localExecutionStatus(
   runner: DesktopLocalExecutionStatus["runner"],
   computer: {
     readonly computerName: string;
-    readonly mayRunAgents: boolean;
-    readonly runAgents: boolean;
   },
   platform: NodeJS.Platform = process.platform,
 ): DesktopLocalExecutionStatus {
@@ -26,10 +24,8 @@ export function localExecutionStatus(
     available: true,
     computerName: computer.computerName,
     deploymentId,
-    mayRunAgents: computer.mayRunAgents,
     platform: localExecutionPlatform(platform),
-    runAgents: computer.runAgents,
     runner,
-    schemaVersion: 4,
+    schemaVersion: 5,
   });
 }

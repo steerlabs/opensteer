@@ -337,6 +337,11 @@ export const chatTasksWithdrawnMessage = "This chat may no longer start tasks.";
 interface ConnectionTargetCheck {
   readonly grantTarget?: AgentGrantTarget | undefined;
   readonly writeTargetName?: string | undefined;
+  /**
+   * The computer the work would run on (its task's, or a named environment's): held by the
+   * lineage (`lineageHoldsComputer`), read in the same statement. Not held reads as not found.
+   */
+  readonly computer?: ComputerTarget | undefined;
 }
 
 /** Whether a browser profile still exists, belongs to this owner, and is not archived. */
@@ -374,6 +379,8 @@ async function readConnectionStanding(
   withCause = false,
   /** Concrete browser profile being admitted: active and owned, read in the same statement. */
   browserProfileId?: string,
+  /** The computer the work would run on: whether the lineage holds it, in the same statement. */
+  computer?: ComputerTarget,
 ) {
   const query = database
     .selectFrom("agentConnections")
@@ -398,17 +405,33 @@ async function readConnectionStanding(
         activeOwnedBrowserProfileExists(ownerUserId, browserProfileId!).as("browserProfileActive"),
       ),
     )
+    .$if(computer !== undefined, (query) =>
+      query.select(
+        lineageHoldsComputer(
+          sql`agent_connections."grant"`,
+          sql`agent_connections.bridge_senders`,
+          computerOf(computer!),
+          sql`${ownerUserId}::text`,
+        ).as("holdsComputer"),
+      ),
+    )
     .where("id", "=", agentConnectionId)
     .where("userId", "=", ownerUserId);
   const row = await (lock ? query.forShare("agentConnections") : query).executeTakeFirst();
   if (!row) return undefined;
-  const { connectionState: state, browserProfileActive, coverage, ...stored } = row;
+  const {
+    connectionState: state,
+    browserProfileActive,
+    holdsComputer,
+    coverage,
+    ...stored
+  } = row as typeof row & { readonly holdsComputer?: boolean };
   // The grant as the Home holds it now: nothing past this reads the stored one (G1, K6).
   const connection = {
     ...stored,
     grant: grantAsHeld(AgentGrantSchema.parse(stored.grant), coverage),
   };
-  return { connection, state, browserProfileActive };
+  return { connection, state, browserProfileActive, holdsComputer };
 }
 
 /**
@@ -465,7 +488,7 @@ export async function readConnectionRowStanding(
   ownerUserId: UserId,
   agentConnectionId: string,
   lock = false,
-  { grantTarget, writeTargetName }: ConnectionTargetCheck = {},
+  { grantTarget, writeTargetName, computer }: ConnectionTargetCheck = {},
 ) {
   const browserProfileId =
     grantTarget?.kind === "browser-profile" ? grantTarget.profileId : undefined;
@@ -476,6 +499,7 @@ export async function readConnectionRowStanding(
     lock,
     false,
     browserProfileId,
+    computer,
   );
   if (!read || read.state !== "live")
     return {
@@ -489,7 +513,11 @@ export async function readConnectionRowStanding(
   const grant = effectiveConnectionGrant(read.connection.grant, read.connection.bridgeSenders);
   const row = { ...read.connection, grant };
   const access = grantTarget && agentGrantAccess(grant, grantTarget);
-  if (access === null || (browserProfileId !== undefined && read.browserProfileActive !== true))
+  if (
+    access === null ||
+    (browserProfileId !== undefined && read.browserProfileActive !== true) ||
+    (computer !== undefined && read.holdsComputer !== true)
+  )
     throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
   if (access === "read" && writeTargetName !== undefined)
     throw forbidden(`${writeTargetName} is shared for reading only.`);
@@ -583,10 +611,23 @@ export async function delegatingConnectionStanding(
   database: Kysely<DatabaseSchema>,
   ownerUserId: UserId,
   agentConnectionId: string,
+  /** The computer its work runs on: work there ends once the lineage no longer holds it. */
+  computer?: ComputerTarget,
 ): Promise<"live" | "waiting" | "ended"> {
-  const read = await readConnectionStanding(database, ownerUserId, agentConnectionId, false);
+  const read = await readConnectionStanding(
+    database,
+    ownerUserId,
+    agentConnectionId,
+    false,
+    false,
+    undefined,
+    computer,
+  );
   if (!read || read.state !== "live") return read?.state ?? "ended";
-  return agentGrantAllowsTasks(read.connection.grant) ? "live" : "ended";
+  return agentGrantAllowsTasks(read.connection.grant) &&
+    (computer === undefined || read.holdsComputer === true)
+    ? "live"
+    : "ended";
 }
 
 /**
@@ -729,9 +770,16 @@ export async function assertSendEligible(
   ownerUserId: UserId,
   taskOriginConnectionId: string | null,
   agentConnectionId: string | null,
+  /** The computer the work would run on, read in the connection's standing statement. */
+  computer?: ComputerTarget,
 ): Promise<AgentConnectionAuthority | null> {
   if (!agentConnectionId) return null;
-  const connection = await liveAgentConnection(database, ownerUserId, agentConnectionId);
+  const connection = await liveAgentConnection(
+    database,
+    ownerUserId,
+    agentConnectionId,
+    computer ? { computer } : undefined,
+  );
   if (!sendEligible(connection, taskOriginConnectionId)) throw forbidden("Task is unavailable");
   return connection;
 }
@@ -1039,6 +1087,155 @@ export function authorizeTarget(
       ? agentGrantAccess(execution.agentConnection.grant, target)
       : null;
   return execution.actor === "person" || execution.actor === "native" ? "read-write" : null;
+}
+
+/**
+ * The one predicate for "this person's execution may use this environment", as SQL over an
+ * environment id and a person: the person owns the Home and is enabled, and the environment's
+ * computer is theirs (their own, or the Home's own computer), not revoked, and enrolled to run
+ * tasks (`agents`). Any such computer is a place tasks run; a task stays on its own environment's
+ * computer. A Run's commands and events are fenced to the runner it is bound to separately
+ * (`executionBindingHolds`). The device's Agents switch is the Host's term, not this one: a Run
+ * queued on a computer switched off is held, never refused.
+ */
+export function executionEnvironmentAdmitted(
+  environmentId: RawBuilder<unknown> | string,
+  userId: RawBuilder<unknown> | UserId,
+): RawBuilder<boolean> {
+  return sql<boolean>`exists (
+    select 1 from execution_environments admitted_environment
+    join runners admitted_runner on admitted_runner.id = admitted_environment.runner_id
+    join personal_settings admitted_settings on admitted_settings.singleton_key = 'personal'
+      and admitted_settings.owner_id = ${userId}
+    join users admitted_owner on admitted_owner.id = admitted_settings.owner_id
+    where admitted_environment.id = ${environmentId}
+      and admitted_owner.disabled_at is null
+      and admitted_runner.revoked_at is null
+      and admitted_runner.allowed_modules ? 'agents'
+      and (admitted_runner.owner_kind = 'user' and admitted_runner.owner_user_id = admitted_settings.owner_id
+        or admitted_runner.owner_kind = 'deployment' and admitted_runner.kind = 'main'))`;
+}
+
+/** The predicate over a `threads` row in the query: may `userId` execute in this task? */
+export function threadExecutionAdmitted(userId: UserId): RawBuilder<boolean> {
+  return executionEnvironmentAdmitted(sql.ref("threads.environmentId"), userId);
+}
+
+export async function executionEnvironmentIsAvailableToUser(
+  database: Kysely<DatabaseSchema>,
+  environmentId: string,
+  userId: UserId,
+): Promise<boolean> {
+  const { rows } = await sql<{ available: boolean }>`
+    select ${executionEnvironmentAdmitted(environmentId, userId)} as available
+  `.execute(database);
+  return rows[0]?.available === true;
+}
+
+/**
+ * The computer term of a connection's lineage, as SQL over its grant (as stored), its sender rule,
+ * an environment and the person: may work for that connection run on this environment's
+ * computer? The environment must pass the one predicate (`executionEnvironmentAdmitted`); then
+ * the Home's own computer needs only what a task needs (Tasks, read by the caller's standing);
+ * any other computer needs what a shell there needs (`authorizeTarget` over `grantAsHeld` with
+ * `{ kind: "shell", deviceId }`): `everything` (never a chat anyone may speak in,
+ * `effectiveConnectionGrant`), or a selected grant naming that computer's live device whole. A
+ * task there runs commands there. The only definition: the connection's standing reads it for a
+ * target (`readConnectionStanding`), the door asks it (`admitExecutionComputer`), and the
+ * Disconnect set reads it over its own row (`connectionAttempts`).
+ */
+export function lineageHoldsComputer(
+  grant: RawBuilder<unknown>,
+  bridgeSenders: RawBuilder<unknown>,
+  environmentId: RawBuilder<unknown> | string,
+  ownerUserId: RawBuilder<unknown> | UserId,
+): RawBuilder<boolean> {
+  return sql<boolean>`(${executionEnvironmentAdmitted(environmentId, ownerUserId)} and exists (
+    select 1 from execution_environments held_environment
+    join personal_settings held_settings on held_settings.singleton_key = 'personal'
+    where held_environment.id = ${environmentId} and (
+      held_environment.runner_id = held_settings.agent_home_computer_id
+      or (${grant}->>'scope' = 'everything' and ${bridgeSenders} is distinct from 'anyone')
+      or (${grant}->>'scope' = 'selected' and exists (
+        select 1 from device_drivers held_driver
+        join devices held_device on held_device.id = held_driver.device_id
+        where held_driver.runner_id = held_environment.runner_id and held_driver.role = 'self'
+          and held_driver.detached_at is null and held_device.removed_at is null
+          and held_device.kind <> 'home'
+          and ${grant}->'resources' @> jsonb_build_array(
+            jsonb_build_object('kind', 'device', 'deviceId', held_device.id)))))))`;
+}
+
+/** A standing read's computer: the environment named, the one a task runs on, or an automation's. */
+export type ComputerTarget =
+  | { readonly environmentId: string }
+  | { readonly threadId: string }
+  | { readonly triggerId: string };
+function computerOf(target: ComputerTarget): RawBuilder<unknown> {
+  if ("environmentId" in target) return sql`${target.environmentId}::text`;
+  if ("threadId" in target)
+    return sql`(select computer_task.environment_id from threads computer_task
+        where computer_task.id = ${target.threadId})`;
+  return sql`(select computer_anchor.environment_id from triggers computer_trigger
+      join threads computer_anchor on computer_anchor.id = computer_trigger.anchor_thread_id
+      where computer_trigger.id = ${target.triggerId})`;
+}
+
+/**
+ * May this execution start work on this environment's computer? The person and their own agents
+ * wherever the predicate admits it; a connected agent's lineage where its grant holds that
+ * computer (`lineageHoldsComputer`, over the effective grant admission read). False reads exactly
+ * like a computer that does not exist (rule 5); the device's Agents switch is the Host's term.
+ */
+export async function admitExecutionComputer(
+  database: Kysely<DatabaseSchema>,
+  execution: Pick<ExecutionAuthority, "actor" | "agentConnection" | "ownerUserId">,
+  environmentId: string,
+): Promise<boolean> {
+  const connection = execution.actor === "agent" ? execution.agentConnection : null;
+  if (execution.actor === "agent" && !connection) return false;
+  const { rows } = await sql<{ admitted: boolean }>`
+    select ${
+      connection
+        ? lineageHoldsComputer(
+            sql`${JSON.stringify(connection.grant)}::jsonb`,
+            sql`null::text`,
+            environmentId,
+            execution.ownerUserId,
+          )
+        : executionEnvironmentAdmitted(environmentId, execution.ownerUserId)
+    } as admitted
+  `.execute(database);
+  return rows[0]?.admitted === true;
+}
+
+/**
+ * Of these environments, the ones on which work may start for the person's own execution (no
+ * grant) or a connection's lineage holding this effective grant: `admitExecutionComputer` for
+ * each, in one statement. A listing says a computer can run tasks only as naming it is answered.
+ */
+export async function admittedExecutionComputers(
+  database: Kysely<DatabaseSchema>,
+  ownerUserId: UserId,
+  grant: AgentGrant | null,
+  environmentIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+  if (environmentIds.length === 0) return new Set();
+  const candidate = sql`candidate.id`;
+  const { rows } = await sql<{ id: string }>`
+    select candidate.id from unnest(${[...environmentIds]}::text[]) as candidate(id)
+    where ${
+      grant
+        ? lineageHoldsComputer(
+            sql`${JSON.stringify(grant)}::jsonb`,
+            sql`null::text`,
+            candidate,
+            ownerUserId,
+          )
+        : executionEnvironmentAdmitted(candidate, ownerUserId)
+    }
+  `.execute(database);
+  return new Set(rows.map(({ id }) => id));
 }
 
 /** One approval on the person's devices (an app, a phone screen, a data app), as a grant covers it. */
@@ -1686,6 +1883,21 @@ export async function admitCommand(
       (row.governs as (command: Command) => CommandResource)(input.command),
       input.command,
     );
+    // A connected agent's lineage starts work on a computer other than the Home's own only where
+    // it holds what a shell there needs (`lineageHoldsComputer`): a new task there, or anything
+    // that starts or steers work in a task or automation there. A command that only takes
+    // authority away (Stop, an automation paused) is never refused by it. An `everything` grant
+    // holds every computer, so only a selected grant is read for work in an existing task.
+    const computer =
+      execution.actor !== "agent" || !reach.reach
+        ? undefined
+        : input.command.type === "thread.create"
+          ? input.command.environmentId
+          : effectiveGrantScope(execution) === "selected" && startsWork(input.command, reach)
+            ? reach.environmentId
+            : undefined;
+    if (computer !== undefined && !(await admitExecutionComputer(transaction, execution, computer)))
+      return { execution, reach: outOfReach };
     return { execution, reach };
   };
   const { execution, reach } =
@@ -1759,6 +1971,36 @@ export async function admitCommand(
     .map((_, index) => decide(index))
     .reduce((left, right) => looser(left, right));
   return { ...best, face: undefined };
+}
+
+/**
+ * Whether a command starts or steers work in the task or automation it governs: a message, a
+ * resumed queue or reopened task, an answer that lets a Run go on, an automation made, changed,
+ * turned on, run or given secrets.
+ */
+function startsWork(command: Command, reach: CommandReach): boolean {
+  switch (command.type) {
+    case "thread.sendMessage":
+    case "thread.input.steer":
+    case "thread.inputQueue.resume":
+    case "trigger.create":
+    case "trigger.update":
+    case "trigger.run":
+    // A secret set, removed or proposed restarts an active watch of the automation.
+    case "trigger.secrets.set":
+      return true;
+    // An answer lets the Run that asked go on there; only a decline narrows (its stored face).
+    case "request.respond":
+      return reach.face !== 2;
+    // Reopening a task; marking it done only narrows.
+    case "thread.done.set":
+      return (command as { readonly done?: boolean }).done === false;
+    // Turning an automation on; pausing or archiving it only narrows.
+    case "trigger.status.set":
+      return (command as { readonly status?: string }).status === "active";
+    default:
+      return false;
+  }
 }
 
 /** The grant scope the rule reads, from the effective grant admission holds; null for your own agents. */
@@ -1919,6 +2161,8 @@ interface CommandReach {
   readonly ownLineage?: boolean;
   /** The face the stored state shows, where the Home read it while finding the thing. */
   readonly face?: number;
+  /** The governed task's environment, read where it is in reach. */
+  readonly environmentId?: string;
 }
 const inReach: CommandReach = { reach: true, ownWork: true };
 const outOfReach: CommandReach = { reach: false, ownWork: false };
@@ -1967,7 +2211,7 @@ async function commandReach(
   const task = async (threadId: string, origin?: string | null): Promise<CommandReach> => {
     const thread = await database
       .selectFrom("threads")
-      .select(["createdBy", "accessMode", "originConnectionId"])
+      .select(["createdBy", "accessMode", "originConnectionId", "environmentId"])
       .select(
         readerSees(
           reader,
@@ -1990,12 +2234,14 @@ async function commandReach(
       // A connection's own lineage, or for your own agents the person's (no connection).
       ownLineage: lineage === (connection ? connection.agentConnectionId : null),
       taskMode: thread.accessMode,
+      environmentId: thread.environmentId,
     };
   };
   const both = (left: CommandReach, right: CommandReach): CommandReach => ({
     reach: left.reach && right.reach,
     ownWork: left.ownWork && right.ownWork,
     ...(left.taskMode === undefined ? {} : { taskMode: left.taskMode }),
+    ...(left.environmentId === undefined ? {} : { environmentId: left.environmentId }),
     ...(left.ownLineage === undefined && right.ownLineage === undefined
       ? {}
       : { ownLineage: left.ownLineage !== false && right.ownLineage !== false }),

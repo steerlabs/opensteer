@@ -166,7 +166,6 @@ it("sizes a Cloud Computer's Home from its machine: every ordinary peak fits bes
           `OPENSTEER_HOME_LIMIT_${name}_MEMORY`,
         ])
         .concat(
-          "OPENSTEER_HOME_LIMIT_RUNNER_RUNS",
           "OPENSTEER_HOME_HEAP_HOST",
           "OPENSTEER_HOME_HEAP_PLUGIN_ENGINE",
           "OPENSTEER_HOME_HEAP_RUNNER",
@@ -175,28 +174,21 @@ it("sizes a Cloud Computer's Home from its machine: every ordinary peak fits bes
         )
         .sort(),
     );
-    // Runs at once: as many as fit beside every ordinary peak (the plugin engine's included) and
-    // the kernel's room, at the allowance for one Run (a measured OpenCode Run's peak and half
-    // again), at least one.
-    const runs = Number(limits.OPENSTEER_HOME_LIMIT_RUNNER_RUNS);
-    expect(runs).toBe(Math.max(1, Math.floor((memory - kept(memory) - ordinary) / runAllowance)));
-    expect(kept(memory) + ordinary + runs * runAllowance).toBeLessThanOrEqual(memory);
+    // Every ordinary peak (the plugin engine's included) and one Run's allowance (a measured
+    // OpenCode Run's peak and half again) fit beside the kernel's room. No Run count is derived.
+    expect(kept(memory) + ordinary + runAllowance).toBeLessThanOrEqual(memory);
     // Each limit is a ceiling well above its part's ordinary peak. The Host's holds the Host and
-    // its plugin engine at their peaks together; the Runner's holds its Runs and, while no plugin
+    // its plugin engine at their peaks together; the Runner's holds a Run and, while no plugin
     // runs, the plugin engine's share too.
     expect(limit("HOST")).toBeGreaterThanOrEqual(peak.host + peak.plugin + 256);
     expect(limit("POSTGRES")).toBeGreaterThanOrEqual(2 * peak.postgres);
     expect(limit("CHANNEL")).toBeGreaterThanOrEqual(2.5 * peak.channel);
     expect(limit("GATEWAY")).toBeGreaterThanOrEqual(3 * peak.gateway);
-    // The machine's room for it while the others are at their ordinary peaks, below a further
-    // Run's allowance (where it would keep a warm engine).
+    // All the machine has for it while the others are at their ordinary peaks.
     expect(limit("RUNNER")).toBe(
-      Math.min(
-        memory - kept(memory) - peak.host - peak.postgres - peak.channel - peak.gateway,
-        peak.runner + (runs + 1) * runAllowance - 1,
-      ),
+      memory - kept(memory) - peak.host - peak.postgres - peak.channel - peak.gateway,
     );
-    expect(limit("RUNNER")).toBeGreaterThanOrEqual(peak.runner + runs * runAllowance + peak.plugin);
+    expect(limit("RUNNER")).toBeGreaterThanOrEqual(peak.runner + runAllowance + peak.plugin);
     for (const name of Object.values(pooledServices)) {
       const share = Number(limits[`OPENSTEER_HOME_LIMIT_${name}_CPUS`]);
       expect(share).toBeGreaterThan(0);
@@ -207,7 +199,7 @@ it("sizes a Cloud Computer's Home from its machine: every ordinary peak fits bes
     expect(limits.OPENSTEER_HOME_LIMIT_RUNNER_CPUS).toBe(`${cpus}`);
   }
   // The default machine, 4 GiB with two CPUs: the scratch e2-medium (3,908 MiB). No browser runs
-  // here, so nothing is kept for one. One Run at a time; a second waits for it.
+  // here, so nothing is kept for one. Room for one Run at its peak; a second starts too.
   expect(homeLimits(soldMachine.memTotalMib, 2)).toEqual({
     OPENSTEER_HOME_LIMIT_POSTGRES_CPUS: "2",
     OPENSTEER_HOME_LIMIT_POSTGRES_MEMORY: "256m",
@@ -217,31 +209,27 @@ it("sizes a Cloud Computer's Home from its machine: every ordinary peak fits bes
     OPENSTEER_HOME_LIMIT_GATEWAY_MEMORY: "64m",
     OPENSTEER_HOME_LIMIT_RUNNER_CPUS: "2",
     OPENSTEER_HOME_LIMIT_RUNNER_MEMORY: "2450m",
-    OPENSTEER_HOME_LIMIT_RUNNER_RUNS: "1",
     OPENSTEER_HOME_LIMIT_CHANNEL_CPUS: "1",
     OPENSTEER_HOME_LIMIT_CHANNEL_MEMORY: "256m",
     OPENSTEER_HOME_HEAP_HOST: "642",
     OPENSTEER_HOME_HEAP_PLUGIN_ENGINE: "711",
-    OPENSTEER_HOME_HEAP_RUNNER: "685",
+    OPENSTEER_HOME_HEAP_RUNNER: "768",
     OPENSTEER_HOME_HEAP_CHANNEL: "192",
     OPENSTEER_HOME_PG_SHARED_BUFFERS: "64MB",
   });
   expect(homeLimits(16384, 4).OPENSTEER_HOME_LIMIT_RUNNER_MEMORY).toBe("13646m");
-  expect(homeLimits(16384, 4).OPENSTEER_HOME_LIMIT_RUNNER_RUNS).toBe("8");
-  expect(homeLimits(8192, 2).OPENSTEER_HOME_LIMIT_RUNNER_RUNS).toBe("3");
+  expect(homeLimits(8192, 2).OPENSTEER_HOME_LIMIT_RUNNER_MEMORY).toBe("6478m");
 });
 
-it("gives each Node process an old space of three quarters of its room, so V8 collects before the kernel kills", () => {
+it("gives each Home service an old space of three quarters of its room, and the Runner a constant one, so V8 collects before the kernel kills", () => {
   for (const memory of [3908, 4096, 8192, 16384]) {
     const limits = homeLimits(memory, 2);
     const limit = (name: string) => mebibytes(limits[`OPENSTEER_HOME_LIMIT_${name}_MEMORY`]!);
     const heap = (name: string) => Number(limits[`OPENSTEER_HOME_HEAP_${name}`]);
-    const runs = Number(limits.OPENSTEER_HOME_LIMIT_RUNNER_RUNS);
     // Its room: the container's ceiling less its other processes at their ordinary peaks.
     const room = {
       HOST: limit("HOST") - peak.plugin,
       PLUGIN_ENGINE: limit("HOST") - peak.host - 128,
-      RUNNER: limit("RUNNER") - runs * runAllowance,
       CHANNEL: limit("CHANNEL"),
     };
     for (const [name, mib] of Object.entries(room)) {
@@ -249,6 +237,10 @@ it("gives each Node process an old space of three quarters of its room, so V8 co
       // Above what each was measured using at its peak.
       expect(heap(name)).toBeGreaterThan(name === "CHANNEL" ? peak.channel : 300);
     }
+    // The Runner's container is its Runs' too: its own process gets a constant, whatever the
+    // machine, above its measured peak and with a Run's allowance beside it.
+    expect(heap("RUNNER")).toBe(768);
+    expect(heap("RUNNER") + runAllowance).toBeLessThanOrEqual(limit("RUNNER"));
     // The Host and its engine at their old spaces together stay within the Host's ceiling only
     // with the engine's workerd and young generations beside them; the engine goes first if not.
     expect(heap("HOST") + heap("PLUGIN_ENGINE")).toBeLessThan(limit("HOST"));
@@ -311,7 +303,6 @@ it("gives a 4 GiB machine's Host room for the plugin engine a connected agent's 
     expect(mebibytes(limits.OPENSTEER_HOME_LIMIT_HOST_MEMORY!), `${memory}`).toBeGreaterThan(
       peak.host + peak.plugin,
     );
-    expect(limits.OPENSTEER_HOME_LIMIT_RUNNER_RUNS).toBe("1");
     expect(mebibytes(limits.OPENSTEER_HOME_LIMIT_RUNNER_MEMORY!)).toBeGreaterThanOrEqual(
       peak.runner + runAllowance,
     );
@@ -382,13 +373,14 @@ it("keeps the machine Opensteer sells well above the floor, so an OS update cann
   ).toBeGreaterThanOrEqual(150);
 });
 
-it("lets the kernel take a Run, or first the plugin engine, before the Host or PostgreSQL", () => {
-  const override = parse(read("compose.browser-pool.yaml")) as {
-    services: Record<string, Record<string, unknown>>;
-  };
-  expect(override.services.host?.oom_score_adj).toBe(-500);
-  expect(override.services.postgres?.oom_score_adj).toBe(-500);
-  expect(override.services.runner?.oom_score_adj).toBe(undefined);
+it("lets the kernel take a Run or the plugin engine before the Host or PostgreSQL, on every Linux Home", () => {
+  for (const markers of [[], ["managed", "browser-pool"]]) {
+    const services = mergedServices(markers);
+    expect(services.host?.oom_score_adj).toBe(-500);
+    expect(services.postgres?.oom_score_adj).toBe(-500);
+    // The Runner itself keeps the default; each Run's process tree raises its own to 1000.
+    expect(services.runner?.oom_score_adj).toBe(undefined);
+  }
 });
 
 it("applies the machine's limits on a pooled Cloud Computer only, never on a self-hosted Home", () => {
@@ -408,7 +400,6 @@ it("applies the machine's limits on a pooled Cloud Computer only, never on a sel
     "OPENSTEER_BROWSER_RUNTIME_ID",
   ];
   expect(override.services.runner?.environment).toEqual({
-    OPENSTEER_MAX_CONCURRENT_RUNS: "${OPENSTEER_HOME_LIMIT_RUNNER_RUNS:?Machine limits required}",
     OPENSTEER_NODE_OLD_SPACE_MB: "${OPENSTEER_HOME_HEAP_RUNNER:?Machine limits required}",
     ...Object.fromEntries(bridge.map((name) => [name, reset])),
   });
@@ -416,10 +407,11 @@ it("applies the machine's limits on a pooled Cloud Computer only, never on a sel
     services: { runner: { environment: Record<string, string> } };
   };
   for (const name of bridge) expect(base.services.runner.environment).toHaveProperty(name);
-  // The self-hosted recipe keeps its own limits and their OPENSTEER_HOME_* overrides, and the
-  // Runner's own default number of Runs.
+  // The self-hosted recipe keeps its own limits and their OPENSTEER_HOME_* overrides, and no
+  // file counts Runs.
   expect(read("compose.yaml")).not.toContain("OPENSTEER_HOME_LIMIT_");
-  expect(read("compose.yaml")).not.toContain("OPENSTEER_MAX_CONCURRENT_RUNS");
+  for (const file of ["compose.yaml", "compose.browser-pool.yaml", "common.sh"])
+    expect(read(file)).not.toContain("RUNS");
   expect(composeEnvironment(["managed", "browser-pool"])).toContain(
     "OPENSTEER_HOME_LIMIT_RUNNER_MEMORY=2638m",
   );
@@ -535,10 +527,6 @@ it("checks health quickly only while a service starts, then every 30 s, and neve
       expect(test, name).not.toMatch(/(^|[\s/])node(\s|$)/u);
     }
   }
-});
-
-it("caps the Runs at once at the Runner's own limit of 1,000", () => {
-  expect(homeLimits(2_097_152, 64).OPENSTEER_HOME_LIMIT_RUNNER_RUNS).toBe("1000");
 });
 
 it("lets an operator stop and inspect a Home on any machine, even one too small to start it", () => {

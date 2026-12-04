@@ -1,4 +1,4 @@
-import { requestOperationCallsMaxLength, type AgentGrant } from "@opensteer/core";
+import { DeviceIdSchema, requestOperationCallsMaxLength, type AgentGrant } from "@opensteer/core";
 import { z } from "zod";
 import type { AgentTool, AgentToolName } from "./tools/index.js";
 import { opensteer_task_create } from "./tools/threads.js";
@@ -152,7 +152,12 @@ const pluginArguments = z.strictObject({ path: z.string(), input: z.unknown().no
 
 export const connectionTaskCreateInput = z
   .strictObject(opensteer_task_create.input.shape)
-  .omit({ aiAccountId: true, model: true });
+  .omit({ aiAccountId: true, model: true })
+  .safeExtend({
+    computerId: DeviceIdSchema.optional().describe(
+      "Computer to run on: a device id from opensteer_state (devices) with canRunTasks; omitted: the Home computer.",
+    ),
+  });
 
 export function connectionToolInput(tool: AgentTool, grant: AgentGrant): z.ZodObject {
   let input: z.ZodObject = tool.input;

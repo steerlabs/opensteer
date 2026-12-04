@@ -23,9 +23,18 @@ export const devicesCopy = {
   "devices.status.needsUpdate": "Update Opensteer on {device}",
   "devices.status.screenThrough": "iPhone Screen · through {device}",
   "devices.asleep.explain": "Its tabs and apps wait until it wakes. Agents can’t use it meanwhile.",
+  "devices.temporary.badge": "Temporary",
+  "devices.temporary.explain":
+    "This computer is removed once it has been disconnected for 10 minutes. A restart or a short network drop keeps it.",
+  "devices.temporary.option":
+    "Temporary: remove this computer once it has been disconnected for 10 minutes",
+  "devices.temporary.optionDetail":
+    "For a cloud machine you will shut down. A restart or a short network drop keeps it. Tasks still running there fail when it is removed.",
+  "devices.temporary.away": "Offline · removed if not back within 10 minutes",
   "devices.switch.browser": "Browser",
   "devices.switch.apps": "Apps",
   "devices.switch.files": "Files and commands",
+  "devices.switch.agents": "Run tasks",
   "devices.switch.footer":
     "Connected agents also need you to choose this device’s profile or app for them.",
   "devices.reach.title": "Who can use it",
@@ -35,6 +44,7 @@ export const devicesCopy = {
   "devices.switch.browserDetail": "Open and use tabs",
   "devices.switch.appsDetail": "See and control apps",
   "devices.switch.filesDetail": "Read files and run commands",
+  "devices.switch.agentsDetail": "Start and run tasks here",
   "home.remoteAccess": "Remote access",
   "place.kind.cloud": "Cloud Computer",
   "home.thisMac": "Running on this Mac",

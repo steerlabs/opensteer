@@ -279,7 +279,6 @@ integration.sequential("Run recovery acceptance", () => {
       readonly laterScenario?: string;
       readonly engineArguments?: readonly string[];
       readonly leaseMs?: number;
-      readonly maxConcurrentRuns?: number;
       readonly contained?: boolean;
       readonly filter?: (direction: "host" | "runner", frame: WireRecord) => boolean;
       readonly child?: boolean;
@@ -311,7 +310,6 @@ integration.sequential("Run recovery acceptance", () => {
         catalogTimeoutMs: 30_000,
         runTimeoutMs: 60_000,
         executionLeaseMs: options.leaseMs ?? 60_000,
-        maxConcurrentRuns: options.maxConcurrentRuns ?? 2,
         runnerWire: {
           ...(options.contained === undefined
             ? {}
@@ -1949,7 +1947,6 @@ integration.sequential("Run recovery acceptance", () => {
     let suppressedHeartbeat: string | undefined;
     const current = await start({
       leaseMs: 12_000,
-      maxConcurrentRuns: 1,
       filter: (direction, frame) => {
         if (direction !== "runner" || !withholdLease) return true;
         if (frame.type === "runner.heartbeat") {
@@ -2209,10 +2206,9 @@ integration.sequential("Run recovery acceptance", () => {
     });
   }, 120_000);
 
-  it("dispatches independent queued work after a Host-owned finish frees the only Runner slot", async () => {
+  it("dispatches another task's queued work at once beside a Run whose outcome the Host settles later", async () => {
     let retiredRun: RunId | undefined;
     const current = await start({
-      maxConcurrentRuns: 1,
       filter(direction, frame) {
         if (direction !== "runner" || frame.type !== "runner.event") return true;
         const event = eventSchema.parse(frame.event);
@@ -2230,7 +2226,12 @@ integration.sequential("Run recovery acceptance", () => {
       title: "Independent queued work",
     });
     const queued = await queue({ ...current, threadId });
-    expect(executeFrames(current.active)).toHaveLength(1);
+    // No count of Runs: the second task's Run starts beside the first, which is still running.
+    await waitFor(
+      async () => executeFrames(current.active).length === 2,
+      "the second task's Run dispatched beside the first",
+    );
+    expect((await row(current.active, runId)).status).toBe("running");
     const original = wire.frames.find(({ frame }) => frame.type === "runner.event")!.frame;
     const fence = RunnerConnectionFenceSchema.pick({ bootId: true, runnerId: true })
       .loose()
@@ -2250,7 +2251,6 @@ integration.sequential("Run recovery acceptance", () => {
       "Runner keeps heartbeating after its unreported outcome",
     );
     expect((await row(current.active, runId)).status).toBe("running");
-    expect(executeFrames(current.active)).toHaveLength(1);
     await current.active.host.store.failRunForRefusedRunnerEvent({
       bindingGeneration: first.bindingGeneration,
       runId,

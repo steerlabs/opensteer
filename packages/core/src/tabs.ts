@@ -115,7 +115,7 @@ export const DeviceTabTargetSchema = z.union([
       .optional(),
     guest: z.literal(true),
     computerId: DeviceIdSchema.optional().describe(
-      "Computer ID from computer_list; for Guest, omitted means the hosting computer.",
+      "Computer ID from computer_list; for Guest, omitted means the Home computer.",
     ),
   }),
   z.strictObject({

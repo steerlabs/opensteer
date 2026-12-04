@@ -79,6 +79,7 @@ import {
   type RunnerDescriptor,
   type RunnerEnrollmentCredential,
   type RunnerHarnessDriver,
+  type RunnerMachineFacts,
   type RunnerOperationalReport,
   type RunnerToHostMessage,
 } from "@opensteer/protocol";
@@ -117,6 +118,7 @@ import {
 import { probeFullDiskAccess, type FullDiskAccessProbeOptions } from "../shell/full-disk-access.js";
 import type { PreparedShellModule } from "../shell/shell-host-key.js";
 import { ShellModuleHandler } from "../shell/shell-module-handler.js";
+import { MachineFactsSampler, type MachineFactsSource } from "../machine-facts.js";
 
 /** Maximum inbound Host->Runner control WebSocket frame size; accommodates worst-case JSON-escaped trigger.execute (AA14.6). */
 export const runnerControlMaxFrameBytes = 4 * 1024 * 1024;
@@ -300,6 +302,8 @@ export interface ReconnectingHostConnectionOptions {
   readonly messagingModule?: PreparedMessagingModule;
   readonly identityStore: Pick<FileRunnerIdentityStore, "acceptHostConnection">;
   readonly logger: RunnerLogger;
+  /** The live memory, CPU and power facts each heartbeat carries; this computer's by default. */
+  readonly machineFacts?: MachineFactsSource;
   readonly onConnected?: (identity: {
     readonly environmentId: RunnerIdentity["environmentId"];
     readonly runnerId: RunnerIdentity["runnerId"];
@@ -349,6 +353,7 @@ export class ReconnectingHostConnection {
   readonly #messagingDescriptor: PreparedMessagingModule["descriptor"] | undefined;
   readonly #messagingHandler: RunnerModuleHandler | undefined;
   readonly #logger: RunnerLogger;
+  readonly #machineFacts: MachineFactsSource;
   readonly #onConnected: ReconnectingHostConnectionOptions["onConnected"];
   readonly #onDisconnected: ReconnectingHostConnectionOptions["onDisconnected"];
   readonly #onRevoked: ReconnectingHostConnectionOptions["onRevoked"];
@@ -449,6 +454,8 @@ export class ReconnectingHostConnection {
     this.#identity = options.identity;
     this.#identityStore = options.identityStore;
     this.#logger = options.logger;
+    this.#machineFacts =
+      options.machineFacts ?? new MachineFactsSampler({ platform: this.#platform });
     this.#integrationsDescriptor = options.integrationsModule?.descriptor;
     this.#computerUse = options.integrationsModule?.computerUse;
     this.#integrationsHandler = options.integrationsModule
@@ -482,9 +489,6 @@ export class ReconnectingHostConnection {
       !options.messagingModule
     ) {
       throw new Error("A Runner must offer at least one module");
-    }
-    if (this.#config.maxConcurrentRuns > 1_000) {
-      throw new Error("OPENSTEER_MAX_CONCURRENT_RUNS cannot exceed 1000");
     }
     this.#mediaUplink = new MediaUplink({
       transport: {
@@ -1054,7 +1058,6 @@ export class ReconnectingHostConnection {
       loginFill: 1,
       computerTool: 1,
       ...(agents.runFileOptions ? { runFiles: 1 as const } : {}),
-      maxConcurrentRuns: this.#config.maxConcurrentRuns,
     };
   }
 
@@ -1116,6 +1119,15 @@ export class ReconnectingHostConnection {
       passwordsAvailable: Boolean(this.#browserBridge?.signIn),
       reportedAt: new Date().toISOString(),
     };
+  }
+
+  /** This computer's live facts for a heartbeat. They are optional: failing to read them never fails one. */
+  #sampleMachine(): RunnerMachineFacts | undefined {
+    try {
+      return this.#machineFacts.sample();
+    } catch {
+      return undefined;
+    }
   }
 
   #reportDeviceFacts(
@@ -1635,13 +1647,15 @@ export class ReconnectingHostConnection {
       // busy with and stamping the fence are part of the send, so a failure in
       // either is a rejected send rather than a throw the timer cannot catch.
       void Promise.resolve()
-        .then(() =>
-          sink.send({
+        .then(() => {
+          const machine = this.#sampleMachine();
+          return sink.send({
             ...work.activity(),
+            ...(machine ? { machine } : {}),
             sentAt: this.#fence.heartbeatTimestamp(),
             type: "runner.heartbeat",
-          }),
-        )
+          });
+        })
         .catch(() => socket.close(1011, "Heartbeat failed"));
     };
     const heartbeat = setInterval(() => {
@@ -1812,6 +1826,7 @@ export const stoppedWorkAllowed = {
   "host.harness-authentication": true,
   "host.home-files.cancel": true,
   "host.home-files.download": true,
+  "host.home-files.instructions": true,
   "host.home-files.list": true,
   "host.home-files.read": true,
   "host.home-files.resolve": true,
@@ -2145,6 +2160,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
       case "host.home-files.resolve":
       case "host.home-files.download":
       case "host.home-files.write":
+      case "host.home-files.instructions":
       case "host.home-files.cancel":
         if (!this.#options.signFileTransfer) return;
         void this.#answerHomeFileRequest(message).catch(() =>
@@ -2922,6 +2938,7 @@ function reachOnlyWorkSession(
         case "host.home-files.resolve":
         case "host.home-files.download":
         case "host.home-files.write":
+        case "host.home-files.instructions":
         case "host.home-files.cancel":
           await sink.send({
             type: "runner.home-files.result",

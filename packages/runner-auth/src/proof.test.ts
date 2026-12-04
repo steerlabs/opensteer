@@ -104,7 +104,7 @@ describe("Runner identity proofs", () => {
     expect(
       verifyRunnerAuthenticationSignature(pair.publicKey, {
         ...input,
-        descriptor: withAgents(input.descriptor, { maxConcurrentRuns: 3 }),
+        descriptor: withAgents(input.descriptor, { runFiles: 1 }),
         signature,
       }),
     ).toBe(false);
@@ -281,7 +281,7 @@ describe("Runner identity proofs", () => {
     expect(
       verifyRunnerEnrollmentSignature(pair.publicKey, {
         ...input,
-        descriptor: withAgents(input.descriptor, { maxConcurrentRuns: 3 }),
+        descriptor: withAgents(input.descriptor, { runFiles: 1 }),
         signature,
       }),
     ).toBe(false);
@@ -440,7 +440,6 @@ function descriptor(): RunnerDescriptor {
             ],
           },
         ],
-        maxConcurrentRuns: 4,
       },
     },
     name: "Main runner",

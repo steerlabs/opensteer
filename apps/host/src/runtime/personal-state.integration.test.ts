@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDatabase } from "@opensteer/database/connection";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
+import { enrollTestRunner } from "@opensteer/database/test-support/store";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { installPersonalMutationHooks } from "@opensteer/database/personal-mutation";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -17,6 +18,7 @@ import {
   ChannelStore,
   isEligibleBrowserRunner,
   OpensteerStore,
+  personalComputerGrant,
 } from "@opensteer/database";
 import {
   ContinuationService,
@@ -114,6 +116,90 @@ it("invalidates Personal settings resources once when the hosting computer first
     await database.destroy();
     await clone.drop();
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("finds the temporary computers in the same read as the hosting computer, with or without a Home yet", async () => {
+  const clone = await cloneTestDatabase("host");
+  const database = createDatabase({ connectionString: clone.url });
+  try {
+    const personal = await seedPersonalFixture(database, "/configured-home");
+    const store = new OpensteerStore(database);
+    const remoteAccess = {
+      generation: 1,
+      mode: "private" as const,
+      routeOrigin: "https://personal.test.invalid",
+      updatedAt: new Date(),
+    };
+    await database
+      .insertInto("personalRemoteAccess")
+      .values({ singletonKey: "personal", ...remoteAccess })
+      .onConflict((c) => c.column("singletonKey").doUpdateSet(remoteAccess))
+      .execute();
+    const enroll = async (name: string) => {
+      const runnerId = createId("runner");
+      await enrollTestRunner(store, {
+        allowedModules: personalComputerGrant,
+        createdBy: personal.userId,
+        environmentId: createId("environment"),
+        name,
+        runnerId,
+        runnerKind: "local",
+        tokenSuffix: `${name}-${runnerId}`,
+      });
+      return runnerId;
+    };
+    const temporary = await enroll("temporary");
+    const removed = await enroll("removed");
+    await enroll("permanent");
+    await database
+      .updateTable("runners")
+      .set({ ephemeral: true })
+      .where("id", "in", [temporary, removed])
+      .execute();
+    await database
+      .updateTable("runners")
+      .set({ revokedAt: new Date() })
+      .where("id", "=", removed)
+      .execute();
+    const { connectionGeneration } = await database
+      .selectFrom("runners")
+      .select("connectionGeneration")
+      .where("id", "=", temporary)
+      .executeTakeFirstOrThrow();
+    const found: unknown[] = [];
+    const config = {
+      agentHome: "/configured-home",
+      environmentId: personal.environmentId,
+      temporaryComputers: (computers: readonly unknown[]) => found.push(computers),
+    };
+    const statements: string[] = [];
+    const reading = vi.spyOn(database, "selectFrom");
+    try {
+      expect(await initializePersonalState(database, config)).not.toBeNull();
+      statements.push(
+        ...reading.mock.calls
+          .map(([table]) => String(table))
+          .filter((table) => table === "runners"),
+      );
+    } finally {
+      reading.mockRestore();
+    }
+    // One read of the runners finds both.
+    expect(statements).toEqual(["runners"]);
+    const expected = [{ runnerId: temporary, connectionGeneration: Number(connectionGeneration) }];
+    expect(found).toEqual([expected]);
+    // A Home not yet ready still hands them over: the read runs on every Host start.
+    await database
+      .updateTable("runners")
+      .set({ revokedAt: new Date() })
+      .where("id", "=", personal.runnerId)
+      .execute();
+    expect(await initializePersonalState(database, config)).toBeNull();
+    expect(found).toEqual([expected, expected]);
+  } finally {
+    await database.destroy();
+    await clone.drop();
   }
 });
 
@@ -239,7 +325,7 @@ it("runs no PostgreSQL queries from idle queue and execution owners for five min
   const coordinator = new ExecutionCoordinator({
     dispatcher: { isAvailable: () => false, dispatch: vi.fn() },
     dispatcherId: "idle-fixture",
-    maxConcurrentRuns: 1,
+    maxConcurrentDispatches: 1,
     maxConcurrentTriggerPrograms: 1,
     maxQueuedBytes: 1024,
     maxQueuedCommands: 8,

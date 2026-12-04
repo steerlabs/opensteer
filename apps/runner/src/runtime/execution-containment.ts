@@ -1,9 +1,13 @@
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { promisify } from "node:util";
-import { runningSupervisedProcesses, type HarnessProcessLaunchWrapper } from "@opensteer/harness";
+import {
+  runningSupervisedProcesses,
+  type HarnessProcessLaunch,
+  type HarnessProcessLaunchWrapper,
+} from "@opensteer/harness";
 import type { LinuxExecutionCgroups } from "./execution-cgroup.js";
 
 const execFileAsync = promisify(execFile);
@@ -15,6 +19,30 @@ const execFileAsync = promisify(execFile);
  * still found below one that carries it.
  */
 export const executionScopeVariable = "OPENSTEER_EXECUTION_SCOPE";
+
+/**
+ * Starts a launch at `oom_score_adj` 1000, through `shell`: out of memory, the Linux kernel ends
+ * this process tree (everything it starts inherits the score) before the Runner, the Host or
+ * PostgreSQL. Raising one's own score needs no privilege, the same as the Host's plugin engine
+ * does; a write that fails is ignored and the launch runs as it would have, so it never fails a
+ * start. The shell `exec`s the launch, which keeps its pid.
+ */
+export function startFirstToGoUnderMemoryPressure(
+  launch: HarnessProcessLaunch,
+  shell = "/bin/sh",
+): HarnessProcessLaunch {
+  return {
+    ...launch,
+    executable: shell,
+    args: [
+      "-c",
+      '{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null; exec "$@"',
+      "opensteer-execution",
+      launch.executable,
+      ...launch.args,
+    ],
+  };
+}
 
 /** How long an execution's processes get to exit after SIGTERM before SIGKILL. */
 const terminationGraceMs = 2_000;
@@ -258,6 +286,8 @@ export class ExecutionContainment {
   readonly #probeAlive: ProcessProbe | undefined;
   readonly #terminationGraceMs: number;
   readonly #cgroups: LinuxExecutionCgroups | null;
+  /** The shell that starts each launch at `oom_score_adj` 1000; none off Linux. */
+  readonly #oomShell: string | undefined;
   /** The processes noted for each execution before its engine was told to stop. */
   readonly #noted = new Map<string, Set<string>>();
 
@@ -271,6 +301,8 @@ export class ExecutionContainment {
     readonly terminationGraceMs?: number;
     /** Optional preconfigured cgroup manager (auto-discovered on Linux when delegated). */
     readonly cgroups?: LinuxExecutionCgroups | null;
+    /** The shell that raises each launch's `oom_score_adj` on Linux; `/bin/sh` by default. */
+    readonly oomShell?: string;
   }) {
     this.#bootId = options.bootId;
     this.#installation = createHash("sha256")
@@ -286,22 +318,32 @@ export class ExecutionContainment {
         : undefined);
     this.#terminationGraceMs = options.terminationGraceMs ?? terminationGraceMs;
     this.#cgroups = options.cgroups ?? null;
+    const oomShell = options.oomShell ?? "/bin/sh";
+    // Only where the kernel picks its victim by score, and only through a shell that is there.
+    this.#oomShell = platform === "linux" && existsSync(oomShell) ? oomShell : undefined;
   }
 
   scope(executionId: string): string {
     return `${this.#installation}.${this.#bootId}.${executionId}`;
   }
 
-  /** Marks every process a launch starts as belonging to `executionId`. */
+  /**
+   * Marks every process a launch starts as belonging to `executionId`, and on Linux starts it
+   * first to go under memory pressure: a Run, a program or an engine several Runs share is what
+   * the kernel ends, never the Host or PostgreSQL.
+   */
   wrap(executionId: string, inner: HarnessProcessLaunchWrapper): HarnessProcessLaunchWrapper {
     const scope = this.scope(executionId);
     const cgroupPath = this.#cgroups?.prepare(this.#bootId, executionId) ?? null;
+    const oomShell = this.#oomShell;
     return (launch) => {
       const marked = inner({
         ...launch,
         environment: { ...launch.environment, [executionScopeVariable]: scope },
       });
-      return cgroupPath && this.#cgroups ? this.#cgroups.wrapLaunch(cgroupPath, marked) : marked;
+      const contained =
+        cgroupPath && this.#cgroups ? this.#cgroups.wrapLaunch(cgroupPath, marked) : marked;
+      return oomShell ? startFirstToGoUnderMemoryPressure(contained, oomShell) : contained;
     };
   }
 

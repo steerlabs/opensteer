@@ -9,12 +9,11 @@ import {
   verify,
   type KeyObject,
 } from "node:crypto";
-import type { UserId } from "@opensteer/core";
+import type { RunnerId, UserId } from "@opensteer/core";
 import { OpensteerError, RunnerIdSchema } from "@opensteer/core";
 import {
   phoneRunnerGrant,
-  personalReachableGrant,
-  personalReachableGrantRefusal,
+  personalComputerGrant,
   runnerAdvertisesItsEnvironmentBinding,
   runnerIdentityRevokedReason,
   type OpensteerStore,
@@ -100,6 +99,8 @@ export class RunnerAuthenticator {
   readonly #consumedMediaUplinkNonces = new Map<string, number>();
   readonly #consumedShellDataNonces = new Map<string, number>();
   readonly #now: () => number;
+  readonly #temporaryRunnerAdmitted:
+    ((runnerId: RunnerId, connectionGeneration: number) => void) | undefined;
   readonly #store: Pick<
     OpensteerStore,
     | "authenticateRunnerConnection"
@@ -113,6 +114,11 @@ export class RunnerAuthenticator {
     readonly challengeLifetimeMs?: number;
     readonly issuancePrivateKey: KeyObject;
     readonly now?: () => number;
+    /**
+     * Told each time a temporary computer is admitted, enrolling or coming back, so the Home knows
+     * it is temporary without a read of its own while it is connected.
+     */
+    readonly temporaryRunnerAdmitted?: (runnerId: RunnerId, connectionGeneration: number) => void;
     readonly store: Pick<
       OpensteerStore,
       | "authenticateRunnerConnection"
@@ -142,6 +148,7 @@ export class RunnerAuthenticator {
       throw new Error("Runner auxiliary ticket lifetime must be from 1 through 300 seconds");
     }
     this.#now = options.now ?? Date.now;
+    this.#temporaryRunnerAdmitted = options.temporaryRunnerAdmitted;
     this.#store = options.store;
   }
 
@@ -154,13 +161,13 @@ export class RunnerAuthenticator {
     readonly lifetimeSeconds: number;
     readonly name: string;
     readonly runnerKind: "local" | "managed";
+    /** A temporary computer: it exists only while it is connected. */
+    readonly ephemeral?: boolean;
   }): Promise<{
     readonly enrollmentId: string;
     readonly expiresAt: string;
     readonly token: string;
   }> {
-    if (input.runnerKind === "local" && input.allowedModules.includes("agents"))
-      throw new OpensteerError({ code: "forbidden", message: personalReachableGrantRefusal });
     return this.#createEnrollment({
       ...input,
       purpose: "standard",
@@ -312,6 +319,7 @@ export class RunnerAuthenticator {
     readonly ownerUserId?: UserId;
     readonly purpose: "initial-main" | "iphone" | "phone" | "standard";
     readonly runnerKind: "main" | "local" | "managed";
+    readonly ephemeral?: boolean;
   }): Promise<{
     readonly enrollmentId: string;
     readonly expiresAt: string;
@@ -350,6 +358,10 @@ export class RunnerAuthenticator {
         input.lifetimeSeconds,
         "name",
         input.name,
+        // Named only for a temporary computer, so every permanent enrollment's transcript (and
+        // the fingerprint its replays are checked against) is what it always was, and a replay
+        // asking for the other lifecycle is a different request.
+        ...(input.ephemeral ? ["ephemeral", true] : []),
       ]),
       "utf8",
     );
@@ -367,7 +379,7 @@ export class RunnerAuthenticator {
         input.purpose === "phone" || input.purpose === "iphone"
           ? phoneRunnerGrant
           : input.runnerKind === "local"
-            ? personalReachableGrant
+            ? personalComputerGrant
             : computerRunnerGrant(input.allowedModules),
       ...(input.access ? { initialAccess: input.access } : {}),
       ...(input.preparedIdentity ? { preparedIdentity: input.preparedIdentity } : {}),
@@ -383,6 +395,7 @@ export class RunnerAuthenticator {
         ? { mainEnrollmentPurpose: input.mainEnrollmentPurpose }
         : {}),
       runnerKind: input.runnerKind,
+      ...(input.ephemeral ? { ephemeral: true } : {}),
       tokenHash: hashRunnerEnrollmentToken(token),
     });
     return { enrollmentId: enrollment.id, expiresAt: enrollment.expiresAt.toISOString(), token };
@@ -442,6 +455,8 @@ export class RunnerAuthenticator {
     const proof = await this.verifyProof(challenge, wireProof);
     const record =
       proof.type === "runner.enroll" ? await this.#enroll(proof) : await this.#authenticate(proof);
+    if (record.ephemeral)
+      this.#temporaryRunnerAdmitted?.(record.runnerId, record.connectionGeneration);
     const fence = {
       bootId: proof.descriptor.bootId,
       connectionGeneration: record.connectionGeneration,

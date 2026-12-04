@@ -70,7 +70,7 @@ export interface MachineAccessSectionProps {
  * Whether agents on other computers may reach this one, what they may do here,
  * and what they are doing now.
  *
- * Deliberately separate from "Runs agents": that switch says work may be placed
+ * Deliberately separate from "Run tasks": that switch says work may be placed
  * on this computer, and this one says what a Run somewhere else may reach
  * across. Reading one as the other is how a person ends up sharing a folder
  * they meant to keep.

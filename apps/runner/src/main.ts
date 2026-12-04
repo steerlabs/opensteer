@@ -35,7 +35,8 @@ import {
 import { cacheRunPlugins, prunePluginCache } from "./skills/plugin-cache.js";
 import { cleanupPriorAutomationScripts } from "./agent/script-executor.js";
 import { JsonRunnerLogger } from "./runtime/logger.js";
-import { AgentHomeManager } from "./folders/agent-home.js";
+import { AgentHomeManager, cleanupPriorRunInstructions } from "./folders/agent-home.js";
+import { MachineFactsSampler, type MachineFactsSource } from "./machine-facts.js";
 import { verifyNodeExecutable } from "./runtime/node-executable.js";
 import {
   RunnerRuntime,
@@ -226,6 +227,7 @@ export async function runRunnerDaemon(
         : "proven";
     if (earlierBoots === "unknown")
       logger.error("An earlier Runner left processes that could not be ended");
+    const machineFacts = new MachineFactsSampler({ platform: process.platform });
     started = config.modules.includes("agents")
       ? await startAgentsRunner({
           applicationConfig,
@@ -236,6 +238,7 @@ export async function runRunnerDaemon(
           environment,
           identity,
           logger,
+          machineFacts,
           signal: shutdown.signal,
           ...(options.phoneScreens ? { phoneScreens: options.phoneScreens } : {}),
         })
@@ -263,6 +266,7 @@ export async function runRunnerDaemon(
       identityStore,
       ...(started.integrationsModule ? { integrationsModule: started.integrationsModule } : {}),
       logger,
+      machineFacts,
       ...(started.messagingModule ? { messagingModule: started.messagingModule } : {}),
       onConnected: async (connected) => {
         await readiness?.connected(bootId);
@@ -334,9 +338,19 @@ async function startAgentsRunner(input: {
   readonly environment: NodeJS.ProcessEnv;
   readonly identity: RunnerIdentity;
   readonly logger: JsonRunnerLogger;
+  readonly machineFacts: MachineFactsSource;
   readonly signal: AbortSignal;
 }): Promise<StartedRunner> {
-  const { applicationConfig, bootId, config, containment, environment, identity, logger } = input;
+  const {
+    applicationConfig,
+    bootId,
+    config,
+    containment,
+    environment,
+    identity,
+    logger,
+    machineFacts,
+  } = input;
   await verifyNodeExecutable(config.nodeExecutable, { environment });
   const shellModule = config.modules.includes("shell")
     ? await prepareShellModule({
@@ -371,7 +385,7 @@ async function startAgentsRunner(input: {
   if (!environmentId) {
     throw new Error("This Runner's saved identity has no work location");
   }
-  const agentHome = new AgentHomeManager(identity.runnerId);
+  const agentHome = new AgentHomeManager(identity.runnerId, config.dataDirectory);
   const execution = parseAgentExecutionConfig(environment);
   const attachmentBase = join(homedir(), ".cache", "opensteer", "runner-attachments");
   await ensurePrivateDirectory(attachmentBase);
@@ -404,6 +418,7 @@ async function startAgentsRunner(input: {
   await prunePluginCache(privateStateDirectory);
   if (input.earlierBootsContained) {
     await cleanupPriorAutomationScripts(privateStateDirectory);
+    await cleanupPriorRunInstructions(config.dataDirectory);
   }
   const pluginPruner = setInterval(
     () => {
@@ -439,7 +454,7 @@ async function startAgentsRunner(input: {
     ),
     plugins: cacheRunPlugins,
     logger,
-    maxConcurrentRuns: config.maxConcurrentRuns,
+    machineFacts,
     ...(memoryKills ? { memoryKills } : {}),
     maxConcurrentTriggerPrograms: config.maxConcurrentTriggerPrograms,
     machineAccess: machineAccessRuntimeOptions(config, applicationConfig.nativeFsHelperBinary),

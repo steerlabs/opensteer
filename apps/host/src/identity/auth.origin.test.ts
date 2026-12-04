@@ -184,7 +184,7 @@ describe("a cookie's request comes from the Home's own page, in every scope (q1)
       origin: loopbackHome,
       "content-type": "application/json",
       "idempotency-key": "k",
-      "x-opensteer-api-version": "66",
+      "x-opensteer-api-version": "67",
     };
     for (const site of [undefined, "none", "same-origin", "same-site", "cross-site"]) {
       const headers = site === undefined ? app : { ...app, "sec-fetch-site": site };

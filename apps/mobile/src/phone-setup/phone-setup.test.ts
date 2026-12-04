@@ -218,10 +218,12 @@ describe("Set up this phone", () => {
         }
         const state = await running;
         const machine = host.getSnapshot().machines.find(({ id }) => id === fake.device.runnerId());
+        // Setup never sets the Agents switch, so it reads as its default.
         expect(deviceAccess(machine!.access!.policy)).toEqual({
           browser: false,
           apps: false,
           files: false,
+          agents: true,
         });
         expect(state.browser).toBe("off");
         expect(state.phase.kind).toBe("ready");

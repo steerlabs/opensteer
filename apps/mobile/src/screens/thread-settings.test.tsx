@@ -7,6 +7,9 @@ import { createRoot, type Root } from "react-dom/client";
 import {
   accessModeOptions,
   connectionModeDescriptions,
+  executionComputers,
+  selectionForExecutionComputer,
+  showTaskComputerLabel,
   threadPlacementOptions,
   executionAccounts,
   type ExecutionSelection,
@@ -893,5 +896,153 @@ describe("Expo engine/account/model journeys", () => {
     expect(document.body.textContent).not.toContain(
       "unless a rule you set in the engine already allows it",
     );
+  });
+
+  it("scopes new-task execution and NewThread to the chosen computer, re-resolving from history or default", async () => {
+    const homeEnv = base.environments.find((env) => env.kind === "main")!;
+    const macBookEnv = base.environments.find((env) => env.name === "Alex's MacBook Pro")!;
+    const macBookClaude = base.harnesses.find((h) => h.environmentId === macBookEnv.id)!;
+
+    // Single-computer view hides picker and task label; two computers show both.
+    expect(executionComputers({ environments: [homeEnv], machines: base.machines })).toHaveLength(
+      1,
+    );
+    expect(
+      executionComputers({ environments: [homeEnv, macBookEnv], machines: base.machines }),
+    ).toHaveLength(2);
+    expect(
+      showTaskComputerLabel({
+        environmentId: homeEnv.id,
+        environments: [homeEnv],
+        machines: base.machines,
+      }),
+    ).toBe(false);
+    expect(
+      showTaskComputerLabel({
+        environmentId: homeEnv.id,
+        environments: [homeEnv, macBookEnv],
+        machines: base.machines,
+      }),
+    ).toBe(true);
+    expect(
+      showTaskComputerLabel({
+        environmentId: macBookEnv.id,
+        environments: [homeEnv, { ...macBookEnv, can: { executeTasks: false }, connected: false }],
+        machines: base.machines,
+      }),
+    ).toBe(true);
+
+    // Default computer is Home, filtering placements to Home only.
+    const onHome = firstMessageExecution(base);
+    expect(onHome.environmentId).toBe(homeEnv.id);
+    expect(onHome.placements.every((p) => p.environmentId === homeEnv.id)).toBe(true);
+
+    // Switching to Alex's MacBook Pro filters placements and resolves to MacBook's default.
+    const onMacBook = firstMessageExecution(base, null, macBookEnv.id);
+    expect(onMacBook.environmentId).toBe(macBookEnv.id);
+    expect(onMacBook.placements.map((p) => p.environmentId)).toEqual([macBookEnv.id]);
+    expect(onMacBook.selection).toMatchObject({
+      environmentId: macBookEnv.id,
+      harnessInstanceId: macBookClaude.id,
+    });
+
+    // History for MacBook Pro wins over its default when switching back.
+    const macBookHistory = ExecutionSelectionSchema.parse({
+      environmentId: EnvironmentIdSchema.parse(macBookEnv.id),
+      harnessInstanceId: HarnessInstanceIdSchema.parse(macBookClaude.id),
+      modelSelection: {
+        modelId: onMacBook.placements[0]!.models.at(-1)!.modelId,
+        options: {},
+        providerId: onMacBook.placements[0]!.models.at(-1)!.providerId,
+      },
+    });
+    const withHistory: HostSnapshot = {
+      ...base,
+      executionPreferences: {
+        ...base.executionPreferences,
+        history: [
+          ExecutionSelectionSchema.parse({
+            environmentId: EnvironmentIdSchema.parse(homeEnv.id),
+            harnessInstanceId: HarnessInstanceIdSchema.parse(codex.harnessInstanceId),
+            modelSelection: codex.modelSelection,
+          }),
+          macBookHistory,
+        ],
+      },
+    };
+    expect(
+      selectionForExecutionComputer({
+        environmentId: macBookEnv.id,
+        history: withHistory.executionPreferences.history,
+        placements: threadPlacementOptions(withHistory.environments, withHistory.harnesses),
+      }),
+    ).toMatchObject({
+      environmentId: macBookEnv.id,
+      harnessInstanceId: macBookClaude.id,
+      modelSelection: { modelId: macBookHistory.modelSelection.modelId },
+    });
+
+    // Restoring the last used computer from executionPreferences.history picks MacBook Pro directly.
+    const restoredMacBook = firstMessageExecution({
+      ...base,
+      executionPreferences: {
+        ...base.executionPreferences,
+        history: [macBookHistory],
+      },
+    });
+    expect(restoredMacBook.environmentId).toBe(macBookEnv.id);
+    expect(restoredMacBook.blocked).toBeNull();
+    expect(restoredMacBook.selection).toMatchObject({
+      environmentId: macBookEnv.id,
+      harnessInstanceId: macBookClaude.id,
+      modelSelection: { modelId: macBookHistory.modelSelection.modelId },
+    });
+
+    // If that remembered laptop is removed, firstMessageExecution falls back to Home unblocked.
+    const removedLaptopFallback = firstMessageExecution({
+      ...base,
+      environments: [homeEnv],
+      executionPreferences: {
+        ...base.executionPreferences,
+        history: [macBookHistory],
+      },
+    });
+    expect(removedLaptopFallback.environmentId).toBe(homeEnv.id);
+    expect(removedLaptopFallback.blocked).toBeNull();
+    expect(removedLaptopFallback.selection?.environmentId).toBe(homeEnv.id);
+
+    // NewThread sheet scoped to MacBook Pro shows only MacBook Pro's engines.
+    await mount(true);
+    await act(async () => move(withHistory));
+    await act(async () =>
+      root!.render(
+        <NewThreadScreen
+          route={{ params: { deploymentId: "test-deployment", environmentId: macBookEnv.id } }}
+        />,
+      ),
+    );
+    expect(document.body.textContent).toContain("Claude Code");
+    expect(document.body.textContent).not.toContain("GPT-5.6-Sol");
+
+    // Changing a model option on MacBook Pro validates against MacBook Pro's selection rather
+    // than global history[0] (which is Home), so adjusting the reasoning slider succeeds.
+    const ladder = document.querySelector<HTMLElement>('[role="adjustable"]');
+    expect(ladder).not.toBeNull();
+    remember.mockClear();
+    await act(async () =>
+      ladder!.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
+      ),
+    );
+    expect(remember).toHaveBeenCalledWith({
+      selection: expect.objectContaining({
+        environmentId: macBookEnv.id,
+        harnessInstanceId: macBookClaude.id,
+        modelSelection: expect.objectContaining({
+          modelId: macBookHistory.modelSelection.modelId,
+        }),
+      }),
+    });
+    expect(document.body.textContent).not.toContain("The selected model or account changed");
   });
 });

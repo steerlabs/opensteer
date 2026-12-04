@@ -199,8 +199,16 @@ export async function assertThreadCaller(
   let lineage: AgentConnectionAuthority | null = null;
   if (lineageId) {
     try {
-      lineage = await liveAgentConnection(tx, caller.userId, lineageId);
+      // Work it starts or lets go on in a task runs on that task's computer: its lineage must
+      // still hold it, read in the same standing statement. Reading, Stop and cancel do not ask.
+      lineage = await liveAgentConnection(
+        tx,
+        caller.userId,
+        lineageId,
+        target?.activate && target.threadId ? { computer: { threadId: target.threadId } } : {},
+      );
     } catch (error) {
+      if (error instanceof OpensteerError && error.code === "not_found") throw error;
       // A chat's message that finds its chat paused waits for it; it is not refused. The read
       // that found it not live said so.
       if (caller.kind === "connection" && caller.chat && connectionIsWaiting(error))

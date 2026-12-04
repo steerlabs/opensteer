@@ -77,7 +77,6 @@ integration.sequential("Host computer-use approval transactions", () => {
         id: runnerId,
         kind: "local",
         lastSeenAt: null,
-        maxConcurrentRuns: null,
         moduleDescriptors: sql`'{"integrations":{"platform":"darwin"}}'::jsonb`,
         name: "Alex's Mac",
         ownerKind: "user",

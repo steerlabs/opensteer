@@ -25,6 +25,7 @@ import {
   ExecutionNodeIdSchema,
   SequenceSchema,
   ThreadIdSchema,
+  type ComputerFolder,
   type EnvironmentId,
   type RunnerId,
   type ThreadId,
@@ -57,9 +58,11 @@ import {
   HarnessInputSchema,
   RunInitialContextSchema,
   threadFoldersCapability,
+  runWorkspaceOn,
   type HarnessInstanceCatalog,
   type MachineAccessRunContext,
   type RunnerCommand,
+  type RunWorkspace,
 } from "@opensteer/protocol";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -71,6 +74,7 @@ import {
 import type { PluginPackagesTokenService } from "../local-servers/plugin-package-service.js";
 import type { EgressService } from "../server/egress-service.js";
 import { computeMachineAccess } from "../shell/machine-access-run-context.js";
+import { agentInstructionsUnusable } from "../threads/agent-home-files.js";
 import type { TriggerControlTokenService } from "../triggers/trigger-control-service.js";
 import { automationScriptCompatibilityReason } from "../triggers/automation-script-compatibility.js";
 import type { AutomationSecrets } from "../triggers/automation-secrets.js";
@@ -170,6 +174,10 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
   readonly #automationSecrets: Pick<AutomationSecrets, "values"> | undefined;
   readonly #triggerControlTokens: TriggerControlTokenService;
   readonly #triggers: TriggerStore;
+  readonly #readAgentInstructions: (
+    agentHome: ComputerFolder,
+    signal: AbortSignal,
+  ) => Promise<string | null>;
   readonly #dispatchingTriggers = new Map<
     TriggerOccurrenceId,
     { readonly runnerBootId: string; readonly runnerId: RunnerId }
@@ -214,6 +222,11 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     readonly automationSecrets?: Pick<AutomationSecrets, "values">;
     readonly triggerControlTokens: TriggerControlTokenService;
     readonly triggers: TriggerStore;
+    /** Agent home's AGENTS.md, read live on the Agent home computer; null when there is none. */
+    readonly readAgentInstructions: (
+      agentHome: ComputerFolder,
+      signal: AbortSignal,
+    ) => Promise<string | null>;
   }) {
     this.#automationSecrets = options.automationSecrets;
     this.#attachmentRunTokens = options.attachmentRunTokens;
@@ -239,8 +252,9 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     this.#catalogs = options.catalogs ?? options.store;
     this.#triggerControlTokens = options.triggerControlTokens;
     this.#triggers = options.triggers;
+    this.#readAgentInstructions = options.readAgentInstructions;
   }
-  isAvailable(command: PendingCommandRow, dispatchingRuns: number): boolean {
+  isAvailable(command: PendingCommandRow): boolean {
     if (!supportedCommandTypes.has(command.type) || command.environmentId === null) return false;
     // A Runner too old to attach never will; dispatching still tells new work
     // to update rather than leaving it queued.
@@ -266,22 +280,8 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     ) {
       return false;
     }
-    if (this.#runners.hasRunCapacity(command.environmentId, dispatchingRuns)) return true;
-    // Its computer's Runner runs as many Runs as it may: the Run waits for one of them to end,
-    // and says so. Decided from the row this pass read: written only when it has no hold, and
-    // marked on that row until the next listing reads it again.
-    if (
-      command.runId &&
-      command.runStartHoldReason === null &&
-      this.#runners.isAttached(command.environmentId)
-    ) {
-      command.runStartHoldReason = "waiting-for-run";
-      void this.#store.holdRunForAnotherRun(command.runId).catch(() => {
-        // Shown on a later pass: a failed write only delays the words.
-        command.runStartHoldReason = null;
-      });
-    }
-    return false;
+    // No count of Runs: a Run waits only for its Runner, never for another Run to end.
+    return this.#runners.takesNewRuns(command.environmentId);
   }
   async dispatch(command: CommandRow, signal: AbortSignal): Promise<void> {
     if (!command.environmentId) {
@@ -312,6 +312,19 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     // for rather than taken for one that cannot run this engine.
     const identity = this.#runners.identityForEnvironment(command.environmentId);
     if (!identity) throw new CommandDispatchError("Runner is offline", "retry");
+    // An away personal Run must read AGENTS.md live from the Home computer. Short-circuit before
+    // catalog inspection, DB context finalization and message scrubbing while Home is disconnected;
+    // Home re-registration wakes backed-off dispatches immediately (`retryBackedOffDispatches`).
+    if (
+      context.personalContext &&
+      identity.runnerId !== context.agentHome.computerId &&
+      this.#runners.isRunnerConnected?.(context.agentHome.computerId) === false
+    ) {
+      throw new CommandDispatchError(
+        "Agent home's AGENTS.md could not be read from the Home computer: The Home computer is offline",
+        "retry",
+      );
+    }
     if (context.run.maintenance && !identity.capabilities.includes("claude-compaction-v1"))
       throw new CommandDispatchError("Update this Runner to support Claude compaction.", "failed");
     if (context.voiceCall && !identity.capabilities.includes("voice-run-v1"))
@@ -555,6 +568,12 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     const sentReports = await scrub(context.reports.messages);
     const sentInitial = initialContext ? await scrub(initialContext.messages) : [];
     const planAccessMode = authority.agentConnection ? authority.mode : context.thread.accessMode;
+    const workspace = await this.#runWorkspace(
+      context.agentHome,
+      identity.runnerId,
+      context.personalContext,
+      signal,
+    );
     const binding = await this.#store
       .acquireExecutionBinding({
         personalContext: context.personalContext,
@@ -814,7 +833,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
             ? null
             : SequenceSchema.parse(context.reports.throughSequence),
       },
-      agentHome: context.agentHome,
+      workspace,
       ...(context.thread.folder ? { folder: context.thread.folder } : {}),
       type: "run.execute",
     });
@@ -823,14 +842,17 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     // command rather than against a constant of its own.
     const runnerCommand = runnerCommandFor(
       await computeMachineAccess({
+        agentHome: context.agentHome,
         callerMachineName: identity.name,
         callerRunnerId: identity.runnerId,
+        execution: authority.agentConnection
+          ? authority
+          : { actor: "native", agentConnection: null },
         requestedBy: context.run.requestedBy,
         runners: this.#runners,
         serializedCommandBytes: (access) =>
           new TextEncoder().encode(JSON.stringify(runnerCommandFor(access))).byteLength,
-        // Remote Devices have no selected resource kind, so a selected lineage reaches none.
-        store: selectedGrant ? { listReachableMachines: async () => [] } : this.#store,
+        store: this.#store,
       }),
     );
     // The Runner measures the Run's first lease from when it receives the Run,
@@ -896,6 +918,35 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       connectionGeneration: identity.connectionGeneration,
     };
     await this.#runners.dispatch(runnerCommand, signal, dispatch);
+  }
+  /**
+   * Where a Run works on `runnerId`. On the Agent home computer, Agent home, which that Runner
+   * reads itself: no read here. Away from it with personal context, the Home's AGENTS.md read live
+   * now by the Home's Runner, with the read a Run there makes: an AGENTS.md that read refuses fails
+   * the Run once, as it would fail on the Home; a Home that cannot answer now leaves the start to a
+   * paced retry (1 s rising to 30 s, sooner once the Home's Runner registers). Never a start
+   * without it.
+   */
+  async #runWorkspace(
+    agentHome: ComputerFolder,
+    runnerId: RunnerId,
+    personalContext: boolean,
+    signal: AbortSignal,
+  ): Promise<RunWorkspace> {
+    const workspace = runWorkspaceOn(runnerId, agentHome);
+    if (workspace.kind === "agent-home" || !personalContext) return workspace;
+    try {
+      return { kind: "away", instructions: await this.#readAgentInstructions(agentHome, signal) };
+    } catch (error) {
+      if (signal.aborted) throw error;
+      if (error instanceof OpensteerError && error.reason === agentInstructionsUnusable)
+        throw new CommandDispatchError(error.message, "failed");
+      const message = error instanceof OpensteerError ? error.message : "it did not answer";
+      throw new CommandDispatchError(
+        `Agent home's AGENTS.md could not be read from the Home computer: ${message}`,
+        "retry",
+      );
+    }
   }
   async #assertPlannedAuthority(
     run: { readonly id: RunId; readonly requestedBy: UserId },
@@ -1032,7 +1083,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         },
         correlationId: CorrelationIdSchema.parse(attemptCommandId),
         environmentId: context.anchorThread.environmentId,
-        agentHome: context.agentHome,
+        workspace: runWorkspaceOn(identity.runnerId, context.agentHome),
         type: "trigger.execute",
       };
       // Trigger setup can cross a stop transaction. Make the

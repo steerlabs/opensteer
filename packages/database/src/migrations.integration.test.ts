@@ -36,6 +36,7 @@ import { TriggerStore } from "./trigger-store.js";
 import { agentGrantsMigrationName } from "./agent-grants-migration.js";
 import { agentSessionsMigrationName } from "./agent-sessions-migration.js";
 import { toolStepsMigrationName } from "./tool-steps-migration.js";
+import { runsWithoutACountMigrationName } from "./runs-without-a-count-migration.js";
 import { AccountDirectoryStore } from "./account-directory-store.js";
 import { resolvePersonalReferences } from "./reference-store.js";
 import { connectionAttempts, outstandingAttempts } from "./connection-disconnect.js";
@@ -1017,13 +1018,28 @@ describe("fresh personal/team lineage", () => {
     await sql`update runners set access_policy = ${JSON.stringify(original)}::jsonb`.execute(
       database,
     );
+    const policy = async () =>
+      (
+        await database
+          .selectFrom("devices")
+          .select("accessPolicy")
+          .where("id", "=", DeviceIdSchema.parse(fixture.runnerId))
+          .executeTakeFirstOrThrow()
+      ).accessPolicy;
+    await migrateToLatest(database, migrationsBefore("0143_tasks_on_every_computer"));
+    expect(await policy()).toEqual({ ...original, browser: true, apps: true });
+    // Only then, on purpose: the Home's own computer is reachable from the person's own Runs on
+    // their other computers, with its Agent home shared (a selected grant still holds no shell).
     await migrateToLatest(database);
-    const runner = await database
-      .selectFrom("devices")
-      .select("accessPolicy")
-      .where("id", "=", DeviceIdSchema.parse(fixture.runnerId))
-      .executeTakeFirstOrThrow();
-    expect(runner.accessPolicy).toEqual({ ...original, browser: true, apps: true });
+    expect(await policy()).toEqual({
+      ...original,
+      browser: true,
+      apps: true,
+      reach: "owner",
+      commands: true,
+      forwarding: true,
+      shares: [{ mode: "read-write", path: "/tmp/pre-devices-home" }],
+    });
     const columns = await sql<{
       name: string;
     }>`select column_name as name from information_schema.columns where table_name='auth_sessions' and column_name='device_id'`.execute(
@@ -1949,6 +1965,83 @@ it("gives every recorded tool call its step and writes its card again (0136)", a
         where attrelid = 'tool_calls'::regclass and attname = 'step'`.execute(database)
     ).rows[0]?.notNull,
   ).toBe(true);
+  const after = await epoch();
+  expect(after).toHaveLength(before.length);
+  for (const [index, row] of after.entries()) expect(row.epoch).not.toBe(before[index]?.epoch);
+});
+
+it("releases every Run and task held as waiting-for-run and drops the Run count (0139)", async () => {
+  await migrateToLatest(database, migrationsBefore(runsWithoutACountMigrationName));
+  const person = await seedPersonalFixture(database, "/tmp/opensteer-runs-without-a-count");
+  const principal = await database
+    .selectFrom("principals")
+    .select("id")
+    .where("userId", "=", person.userId)
+    .executeTakeFirstOrThrow();
+  await sql`insert into harness_instances(id,environment_id,driver_kind,name,config,runtime_revision,state_kind,enabled,is_default,source_id)
+    values('harness',${person.environmentId},'codex','Codex','{}',1,'isolated',true,true,'codex')`.execute(
+    database,
+  );
+  await sql`insert into causal_chains(id,max_delegations,max_autonomous_runs,used_delegations,used_autonomous_runs)
+    values('chain',100,100,0,0)`.execute(database);
+  await sql`insert into threads(id,lineage_root_thread_id,purpose,listed,title,icon_source,color,environment_id,harness_instance_id,model_selection,created_by,created_by_principal_id,run_start_hold_reason)
+    values('thr_held','thr_held','task',true,'Held','provisional','blue',${person.environmentId},'harness','{}',${person.userId},${principal.id},'waiting-for-run')`.execute(
+    database,
+  );
+  await sql`insert into messages(id,thread_id,sequence,kind,actor_principal_id,author,content)
+    values('msg_held','thr_held',1,'user',${principal.id},'{"kind":"user"}','[{"type":"text","text":"Go"}]')`.execute(
+    database,
+  );
+  await sql`insert into runs(id,thread_id,environment_id,harness_instance_id,model_selection,requested_by,actor_principal_id,authority_source,run_ordinal,seed_input_id,activation_input_id,causal_chain_id,access_mode,status,start_hold_reason)
+    values('run_held','thr_held',${person.environmentId},'harness','{}',${person.userId},${principal.id},'{}',0,'msg_held','msg_held','chain','full-access','queued','waiting-for-run')`.execute(
+    database,
+  );
+  const epoch = async () =>
+    (await sql<{ epoch: string }>`select epoch::text from client_sync_state`.execute(database))
+      .rows;
+  const before = await epoch();
+  expect(before.length).toBeGreaterThan(0);
+  const runnerColumn = async () =>
+    (
+      await sql<{ name: string }>`select attname as name from pg_attribute
+        where attrelid = 'runners'::regclass and attname = 'max_concurrent_runs' and not attisdropped`.execute(
+        database,
+      )
+    ).rows;
+  expect(await runnerColumn()).toHaveLength(1);
+
+  await migrateToLatest(database);
+
+  // Released, not failed: the Home offers the Run again at once.
+  expect(
+    await database
+      .selectFrom("runs")
+      .innerJoin("threads", "threads.id", "runs.threadId")
+      .select(["runs.status", "runs.startHoldReason", "threads.runStartHoldReason"])
+      .where("runs.id", "=", "run_held" as never)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ runStartHoldReason: null, startHoldReason: null, status: "queued" });
+  // The hold no longer exists; the one hold that remains, and none, are still accepted.
+  await expect(
+    sql`update runs set start_hold_reason = 'waiting-for-run' where id = 'run_held'`.execute(
+      database,
+    ),
+  ).rejects.toThrow(/runs_start_hold_reason_check/u);
+  await expect(
+    sql`update threads set run_start_hold_reason = 'waiting-for-run' where id = 'thr_held'`.execute(
+      database,
+    ),
+  ).rejects.toThrow(/threads_run_start_hold_reason_check/u);
+  for (const reason of ["previous-stop-unconfirmed", null]) {
+    await sql`update runs set start_hold_reason = ${reason} where id = 'run_held'`.execute(
+      database,
+    );
+    await sql`update threads set run_start_hold_reason = ${reason} where id = 'thr_held'`.execute(
+      database,
+    );
+  }
+  expect(await runnerColumn()).toEqual([]);
+  // Clients that cached the hold read again.
   const after = await epoch();
   expect(after).toHaveLength(before.length);
   for (const [index, row] of after.entries()) expect(row.epoch).not.toBe(before[index]?.epoch);

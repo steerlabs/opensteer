@@ -23,6 +23,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Clock } from "@opensteer/shared/clock";
 import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
 import { memoryPassScript } from "./memory-pass-script.js";
+import { agentInstructionsUnusable } from "../threads/agent-home-files.js";
 
 export const memoryPassWaitingReason =
   "Waiting for an AI account on the hosting computer. Connect one there, or turn one on for automatic work in AI settings; it resumes by itself.";
@@ -155,10 +156,14 @@ export class MemoryPassService {
       return "waiting";
     let instructions: string | null;
     try {
-      instructions = await this.options.readAgentInstructions(AbortSignal.timeout(10_000));
+      instructions = await this.options.readAgentInstructions(AbortSignal.timeout(5_000));
     } catch (error) {
       this.options.onError(error);
-      return "retry";
+      // An AGENTS.md a Run on the Home would refuse is not fixed by asking again: the next
+      // Runner registration or finished Run asks. A Home that cannot answer now owes a retry.
+      return error instanceof OpensteerError && error.reason === agentInstructionsUnusable
+        ? "waiting"
+        : "retry";
     }
     const off =
       instructions !== null && /^Memory: off at the person's request/mu.test(instructions);

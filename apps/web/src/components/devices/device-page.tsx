@@ -11,6 +11,8 @@ import {
   computerGlyph,
   deviceAsleepDetail,
   deviceRemovalProfiles,
+  deviceTemporaryDetail,
+  deviceWords,
   homeKeptWords,
   hostsDeployment,
 } from "@opensteer/client/computers";
@@ -114,6 +116,7 @@ function PendingDeviceDetail({
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const titleId = useId();
+  const temporaryDetail = deviceTemporaryDetail(machine);
 
   async function cancel() {
     setCancelling(true);
@@ -154,7 +157,11 @@ function PendingDeviceDetail({
                 <span aria-hidden className="computer-status__dot computer-status__dot--waiting" />
                 {deviceStatusLine(machine)}
               </span>
+              {temporaryDetail ? (
+                <span className="chip">{deviceWords("devices.temporary.badge")}</span>
+              ) : null}
             </p>
+            {temporaryDetail ? <p className="settings-footnote">{temporaryDetail}</p> : null}
           </div>
         </header>
         <p className="settings-footnote">
@@ -339,6 +346,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         ? removal
         : null;
   const asleepDetail = deviceAsleepDetail(machine);
+  const temporaryDetail = deviceTemporaryDetail(machine);
   const statusTone =
     screen?.tone ??
     (asleepDetail !== null
@@ -726,8 +734,12 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                 {deviceStatusLine(machine)}
               </span>
               {here ? <HerePin /> : null}
+              {temporaryDetail ? (
+                <span className="chip">{deviceWords("devices.temporary.badge")}</span>
+              ) : null}
             </p>
             {asleepDetail ? <p className="settings-footnote">{asleepDetail}</p> : null}
+            {temporaryDetail ? <p className="settings-footnote">{temporaryDetail}</p> : null}
           </div>
         </header>
 

@@ -507,7 +507,6 @@ export async function connectTargetMachine(
               agents: {
                 environmentIds: [environment],
                 harnessDrivers: [],
-                maxConcurrentRuns: 2,
               },
             }
           : {}),
@@ -758,7 +757,6 @@ export async function connectCallerMachine(
     readonly integrations?: RunnerDescriptor["modules"]["integrations"];
     readonly browser?: RunnerDescriptor["modules"]["browser"];
     readonly name: string;
-    readonly maxConcurrentRuns?: number;
     readonly voice?: boolean;
     /** Holds its own directories, the way a local-directory Deployment needs. */
     readonly localDirectory?: boolean;
@@ -845,7 +843,6 @@ export async function connectCallerMachine(
             ],
           },
         ],
-        maxConcurrentRuns: input.maxConcurrentRuns ?? 4,
       },
     },
     name: input.name,

@@ -213,3 +213,135 @@ it("points a Home with no Opensteer account to its pairing code, with no dead li
   );
   expect(container.textContent).toContain("Create a pairing code");
 });
+
+it("defaults Temporary off, sends ephemeral: true when checked, and retires the old token when toggled after minting", async () => {
+  vi.stubEnv("OPENSTEER_RUNNER_SOURCE_REVISION", "a".repeat(40));
+  vi.stubEnv("OPENSTEER_RUNNER_ARTIFACT_BASE_URL", "https://releases.example");
+  client = new MockHostClient({ latencyMs: 0 });
+  await client.load();
+  const snapshot = client.getSnapshot();
+  const target = vi.fn().mockResolvedValue({
+    ok: true,
+    data: {
+      deploymentId: snapshot.deploymentId!,
+      deploymentName: "Home",
+      hostInstanceId: "hst_00000000-0000-4000-8000-000000000001",
+      hostUrl: "https://home.connect.example",
+    },
+  });
+  const dispatch = vi.fn(client.dispatch.bind(client));
+  shell = {
+    hostClient: {
+      connection: client.connection,
+      dispatch,
+      refresh: client.refresh.bind(client),
+      rpc: { "agentPhone.target.get": target },
+    },
+    snapshot,
+  };
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(<AddDeviceDialog homeName="Home" onClose={() => undefined} />);
+  });
+  await click("Linux server");
+
+  const checkbox = () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  expect(checkbox()).not.toBeNull();
+  expect(checkbox().checked).toBe(false);
+  expect(container.textContent).toContain(
+    "Temporary: remove this computer once it has been disconnected for 10 minutes",
+  );
+  expect(container.textContent).toContain(
+    "For a cloud machine you will shut down. A restart or a short network drop keeps it. Tasks still running there fail when it is removed.",
+  );
+
+  // Off by default: creates a permanent enrollment without ephemeral.
+  await click("Create connection command");
+  const firstCall = dispatch.mock.calls[0]?.[0];
+  expect(firstCall).toMatchObject({ type: "runner.enrollment.createLocal" });
+  expect(firstCall).not.toHaveProperty("ephemeral");
+  const firstResult = await dispatch.mock.results[0]!.value;
+  expect(firstResult.type).toBe("runner.enrollment.createLocal");
+  const firstDocker = container.querySelector("pre")?.textContent ?? "";
+  expect(firstDocker).toContain("docker run --detach --restart unless-stopped");
+  expect(firstDocker).toContain("--volume opensteer-computer-");
+
+  // Toggling on after a token exists retires the permanent token and mints an ephemeral one.
+  await act(async () => {
+    checkbox().click();
+  });
+  expect(checkbox().checked).toBe(true);
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "runner.enrollment.retire",
+      enrollmentId: firstResult.enrollmentId,
+    }),
+  );
+  const secondCreate = dispatch.mock.calls.findLast(
+    ([command]) => command.type === "runner.enrollment.createLocal",
+  )?.[0];
+  expect(secondCreate).toMatchObject({
+    type: "runner.enrollment.createLocal",
+    ephemeral: true,
+  });
+  expect(() => client!.connectLocalRunner(firstResult.token)).toThrow(/not waiting to connect/u);
+  const pending = client.getSnapshot().machines.filter((m) => m.status === "pending");
+  expect(pending).toHaveLength(1);
+  expect(pending[0]?.lifecycle).toBe("temporary");
+  const secondDocker = container.querySelector("pre")?.textContent ?? "";
+  expect(secondDocker).toContain("docker run --detach --rm");
+  expect(secondDocker).not.toContain("--restart");
+  expect(secondDocker).not.toContain("--volume");
+});
+
+it("sends ephemeral: true when Temporary is checked before creating a command", async () => {
+  vi.stubEnv("OPENSTEER_RUNNER_SOURCE_REVISION", "a".repeat(40));
+  client = new MockHostClient({ latencyMs: 0 });
+  await client.load();
+  const snapshot = client.getSnapshot();
+  const target = vi.fn().mockResolvedValue({
+    ok: true,
+    data: {
+      deploymentId: snapshot.deploymentId!,
+      deploymentName: "Home",
+      hostInstanceId: "hst_00000000-0000-4000-8000-000000000001",
+      hostUrl: "https://home.connect.example",
+    },
+  });
+  const dispatch = vi.fn(client.dispatch.bind(client));
+  shell = {
+    hostClient: {
+      connection: client.connection,
+      dispatch,
+      refresh: client.refresh.bind(client),
+      rpc: { "agentPhone.target.get": target },
+    },
+    snapshot,
+  };
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(<AddDeviceDialog homeName="Home" onClose={() => undefined} />);
+  });
+  await click("Linux server");
+  const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  await act(async () => {
+    checkbox.click();
+  });
+  expect(dispatch).not.toHaveBeenCalled();
+  await click("Create connection command");
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "runner.enrollment.createLocal",
+      ephemeral: true,
+    }),
+  );
+  const docker = container.querySelector("pre")?.textContent ?? "";
+  expect(docker).toContain("docker run --detach --rm");
+  expect(docker).not.toContain("--restart");
+  expect(docker).not.toContain("--volume");
+});

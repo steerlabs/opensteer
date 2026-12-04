@@ -106,7 +106,7 @@ it("backfills visible active and revoked identities exactly, splits targets and 
   for (const entry of cases) {
     const id = createId("runner");
     ids.push(id);
-    await sql`insert into runners(id,owner_kind,owner_user_id,name,kind,public_key_pem,public_key_fingerprint,enrollment_token_hash,capabilities,allowed_modules,module_descriptors,access_policy,access_policy_revision,connection_generation,max_concurrent_runs,device,revoked_at) values(${id},${entry.owner},${entry.owner === "user" ? fixture.userId : null},'Preserved',${entry.kind},${id},${id},${id},'[]',${JSON.stringify(entry.modules)}::jsonb,'{}','{"reach":"nobody","commands":false,"forwarding":false,"shares":[],"browser":false,"apps":false}',7,0,null,${entry.device ? JSON.stringify(entry.device) : null}::jsonb,${entry.revoked ? new Date() : null})`.execute(
+    await sql`insert into runners(id,owner_kind,owner_user_id,name,kind,public_key_pem,public_key_fingerprint,enrollment_token_hash,capabilities,allowed_modules,module_descriptors,access_policy,access_policy_revision,connection_generation,device,revoked_at) values(${id},${entry.owner},${entry.owner === "user" ? fixture.userId : null},'Preserved',${entry.kind},${id},${id},${id},'[]',${JSON.stringify(entry.modules)}::jsonb,'{}','{"reach":"nobody","commands":false,"forwarding":false,"shares":[],"browser":false,"apps":false}',7,0,${entry.device ? JSON.stringify(entry.device) : null}::jsonb,${entry.revoked ? new Date() : null})`.execute(
       db,
     );
   }
@@ -233,7 +233,7 @@ it("refuses a team server's database before any migration or conversion touches 
   await sql`insert into deployments(id,singleton_key,active_host_instance_id,canonical_origin,lifecycle,deployment_shape) values(${deployment},'primary',${createId("hostInstance")},'https://team.invalid','active','{"kind":"team"}')`.execute(
     db,
   );
-  await sql`insert into runners(id,owner_kind,owner_user_id,name,kind,public_key_pem,public_key_fingerprint,enrollment_token_hash,capabilities,allowed_modules,module_descriptors,access_policy,access_policy_revision,connection_generation,max_concurrent_runs) values(${createId("runner")},'deployment',null,'Team','main','key','fp','token','[]','["agents"]','{}','{"reach":"nobody","commands":false,"forwarding":false,"shares":[]}',1,0,null)`.execute(
+  await sql`insert into runners(id,owner_kind,owner_user_id,name,kind,public_key_pem,public_key_fingerprint,enrollment_token_hash,capabilities,allowed_modules,module_descriptors,access_policy,access_policy_revision,connection_generation) values(${createId("runner")},'deployment',null,'Team','main','key','fp','token','[]','["agents"]','{}','{"reach":"nobody","commands":false,"forwarding":false,"shares":[]}',1,0)`.execute(
     db,
   );
   const before = await everyTable();

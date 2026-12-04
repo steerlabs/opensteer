@@ -441,6 +441,15 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
       const swap = (from: string | null | undefined, to: string | undefined) => {
         if (from && to) text = text.split(JSON.stringify(from)).join(JSON.stringify(to));
       };
+      // A new task's computer and engine: the Home's own, where a task needs only Tasks.
+      const placed = sample as {
+        readonly environmentId?: string;
+        readonly harnessInstanceId?: string;
+      };
+      if (placed.environmentId) {
+        swap(placed.environmentId, fixture.environmentId);
+        swap(placed.harnessInstanceId, fixture.harnessInstance.id);
+      }
       if (resource) {
         swap(resource.id, things[resource.kind]);
         for (const id of resource.ids ?? []) swap(id, things[resource.kind]);

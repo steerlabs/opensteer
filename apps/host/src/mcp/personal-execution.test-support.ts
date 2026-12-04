@@ -14,7 +14,7 @@ export function personalTestExecution(
   return new PersonalExecution({
     ownerId: fixture.userId,
     hostingComputerId: fixture.agentHome.computerId,
-    environmentId: fixture.environmentId,
+    homeEnvironmentId: fixture.environmentId,
     agentHome: fixture.agentHome,
     assertOwner: (ownerId) => requirePersonalOwner(store.database, ownerId),
   });

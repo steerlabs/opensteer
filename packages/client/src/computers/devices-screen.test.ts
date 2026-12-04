@@ -431,3 +431,33 @@ describe("the Cloud Computer row in Settings", () => {
     expect(cloudComputerEntryDetail("server")).toBe("Your Opensteer, always on in the cloud.");
   });
 });
+
+describe("temporary computers on the Devices screen", () => {
+  it("lists temporary computers with temporary: true and leaves permanent ones false", () => {
+    const temp = machine("Cloud box", {
+      allowedModules: ["agents", "shell"],
+      lifecycle: "temporary",
+      status: "online",
+    });
+    const perm = machine("Work Mac", {
+      allowedModules: ["agents", "shell"],
+      status: "online",
+    });
+    const view = devicesScreen({
+      machines: [home, perm, temp],
+      sessions: [],
+      hereId: null,
+      home: kindOf({}),
+      deploymentName: "Opensteer",
+      devicesAvailable: true,
+      now,
+    });
+    expect(view.devices.map(({ title, temporary }) => ({ title, temporary }))).toEqual([
+      { title: "Work Mac", temporary: false },
+      { title: "Cloud box", temporary: true },
+    ]);
+    expect(
+      deviceScreenRow(temp, { thisDevice: false, devicesAvailable: true, now }).temporary,
+    ).toBe(true);
+  });
+});

@@ -35,6 +35,7 @@ import {
   type HarnessInstanceId,
   type PendingRequest,
   type RequestId,
+  type ComputerFolder,
   type RequestResponse,
 } from "@opensteer/core";
 import {
@@ -68,17 +69,32 @@ import {
   type HarnessInstanceCatalog,
   type RunnerCommand,
   type RunnerOperationalReport,
+  type RunWorkspace,
 } from "@opensteer/protocol";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { delay } from "@opensteer/shared/delay";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getCurrentTest } from "vitest/suite";
+import {
+  AgentHomeManager,
+  awayInstructionsSource,
+  formatAgentInstructions,
+} from "../folders/agent-home.js";
 import { prepareHarnessProviderState } from "../harness/harness-provider-state.js";
 import { createHarnessRegistry } from "../harness/harness-registry.js";
 import { loadAgentSkillBundle } from "../skills/agent-skills.js";
-import { ExecutionContainment, executionScopeVariable } from "./execution-containment.js";
-import { RunnerRuntime, harnessProcessEnvironment, type RunnerMessageSink } from "./runtime.js";
+import {
+  ExecutionContainment,
+  executionScopeVariable,
+  startFirstToGoUnderMemoryPressure,
+} from "./execution-containment.js";
+import {
+  maxRunningRuns,
+  RunnerRuntime,
+  harnessProcessEnvironment,
+  type RunnerMessageSink,
+} from "./runtime.js";
 import { warmEngineKey, WarmEnginePool } from "./warm-engine-pool.js";
 import { providerContinuationIdentityProjector } from "@opensteer/runner-client";
 
@@ -702,8 +718,9 @@ describe("RunnerRuntime", () => {
         executable: "/opt/codex",
       });
       // The engine carries this Run's scope, by which the Runner finds and ends
-      // whatever it starts; nothing else wraps it.
-      expect(wrapped).toEqual({
+      // whatever it starts; on Linux it also starts first to go under memory
+      // pressure, and nothing else wraps it.
+      const marked = {
         args: ["app-server"],
         cwd: "/runner/runs/control/workspace",
         environment: {
@@ -712,7 +729,12 @@ describe("RunnerRuntime", () => {
           ),
         },
         executable: "/opt/codex",
-      });
+      };
+      expect(wrapped).toEqual(
+        process.platform === "linux" && existsSync("/bin/sh")
+          ? startFirstToGoUnderMemoryPressure(marked)
+          : marked,
+      );
       // The account's Runs may share one engine process.
       expect(context?.sharedEngine).toBeDefined();
       expect(context?.commandEnvironment[executionScopeVariable]).toBe(
@@ -736,7 +758,7 @@ describe("RunnerRuntime", () => {
       });
       const base = executeCommand(environmentId, "claude");
       const execute = { ...base, context: { ...base.context, personalContext } };
-      const agentHome = base.agentHome!.path;
+      const agentHome = homeFolder(base).path;
       const underHome = (value: string | undefined) =>
         value !== undefined && (value === agentHome || value.startsWith(`${agentHome}/`));
       try {
@@ -759,6 +781,77 @@ describe("RunnerRuntime", () => {
         }
       } finally {
         await runtime.close();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "works away from the Agent home computer in this Runner's workspace folder, with the Host's AGENTS.md and no Agent home (personal context: %s)",
+    async (personalContext) => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-runtime-away-")));
+      const runnerData = join(root, "runner-data");
+      await mkdir(runnerData);
+      const workspace = join(runnerData, "workspace");
+      const manager = new AgentHomeManager(createId("runner"), runnerData);
+      const prepared: Parameters<AgentHomeManager["prepare"]>[0][] = [];
+      const driver = new FakeHarnessDriver("claude");
+      const registry = new HarnessRegistry();
+      registry.registerDriver(driver);
+      const environmentId = createId("environment");
+      const runtime = configuredRuntime({
+        environmentId,
+        registry,
+        workspacePrepare: async (input) => {
+          prepared.push(input);
+          return manager.prepare(input);
+        },
+      });
+      const scans: unknown[] = [];
+      runtime.observeAgentHomeSkills(async (_generation, scan) => {
+        scans.push(scan);
+      });
+      const base = executeCommand(environmentId, "claude");
+      const execute = RunnerCommandSchema.parse({
+        ...base,
+        context: { ...base.context, personalContext },
+        workspace: { kind: "away", instructions: "THE_HOME_AGENTS_MD" },
+      }) as typeof base;
+      try {
+        await reconcile(registry, execute);
+        await runtime.handleCommand(execute, { send: async () => undefined });
+        await waitUntil(() => runtime.activeRunIds().length === 0);
+        const context = driver.context!;
+        expect(prepared).toEqual([
+          expect.objectContaining({ workspace: execute.workspace, personalContext }),
+        ]);
+        if (personalContext) {
+          // The same folder on every Run, so a native session keyed by it is found again: the
+          // Runner's own, owner-only, never the account home.
+          expect(context.workspacePath).toBe(workspace);
+          expect(context.writableRoots).toEqual([workspace]);
+          expect(context.instructions).toBe(
+            formatAgentInstructions(awayInstructionsSource, "THE_HOME_AGENTS_MD"),
+          );
+          if (process.platform !== "win32")
+            expect((await stat(workspace)).mode & 0o777).toBe(0o700);
+          // Nothing of the person's was written to it.
+          expect(await readdir(workspace)).toEqual([]);
+        } else {
+          expect(context.workspacePath).not.toBe(workspace);
+          expect(context.writableRoots).toEqual([context.workspacePath]);
+          expect(context.instructions).toBeUndefined();
+          // Its own temporary folder: the workspace folder is not even created.
+          await expect(stat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+        // Opensteer's own skills load on every computer; the person's Agent home is not here.
+        expect(context.skills?.skills.map((skill) => skill.fullName)).toContain("opensteer:tasks");
+        expect(scans).toEqual([]);
+        // Apps are published and run on the Home computer: no guide to this computer's shell.
+        expect(execute.context.agentTools.tools).toContain("app_publish");
+        expect(context.platformGuide).toBe(execute.context.agentTools.instructions);
+      } finally {
+        await runtime.close();
+        await rm(root, { force: true, recursive: true });
       }
     },
   );
@@ -903,7 +996,6 @@ describe("RunnerRuntime", () => {
       environmentId: createId("environment"),
       harnesses: registry,
       plugins: noPlugins,
-      maxConcurrentRuns: 1,
       dataDirectory: temporaryRoot,
       privateStateDirectory: join(temporaryRoot, "private"),
       projectContinuationIdentity,
@@ -1016,7 +1108,6 @@ describe("RunnerRuntime", () => {
       environmentId: createId("environment"),
       harnesses: registry,
       plugins: noPlugins,
-      maxConcurrentRuns: 1,
       dataDirectory: temporaryRoot,
       privateStateDirectory: join(temporaryRoot, "private"),
       projectContinuationIdentity,
@@ -1550,8 +1641,8 @@ describe("RunnerRuntime", () => {
     }
   });
 
-  it("refuses a Run beyond its limit of Runs at once with a reason the Home holds it by", async () => {
-    const driverKind = HarnessIdSchema.parse("run-limit-test");
+  it("starts Runs of other tasks beside running ones, and refuses only past the 1,000 the wire can report", async () => {
+    const driverKind = HarnessIdSchema.parse("run-count-test");
     const registry = new HarnessRegistry();
     registry.registerDriver({
       ...catalogDriver(driverKind),
@@ -1566,9 +1657,21 @@ describe("RunnerRuntime", () => {
       }),
     });
     const environmentId = createId("environment");
-    const runtime = configuredRuntime({ environmentId, maxConcurrentRuns: 1, registry });
+    const runtime = configuredRuntime({ environmentId, registry });
+    // One engine account for all of them: what is measured is the Runner's count, not accounts.
     const first = executeCommand(environmentId, driverKind);
-    const second = executeCommand(environmentId, driverKind);
+    const commands = Array.from({ length: maxRunningRuns + 1 }, (_, index) => {
+      if (index === 0) return first;
+      const next = executeCommand(environmentId, driverKind);
+      return {
+        ...next,
+        context: {
+          ...next.context,
+          harness: first.context.harness,
+          harnessInstanceId: first.context.harnessInstanceId,
+        },
+      };
+    });
     const messages: RunnerOperationalReport[] = [];
     const sink: RunnerMessageSink = {
       send: async (message) => {
@@ -1576,14 +1679,88 @@ describe("RunnerRuntime", () => {
       },
     };
     try {
-      await reconcile(registry, first, second);
-      await expect(runtime.handleCommand(first, sink)).resolves.toEqual({ status: "accepted" });
-      await waitUntil(() => hasEvent(messages, "run.started"));
-      // A second Run, in another task, waits for the first to end: the Home shows it waiting.
-      await expect(runtime.handleCommand(second, sink)).resolves.toMatchObject({
-        error: { code: "conflict", reason: "run-concurrency-limit", retryable: true },
+      await reconcile(registry, first);
+      // A second and a third Run, in other tasks, start while the first still runs: no count.
+      for (const command of commands.slice(0, 3)) {
+        await expect(runtime.handleCommand(command, sink)).resolves.toEqual({ status: "accepted" });
+      }
+      await waitUntil(() => eventCount(messages, "run.started") === 3);
+      for (const command of commands.slice(3, maxRunningRuns)) {
+        await expect(runtime.handleCommand(command, sink)).resolves.toEqual({ status: "accepted" });
+      }
+      // Past what a heartbeat can carry, a start is refused and offered again later; no hold.
+      const refused = await runtime.handleCommand(commands[maxRunningRuns]!, sink);
+      expect(refused).toMatchObject({
+        error: { code: "conflict", retryable: true },
         status: "rejected",
       });
+      expect(JSON.stringify(refused)).not.toContain("reason");
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it("counts ended Runs the Host has yet to acknowledge against the 1,000 the attach list can carry", async () => {
+    const driverKind = HarnessIdSchema.parse("run-count-settled-test");
+    const registry = new HarnessRegistry();
+    let completing = true;
+    registry.registerDriver({
+      ...catalogDriver(driverKind),
+      create: async ({ instanceId }) => ({
+        capabilities: fakeHarnessCapabilities,
+        accessModes: fakeHarnessAccessModes,
+        sources: fakeHarnessSources,
+        close: async () => undefined,
+        instanceId,
+        resumeSession: async () =>
+          completing ? new FakeHarnessSession() : new BlockingHarnessSession(),
+        startSession: async () =>
+          completing ? new FakeHarnessSession() : new BlockingHarnessSession(),
+      }),
+    });
+    const environmentId = createId("environment");
+    const runtime = configuredRuntime({ environmentId, registry });
+    const first = executeCommand(environmentId, driverKind);
+    const commands = Array.from({ length: maxRunningRuns + 1 }, (_, index) => {
+      if (index === 0) return first;
+      const next = executeCommand(environmentId, driverKind);
+      return {
+        ...next,
+        context: {
+          ...next.context,
+          harness: first.context.harness,
+          harnessInstanceId: first.context.harnessInstanceId,
+        },
+      };
+    });
+    const ended = 401;
+    const messages: RunnerOperationalReport[] = [];
+    // The Host never acknowledges: every ended Run is still owed on reconnect.
+    const sink: RunnerMessageSink = {
+      send: async (message) => {
+        messages.push(message);
+      },
+    };
+    try {
+      await reconcile(registry, first);
+      for (const command of commands.slice(0, ended)) {
+        await expect(runtime.handleCommand(command, sink)).resolves.toEqual({ status: "accepted" });
+      }
+      await waitUntil(() => eventCount(messages, "run.completed") === ended);
+      await waitUntil(
+        () => runtime.attachInventory().filter((entry) => entry.terminal).length === ended,
+      );
+      completing = false;
+      for (const command of commands.slice(ended, maxRunningRuns)) {
+        await expect(runtime.handleCommand(command, sink)).resolves.toEqual({ status: "accepted" });
+      }
+      // 599 running and 401 ended: one more would put 1,001 Runs on the next attach.
+      const refused = await runtime.handleCommand(commands[maxRunningRuns]!, sink);
+      expect(refused).toMatchObject({
+        error: { code: "conflict", retryable: true },
+        status: "rejected",
+      });
+      expect(runtime.attachInventory()).toHaveLength(maxRunningRuns);
     } finally {
       await runtime.close();
     }
@@ -3168,7 +3345,6 @@ describe("RunnerRuntime", () => {
     const environmentId = createId("environment");
     const runtime = configuredRuntime({
       environmentId,
-      maxConcurrentRuns: 2,
       privateStateDirectory: stateRoot,
       registry,
       workspacePrepare: async () => ({
@@ -3959,7 +4135,6 @@ describe("RunnerRuntime", () => {
       deploymentShape: testDeploymentShape,
       environmentId,
       harnesses: registry,
-      maxConcurrentRuns: 1,
       dataDirectory: dirname(testPrivateStateRoot),
       privateStateDirectory: testPrivateStateRoot,
       projectContinuationIdentity,
@@ -4042,7 +4217,6 @@ describe("RunnerRuntime", () => {
       environmentId,
       harnesses: registry,
       plugins: noPlugins,
-      maxConcurrentRuns: 1,
       dataDirectory: dirname(testPrivateStateRoot),
       privateStateDirectory: testPrivateStateRoot,
       containment,
@@ -4189,7 +4363,6 @@ describe("RunnerRuntime", () => {
       environmentId,
       harnesses: registry,
       plugins: noPlugins,
-      maxConcurrentRuns: 2,
       dataDirectory: dirname(testPrivateStateRoot),
       privateStateDirectory: testPrivateStateRoot,
       scriptExecutor: {
@@ -4318,7 +4491,6 @@ describe("RunnerRuntime", () => {
         deploymentShape: testDeploymentShape,
         environmentId,
         harnesses: registry,
-        maxConcurrentRuns: 2,
         dataDirectory: dirname(testPrivateStateRoot),
         privateStateDirectory: testPrivateStateRoot,
         projectContinuationIdentity,
@@ -4502,7 +4674,6 @@ describe("RunnerRuntime", () => {
         deploymentShape: testDeploymentShape,
         environmentId,
         harnesses: registry,
-        maxConcurrentRuns: 2,
         dataDirectory: dirname(testPrivateStateRoot),
         privateStateDirectory: testPrivateStateRoot,
         projectContinuationIdentity,
@@ -4618,7 +4789,6 @@ describe("RunnerRuntime", () => {
         deploymentShape: testDeploymentShape,
         environmentId,
         harnesses: registry,
-        maxConcurrentRuns: 2,
         dataDirectory: dirname(testPrivateStateRoot),
         privateStateDirectory: testPrivateStateRoot,
         projectContinuationIdentity,
@@ -4739,7 +4909,6 @@ describe("RunnerRuntime", () => {
         deploymentShape: testDeploymentShape,
         environmentId,
         harnesses: registry,
-        maxConcurrentRuns: 2,
         dataDirectory: dirname(testPrivateStateRoot),
         privateStateDirectory: testPrivateStateRoot,
         projectContinuationIdentity,
@@ -4859,7 +5028,6 @@ describe("RunnerRuntime", () => {
         deploymentShape: testDeploymentShape,
         environmentId,
         harnesses: registry,
-        maxConcurrentRuns: 2,
         dataDirectory: dirname(testPrivateStateRoot),
         privateStateDirectory: testPrivateStateRoot,
         projectContinuationIdentity,
@@ -5376,7 +5544,10 @@ describe("RunnerRuntime", () => {
           desired: [
             {
               activationId: heldActivationId,
-              agentHome: { computerId: createId("runner"), path: "/runner/home" },
+              workspace: {
+                kind: "agent-home",
+                folder: { computerId: createId("runner"), path: "/runner/home" },
+              },
               anchorThreadId: execute.context.threadId,
               capabilities: {
                 browserCdp: null,
@@ -5392,7 +5563,10 @@ describe("RunnerRuntime", () => {
             },
             {
               activationId: otherActivationId,
-              agentHome: { computerId: createId("runner"), path: "/runner/home" },
+              workspace: {
+                kind: "agent-home",
+                folder: { computerId: createId("runner"), path: "/runner/home" },
+              },
               anchorThreadId: createId("thread"),
               capabilities: {
                 browserCdp: null,
@@ -5469,7 +5643,6 @@ describe("RunnerRuntime", () => {
       deploymentShape: testDeploymentShape,
       environmentId,
       harnesses: registry,
-      maxConcurrentRuns: 1,
       dataDirectory: dirname(testPrivateStateRoot),
       privateStateDirectory: testPrivateStateRoot,
       projectContinuationIdentity,
@@ -5516,7 +5689,6 @@ describe("RunnerRuntime", () => {
       deploymentShape: testDeploymentShape,
       environmentId,
       harnesses: registry,
-      maxConcurrentRuns: 1,
       dataDirectory: dirname(testPrivateStateRoot),
       privateStateDirectory: testPrivateStateRoot,
       projectContinuationIdentity,
@@ -5536,7 +5708,7 @@ describe("RunnerRuntime", () => {
 
     expect(mounts).toBe(1);
     expect(driver.context?.instructions).toBe("Be precise.");
-    expect(command.agentHome.path).toBe("/runner/runs/control/workspace");
+    expect(homeFolder(command).path).toBe("/runner/runs/control/workspace");
     expect(driver.context?.environment.OPENSTEER_AGENT_WORKSPACE).toBe(
       "/runner/runs/test/workspace",
     );
@@ -5752,7 +5924,6 @@ describe("RunnerRuntime", () => {
       deploymentShape: testDeploymentShape,
       environmentId,
       harnesses: registry,
-      maxConcurrentRuns: 1,
       dataDirectory: dirname(stateRoot),
       privateStateDirectory: stateRoot,
       projectContinuationIdentity,
@@ -5810,7 +5981,6 @@ describe("RunnerRuntime", () => {
         skills: [],
       }),
       logger: { error: () => undefined, info: () => undefined },
-      maxConcurrentRuns: 1,
       dataDirectory: dirname(stateRoot),
       privateStateDirectory: stateRoot,
       projectContinuationIdentity,
@@ -5827,7 +5997,10 @@ describe("RunnerRuntime", () => {
       const base = executeCommand(environmentId, "claude");
       const command = {
         ...base,
-        agentHome: { ...base.agentHome!, path: workspacePath },
+        workspace: {
+          kind: "agent-home" as const,
+          folder: { ...homeFolder(base), path: workspacePath },
+        },
         context: { ...base.context, personalContext: false },
       };
       await reconcile(registry, command);
@@ -5890,7 +6063,6 @@ describe("RunnerRuntime", () => {
         error: () => undefined,
         info: (message) => void logged.push(message),
       },
-      maxConcurrentRuns: 1,
       dataDirectory: dirname(stateRoot),
       privateStateDirectory: stateRoot,
       projectContinuationIdentity,
@@ -5911,7 +6083,10 @@ describe("RunnerRuntime", () => {
     const sink: RunnerMessageSink = { send: async () => undefined };
     try {
       const command = executeCommand(environmentId);
-      command.agentHome.path = workspacePath;
+      command.workspace = {
+        kind: "agent-home",
+        folder: { ...homeFolder(command), path: workspacePath },
+      };
       if (disabled)
         command.context.plugins.skillPolicy = {
           revision: 1,
@@ -7667,7 +7842,6 @@ describe("harness process environment", () => {
       engineKilled: (scope) =>
         scope.endsWith(`.${killed.context.runId}-${killed.context.bindingGeneration}`),
       environmentId,
-      maxConcurrentRuns: 3,
       memoryKills: { claimKill: claims, mark: marks },
       registry,
     });
@@ -7784,7 +7958,6 @@ describe("harness process environment", () => {
     const runtime = configuredRuntime({
       environmentId,
       logger,
-      maxConcurrentRuns: 2,
       networkSecrets: secrets,
       registry,
     });
@@ -8637,13 +8810,22 @@ function steerCommand(
   });
 }
 
+/** The Agent home folder a command names; these commands work in Agent home. */
+function homeFolder(command: { readonly workspace: RunWorkspace }): ComputerFolder {
+  if (command.workspace.kind !== "agent-home") throw new Error("Not an Agent home command");
+  return command.workspace.folder;
+}
+
 function executeCommand(
   environmentId: ReturnType<typeof createId<"environment">>,
   driverKind = "test-driver",
   hostOrigin = "https://host.example",
 ): Extract<RunnerCommand, { type: "run.execute" }> {
   return RunnerCommandSchema.parse({
-    agentHome: { computerId: createId("runner"), path: "/runner/runs/control/workspace" },
+    workspace: {
+      kind: "agent-home",
+      folder: { computerId: createId("runner"), path: "/runner/runs/control/workspace" },
+    },
     commandId: createId("command"),
     context: {
       accessMode: "full-access",
@@ -8741,7 +8923,10 @@ function triggerCommand(
   const revisionId = createId("triggerRevision");
   const triggerId = createId("trigger");
   return RunnerCommandSchema.parse({
-    agentHome: { computerId: createId("runner"), path: "/runner/runs/control/workspace" },
+    workspace: {
+      kind: "agent-home",
+      folder: { computerId: createId("runner"), path: "/runner/runs/control/workspace" },
+    },
     commandId: createId("command"),
     context: {
       anchorThreadId,
@@ -9032,7 +9217,6 @@ function configuredRuntime(input: {
   readonly logger?: ConstructorParameters<typeof RunnerRuntime>[0]["logger"];
   readonly machineAccess?: ConstructorParameters<typeof RunnerRuntime>[0]["machineAccess"];
   readonly maxRunEvents?: number;
-  readonly maxConcurrentRuns?: number;
   readonly memoryKills?: ConstructorParameters<typeof RunnerRuntime>[0]["memoryKills"];
   readonly engineKilled?: ConstructorParameters<typeof RunnerRuntime>[0]["engineKilled"];
   readonly mode?: ConstructorParameters<typeof RunnerRuntime>[0]["mode"];
@@ -9059,7 +9243,6 @@ function configuredRuntime(input: {
       ...(input.containment ? { containment: input.containment } : {}),
       ...(input.logger ? { logger: input.logger } : {}),
       ...(input.machineAccess ? { machineAccess: input.machineAccess } : {}),
-      maxConcurrentRuns: input.maxConcurrentRuns ?? 1,
       ...(input.memoryKills ? { memoryKills: input.memoryKills } : {}),
       ...(input.engineKilled ? { engineKilled: input.engineKilled } : {}),
       ...(input.maxRunEvents === undefined ? {} : { maxRunEvents: input.maxRunEvents }),
@@ -9124,7 +9307,7 @@ function deferred<Value>(): {
 }
 import { mkdtempSync } from "node:fs";
 import { stat } from "node:fs/promises";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -9262,7 +9445,7 @@ it.each([false, true])(
     const base = executeCommand(environmentId, "claude");
     const command = {
       ...base,
-      agentHome: { ...base.agentHome!, path: agentHome },
+      workspace: { kind: "agent-home" as const, folder: { ...homeFolder(base), path: agentHome } },
       context: { ...base.context, personalContext },
     };
     const runtime = configuredRuntime({
@@ -10067,7 +10250,6 @@ it("seeds memory pass prompts on Agent home attach, preserves edits, and re-seed
     deploymentShape: testPersonalDeploymentShape,
     environmentId,
     harnesses: registry,
-    maxConcurrentRuns: 1,
     mode: "development",
     nativeFsHelperBinary: testNativeFsHelperBinary,
     nodeExecutable: process.execPath,

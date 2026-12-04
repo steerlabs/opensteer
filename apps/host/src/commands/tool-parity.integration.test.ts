@@ -259,8 +259,6 @@ async function setUpParity() {
       name: "Parity computer",
       token: host.hostingRunnerEnrollmentToken,
       modelSettings: true,
-      // Two callers' own Runs, three busy tasks', the Runs callers may not stop and those asking run at once.
-      maxConcurrentRuns: 24,
       // Its engine steers a running turn, so a waiting message can be steered into one.
       steers: true,
       browser: {

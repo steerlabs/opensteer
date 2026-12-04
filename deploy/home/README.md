@@ -90,6 +90,23 @@ else. The `opensteer-home` command on the path belongs to the Home in
 `/etc/opensteer-home`; a Home in another directory is operated with its own copy,
 `DIRECTORY/opensteer-home`, which never removes the default Home's command.
 
+## A Linux server as a computer of a Home
+
+A server can join an existing Home as one of its computers instead of hosting
+one; nothing in this directory is used for that. In the Home, open Settings →
+Devices → **Add a device** → Linux server, name it, and run the command it gives
+on the server, with Docker or without. The command carries a one-use enrollment
+token and starts a Runner that dials the Home (a Mac Home must have Remote
+access on). The server then runs tasks: the person picks it in the new task
+composer, and its **Run tasks** switch on its Devices page turns that off.
+Engines sign in on that server separately from the Home's.
+
+Check **Temporary** for a machine you will shut down; checking it after the
+command was created replaces the command. Its container runs with `--rm` and
+no volume, and the Home removes the computer 10 minutes after its Runner
+disconnects, as if the person removed it: its tasks cannot run again. Without it, the computer stays until the person
+removes it, and the Docker command keeps its identity in a named volume.
+
 ## Trying it on a private network
 
 ```bash
@@ -212,15 +229,17 @@ An Opensteer Cloud Computer's Home is different in two ways, both set by
   Channel Runtime a thirty-second (256 to 512 MiB), and the Runner what the
   machine has for it while the others are at their ordinary peaks and no
   plugin runs. The limits together are more than the machine. Should the
-  machine itself run out (a Run and the plugin engine both past their peaks
-  at once), the kernel takes the plugin engine first (it raises its own
-  `oom_score_adj` to 1000), then a Run, before the Host or PostgreSQL (each at
-  -500 in `compose.browser-pool.yaml`); inside the Host's own limit, too, it
-  takes the plugin engine first. No CPU limit exceeds the machine's CPU count:
-  the Runner may use every CPU, and the Host and PostgreSQL up to two each.
-  The Runner runs as many Runs at once as fit beside every ordinary peak at
-  1,536 MiB each, at least one, and the Host holds the next one back until one
-  ends. The `OPENSTEER_HOME_*` limit settings above do not apply to it.
+  machine itself run out (Runs and the plugin engine past their peaks at
+  once), the kernel takes the plugin engine or a Run first (each raises its
+  own `oom_score_adj` to 1000: every Run's process tree starts at it), before
+  the Host or PostgreSQL (each at -500 in `compose.yaml`, on every Linux
+  Home); inside the Host's own limit, too, it takes the plugin engine first.
+  No CPU limit exceeds the machine's CPU count: the Runner may use every CPU,
+  and the Host and PostgreSQL up to two each. Nothing counts Runs: the Runner
+  runs as many at once as are started, and a Run that outgrows the machine is
+  the one the kernel ends. The Runner's own Node process has a constant old
+  space of 768 MiB. The `OPENSTEER_HOME_*` limit settings above do not apply
+  to it.
 - **It reaches its pool host on two ports only.** The boot answer's
   `browserPoolNetwork` (the private subnet the pool hosts live in, and the
   agent and relay ports) is kept in `pool-network`, and `firewall.sh` allows
@@ -244,7 +263,9 @@ An Opensteer Cloud Computer's Home is different in two ways, both set by
 
 On Compute Engine's default `e2-medium` (2 vCPUs, 4 GiB; Linux reports 3,908
 MiB) that gives PostgreSQL 256 MiB, the Host 1,536 MiB, Caddy 64 MiB, Channel
-Runtime 256 MiB, and the Runner 2,450 MiB and both CPUs: one Run at a time.
+Runtime 256 MiB, and the Runner 2,450 MiB and both CPUs: room for one Run at
+its measured peak beside the others'; a second Run starts too, and if the two
+outgrow the machine, the kernel ends a Run.
 The ordinary peaks, measured on a scratch e2-medium on Nov 25 (cgroup v2,
 sampled every half second): the Host 324 MiB serving connected agents' browser
 and computer_use calls (the packaged Host 281 at rest, 97 more for a first
@@ -267,12 +288,13 @@ outside the containers, page cache included, which the kernel gives back
 under pressure. A Cloud Computer has no swap: on a two-vCPU shared-core
 machine a garbage collector that walks a heap partly on disk would make a Run
 crawl instead of failing plainly, and the Runner now has room for the measured
-peak. A Runner whose memory holds no second allowance beside its Runs (a 4
-GiB Cloud Computer's) keeps no warm engine beside its Run; otherwise, up to
-4 GiB it keeps one, to 8 GiB two, above that eight. That cap reads
-the memory the Runner runs under (its container's limit), so a self-hosted
-Home's Runner, limited to 8 GiB by default, now keeps two where it kept eight
-on a 16 GiB machine.
+peak. A Runner keeps idle warm engines between a task's Runs: up to 4 GiB
+one, to 8 GiB two, above that eight, each for at most 15 minutes. That cap
+reads the memory the Runner runs under (its container's limit), so a
+self-hosted Home's Runner, limited to 8 GiB by default, keeps two. On Linux,
+when a Run starts with less than 1,536 MiB available to the Runner, its idle
+warm engines are retired, oldest first, until that much is free or none is
+left.
 
 CPU limits are ceilings, not shares: they add up to more than the machine's
 CPUs, and a service may use up to its ceiling only while the others leave the

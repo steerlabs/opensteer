@@ -283,7 +283,6 @@ function targetFor(home: FixtureHome): DesktopLocalRunnerTarget {
     deploymentShape: { kind: "personal" },
     hostUrl: home.origin,
     key: `${deploymentId}:1`,
-    mayRunAgents: true,
   };
 }
 
@@ -494,7 +493,7 @@ async function run(): Promise<void> {
   // then hand the Runner its enrollment.
   const connectTo = async (target: DesktopLocalRunnerTarget) => {
     const before = children.length;
-    const device = { deploymentId: target.deploymentId, runAgents: true, runnerName: "Studio Mac" };
+    const device = { deploymentId: target.deploymentId, runnerName: "Studio Mac" };
     await service.setUpDevice(device);
     let refused: unknown;
     const started = service.start({

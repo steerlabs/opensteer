@@ -73,7 +73,7 @@ export async function aiAccountDiscovery(options: {
       };
     }),
     ...(nextCursor ? { nextCursor } : {}),
-    ...(parent
+    ...(parent && (!options.environmentId || options.environmentId === parent.environmentId)
       ? {
           delegationDefault: {
             aiAccountId: parent.harnessInstanceId,

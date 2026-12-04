@@ -910,9 +910,7 @@ function runnerController() {
     available: true,
     computerName: "Studio Mac",
     deploymentId,
-    mayRunAgents: true,
     platform: "macos" as const,
-    runAgents: false,
     runner: {
       detail: "This Mac is not in this Deployment.",
       enrolled: false,
@@ -920,7 +918,7 @@ function runnerController() {
       runnerId: null,
       state: "disabled" as const,
     },
-    schemaVersion: 4 as const,
+    schemaVersion: 5 as const,
   });
   return {
     prepareDeviceSetup: vi.fn(async () => ({

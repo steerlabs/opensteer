@@ -1,5 +1,5 @@
 import { personTaskReader } from "@opensteer/database";
-import { DeviceIdSchema } from "@opensteer/core";
+import { DeviceIdSchema, OpensteerError } from "@opensteer/core";
 import { sql } from "kysely";
 import {
   createId,
@@ -38,6 +38,7 @@ import {
 import { expect, vi } from "vitest";
 import { MemoryPassService, memoryPassWaitingReason } from "./memory-pass-service.js";
 import { memoryPassScript } from "./memory-pass-script.js";
+import { agentInstructionsUnusable } from "../threads/agent-home-files.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { lastService, serveMcp } from "../mcp/connection-caller.test-support.js";
 const computerZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -679,6 +680,40 @@ describeStore("managed memory passes", (it) => {
     expect((await role(f, base.userId)).trigger.status).toBe("active");
     expect(s.instance.settled).toBe(true);
     expect(timers.size).toBe(0);
+    await s.instance.close();
+  });
+  it("waits, without a retry timer, on an AGENTS.md a Run on the Home would refuse", async ({
+    storeFixture: f,
+  }) => {
+    const base = await fixture(f, "unusable", { light: false });
+    const timers = new Set<number>();
+    const clock = {
+      now: () => Date.now(),
+      schedule(_run: () => void, milliseconds: number) {
+        timers.add(milliseconds);
+        return () => timers.delete(milliseconds);
+      },
+    };
+    const s = service(f, { clock });
+    s.preview.mockRejectedValueOnce(
+      new OpensteerError({
+        code: "bad_request",
+        reason: agentInstructionsUnusable,
+        message: "Agent home instructions file is too large",
+      }),
+    );
+    s.instance.wake();
+    await s.instance.idle();
+    expect(
+      await f.triggers.listForOwner({ reader: personTaskReader, ownerId: base.userId }),
+    ).toEqual([]);
+    expect(s.onError).toHaveBeenCalledTimes(1);
+    // Asking again does not fix the file: the next Runner registration or finished Run asks.
+    expect(timers.size).toBe(0);
+    expect(s.instance.settled).toBe(false);
+    s.instance.wake();
+    await s.instance.idle();
+    expect(s.instance.settled).toBe(true);
     await s.instance.close();
   });
   it("creates both identities paused, with one reason, when memory is off", async ({

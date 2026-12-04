@@ -12,7 +12,7 @@ import {
   enrollTestRunner,
   type StoreFixture,
 } from "./store.integration.test-support.js";
-import { personalReachableGrant } from "./runner-store.js";
+import { personalComputerGrant } from "./runner-store.js";
 import { listEligibleBrowserRunners, readBrowserHomeResourcePage } from "./browser-home-store.js";
 
 async function computer(
@@ -33,7 +33,7 @@ async function computer(
     ...(options.managed ? { ownerUserId: ownerId } : {}),
     name: runnerId,
     tokenSuffix: runnerId,
-    allowedModules: personalReachableGrant,
+    allowedModules: personalComputerGrant,
     modules: browser
       ? { browser: { runtimeId: runnerId, wireVersion: 2 } }
       : { integrations: { platform: "android", protocolVersion: 4 } },

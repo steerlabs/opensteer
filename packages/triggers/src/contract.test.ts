@@ -17,7 +17,7 @@ describe("Automation skill and script guide", () => {
       resolve(repositoryRoot, "apps/runner/agent-skills/skills/automations/references/scripts.md"),
       "utf8",
     );
-    expect(skill).toContain("Write a normal file in Agent home");
+    expect(skill).toContain("Write a normal file in the folder you work in");
     expect(skill).toContain("run it in your shell to test it like any file");
     expect(skill).toContain("To change it, edit the file, test it, and register the updated text");
     expect(skill).not.toContain("wrapper");

@@ -721,9 +721,7 @@ describe("a desktop that is its own computer in another Mac's Opensteer", () => 
       available: true,
       computerName: "Studio Mac",
       deploymentId,
-      mayRunAgents: false,
       platform: "macos",
-      runAgents: false,
       runner: {
         detail: "Running.",
         enrolled: true,
@@ -731,7 +729,7 @@ describe("a desktop that is its own computer in another Mac's Opensteer", () => 
         runnerId: studio,
         state: "running",
       },
-      schemaVersion: 4,
+      schemaVersion: 5,
     };
     const statusAnswered = deferred<void>();
     let deliver: ((command: DesktopPersonalTabCommand) => void) | null = null;

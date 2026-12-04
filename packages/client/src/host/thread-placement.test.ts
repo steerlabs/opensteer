@@ -436,6 +436,46 @@ describe("Thread placement", () => {
       /Main cannot start this Thread/,
     );
   });
+
+  it("marks environments with can.executeTasks=false as unavailable and scopes defaultThreadPlacement to a chosen environment", () => {
+    const environments: EnvironmentSummary[] = [
+      environment("environment-main", "main", "Hosted Runner", [
+        { driverKind: "codex", readiness: "runtime-check" },
+      ]),
+      {
+        ...environment("environment-local", "local", "Alex’s Mac", [
+          { driverKind: "codex", readiness: "runtime-check" },
+        ]),
+        can: { executeTasks: false },
+      },
+    ];
+    const placements = threadPlacementOptions(environments, harnesses);
+    expect(placements.find((option) => option.environmentId === "environment-local")).toMatchObject(
+      {
+        availability: "disabled",
+        available: false,
+        detail: "Tasks are turned off on this computer",
+      },
+    );
+    expect(
+      defaultThreadPlacement(environments, harnesses, null, "environment-local"),
+    ).toBeUndefined();
+
+    const enabledLocal = environment("environment-local", "local", "Alex’s Mac", [
+      { driverKind: "codex", readiness: "runtime-check" },
+    ]);
+    expect(
+      defaultThreadPlacement(
+        [environments[0]!, enabledLocal],
+        harnesses,
+        null,
+        "environment-local",
+      ),
+    ).toMatchObject({
+      environmentId: "environment-local",
+      harnessInstanceId: "hin_00000000-0000-4000-8000-000000000003",
+    });
+  });
 });
 
 function environment(

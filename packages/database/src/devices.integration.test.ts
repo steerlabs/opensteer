@@ -19,7 +19,7 @@ import { seedPersonalFixture } from "./personal-fixture.test-support.js";
 import { OpensteerStore } from "./store.js";
 import type { DatabaseSchema } from "./schema.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
-import { personalReachableGrant } from "./runner-store.js";
+import { personalComputerGrant } from "./runner-store.js";
 import { commitPersonalMutation, installPersonalMutationHooks } from "./personal-mutation.js";
 import { readMachineResourceKeys } from "./device-inventory-store.js";
 
@@ -70,7 +70,7 @@ function identity() {
 async function enrollment(access?: DeviceInitialAccess, prepared = identity(), pin = true) {
   const id = `ren_${randomUUID()}`;
   const request = {
-    allowedModules: personalReachableGrant,
+    allowedModules: personalComputerGrant,
     createdBy: fixture.userId,
     expiresAt: new Date(Date.now() + 600_000),
     id,
@@ -178,18 +178,19 @@ it("preserves false switches in old-shaped updates and fingerprints stale retry 
   expect(first).toMatchObject({
     outcome: "updated",
     revision: 2,
-    changed: { shell: true, browser: false, apps: false },
+    changed: { shell: true, browser: false, apps: false, agents: false },
   });
   expect(deviceAccess((await policy(target.runnerId)).accessPolicy)).toEqual({
     browser: false,
     apps: false,
     files: true,
+    agents: true,
   });
   expect(await store.updateMachineAccessPolicy(request)).toMatchObject({
     outcome: "updated",
     revision: 2,
     replayed: true,
-    changed: { shell: false, browser: false, apps: false },
+    changed: { shell: false, browser: false, apps: false, agents: false },
   });
   expect(
     await store.updateMachineAccessPolicy({
@@ -224,6 +225,7 @@ it("applies initial access only on first redemption and conflicts when replayed 
     browser: true,
     apps: false,
     files: false,
+    agents: true,
   });
   await expect(
     store.createRunnerEnrollment({
@@ -231,6 +233,30 @@ it("applies initial access only on first redemption and conflicts when replayed 
       initialAccess: { browser: true, apps: true, files: true },
     }),
   ).rejects.toMatchObject({ code: "conflict" });
+});
+
+it("stores a computer's Agents switch at enrollment and keeps it across old-shaped updates", async () => {
+  const target = await device({ browser: true, apps: true, files: true, agents: false });
+  expect(deviceAccess((await policy(target.runnerId)).accessPolicy).agents).toBe(false);
+  const kept = await store.updateMachineAccessPolicy({
+    allowDeployment: true,
+    ownerId: fixture.userId,
+    runnerId: target.runnerId,
+    expectedRevision: 1,
+    // A policy written without the switch keeps it as stored.
+    policy: { ...machineAccessPolicyDefault, reach: "owner", commands: true },
+  });
+  expect(kept).toMatchObject({ outcome: "updated", changed: { agents: false } });
+  expect(deviceAccess((await policy(target.runnerId)).accessPolicy).agents).toBe(false);
+  const on = await store.updateMachineAccessPolicy({
+    allowDeployment: true,
+    ownerId: fixture.userId,
+    runnerId: target.runnerId,
+    expectedRevision: 2,
+    policy: { ...machineAccessPolicyDefault, reach: "owner", commands: true, agents: true },
+  });
+  expect(on).toMatchObject({ outcome: "updated", changed: { agents: true } });
+  expect(deviceAccess((await policy(target.runnerId)).accessPolicy).agents).toBe(true);
 });
 
 it("retains usable shell defaults when Files starts off and its master switch turns on", async () => {
@@ -532,6 +558,10 @@ it("keeps Home Browser fixed while allowing its Apps switch to change", async ()
   await expect(store.updateMachineAccessPolicy(input)).rejects.toMatchObject({
     code: "bad_request",
   });
+  // Tasks always run on the Home's own computer.
+  await expect(
+    store.updateMachineAccessPolicy({ ...input, policy: { ...home.accessPolicy, agents: false } }),
+  ).rejects.toMatchObject({ code: "bad_request", message: "Tasks can always run on your Home." });
   await expect(
     store.updateMachineAccessPolicy({ ...input, policy: { ...home.accessPolicy, apps: false } }),
   ).resolves.toMatchObject({ outcome: "updated" });

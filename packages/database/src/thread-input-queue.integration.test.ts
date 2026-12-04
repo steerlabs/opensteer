@@ -305,8 +305,6 @@ integration.sequential("thread input queue promotion", () => {
                 ],
               },
             ],
-
-            maxConcurrentRuns: 4,
           },
         },
       };

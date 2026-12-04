@@ -2,6 +2,7 @@ import {
   deviceAccessRows,
   deviceAsleepDetail,
   deviceRemovalProfiles,
+  deviceTemporaryDetail,
   deviceWords,
   homeKeptWords,
   isHomeDevice,
@@ -10,7 +11,7 @@ import {
 } from "@opensteer/client/computers";
 import type { MachineAccessReach, MachineSummary } from "@opensteer/protocol";
 
-export { deviceAsleepDetail, isHomeDevice as isHome };
+export { deviceAsleepDetail, deviceTemporaryDetail, isHomeDevice as isHome };
 export type { DeviceCapability as DeviceSwitchKey };
 
 export interface DeviceSwitchRow {
@@ -37,9 +38,13 @@ const copy: Readonly<
     title: deviceWords("devices.switch.files"),
     detail: deviceWords("devices.switch.filesDetail"),
   },
+  agents: {
+    title: deviceWords("devices.switch.agents"),
+    detail: deviceWords("devices.switch.agentsDetail"),
+  },
 };
 
-export const homeFixed = "Always on. Tasks run here.";
+export const homeFixed = "Always on. Opensteer lives on this computer.";
 
 export function deviceSwitches(
   machine: MachineSummary,

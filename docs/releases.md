@@ -11,9 +11,10 @@ plugin migrations. Desktop Start fresh renames personal data aside and creates a
 identity. Phones then pair again, and the old Account/Connect entry remains removable. Test reset
 only in disposable fixtures or a VM.
 
-The Personal Host and apps update together at Personal API version 66. Version 65 carried full
+The Personal Host and apps update together at Personal API version 67. Version 65 carried full
 inline transcript messages with 1 MiB detail snapshots; version 66 removed every team declaration
-from the wire, and both require an update for clients on an earlier version. Agent-enabled
+from the wire; version 67 runs tasks on every computer. Each requires an update for clients on an
+earlier version. Agent-enabled
 Runners update alongside the Host and negotiate `run-events-v2` separately.
 
 ## Chats are connected agents (Personal API 66)

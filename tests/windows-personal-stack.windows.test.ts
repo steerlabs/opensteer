@@ -319,7 +319,6 @@ function startRunner(stack: Stack, log: string, enrollmentToken: string | null):
         OPENSTEER_RUNNER_NAME: "Windows acceptance",
         OPENSTEER_RUNNER_DATA_DIR: join(stack.root, "runner"),
         OPENSTEER_RUNNER_MODULES: "agents",
-        OPENSTEER_MAX_CONCURRENT_RUNS: "2",
         OPENSTEER_NATIVE_FS_HELPER: nativeFsHelper,
         ...(enrollmentToken ? { OPENSTEER_RUNNER_ENROLLMENT_TOKEN: enrollmentToken } : {}),
       }),

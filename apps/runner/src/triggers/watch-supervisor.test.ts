@@ -117,7 +117,10 @@ describe("WatchSupervisor", () => {
       desired: desired
         ? [
             {
-              agentHome: { computerId: createId("runner"), path: workspace },
+              workspace: {
+                kind: "agent-home",
+                folder: { computerId: createId("runner"), path: workspace },
+              },
               activationId,
               anchorThreadId,
               capabilities: {
@@ -331,7 +334,10 @@ describe("WatchSupervisor", () => {
           desired: [
             {
               activationId,
-              agentHome: { computerId: createId("runner"), path: workspace },
+              workspace: {
+                kind: "agent-home",
+                folder: { computerId: createId("runner"), path: workspace },
+              },
               anchorThreadId,
               capabilities: {
                 browserCdp: null,
@@ -728,7 +734,10 @@ setInterval(() => {
       correlationId: CorrelationIdSchema.parse(`watch-w3:${crypto.randomUUID()}`),
       desired: [
         {
-          agentHome: { computerId: createId("runner"), path: workspace },
+          workspace: {
+            kind: "agent-home",
+            folder: { computerId: createId("runner"), path: workspace },
+          },
           activationId,
           anchorThreadId,
           capabilities: {
@@ -863,7 +872,10 @@ async function watchHarness(
     correlationId: CorrelationIdSchema.parse(`watch-harness:${crypto.randomUUID()}`),
     desired: [
       {
-        agentHome: { computerId: createId("runner"), path: workspace },
+        workspace: {
+          kind: "agent-home",
+          folder: { computerId: createId("runner"), path: workspace },
+        },
         activationId,
         anchorThreadId,
         capabilities: {

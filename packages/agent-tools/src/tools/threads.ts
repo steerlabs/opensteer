@@ -1,6 +1,7 @@
 import { defineAgentTool } from "../registry.js";
 import {
   AssignmentIdSchema,
+  DeviceIdSchema,
   ExecutionNodeIdSchema,
   DelegationModelChoiceSchema,
   HarnessInstanceIdSchema,
@@ -130,6 +131,9 @@ export const opensteer_task_delegate = defineAgentTool({
     .strictObject({
       mode: z.enum(["async", "wait"]).default("async"),
       timeoutMs: ThreadWaitTimeoutSchema,
+      computerId: DeviceIdSchema.optional().describe(
+        "Computer to run on, from computer_list; omitted: this task's computer.",
+      ),
       aiAccountId: HarnessInstanceIdSchema.optional().describe(
         "New task AI account from opensteer_ai_account_list.",
       ),
@@ -161,7 +165,7 @@ export const opensteer_task_delegate = defineAgentTool({
       ),
     })
     .superRefine((input, context) => {
-      if (input.taskId && (input.aiAccountId || input.model || input.folder)) {
+      if (input.taskId && (input.aiAccountId || input.model || input.computerId || input.folder)) {
         context.addIssue({
           code: "custom",
           message: "An existing task keeps its execution selection and folder",

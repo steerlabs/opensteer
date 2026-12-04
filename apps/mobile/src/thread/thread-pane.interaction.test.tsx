@@ -6913,6 +6913,26 @@ it("hides the composer and shows the ended notice on the phone when the task's c
   }
 });
 
+it("says on the phone that a task whose computer was removed can't run again, instead of its composer", async () => {
+  const snap = snapshotFor({ entries: [], run: null, threadId: workId });
+  const environmentId = snap.threads.find(({ id }) => id === workId)?.environmentId;
+  const host = fakeHost({
+    ...snap,
+    environments: [
+      ...snap.environments.filter(({ id }) => id !== environmentId),
+      // Another place the person still has, so the places are known.
+      ...(snap.environments.some(({ id }) => id !== environmentId)
+        ? []
+        : [{ ...snap.environments[0]!, id: "env_still_here" }]),
+    ],
+  });
+  const { container } = await mount(host, workId);
+  expect(container.querySelector('[aria-label="Send message"]')).toBeNull();
+  expect(text(container)).toContain(
+    "This task’s computer was removed, so this task can’t run again.",
+  );
+});
+
 it("reserves pillRowClearance above the transcript only while the connection is interrupted", async () => {
   const connected = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
   await mount(connected, workId);

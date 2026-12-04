@@ -195,6 +195,48 @@ it("retains new shell defaults underneath an initially off Files switch", async 
   }
 });
 
+it("projects lifecycle: temporary on ephemeral local enrollments before and after connect", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  try {
+    const temporary = await client.dispatch({
+      type: "runner.enrollment.createLocal",
+      name: "Cloud box",
+      allowedModules: ["agents", "shell"],
+      ephemeral: true,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    const permanent = await client.dispatch({
+      type: "runner.enrollment.createLocal",
+      name: "Permanent box",
+      allowedModules: ["agents", "shell"],
+      idempotencyKey: crypto.randomUUID(),
+    });
+    if (
+      temporary.type !== "runner.enrollment.createLocal" ||
+      permanent.type !== "runner.enrollment.createLocal"
+    )
+      throw new Error("Expected enrollments");
+
+    expect(
+      client.getSnapshot().machines.find(({ id }) => id === temporary.enrollmentId)?.lifecycle,
+    ).toBe("temporary");
+    expect(
+      client.getSnapshot().machines.find(({ id }) => id === permanent.enrollmentId)?.lifecycle,
+    ).toBeUndefined();
+
+    const tempRunnerId = client.connectLocalRunner(temporary.token);
+    const permRunnerId = client.connectLocalRunner(permanent.token);
+    expect(client.getSnapshot().machines.find(({ id }) => id === tempRunnerId)?.lifecycle).toBe(
+      "temporary",
+    );
+    expect(
+      client.getSnapshot().machines.find(({ id }) => id === permRunnerId)?.lifecycle,
+    ).toBeUndefined();
+  } finally {
+    client.dispose();
+  }
+});
+
 it("cancels pending device Requests atomically with removal as resource-deleted", async () => {
   const client = new MockHostClient({ latencyMs: 0, devices: "seeded" });
   try {
@@ -266,7 +308,10 @@ it("applies a retried setup's choices to a device an earlier enrollment already 
     });
     const joined = client.getSnapshot().machines.find((entry) => entry.id === machine.id)!.access!;
     const chosen = { browser: false, apps: true, files: false };
-    await expect(applyDeviceAccess(client, machine.id, chosen)).resolves.toEqual(chosen);
+    await expect(applyDeviceAccess(client, machine.id, chosen)).resolves.toEqual({
+      ...chosen,
+      agents: true,
+    });
     const applied = client.getSnapshot().machines.find((entry) => entry.id === machine.id)!.access!;
     expect(applied.policy).toEqual({ ...joined.policy, browser: false, reach: "nobody" });
     await applyDeviceAccess(client, machine.id, chosen);
@@ -577,6 +622,49 @@ it("settles an iPhone screen Request against that Device without changing its Ma
       ]),
     );
     expect(client.getSnapshot().machines.find(({ id }) => id === mac.id)).toEqual(mac);
+  } finally {
+    client.dispose();
+  }
+});
+
+it("updates can.executeTasks when Run tasks is toggled on a connected computer and keeps Home fixed", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  try {
+    const macBook = client
+      .getSnapshot()
+      .machines.find((entry) => entry.name === "Alex's MacBook Pro")!;
+    const macBookEnv = () =>
+      client.getSnapshot().environments.find((env) => env.runnerId === macBook.id)!;
+    expect(macBook.capabilities?.agents).toMatchObject({
+      configurable: true,
+      enabled: true,
+      supported: true,
+    });
+    expect(macBookEnv().can.executeTasks).toBe(true);
+
+    await client.updateMachineAccess({
+      deviceId: macBook.id,
+      expectedRevision: macBook.access!.revision,
+      policy: { ...macBook.access!.policy, agents: false },
+    });
+    expect(macBookEnv().can.executeTasks).toBe(false);
+    expect(
+      client.getSnapshot().machines.find(({ id }) => id === macBook.id)?.capabilities?.agents,
+    ).toMatchObject({ enabled: false, state: "disabled" });
+
+    const home = client.getSnapshot().machines.find((entry) => entry.kind === "home")!;
+    expect(home.capabilities?.agents).toMatchObject({
+      configurable: false,
+      enabled: true,
+      supported: true,
+    });
+    await expect(
+      client.updateMachineAccess({
+        deviceId: home.id,
+        expectedRevision: home.access!.revision,
+        policy: { ...home.access!.policy, agents: false },
+      }),
+    ).rejects.toThrow("Tasks can always run on your Home.");
   } finally {
     client.dispose();
   }

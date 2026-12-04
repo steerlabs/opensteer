@@ -10,7 +10,7 @@ import {
   type MachineAccessUpdateOutcome,
 } from "../host/client.js";
 
-export type DeviceSwitchName = "browser" | "apps" | "files";
+export type DeviceSwitchName = "browser" | "apps" | "files" | "agents";
 
 export function withDeviceSwitch(
   policy: MachineAccessPolicy,
@@ -87,10 +87,12 @@ export async function applyDeviceAccess(
       .machines.find((machine) => machine.id === machineId)?.access;
     if (!access) throw new Error("This device’s access couldn’t be confirmed. Try again.");
     const current = deviceAccess(access.policy);
+    const wantedAgents = wanted.agents ?? current.agents;
     if (
       current.browser === wanted.browser &&
       current.apps === wanted.apps &&
-      current.files === wanted.files
+      current.files === wanted.files &&
+      current.agents === wantedAgents
     )
       return current;
     const result = await client.updateMachineAccess({
@@ -100,6 +102,7 @@ export async function applyDeviceAccess(
         ...withDeviceSwitch(access.policy, "files", wanted.files),
         browser: wanted.browser,
         apps: wanted.apps,
+        ...(wanted.agents === undefined ? {} : { agents: wanted.agents }),
       },
     });
     if (result.outcome === "updated") {

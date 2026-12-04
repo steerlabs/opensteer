@@ -1,7 +1,7 @@
 # Automation controls
 
 - `opensteer_automation_list` accepts optional `systemRole` and `limit`. `opensteer_automation_read` needs `automationId` and returns current automation state, its current Revision, and recent Occurrences.
-- `opensteer_automation_create` needs `name`, `script` (`{ text, interpreter? }`), and `source`, and takes `taskId` for its task; omitting it inside a Run uses this task. Write and test the script file in Agent home first, then register its text.
+- `opensteer_automation_create` needs `name`, `script` (`{ text, interpreter? }`), and `source`, and takes `taskId` for its task; omitting it inside a Run uses this task. Write and test the script file in the folder you work in first, then register its text.
 - `opensteer_automation_update` needs `automationId`, a fresh `expectedRevisionId` from `opensteer_automation_read`, and at least one changed `name`, `script`, or `source`. To change the script, edit the file, test it, and register the updated text.
 - `opensteer_automation_control` needs `automationId` and an `action`: `pause`, `resume` or `archive`; `reschedule` with a future `nextFireAt`, which moves only the next unclaimed run of an active cron schedule, leaving queued and running work untouched; `run_now` for a non-archived schedule or webhook, with optional `payload`; `cancel_pending` with optional `occurrenceId`, where omitting it cancels every pending Occurrence. Watches run continuously and cannot create manual Occurrences.
 - Choose the task: reminders stay in the asking task; `ownTask: true` gives an ongoing monitor its own linked task. For a new listed task per run, call `opensteer_task_create` from the script.

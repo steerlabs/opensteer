@@ -79,7 +79,6 @@ export async function connectComputerAppMachine(
             agents: {
               environmentIds: [options.personalMain.environmentId],
               harnessDrivers: [],
-              maxConcurrentRuns: 1,
             },
           }
         : {}),

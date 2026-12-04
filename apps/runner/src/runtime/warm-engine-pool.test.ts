@@ -1,76 +1,172 @@
-import { expect, it } from "vitest";
-import { runnerMemoryBytes, WarmEnginePool, warmEngineIdleCap } from "./warm-engine-pool.js";
+import { expect, it, vi } from "vitest";
+import { MachineFactsSampler } from "../machine-facts.js";
+import {
+  runMemoryAllowanceBytes,
+  runnerAvailableMemoryBytes,
+  runnerMemoryBytes,
+  WarmEnginePool,
+  warmEngineIdleCap,
+} from "./warm-engine-pool.js";
 
 const mib = 1024 ** 2;
 const gib = 1024 ** 3;
 
 it("keeps one or two idle engines on an 8 GB computer or smaller", () => {
-  expect([4, 8, 16, 32].map((size) => warmEngineIdleCap(size * gib))).toEqual([1, 2, 8, 8]);
+  expect([1, 4, 8, 16, 32].map((size) => warmEngineIdleCap(size * gib))).toEqual([1, 1, 2, 8, 8]);
 });
 
 it("sizes the warm cap from the memory limit the Runner runs under, not the whole machine's", () => {
   // A Cloud Computer's Runner: a 16 GiB machine, a container limited to 1280 MiB.
-  expect(runnerMemoryBytes(1280 * 1024 ** 2, 16 * gib)).toBe(1280 * 1024 ** 2);
-  // Its limit, not the machine's, decides: under 2 GiB it keeps none (review S7).
-  expect(warmEngineIdleCap(runnerMemoryBytes(1280 * 1024 ** 2, 16 * gib))).toBe(0);
+  expect(runnerMemoryBytes(1280 * mib, 16 * gib)).toBe(1280 * mib);
+  expect(warmEngineIdleCap(runnerMemoryBytes(1280 * mib, 16 * gib))).toBe(1);
   // A self-hosted Home's Runner, limited to its default 8 GiB, keeps two (it kept eight when the
   // cap read a 16 GiB machine).
+  expect(runnerMemoryBytes(8 * gib, 16 * gib)).toBe(8 * gib);
   expect(warmEngineIdleCap(runnerMemoryBytes(8 * gib, 16 * gib))).toBe(2);
   // No limit (0), or one larger than the machine: the machine's memory.
   expect(runnerMemoryBytes(0, 16 * gib)).toBe(16 * gib);
   expect(runnerMemoryBytes(undefined, 16 * gib)).toBe(16 * gib);
   expect(runnerMemoryBytes(2 ** 64, 16 * gib)).toBe(16 * gib);
   expect(warmEngineIdleCap(runnerMemoryBytes(0, 16 * gib))).toBe(8);
+  // A limit above the computer (a Mac's constrainedMemory) is no limit either.
+  expect(runnerMemoryBytes(2 ** 62, 16 * gib)).toBe(16 * gib);
 });
 
-it("keeps no warm engine when the Runner has less than 2 GiB (review S7)", async () => {
-  // A Cloud Computer's e2-medium gives its Runner about 1.1 to 1.3 GiB, with no swap: a warm
-  // engine beside the one Run would invite an out-of-memory kill.
-  expect([1, 1.25, 1.99].map((size) => warmEngineIdleCap(size * gib))).toEqual([0, 0, 0]);
-  // At 2 GiB one Run and one warm engine need more than the Runner has (one allowance each).
-  expect(warmEngineIdleCap(2 * gib)).toBe(0);
-  const retired: unknown[] = [];
+/** A pool of `threads` idle engines put one after another, and what it retires. */
+async function poolWith(
+  threads: readonly string[],
+  available: (retired: readonly string[]) => number | undefined,
+) {
+  const retired: string[] = [];
   const pool = new WarmEnginePool({
-    maxIdle: warmEngineIdleCap(1.25 * gib),
-    retire: async (engine) => void retired.push(engine),
+    availableMemory: () => available(retired),
+    maxIdle: 8,
+    retire: async (engine) => void retired.push(engine.threadId),
   });
-  const engine = { threadId: "thr_1" } as never;
-  await pool.put(engine);
-  expect(retired).toEqual([engine]);
-  expect(await pool.take("thr_1" as never)).toBeUndefined();
+  // Distinct ages, so the oldest is the first put.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    for (const [index, threadId] of threads.entries()) {
+      vi.setSystemTime(index * 1_000);
+      await pool.put({ threadId } as never);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+  return { pool, retired };
+}
+
+it("retires idle engines oldest first as a Run starts while less than one Run's allowance is available", async () => {
+  expect(runMemoryAllowanceBytes).toBe(1536 * mib);
+  // The machine starts 1 GiB short of the allowance; each retired engine gives back 700 MiB.
+  const { pool, retired } = await poolWith(
+    ["thr_1", "thr_2", "thr_3"],
+    (gone) => runMemoryAllowanceBytes - 1024 * mib + gone.length * 700 * mib,
+  );
+  await pool.relieveMemoryPressure();
+  // Two retirements bring it back above the allowance; the newest engine stays warm.
+  expect(retired).toEqual(["thr_1", "thr_2"]);
+  expect(pool.size).toBe(1);
+  expect(await pool.take("thr_3" as never)).toEqual({ threadId: "thr_3" });
 });
 
-it("keeps warm engines only in the room the Runner's Runs leave, at one allowance each", () => {
-  // A Cloud Computer's Runner, as its Home sizes it (Runner memory, Runs at once): no warm
-  // engine on 4, 8 or 16 GB, where three Runs and two warm engines once shared 5,329 MiB.
-  expect(warmEngineIdleCap(2450 * mib, 1)).toBe(0);
-  expect(warmEngineIdleCap(6335 * mib, 3)).toBe(0);
-  expect(warmEngineIdleCap(13_646 * mib, 8)).toBe(0);
-  expect(warmEngineIdleCap(5329 * mib, 3)).toBe(0);
-  // A self-hosted Linux Home's Runner: limited to 8 GiB, four Runs at once by default.
-  expect(warmEngineIdleCap(8 * gib, 4)).toBe(1);
-  expect(warmEngineIdleCap(8 * gib, 3)).toBe(2);
-  // A Mac's desktop Runner (two Runs at once, the computer's memory).
-  expect(warmEngineIdleCap(16 * gib, 2)).toBe(8);
-  expect(warmEngineIdleCap(8 * gib, 2)).toBe(2);
-  // Runs and warm engines together never take more than the Runner has.
-  for (const [memory, runs] of [
-    [2450 * mib, 1],
-    [6335 * mib, 3],
-    [5329 * mib, 3],
-    [8 * gib, 4],
-    [16 * gib, 4],
-    [64 * gib, 4],
-  ] as const) {
-    const held = (runs + warmEngineIdleCap(memory, runs)) * 1536 * mib + 192 * mib;
-    expect(held, `${memory / mib} MiB, ${runs} Runs`).toBeLessThanOrEqual(memory);
+it("keeps idle engines while memory is plentiful, or where it cannot be read meaningfully", async () => {
+  for (const available of [runMemoryAllowanceBytes, 8 * gib, undefined]) {
+    const { pool, retired } = await poolWith(["thr_1", "thr_2"], () => available);
+    await pool.relieveMemoryPressure();
+    expect(retired).toEqual([]);
+    expect(pool.size).toBe(2);
   }
 });
 
-it("reads the Runner's container limit, not the computer's memory", () => {
-  expect(runnerMemoryBytes(8 * gib, 16 * gib)).toBe(8 * gib);
-  // No limit (0 or none), or one above the computer (a Mac's constrainedMemory): the computer's.
-  expect(runnerMemoryBytes(0, 16 * gib)).toBe(16 * gib);
-  expect(runnerMemoryBytes(undefined, 16 * gib)).toBe(16 * gib);
-  expect(runnerMemoryBytes(2 ** 62, 16 * gib)).toBe(16 * gib);
+it("retires every idle engine when memory stays low, and stops when none is left", async () => {
+  const { pool, retired } = await poolWith(["thr_1", "thr_2", "thr_3"], () => 0);
+  await pool.relieveMemoryPressure();
+  expect(retired).toEqual(["thr_1", "thr_2", "thr_3"]);
+  expect(pool.size).toBe(0);
+  await pool.relieveMemoryPressure();
+  expect(retired).toHaveLength(3);
+});
+
+it("gives back an engine kept beside running Runs when less than one Run's allowance is available", async () => {
+  // Runs A and B run together; A ends and its engine is kept while B may still peak.
+  const short = runMemoryAllowanceBytes - 512 * mib;
+  const retired: string[] = [];
+  const pool = new WarmEnginePool({
+    availableMemory: () => (retired.length === 0 ? short : runMemoryAllowanceBytes),
+    maxIdle: 1,
+    retire: async (engine) => void retired.push(engine.threadId),
+  });
+  await pool.put({ threadId: "thr_a" } as never, { othersRunning: true });
+  expect(retired).toEqual(["thr_a"]);
+  expect(pool.size).toBe(0);
+});
+
+it("keeps an engine with no other Run running, or while memory is plentiful or unreadable", async () => {
+  const cases: readonly [boolean, number | undefined][] = [
+    [false, 0],
+    [true, runMemoryAllowanceBytes],
+    [true, undefined],
+  ];
+  for (const [othersRunning, available] of cases) {
+    const retired: string[] = [];
+    const pool = new WarmEnginePool({
+      availableMemory: () => available,
+      maxIdle: 1,
+      retire: async (engine) => void retired.push(engine.threadId),
+    });
+    await pool.put({ threadId: "thr_a" } as never, { othersRunning });
+    expect(retired).toEqual([]);
+    expect(pool.size).toBe(1);
+  }
+});
+
+it("retires idle warm engines on macOS using MachineFactsSampler reclaimable memory", async () => {
+  let reclaimable: number | undefined = 4 * gib;
+  let now = 0;
+  const sampler = new MachineFactsSampler({
+    memoryIntervalMs: 1_000,
+    now: () => now,
+    platform: "darwin",
+    probe: {
+      // Mach free pages alone are tiny by design on macOS; reclaimableMemory must govern eviction.
+      availableMemory: () => 64 * mib,
+      constrainedMemory: () => undefined,
+      cpuCount: () => 8,
+      loadAverage1m: () => 1,
+      reclaimableMemory: async () => reclaimable,
+      totalMemory: () => 16 * gib,
+    },
+  });
+  const retired: string[] = [];
+  const pool = new WarmEnginePool({
+    availableMemory: () => sampler.availableMemoryBytes(),
+    maxIdle: 8,
+    retire: async (engine) => void retired.push(engine.threadId),
+  });
+  await pool.put({ threadId: "thr_mac_1" } as never);
+
+  // Before the first vm_stat resolves, availableMemoryBytes() returns undefined and does not falsely evict.
+  await pool.relieveMemoryPressure();
+  expect(retired).toEqual([]);
+
+  // After vm_stat reports plentiful reclaimable memory (4 GiB), engine stays warm.
+  await sampler.settled();
+  await pool.relieveMemoryPressure();
+  expect(retired).toEqual([]);
+
+  // Under real memory pressure (512 MiB reclaimable), the idle engine is retired.
+  reclaimable = 512 * mib;
+  now += 2_000;
+  sampler.availableMemoryBytes();
+  await sampler.settled();
+  await pool.relieveMemoryPressure();
+  expect(retired).toEqual(["thr_mac_1"]);
+  expect(pool.size).toBe(0);
+});
+
+it("reads process.availableMemory() on both linux and win32, and defers to sampler on darwin", () => {
+  expect(typeof runnerAvailableMemoryBytes("linux")).toBe("number");
+  expect(typeof runnerAvailableMemoryBytes("win32")).toBe("number");
+  expect(runnerAvailableMemoryBytes("darwin")).toBeUndefined();
 });

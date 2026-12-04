@@ -1,6 +1,6 @@
 import { requireSelfDeviceId } from "./device-inventory-store.js";
 import { deviceOwnershipIn } from "./machine-ownership.js";
-import type { DeviceId } from "@opensteer/core";
+import type { DeviceId, DeviceKind } from "@opensteer/core";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { assertRequestRevision } from "./request-persistence.js";
 import { fulfillDeviceAccessRequestsInTransaction } from "./request-store.js";
@@ -49,7 +49,7 @@ import {
   type MachineOwnershipRecord,
 } from "./machine-ownership.js";
 
-const noPolicyChanges = { shell: false, browser: false, apps: false };
+const noPolicyChanges = { shell: false, browser: false, apps: false, agents: false };
 
 /** The two machine-access commands whose results are recorded for replay. */
 type MachineAccessCommandType = "machine.access.session.stop" | "machine.access.update";
@@ -140,9 +140,11 @@ export interface MachineAccessTargetRecord {
 
 /** One computer a Run may reach, as the reach query answers it. */
 export interface ReachableMachineRecord {
-  readonly fullDiskAccess: boolean | null;
   readonly commands: boolean;
+  readonly deviceId: DeviceId;
+  readonly deviceKind: DeviceKind;
   readonly forwarding: boolean;
+  readonly fullDiskAccess: boolean | null;
   readonly hostPublicKey: string;
   readonly lastSeenAt: Date | null;
   readonly name: string;
@@ -305,6 +307,7 @@ export async function updateDeviceAccessPolicy(
         readonly shell: boolean;
         readonly browser: boolean;
         readonly apps: boolean;
+        readonly agents: boolean;
       };
     }
 > {
@@ -367,6 +370,15 @@ export async function updateDeviceAccessPolicy(
         code: "bad_request",
         message: "Home's browser is always available to your agent.",
       });
+    if (
+      stored.kind === "home" &&
+      stored.ownerKind === "deployment" &&
+      !deviceAccess(input.policy).agents
+    )
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Tasks can always run on your Home.",
+      });
     const previous = deviceAccess(stored.accessPolicy);
     const keepAwakeWhilePluggedIn =
       input.policy.keepAwakeWhilePluggedIn ?? stored.accessPolicy.keepAwakeWhilePluggedIn;
@@ -374,6 +386,7 @@ export async function updateDeviceAccessPolicy(
       ...input.policy,
       browser: input.policy.browser ?? previous.browser,
       apps: input.policy.apps ?? previous.apps,
+      agents: input.policy.agents ?? previous.agents,
       ...(keepAwakeWhilePluggedIn !== undefined ? { keepAwakeWhilePluggedIn } : {}),
     };
     if (input.requestReview) {
@@ -417,12 +430,14 @@ export async function updateDeviceAccessPolicy(
     const {
       browser: _oldBrowser,
       apps: _oldApps,
+      agents: _oldAgents,
       keepAwakeWhilePluggedIn: _oldKeepAwake,
       ...oldShell
     } = stored.accessPolicy;
     const {
       browser: _browser,
       apps: _apps,
+      agents: _agents,
       keepAwakeWhilePluggedIn: _keepAwake,
       ...newShell
     } = policy;
@@ -430,6 +445,7 @@ export async function updateDeviceAccessPolicy(
       shell: !isDeepStrictEqual(oldShell, newShell),
       browser: previous.browser !== deviceAccess(policy).browser,
       apps: previous.apps !== deviceAccess(policy).apps,
+      agents: previous.agents !== deviceAccess(policy).agents,
     };
     const updated = await transaction
       .updateTable("devices")
@@ -451,6 +467,20 @@ export async function updateDeviceAccessPolicy(
       if (changed.browser) {
         mutation.bumpResource("browser-availability");
         mutation.bumpResource("browser-placement");
+      }
+      // Whether each computer runs tasks is read with the places tasks run, and its watches start
+      // or stop with it.
+      if (changed.agents) {
+        mutation.bumpResource("environment");
+        if (self) {
+          const environments = await transaction
+            .selectFrom("executionEnvironments")
+            .select("id")
+            .where("runnerId", "=", self.runnerId)
+            .execute();
+          for (const { id } of environments)
+            mutation.react({ type: "watchesChanged", environmentId: id });
+        }
       }
     }
     if (input.idempotency) {
@@ -646,6 +676,8 @@ export async function listReachableMachines(
     .where("devices.removedAt", "is", null)
     .select([
       "devices.accessPolicy",
+      "devices.id as deviceId",
+      "devices.kind as deviceKind",
       "runners.id",
       "lastSeenAt",
       "moduleDescriptors",
@@ -692,6 +724,8 @@ export async function listReachableMachines(
     return [
       {
         commands: row.accessPolicy.commands,
+        deviceId: row.deviceId,
+        deviceKind: row.deviceKind,
         forwarding: row.accessPolicy.forwarding,
         fullDiskAccess: shell.fullDiskAccess ?? null,
         hostPublicKey: shell.hostPublicKey,

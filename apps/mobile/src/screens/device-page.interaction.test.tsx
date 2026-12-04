@@ -202,7 +202,7 @@ describe("one page for every kind of device", () => {
       ]);
       expect(state.page!.sections.find(({ key }) => key === "live")?.rows).toHaveLength(2);
       expect(state.page!.sections.find(({ key }) => key === "name")?.footer?.text).toBe(
-        "Home · tasks run here",
+        "Home · Opensteer lives here",
       );
       expect(blocks()).toEqual([
         "session",
@@ -423,4 +423,44 @@ it("refreshes and explains a conflicting device-page switch without retrying the
     expect(update).toHaveBeenCalledOnce();
     expect(refresh).toHaveBeenCalled();
   });
+});
+
+it("shows the Temporary marker and one-sentence notice on a temporary computer's page", async () => {
+  const host = new MockHostClient({ latencyMs: 0 });
+  const minted = await host.dispatch({
+    type: "runner.enrollment.createLocal",
+    name: "Cloud GPU",
+    allowedModules: ["agents", "shell"],
+    ephemeral: true,
+    idempotencyKey: "temp-mobile-page",
+  });
+  if (minted.type !== "runner.enrollment.createLocal") throw new Error("Setup was not minted");
+  const runnerId = host.connectLocalRunner(minted.token);
+  host.connection.start();
+  await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"), {
+    timeout: 2000,
+  });
+  state.host = host;
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () =>
+      root.render(
+        <DevicePageScreen
+          route={{ params: { deploymentId: "dep_fixture", machineId: runnerId } }}
+        />,
+      ),
+    );
+    await vi.waitFor(async () => {
+      await act(async () => undefined);
+      expect(row("placeholder")).toBeUndefined();
+    });
+    const nameSection = state.page!.sections.find((section) => section.key === "name");
+    expect(nameSection?.footer?.text).toContain("Temporary");
+    expect(nameSection?.footer?.text).toContain(
+      "This computer is removed once it has been disconnected for 10 minutes. A restart or a short network drop keeps it.",
+    );
+  } finally {
+    act(() => root.unmount());
+    host.dispose();
+  }
 });

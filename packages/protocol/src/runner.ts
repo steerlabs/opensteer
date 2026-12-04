@@ -17,6 +17,7 @@ import {
 
 import { HostRunFileRequestSchema, RunnerRunFileResultSchema } from "./run-files.js";
 import {
+  AgentInstructionsTextSchema,
   HostHomeFileRequestSchema,
   HostOutputImageUploadSchema,
   RunnerAgentHomeReportSchema,
@@ -285,10 +286,42 @@ const runnerCommandBase = z.strictObject({
  */
 export const runExecuteInputsMax = 32;
 
+/**
+ * Where a Run, automation or watch works on the Runner that executes it. This union is the
+ * WorkspaceProvider seam: a new kind of workspace is one more member.
+ * - `agent-home`: this Runner's computer holds Agent home, and the work happens in it.
+ * - `away`: Agent home is on the Home computer. The work happens in a folder this computer's
+ *   Runner owns, the same on every Run, and no Agent home file is written there;
+ *   `instructions` is the Home's AGENTS.md text, read live for a Run with personal context by the
+ *   Home's Runner exactly as a Run on the Home reads it (`host.home-files.instructions`), and null
+ *   without personal context or without the file.
+ */
+export const RunWorkspaceSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("agent-home"), folder: ComputerFolderSchema }),
+  z.strictObject({
+    kind: z.literal("away"),
+    instructions: AgentInstructionsTextSchema.nullable(),
+  }),
+]);
+export type RunWorkspace = z.infer<typeof RunWorkspaceSchema>;
+
+/**
+ * The workspace of work on `runnerId`, before any AGENTS.md is read: Agent home where it is,
+ * away (without instructions) everywhere else.
+ */
+export function runWorkspaceOn(
+  runnerId: string,
+  agentHome: z.infer<typeof ComputerFolderSchema>,
+): RunWorkspace {
+  return agentHome.computerId === runnerId
+    ? { kind: "agent-home", folder: agentHome }
+    : { kind: "away", instructions: null };
+}
+
 const ExecuteRunSchema = runnerCommandBase.extend({
   type: z.literal("run.execute"),
-  agentHome: ComputerFolderSchema,
-  /** Optional working folder for this thread (relative to agentHome, or absolute). */
+  workspace: RunWorkspaceSchema,
+  /** Optional working folder for this thread (relative to agentHome on Home, or absolute). */
   folder: ThreadFolderSchema.optional(),
   context: RunExecutionContextSchema,
   inputs: z
@@ -312,7 +345,7 @@ export const WatchCapabilityPlanSchema = TriggerCapabilityPlanSchema.extend({
 });
 
 export const WatchReconcileActivationSchema = z.strictObject({
-  agentHome: ComputerFolderSchema,
+  workspace: RunWorkspaceSchema,
   activationId: TriggerWatchActivationIdSchema,
   anchorThreadId: ThreadIdSchema,
   capabilities: z.strictObject({
@@ -344,7 +377,7 @@ export const TriggerExecutionContextSchema = z.strictObject({
 export type TriggerExecutionContext = z.infer<typeof TriggerExecutionContextSchema>;
 
 const ExecuteTriggerSchema = runnerCommandBase.extend({
-  agentHome: ComputerFolderSchema,
+  workspace: RunWorkspaceSchema,
   context: TriggerExecutionContextSchema,
   type: z.literal("trigger.execute"),
 });
@@ -1403,7 +1436,6 @@ export const RunnerAgentsModuleSchema = z.object({
     .positive()
     .transform((version) => (version === 1 ? (1 as const) : undefined))
     .optional(),
-  maxConcurrentRuns: z.number().int().positive().max(1_000),
 });
 export type RunnerAgentsModule = z.infer<typeof RunnerAgentsModuleSchema>;
 
@@ -2047,6 +2079,38 @@ export const RunnerBackgroundTextResultSchema = z.strictObject({
   result: BackgroundTextResultSchema,
 });
 
+/** 1 PiB: above any computer a Runner runs on, and still an exact JavaScript integer. */
+const maxMachineMemoryBytes = 2 ** 50;
+
+/** Where a computer draws its power from right now. */
+export const RunnerMachinePowerSchema = z.strictObject({
+  source: z.enum(["ac", "battery"]),
+  batteryPercent: z.number().int().min(0).max(100).optional(),
+});
+export type RunnerMachinePower = z.infer<typeof RunnerMachinePowerSchema>;
+
+/**
+ * Live facts about the computer a Runner runs on, carried on each heartbeat
+ * and kept by the Host in memory only. Memory is what the Runner itself may
+ * use: its container's limit when it runs under one, the computer's otherwise.
+ * `loadAverage1m` is absent where the platform has none (Windows); `power` is
+ * absent when the Runner could not read it.
+ */
+export const RunnerMachineFactsSchema = z.strictObject({
+  memoryTotalBytes: z.number().int().positive().max(maxMachineMemoryBytes),
+  memoryAvailableBytes: z.number().int().nonnegative().max(maxMachineMemoryBytes),
+  cpuCount: z.number().int().positive().max(65_536),
+  loadAverage1m: z.number().nonnegative().max(1_000_000).optional(),
+  power: RunnerMachinePowerSchema.optional(),
+});
+export type RunnerMachineFacts = z.infer<typeof RunnerMachineFactsSchema>;
+
+/** A connected computer's last reported facts, with the Runs the Host has it executing now. */
+export const LiveMachineFactsSchema = RunnerMachineFactsSchema.extend({
+  runningTasks: z.number().int().nonnegative(),
+});
+export type LiveMachineFacts = z.infer<typeof LiveMachineFactsSchema>;
+
 export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
   RunnerBackgroundTextResultSchema,
   RunnerSkillMetadataReportSchema,
@@ -2065,6 +2129,7 @@ export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
     activeRunIds: z.array(RunIdSchema).max(1_000),
     activeTriggerOccurrenceIds: z.array(TriggerOccurrenceIdSchema).max(1_000),
     activeWatchActivationIds: z.array(TriggerWatchActivationIdSchema).max(1_000),
+    machine: RunnerMachineFactsSchema.optional(),
     sentAt: IsoDateTimeSchema,
   }),
   z.strictObject({

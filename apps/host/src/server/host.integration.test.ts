@@ -205,7 +205,7 @@ function createHostServer(dependencies: HostServerTestOverrides) {
       : testAuthenticatedSession(await partialAuthenticator.authenticateUser(headers, options));
   return createProductionHostServer({
     ...complete,
-    execution: { canExecute: () => true, initialized: () => true },
+    execution: { initialized: () => true },
     authenticator:
       authenticator instanceof HostAuthenticator
         ? authenticator

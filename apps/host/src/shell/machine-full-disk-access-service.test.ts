@@ -23,6 +23,8 @@ const computerId = createId("runner");
 function machine(overrides: Partial<ReachableMachineRecord> = {}): ReachableMachineRecord {
   return {
     commands: true,
+    deviceId: DeviceIdSchema.parse(computerId),
+    deviceKind: "computer",
     forwarding: false,
     fullDiskAccess: false,
     hostPublicKey: "ssh-ed25519 AAAA",

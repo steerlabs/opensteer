@@ -1,9 +1,14 @@
 import { createHash } from "node:crypto";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createId } from "@opensteer/core";
+import { createId, HarnessIdSchema } from "@opensteer/core";
 import { AttachmentStore } from "@opensteer/database";
-import { createStoreFixture } from "@opensteer/database/test-support/store";
+import {
+  createStoreFixture,
+  enrollTestRunner,
+  testModelSelection,
+  testReadyHarnessCatalog,
+} from "@opensteer/database/test-support/store";
 import {
   admitTranscriptFiles,
   resolveThreadOutputImages,
@@ -22,7 +27,7 @@ import {
   createInProcessHomeFilesTransport,
   testNativeFsHelperBinary,
 } from "./home-files.test-support.js";
-import { TranscriptFileAccess } from "./transcript-file-access.js";
+import { TranscriptFileAccess, transcriptRelativeToAgentHome } from "./transcript-file-access.js";
 import { createTranscriptFileServices } from "./transcript-files.js";
 
 async function fixture() {
@@ -55,6 +60,7 @@ async function fixture() {
       attachments,
       outputImageStore,
       admit: (c) => admitTranscriptFiles(f.database, { ownerId: c.userId, threadId: c.threadId }),
+      relativeToAgentHome: (c) => transcriptRelativeToAgentHome(f.database, c),
       outputImages: (i) => resolveThreadOutputImages(f.database, i),
       outputImage: (i) => readThreadOutputImage(f.database, i),
     });
@@ -73,6 +79,7 @@ async function fixture() {
       homePath,
       imagesRoot,
       home,
+      access,
       attachments,
       actor: { userId: task.userId, sessionId: "fixture-session" },
       close: async () => {
@@ -348,6 +355,88 @@ it("returns bounded text, safe image URLs, download-only binary and size-only ca
       reason: "file-too-large",
       details: { sizeBytes: 32 * 1024 * 1024 + 1 },
     });
+  } finally {
+    await f.close();
+  }
+});
+
+it("resolves a relative or ~/ path against Agent home only for a task on the Agent home computer", async () => {
+  const f = await fixture();
+  try {
+    const p = join(f.homePath, "note.txt");
+    await writeFile(p, "home note");
+    // The task on the Home works in Agent home: its relative path is Agent home's file.
+    expect(
+      await f.files.open(
+        { threadId: f.task.threadId, source: { kind: "path", path: "note.txt" } },
+        f.actor,
+      ),
+    ).toMatchObject({ status: "ok", sizeBytes: 9 });
+    // A task on another computer works in that computer's own folder: the same relative path
+    // there is a different file, so it is not shown from Agent home. An absolute path still is.
+    await f.enablePersonalRemoteAccess();
+    const runnerId = createId("runner");
+    const environmentId = createId("environment");
+    await enrollTestRunner(f.store, {
+      allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
+      createdBy: f.task.userId,
+      environmentId,
+      name: "Laptop",
+      runnerId,
+      runnerKind: "local",
+      tokenSuffix: `transcript-${runnerId}`,
+    });
+    const harness = await f.store.createHarnessInstance({
+      config: {},
+      driverKind: HarnessIdSchema.parse("native"),
+      environmentId,
+      name: "Laptop engine",
+      stateKind: "isolated",
+    });
+    await f.store.recordHarnessCatalogs({
+      environmentId,
+      catalogs: [testReadyHarnessCatalog(harness.id)],
+      expectedRevisions: new Map([[harness.id, harness.runtimeRevision]]),
+    });
+    const away = await f.store.createThread({
+      createdBy: f.task.userId,
+      environmentId,
+      harnessInstanceId: harness.id,
+      modelSelection: testModelSelection,
+      idempotencyKey: `transcript-away-${runnerId}`,
+      title: "Laptop task",
+    });
+    const resolve = vi.spyOn(f.home, "resolvePath");
+    expect(
+      await f.files.open(
+        { threadId: away.thread.id, source: { kind: "path", path: "note.txt" } },
+        f.actor,
+      ),
+    ).toEqual({ status: "unavailable" });
+    // `~` is that computer's home too: its `~/note.txt` is not the Home computer's.
+    expect(
+      await f.files.open(
+        { threadId: away.thread.id, source: { kind: "path", path: "~/note.txt" } },
+        f.actor,
+      ),
+    ).toEqual({ status: "unavailable" });
+    expect(resolve).not.toHaveBeenCalled();
+    // Where the task runs is asked once for every link it shows, and not at all for absolute ones.
+    const where = vi.spyOn(f.access.options, "relativeToAgentHome");
+    const context = { threadId: away.thread.id, userId: f.task.userId };
+    expect(
+      await f.access.resolveMany(
+        ["a.txt", "~/b.txt", "c/d.txt"].map((path) => ({ kind: "path" as const, path })),
+        context,
+      ),
+    ).toEqual([null, null, null]);
+    expect(where).toHaveBeenCalledTimes(1);
+    where.mockClear();
+    await f.access.resolveMany([{ kind: "path", path: p }], context);
+    expect(where).not.toHaveBeenCalled();
+    expect(
+      await f.files.open({ threadId: away.thread.id, source: { kind: "path", path: p } }, f.actor),
+    ).toMatchObject({ status: "ok", sizeBytes: 9 });
   } finally {
     await f.close();
   }

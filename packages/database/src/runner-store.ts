@@ -42,6 +42,7 @@ import {
   type RunnerId,
   type TriggerOccurrenceId,
   type UserId,
+  createId,
   nonTerminalRunStatuses,
   OpensteerError,
   runnerRunsItsDeployment,
@@ -82,6 +83,8 @@ export interface RunnerAuthenticationRecord {
   readonly runnerKind: "main" | "local" | "managed";
 }
 export interface RunnerConnectionRecord extends RunnerAuthenticationRecord {
+  /** A temporary computer, removed once its Runner has been gone past a grace. */
+  readonly ephemeral: boolean;
   readonly enrolledAt: Date;
   readonly lastSeenAt: Date;
   /**
@@ -107,6 +110,8 @@ export interface RunnerInventoryRecord {
   readonly enrolledAt: Date;
   readonly enrollmentId: string;
   readonly environmentIds: readonly EnvironmentId[];
+  /** A temporary computer: it exists only while it is connected. */
+  readonly ephemeral: boolean;
   readonly id: RunnerId;
   readonly kind: "main" | "local" | "managed";
   readonly lastSeenAt: Date | null;
@@ -312,7 +317,6 @@ async function activateRunnerConnection(
             : null,
       machineBootId: descriptor.machineBootId ?? null,
       lastSeenAt: seenAt,
-      maxConcurrentRuns: descriptor.modules.agents?.maxConcurrentRuns ?? null,
       moduleDescriptors: jsonValue(descriptor.modules),
       updateRequired: null,
       ...(descriptor.modules.integrations?.platform === "android"
@@ -329,6 +333,7 @@ async function activateRunnerConnection(
       "allowedModules",
       "connectionGeneration",
       "enrolledAt",
+      "ephemeral",
       "id as runnerId",
       "kind as runnerKind",
       "lastSeenAt",
@@ -364,6 +369,10 @@ async function activateRunnerConnection(
   // simply had no environment to name.
   if (bound.length === 0 && advertised.length > 0) {
     await bindRunnerEnvironments(transaction, descriptor, existing.name);
+    // A new place tasks can run.
+    await commitPersonalMutation(transaction, async (_tx, mutation) => {
+      mutation.bumpResource("environment");
+    });
   }
 
   const connectionGeneration = Number(row.connectionGeneration);
@@ -522,7 +531,7 @@ async function requireRunnerIsRevocable(
     throw new OpensteerError({
       code: "forbidden",
       message:
-        "This computer runs the Deployment itself and cannot be removed; removing it would leave nothing to run agents on",
+        "This computer runs the Deployment itself and cannot be removed: it is the Home, with its Host, its data and Agent home",
     });
   }
 }
@@ -551,7 +560,12 @@ export function runnerAdvertisesItsEnvironmentBinding(
   if (advertised.length === 0 || bound.length === 0) return true;
   return sameStringSet(bound, advertised);
 }
-export const personalReachableGrant: readonly RunnerModuleName[] = [
+/**
+ * What a computer the person connects holds: it runs tasks (`agents`), lends its browser and
+ * apps, and is reachable over SSH. The Home's own Runner and supervised services hold their own.
+ */
+export const personalComputerGrant: readonly RunnerModuleName[] = [
+  "agents",
   "browser",
   "integrations",
   "messaging",
@@ -571,9 +585,9 @@ function isSupervisedServiceRunner(input: {
   );
 }
 
-/** Said when a Personal Deployment is asked for a computer that would execute. */
-export const personalReachableGrantRefusal =
-  "Only reachable computers can join a Personal Deployment.";
+/** Said when a Personal Deployment is asked for a Runner that is neither a computer nor a phone. */
+export const personalComputerGrantRefusal =
+  "Only computers and phones can join a Personal Deployment.";
 
 /** Said when a Personal Deployment has no route for another computer to arrive on. */
 export const personalRemoteAccessRequiredRefusal =
@@ -633,14 +647,14 @@ async function assertPersonalRunnerAdmission(
     return null;
   }
   if (isSupervisedServiceRunner(input)) return null;
-  // Phones lend browsers and apps without executing the Deployment's agents.
+  // A computer the person connects runs tasks; phones lend browsers and apps and run none.
   if (
-    !sameStringSet(input.allowedModules, personalReachableGrant) &&
+    !sameStringSet(input.allowedModules, personalComputerGrant) &&
     !sameStringSet(input.allowedModules, phoneRunnerGrant)
   ) {
     throw new OpensteerError({
       code: "forbidden",
-      message: personalReachableGrantRefusal,
+      message: personalComputerGrantRefusal,
     });
   }
   if (input.stage === "issuance") return null;
@@ -804,6 +818,7 @@ export async function listRunners(
       "connectionGeneration",
       "device",
       "enrolledAt",
+      "ephemeral",
       "id",
       "kind",
       "lastSeenAt",
@@ -941,6 +956,12 @@ export async function revokeRunner(
     readonly administration?: AdministrationCommandIdentity | undefined;
     readonly allowDeployment?: boolean;
     readonly allowOtherOwners?: boolean;
+    /**
+     * The Home removing a temporary computer gone past its grace. It names the connection
+     * generation it saw last: a Runner that has arrived since is refused here, where it would be
+     * revoked, as `temporary-computer-returned`, and nothing is removed.
+     */
+    readonly temporaryExpiry?: { readonly connectionGeneration: number };
   } = {},
 ): Promise<{
   readonly removedDeviceIds: readonly DeviceId[];
@@ -1054,6 +1075,9 @@ export async function revokeRunner(
         (identity.ownerKind === "deployment" && options.allowDeployment) ||
         options.allowOtherOwners)
     ) {
+      // An expiry owes nothing to a computer already removed, so nothing is finished again.
+      if (options.temporaryExpiry)
+        throw new OpensteerError({ code: "not_found", message: "Active Runner not found" });
       const slots = await personalTransaction
         .selectFrom("deviceDrivers")
         .selectAll()
@@ -1134,8 +1158,30 @@ export async function revokeRunner(
             ]),
           )
           .where("revokedAt", "is", null)
+          .$if(options.temporaryExpiry !== undefined, (query) =>
+            query.where(
+              "connectionGeneration",
+              "=",
+              String(options.temporaryExpiry!.connectionGeneration),
+            ),
+          )
           .executeTakeFirst(databaseOperationOptions());
         if (result.numUpdatedRows !== 1n) {
+          const returned = options.temporaryExpiry
+            ? await transaction
+                .selectFrom("runners")
+                .select("connectionGeneration")
+                .where("id", "=", runnerId)
+                .where("revokedAt", "is", null)
+                .executeTakeFirst(databaseOperationOptions())
+            : undefined;
+          if (returned)
+            throw new OpensteerError({
+              code: "conflict",
+              reason: "temporary-computer-returned",
+              message: "The temporary computer came back",
+              details: { connectionGeneration: Number(returned.connectionGeneration) },
+            });
           throw new OpensteerError({
             code: "not_found",
             message: "Active Runner not found",
@@ -1454,6 +1500,21 @@ export async function revokeRunner(
         mutation.bumpResource("environment");
         mutation.bumpResource("browser-placement");
         mutation.bumpResource("browser-availability");
+        // No person's act, like a device leaving by itself: Activity can say it expired.
+        if (options.temporaryExpiry)
+          await transaction
+            .insertInto("securityAudit")
+            .values({
+              id: createId("securityAudit"),
+              action: "device.expired",
+              actorUserId: null,
+              actorSessionId: null,
+              requestId: null,
+              targetType: "device",
+              targetId: runnerId,
+              metadata: jsonValue({ by: "temporary-computer-expiry" }),
+            })
+            .execute(databaseOperationOptions());
         return {
           ...deviceEffects,
           endedSessionIds: endedSessions.map((row) => row.id),
@@ -1684,6 +1745,11 @@ export async function createRunnerEnrollment(
     readonly ownerUserId?: UserId;
     readonly requestFingerprint: string;
     readonly runnerKind: "main" | "local" | "managed";
+    /**
+     * The computer redeeming it is temporary: it exists only while it is connected. Only a
+     * computer the person connects may be; never the Home's own, a service or a phone.
+     */
+    readonly ephemeral?: boolean;
     readonly tokenHash: string;
   },
 ): Promise<RunnerEnrollmentIssuanceRecord> {
@@ -1726,6 +1792,17 @@ export async function createRunnerEnrollment(
       throw new OpensteerError({
         code: "bad_request",
         message: "Main Runner enrollment requires an explicit initial or replacement purpose",
+      });
+    }
+    if (
+      input.ephemeral &&
+      (input.runnerKind !== "local" ||
+        input.deviceProfile !== undefined ||
+        !sameStringSet(input.allowedModules, personalComputerGrant))
+    ) {
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Only a computer can be temporary",
       });
     }
     if (input.createdBy === null && input.runnerKind === "local") {
@@ -1777,6 +1854,7 @@ export async function createRunnerEnrollment(
         "ownerUserId",
         "requestFingerprint",
         "runnerKind",
+        "ephemeral",
         "tokenHash",
       ])
       // `= null` never matches, so a deployment-authored enrollment must be
@@ -1799,6 +1877,7 @@ export async function createRunnerEnrollment(
         (!keepEnrolled && existing.requestFingerprint !== input.requestFingerprint) ||
         existing.name !== name ||
         existing.runnerKind !== input.runnerKind ||
+        existing.ephemeral !== (input.ephemeral ?? false) ||
         (!keepEnrolled && existing.tokenHash !== input.tokenHash) ||
         // A replay that names a different owner is a different request, not
         // the same one: re-binding a Runner to another person on replay would
@@ -1905,6 +1984,7 @@ export async function createRunnerEnrollment(
         requestFingerprint: input.requestFingerprint,
         runnerId: null,
         runnerKind: input.runnerKind,
+        ephemeral: input.ephemeral ?? false,
         tokenHash: input.tokenHash,
       })
       .executeTakeFirstOrThrow(databaseOperationOptions());
@@ -2030,6 +2110,7 @@ export async function enrollRunnerConnection(
         "preparedIdentity",
         "consumedAt",
         "createdBy",
+        "ephemeral",
         "expiresAt",
         "name",
         "ownerKind",
@@ -2150,10 +2231,11 @@ export async function enrollRunnerConnection(
           device: input.descriptor.device ? jsonValue(input.descriptor.device) : null,
           enrolledAt: new Date(),
           enrollmentTokenHash: input.enrollmentTokenHash,
+          // A temporary computer stays temporary for its whole life.
+          ephemeral: enrollment.ephemeral,
           id: input.descriptor.runnerId,
           kind: input.descriptor.runnerKind,
           lastSeenAt: null,
-          maxConcurrentRuns: input.descriptor.modules.agents?.maxConcurrentRuns ?? null,
           moduleDescriptors: jsonValue(input.descriptor.modules),
           name: enrollment.name,
           ownerKind: enrollment.ownerKind,
@@ -2181,6 +2263,9 @@ export async function enrollRunnerConnection(
             ...machineAccessPolicyDefault,
             browser: enrollment.initialAccess.browser,
             apps: enrollment.initialAccess.apps,
+            ...(enrollment.initialAccess.agents === undefined
+              ? {}
+              : { agents: enrollment.initialAccess.agents }),
             reach: enrollment.initialAccess.files ? "owner" : "nobody",
             commands: true,
             forwarding: true,

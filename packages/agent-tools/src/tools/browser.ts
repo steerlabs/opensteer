@@ -32,7 +32,7 @@ export const card_request = defineAgentTool({
   opensRequest: true,
   title: "Request a saved card",
   description:
-    "Ask the person to approve a saved card for this checkout site, in the hosting computer's browser only. When cardRef is returned, focus each field and call fillCard(cardRef, field); values never appear in results. Never read back, print, log, copy or save card values. Approval covers filling, not permission to buy: the person's request must cover the purchase. For a connected agent, pass taskId and a tab in a shared profile. In browser_use, call page.cdp with Opensteer.fillCard and {cardRef, field}.",
+    "Ask the person to approve a saved card for this checkout site, in the Home computer's browser only. When cardRef is returned, focus each field and call fillCard(cardRef, field); values never appear in results. Never read back, print, log, copy or save card values. Approval covers filling, not permission to buy: the person's request must cover the purchase. For a connected agent, pass taskId and a tab in a shared profile. In browser_use, call page.cdp with Opensteer.fillCard and {cardRef, field}.",
   input: z.strictObject({
     site: z.string().trim().min(1).max(2048),
     reason: z.string().trim().min(1).max(500),

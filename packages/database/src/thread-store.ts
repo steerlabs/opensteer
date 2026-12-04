@@ -19,11 +19,13 @@ import { getThreadNamingInput } from "./execution-store.js";
 import { environmentIsAvailableToUser } from "./environment-store.js";
 import {
   assertThreadCaller,
+  lockLineageConnection,
   lockThreadCaller,
   threadCallerLineageId,
   withThreadCallerTransaction,
   type ThreadCallerAuthority,
 } from "./thread-caller.js";
+import { bindingAgentConnectionId } from "./resource-access.js";
 import { admitThreadWrite, requireThreadWriteAuthority } from "./task-done.js";
 import { TransactionScopeChanged } from "./connection.js";
 import { prepareThreadInsertion } from "./thread-insertion.js";
@@ -1469,6 +1471,19 @@ export async function delegateAdmittedThread(
   return commitPersonalMutation(database, async (transaction) => {
     await admitThreadMutation(transaction, request.admission, "check", executionNow);
     await lockDelegationIdempotency(transaction, request.input);
+    if (request.admission.kind !== "watch") {
+      await admitThreadMutation(transaction, request.admission, "admit", executionNow);
+      return delegateThreadInTransaction(transaction, request.input);
+    }
+    // Watch admission locks `trigger_watch_activations` (191), which sits after `threads` (189),
+    // so prelock its lineage connection (113) before delegation establishes the thread prefix.
+    await lockLineageConnection(
+      transaction,
+      await bindingAgentConnectionId(
+        transaction,
+        `watch:${request.admission.request.activationId}`,
+      ),
+    );
     const result = await delegateThreadInTransaction(transaction, request.input);
     await admitThreadMutation(transaction, request.admission, "admit", executionNow);
     return result;
@@ -1476,9 +1491,10 @@ export async function delegateAdmittedThread(
 }
 
 /**
- * The receipt follows the mutation's own lock prefix, so a dead binding or an
- * exhausted quota is first checked without locks: the caller gets that refusal
- * instead of an error from work it was never entitled to start.
+ * `check` runs lock-free before idempotency so a dead binding or invalid target fails before
+ * taking locks. `admit` acquires the lineage connection and source execution fence in declared
+ * lock order (`agent`/`trigger` before the mutation; `watch` after `threads` with its connection
+ * already held).
  */
 async function admitThreadMutation(
   transaction: Transaction<DatabaseSchema>,
@@ -2007,6 +2023,11 @@ export async function renameThread(
       ) {
         throw idempotencyConflict(input.idempotencyKey);
       }
+      if (input.admission && !input.authority)
+        await lockLineageConnection(
+          transaction,
+          await bindingAgentConnectionId(transaction, `run:${input.admission.runId}`),
+        );
       if (input.actorRunId)
         await transaction
           .selectFrom("runs")
@@ -2125,6 +2146,11 @@ export async function setThreadIcon(
       ) {
         throw idempotencyConflict(input.idempotencyKey);
       }
+      if (input.admission && !input.authority)
+        await lockLineageConnection(
+          transaction,
+          await bindingAgentConnectionId(transaction, `run:${input.admission.runId}`),
+        );
       if (input.actorRunId)
         await transaction
           .selectFrom("runs")
@@ -2507,7 +2533,46 @@ export async function enqueueAdmittedThreadInput(
       request.input.requestedBy,
       request.input.idempotencyKey,
     );
-    // Admission and mutation commit together; input discovery establishes the shared lock prefix.
+    if (request.admission.kind !== "watch") {
+      const bindingId =
+        request.admission.kind === "agent"
+          ? `run:${request.admission.request.runId}`
+          : `trigger:${request.admission.request.occurrenceId}`;
+      await lockLineageConnection(
+        transaction,
+        await bindingAgentConnectionId(transaction, bindingId),
+      );
+      // Lock the target task's active Runs together with any source Run in ascending ID order
+      // before admission locks the source Run (120) or Occurrence (123).
+      const sourceRunId =
+        request.admission.kind === "agent" ? request.admission.request.runId : null;
+      await transaction
+        .selectFrom("runs")
+        .select("id")
+        .where((eb) =>
+          eb.or([
+            ...(sourceRunId ? [eb("id", "=", sourceRunId)] : []),
+            eb.and([
+              eb("threadId", "=", request.input.threadId),
+              eb("status", "in", nonTerminalRunStatuses),
+            ]),
+          ]),
+        )
+        .orderBy("id")
+        .forNoKeyUpdate()
+        .execute();
+      await admitThreadMutation(transaction, request.admission, "admit", executionNow);
+      return enqueueThreadInputInTransaction(transaction, request.input);
+    }
+    // Watch admission locks `trigger_watch_activations` (191), which sits after `threads` (189),
+    // so prelock its lineage connection (113) before input enqueue establishes the thread prefix.
+    await lockLineageConnection(
+      transaction,
+      await bindingAgentConnectionId(
+        transaction,
+        `watch:${request.admission.request.activationId}`,
+      ),
+    );
     const result = await enqueueThreadInputInTransaction(transaction, request.input);
     await admitThreadMutation(transaction, request.admission, "admit", executionNow);
     return result;

@@ -17,13 +17,12 @@ import { sql, type Kysely, type SelectQueryBuilder, type Transaction } from "kys
 import "./connection.js";
 import { assertRequestRevision, requestFromRow } from "./request-persistence.js";
 import { connectionState } from "./connection-liveness.js";
-import { connectionTaskRequestScope } from "./resource-access.js";
+import { connectionTaskRequestScope, threadExecutionAdmitted } from "./resource-access.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { callerTaskReader, threadCallerLineageId } from "./thread-caller.js";
 import { readerSees } from "./task-reader.js";
 import type { DatabaseSchema, RequestRow } from "./schema.js";
 import { PersonalRevisionSchema } from "@opensteer/protocol/resources";
-import { threadExecutionAdmitted } from "./execution-authority.js";
 import { threadExecutionIsAvailableToUser } from "./store-primitives.js";
 import { assertThreadCaller, type ThreadCallerAuthority } from "./thread-caller.js";
 export const AgentRequestResponderSchema = z.object({

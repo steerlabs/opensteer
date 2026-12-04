@@ -38,7 +38,7 @@ import {
   type HarnessSessionContext,
   type SupervisedProcess,
 } from "@opensteer/harness";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { packagedPiExecutable } from "./executable.js";
 import {
   PiHarnessDriver,
@@ -864,7 +864,15 @@ describe("Pi sessions", () => {
   it("writes the extension and the instructions into Thread state at 0600", async () => {
     const fixture = await setup();
     const session = await fixture.adapter.startSession(fixture.context);
+    const instructionsPath = join(
+      fixture.context.threadStateDirectory,
+      "opensteer-instructions.md",
+    );
+    expect((await stat(instructionsPath)).mode & 0o777).toBe(0o600);
+    const instructions = await readFile(instructionsPath, "utf8");
     await session.stop();
+    // The person's instructions do not stay on this computer's disk after the session.
+    await expect(stat(instructionsPath)).rejects.toMatchObject({ code: "ENOENT" });
     const extensionPath = join(fixture.context.threadStateDirectory, piExtensionFileName);
     expect((await stat(extensionPath)).mode & 0o777).toBe(0o600);
     const extension = await readFile(extensionPath, "utf8");
@@ -873,10 +881,6 @@ describe("Pi sessions", () => {
     // No credential ever reaches the file the model's own commands could read.
     expect(extension).not.toContain(fixture.context.agentTools.token);
 
-    const instructions = await readFile(
-      join(fixture.context.threadStateDirectory, "opensteer-instructions.md"),
-      "utf8",
-    );
     expect(instructions).toContain("Opensteer platform guide.");
     expect(instructions).toContain("Follow the workspace instructions.");
     expect(instructions).toContain("opensteer_task_read");
@@ -1544,6 +1548,41 @@ describe("Pi tool servers", () => {
     expect(closed).toEqual(["opensteer"]);
     await fixture.adapter.close();
   });
+});
+
+it("removes the session's instructions file however the session ends", async () => {
+  const instructionsPath = (fixture: Awaited<ReturnType<typeof setup>>) =>
+    join(fixture.context.threadStateDirectory, "opensteer-instructions.md");
+  const gone = (fixture: Awaited<ReturnType<typeof setup>>) =>
+    expect(stat(instructionsPath(fixture))).rejects.toMatchObject({ code: "ENOENT" });
+  // The adapter closing with the session still open.
+  const closed = await setup();
+  await closed.adapter.startSession(closed.context);
+  await stat(instructionsPath(closed));
+  await closed.adapter.close();
+  await gone(closed);
+  // The Run's own signal ending the session.
+  const aborted = await setup();
+  const lifetime = new AbortController();
+  await aborted.adapter.startSession({ ...aborted.context, signal: lifetime.signal });
+  await stat(instructionsPath(aborted));
+  lifetime.abort(new Error("Run ended"));
+  await vi.waitFor(() => gone(aborted));
+  await aborted.adapter.close();
+  // When runInstructionsDirectory is provided, writes there and removes on close.
+  const dedicated = await setup();
+  const runInstructionsDirectory = join(
+    dedicated.context.threadStateDirectory,
+    "..",
+    "run-instructions",
+  );
+  await dedicated.adapter.startSession({
+    ...dedicated.context,
+    runInstructionsDirectory,
+  });
+  expect(await readdir(runInstructionsDirectory)).toHaveLength(1);
+  await dedicated.adapter.close();
+  expect(await readdir(runInstructionsDirectory)).toEqual([]);
 });
 
 describe("Pi resume", () => {
@@ -2464,11 +2503,11 @@ it("delivers distinct full names for two plugins and a loose review skill", asyn
   await session.execute(
     fixture.turn("Use alpha:review, beta:review and review by their SKILL.md paths."),
   );
-  await session.stop();
   const payload = await readFile(
     join(context.threadStateDirectory, "opensteer-instructions.md"),
     "utf8",
   );
+  await session.stop();
   for (const skill of skills.skills) {
     expect(payload).toContain(`${skill.fullName} workflow`);
     expect(payload).toContain(skill.path);

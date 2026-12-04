@@ -113,7 +113,6 @@ async function boot(input: Boot) {
       directories: [],
       skills: [],
     }),
-    maxConcurrentRuns: 1,
     maxConcurrentTriggerPrograms: 1,
     mode: "development",
     nativeFsHelperBinary: input.nativeFsHelperBinary,

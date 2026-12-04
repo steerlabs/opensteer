@@ -41,7 +41,6 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("computer_list paginat
             moduleDescriptors: sql`'{"browser":{"runtimeId":"browser","wireVersion":2}}'::jsonb`,
             device: null,
             connectionGeneration: 1,
-            maxConcurrentRuns: null,
             enrolledAt: now,
             lastSeenAt: now,
             revokedAt: null,
@@ -162,7 +161,6 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("computer_list paginat
           } as unknown as AdministrationDependencies,
           vi.fn(),
         ),
-        () => true,
       );
       const connections = new AgentConnectionStore(f.database);
       const record = await connections.create({

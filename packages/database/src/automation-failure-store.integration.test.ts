@@ -130,8 +130,6 @@ integration.sequential("automation failure notices", () => {
                 ],
               },
             ],
-
-            maxConcurrentRuns: 4,
           },
         },
         name: "Automation test Runner",

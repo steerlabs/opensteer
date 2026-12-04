@@ -293,6 +293,36 @@ describe("Devices on the phone", () => {
       ["Offline", undefined],
     ]);
   });
+
+  it("carries a quiet Temporary marker on temporary computers without hiding them", () => {
+    const sections = deviceListSections({
+      ...common,
+      here: { state: "none" },
+      machines: [
+        machines[3]!,
+        machine({
+          id: laptop,
+          kind: "computer",
+          lifecycle: "temporary",
+          name: "Cloud GPU",
+          status: "online",
+        }),
+        machine({
+          id: phone,
+          kind: "server",
+          lifecycle: "temporary",
+          name: "Build box",
+          status: "online",
+        }),
+      ],
+      noun: "iPhone",
+      sessions: [],
+    });
+    expect(sections[1]?.rows.map(({ title, detail }) => `${title} — ${detail}`)).toEqual([
+      "Cloud GPU — Temporary · Online",
+      "Build box — Server · Temporary · Online",
+    ]);
+  });
 });
 
 /*

@@ -34,12 +34,8 @@ export class CommandDispatchError extends Error {
   }
 }
 export interface DurableCommandDispatcher {
-  /**
-   * Whether the command can be dispatched now. `dispatchingRuns` counts the
-   * Runs already being dispatched to the same environment, which its Runner
-   * has not yet accepted and so cannot count against its own capacity.
-   */
-  isAvailable(command: PendingCommandRow, dispatchingRuns: number): boolean;
+  /** Whether the command can be dispatched now. */
+  isAvailable(command: PendingCommandRow): boolean;
   dispatch(command: CommandRow, signal: AbortSignal): Promise<void>;
 }
 export interface ExecutionCoordinatorStore extends Pick<
@@ -55,7 +51,11 @@ export interface ExecutionCoordinatorStore extends Pick<
 interface ExecutionCoordinatorOptions {
   readonly dispatcher: DurableCommandDispatcher;
   readonly dispatcherId: string;
-  readonly maxConcurrentRuns: number;
+  /**
+   * Run starts in flight, each until its Runner accepts it. It bounds start RPCs and the
+   * database pool they use, never how many Runs execute at once.
+   */
+  readonly maxConcurrentDispatches: number;
   /** Independent bounded lane for short control RPCs targeting live Runs. */
   readonly maxConcurrentControls?: number;
   readonly maxConcurrentTriggerPrograms: number;
@@ -81,11 +81,18 @@ interface DispatchBackoff {
   environmentId: EnvironmentId | null;
 }
 const dispatchBackoffBaseMs = 1_000;
+/**
+ * Run starts in flight to one environment, each until its Runner accepts it. It bounds START
+ * requests in flight, never running Runs: a Runner that is slow to answer (a laptop falling asleep)
+ * holds at most this many of the Host-wide `maxConcurrentDispatches`, so starts to the Home and
+ * every other computer keep going meanwhile.
+ */
+export const maxStartsInFlightPerEnvironment = 4;
 const dispatchBackoffMaxMs = 30_000;
 export class ExecutionCoordinator {
   readonly #dispatcher: DurableCommandDispatcher;
   readonly #dispatcherId: string;
-  readonly #maxConcurrentRuns: number;
+  readonly #maxConcurrentDispatches: number;
   readonly #maxConcurrentControls: number;
   readonly #maxConcurrentTriggerPrograms: number;
   readonly #maxQueuedBytes: number;
@@ -103,8 +110,9 @@ export class ExecutionCoordinator {
   readonly #activeTriggerIds = new Set<TriggerId>();
   readonly #blockedTriggerIds = new Set<TriggerId>();
   #wakeGeneration = 0;
-  readonly #dispatchingRuns = new Map<EnvironmentId, number>();
   readonly #dispatchingRunIds = new Set<RunId>();
+  /** Run starts in flight per environment; see `maxStartsInFlightPerEnvironment`. */
+  readonly #startsInFlight = new Map<EnvironmentId, number>();
   readonly #queue: QueueEntry[] = [];
   #queuedBytes = 0;
   #activeRuns = 0;
@@ -127,9 +135,12 @@ export class ExecutionCoordinator {
   constructor(options: ExecutionCoordinatorOptions) {
     this.#dispatcher = options.dispatcher;
     this.#dispatcherId = options.dispatcherId;
-    this.#maxConcurrentRuns = positiveInteger(options.maxConcurrentRuns, "maxConcurrentRuns");
+    this.#maxConcurrentDispatches = positiveInteger(
+      options.maxConcurrentDispatches,
+      "maxConcurrentDispatches",
+    );
     this.#maxConcurrentControls = positiveInteger(
-      options.maxConcurrentControls ?? options.maxConcurrentRuns,
+      options.maxConcurrentControls ?? options.maxConcurrentDispatches,
       "maxConcurrentControls",
     );
     this.#maxConcurrentTriggerPrograms = positiveInteger(
@@ -160,6 +171,17 @@ export class ExecutionCoordinator {
   wakeEnvironment(environmentId: EnvironmentId): void {
     for (const [commandId, backoff] of this.#dispatchBackoff)
       if (backoff.environmentId === environmentId) this.#dispatchBackoff.delete(commandId);
+    this.wake();
+  }
+  /**
+   * What every backed-off dispatch waited for may be back (the Home's own Runner registered, and
+   * with it Agent home's AGENTS.md for Runs on other computers): every retry backoff, on every
+   * environment, is cleared, so each is tried now, not at its backoff. A command held by a
+   * predicate (a Run tasks switch off, an unconfirmed stop) has no backoff; it is offered again
+   * by the wake.
+   */
+  retryBackedOffDispatches(): void {
+    this.#dispatchBackoff.clear();
     this.wake();
   }
 
@@ -250,7 +272,7 @@ export class ExecutionCoordinator {
     // program's until its result. They draw from separate pools, so a Trigger
     // program that is waiting on a manual Occurrence never keeps a Run queued.
     while (
-      this.#activeRuns < this.#maxConcurrentRuns ||
+      this.#activeRuns < this.#maxConcurrentDispatches ||
       this.#activeControls < this.#maxConcurrentControls ||
       this.#activeTriggerPrograms < this.#maxConcurrentTriggerPrograms
     ) {
@@ -262,6 +284,13 @@ export class ExecutionCoordinator {
         if (command.type === "run.execute" && this.#activeThreads.has(command.threadId)) {
           return false;
         }
+        if (
+          command.type === "run.execute" &&
+          command.environmentId &&
+          (this.#startsInFlight.get(command.environmentId) ?? 0) >= maxStartsInFlightPerEnvironment
+        ) {
+          return false;
+        }
         const triggerId = commandTriggerId(command);
         if (
           triggerId !== null &&
@@ -270,10 +299,7 @@ export class ExecutionCoordinator {
           return false;
         }
         if ((this.#dispatchBackoff.get(command.id)?.nextEligibleAt ?? 0) > now) return false;
-        return this.#dispatcher.isAvailable(
-          command,
-          command.environmentId ? (this.#dispatchingRuns.get(command.environmentId) ?? 0) : 0,
-        );
+        return this.#dispatcher.isAvailable(command);
       });
       if (index < 0) return;
       const [entry] = this.#queue.splice(index, 1);
@@ -282,14 +308,14 @@ export class ExecutionCoordinator {
       this.#queuedBytes -= entry.bytes;
       const isTriggerProgram = entry.command.type === "trigger.execute";
       const isRun = entry.command.type === "run.execute";
-      const environmentId = entry.command.environmentId;
       if (isTriggerProgram) this.#activeTriggerPrograms += 1;
       else if (isRun) this.#activeRuns += 1;
       else this.#activeControls += 1;
-      if (isRun && environmentId) {
-        this.#dispatchingRuns.set(
-          environmentId,
-          (this.#dispatchingRuns.get(environmentId) ?? 0) + 1,
+      const startingEnvironmentId = isRun ? entry.command.environmentId : null;
+      if (startingEnvironmentId) {
+        this.#startsInFlight.set(
+          startingEnvironmentId,
+          (this.#startsInFlight.get(startingEnvironmentId) ?? 0) + 1,
         );
       }
       const dispatchingRunId = isRun ? entry.command.runId : null;
@@ -316,10 +342,10 @@ export class ExecutionCoordinator {
           if (isTriggerProgram) this.#activeTriggerPrograms -= 1;
           else if (isRun) this.#activeRuns -= 1;
           else this.#activeControls -= 1;
-          if (isRun && environmentId) {
-            const dispatching = (this.#dispatchingRuns.get(environmentId) ?? 1) - 1;
-            if (dispatching > 0) this.#dispatchingRuns.set(environmentId, dispatching);
-            else this.#dispatchingRuns.delete(environmentId);
+          if (startingEnvironmentId) {
+            const starting = (this.#startsInFlight.get(startingEnvironmentId) ?? 1) - 1;
+            if (starting > 0) this.#startsInFlight.set(startingEnvironmentId, starting);
+            else this.#startsInFlight.delete(startingEnvironmentId);
           }
           if (dispatchingRunId) this.#dispatchingRunIds.delete(dispatchingRunId);
           if (locksThread && entry.command.threadId)
@@ -373,7 +399,7 @@ export class ExecutionCoordinator {
     if (command.type === "trigger.execute") {
       return this.#activeTriggerPrograms < this.#maxConcurrentTriggerPrograms;
     }
-    if (command.type === "run.execute") return this.#activeRuns < this.#maxConcurrentRuns;
+    if (command.type === "run.execute") return this.#activeRuns < this.#maxConcurrentDispatches;
     return this.#activeControls < this.#maxConcurrentControls;
   }
   async #execute(command: CommandRow, signal: AbortSignal): Promise<ExecuteOutcome> {

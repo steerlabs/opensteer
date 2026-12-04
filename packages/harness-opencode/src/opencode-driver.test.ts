@@ -929,14 +929,14 @@ describe("OpenCode sessions", () => {
       threadStateDirectory: fixture.context.threadStateDirectory,
     });
     const resumed = await resumedFixture.adapter.resumeSession(reference, resumedFixture.context);
-    await resumed.stop();
-    await fixture.adapter.close();
-    await resumedFixture.adapter.close();
-
     const instructions = await readFile(
       join(fixture.context.threadStateDirectory, "opencode", "instructions.md"),
       "utf8",
     );
+    await resumed.stop();
+    await fixture.adapter.close();
+    await resumedFixture.adapter.close();
+
     expect(instructions).toContain("Opensteer tools");
     // The model is told the names it must type, not just the servers: OpenCode
     // renames every MCP tool to `<server>_<tool>`.
@@ -1034,13 +1034,17 @@ describe("OpenCode sessions", () => {
   it("materialises the instructions file and the skills directory for the Run", async () => {
     const fixture = await setup("happy");
     const session = await fixture.adapter.startSession(fixture.context);
+    const instructionsFile = join(
+      fixture.context.threadStateDirectory,
+      "opencode",
+      "instructions.md",
+    );
+    const instructions = await readFile(instructionsFile, "utf8");
     await session.stop();
+    // The person's instructions do not stay on this computer's disk after the session.
+    await expect(stat(instructionsFile)).rejects.toMatchObject({ code: "ENOENT" });
     await fixture.adapter.close();
 
-    const instructions = await readFile(
-      join(fixture.context.threadStateDirectory, "opencode", "instructions.md"),
-      "utf8",
-    );
     expect(instructions).toContain("Opensteer platform guide.");
     expect(instructions).toContain("Follow the workspace instructions.");
     const skill = await readFile(
@@ -2225,6 +2229,45 @@ describe("opencode Thread naming", () => {
   });
 });
 
+it("removes the session's instructions file however the session ends", async () => {
+  const instructionsFile = (fixture: Fixture) =>
+    join(fixture.context.threadStateDirectory, "opencode", "instructions.md");
+  const gone = (fixture: Fixture) =>
+    expect(stat(instructionsFile(fixture))).rejects.toMatchObject({ code: "ENOENT" });
+  // The adapter closing with the session still open.
+  const closed = await setup("happy");
+  await closed.adapter.startSession(closed.context);
+  await stat(instructionsFile(closed));
+  await closed.adapter.close();
+  await gone(closed);
+  // The Run's own signal ending the session.
+  const aborted = await setup("happy");
+  const lifetime = new AbortController();
+  await aborted.adapter.startSession({ ...aborted.context, signal: lifetime.signal });
+  await stat(instructionsFile(aborted));
+  lifetime.abort(new Error("Run ended"));
+  await vi.waitFor(() => gone(aborted));
+  await aborted.adapter.close();
+  // A session that failed to open after writing it.
+  const failed = await setup("happy");
+  await expect(
+    failed.adapter.resumeSession("ses_not_in_this_profile", failed.context),
+  ).rejects.toThrow();
+  await gone(failed);
+  await failed.adapter.close();
+  // When runInstructionsDirectory is provided, writes there and removes on close.
+  const dedicated = await setup("happy");
+  const runInstructionsDirectory = join(dedicated.directory, "run-instructions");
+  await dedicated.adapter.startSession({
+    ...dedicated.context,
+    runInstructionsDirectory,
+  });
+  const dedicatedEntries = await readdir(runInstructionsDirectory);
+  expect(dedicatedEntries).toHaveLength(1);
+  await dedicated.adapter.close();
+  expect(await readdir(runInstructionsDirectory)).toEqual([]);
+});
+
 it("delivers distinct full names for two plugins and a loose review skill", async () => {
   const fixture = await setup("happy");
   const skills = await collisionSkills(fixture.context.workspacePath);
@@ -2233,11 +2276,11 @@ it("delivers distinct full names for two plugins and a loose review skill", asyn
   await session.execute(
     fixture.turn("Use alpha:review, beta:review and review by their SKILL.md paths."),
   );
-  await session.stop();
   const payload = await readFile(
     join(context.threadStateDirectory, "opencode", "instructions.md"),
     "utf8",
   );
+  await session.stop();
   expect(await readdir(join(context.threadStateDirectory, "opencode", "skills"))).toEqual(
     expect.arrayContaining(skills.skills.map((skill) => encodeURIComponent(skill.fullName))),
   );

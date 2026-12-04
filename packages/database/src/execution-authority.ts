@@ -9,10 +9,15 @@ import {
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
-import { expressionBuilder, sql, type Expression, type Kysely, type SqlBool } from "kysely";
+import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
-import { delegatingConnectionStanding, liveDelegatingConnection } from "./resource-access.js";
+import {
+  delegatingConnectionStanding,
+  executionEnvironmentAdmitted,
+  liveDelegatingConnection,
+  threadExecutionAdmitted,
+} from "./resource-access.js";
 type Database = Kysely<DatabaseSchema>;
 export interface ActiveExecutionBindingInput {
   readonly lostExecution?: boolean;
@@ -24,7 +29,7 @@ export interface ActiveExecutionBindingInput {
   readonly runnerId: RunnerId;
   readonly threadId: ThreadId;
 }
-/** The Run, its active provider session and the hosting computer, as one binding check reads them. */
+/** The Run and its active provider session, as one binding check reads them. */
 export interface ExecutionBindingFacts {
   readonly environmentId: EnvironmentId;
   readonly finishIntent: unknown;
@@ -33,7 +38,6 @@ export interface ExecutionBindingFacts {
   readonly runStatus: string;
   readonly runBindingGeneration: number | null;
   readonly threadId: ThreadId;
-  readonly agentHomeComputerId: RunnerId;
   readonly bindingGeneration: number | null;
   readonly providerSessionHarnessInstanceId: string;
   readonly leaseExpiresAt: Date | null;
@@ -55,7 +59,6 @@ export function executionBindingHolds(
     binding.threadId === input.threadId &&
     binding.requestedBy === input.requestedBy &&
     binding.runnerId === input.runnerId &&
-    binding.agentHomeComputerId === input.runnerId &&
     binding.runnerBootId === input.runnerBootId &&
     binding.revokedAt === null &&
     binding.bindingGeneration === input.bindingGeneration &&
@@ -90,7 +93,6 @@ export async function assertActiveExecutionBinding(
       "runs.status as runStatus",
       "runs.bindingGeneration as runBindingGeneration",
       "runs.threadId",
-      "personalSettings.agentHomeComputerId",
       "providerSessions.bindingGeneration",
       "providerSessions.harnessInstanceId as providerSessionHarnessInstanceId",
       "providerSessions.leaseExpiresAt",
@@ -140,10 +142,18 @@ export async function assertActiveGrant(
     .innerJoin("users", "users.id", "personalSettings.ownerId")
     .innerJoin("providerSessions", "providerSessions.id", "runs.providerSessionId")
     .innerJoin("runners", "runners.id", "providerSessions.runnerId")
+    // The task's environment on the runner the Run is bound to, still one the person's work may
+    // use (the one predicate): the computer it was admitted on, as it stands now.
     .leftJoin("executionEnvironments", (join) =>
       join
         .onRef("executionEnvironments.id", "=", "threads.environmentId")
-        .onRef("executionEnvironments.runnerId", "=", "personalSettings.agentHomeComputerId"),
+        .onRef("executionEnvironments.runnerId", "=", "providerSessions.runnerId")
+        .on(
+          executionEnvironmentAdmitted(
+            sql.ref("executionEnvironments.id"),
+            sql.ref("runs.requestedBy"),
+          ),
+        ),
     )
     .select((eb) => [
       "runs.environmentId",
@@ -158,7 +168,6 @@ export async function assertActiveGrant(
       "runs.admittedGrantRevision",
       "runs.admittedAccessMode",
       "threads.originConnectionId",
-      "personalSettings.agentHomeComputerId",
       "users.disabledAt as ownerDisabledAt",
       "providerSessions.bindingGeneration",
       "providerSessions.harnessInstanceId as providerSessionHarnessInstanceId",
@@ -228,11 +237,16 @@ export async function assertActiveGrant(
       message: "Run tool authority has ended",
     });
   if (row.connectionId) {
+    // Its lineage still holds the computer the Run works on, read in the standing statement.
     const connection = await liveDelegatingConnection(
       database,
       input.requestedBy,
       row.connectionId,
-    );
+      { computer: { environmentId: input.environmentId } },
+    ).catch((error: unknown) => {
+      if (error instanceof OpensteerError && error.code === "not_found") refuseExecutionBinding();
+      throw error;
+    });
     if (
       row.runBindingGeneration !== input.bindingGeneration ||
       (connection.cleanupMinimumGrantRevision !== null &&
@@ -266,7 +280,9 @@ export async function admitLineageExecution(
 ): Promise<{ readonly environmentId: EnvironmentId } | null> {
   const admission = await admitThreadExecution(database, input.threadId, input.userId);
   if (!admission || !input.agentConnectionId) return admission;
-  return (await liveDelegatingConnection(database, input.userId, input.agentConnectionId).then(
+  return (await liveDelegatingConnection(database, input.userId, input.agentConnectionId, {
+    computer: { threadId: input.threadId },
+  }).then(
     () => true,
     () => false,
   ))
@@ -300,10 +316,13 @@ export async function lineageExecutionStanding(
   | { readonly kind: "lost" }
 > {
   if (input.agentConnectionId) {
+    // Its lineage still holds the task's computer, read in the same standing statement: work of
+    // a connection that no longer holds that computer is lost (automations, watches, recovery).
     const standing = await delegatingConnectionStanding(
       database,
       input.userId,
       input.agentConnectionId,
+      { threadId: input.threadId },
     );
     if (standing === "waiting") return { kind: "waiting" };
     if (standing === "ended") return { kind: "lost" };
@@ -325,60 +344,6 @@ export async function lineageExecutionStanding(
   }
   return { kind: "admitted", environmentId: row.environmentId };
 }
-function availableExecutionEnvironmentSubquery(userId: UserId) {
-  return expressionBuilder<DatabaseSchema, "threads">()
-    .selectFrom("personalSettings")
-    .innerJoin("users", "users.id", "personalSettings.ownerId")
-    .innerJoin(
-      "executionEnvironments",
-      "executionEnvironments.runnerId",
-      "personalSettings.agentHomeComputerId",
-    )
-    .innerJoin("runners", "runners.id", "executionEnvironments.runnerId")
-    .select("executionEnvironments.id")
-    .where("personalSettings.singletonKey", "=", "personal")
-    .where("personalSettings.ownerId", "=", userId)
-    .where("users.disabledAt", "is", null)
-    .where("runners.revokedAt", "is", null);
-}
-
-/**
- * The single SQL predicate for whether a `threads` row's execution is admitted for `userId`.
- * Both `admitThreadExecution` and `connectionRequests` call this builder so execution admission
- * cannot drift between execution checks and request visibility.
- */
-export function threadExecutionAdmitted(userId: UserId): Expression<SqlBool> {
-  const eb = expressionBuilder<DatabaseSchema, "threads">();
-  return eb.exists(
-    availableExecutionEnvironmentSubquery(userId).whereRef(
-      "executionEnvironments.id",
-      "=",
-      "threads.environmentId",
-    ),
-  );
-}
-
-export async function executionEnvironmentIsAvailableToUser(
-  database: Database,
-  environmentId: EnvironmentId,
-  userId: UserId,
-): Promise<boolean> {
-  const eb = expressionBuilder<DatabaseSchema, never>();
-  const row = await database
-    .selectNoFrom(
-      eb
-        .exists(
-          availableExecutionEnvironmentSubquery(userId).where(
-            "executionEnvironments.id",
-            "=",
-            environmentId,
-          ),
-        )
-        .as("available"),
-    )
-    .executeTakeFirstOrThrow();
-  return Boolean(row.available);
-}
 export async function admitThreadExecution(
   database: Database,
   threadId: ThreadId,
@@ -393,18 +358,4 @@ export async function admitThreadExecution(
     .where(threadExecutionAdmitted(userId))
     .executeTakeFirst();
   return row ?? null;
-}
-export async function deploymentOwnedExecutionIsAvailableToUser(
-  database: Database,
-  userId: UserId,
-): Promise<boolean> {
-  return Boolean(
-    await database
-      .selectFrom("personalSettings")
-      .innerJoin("users", "users.id", "personalSettings.ownerId")
-      .select("ownerId")
-      .where("ownerId", "=", userId)
-      .where("users.disabledAt", "is", null)
-      .executeTakeFirst(),
-  );
 }

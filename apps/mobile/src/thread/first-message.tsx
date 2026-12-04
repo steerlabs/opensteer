@@ -20,13 +20,11 @@ import {
   accountGettingReady,
   accessModeConflict,
   placementForSelection,
-  composerExecutionSelection,
-  defaultThreadPlacement,
-  lastExecutionSelection,
   pageStarters,
   preparingPlacement,
-  threadPlacementOptions,
+  resolveComposerExecution,
   usageLimitNotice,
+  type ExecutionComputer,
   type ExecutionSelection,
   type HostClient,
   type HostSnapshot,
@@ -81,6 +79,7 @@ import { AppText, DisplayTitle, type HeroSize } from "../ui/primitives.js";
 import { usePaneInView } from "../ui/pane.js";
 import { useReadingColumn } from "../ui/screen.js";
 import { ComposerPills } from "./composer-pills.js";
+import { ComputerPill } from "./computer-pill.js";
 import { UsageNotice } from "./usage-notice.js";
 import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.js";
 import {
@@ -120,6 +119,7 @@ import { type ActionLineValue } from "../ui/action-line.js";
 export interface FirstMessageExecution {
   readonly accessMode: ThreadAccessMode;
   readonly accessReason: string | null;
+  readonly environmentId: string | null;
   readonly placements: readonly ThreadPlacementOption[];
   /** The placements that can run right now. */
   readonly runnable: readonly ThreadPlacementOption[];
@@ -135,39 +135,31 @@ export interface FirstMessageExecution {
 }
 
 export function firstMessageExecution(
-  snapshot: Pick<HostSnapshot, "environments" | "executionPreferences" | "harnesses">,
+  snapshot: Pick<HostSnapshot, "environments" | "executionPreferences" | "harnesses"> &
+    Partial<Pick<HostSnapshot, "machines">>,
   chosen: ExecutionSelection | null = null,
+  chosenEnvironmentId: string | null = null,
 ): FirstMessageExecution {
-  const placements = threadPlacementOptions(snapshot.environments, snapshot.harnesses);
-  const runnable = placements.filter((placement) => placement.available);
-  // A task starts from the AI the person last picked.
-  const remembered = lastExecutionSelection(snapshot.executionPreferences);
-  const selection = composerExecutionSelection({
+  const resolved = resolveComposerExecution({
     chosen,
-    defaultPlacement: defaultThreadPlacement(snapshot.environments, snapshot.harnesses) ?? null,
-    placements,
-    remembered,
+    chosenEnvironmentId,
+    environments: snapshot.environments,
+    executionPreferences: snapshot.executionPreferences,
+    harnesses: snapshot.harnesses,
+    ...(snapshot.machines ? { machines: snapshot.machines } : {}),
   });
-  const blocked = selection === null ? (chosen ?? remembered) : null;
-  const placement = selection === null ? null : placementForSelection(placements, selection);
   return {
     accessMode: snapshot.executionPreferences.accessMode,
     accessReason:
-      placement === null
+      resolved.selectedPlacement === null
         ? null
-        : accessModeConflict(snapshot.executionPreferences.accessMode, placement),
-    blocked,
-    blockedPlacement:
-      blocked === null
-        ? null
-        : (placements.find(
-            (placement) =>
-              placement.environmentId === blocked.environmentId &&
-              placement.harnessInstanceId === blocked.harnessInstanceId,
-          ) ?? null),
-    placements,
-    runnable,
-    selection,
+        : accessModeConflict(snapshot.executionPreferences.accessMode, resolved.selectedPlacement),
+    blocked: resolved.blocked,
+    blockedPlacement: resolved.blockedPlacement,
+    environmentId: resolved.environmentId,
+    placements: resolved.placements,
+    runnable: resolved.runnable,
+    selection: resolved.selection,
   };
 }
 
@@ -444,6 +436,14 @@ export function FirstMessageComposer(props: {
   readonly blocker: FirstMessageBlocker | null;
   /** What scrolls above the composer: the invitation and its notices. */
   readonly children: ReactNode;
+  /** Shown beside the AI pill only when more than one computer can run tasks. */
+  readonly computerPicker?:
+    | {
+        readonly computers: readonly ExecutionComputer[];
+        readonly onSelect: (environmentId: string) => void;
+        readonly selectedEnvironmentId: string | null;
+      }
+    | undefined;
   /** The draft store and key backing this first message, so dictation saves durably. */
   readonly draft?: { readonly drafts: ThreadDraftStore; readonly key: string } | undefined;
   readonly held: boolean;
@@ -767,6 +767,27 @@ export function FirstMessageComposer(props: {
     setPaneHeight((current) => (current === next ? current : next));
   }, []);
 
+  const pills = (
+    <ComposerPills
+      accessMode={props.execution.accessMode}
+      accessModes={placement?.accessModes ?? null}
+      disabledReason={held || sending ? "Wait for the current change to finish." : null}
+      blockedReason={
+        props.execution.accessReason ??
+        (props.execution.blocked === null ? null : props.blocker?.reason)
+      }
+      driverKind={placement?.driverKind}
+      engineName={
+        placement?.engineName ?? (selection === null ? "Choose an agent" : "Agent unavailable")
+      }
+      model={model}
+      modelLabel={props.selectionLabel}
+      modelOptions={selection?.modelSelection.options ?? {}}
+      onOpenModel={chooseManually}
+      onPresent={noop}
+    />
+  );
+
   return (
     <ComposerDockLayout
       avoidKeyboard={props.avoidKeyboard}
@@ -853,26 +874,21 @@ export function FirstMessageComposer(props: {
                   owner={owner}
                   snapshot={speech.snapshot}
                 />
-              ) : !open ? undefined : (
-                <ComposerPills
-                  accessMode={props.execution.accessMode}
-                  accessModes={placement?.accessModes ?? null}
-                  disabledReason={held || sending ? "Wait for the current change to finish." : null}
-                  blockedReason={
-                    props.execution.accessReason ??
-                    (props.execution.blocked === null ? null : props.blocker?.reason)
-                  }
-                  driverKind={placement?.driverKind}
-                  engineName={
-                    placement?.engineName ??
-                    (selection === null ? "Choose an agent" : "Agent unavailable")
-                  }
-                  model={model}
-                  modelLabel={props.selectionLabel}
-                  modelOptions={selection?.modelSelection.options ?? {}}
-                  onOpenModel={chooseManually}
-                  onPresent={noop}
-                />
+              ) : !open ? undefined : props.computerPicker &&
+                props.computerPicker.computers.length > 1 ? (
+                <View style={styles.pillsRow}>
+                  <View style={styles.pillsPrimary}>{pills}</View>
+                  <ComputerPill
+                    computers={props.computerPicker.computers}
+                    disabledReason={
+                      held || sending ? "Wait for the current change to finish." : null
+                    }
+                    onSelect={props.computerPicker.onSelect}
+                    selectedEnvironmentId={props.computerPicker.selectedEnvironmentId}
+                  />
+                </View>
+              ) : (
+                pills
               )
             }
             action={
@@ -1266,6 +1282,8 @@ const styles = StyleSheet.create({
   invitationCentered: { alignItems: "center" },
   lane: { flex: 1, justifyContent: "center", minHeight: composerLaneHeight },
   leading: { flexDirection: "row" },
+  pillsPrimary: { flexShrink: 1, minWidth: 0 },
+  pillsRow: { alignItems: "center", flexDirection: "row", gap: space[6], minWidth: 0 },
   reason: { paddingHorizontal: space[12] },
   row: {
     borderBottomColor: color.line,

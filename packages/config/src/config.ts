@@ -954,7 +954,6 @@ const RunnerEnvironmentSchema = z.object({
   OPENSTEER_DEPLOYMENT_KIND: DeploymentKindSchema.optional(),
   OPENSTEER_ENVIRONMENT_ID: EnvironmentIdSchema.optional(),
   OPENSTEER_HOST_URL: z.url(),
-  OPENSTEER_MAX_CONCURRENT_RUNS: positiveInteger(4),
   OPENSTEER_MAX_CONCURRENT_TRIGGER_PROGRAMS: positiveInteger(
     defaultRunnerMaxConcurrentTriggerPrograms,
   ),
@@ -1032,7 +1031,6 @@ export interface RunnerConfig {
   readonly enrollmentToken: string | undefined;
   readonly environmentId: EnvironmentId | undefined;
   readonly hostUrl: URL;
-  readonly maxConcurrentRuns: number;
   readonly maxConcurrentTriggerPrograms: number;
   readonly mode: RuntimeMode;
   /**
@@ -1125,7 +1123,6 @@ export function parseRunnerConfig(
     enrollmentToken,
     environmentId: parsed.OPENSTEER_ENVIRONMENT_ID,
     hostUrl: new URL(parsed.OPENSTEER_HOST_URL),
-    maxConcurrentRuns: parsed.OPENSTEER_MAX_CONCURRENT_RUNS,
     maxConcurrentTriggerPrograms: parsed.OPENSTEER_MAX_CONCURRENT_TRIGGER_PROGRAMS,
     mode: parsed.OPENSTEER_MODE,
     modules,
