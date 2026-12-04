@@ -220,7 +220,9 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     const deployConfig = machineConfig(input.imageRef, input.env, deployMountVolumeId);
     let machineId: string;
     let expectedInstanceId: string | undefined;
+    let mutatedExistingMachine = false;
     if (input.existingMachineId) {
+      mutatedExistingMachine = true;
       const updated = await this.#tryUpdateMachine(
         appName,
         input.existingMachineId,
@@ -270,22 +272,24 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
       await input.onStage?.("checking");
       await this.#waitUntilAnswers(upstreamUrl, input.edgeSecret, input.signal);
     } catch (error) {
-      if (input.signal?.aborted) throw error;
+      if (input.signal?.aborted && (!mutatedExistingMachine || !input.rollback)) throw error;
       const message = error instanceof Error ? error.message : String(error);
       if (!input.rollback) throw new HostedAppDeployError(stage, message, false);
       // The update replaced the live copy in place: put the live image back before answering.
+      // When aborted by orderly shutdown, use a fresh bounded signal so rollback still finishes.
+      const rollbackSignal = input.signal?.aborted ? AbortSignal.timeout(15_000) : input.signal;
       try {
         const rollbackMountVolumeId = input.rollback.persistentData ? input.existingVolumeId : null;
         const rolled = await this.#updateMachine(
           appName,
           machineId,
           machineConfig(input.rollback.imageRef, input.rollback.env, rollbackMountVolumeId),
-          input.signal,
+          rollbackSignal,
         );
-        await this.#runUntilStarted(appName, machineId, rolled.instance_id, input.signal);
-        await this.#waitUntilAnswers(upstreamUrl, input.edgeSecret, input.signal);
+        await this.#runUntilStarted(appName, machineId, rolled.instance_id, rollbackSignal);
+        await this.#waitUntilAnswers(upstreamUrl, input.edgeSecret, rollbackSignal);
       } catch (rollbackError) {
-        if (input.signal?.aborted) throw rollbackError;
+        if (rollbackSignal?.aborted && !input.signal?.aborted) throw rollbackError;
         const detail =
           rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
         throw new HostedAppDeployError(
@@ -294,6 +298,7 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
           true,
         );
       }
+      if (input.signal?.aborted) throw error;
       throw new HostedAppDeployError(stage, message, false);
     }
 

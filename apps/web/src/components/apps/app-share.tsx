@@ -13,7 +13,7 @@ import { copyText } from "@opensteer/shared/clipboard";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
-import { useStartTask } from "../start-task.js";
+import { useStartTaskFor } from "../start-task-draft.js";
 import { SurfaceMenu } from "../surface-menu.js";
 import { act, failureWords } from "../use-action.js";
 
@@ -117,6 +117,7 @@ function useShareActions(app: App, hostClient: HostClient) {
 
   return {
     app,
+    hostClient,
     busy,
     error,
     server,
@@ -274,7 +275,7 @@ function ShareStatus({
   readonly share: ShareActions;
   readonly onClose: () => void;
 }) {
-  const startTask = useStartTask();
+  const startTask = useStartTaskFor(share.hostClient);
   const { app, busy, hosted, server, shared, unavailable, error } = share;
   const elapsed = useElapsed(hosted?.operation?.startedAt ?? null);
   const line = (children: ReactNode, tone?: "danger") => (
@@ -429,7 +430,7 @@ function CloudSettings({
   const validKey = keyCheck.success;
   const keyError =
     key.length > 0 && !validKey
-      ? (keyCheck.error.issues[0]?.message ?? "Use letters, numbers, and underscores.")
+      ? "Use uppercase letters, numbers, and underscores (reserved names aren't allowed)."
       : null;
   return (
     <div className="app-share">
@@ -574,7 +575,7 @@ function CloudLogs({ app, hostClient }: { readonly app: App; readonly hostClient
     return () => {
       current = false;
     };
-  }, [app.appId, hostClient, tick]);
+  }, [app.appId, hostClient, tick, deploying]);
   useEffect(() => {
     if (!deploying) return;
     const timer = setInterval(() => setTick((count) => count + 1), 5_000);

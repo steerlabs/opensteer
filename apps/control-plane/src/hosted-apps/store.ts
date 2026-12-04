@@ -822,44 +822,61 @@ export class HostedAppsStore {
     );
     const deploying = row.operationStage !== null && row.operationSourceVersion !== null;
     const interrupted = deploying && !leaseHeld(row, now);
+    const live =
+      row.imageRef && row.runtimeUpstreamUrl && row.sourceVersion && row.deployedAt
+        ? { sourceVersion: row.sourceVersion, deployedAt: row.deployedAt.toISOString() }
+        : null;
+    const operation =
+      deploying && !interrupted
+        ? {
+            stage: row.operationStage!,
+            sourceVersion: row.operationSourceVersion!,
+            startedAt: (row.operationStartedAt ?? row.updatedAt).toISOString(),
+          }
+        : null;
+    const failure = interrupted
+      ? {
+          stage: row.operationStage!,
+          sourceVersion: row.operationSourceVersion!,
+          message: interruptedMessage,
+          at: (row.operationLeaseExpiresAt ?? row.updatedAt).toISOString(),
+        }
+      : row.failureStage && row.failureSourceVersion
+        ? {
+            stage: row.failureStage,
+            sourceVersion: row.failureSourceVersion,
+            message: boundFailureMessage(row.lastError || interruptedMessage),
+            at: (row.failedAt ?? row.updatedAt).toISOString(),
+          }
+        : null;
+    // Include derived legacy fields so older insider Hosts still parse summaries during rollout.
+    const legacyState = live
+      ? ("running" as const)
+      : operation
+        ? ("deploying" as const)
+        : failure
+          ? ("failed" as const)
+          : ("stopped" as const);
     return {
       hostedAppId: row.id,
       appId: row.appId,
       name: row.name,
       appKey: row.appKey,
       url: this.originForAppKey(row.appKey),
-      live:
-        row.imageRef && row.runtimeUpstreamUrl && row.sourceVersion && row.deployedAt
-          ? { sourceVersion: row.sourceVersion, deployedAt: row.deployedAt.toISOString() }
-          : null,
-      operation:
-        deploying && !interrupted
-          ? {
-              stage: row.operationStage!,
-              sourceVersion: row.operationSourceVersion!,
-              startedAt: (row.operationStartedAt ?? row.updatedAt).toISOString(),
-            }
-          : null,
-      failure: interrupted
-        ? {
-            stage: row.operationStage!,
-            sourceVersion: row.operationSourceVersion!,
-            message: interruptedMessage,
-            at: (row.operationLeaseExpiresAt ?? row.updatedAt).toISOString(),
-          }
-        : row.failureStage && row.failureSourceVersion
-          ? {
-              stage: row.failureStage,
-              sourceVersion: row.failureSourceVersion,
-              message: boundFailureMessage(row.lastError || interruptedMessage),
-              at: (row.failedAt ?? row.updatedAt).toISOString(),
-            }
-          : null,
+      state: legacyState,
+      sourceVersion:
+        row.sourceVersion ?? row.operationSourceVersion ?? row.failureSourceVersion ?? 1,
+      sourceSha256: row.sourceSha256 ?? "0".repeat(64),
+      lastError: failure ? failure.message.slice(0, 2_000) : null,
+      deployedAt: row.deployedAt ? row.deployedAt.toISOString() : null,
+      live,
+      operation,
+      failure,
       persistentData: row.persistentData,
       envKeys: normalizeEnvKeys(row.envKeys),
       updatedAt: row.updatedAt.toISOString(),
       access: liveAccess.map((entry) => this.#toAccessSummary(row, entry)),
-    };
+    } as HostedAppSummary;
   }
 
   /** The app's record, created with nothing live when it has none; counted against the account. */

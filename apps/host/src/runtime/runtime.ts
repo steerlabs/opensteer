@@ -3769,7 +3769,7 @@ export async function createHostRuntime(
     });
     await apps.collectGarbage({ drainHostedCleanups: false });
     // Deploys run on in the cloud while the Host is away; follow the ones it left.
-    void apps.resumeHostedOperations().catch(() => undefined);
+    await apps.resumeHostedOperations().catch(() => undefined);
     const plugins = new PluginPackageService({
       stillGranted: packageStillGranted({
         store,

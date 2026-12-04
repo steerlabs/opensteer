@@ -26,7 +26,7 @@ import type { HostedAppCloudStage } from "./tables.js";
 const leaseHeartbeatMs = Math.floor(operationLeaseTtlMs / 4);
 /** How much of the app's own output a failure keeps, to say why it did not answer. */
 const failureLogTailBytes = 1_500;
-const shutdownDrainTimeoutMs = 5_000;
+const shutdownDrainTimeoutMs = 20_000;
 
 class OperationLeaseLostError extends Error {
   constructor() {
@@ -251,16 +251,20 @@ export class HostedAppsService {
         runtimeUpstreamUrl: runtimeDeployment.upstreamUrl,
       });
     } catch (error) {
-      if (
+      const leaseLost =
         error instanceof OperationLeaseLostError ||
-        deployAbort.signal.reason instanceof OperationLeaseLostError ||
-        this.#closing.signal.aborted
-      ) {
+        deployAbort.signal.reason instanceof OperationLeaseLostError;
+      const liveLost = error instanceof HostedAppDeployError && error.liveLost;
+      if (leaseLost || (this.#closing.signal.aborted && !liveLost)) {
         return;
       }
       const failedStage = error instanceof HostedAppDeployError ? error.stage : stage;
       let message = error instanceof Error ? error.message : String(error);
-      if (failedStage !== "building" && resources.runtimeMachineId) {
+      if (
+        failedStage !== "building" &&
+        resources.runtimeMachineId &&
+        !this.#closing.signal.aborted
+      ) {
         const output = await this.#runtime
           .getLogs({
             runtimeAppName: resources.runtimeAppName,
@@ -273,7 +277,7 @@ export class HostedAppsService {
         .markFailed(row.id, leaseId, {
           stage: failedStage,
           message,
-          liveLost: error instanceof HostedAppDeployError && error.liveLost,
+          liveLost,
         })
         .catch(() => undefined);
     } finally {

@@ -992,7 +992,8 @@ export class AppService {
   async resumeHostedOperations(): Promise<void> {
     const hostedApps = this.#options.hostedApps;
     if (!hostedApps) return;
-    void this.drainPendingHostedCleanups().catch(() => undefined);
+    // Drain any orphaned cloud cleanups shortly after boot without adding startup hot-path queries.
+    this.#scheduleHostedCleanupRetry(15_000);
     for (const { ownerId, appId, stage } of await this.#options.apps.listHostedOperations()) {
       if (stage === "packaging") {
         // Packaging never reached the cloud; reconcile once and settle as interrupted if idle.
@@ -1119,8 +1120,16 @@ export class AppService {
       );
     } catch (error) {
       if (signal.aborted) return;
+      const deterministicRefusal =
+        stage === "packaging" ||
+        (error instanceof OpensteerError &&
+          (error.code === "bad_request" ||
+            error.code === "unauthorized" ||
+            error.code === "not_found" ||
+            error.code === "conflict"));
       // The upload may have landed though its answer did not: inspect the cloud before marking failed.
       let current: HostedAppSummary | null = null;
+      let statusUnknown = false;
       try {
         current = await hostedApps.get(app.id, signal);
       } catch (getError) {
@@ -1129,12 +1138,18 @@ export class AppService {
           await this.#clearRemovedHosted(ownerId, app.id);
           return;
         }
+        statusUnknown = true;
       }
       if (current?.operation) {
         accepted = current;
       } else if (current && this.#summarySettledOperation(current, operation.startedAt)) {
         // The cloud already finished or failed this deploy (e.g. fast env-only build reuse).
-        await this.#saveHosted(ownerId, app.id, current);
+        await this.#saveHosted(ownerId, app.id, current).catch(() => undefined);
+        return;
+      } else if (!deterministicRefusal && statusUnknown) {
+        // Both upload response and status check failed transiently: keep following until the cloud
+        // can confirm whether the upload landed so a completed cloud deploy is never lost.
+        await this.#followHosted(ownerId, app.id, null, signal, { settleIfIdle: true });
         return;
       } else {
         await this.#saveHosted(ownerId, app.id, current ?? registered, undefined, {
@@ -1142,7 +1157,7 @@ export class AppService {
           sourceVersion: operation.sourceVersion,
           message: failureWords(error),
           at: new Date(),
-        });
+        }).catch(() => undefined);
         return;
       }
     }
@@ -1173,12 +1188,17 @@ export class AppService {
     for (;;) {
       if (signal.aborted) return;
       if (summary) {
-        if (!summary.operation && options?.settleIfIdle) {
-          await this.#reconcileIdleAfterRestart(ownerId, appId, summary);
-          return;
+        try {
+          if (!summary.operation && options?.settleIfIdle) {
+            await this.#reconcileIdleAfterRestart(ownerId, appId, summary);
+            return;
+          }
+          if (!(await this.#saveHosted(ownerId, appId, summary))) return;
+          if (!summary.operation) return;
+        } catch {
+          // Transient DB write error: keep following and retry rather than stranding the operation.
+          waitMs = Math.min(waitMs * 2, hostedFollowMaxIntervalMs);
         }
-        if (!(await this.#saveHosted(ownerId, appId, summary))) return;
-        if (!summary.operation) return;
       }
       try {
         await sleep(waitMs, undefined, { signal });
@@ -1280,6 +1300,7 @@ export class AppService {
   /**
    * Writes the app's copy of its cloud record. False once the app no longer has one (removed,
    * deleted or published as a page meanwhile): its deploy is no longer this app's to follow.
+   * Transient database errors throw so callers retry rather than abandoning tracking.
    */
   async #saveHosted(
     ownerId: UserId,
@@ -1288,9 +1309,11 @@ export class AppService {
     operation?: AppHostedRecord["operation"],
     failure?: AppHostedRecord["failure"],
   ): Promise<boolean> {
-    const saved = await this.#options.apps
-      .updateHostedDeployment(ownerId, appId, hostedRecord(summary, { operation, failure }))
-      .catch(() => false);
+    const saved = await this.#options.apps.updateHostedDeployment(
+      ownerId,
+      appId,
+      hostedRecord(summary, { operation, failure }),
+    );
     if (saved) this.#options.changed(ownerId, [appId]);
     return saved;
   }
