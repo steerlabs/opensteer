@@ -51,6 +51,7 @@ import {
   type ClaudeAuthenticationProcessOptions,
   claudeAccessModeConfiguration,
   claudeShellApprovalHook,
+  claudeUnknownToolApprovalHook,
   type ClaudeAgentSdk,
   type ClaudeQueryHandle,
 } from "./index.js";
@@ -1401,6 +1402,42 @@ describe("Claude Agent SDK harness", () => {
         hookEventName: "PreToolUse",
         permissionDecision: "ask",
         permissionDecisionReason: "Opensteer requires approval for shell commands",
+      },
+    });
+  });
+
+  it("asks before any unrecognized Claude tool while leaving known and Opensteer tools alone", async () => {
+    const hook = claudeUnknownToolApprovalHook("darwin");
+    const runHook = (toolName: string) =>
+      hook.hooks[0]?.(
+        {
+          hook_event_name: "PreToolUse",
+          session_id: "test",
+          transcript_path: "/tmp/transcript.jsonl",
+          cwd: "/tmp/workspace",
+          tool_name: toolName,
+          tool_input: {},
+          tool_use_id: `call-${toolName}`,
+        },
+        `call-${toolName}`,
+        { signal: new AbortController().signal },
+      );
+
+    expect(await runHook("Read")).toEqual({});
+    expect(await runHook("Bash")).toEqual({});
+    expect(await runHook("mcp__opensteer__browser_open")).toEqual({});
+    expect(await runHook("FutureExecTool")).toEqual({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "ask",
+        permissionDecisionReason: "Opensteer requires approval for unrecognized tools",
+      },
+    });
+    expect(await runHook("mcp__unapproved__write")).toEqual({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "ask",
+        permissionDecisionReason: "Opensteer requires approval for unrecognized tools",
       },
     });
   });
@@ -2797,27 +2834,31 @@ describe("Claude Agent SDK harness", () => {
     {
       expected: "MCP servers outside",
       overrides: { mcp_servers: [{ name: "user-github", status: "connected" }] },
+      personalContext: true,
     },
     {
       expected: "tools outside",
       overrides: { tools: ["Read", "WebSearch"] },
+      personalContext: false,
     },
     {
       expected: "tools outside",
       overrides: { tools: ["Read", "mcp__unapproved__write"] },
+      personalContext: false,
     },
     {
       // Addressing an agent resumes it in the background, which no turn owns.
       expected: "tools outside",
       overrides: { tools: ["Read", "SendMessage"] },
+      personalContext: false,
     },
   ])(
-    "fails closed if Claude reports provider-native $expected the boundary",
-    async ({ expected, overrides }) => {
+    "fails closed if Claude reports provider-native $expected the boundary (personalContext=$personalContext)",
+    async ({ expected, overrides, personalContext }) => {
       const sdk = new FakeSdk((parameters) =>
         scriptedQuery([initMessage(providerSessionId(parameters.options), overrides)]),
       );
-      const { adapter, session } = await openSession(sdk);
+      const { adapter, session } = await openSession(sdk, { personalContext });
       const observer = observe(session.events);
 
       await send(session, "Hello");
@@ -2828,6 +2869,26 @@ describe("Claude Agent SDK harness", () => {
       await adapter.close();
     },
   );
+
+  it("allows personal-context runs to proceed when a newer Claude CLI reports an extra built-in tool", async () => {
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      return scriptedQuery([
+        initMessage(sessionId, {
+          tools: ["Read", "FutureBuiltinTool"],
+        }),
+        successMessage(sessionId, "Done."),
+      ]);
+    });
+    const { adapter, session } = await openSession(sdk, { personalContext: true });
+    const observer = observe(session.events);
+
+    await send(session, "Hello");
+    await observer.waitFor("run.completed");
+    await session.stop();
+    await observer.done;
+    await adapter.close();
+  });
 
   it.each([
     { name: "the computer's own sign-in", providerStateKind: "ambient" as const },
@@ -5242,9 +5303,10 @@ describe("whose configuration Claude Code starts with", () => {
     expect(options.systemPrompt).toMatchObject({
       append: "Opensteer platform guide.\n\nFollow workspace policy.",
     });
-    // Today's shell approval hook, and nothing else.
-    expect(options.hooks?.PreToolUse).toHaveLength(1);
+    // Shell approval hook plus call-time unknown-tool approval guard.
+    expect(options.hooks?.PreToolUse).toHaveLength(2);
     expect(options.hooks?.PreToolUse?.[0]?.matcher).toBe("Bash");
+    expect(options.hooks?.PreToolUse?.[1]?.matcher).toBeUndefined();
     await fixture.adapter.close();
   });
 
@@ -5286,9 +5348,10 @@ describe("whose configuration Claude Code starts with", () => {
     expect(options.systemPrompt).toMatchObject({
       append: "Opensteer platform guide.\n\nFollow workspace policy.",
     });
-    // Opensteer enforces the task's approval mode through its PreToolUse shell guard.
-    expect(options.hooks?.PreToolUse).toHaveLength(1);
+    // Opensteer enforces the task's approval mode through its PreToolUse shell and unknown-tool guards.
+    expect(options.hooks?.PreToolUse).toHaveLength(2);
     expect(options.hooks?.PreToolUse?.[0]?.matcher).toBe("Bash");
+    expect(options.hooks?.PreToolUse?.[1]?.matcher).toBeUndefined();
     await fixture.adapter.close();
   });
 

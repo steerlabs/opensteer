@@ -7,8 +7,11 @@ import { packagedCodexExecutable } from "./executable.js";
 import {
   assertCodexFeatureBoundary,
   codexApprovedFeatures,
+  codexBlockedFeatures,
   codexFeatureBoundary,
   codexFeatureBoundaryArgument,
+  codexRequiredFeatures,
+  codexTitleFeatureBoundary,
 } from "./features.js";
 import { CodexStdioClient } from "./process.js";
 
@@ -100,5 +103,56 @@ describe("packaged Codex feature boundary", () => {
     await expect(
       codexFeatureBoundary({ arguments: [], executable: join(tmpdir(), "missing-codex") }),
     ).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("enforces ambient invariants without failing on unlisted default-on features", async () => {
+    const boundary = await codexFeatureBoundary(
+      { arguments: [], executable: join(tmpdir(), "never-spawned-for-invariants") },
+      "invariants",
+    );
+    const client = await startCodex(["-c", codexFeatureBoundaryArgument(boundary)]);
+    try {
+      await assertCodexFeatureBoundary(client, boundary, config.requestTimeoutMs, "invariants");
+      const listed = (await client.request("experimentalFeature/list", {})) as {
+        data: { name: string; stage: string; enabled: boolean }[];
+      };
+      const byName = new Map(
+        listed.data
+          .filter((feature) => feature.stage !== "removed")
+          .map((feature) => [feature.name, feature.enabled]),
+      );
+      for (const name of codexRequiredFeatures) {
+        if (byName.has(name)) expect(byName.get(name)).toBe(true);
+      }
+      for (const name of codexBlockedFeatures) {
+        if (byName.has(name)) expect(byName.get(name)).toBe(false);
+      }
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("still refuses an ambient Codex whose blocked features stay enabled", async () => {
+    const boundary = await codexFeatureBoundary(launch, "invariants");
+    const client = await startCodex([]);
+    try {
+      await expect(
+        assertCodexFeatureBoundary(client, boundary, config.requestTimeoutMs, "invariants"),
+      ).rejects.toMatchObject({ code: "forbidden", message: expect.stringContaining("plugins") });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("disables shell and blocked tools in ambient title mode", async () => {
+    const boundary = await codexTitleFeatureBoundary(launch, "invariants");
+    const client = await startCodex(["-c", codexFeatureBoundaryArgument(boundary)]);
+    try {
+      await assertCodexFeatureBoundary(client, boundary, config.requestTimeoutMs, "invariants");
+      expect(boundary.shell_tool).toBe(false);
+      expect(boundary.plugins).toBe(false);
+    } finally {
+      await client.close();
+    }
   });
 });

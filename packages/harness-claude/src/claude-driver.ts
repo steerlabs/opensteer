@@ -119,6 +119,7 @@ import {
   type HarnessObservedConnection,
   type HarnessProviderState,
   type HarnessProviderStoreScope,
+  isolateEngineHome,
   profileHarnessProviderStoreScope,
   spawnSupervised,
   type HarnessInput,
@@ -177,6 +178,43 @@ const claudeDelegationTools = ["Agent", "Task", "Workflow"] as const;
 const claudeSubagentTool = "Agent";
 /** Stops a background task, which runs on after its turn inside the same Run. */
 const claudeTaskStopTool = "TaskStop";
+
+function claudeKnownTools(platform: NodeJS.Platform = process.platform): ReadonlySet<string> {
+  return new Set<string>([
+    ...claudeBuiltinTools,
+    ...claudeShellTools(platform),
+    ...claudeDelegationTools,
+    claudeTaskStopTool,
+  ]);
+}
+
+/**
+ * Call-time approval guard for tools added by a newer Claude Code CLI or
+ * enterprise policy: anything outside Opensteer's known built-in set and
+ * `mcp__opensteer__*` asks the person instead of inheriting silent allow rules.
+ */
+export function claudeUnknownToolApprovalHook(
+  platform: NodeJS.Platform = process.platform,
+): HookCallbackMatcher {
+  const known = claudeKnownTools(platform);
+  return {
+    hooks: [
+      async (input) => {
+        if (input.hook_event_name !== "PreToolUse") return {};
+        if (known.has(input.tool_name) || input.tool_name.startsWith("mcp__opensteer__")) {
+          return {};
+        }
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse" as const,
+            permissionDecision: "ask" as const,
+            permissionDecisionReason: "Opensteer requires approval for unrecognized tools",
+          },
+        };
+      },
+    ],
+  };
+}
 /** How long a subagent's question waits for the report that names its subagent. */
 const subagentAttributionWaitMs = 2_000;
 /**
@@ -2253,7 +2291,7 @@ class ClaudeHarnessSession implements HarnessSession {
       // Organization-managed policy and hooks can override these settings.
       ...(this.#context.accessMode === "approval-required" ||
       this.#context.accessMode === "auto-accept-edits"
-        ? { hooks: { PreToolUse: [claudeShellApprovalHook()] } }
+        ? { hooks: { PreToolUse: [claudeShellApprovalHook(), claudeUnknownToolApprovalHook()] } }
         : {}),
       cwd: this.#context.workspacePath,
       additionalDirectories: [
@@ -3470,19 +3508,19 @@ class ClaudeHarnessSession implements HarnessSession {
         `Claude exposed MCP servers outside the Opensteer runtime boundary: ${unexpectedMcpServers.join(", ")}`,
       );
     }
-    const builtinTools = new Set<string>([
-      ...claudeBuiltinTools,
-      ...claudeShellTools(),
-      ...claudeDelegationTools,
-      claudeTaskStopTool,
-    ]);
+    const strictBoundary = isolateEngineHome(this.#context);
+    const knownTools = claudeKnownTools();
     const unexpectedTools = message.tools.filter(
-      (name) => !builtinTools.has(name) && !name.startsWith("mcp__opensteer__"),
+      (name) => !knownTools.has(name) && !name.startsWith("mcp__opensteer__"),
     );
     if (unexpectedTools.length > 0) {
-      this.#markUnusable(
-        `Claude exposed tools outside the Opensteer runtime boundary: ${unexpectedTools.join(", ")}`,
-      );
+      if (strictBoundary) {
+        this.#markUnusable(
+          `Claude exposed tools outside the Opensteer runtime boundary: ${unexpectedTools.join(", ")}`,
+        );
+      } else {
+        this.#log?.("warn", "claude.tools.unexpected", { tools: unexpectedTools.join(", ") });
+      }
     }
     // Other plugins belong to the CLI, but none may impersonate the skills
     // supplied from this Thread's synthetic plugin directories.

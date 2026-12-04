@@ -169,7 +169,12 @@ export class CodexStdioClient {
         await mkdir(resolve(options.cwd, configuredHome), { mode: 0o700, recursive: true });
       }
     }
-    const client = new CodexStdioClient(options);
+    let client: CodexStdioClient;
+    try {
+      client = new CodexStdioClient(options);
+    } catch (error) {
+      throw toCodexProcessError(error, "Failed to spawn Codex app-server");
+    }
     try {
       await withTimeout(client.#spawned, options.config.startupTimeoutMs, {
         timeoutError: () =>

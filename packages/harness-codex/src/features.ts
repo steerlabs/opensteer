@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OpensteerError } from "@opensteer/core";
-import { runSupervisedCommand } from "@opensteer/harness";
+import { runSupervisedCommand, type HarnessProviderState } from "@opensteer/harness";
 import { selectEnvironment } from "@opensteer/shared/userEnvironment";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import type { CodexLaunch } from "./codex-driver.js";
@@ -11,9 +11,9 @@ import type { CodexStdioClient } from "./process.js";
 import { protocolError, requireObject, requireString } from "./protocol.js";
 
 /**
- * The Codex features a Run has on. Every other feature the executable lists is
- * turned off, so a release that adds a feature, or turns one on by default,
- * changes nothing a Run can do until it is named here.
+ * The Codex features a Run on the shipped binary has on. Every other feature
+ * that executable lists is turned off, so a pin bump that adds a feature, or
+ * turns one on by default, changes nothing until it is named here and qualified.
  */
 export const codexApprovedFeatures: ReadonlySet<string> = new Set([
   // Since Codex 0.154.0 the model's `exec` tool runs inside the code-mode host,
@@ -47,8 +47,99 @@ export const codexApprovedFeatures: ReadonlySet<string> = new Set([
   "worktrees",
 ]);
 
-/** Every configurable feature mapped to whether a Run has it on. */
+/**
+ * Features a Run on the person's own installed Codex CLI depends on. Every
+ * other non-blocked flag follows the installed binary's own defaults so CLI
+ * updates that add or lock stable flags (for example `daemon_updates`) never
+ * break ambient Runs.
+ */
+export const codexRequiredFeatures: ReadonlySet<string> = new Set([
+  // Since Codex 0.154.0 the model's `exec` tool runs inside the code-mode host.
+  "code_mode_host",
+  // Honours per-turn service tier overrides.
+  "fast_mode",
+  // Saves generated images locally for Opensteer to deliver.
+  "image_generation",
+  // Current Run-local collaboration contract.
+  "multi_agent_v2",
+  "shell_tool",
+  "view_image",
+]);
+
+/**
+ * Features turned off on ambient installed Codex CLIs because they compete with
+ * Opensteer's own surface, attach unmanaged MCP/plugin/hook channels outside
+ * Opensteer approval routing, or trigger ambient side effects during a Run.
+ */
+export const codexBlockedFeatures: ReadonlySet<string> = new Set([
+  "apps",
+  "auth_elicitation",
+  "browser_use",
+  "browser_use_external",
+  "browser_use_full_cdp_access",
+  "computer_use",
+  "connectors",
+  "daemon_auto_start",
+  "enable_mcp_apps",
+  "external_agent_memory_import",
+  "goals",
+  "hooks",
+  "in_app_browser",
+  "in_app_updates",
+  "in_app_voice",
+  "memories",
+  "multi_agent",
+  "plugin_sharing",
+  "plugins",
+  "remote_plugin",
+  "skill_mcp_dependency_install",
+  "skill_search",
+  "standalone_web_search",
+  "tool_suggest",
+  "workspace_dependencies",
+]);
+
+/** Features additionally turned off on ephemeral no-tool title threads. */
+const codexTitleDisabledFeatures: readonly string[] = [
+  "code_mode_host",
+  "image_generation",
+  "multi_agent_v2",
+  "shell_tool",
+  "view_image",
+];
+
+/**
+ * How strictly a Codex binary's feature table is enforced:
+ * - `exact`: Opensteer ships and qualifies the exact binary, so every
+ *   non-removed feature is pinned against `codexApprovedFeatures`.
+ * - `invariants`: the person's own CLI updates independently, so only named
+ *   required and blocked invariants are pinned and verified; unknown flags
+ *   follow the CLI's own defaults.
+ */
+export type CodexFeatureBoundaryMode = "exact" | "invariants";
+
+/** Every pinned feature mapped to whether a Run has it on. */
 export type CodexFeatureBoundary = Readonly<Record<string, boolean>>;
+
+const ambientRunFeatureBoundary: CodexFeatureBoundary = Object.freeze(
+  Object.fromEntries([
+    ...[...codexRequiredFeatures].map((name) => [name, true] as const),
+    ...[...codexBlockedFeatures].map((name) => [name, false] as const),
+  ]),
+);
+
+const ambientTitleFeatureBoundary: CodexFeatureBoundary = Object.freeze(
+  Object.fromEntries([
+    ...[...codexBlockedFeatures].map((name) => [name, false] as const),
+    ...codexTitleDisabledFeatures.map((name) => [name, false] as const),
+  ]),
+);
+
+export function codexFeatureBoundaryMode(
+  providerState: Pick<HarnessProviderState, "kind">,
+): CodexFeatureBoundaryMode {
+  return providerState.kind === "ambient" ? "invariants" : "exact";
+}
 
 const featureNamePattern = /^[a-z0-9_]+(?:\.[a-z0-9_]+)*$/u;
 const featureListTimeoutMs = 30_000;
@@ -56,11 +147,18 @@ const featureListPageLimit = 16;
 const configurableFeatures = new Map<string, Promise<readonly string[]>>();
 
 /**
- * The boundary for one Codex executable, read once from the executable itself.
- * The read runs in an empty home so neither the person's configuration nor a
- * profile's can add a feature to the list or hide one from it.
+ * The feature boundary for one Codex executable.
+ *
+ * For shipped binaries (`exact`), reads the executable's feature list once in
+ * an empty home so neither local configuration nor a profile can add or hide a
+ * feature. For ambient user CLIs (`invariants`), returns the static required
+ * and blocked sets directly without spawning or parsing `codex features list`.
  */
-export async function codexFeatureBoundary(launch: CodexLaunch): Promise<CodexFeatureBoundary> {
+export async function codexFeatureBoundary(
+  launch: CodexLaunch,
+  mode: CodexFeatureBoundaryMode = "exact",
+): Promise<CodexFeatureBoundary> {
+  if (mode === "invariants") return ambientRunFeatureBoundary;
   const key = [executableIdentity(launch.executable), ...launch.arguments].join("\0");
   let names = configurableFeatures.get(key);
   if (!names) {
@@ -69,6 +167,26 @@ export async function codexFeatureBoundary(launch: CodexLaunch): Promise<CodexFe
     names.catch(() => configurableFeatures.delete(key));
   }
   return Object.fromEntries((await names).map((name) => [name, codexApprovedFeatures.has(name)]));
+}
+
+/**
+ * The no-tool feature boundary for an ephemeral Thread title turn.
+ *
+ * Shipped Codex 0.162.0 normalizes `unified_exec` back on unless managed policy
+ * pins it off; keeping it enabled when approved while turning `shell_tool` off
+ * removes the shell tools without tripping the exact-match assertion.
+ */
+export async function codexTitleFeatureBoundary(
+  launch: CodexLaunch,
+  mode: CodexFeatureBoundaryMode = "exact",
+): Promise<CodexFeatureBoundary> {
+  if (mode === "invariants") return ambientTitleFeatureBoundary;
+  return Object.fromEntries(
+    Object.entries(await codexFeatureBoundary(launch, "exact")).map(([name, approved]) => [
+      name,
+      name === "unified_exec" && approved,
+    ]),
+  );
 }
 
 /**
@@ -91,6 +209,7 @@ export async function assertCodexFeatureBoundary(
   client: CodexStdioClient,
   boundary: CodexFeatureBoundary,
   timeoutMs: number,
+  mode: CodexFeatureBoundaryMode = "exact",
 ): Promise<void> {
   const conflicting: string[] = [];
   let cursor: string | undefined;
@@ -116,7 +235,13 @@ export async function assertCodexFeatureBoundary(
       if (typeof feature.enabled !== "boolean") {
         throw protocolError(`Codex did not report whether ${name} is enabled`);
       }
-      if (feature.enabled !== (boundary[name] ?? false)) conflicting.push(name);
+      if (mode === "invariants") {
+        if (Object.hasOwn(boundary, name) && feature.enabled !== boundary[name]) {
+          conflicting.push(name);
+        }
+      } else if (feature.enabled !== (boundary[name] ?? false)) {
+        conflicting.push(name);
+      }
     }
     if (result.nextCursor === null || result.nextCursor === undefined) break;
     cursor = requireString(result.nextCursor, "experimentalFeature/list nextCursor");

@@ -126,10 +126,14 @@ and holds later frames until it answers. Sign-in recycles the process, which cac
 
 Antigravity is neither shipped nor taken from `PATH`: its driver downloads Google's pinned archive,
 verifies it and publishes an immutable SHA-256-addressed release
-([pin and reason](../packages/harness-antigravity/src/release.ts)). Codex enables only approved
-[features](../packages/harness-codex/src/features.ts), and a configuration forcing an unapproved one
-refuses the Run. Cursor's CLI MCP configuration has no per-server tool timeout, so the harness
-writes only the server URL and authorization header and cannot pin a Cursor tool-call timeout.
+([pin and reason](../packages/harness-antigravity/src/release.ts)). Codex enforces exact approved
+[features](../packages/harness-codex/src/features.ts) on shipped binaries and named required/blocked
+invariants on ambient user CLIs so newer upstream default-on flags never break Runs while blocked
+extensions still fail closed (including at inspection). Claude guards unrecognized tools at call
+time in approval modes and downgrades unexpected tool init notices to warnings on personal tasks
+while keeping them fatal on isolated non-personal chats (unmanaged MCP servers stay fatal in both).
+Cursor's CLI MCP configuration has no per-server tool timeout, so the harness writes only the server
+URL and authorization header and cannot pin a Cursor tool-call timeout.
 
 ## Where engines run
 
