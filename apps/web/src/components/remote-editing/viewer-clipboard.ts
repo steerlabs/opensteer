@@ -120,7 +120,7 @@ export class ViewerClipboard {
   armActivation(): void {
     this.#clearActivation();
     const arm = this.arm("activation");
-    const timer = setTimeout(() => this.#clearActivation(), 500);
+    const timer = setTimeout(() => this.#clearActivation(), 2_000);
     this.#activation = { arm, timer };
   }
   #clearActivation(): void {

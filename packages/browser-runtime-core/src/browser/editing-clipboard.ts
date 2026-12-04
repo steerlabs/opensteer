@@ -16,6 +16,8 @@ import type {
   EngineClipboard,
   EngineClipboardItem,
   EngineClipboardScope,
+  PageClipboardWriteScope,
+  PageClipboardWriter,
 } from "./backend.js";
 
 type Paste = Extract<BrowserClientMessage, { type: "clipboard.paste-data" }>;
@@ -300,4 +302,107 @@ export function pageClipboardWrite(
     operationId: randomUUID(),
     items: [],
   };
+}
+
+const writeCoordinators = new WeakMap<PageClipboardWriter, PageClipboardWriteCoordinator>();
+export function pageClipboardWriteCoordinator(
+  writer: PageClipboardWriter,
+): PageClipboardWriteCoordinator {
+  let coordinator = writeCoordinators.get(writer);
+  if (!coordinator) {
+    coordinator = new PageClipboardWriteCoordinator(writer);
+    writeCoordinators.set(writer, coordinator);
+  }
+  return coordinator;
+}
+
+/** Coordinates read-only page clipboard write observation across controllers sharing one engine. */
+class PageClipboardWriteCoordinator {
+  readonly #writer: PageClipboardWriter;
+  readonly #mutex = new AsyncMutex();
+  #agents = 0;
+  #inFlight: { readonly owner: string; valid: boolean } | null = null;
+  #active: {
+    readonly scope: PageClipboardWriteScope;
+    readonly owner: string;
+    readonly page: BrowserPage;
+    readonly token: { readonly owner: string; valid: boolean };
+  } | null = null;
+
+  constructor(writer: PageClipboardWriter) {
+    this.#writer = writer;
+  }
+
+  invalidate(owner?: string): void {
+    if (this.#inFlight && (owner === undefined || this.#inFlight.owner === owner)) {
+      this.#inFlight.valid = false;
+    }
+    const active = this.#active;
+    if (!active) return;
+    if (owner !== undefined && active.owner !== owner) return;
+    active.token.valid = false;
+    active.scope.invalidate();
+  }
+
+  invalidateOther(owner: string): void {
+    if (this.#inFlight && this.#inFlight.owner !== owner) {
+      this.#inFlight.valid = false;
+    }
+    const active = this.#active;
+    if (!active || active.owner === owner) return;
+    active.token.valid = false;
+    active.scope.invalidate();
+  }
+
+  agentStarted(): () => void {
+    this.#agents++;
+    this.invalidate();
+    let ended = false;
+    return () => {
+      if (!ended) {
+        ended = true;
+        this.#agents--;
+      }
+    };
+  }
+
+  finish(): Promise<void> {
+    return this.#mutex.run(() => this.#finish());
+  }
+
+  async #finish(): Promise<void> {
+    const active = this.#active;
+    if (!active) return;
+    this.#active = null;
+    active.token.valid = false;
+    await active.scope.finish();
+  }
+
+  begin(
+    page: BrowserPage,
+    owner: string,
+    publish: (items: readonly EngineClipboardItem[]) => Promise<void>,
+  ): Promise<void> {
+    return this.#mutex.run(async () => {
+      await this.#finish();
+      if (page.isClosed() || this.#agents > 0) return;
+      const token = { owner, valid: true };
+      this.#inFlight = token;
+      let scope: PageClipboardWriteScope;
+      try {
+        scope = await this.#writer.begin(page, owner, async (items) => {
+          if (!token.valid || this.#agents > 0 || page.isClosed() || !items.length) return;
+          await publish(items);
+        });
+      } finally {
+        if (this.#inFlight === token) this.#inFlight = null;
+      }
+      if (!token.valid || this.#agents > 0 || page.isClosed()) {
+        scope.invalidate();
+        await scope.finish();
+        return;
+      }
+      this.#active = { scope, owner, page, token };
+    });
+  }
 }

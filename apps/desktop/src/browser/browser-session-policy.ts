@@ -57,8 +57,16 @@ export interface BrowserSessionPolicyOptions {
   readonly onUploadRequest?: (webContentsId: number, requestId: number) => void;
   readonly onRequestFinished?: (requestId: number) => void;
   readonly onMainFrameRequest?: (webContentsId: number, method: string) => void;
-  /** Whether a WebContents is currently controlled by a connected agent (cancels `chrome-extension:` requests). */
+  /** Whether a WebContents is currently controlled by a connected agent (cancels `chrome-extension:` requests and denies clipboard writes). */
   readonly isConnectionWebContents?: (webContentsId: number) => boolean;
+  /**
+   * Called in `setPermissionRequestHandler` right before granting a human page's
+   * `clipboard-sanitized-write` request. Returns `undefined` when no remote scope
+   * is active; otherwise resolves with a callback invoked right after `callback(true)`.
+   */
+  readonly onClipboardWriteRequest?: (
+    webContentsId: number,
+  ) => Promise<() => void> | (() => void) | undefined;
   /** This Home's addresses, as the Home last told this browser (G1). */
   readonly homeAddresses?: () => ThisHomeAddressSet;
   readonly acceptLanguages?: string;
@@ -89,15 +97,19 @@ export function electronBrowserSystemIdentity(): BrowserSystemIdentity {
  */
 const grantedPermissions = new Set([
   "background-sync",
+  "clipboard-sanitized-write",
   "fullscreen",
   "payment-handler",
   "screen-wake-lock",
   "sensors",
 ]);
-// Clipboard stays denied: this browser shares the person's own clipboard,
-// and page script must not write it without the person copying. The CDP
-// router refuses a connected agent's copy, cut, paste and clipboard
-// permission grants for the same reason.
+// Clipboard reads stay denied for all pages (`clipboard-read` and
+// `deprecated-sync-clipboard-read` are never granted). Sanitized writes
+// (`clipboard-sanitized-write`, which Chromium already gates on transient user
+// activation) are granted for human-controlled pages so website Copy buttons
+// work, while staying denied for connected-agent WebContents. The CDP router
+// continues to refuse a connected agent's copy, cut, paste and clipboard
+// permission grants.
 /** Expands each preferred language with its base language, as Chrome does. */
 export function browserAcceptLanguages(preferred: readonly string[]): string {
   const languages: string[] = [];
@@ -222,10 +234,39 @@ export function applyBrowserSessionPolicy(
     session.webRequest.onCompleted((details) => options.onRequestFinished!(details.id));
     session.webRequest.onErrorOccurred((details) => options.onRequestFinished!(details.id));
   }
-  session.setPermissionCheckHandler((_contents, permission) => grantedPermissions.has(permission));
-  session.setPermissionRequestHandler((_contents, permission, callback) =>
-    callback(grantedPermissions.has(permission)),
+  const allowPermission = (contents: Electron.WebContents | null, permission: string): boolean => {
+    if (!grantedPermissions.has(permission)) return false;
+    if (permission === "clipboard-sanitized-write") {
+      if (!contents || contents.isDestroyed?.() || typeof contents.id !== "number") return false;
+      if (options.isConnectionWebContents?.(contents.id) === true) return false;
+    }
+    return true;
+  };
+  session.setPermissionCheckHandler((contents, permission) =>
+    allowPermission(contents, permission),
   );
+  session.setPermissionRequestHandler((contents, permission, callback) => {
+    if (!allowPermission(contents, permission)) {
+      callback(false);
+      return;
+    }
+    if (permission === "clipboard-sanitized-write" && contents && options.onClipboardWriteRequest) {
+      const prepared = options.onClipboardWriteRequest(contents.id);
+      if (prepared) {
+        void Promise.resolve(prepared)
+          .then((afterGrant) => {
+            const stillAllowed = allowPermission(contents, permission);
+            callback(stillAllowed);
+            if (stillAllowed) afterGrant();
+          })
+          .catch(() => {
+            callback(allowPermission(contents, permission));
+          });
+        return;
+      }
+    }
+    callback(true);
+  });
   const acceptCh = new AcceptChStore();
   const headerState = { provider: options.provider === true, acceptCh };
   sessionHeaderStates.set(session, headerState);

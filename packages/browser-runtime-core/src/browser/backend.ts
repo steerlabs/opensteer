@@ -439,12 +439,38 @@ export interface EngineClipboardScope {
   close(): Promise<readonly EngineClipboardItem[] | null>;
 }
 
+/**
+ * Observes page-initiated clipboard writes (such as website Copy buttons) on engines
+ * that share the host machine's clipboard and therefore do not expose a full isolated
+ * `EngineClipboard`. Must never clear or overwrite the machine's clipboard, and must
+ * never publish pre-existing machine clipboard data.
+ */
+export interface PageClipboardWriter {
+  begin(
+    page: BrowserPage,
+    owner: string,
+    publish: (items: readonly EngineClipboardItem[]) => Promise<void>,
+  ): Promise<PageClipboardWriteScope>;
+}
+
+export interface PageClipboardWriteScope {
+  /** Cancels attribution so any subsequent or in-flight write is discarded. */
+  invalidate(): void;
+  /** Ends observation early and releases timers/listeners. */
+  finish(): Promise<void>;
+}
+
 export interface LaunchedBrowser {
   /** Restoration completed, independently of permission to serve user pages. */
   profile?: { ready(): Promise<void>; admit(signal?: AbortSignal): Promise<void> };
   cdp: BrowserCdpBackend;
   /** Present on engines that implement the editing contract's clipboard. */
   clipboard?: EngineClipboard;
+  /**
+   * Read-only observer for page-initiated clipboard writes on engines whose
+   * clipboard is shared with the machine (Electron), when `clipboard` is absent.
+   */
+  clipboardWrites?: PageClipboardWriter;
   close(): Promise<void>;
   context: BrowserContext;
   offClose(listener: () => void): void;

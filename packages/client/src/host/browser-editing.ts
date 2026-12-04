@@ -706,7 +706,7 @@ export class BrowserEditingStore {
         const target = this.#target(sessionId, message.surfaceId);
         if (
           !target.state.negotiated ||
-          target.state.abilities.clipboard !== "full" ||
+          target.state.input !== "editing" ||
           !target.active ||
           pending
         )

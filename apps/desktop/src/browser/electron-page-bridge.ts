@@ -85,6 +85,12 @@ interface PageBridgeSlot {
  */
 export class ElectronPageBridge {
   readonly #ipcMain: IpcMain;
+  readonly #onClipboardCopyCallback:
+    | ((
+        webContentsId: number,
+        payload: { readonly defaultPrevented: boolean; readonly text?: string },
+      ) => void)
+    | undefined;
   readonly #slots = new Map<number, PageBridgeSlot>();
   #nextRpcId = 1;
   #closed = false;
@@ -222,8 +228,31 @@ export class ElectronPageBridge {
     }
   };
 
-  constructor(ipc: IpcMain) {
+  readonly #onClipboardCopy = (
+    event: IpcMainEvent,
+    payload: { readonly defaultPrevented?: unknown; readonly text?: unknown } | undefined,
+  ): void => {
+    const id = event.sender.id;
+    if (!this.#slots.has(id)) return;
+    if (typeof payload?.defaultPrevented !== "boolean") return;
+    if (payload.text !== undefined && typeof payload.text !== "string") return;
+    this.#onClipboardCopyCallback?.(id, {
+      defaultPrevented: payload.defaultPrevented,
+      ...(payload.text !== undefined ? { text: payload.text } : {}),
+    });
+  };
+
+  constructor(
+    ipc: IpcMain,
+    options?: {
+      readonly onClipboardCopy?: (
+        webContentsId: number,
+        payload: { readonly defaultPrevented: boolean; readonly text?: string },
+      ) => void;
+    },
+  ) {
     this.#ipcMain = ipc;
+    this.#onClipboardCopyCallback = options?.onClipboardCopy;
     ipc.on("opensteer:frame-ready", this.#onFrameReady);
     ipc.on("opensteer:rpc-result", this.#onRpcResult);
     ipc.on("opensteer:editing-event", this.#onEditingEvent);
@@ -231,6 +260,7 @@ export class ElectronPageBridge {
     ipc.on("opensteer:script-target", this.#onScriptTarget);
     ipc.on("opensteer:favicon-event", this.#onFaviconEvent);
     ipc.on("opensteer:page-scale", this.#onPageScale);
+    ipc.on("opensteer:clipboard-copy", this.#onClipboardCopy);
   }
 
   close(): void {
@@ -243,6 +273,7 @@ export class ElectronPageBridge {
     this.#ipcMain.off("opensteer:script-target", this.#onScriptTarget);
     this.#ipcMain.off("opensteer:favicon-event", this.#onFaviconEvent);
     this.#ipcMain.off("opensteer:page-scale", this.#onPageScale);
+    this.#ipcMain.off("opensteer:clipboard-copy", this.#onClipboardCopy);
     for (const slot of this.#slots.values()) this.#disposeSlot(slot);
     this.#slots.clear();
   }

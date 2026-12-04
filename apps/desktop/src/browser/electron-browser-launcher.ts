@@ -40,6 +40,7 @@ import {
   type NativeBrowserSurface,
   type NativeEditingTransport,
   type PageCapture,
+  type PageClipboardWriter,
   type PageGeometry,
   type PageNavigationPort,
   type Viewport,
@@ -97,6 +98,7 @@ import {
   updateBrowserPasskeyPolicy,
   type BrowserSessionRequestGate,
 } from "./browser-session-policy.js";
+import { ElectronClipboardWrites } from "./electron-clipboard-writes.js";
 import { ElectronPageBridge } from "./electron-page-bridge.js";
 import { ElectronVideoEncoderHost } from "./electron-video-encoder.js";
 import {
@@ -190,6 +192,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
   readonly #connectionWebContents = new Set<number>();
   readonly #authenticator: PasskeyAuthenticator | undefined;
   readonly #clipboard: EngineClipboard | undefined;
+  readonly #clipboardWrites: ElectronClipboardWrites;
   readonly #downloads: ElectronBrowserLauncherOptions["downloads"];
   readonly #configuredSessions = new WeakSet<Session>();
   /** This Home's addresses: no page of any browser profile here loads one (G1). */
@@ -280,10 +283,28 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     this.#authenticator = options.authenticator;
     this.#pagePolicyPreloadPath = options.pagePolicyPreloadPath;
     this.#clipboard = options.clipboard;
+    this.#clipboardWrites = new ElectronClipboardWrites({
+      webContentsInfo: (page) => {
+        if (!(page instanceof ElectronBrowserPage)) return null;
+        const contents = page.view.webContents;
+        if (!contents || contents.isDestroyed()) return null;
+        let origin: string | null = null;
+        try {
+          const parsed = new URL(contents.getURL());
+          if (parsed.origin && parsed.origin !== "null") origin = parsed.origin;
+        } catch {
+          origin = null;
+        }
+        return { id: contents.id, origin };
+      },
+    });
     this.#downloads = options.downloads;
     this.#views = new ElectronBrowserViewPool();
     this.#wakeSeeds = new WakeSeeds(ipcMain);
-    this.#pageBridge = new ElectronPageBridge(ipcMain);
+    this.#pageBridge = new ElectronPageBridge(ipcMain, {
+      onClipboardCopy: (webContentsId, payload) =>
+        this.#clipboardWrites.notifyTrustedCopy(webContentsId, payload),
+    });
     this.#videoEncoder = new ElectronVideoEncoderHost(
       path.join(path.dirname(this.#pagePolicyPreloadPath), "browser-video-encoder-preload.cjs"),
     );
@@ -301,6 +322,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
   /** Cancels native work when the owning shutdown deadline expires. */
   close(): void {
     void this.#videoEncoder.close().catch(() => undefined);
+    this.#clipboardWrites.close();
     this.#wakeSeeds.close();
     this.#pageBridge.close();
     this.#methods.clear();
@@ -361,6 +383,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
           context,
           profile.session,
           this.#clipboard,
+          this.#clipboard ? undefined : this.#clipboardWrites,
           profile,
           {
             admitted: () => {
@@ -413,7 +436,12 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
       // Guest begins on a blank page before it receives attach authority.
       await context.createPage();
       signal?.throwIfAborted();
-      return new ElectronLaunchedBrowser(context, profileSession, this.#clipboard);
+      return new ElectronLaunchedBrowser(
+        context,
+        profileSession,
+        this.#clipboard,
+        this.#clipboard ? undefined : this.#clipboardWrites,
+      );
     } catch (error) {
       await context.close().catch(() => undefined);
       await Promise.allSettled([profileSession.clearCache(), profileSession.clearStorageData()]);
@@ -466,6 +494,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
       acceptLanguages: browserAcceptLanguages(app.getPreferredSystemLanguages()),
       browserProductToken: this.#browserProductToken,
       isConnectionWebContents: (id) => this.#connectionWebContents.has(id),
+      onClipboardWriteRequest: (id) => this.#clipboardWrites.prepareWriteRequest(id),
       homeAddresses: () => this.#home,
       onMainFrameRequest: (id, method) => {
         if (this.#methods.has(id)) this.#methods.set(id, method);
@@ -720,6 +749,7 @@ type ElectronPopupWindowOptions = BrowserWindowConstructorOptions & {
 
 class ElectronLaunchedBrowser implements LaunchedBrowser {
   readonly clipboard?: EngineClipboard;
+  readonly clipboardWrites?: PageClipboardWriter;
   readonly cdp: BrowserCdpBackend;
   readonly context: ElectronBrowserContext;
   readonly #events = new EventEmitter();
@@ -735,10 +765,12 @@ class ElectronLaunchedBrowser implements LaunchedBrowser {
     context: ElectronBrowserContext,
     profileSession: Session,
     clipboard?: EngineClipboard,
+    clipboardWrites?: PageClipboardWriter,
     localProfile?: ElectronLocalProfile,
     lifecycle?: { admitted(): void; closed(): void },
   ) {
     if (clipboard) this.clipboard = clipboard;
+    if (clipboardWrites) this.clipboardWrites = clipboardWrites;
     this.#localProfile = localProfile;
     this.#onProfileClose = lifecycle?.closed;
     if (localProfile)

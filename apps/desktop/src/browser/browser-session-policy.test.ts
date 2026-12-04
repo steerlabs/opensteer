@@ -37,37 +37,69 @@ it("denies device permissions and external protocols for every browser session (
     getUserAgent: () => "Chrome/150",
   };
   const onMainFrameRequest = vi.fn();
+  const afterGrant = vi.fn();
+  let resolvePrepare: ((cb: () => void) => void) | null = null;
+  const onClipboardWriteRequest = vi.fn((_id: number) => {
+    return new Promise<() => void>((resolve) => {
+      resolvePrepare = resolve;
+    });
+  });
+  const connectionIds = new Set<number>([99]);
   applyBrowserSessionPolicy(session as unknown as import("electron").Session, {
     onMainFrameRequest,
+    onClipboardWriteRequest,
+    isConnectionWebContents: (id) => connectionIds.has(id),
     downloads: { accept: vi.fn() },
     pagePolicyPreloadPath: "/policy.cjs",
   });
   const check = session.setPermissionCheckHandler.mock.calls[0]![0];
   const request = session.setPermissionRequestHandler.mock.calls[0]![0];
+  const humanContents = { id: 7, isDestroyed: () => false };
+  const connectionContents = { id: 99, isDestroyed: () => false };
   for (const permission of [
     "media",
     "geolocation",
     "notifications",
     "clipboard-read",
+    "deprecated-sync-clipboard-read",
     "camera",
     "microphone",
     // Storage access changes a cross-site privacy decision, so it stays
     // denied until an origin-scoped consent exists.
     "storage-access",
-    // The browser shares the person's own clipboard; page script must not
-    // write it without the person copying.
-    "clipboard-sanitized-write",
   ]) {
-    expect(check({}, permission)).toBe(false);
+    expect(check(humanContents, permission)).toBe(false);
     const answer = vi.fn();
-    request({}, permission, answer);
+    request(humanContents, permission, answer);
     expect(answer).toHaveBeenCalledWith(false);
   }
-  expect(check({}, "fullscreen")).toBe(true);
+  // Permission check (`permissions.query`) grants human pages WITHOUT invoking write observation.
+  expect(check(humanContents, "clipboard-sanitized-write")).toBe(true);
+  expect(onClipboardWriteRequest).not.toHaveBeenCalled();
+
+  // Permission request (`clipboard.writeText`) prepares pre-write snapshot BEFORE granting,
+  // then invokes the post-grant hook after `callback(true)`.
+  const humanCopyAnswer = vi.fn();
+  request(humanContents, "clipboard-sanitized-write", humanCopyAnswer);
+  expect(onClipboardWriteRequest).toHaveBeenCalledWith(7);
+  expect(humanCopyAnswer).not.toHaveBeenCalled();
+  resolvePrepare!(afterGrant);
+  await vi.waitFor(() => expect(humanCopyAnswer).toHaveBeenCalledWith(true));
+  expect(afterGrant).toHaveBeenCalledTimes(1);
+
+  // Connected-agent WebContents and null/destroyed contents are always denied.
+  expect(check(connectionContents, "clipboard-sanitized-write")).toBe(false);
+  const connectionCopyAnswer = vi.fn();
+  request(connectionContents, "clipboard-sanitized-write", connectionCopyAnswer);
+  expect(connectionCopyAnswer).toHaveBeenCalledWith(false);
+  expect(check(null, "clipboard-sanitized-write")).toBe(false);
+  expect(check({ id: 7, isDestroyed: () => true }, "clipboard-sanitized-write")).toBe(false);
+  expect(onClipboardWriteRequest).toHaveBeenCalledTimes(1);
+  expect(check(humanContents, "fullscreen")).toBe(true);
   for (const permission of ["sensors", "background-sync", "screen-wake-lock", "payment-handler"]) {
-    expect(check({}, permission)).toBe(true);
+    expect(check(humanContents, permission)).toBe(true);
     const granted = vi.fn();
-    request({}, permission, granted);
+    request(humanContents, permission, granted);
     expect(granted).toHaveBeenCalledWith(true);
   }
   expect(session.setUserAgent).toHaveBeenCalledWith("Chrome/150");

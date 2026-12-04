@@ -2421,6 +2421,155 @@ describe("BrowserController", () => {
       }
     },
   );
+  it("observes read-only page clipboard writes on v2 clipboard-false sessions for left clicks and Enter/Space", async () => {
+    let publishWrite:
+      ((items: readonly { type: string; bytes: Uint8Array }[]) => Promise<void>) | null = null;
+    let began = 0;
+    let invalidated = 0;
+    const controller = new BrowserController({
+      cdpRouter,
+      claims: validClaims({ editingVersion: 2, clipboard: false }),
+      clipboardWrites: {
+        begin: async (_page, _owner, publish) => {
+          began++;
+          publishWrite = publish;
+          return {
+            invalidate: () => {
+              invalidated++;
+            },
+            finish: async () => undefined,
+          };
+        },
+      },
+      files,
+      ledger,
+      replaceSiteCookies,
+      platform: "darwin",
+      signIns: noSignIns(),
+      sink,
+    });
+    await controller.start();
+    try {
+      const surfaceId = activeSurfaceId();
+      const consumerToken = crypto.randomUUID();
+      // Right-click and non-activation keys do not open a write-observation scope.
+      await controller.handle({
+        type: "input.pointer",
+        surfaceId,
+        action: "down",
+        button: "right",
+        x: 0.5,
+        y: 0.5,
+        viewportWidth: 800,
+        viewportHeight: 600,
+        consumerToken,
+        producerId: consumerToken,
+      });
+      await controller.handle({
+        type: "input.pointer",
+        surfaceId,
+        action: "up",
+        button: "right",
+        x: 0.5,
+        y: 0.5,
+        viewportWidth: 800,
+        viewportHeight: 600,
+        consumerToken,
+        producerId: consumerToken,
+      });
+      await controller.handle({
+        type: "input.key",
+        surfaceId,
+        action: "down",
+        key: "a",
+        code: "KeyA",
+        modifiers: [],
+        consumerToken,
+        producerId: consumerToken,
+      });
+      expect(began).toBe(0);
+
+      // Left click (down + up) opens a scope and publishes clipboard.written + clipboard.part to consumerToken.
+      await controller.handle({
+        type: "input.pointer",
+        surfaceId,
+        action: "down",
+        button: "left",
+        x: 0.5,
+        y: 0.5,
+        viewportWidth: 800,
+        viewportHeight: 600,
+        consumerToken,
+        producerId: consumerToken,
+      });
+      await controller.handle({
+        type: "input.pointer",
+        surfaceId,
+        action: "up",
+        button: "left",
+        x: 0.5,
+        y: 0.5,
+        viewportWidth: 800,
+        viewportHeight: 600,
+        consumerToken,
+        producerId: consumerToken,
+      });
+      expect(began).toBe(1);
+      await publishWrite!([{ type: "text/plain", bytes: new TextEncoder().encode("copied-link") }]);
+      const written = sink.messages.find((message) => message.type === "clipboard.written");
+      expect(written).toMatchObject({
+        type: "clipboard.written",
+        surfaceId,
+        consumerToken,
+        items: [{ type: "text/plain", size: 11 }],
+      });
+      if (written?.type !== "clipboard.written") throw new Error("Missing clipboard.written");
+      expect(sink.messages).toContainEqual({
+        type: "clipboard.part",
+        consumerToken,
+        part: {
+          operationId: written.operationId,
+          index: 0,
+          data: Buffer.from("copied-link").toString("base64"),
+        },
+      });
+
+      // Another producer's input invalidates the active scope so late writes are discarded.
+      const beforeWrittenCount = sink.messages.filter(
+        (message) => message.type === "clipboard.written",
+      ).length;
+      await controller.handle({
+        type: "input.key",
+        surfaceId,
+        action: "down",
+        key: "Enter",
+        code: "Enter",
+        modifiers: [],
+        consumerToken,
+        producerId: consumerToken,
+      });
+      expect(began).toBe(2);
+      await controller.handle({
+        type: "input.pointer",
+        surfaceId,
+        action: "move",
+        button: "none",
+        x: 0.6,
+        y: 0.6,
+        viewportWidth: 800,
+        viewportHeight: 600,
+        producerId: crypto.randomUUID(),
+      });
+      expect(invalidated).toBeGreaterThanOrEqual(1);
+      await publishWrite!([{ type: "text/plain", bytes: new TextEncoder().encode("late-copy") }]);
+      expect(sink.messages.filter((message) => message.type === "clipboard.written")).toHaveLength(
+        beforeWrittenCount,
+      );
+    } finally {
+      await controller.close();
+      await ledger.close();
+    }
+  });
   it("settles each ownership-refused clipboard operation once with its consumer", async () => {
     const controller = new BrowserController({
       cdpRouter,

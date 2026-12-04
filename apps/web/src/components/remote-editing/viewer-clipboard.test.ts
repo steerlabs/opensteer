@@ -133,4 +133,38 @@ describe("viewer clipboard gesture ownership", () => {
     expect(native).toHaveBeenCalledTimes(2);
     clipboard.dispose();
   });
+  it("keeps the activation arm alive past 500ms network RTT and expires silently after 2s", async () => {
+    vi.useFakeTimers();
+    try {
+      let representations: Record<string, Promise<Blob>> = {};
+      vi.stubGlobal(
+        "ClipboardItem",
+        class {
+          constructor(data: Record<string, Promise<Blob>>) {
+            representations = data;
+          }
+        },
+      );
+      const write = vi.fn(async () => {
+        await Promise.all(Object.values(representations));
+      });
+      vi.stubGlobal("navigator", { clipboard: { write } });
+      const errors: string[] = [];
+      const clipboard = new ViewerClipboard((message) => errors.push(message));
+
+      clipboard.armActivation();
+      await vi.advanceTimersByTimeAsync(900);
+      await clipboard.written([text("delayed-copy")]);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(await (await representations["text/plain"]!).text()).toBe("delayed-copy");
+      expect(errors).toEqual([]);
+
+      clipboard.armActivation();
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect(errors).toEqual([]);
+      clipboard.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

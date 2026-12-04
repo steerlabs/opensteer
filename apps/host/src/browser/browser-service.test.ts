@@ -1774,6 +1774,157 @@ describe("BrowserService", () => {
       console.info(`Browser split projection evidence: ${path}`);
     },
   );
+
+  it("forwards clipboard.written and ordered parts to the acting v2 control viewer on clipboard-false runtimes while blocking others", async () => {
+    const keys = generateKeyPairSync("ed25519");
+    const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
+      editing: 2,
+      clipboard: false,
+    });
+    const ownerId = createId("user");
+    const service = freshService({
+      keys,
+      runtime,
+      editing: 2,
+      clipboard: false,
+      repository: new MemoryBrowserRepository(ownerId),
+    });
+    const opened = await service.openAgentSession({
+      agentBindingId: "page-write-v2-false",
+      ownerId,
+      fresh: true,
+    });
+    const controlPeer = new RecordingPeer("control-v2");
+    const watchPeer = new RecordingPeer("watch-v2");
+    const baselinePeer = new RecordingPeer("control-baseline");
+    const otherControlPeer = new RecordingPeer("control-other");
+    const control = await service.attach(ownerId, opened.session.id, controlPeer, {
+      ...consumerOptions(),
+      mode: "control",
+      editing: 2,
+    });
+    const watch = await service.attach(ownerId, opened.session.id, watchPeer, {
+      ...consumerOptions(),
+      mode: "watch",
+      editing: 2,
+    });
+    const baseline = await service.attach(ownerId, opened.session.id, baselinePeer, {
+      ...consumerOptions(),
+      mode: "control",
+    });
+    const otherControl = await service.attach(ownerId, opened.session.id, otherControlPeer, {
+      ...consumerOptions(),
+      mode: "control",
+      editing: 2,
+    });
+    try {
+      for (const attachment of [control, watch, baseline, otherControl]) {
+        await attachment.handle(
+          Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-1" })),
+          false,
+        );
+      }
+      await control.handle(
+        Buffer.from(
+          JSON.stringify({
+            type: "input.pointer",
+            surfaceId: "page-1",
+            action: "down",
+            button: "left",
+            x: 0.5,
+            y: 0.5,
+            viewportWidth: 800,
+            viewportHeight: 600,
+          }),
+        ),
+        false,
+      );
+      let pointerCmd;
+      for (;;) {
+        const command = await runtime.nextCommand();
+        if (command.type === "input.pointer") {
+          pointerCmd = command;
+          break;
+        }
+      }
+      const token = pointerCmd.consumerToken;
+      expect(token).toBeTypeOf("string");
+
+      // Valid clipboard.written + part 0 must reach ONLY controlPeer.
+      const opId = randomUUID();
+      runtime.sendServer({
+        type: "clipboard.written",
+        surfaceId: "page-1",
+        consumerToken: token,
+        operationId: opId,
+        items: [{ type: "text/plain", size: 5 }],
+      });
+      runtime.sendServer({
+        type: "clipboard.part",
+        consumerToken: token,
+        part: { operationId: opId, index: 0, data: Buffer.from("hello").toString("base64") },
+      });
+      // Stray part for unknown operation and clipboard.result must both be dropped.
+      runtime.sendServer({
+        type: "clipboard.part",
+        consumerToken: token,
+        part: {
+          operationId: randomUUID(),
+          index: 0,
+          data: Buffer.from("stray").toString("base64"),
+        },
+      });
+      runtime.sendServer({
+        type: "clipboard.result",
+        surfaceId: "page-1",
+        consumerToken: token,
+        operationId: randomUUID(),
+        outcome: "copied",
+        items: [{ type: "text/plain", size: 6 }],
+      });
+      const marker = "page-write-flush";
+      runtime.sendServer({
+        type: "browser.error",
+        error: { code: "conflict", message: marker, retryable: false },
+      });
+      await Promise.all(
+        [controlPeer, watchPeer, baselinePeer, otherControlPeer].map((peer) =>
+          waitFor(() =>
+            peer
+              .text()
+              .map((message) => BrowserServerMessageSchema.parse(message))
+              .some(
+                (message) => message.type === "browser.error" && message.error.message === marker,
+              ),
+          ),
+        ),
+      );
+      expect(controlPeer.text().filter((message) => message.type.startsWith("clipboard."))).toEqual(
+        [
+          {
+            type: "clipboard.written",
+            surfaceId: "page-1",
+            consumerToken: token,
+            operationId: opId,
+            items: [{ type: "text/plain", size: 5 }],
+          },
+          {
+            type: "clipboard.part",
+            consumerToken: token,
+            part: { operationId: opId, index: 0, data: Buffer.from("hello").toString("base64") },
+          },
+        ],
+      );
+      for (const peer of [watchPeer, baselinePeer, otherControlPeer]) {
+        expect(peer.text().filter((message) => message.type.startsWith("clipboard."))).toEqual([]);
+      }
+    } finally {
+      control.close();
+      watch.close();
+      baseline.close();
+      otherControl.close();
+    }
+  });
   it("sends a viewer editing only for the surface it subscribed to", async () => {
     const keys = generateKeyPairSync("ed25519");
     const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
