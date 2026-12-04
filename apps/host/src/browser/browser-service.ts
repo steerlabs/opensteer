@@ -3861,6 +3861,7 @@ export class BrowserService {
           ...publicSession(record),
           navigationVersion: this.#brokers.get(record.id)?.navigationVersion,
           tabRestoreVersion: this.#brokers.get(record.id)?.tabRestoreVersion,
+          mediaPlaneVersion: 1,
           opener: projectBrowserSessionOpener(record.opener ?? null, {
             userId: ownerId,
             visibleThreadIds: visible,
@@ -3880,6 +3881,7 @@ export class BrowserService {
       ...publicSession(record),
       navigationVersion: this.#brokers.get(record.id)?.navigationVersion,
       tabRestoreVersion: this.#brokers.get(record.id)?.tabRestoreVersion,
+      mediaPlaneVersion: 1,
       opener: projectBrowserSessionOpener(record.opener ?? null, {
         userId: ownerId,
         visibleThreadIds: visible,

@@ -1502,6 +1502,11 @@ export function projectBrowserSessionOpener(
 export const HostedBrowserSessionSchema = z.object({
   navigationVersion: z.literal(1).optional(),
   tabRestoreVersion: z.literal(1).optional(),
+  /**
+   * Always 1: every browser streams over `/v1/media`. Kept on the wire because apps inside the
+   * personal window read it and would otherwise stay on a picture path that no longer exists.
+   */
+  mediaPlaneVersion: z.literal(1).optional(),
   opener: BrowserSessionOpenerSchema.optional(),
   access: BrowserProfileAccessSchema,
   createdAt: IsoDateTimeSchema,
@@ -1539,6 +1544,7 @@ export type HostedBrowserSession = z.infer<typeof HostedBrowserSessionSchema>;
 export const AgentBrowserSessionSummarySchema = HostedBrowserSessionSchema.omit({
   navigationVersion: true,
   tabRestoreVersion: true,
+  mediaPlaneVersion: true,
   acting: true,
   closeUnconfirmed: true,
   opener: true,
