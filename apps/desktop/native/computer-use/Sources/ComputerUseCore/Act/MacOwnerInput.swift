@@ -3,6 +3,7 @@ import Carbon.HIToolbox
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import IOKit
 
 @globalActor
 actor PersonInputActor {
@@ -15,7 +16,27 @@ struct MacOwnerInputMap: Sendable {
   let generation: Int
   let crop: CGRect
   let windows: [ObservedWindow]
+  /// Root plus extending members that define `crop`; contained popups do not
+  /// change the picture-to-screen mapping and are excluded from geometry checks.
+  let layoutWindows: [ObservedWindow]
+  let rootWindowID: CGWindowID
   let revision: Int
+
+  init(
+    generation: Int,
+    crop: CGRect,
+    windows: [ObservedWindow],
+    layoutWindows: [ObservedWindow]? = nil,
+    rootWindowID: CGWindowID? = nil,
+    revision: Int
+  ) {
+    self.generation = generation
+    self.crop = crop
+    self.windows = windows
+    self.layoutWindows = layoutWindows ?? windows
+    self.rootWindowID = rootWindowID ?? windows.first?.windowID ?? 0
+    self.revision = revision
+  }
 
   func target(x: Double, y: Double, process: pid_t, pinned: EventTarget? = nil) throws -> EventTarget {
     let point = CGPoint(x: crop.minX + x * crop.width, y: crop.minY + y * crop.height)
@@ -25,6 +46,43 @@ struct MacOwnerInputMap: Sendable {
     guard let window else { throw MacOwnerInput.Refusal("stale") }
     return EventTarget(processIdentifier: process, windowID: window.windowID,
       screenPoint: point, windowPoint: CGPoint(x: point.x - window.frame.minX, y: point.y - window.frame.minY))
+  }
+
+  /// Front-to-back hit-test against live group windows. On `down` (`checkDisappearedMember`),
+  /// refuses `stale` if the last topology snapshot had a member under `point` that is now gone.
+  func liveTarget(
+    x: Double,
+    y: Double,
+    process: pid_t,
+    liveWindows: [ObservedWindow],
+    pinned: EventTarget? = nil,
+    checkDisappearedMember: Bool = false
+  ) throws -> (target: EventTarget, frame: CGRect) {
+    let point = CGPoint(x: crop.minX + x * crop.width, y: crop.minY + y * crop.height)
+    if let pinned {
+      guard pinned.processIdentifier == process,
+        let window = liveWindows.first(where: { $0.windowID == pinned.windowID })
+      else { throw MacOwnerInput.Refusal("stale") }
+      let target = EventTarget(
+        processIdentifier: process, windowID: window.windowID,
+        screenPoint: point,
+        windowPoint: CGPoint(x: point.x - window.frame.minX, y: point.y - window.frame.minY))
+      return (target, window.frame)
+    }
+    if checkDisappearedMember,
+      let snapped = windows.first(where: { $0.frame.contains(point) }),
+      !liveWindows.contains(where: { $0.windowID == snapped.windowID })
+    {
+      throw MacOwnerInput.Refusal("stale")
+    }
+    guard let window = liveWindows.first(where: { $0.frame.contains(point) }) else {
+      throw MacOwnerInput.Refusal("stale")
+    }
+    let target = EventTarget(
+      processIdentifier: process, windowID: window.windowID,
+      screenPoint: point,
+      windowPoint: CGPoint(x: point.x - window.frame.minX, y: point.y - window.frame.minY))
+    return (target, window.frame)
   }
 }
 
@@ -144,6 +202,76 @@ enum MacOwnerInput {
     }
   }
 
+  static func pointerOnly(_ events: [Event]) -> Bool {
+    !events.isEmpty && events.allSatisfy { $0.kind == "mouse" || $0.kind == "scroll" }
+  }
+
+  /// Reads the PID that enabled macOS Secure Event Input from IORegistry `IOConsoleUsers`,
+  /// or `nil` when Secure Input is off or unreadable.
+  static func secureInputOwnerPID() -> pid_t? {
+    let rootEntry = IORegistryGetRootEntry(kIOMainPortDefault)
+    guard rootEntry != 0 else { return nil }
+    defer { IOObjectRelease(rootEntry) }
+    guard let prop = IORegistryEntryCreateCFProperty(
+      rootEntry, "IOConsoleUsers" as CFString, kCFAllocatorDefault, 0
+    )?.takeRetainedValue(),
+      let users = prop as? [[String: Any]]
+    else { return nil }
+    let uid = getuid()
+    let session = users.first {
+      ($0["kCGSSessionOnConsoleKey"] as? Bool) == true
+        && (($0["kCGSSessionUserIDKey"] as? NSNumber)?.uint32Value == uid)
+    } ?? users.first { ($0["kCGSSessionOnConsoleKey"] as? Bool) == true }
+    guard let number = session?["kCGSSessionSecureInputPID"] as? NSNumber else { return nil }
+    let pid = number.int32Value
+    return pid > 0 ? pid : nil
+  }
+
+  /// Under macOS Secure Event Input, keyboard/text/clipboard input is always refused,
+  /// and event taps cannot redirect a local person's keystrokes away from another front app.
+  /// Pointer events (`mouse`/`scroll`) are admitted only when:
+  /// - the streamed target itself is frontmost (no other front app to protect), OR
+  /// - the viewer app (`peerPID`) is frontmost and the target app itself enabled Secure Input.
+  static func allowsPointerUnderSecureInput(
+    targetPID: pid_t,
+    frontPID: pid_t?,
+    peerPID: pid_t?,
+    secureInputOwnerPID: pid_t?
+  ) -> Bool {
+    if frontPID == targetPID { return true }
+    if let frontPID, let peerPID, frontPID == peerPID, secureInputOwnerPID == targetPID {
+      return true
+    }
+    return false
+  }
+
+  struct PreparationClassification: Equatable {
+    let reason: String
+    let fatal: Bool
+    let diagnostic: String
+  }
+
+  static func classifyPreparationError(_ error: any Error) -> PreparationClassification {
+    if let refusal = error as? Refusal {
+      return PreparationClassification(reason: refusal.reason, fatal: false, diagnostic: refusal.reason)
+    }
+    if let helperError = error as? HelperError {
+      if helperError == FocusEnforcer.personsWindow {
+        return PreparationClassification(reason: "contended", fatal: false, diagnostic: "persons-window")
+      }
+      if helperError == FocusEnforcer.personSwitched {
+        return PreparationClassification(reason: "contended", fatal: false, diagnostic: "person-switched")
+      }
+      if helperError == FocusEnforcer.personTookOver {
+        return PreparationClassification(reason: "contended", fatal: false, diagnostic: "person-took-over")
+      }
+      if helperError == WindowKey.unconfirmed {
+        return PreparationClassification(reason: "unavailable", fatal: false, diagnostic: "window-key-unconfirmed")
+      }
+    }
+    return PreparationClassification(reason: "unsupported", fatal: true, diagnostic: "focus-guard")
+  }
+
   static func changesEditing(_ events: [Event], buttonsHeld: Bool) -> Bool {
     // tickOwnerInput's idle publication still observes hover-driven focus/caret changes.
     buttonsHeld || !events.allSatisfy { $0.kind == "mouse" && $0.phase == "move" }
@@ -254,7 +382,7 @@ final class MacOwnerAttachment: @unchecked Sendable {
     if let verification { let path = try await verification(); pathValue.withLock { $0 = path } }
     verified.withLock { $0 = true }
   }
-  let focus = FocusSlot()
+  let focus: FocusSlot
   let admission = OwnerInputAdmission()
   let queue = SerialTaskChain()
   let mailbox = OwnerInputMailbox<MacOwnerInput.Batch>()
@@ -270,17 +398,30 @@ final class MacOwnerAttachment: @unchecked Sendable {
 
   init(id: String, streamID: String, source: MacVideoSource, connection: IPCConnection,
        binding: MacVideoBinding, producer: any MacVideoProducing, mutations: AppMutationCoordinator,
+       focus: FocusSlot = FocusSlot(),
        path: String, verification: (@Sendable () async throws -> String)? = nil) {
     self.id = id; self.streamID = streamID; self.source = source; self.connection = connection
-    self.binding = binding; self.producer = producer; self.mutations = mutations; self.generation = producer.inputMap?.generation; self.pathValue = Locked(path); self.verification = verification
+    self.binding = binding; self.producer = producer; self.mutations = mutations; self.focus = focus; self.generation = producer.inputMap?.generation; self.pathValue = Locked(path); self.verification = verification
   }
   func emit(_ message: MacOwnerInput.Message) {
     guard !connection.closedFlag else { return }
     connection.send(event: EventEnvelope(event: "display.owner-input", params: MacOwnerInput.Publication(
       streamId: streamID, source: source, message: message)))
   }
-  func check(_ map: MacOwnerInputMap, secureMetadata: Bool = false) throws {
-    if !secureMetadata, IsSecureEventInputEnabled() { throw MacOwnerInput.Refusal("sensitive") }
+  func check(
+    _ map: MacOwnerInputMap,
+    secureMetadata: Bool = false,
+    allowPointerDuringSecureInput: Bool = false
+  ) throws {
+    if !secureMetadata, IsSecureEventInputEnabled() {
+      let targetPID = binding.target.process.processIdentifier
+      let allowed = allowPointerDuringSecureInput && MacOwnerInput.allowsPointerUnderSecureInput(
+        targetPID: targetPID,
+        frontPID: PrivateAPI.focusPID(front: true),
+        peerPID: connection.peerProcessIdentifier,
+        secureInputOwnerPID: MacOwnerInput.secureInputOwnerPID())
+      if !allowed { throw MacOwnerInput.Refusal("sensitive") }
+    }
     guard active.current, !guardFailed.current, !connection.closedFlag,
       binding.target.process.isCurrent, binding.unavailable == nil, AXIsProcessTrusted(), producer.inputVisible,
       producer.inputMap?.generation == generation,
@@ -289,8 +430,9 @@ final class MacOwnerAttachment: @unchecked Sendable {
       (try? HelperRuntime.requireUnlocked()) != nil,
       NSRunningApplication(processIdentifier: binding.target.process.processIdentifier)?.isHidden == false
     else { throw MacOwnerInput.Refusal("stale") }
-    // WindowServer geometry is independent of delayed AX notifications.
-    for window in map.windows {
+    // WindowServer geometry of root + extending members defines the picture-to-screen mapping.
+    // Contained popups opening/resizing/closing inside root do not invalidate the crop.
+    for window in map.layoutWindows {
       guard KeyWindow.captureState(window.windowID, processIdentifier: binding.target.process.processIdentifier)?.frame == window.frame
       else { throw MacOwnerInput.Refusal("stale") }
     }
@@ -401,7 +543,7 @@ final class MacOwnerInputWorker {
     var characters: String? = nil
     var menuHandled = false
   }
-  private struct HeldButton { let target: EventTarget; let token: AXWindowToken }
+  private struct HeldButton { let target: EventTarget }
   private var keys: [String: HeldKey] = [:]
   private var buttons: [String: HeldButton] = [:]
   private var generation: Int?
@@ -478,14 +620,23 @@ final class MacOwnerInputWorker {
           let enforcer = lease.focus.personEnforcer(for: lease.binding.target.process.processIdentifier)
         else { throw MacOwnerInput.Refusal("stale") }
         guard lease.active.current, lease.admission.isCurrent(batch.reservation) else { throw MacOwnerInput.Refusal("unavailable") }
-        try lease.check(map)
+        let allowPointerSecure = MacOwnerInput.pointerOnly(batch.params.events)
+        try lease.check(map, allowPointerDuringSecureInput: allowPointerSecure)
         enteredFocus = true
         let preparation = OwnerInputAXBudget(deadline: batch.deadline, check: {
           guard lease.active.current else { throw MacOwnerInput.Refusal("unavailable") }
         })
+        let rootID = lease.binding.target.windowID
+        let targetPID = lease.binding.target.process.processIdentifier
+        let inGroup: @Sendable (CGWindowID) -> Bool = { id in
+          WindowGroup.contains(id, root: rootID, processIdentifier: targetPID)
+        }
         _ = try await enforcer.guardedPerson(window: lease.binding.window.element, prepare: true, keys: true,
-          axBudget: preparation, finalCheck: { try lease.check(map) }, check: {
-            try lease.check(map)
+          inGroup: inGroup,
+          axBudget: preparation,
+          finalCheck: { try lease.check(map, allowPointerDuringSecureInput: allowPointerSecure) },
+          check: {
+            try lease.check(map, allowPointerDuringSecureInput: allowPointerSecure)
             guard preparation.timeout() != nil else { throw MacOwnerInput.Refusal("unavailable") }
           },
           hasPendingInput: {
@@ -501,18 +652,20 @@ final class MacOwnerInputWorker {
           }
         ) { proceed in
           if current.current == nil { current.withLock { $0 = lease.mailbox.pop() } }
-          await self.consumeBurst(lease, current: current, burst: burst, proceed: proceed)
+          await self.consumeBurst(lease, current: current, burst: burst, enforcer: enforcer, proceed: proceed)
         }
       } catch {
-        let refusal = error as? MacOwnerInput.Refusal
+        let classified = MacOwnerInput.classifyPreparationError(error)
         MacVideoDiagnostic.write(["event": "owner-input-preparation-refused", "streamId": lease.streamID,
-          "reason": refusal?.reason ?? "focus-guard", "focusEntered": enteredFocus])
-        // Map/security refusals are safe after restoration; focus errors are fatal.
-        if refusal == nil { lease.guardFailed.withLock { $0 = true } }
-        await cleanup(lease, forgetField: refusal == nil)
+          "reason": classified.diagnostic, "fatal": classified.fatal, "focusEntered": enteredFocus])
+        // Map/security and non-fatal focus refusals (personsWindow, WindowKey.unconfirmed)
+        // stay recoverable without tearing down the attachment or deactivating the app.
+        if classified.fatal { lease.guardFailed.withLock { $0 = true } }
+        await cleanup(lease, forgetField: classified.fatal)
         if let pending = current.withLock({ value in defer { value = nil }; return value }) {
           let reason = !lease.active.current || !lease.admission.isCurrent(pending.reservation)
-            ? "unavailable" : (error as? MacOwnerInput.Refusal)?.reason ?? "unsupported"
+            ? "unavailable" : classified.reason
+          lease.count("refused." + reason)
           lease.admission.complete(pending.reservation)
           pending.reply.resume(returning: .init(sequence: pending.params.sequence,
             outcome: reason == "stale" ? "stale" : "refused", reason: reason))
@@ -526,9 +679,10 @@ final class MacOwnerInputWorker {
 
   private func consumeBurst(_ lease: MacOwnerAttachment, current: Locked<MacOwnerInput.Batch?>,
                             burst: Locked<OwnerInputBurst>,
+                            enforcer: FocusEnforcer? = nil,
                             proceed: @escaping @Sendable () throws -> Void) async {
     while let batch = current.withLock({ value in defer { value = nil }; return value }) {
-      let result = await run(batch, lease: lease, proceed: proceed)
+      let result = await run(batch, lease: lease, enforcer: enforcer, proceed: proceed)
       batch.reply.resume(returning: result)
       if result.outcome != "dispatched" { burst.withLock { $0.end() }; return }
       guard lease.active.current, !lease.guardFailed.current,
@@ -547,6 +701,7 @@ final class MacOwnerInputWorker {
   }
 
   func run(_ batch: MacOwnerInput.Batch, lease: MacOwnerAttachment,
+           enforcer: FocusEnforcer? = nil,
            proceed: @escaping @Sendable () throws -> Void) async -> MacOwnerInput.Result {
     let params = batch.params, reservation = batch.reservation
     defer { lease.admission.complete(reservation) }
@@ -559,23 +714,28 @@ final class MacOwnerInputWorker {
     }
     let gate: @Sendable () throws -> Void = { try check(); try proceed() }
     let budget = OwnerInputAXBudget(deadline: batch.deadline, effects: effects, timedOut: timedOut, check: check)
+    let focusBoundary: () throws -> Void = {
+      try enforcer?.verifyPersonDeliveryFocus(axBudget: budget)
+    }
+    let allowPointerSecure = MacOwnerInput.pointerOnly(params.events)
     do {
       guard lease.active.current, lease.admission.isCurrent(reservation) else { throw MacOwnerInput.Refusal("unavailable") }
       guard lease.admission.isCurrent(reservation), let map = lease.producer.inputMap,
         params.geometry == map.generation else { throw MacOwnerInput.Refusal("stale") }
       if let prev = generation, prev != map.generation { await cleanup(lease, forgetField: true) }
       generation = map.generation
-      try lease.check(map)
+      try lease.check(map, allowPointerDuringSecureInput: allowPointerSecure)
       MacVideoDiagnostic.write(["event": "owner-input-admitted", "streamId": lease.streamID,
         "inputSequence": params.sequence, "generation": map.generation,
         "uptimeUs": DispatchTime.now().uptimeNanoseconds / 1000])
+      try focusBoundary()
       try gate()
       let changesEditing = MacOwnerInput.changesEditing(params.events, buttonsHeld: !buttons.isEmpty)
       defer {
         if changesEditing && effects.current { lease.mutations.notePersonEdit() }
       }
       try await OwnerInputAXBudget.$current.withValue(budget) {
-        try await dispatch(params, lease: lease, map: map, proceed: gate)
+        try await dispatch(params, lease: lease, map: map, focusBoundary: focusBoundary, proceed: gate)
       }
       try gate()
       lease.count("outcome.dispatched")
@@ -587,6 +747,12 @@ final class MacOwnerInputWorker {
       await cleanup(lease, forgetField: false)
       return MacOwnerInput.Result(sequence: params.sequence,
         outcome: effects.current ? "unknown" : reason == "stale" ? "stale" : "refused", reason: reason)
+    } catch let helperError as HelperError where helperError == FocusEnforcer.personTookOver {
+      let reason = timedOut.current ? "unavailable" : "contended"
+      lease.count("refused." + reason)
+      await cleanup(lease, forgetField: false)
+      return MacOwnerInput.Result(sequence: params.sequence,
+        outcome: effects.current ? "unknown" : "refused", reason: reason)
     } catch {
       await cleanup(lease, forgetField: false)
       return MacOwnerInput.Result(sequence: params.sequence, outcome: effects.current ? "unknown" : "refused",
@@ -597,9 +763,14 @@ final class MacOwnerInputWorker {
   /// P2 (Rule 2 dependency): events in one `display.input` batch run strictly in order and the
   /// batch stops at its first refusal. Anything that may already have taken effect is unknown.
   private func dispatch(_ params: MacOwnerInput.InputParams, lease: MacOwnerAttachment,
-                        map: MacOwnerInputMap, proceed: @escaping @Sendable () throws -> Void) async throws {
+                        map: MacOwnerInputMap,
+                        focusBoundary: () throws -> Void,
+                        proceed: @escaping @Sendable () throws -> Void) async throws {
     for event in params.events {
-      try proceed(); try lease.check(map)
+      let isPointer = event.kind == "mouse" || event.kind == "scroll"
+      try focusBoundary()
+      try proceed()
+      try lease.check(map, allowPointerDuringSecureInput: isPointer)
       lease.count("kind." + event.kind)
       MacVideoDiagnostic.write(["event": "owner-input-dispatch", "streamId": lease.streamID,
         "inputSequence": params.sequence, "generation": map.generation,
@@ -607,9 +778,22 @@ final class MacOwnerInputWorker {
       switch event.kind {
       case "mouse": try await mouse(event, lease: lease, map: map, proceed: proceed)
       case "scroll":
-        let target = try map.target(x: event.x!, y: event.y!, process: lease.binding.target.process.processIdentifier)
+        let pid = lease.binding.target.process.processIdentifier
+        let liveWindows = WindowGroup.liveMembers(
+          root: map.rootWindowID, processIdentifier: pid,
+          resolvedMembers: Set(map.windows.map(\.windowID)))
+        let resolved = try map.liveTarget(x: event.x!, y: event.y!, process: pid, liveWindows: liveWindows)
+        let expectedFrame = resolved.frame
+        let targetWindowID = resolved.target.windowID
         try await SyntheticEvents.ownerScroll(dx: event.dx! * map.crop.width, dy: event.dy! * map.crop.height,
-          target: target, gate: { try Self.beginEffect { try proceed(); try lease.check(map) } })
+          target: resolved.target, gate: {
+            try Self.beginEffect {
+              try proceed()
+              try lease.check(map, allowPointerDuringSecureInput: true)
+              guard KeyWindow.captureState(targetWindowID, processIdentifier: pid)?.frame == expectedFrame
+              else { throw MacOwnerInput.Refusal("stale") }
+            }
+          })
       case "key": try await key(event, lease: lease, map: map, proceed: proceed)
       case "command":
         let focused = try await keyboardAfterClick(lease, map: map, proceed: proceed)
@@ -661,9 +845,24 @@ final class MacOwnerInputWorker {
     if phase == "up", held == nil { throw MacOwnerInput.Refusal("stale") }
     if phase == "down", held != nil { throw MacOwnerInput.Refusal("stale") }
     let button = MouseButton(rawValue: name) ?? .left
-    let target = try map.target(x: event.x!, y: event.y!,
-      process: lease.binding.target.process.processIdentifier, pinned: held?.target)
-    let retained = phase == "down" ? try token(for: target, lease: lease) : held?.token
+    let pid = lease.binding.target.process.processIdentifier
+    if phase == "up", let held,
+      KeyWindow.captureState(held.target.windowID, processIdentifier: pid) == nil
+    {
+      // A transient popup or menu closed on mouse-down: release our local hold cleanly.
+      buttons[name] = nil
+      if button == .left { focusAfterClickUntil = ProcessInfo.processInfo.systemUptime + 0.5 }
+      return
+    }
+    let liveWindows = WindowGroup.liveMembers(
+      root: map.rootWindowID, processIdentifier: pid,
+      resolvedMembers: Set(map.windows.map(\.windowID)))
+    let resolved = try map.liveTarget(
+      x: event.x!, y: event.y!, process: pid, liveWindows: liveWindows,
+      pinned: held?.target, checkDisappearedMember: phase == "down")
+    let target = resolved.target
+    let expectedFrame = resolved.frame
+    let targetWindowID = target.windowID
     let types = await SyntheticEvents.mouseTypes(button)
     let type: NSEvent.EventType
     switch phase {
@@ -674,13 +873,20 @@ final class MacOwnerInputWorker {
     }
     try await SyntheticEvents.postMouse(type: type, target: target, button: button,
       clickCount: event.clickCount ?? 1, pressure: phase == "up" || name == "none" ? 0 : 1,
-      flags: event.flags, gate: { try Self.beginEffect { try proceed(); try lease.check(map) } })
-    if phase == "down", let retained { buttons[name] = HeldButton(target: target, token: retained) }
+      flags: event.flags, gate: {
+        try Self.beginEffect {
+          try proceed()
+          try lease.check(map, allowPointerDuringSecureInput: true)
+          guard KeyWindow.captureState(targetWindowID, processIdentifier: pid)?.frame == expectedFrame
+          else { throw MacOwnerInput.Refusal("stale") }
+        }
+      })
+    if phase == "down" { buttons[name] = HeldButton(target: target) }
     if phase == "up" {
       buttons[name] = nil
       if button == .left { focusAfterClickUntil = ProcessInfo.processInfo.systemUptime + 0.5 }
     }
-    if phase == "move", let held { buttons[name] = HeldButton(target: target, token: held.token) }
+    if phase == "move", held != nil { buttons[name] = HeldButton(target: target) }
   }
 
   private func key(_ event: MacOwnerInput.Event, lease: MacOwnerAttachment, map: MacOwnerInputMap,
@@ -832,7 +1038,9 @@ final class MacOwnerInputWorker {
     var pid: pid_t = 0
     guard AXUIElementGetPid(field, &pid) == .success, pid == lease.binding.target.process.processIdentifier,
       let window = AXValueReader.copyElement(field, kAXWindowAttribute), let id = KeyWindow.windowID(of: window),
-      map.windows.contains(where: { $0.windowID == id }) else { throw MacOwnerInput.Refusal("stale") }
+      map.windows.contains(where: { $0.windowID == id })
+        || WindowGroup.contains(id, root: map.rootWindowID, processIdentifier: pid)
+    else { throw MacOwnerInput.Refusal("stale") }
     let role = AXValueReader.copyString(field, kAXRoleAttribute) ?? ""
     let subrole = AXValueReader.copyString(field, kAXSubroleAttribute)
     return Focused(element: field, target: EventTarget(processIdentifier: pid, windowID: id),
@@ -846,15 +1054,6 @@ final class MacOwnerInputWorker {
       throw MacOwnerInput.Refusal("no-field")
     }
     return unsafeBitCast(value, to: AXUIElement.self)
-  }
-
-  private func token(for target: EventTarget, lease: MacOwnerAttachment) throws -> AXWindowToken {
-    if target.windowID == lease.binding.target.windowID { return AXWindowToken(element: lease.binding.window.element) }
-    let app = AXUIElementCreateApplication(target.processIdentifier)
-    let roots = AXValueReader.copyElements(app, kAXWindowsAttribute)
-    let candidates = roots + roots.flatMap { AXValueReader.copyElements($0, kAXChildrenAttribute) }
-    guard let window = candidates.prefix(128).first(where: { KeyWindow.windowID(of: $0) == target.windowID }) else { throw MacOwnerInput.Refusal("unsupported") }
-    return AXWindowToken(element: window)
   }
 
   private func range(_ field: AXUIElement) -> CFRange? {

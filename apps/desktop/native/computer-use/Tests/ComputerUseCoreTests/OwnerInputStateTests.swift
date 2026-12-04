@@ -252,4 +252,150 @@ final class OwnerInputStateTests: XCTestCase {
     XCTAssertThrowsError(try map.target(x: 0.5, y: 0.5, process: 123))
   }
 
+  func testWindowGroupContainsAcceptsRootAndOwnedOnScreenAssociatedMembers() {
+    let root: CGWindowID = 10
+    let ownedPopup: CGWindowID = 11
+    let foreignSheet: CGWindowID = 12
+    let offScreen: CGWindowID = 13
+    let otherBrowser: CGWindowID = 14
+    let associated: [CGWindowID] = [ownedPopup, foreignSheet, offScreen]
+    let ownedOnScreen: Set<CGWindowID> = [root, ownedPopup, otherBrowser]
+    let check: (CGWindowID) -> Bool = { id in
+      WindowGroup.contains(id, root: root, associated: associated) { ownedOnScreen.contains($0) }
+    }
+    XCTAssertTrue(check(root))
+    XCTAssertTrue(check(ownedPopup))
+    XCTAssertFalse(check(foreignSheet), "Cross-process associated sheets are excluded")
+    XCTAssertFalse(check(offScreen), "Off-screen associated windows are excluded")
+    XCTAssertFalse(check(otherBrowser), "Unassociated windows of the same app are excluded")
+    XCTAssertFalse(check(0))
+  }
+
+  func testLiveMembersPreservesResolvedMenuBarWindowsWithoutAdmittingUnrelatedMenus() {
+    let root = AppWindows.Entry(
+      window: ObservedWindow(windowID: 10, frame: CGRect(x: 0, y: 0, width: 600, height: 400)),
+      layer: 0, onScreen: true, alpha: 1)
+    let associatedPopup = AppWindows.Entry(
+      window: ObservedWindow(windowID: 11, frame: CGRect(x: 100, y: 100, width: 200, height: 120)),
+      layer: 0, onScreen: true, alpha: 1)
+    let resolvedBarMenu = AppWindows.Entry(
+      window: ObservedWindow(windowID: 12, frame: CGRect(x: 20, y: 24, width: 180, height: 240)),
+      layer: AppWindows.popUpMenuLevel, onScreen: true, alpha: 1)
+    let unrelatedMenu = AppWindows.Entry(
+      window: ObservedWindow(windowID: 13, frame: CGRect(x: 300, y: 24, width: 180, height: 240)),
+      layer: AppWindows.popUpMenuLevel, onScreen: true, alpha: 1)
+    let reusedAsNormalWindow = AppWindows.Entry(
+      window: ObservedWindow(windowID: 14, frame: CGRect(x: 50, y: 50, width: 300, height: 300)),
+      layer: 0, onScreen: true, alpha: 1)
+
+    let live = WindowGroup.liveMembers(
+      root: root.window.windowID,
+      associated: [associatedPopup.window.windowID],
+      resolvedMembers: [root.window.windowID, resolvedBarMenu.window.windowID, reusedAsNormalWindow.window.windowID],
+      onScreenEntries: [resolvedBarMenu, unrelatedMenu, associatedPopup, reusedAsNormalWindow, root])
+
+    XCTAssertEqual(
+      live.map(\.windowID),
+      [resolvedBarMenu.window.windowID, associatedPopup.window.windowID, root.window.windowID])
+  }
+
+  func testLiveTargetHitsLivePopupAndRefusesDisappearedSnappedMemberOnDown() throws {
+    let root = ObservedWindow(windowID: 10, frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+    let snappedPopup = ObservedWindow(windowID: 20, frame: CGRect(x: 100, y: 50, width: 120, height: 80))
+    let freshPopup = ObservedWindow(windowID: 30, frame: CGRect(x: 240, y: 50, width: 120, height: 80))
+    let map = MacOwnerInputMap(
+      generation: 1, crop: root.frame, windows: [snappedPopup, root],
+      layoutWindows: [root], rootWindowID: root.windowID, revision: 1)
+
+    // Live popup not yet in `map.windows` is hit front-to-back over root.
+    let hitFresh = try map.liveTarget(
+      x: 0.75, y: 0.3, process: 123, liveWindows: [freshPopup, root], checkDisappearedMember: true)
+    XCTAssertEqual(hitFresh.target.windowID, freshPopup.windowID)
+    XCTAssertEqual(hitFresh.frame, freshPopup.frame)
+
+    // A snapped popup that closed before mouse-down refuses `stale` instead of clicking through to root.
+    XCTAssertThrowsError(try map.liveTarget(
+      x: 0.4, y: 0.3, process: 123, liveWindows: [root], checkDisappearedMember: true)) { error in
+      XCTAssertEqual((error as? MacOwnerInput.Refusal)?.reason, "stale")
+    }
+
+    // Hover (`checkDisappearedMember == false`) over the closed popup area still resolves root cleanly.
+    let hover = try map.liveTarget(
+      x: 0.4, y: 0.3, process: 123, liveWindows: [root], checkDisappearedMember: false)
+    XCTAssertEqual(hover.target.windowID, root.windowID)
+
+    // Pinned drag stays on the pinned window even outside its bounds, and fails stale if it vanished.
+    let dragged = try map.liveTarget(
+      x: 0.1, y: 0.1, process: 123, liveWindows: [freshPopup, root], pinned: hitFresh.target)
+    XCTAssertEqual(dragged.target.windowID, freshPopup.windowID)
+    XCTAssertThrowsError(try map.liveTarget(
+      x: 0.1, y: 0.1, process: 123, liveWindows: [root], pinned: hitFresh.target)) { error in
+      XCTAssertEqual((error as? MacOwnerInput.Refusal)?.reason, "stale")
+    }
+  }
+
+  func testScopedSecureInputPointerPolicy() throws {
+    func event(_ json: String) throws -> MacOwnerInput.Event {
+      let decoded = try JSONDecoder().decode(MacOwnerInput.Event.self, from: Data(json.utf8))
+      try decoded.validate()
+      return decoded
+    }
+    let click = try event(#"{"kind":"mouse","phase":"down","button":"left","x":0.5,"y":0.5}"#)
+    let scroll = try event(#"{"kind":"scroll","x":0.5,"y":0.5,"dx":0,"dy":0.1}"#)
+    let key = try event(#"{"kind":"key","action":"down","key":"a","code":"KeyA"}"#)
+    XCTAssertTrue(MacOwnerInput.pointerOnly([click, scroll]))
+    XCTAssertFalse(MacOwnerInput.pointerOnly([click, key]))
+    XCTAssertFalse(MacOwnerInput.pointerOnly([]))
+
+    let target: pid_t = 500
+    let desktop: pid_t = 600
+    let terminal: pid_t = 700
+    // Target is frontmost: pointer clicks allowed regardless of secure input owner.
+    XCTAssertTrue(MacOwnerInput.allowsPointerUnderSecureInput(
+      targetPID: target, frontPID: target, peerPID: desktop, secureInputOwnerPID: target))
+    // Opensteer Desktop is frontmost and target itself owns Secure Input: pointer allowed.
+    XCTAssertTrue(MacOwnerInput.allowsPointerUnderSecureInput(
+      targetPID: target, frontPID: desktop, peerPID: desktop, secureInputOwnerPID: target))
+    // Desktop is frontmost, but another app (or unknown owner) holds Secure Input: fail closed.
+    XCTAssertFalse(MacOwnerInput.allowsPointerUnderSecureInput(
+      targetPID: target, frontPID: desktop, peerPID: desktop, secureInputOwnerPID: terminal))
+    XCTAssertFalse(MacOwnerInput.allowsPointerUnderSecureInput(
+      targetPID: target, frontPID: desktop, peerPID: desktop, secureInputOwnerPID: nil))
+    // Any other frontmost app (e.g. Terminal sudo / 1Password) fails closed even if target owns Secure Input.
+    XCTAssertFalse(MacOwnerInput.allowsPointerUnderSecureInput(
+      targetPID: target, frontPID: terminal, peerPID: desktop, secureInputOwnerPID: target))
+    XCTAssertFalse(MacOwnerInput.allowsPointerUnderSecureInput(
+      targetPID: target, frontPID: nil, peerPID: desktop, secureInputOwnerPID: target))
+  }
+
+  func testClassifyPreparationErrorSeparatesRecoverableContentionFromFatalGuardLoss() {
+    let personsWindow = MacOwnerInput.classifyPreparationError(FocusEnforcer.personsWindow)
+    XCTAssertEqual(personsWindow.reason, "contended")
+    XCTAssertFalse(personsWindow.fatal)
+
+    let personSwitched = MacOwnerInput.classifyPreparationError(FocusEnforcer.personSwitched)
+    XCTAssertEqual(personSwitched.reason, "contended")
+    XCTAssertFalse(personSwitched.fatal)
+
+    let personTookOver = MacOwnerInput.classifyPreparationError(FocusEnforcer.personTookOver)
+    XCTAssertEqual(personTookOver.reason, "contended")
+    XCTAssertFalse(personTookOver.fatal)
+
+    let unconfirmed = MacOwnerInput.classifyPreparationError(WindowKey.unconfirmed)
+    XCTAssertEqual(unconfirmed.reason, "unavailable")
+    XCTAssertFalse(unconfirmed.fatal)
+
+    let sensitive = MacOwnerInput.classifyPreparationError(MacOwnerInput.Refusal("sensitive"))
+    XCTAssertEqual(sensitive.reason, "sensitive")
+    XCTAssertFalse(sensitive.fatal)
+
+    let leftInFront = MacOwnerInput.classifyPreparationError(FocusEnforcer.leftInFront)
+    XCTAssertEqual(leftInFront.reason, "unsupported")
+    XCTAssertTrue(leftInFront.fatal)
+
+    let unguarded = MacOwnerInput.classifyPreparationError(FocusEnforcer.unguarded)
+    XCTAssertEqual(unguarded.reason, "unsupported")
+    XCTAssertTrue(unguarded.fatal)
+  }
+
 }

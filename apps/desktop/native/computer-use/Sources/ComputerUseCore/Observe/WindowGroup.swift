@@ -180,6 +180,74 @@ struct WindowGroup: Sendable, Equatable {
     }
   }
 
+  /// WindowServer-only membership predicate for `root`'s group (no AX calls).
+  /// Keeps a strict same-PID check because WindowServer window associations can span processes.
+  static func contains(
+    _ windowID: CGWindowID,
+    root: CGWindowID,
+    processIdentifier: pid_t
+  ) -> Bool {
+    guard windowID != 0 else { return false }
+    if windowID == root { return true }
+    guard let associated = try? PrivateAPI.associatedWindows(root) else { return false }
+    return contains(windowID, root: root, associated: associated) { id in
+      guard let state = KeyWindow.captureState(id, processIdentifier: processIdentifier) else {
+        return false
+      }
+      return state.isOnScreen
+    }
+  }
+
+  static func contains(
+    _ windowID: CGWindowID,
+    root: CGWindowID,
+    associated: [CGWindowID],
+    isOwnedOnScreen: (CGWindowID) -> Bool
+  ) -> Bool {
+    guard windowID != 0 else { return false }
+    if windowID == root { return true }
+    return associated.contains(windowID) && isOwnedOnScreen(windowID)
+  }
+
+  /// Live windows in `root`'s group in front-to-back WindowServer order (`.optionOnScreenOnly`).
+  /// `resolvedMembers` preserves menu-bar windows admitted by `WindowGroup.resolve` (which do not
+  /// carry WindowServer associations to `root`) while still verifying live owner, menu layer,
+  /// on-screen state, and frame. Falls back to `root` alone when the root window is off-Space
+  /// (`alone` capture).
+  static func liveMembers(
+    root: CGWindowID,
+    processIdentifier: pid_t,
+    resolvedMembers: Set<CGWindowID> = []
+  ) -> [ObservedWindow] {
+    let associated = (try? PrivateAPI.associatedWindows(root)) ?? []
+    let onScreen = liveMembers(
+      root: root,
+      associated: associated,
+      resolvedMembers: resolvedMembers,
+      onScreenEntries: AppWindows.onScreen(processIdentifier: processIdentifier))
+    if !onScreen.isEmpty { return onScreen }
+    if let state = KeyWindow.captureState(root, processIdentifier: processIdentifier) {
+      return [ObservedWindow(windowID: root, frame: state.frame)]
+    }
+    return []
+  }
+
+  static func liveMembers(
+    root: CGWindowID,
+    associated: [CGWindowID],
+    resolvedMembers: Set<CGWindowID> = [],
+    onScreenEntries: [AppWindows.Entry]
+  ) -> [ObservedWindow] {
+    let direct = Set(associated).union([root])
+    return onScreenEntries
+      .filter { entry in
+        let id = entry.window.windowID
+        return direct.contains(id)
+          || (resolvedMembers.contains(id) && entry.layer >= AppWindows.popUpMenuLevel)
+      }
+      .map(\.window)
+  }
+
   @WorkActor private static func title(_ window: AXUIElement) -> String {
     ActionDescription.clip(AXValueReader.copyString(window, kAXTitleAttribute) ?? "", to: 1024)
   }

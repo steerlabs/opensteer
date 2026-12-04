@@ -250,6 +250,7 @@ async function fixture(
       activities += 1;
     },
   };
+  const logs: { event: string; details: Record<string, unknown> }[] = [];
   const hub = new DisplayStreamHub({
     authenticator,
     computerApps: apps,
@@ -270,6 +271,9 @@ async function fixture(
       isDisplayLive: () =>
         (mac ? live : Boolean(kind.ownerViews || kind.phoneOwnerControl)) && authorized,
       endDisplaySource: () => undefined,
+    },
+    log: (event, details) => {
+      logs.push({ event, details });
     },
     now: () => now,
   });
@@ -388,6 +392,7 @@ async function fixture(
         "owner",
       ),
     serverViewers,
+    logs,
     hub,
     inputAuthorization: (value: boolean) => {
       inputAuthorized = value;
@@ -3202,6 +3207,44 @@ describe("Mac owner input over authenticated display sockets", () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it("counts producer-returned refusals in viewer removal diagnostics", async () => {
+    const f = await fixture(true, { mac: true });
+    const viewer = await f.macViewer(true);
+    await f.state();
+    const click = [{ kind: "mouse", phase: "down", button: "left", modifiers: [], x: 0.5, y: 0.5 }];
+    viewer.send({ type: "display.input", geometry: 1, sequence: 10, events: click });
+    viewer.send({ type: "display.input", geometry: 1, sequence: 11, events: click });
+    await viewer.roundTrip();
+    await f.apps.handleMessage(f.peer, f.stream, {
+      ...f.fence,
+      type: "runner.integrations.mac-owner.event",
+      streamId: f.start().streamId,
+      source: f.macSource,
+      message: {
+        type: "display.input.result",
+        sequence: 0,
+        outcome: "refused",
+        reason: "contended",
+      },
+    });
+    await f.apps.handleMessage(f.peer, f.stream, {
+      ...f.fence,
+      type: "runner.integrations.mac-owner.event",
+      streamId: f.start().streamId,
+      source: f.macSource,
+      message: { type: "display.input.result", sequence: 1, outcome: "stale", reason: "stale" },
+    });
+    await viewer.roundTrip();
+    const removed = once(f.serverViewers[0]!, "close", { signal: AbortSignal.timeout(3_000) });
+    viewer.socket.close();
+    await removed;
+    const summary = f.logs.findLast((entry) => entry.event === "computer.display.viewer-removed");
+    expect(summary?.details.editing).toMatchObject({
+      operations: { mouse: 2 },
+      refusals: { contended: 1, stale: 1 },
+    });
   });
 
   it.each(["explicit reset", "socket close"] as const)(
