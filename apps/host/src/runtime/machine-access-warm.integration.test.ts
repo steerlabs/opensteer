@@ -1052,8 +1052,11 @@ class ColdCodexHarnessDriver extends CodexHarnessDriver {
 function recordingHook(probes: Probe[]): MachineAccessValidationHook {
   return {
     execute: async (command) => {
-      if (command.arguments[0] === "ssh-proxy") {
-        const relaySocket = command.arguments[2] ?? "";
+      // On Linux, ExecutionContainment wraps launches in `/bin/sh -c ... _ <executable> <args>`,
+      // so locate `ssh-proxy --relay <socket>` regardless of wrapper prefix.
+      const proxyIndex = command.arguments.indexOf("ssh-proxy");
+      if (proxyIndex !== -1 && command.arguments[proxyIndex + 1] === "--relay") {
+        const relaySocket = command.arguments[proxyIndex + 2] ?? "";
         probes.push({
           // What the harness's commands run with, without the engine's
           // containment marker: these commands are the test's, not the engine's.

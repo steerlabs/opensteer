@@ -60,7 +60,7 @@ export async function finishDeviceRemoval(
     const endLogins = () => {
       dependencies.authenticator.identity.announceSessionsEnded(removed.endedSessionIds);
       dependencies.realtime.refreshObservedBrowserUsage();
-      dependencies.realtime.publishTriggersChanged();
+      dependencies.realtime.publishTriggersChanged?.();
     };
     if (afterResponse) afterResponse(endLogins);
     else endLogins();
