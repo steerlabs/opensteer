@@ -121,6 +121,8 @@ it("lets only the Mac app frame an app it shows, whatever the Home's response sa
   const response = await handle(new Request(url));
   const policy = response.headers.get("content-security-policy") ?? "";
   expect(policy).toContain("sandbox allow-scripts allow-popups");
-  expect(policy.match(/frame-ancestors [^;]*/gu)).toEqual(["frame-ancestors app://opensteer"]);
+  expect(policy.match(/frame-ancestors [^;]*/gu)).toEqual([
+    "frame-ancestors app://opensteer app://home-ui",
+  ]);
   expect(response.headers.get("x-frame-options")).toBeNull();
 });

@@ -34,7 +34,7 @@ import {
   DesktopCloseHostWebSocketInputSchema,
   DesktopDeploymentSelectionSchema,
   desktopHostRequestIdHeader,
-  desktopHostRouteOrigin,
+  isDesktopUiOrigin,
   DesktopHostRequestIdSchema,
   DesktopHostTransportErrorCodeSchema,
   type DesktopHostTransportErrorCode,
@@ -493,9 +493,9 @@ export class DesktopHostTransport extends HostTransport {
     const command =
       pathname === "/v1/rpc/commands.dispatch" && body ? enrollmentCommand(body) : null;
     if (command) return this.#forwardEnrollment(transport, command, forwarded);
-    const fromAppOrigin =
-      ("initiatorOrigin" in request ? request.initiatorOrigin : undefined) ===
-      desktopHostRouteOrigin;
+    const fromAppOrigin = isDesktopUiOrigin(
+      "initiatorOrigin" in request ? request.initiatorOrigin : undefined,
+    );
     const relayed = relay(
       transport,
       forwarded,
