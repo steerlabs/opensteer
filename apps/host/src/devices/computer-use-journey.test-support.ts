@@ -80,7 +80,7 @@ import { ComputerViewService } from "../computer-use/computer-view-service.js";
 import { TabService } from "../tabs/tab-service.js";
 import { authorizeTabActor, canReadTab, tabComputer } from "../tabs/tab-authority.js";
 import { notifyComputerPresence } from "../shell/machine-access-events.js";
-import { mcp, type McpCallExtra, type ToolResult } from "./computer-use-mcp.test-support.js";
+import { mcp, type ToolResult } from "./computer-use-mcp.test-support.js";
 
 export const definition = computerAppIntegrations.find(({ id }) => id === "macos-app")!;
 export const phoneDefinition = computerAppIntegrations.find(({ id }) => id === "android-phone")!;
