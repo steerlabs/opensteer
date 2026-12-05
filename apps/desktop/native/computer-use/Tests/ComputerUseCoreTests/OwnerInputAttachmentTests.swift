@@ -5,6 +5,8 @@ import XCTest
 @testable import ComputerUseTestSupport
 
 final class OwnerInputAttachmentTests: XCTestCase {
+  private let windowId = "win_00000000-0000-4000-8000-000000000042"
+
   private func readResponse(_ descriptor: Int32) throws -> [String: Any] {
     var timeout = timeval(tv_sec: 1, tv_usec: 0)
     XCTAssertEqual(setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)), 0)
@@ -37,7 +39,7 @@ final class OwnerInputAttachmentTests: XCTestCase {
     defer { runtime.stop() }
     runtime.openOwnerWindow = { record, id, _, _ in
       let binding = OwnerViewWindow.Binding(target: CaptureTarget(observationId: id, app: record.identity,
-        process: ProcessStamp.of(getpid())!, windowID: 1), element: AXUIElementCreateApplication(getpid()))
+        process: ProcessStamp.of(getpid())!, windowID: 1, publicWindowId: id), element: AXUIElementCreateApplication(getpid()))
       return (binding, .init(windowId: id, title: "Fixture"))
     }
     try await body(runtime, overlay, app)
@@ -55,10 +57,19 @@ final class OwnerInputAttachmentTests: XCTestCase {
   private func request(_ runtime: HelperRuntime, _ peer: (IPCConnection, Int32),
     _ method: String, _ params: [String: Any]) async throws -> [String: Any]
   {
-    let data = try JSONSerialization.data(withJSONObject: ["id": 1, "method": method, "params": params])
-    await runtime.handle(connection: peer.0, frame: data)
-    let result = try readResponse(peer.1)
+    let result = try await reply(runtime, peer, method, params)
     return try XCTUnwrap(result["result"] as? [String: Any], "\(method): \(result)")
+  }
+
+  @MainActor
+  private func reply(_ runtime: HelperRuntime, _ peer: (IPCConnection, Int32),
+    _ method: String, _ params: [String: Any], timeoutMs: Int? = nil) async throws -> [String: Any]
+  {
+    var envelope: [String: Any] = ["id": 1, "method": method, "params": params]
+    if let timeoutMs { envelope["timeoutMs"] = timeoutMs }
+    let data = try JSONSerialization.data(withJSONObject: envelope)
+    await runtime.handle(connection: peer.0, frame: data)
+    return try readResponse(peer.1)
   }
 
   @MainActor
@@ -67,7 +78,7 @@ final class OwnerInputAttachmentTests: XCTestCase {
     let view = try await request(runtime, peer, "view.open", [
       "viewId": "view", "generation": 1, "leaseDurationMs": 120_000,
       "target": ["kind": "app", "app": ["bundleId": app.bundleId, "displayName": app.displayName],
-        "windowId": "fixture-window"],
+        "windowId": windowId],
     ])
     XCTAssertEqual(view["state"] as? String, "ready")
     return ["kind": "owner-view", "viewId": "view", "generation": 1]
@@ -77,11 +88,144 @@ final class OwnerInputAttachmentTests: XCTestCase {
   private func startViewStream(_ runtime: HelperRuntime, peer: (IPCConnection, Int32),
     source: [String: Any], stream: String) async throws -> String {
     let resolved = try await request(runtime, peer, "display.resolve", ["source": source])
+    XCTAssertEqual(resolved["windowId"] as? String, windowId)
     let target = try XCTUnwrap(resolved["target"] as? [String: Any])
     let started = try await request(runtime, peer, "display.start", [
       "streamId": stream, "target": target, "sources": [source], "maxLongSide": 640, "maxFps": 15,
     ])
     return try XCTUnwrap(started["attachmentToken"] as? String)
+  }
+
+  @MainActor
+  func testResolveRequiresThePublicWindowIdAndStartRechecksTheExactBinding() async throws {
+    try await withOwnerViewRuntime { runtime, _, app in
+      let control = try peer(1, input: 2)
+      defer { control.0.close(); Darwin.close(control.1) }
+      _ = try await request(runtime, control, "session.open", ["sessionId": "task", "threadTitle": NSNull()])
+      let session = try XCTUnwrap(runtime.registry.sessions["task"])
+      _ = try await runtime.appState(session, SessionApp(access: .read, identity: app), needsControl: false)
+      let appIdentity = app
+      @MainActor func publish(_ publicId: String) async {
+        let binding = await Task { @WorkActor in
+          let element = AXUIElementCreateApplication(getpid())
+          // Simulate a WindowServer number reused for a new window lifetime.
+          let target = CaptureTarget(observationId: "snapshot", app: appIdentity,
+            process: ProcessStamp.of(getpid())!, windowID: 1, publicWindowId: publicId,
+            windowToken: .init(element: element))
+          return OwnerViewWindow.Binding(target: target, element: element)
+        }.value
+        runtime.publishCaptureTarget(binding.target, binding: binding, sessionId: "task")
+      }
+      let replacement = "win_00000000-0000-4000-8000-000000000043"
+      await publish(windowId)
+      let source = ["kind": "task-session", "sessionId": "task", "appKey": app.bundleId]
+      let resolved = try await request(runtime, control, "display.resolve",
+        ["source": source, "expectedWindowId": windowId, "ownerInputVersion": 2])
+      XCTAssertEqual(resolved["windowId"] as? String, windowId)
+      let oldTarget = try XCTUnwrap(resolved["target"] as? [String: Any])
+      XCTAssertEqual(oldTarget["editingVersion"] as? Int, 1)
+
+      await publish(replacement)
+      let refused = try await reply(runtime, control, "display.resolve",
+        ["source": source, "expectedWindowId": windowId])
+      XCTAssertEqual((refused["error"] as? [String: Any])?["code"] as? String, "stale-observation")
+      let start = try await reply(runtime, control, "display.start", [
+        "streamId": "dsp_\(UUID().uuidString)", "target": oldTarget, "sources": [source],
+        "maxLongSide": 640, "maxFps": 15,
+      ])
+      XCTAssertEqual((start["error"] as? [String: Any])?["code"] as? String, "no-session")
+      let selected = try await request(runtime, control, "display.resolve",
+        ["source": source, "expectedWindowId": replacement])
+      XCTAssertEqual(selected["windowId"] as? String, replacement)
+      XCTAssertNotEqual((selected["target"] as? [String: Any])?["bindingId"] as? String,
+        oldTarget["bindingId"] as? String)
+
+      let owner = try await openView(runtime, peer: control, app: app)
+      let invalid = try await reply(runtime, control, "display.resolve",
+        ["source": owner, "expectedWindowId": windowId])
+      XCTAssertEqual((invalid["error"] as? [String: Any])?["code"] as? String, "failed")
+    }
+  }
+
+  @MainActor
+  func testMinimizedOwnerViewKeepsItsExactCaptureWhileProtected() async throws {
+    try await withOwnerViewRuntime { runtime, _, app in
+      let control = try peer(1)
+      defer { control.0.close(); Darwin.close(control.1) }
+      let started = expectation(description: "capture started")
+      let producer = Locked<OwnerViewTestProducer?>(nil)
+      runtime.videoProducerFactory = { id, binding, _, _ in
+        let created = OwnerViewTestProducer(id: id, binding: binding, onStart: { started.fulfill() })
+        producer.withLock { $0 = created }
+        return created
+      }
+      let source = try await openView(runtime, peer: control, app: app)
+      let stream = "dsp_\(UUID().uuidString)"
+      _ = try await startViewStream(runtime, peer: control, source: source, stream: stream)
+      await fulfillment(of: [started], timeout: 1)
+      let picture = try XCTUnwrap(producer.current)
+      picture.binding.window.setMinimized(true)
+      _ = try await request(runtime, control, "display.demand",
+        ["streamId": stream, "revision": 1, "sources": [source]])
+      XCTAssertFalse(picture.ended, "Protection must retain owner-view authority")
+      let unavailable = try await reply(runtime, control, "display.resolve", ["source": source])
+      XCTAssertEqual((unavailable["error"] as? [String: Any])?["code"] as? String, "no-session")
+
+      picture.binding.window.setMinimized(false)
+      let restored = try await request(runtime, control, "display.resolve", ["source": source])
+      XCTAssertEqual((restored["target"] as? [String: Any])?["bindingId"] as? String,
+        picture.binding.id)
+    }
+  }
+
+  @MainActor
+  func testStopWaitsForSettlementAndTimesOutWhenItCannotConfirm() async throws {
+    try await withOwnerViewRuntime { runtime, _, app in
+      let control = try peer(1)
+      defer { control.0.close(); Darwin.close(control.1) }
+      let stopRequested = expectation(description: "producer received stop")
+      let stopRetried = expectation(description: "producer received another stop")
+      let started = expectation(description: "capture started")
+      let stopCount = Locked(0)
+      let producer = Locked<OwnerViewTestProducer?>(nil)
+      runtime.videoProducerFactory = { id, binding, _, _ in
+        let created = OwnerViewTestProducer(id: id, binding: binding,
+          settlesOnStop: false, onStart: { started.fulfill() }, onStop: {
+            let count = stopCount.withLock { $0 += 1; return $0 }
+            if count == 1 { stopRequested.fulfill() }
+            if count == 2 { stopRetried.fulfill() }
+          })
+        producer.withLock { $0 = created }
+        return created
+      }
+      let source = try await openView(runtime, peer: control, app: app)
+      let stream = "dsp_\(UUID().uuidString)"
+      _ = try await startViewStream(runtime, peer: control, source: source, stream: stream)
+      await fulfillment(of: [started], timeout: 1)
+
+      let timeout = Task { @MainActor in
+        let refused = try await self.reply(runtime, control, "display.stop", ["streamId": stream], timeoutMs: 50)
+        return (refused["error"] as? [String: Any])?["code"] as? String
+      }
+      await fulfillment(of: [stopRequested], timeout: 1)
+      let timeoutCode = try await timeout.value
+      XCTAssertEqual(timeoutCode, "outcome-unknown")
+      let picture = try XCTUnwrap(producer.current)
+      XCTAssertFalse(picture.resourcesSettled)
+
+      let frame = try JSONSerialization.data(withJSONObject: [
+        "id": 2, "method": "display.stop", "params": ["streamId": stream],
+      ])
+      let stopping = Task { @MainActor in await runtime.handle(connection: control.0, frame: frame) }
+      await fulfillment(of: [stopRetried], timeout: 1)
+      var ready = pollfd(fd: control.1, events: Int16(POLLIN), revents: 0)
+      XCTAssertEqual(poll(&ready, 1, 0), 0, "Stop replied while the capture was still retiring")
+      picture.settle()
+      await stopping.value
+      let response = try readResponse(control.1)
+      XCTAssertEqual(response["id"] as? Int, 2)
+      XCTAssertEqual((response["result"] as? [String: String]), [:])
+    }
   }
 
   @MainActor
@@ -259,7 +403,7 @@ final class OwnerInputAttachmentTests: XCTestCase {
     let binding = await Task { @WorkActor in
       MacVideoBinding(OwnerViewWindow.Binding(target: CaptureTarget(observationId: "fixture",
         app: AppIdentity(bundleId: "fixture", displayName: "Fixture", teamId: nil),
-        process: ProcessStamp.of(getpid())!, windowID: 1), element: AXUIElementCreateApplication(getpid())))
+        process: ProcessStamp.of(getpid())!, windowID: 1, publicWindowId: "win_00000000-0000-4000-8000-000000000042"), element: AXUIElementCreateApplication(getpid())))
     }.value
     let producer = MacWindowVideoProducer(id: "stream", binding: binding, operations: SerialTaskChain(),
       authority: { true }, onState: { _ in })
@@ -312,7 +456,7 @@ final class OwnerInputAttachmentTests: XCTestCase {
     let binding = await Task { @WorkActor in
       MacVideoBinding(OwnerViewWindow.Binding(target: CaptureTarget(observationId: "fixture",
         app: AppIdentity(bundleId: "fixture", displayName: "Fixture", teamId: nil),
-        process: ProcessStamp.of(getpid())!, windowID: 1), element: AXUIElementCreateApplication(getpid())))
+        process: ProcessStamp.of(getpid())!, windowID: 1, publicWindowId: "win_00000000-0000-4000-8000-000000000042"), element: AXUIElementCreateApplication(getpid())))
     }.value
     let producer = MacWindowVideoProducer(id: "stream", binding: binding, operations: SerialTaskChain(),
       authority: { true }, onState: { _ in })
@@ -380,7 +524,7 @@ final class OwnerInputAttachmentTests: XCTestCase {
       let binding = await Task { @WorkActor in
         let target = CaptureTarget(observationId: app,
           app: AppIdentity(bundleId: app, displayName: app, teamId: nil),
-          process: ProcessStamp.of(getpid())!, windowID: 1)
+          process: ProcessStamp.of(getpid())!, windowID: 1, publicWindowId: "win_00000000-0000-4000-8000-000000000042")
         return MacVideoBinding(OwnerViewWindow.Binding(target: target,
           element: AXUIElementCreateApplication(getpid())))
       }.value
@@ -499,10 +643,13 @@ private final class OwnerViewTestProducer: MacVideoProducing {
   let id: String
   let binding: MacVideoBinding
   private let onStart: @Sendable () -> Void
+  private let onStop: @Sendable () -> Void
+  private let settlesOnStop: Bool
   private let stopped = Locked(false)
+  private let settled = Locked(false)
   private let generation = Locked<Int?>(1)
   var ended: Bool { stopped.current }
-  var resourcesSettled: Bool { ended }
+  var resourcesSettled: Bool { settled.current }
   var hasFrame: Bool { !ended }
   var needsResume: Bool { false }
   var canResume: Bool { false }
@@ -511,10 +658,13 @@ private final class OwnerViewTestProducer: MacVideoProducing {
     generation.current.map { .init(generation: $0, crop: .zero, windows: [], revision: 1) }
   }
 
-  init(id: String, binding: MacVideoBinding, onStart: @escaping @Sendable () -> Void = {}) {
+  init(id: String, binding: MacVideoBinding, settlesOnStop: Bool = true,
+    onStart: @escaping @Sendable () -> Void = {}, onStop: @escaping @Sendable () -> Void = {}) {
     self.id = id
     self.binding = binding
     self.onStart = onStart
+    self.onStop = onStop
+    self.settlesOnStop = settlesOnStop
   }
   func setGeneration(_ value: Int?) { generation.withLock { $0 = value } }
   func start(maxLongSide: Int, maxFps: Int) async { onStart() }
@@ -529,5 +679,10 @@ private final class OwnerViewTestProducer: MacVideoProducing {
   func invalidateProfile() {}
   func suppress(reason: String) {}
   func fail(_ reason: String) { stop(reason: reason, failed: true) }
-  func stop(reason: String, failed: Bool) { stopped.withLock { $0 = true } }
+  func stop(reason: String, failed: Bool) {
+    stopped.withLock { $0 = true }
+    if settlesOnStop { settle() }
+    onStop()
+  }
+  func settle() { settled.withLock { $0 = true } }
 }

@@ -145,7 +145,10 @@ export function useRunPlace(hostClient: HostClient | null, runId: string | null)
 }
 
 const selectSource = (snapshot: HostSnapshot) => snapshot;
-/** Catalog changes retarget a picture without subscribing the card to streaming text. */
+/**
+ * Catalog changes retarget a picture without subscribing the card to streaming text. A phone place
+ * also names the Run's own session at the phone, whose display stream shows its screen.
+ */
 export function useRunPlaceBinding(hostClient: HostClient, entry: RunPlace | null) {
   const source = useHostSelector(hostClient, selectSource, (a, b) => a.machines === b.machines);
   const tabId = entry?.data.tabId ?? null;
@@ -161,10 +164,10 @@ export function useRunPlaceBinding(hostClient: HostClient, entry: RunPlace | nul
   );
   const tab = useSyncExternalStore(subscribe, read, read);
   const destination = useMemo(
-    () => (entry ? runPlaceDestination(entry, source) : null),
+    () => (entry ? runPlaceDestination(entry, { tabs }) : null),
     // The tab row decides whether the destination is listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [entry, source, tab],
+    [entry, tabs, tab],
   );
   const sessionId = useMemo(
     () => (entry ? runPlaceSessionId(entry, source) : null),

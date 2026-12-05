@@ -30,7 +30,7 @@ import {
   macDisplayMaxWindows,
   DisplayDemandSchema,
   macWindowVideoParams,
-  type DisplaySource,
+  type DisplayProducerSource,
   ComputerViewHelperRequestSchema,
   type ComputerViewNativeRequest,
   type DesktopUseComputerViewInput,
@@ -398,7 +398,7 @@ export class ComputerUseBridgeServer {
     }
   >();
 
-  #ownsVideoSource(source: DisplaySource, owner: BridgeOwner): boolean {
+  #ownsVideoSource(source: DisplayProducerSource, owner: BridgeOwner): boolean {
     if (source.kind === "task-session")
       return source.appKey !== undefined && this.#ownership.owns(source.sessionId, owner);
     const entry = this.#views.get(source.viewId);
@@ -1122,13 +1122,15 @@ export class ComputerUseBridgeServer {
         let forwarded: unknown =
           method === "display.resolve"
             ? (() => {
-                const resolved = macWindowVideoParams["display.resolve"].parse(parsed.data);
+                const { ownerInputVersion, ...resolved } = macWindowVideoParams[
+                  "display.resolve"
+                ].parse(parsed.data);
                 return {
-                  source: resolved.source,
+                  ...resolved,
                   ...(owner.ownerInputVersion === 2 &&
                   this.#helper.ownerInputVersion?.() === 2 &&
-                  resolved.ownerInputVersion === 2
-                    ? { ownerInputVersion: 2 }
+                  ownerInputVersion === 2
+                    ? { ownerInputVersion }
                     : {}),
                 };
               })()

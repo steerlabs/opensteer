@@ -73,51 +73,46 @@ async function shown(name: string, change?: (app: App) => App) {
   return { app, node, dialog, access, choose, button, status };
 }
 
-it("shares a page app with anyone who has the link, copies the link, and makes it private again", async () => {
-  const { app, node, dialog, access, choose, button, status } = await shown("Trip budget");
+const unavailable =
+  "Sharing publishes a copy to Opensteer's cloud, which needs an Opensteer Account.";
+
+/** Closes the dialog shown so the next one in the same test starts fresh. */
+function reset() {
+  act(() => root?.unmount());
+  client?.dispose();
+  document.body.replaceChildren();
+  vi.restoreAllMocks();
+}
+
+it("never shares from this computer: without Opensteer's cloud, no app can be shared", async () => {
+  for (const name of ["Trip budget", "Ferry tracker"]) {
+    const { access, status } = await shown(name, (app) => ({
+      ...app,
+      access: { available: true, entries: [] },
+    }));
+    expect(access().disabled).toBe(true);
+    expect(status()).toBe(unavailable);
+    reset();
+  }
+});
+
+it("publishes a page app to the cloud before its link is made, from the one choice", async () => {
+  const { app, dialog, choose, button, status } = await shown("Trip budget", (held) => ({
+    ...held,
+    access: { available: false, hostedAvailable: true, entries: [] },
+  }));
   expect(dialog.querySelector("h2")?.textContent).toBe("Share Trip budget");
-  expect(access().textContent).toBe("Only you");
   expect(status()).toBe("Only you can open it");
   expect(button("Copy link")?.disabled).toBe(true);
-  // A page app has no cloud copy, so nothing more to do behind ⋯.
+  // Nothing in the cloud yet, so nothing more to do behind ⋯.
   expect(dialog.querySelector('button[aria-label="More"]')).toBeNull();
 
+  const deploy = vi.spyOn(client!, "deployHostedApp").mockResolvedValue(app);
+  const share = vi.spyOn(client!, "shareApp").mockResolvedValue("accessId");
   await choose("Anyone with the link");
-  await vi.waitFor(() => expect(access().textContent).toBe("Anyone with the link"));
-  expect(status()).toBe("Anyone with the link can open it");
-  expect((await client!.getApp(app.appId)).shared).toBe(true);
-  // The opener says it is shared.
-  expect(node.querySelector("button")?.textContent).toBe("Shared");
-
-  // Copy puts the link on the clipboard.
-  const writeText = vi.fn(async () => undefined);
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-  await act(async () => button("Copy link")!.click());
-  expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/.*\?opensteer-share=/u));
-  await vi.waitFor(() => expect(button("Copied")).toBeDefined());
-
-  // Only you: every link ends.
-  await choose("Only you");
-  await vi.waitFor(() => expect(access().textContent).toBe("Only you"));
-  expect((await client!.getApp(app.appId)).shared).toBe(false);
-  expect(node.querySelector("button")?.textContent).toBe("Share");
-});
-
-it("keeps a server app closed to visitors when cloud hosting is unavailable, with one sentence why", async () => {
-  const { access, status } = await shown("Ferry tracker");
-  expect(access().disabled).toBe(true);
-  expect(status()).toBe(
-    "Only page apps can be shared for now: this app runs a server on your computer.",
-  );
-});
-
-it("says so when no one else can reach this Home", async () => {
-  const { access, status } = await shown("Reading list", (app) => ({
-    ...app,
-    access: { available: false, entries: [] },
-  }));
-  expect(access().disabled).toBe(true);
-  expect(status()).toBe("Other people can't reach this Home, so its apps can't be shared.");
+  await vi.waitFor(() => expect(share).toHaveBeenCalledWith(app.appId));
+  expect(deploy).toHaveBeenCalledWith(app.appId, {});
+  expect(deploy.mock.invocationCallOrder[0]).toBeLessThan(share.mock.invocationCallOrder[0]!);
 });
 
 const standing = (app: App, count = 1): App => ({
@@ -164,8 +159,35 @@ it("shows a first publish in progress, with the link already copyable for visito
     }),
   );
   expect(access().textContent).toBe("Anyone with the link");
-  expect(status()).toMatch(/^Publishing… 0:0\d$/u);
+  expect(status()).toMatch(/^Publishing… 0:0\dCancel$/u);
   expect(button("Copy link")?.disabled).toBe(false);
+});
+
+it("cancels a first publish, and says so while the cloud stops it", async () => {
+  const at = new Date().toISOString();
+  const publishing = await shown(
+    "Ferry tracker",
+    hostedServer({
+      status: "draft",
+      operation: { stage: "uploading", sourceVersion: 3, startedAt: at },
+    }),
+  );
+  const cancel = vi
+    .spyOn(client!, "cancelHostedApp")
+    .mockImplementation(async (appId) => client!.getApp(appId));
+  await act(async () => publishing.button("Cancel")!.click());
+  expect(cancel).toHaveBeenCalledWith(publishing.app.appId);
+
+  reset();
+  const cancelling = await shown(
+    "Ferry tracker",
+    hostedServer({
+      status: "draft",
+      operation: { stage: "uploading", sourceVersion: 3, startedAt: at, cancelling: true },
+    }),
+  );
+  expect(cancelling.status()).toBe("Cancelling…");
+  expect(cancelling.button("Cancel")).toBeUndefined();
 });
 
 it("says a live copy is live", async () => {
@@ -197,7 +219,8 @@ it("keeps saying Live while an update runs", async () => {
       4,
     ),
   );
-  expect(status()).toBe("Live·Updating to v4…");
+  // Visitors keep v3 until v4 answers, and the update can still be stopped.
+  expect(status()).toBe("Live v3·Updating to v4…Cancel");
   expect(button("Copy link")?.disabled).toBe(false);
 });
 
@@ -303,7 +326,12 @@ it("puts a server app in the cloud from the one choice, then shows its logs, set
   );
   await act(async () => more().click());
   await act(async () => menuItem("Delete cloud copy").click());
-  expect(dialog.textContent).toContain("Delete the cloud copy and its ./data?");
+  // The app declares whether ./data lasts: Settings says so and offers no switch.
+  expect(dialog.querySelector('[role="switch"]')).toBeNull();
+  expect(dialog.textContent).toContain(
+    "What people save in this app is cleared each time you update it. The app decides this.",
+  );
+  expect(dialog.textContent).toContain("Delete the cloud copy? Its links stop working.");
   await act(async () => button("Delete")!.click());
   await vi.waitFor(async () => expect((await client!.getApp(app.appId)).hosted).toBeNull());
   await vi.waitFor(() =>
@@ -318,5 +346,120 @@ it("still shows an in-progress publish or failure when access is set back to Onl
     })(app),
     shared: false,
   }));
-  expect(status()).toMatch(/^Only you can open it·Publishing… 0:0\d$/u);
+  expect(status()).toMatch(/^Only you can open it·Publishing… 0:0\dCancel$/u);
+});
+
+const day = (at: string) =>
+  new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+
+it("keeps a copy made private until its cleanup, and shares it again without publishing", async () => {
+  const cleanupAt = new Date(Date.UTC(2026, 11, 12, 12)).toISOString();
+  const { app, access, choose, status } = await shown("Ferry tracker", (held) => ({
+    ...hostedServer({
+      status: "unshared",
+      live: { sourceVersion: 3, deployedAt: new Date().toISOString() },
+      unsharedAt: new Date().toISOString(),
+      cleanupAt,
+    })(held),
+    shared: false,
+  }));
+  expect(access().textContent).toBe("Only you");
+  expect(status()).toBe(`Only you can open it·Cloud copy kept until ${day(cleanupAt)}`);
+
+  const deploy = vi.spyOn(client!, "deployHostedApp");
+  const share = vi.spyOn(client!, "shareApp").mockResolvedValue("accessId");
+  await choose("Anyone with the link");
+  await vi.waitFor(() => expect(share).toHaveBeenCalledWith(app.appId));
+  expect(deploy).not.toHaveBeenCalled();
+});
+
+it("publishes an archived copy again for its owner, with no logs to read meanwhile", async () => {
+  const archivedAt = new Date(Date.UTC(2026, 10, 20, 12)).toISOString();
+  const { app, dialog, button, status } = await shown("Ferry tracker", (held) => ({
+    ...hostedServer({ status: "archived", archivedAt })(held),
+    shared: false,
+  }));
+  expect(status()).toBe(`Only you can open it·Archived ${day(archivedAt)}Publish again`);
+  expect(button("Copy link")?.disabled).toBe(true);
+
+  await act(async () =>
+    dialog.querySelector<HTMLButtonElement>('button[aria-label="More"]')!.click(),
+  );
+  const items = [...document.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent);
+  expect(items).toEqual(["Settings", "Delete cloud copy"]);
+
+  const deploy = vi.spyOn(client!, "deployHostedApp").mockResolvedValue(app);
+  const share = vi.spyOn(client!, "shareApp").mockResolvedValue("accessId");
+  await act(async () => button("Publish again")!.click());
+  await vi.waitFor(() => expect(share).toHaveBeenCalledWith(app.appId));
+  expect(deploy).toHaveBeenCalledWith(app.appId, {});
+  expect(deploy.mock.invocationCallOrder[0]).toBeLessThan(share.mock.invocationCallOrder[0]!);
+});
+
+it("wakes an archived copy that is still shared on its same link", async () => {
+  const archivedAt = new Date(Date.UTC(2026, 10, 20, 12)).toISOString();
+  // What the Home says of an idle app: archived, nothing live, its link entry kept.
+  const { app, node, dialog, access, button, status } = await shown(
+    "Ferry tracker",
+    hostedServer({ status: "archived", live: null, archivedAt }),
+  );
+  expect(access().textContent).toBe("Anyone with the link");
+  expect(node.querySelector("button")?.textContent).toBe("Shared");
+  expect(status()).toBe(`Link asleep since ${day(archivedAt)}Publish again`);
+  expect(dialog.querySelector(".app-share__mark--live")).toBeNull();
+  // Its link is still the one people have, so it can be copied.
+  expect(button("Copy link")?.disabled).toBe(false);
+
+  const deploy = vi.spyOn(client!, "deployHostedApp").mockResolvedValue(app);
+  const share = vi.spyOn(client!, "shareApp");
+  const unshare = vi.spyOn(client!, "unshareApp");
+  await act(async () => button("Publish again")!.click());
+  await vi.waitFor(() => expect(deploy).toHaveBeenCalledWith(app.appId, {}));
+  // The same link wakes: no new grant, nothing revoked.
+  expect(share).not.toHaveBeenCalled();
+  expect(unshare).not.toHaveBeenCalled();
+});
+
+const menuItem = (label: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+    (found) => found.textContent === label,
+  );
+
+it("gives a live page copy settings without an environment, data or logs", async () => {
+  const { dialog, status } = await shown("Trip budget", (held) =>
+    hostedServer({
+      kind: "static",
+      status: "live",
+      live: { sourceVersion: 3, deployedAt: new Date().toISOString() },
+    })(held),
+  );
+  expect(status()).toBe("Live");
+  await act(async () =>
+    dialog.querySelector<HTMLButtonElement>('button[aria-label="More"]')!.click(),
+  );
+  expect(menuItem("Logs")).toBeUndefined();
+  await act(async () => menuItem("Settings")!.click());
+  expect(dialog.textContent).not.toContain("Environment");
+  expect(dialog.textContent).not.toContain("Saved data");
+  expect(dialog.textContent).toContain("Delete cloud copy");
+});
+
+it("says a server copy keeps its data when the app declares it", async () => {
+  const { dialog } = await shown(
+    "Ferry tracker",
+    hostedServer({
+      persistentData: true,
+      live: { sourceVersion: 3, deployedAt: new Date().toISOString() },
+    }),
+  );
+  await act(async () =>
+    dialog.querySelector<HTMLButtonElement>('button[aria-label="More"]')!.click(),
+  );
+  await act(async () => menuItem("Delete cloud copy")!.click());
+  expect(dialog.textContent).toContain(
+    "What people save in this app, like accounts and uploads, stays when you update it. The app decides this.",
+  );
+  expect(dialog.textContent).not.toContain("./data");
+  expect(dialog.querySelector('[role="switch"]')).toBeNull();
+  expect(dialog.textContent).toContain("Delete the cloud copy and everything saved in it?");
 });

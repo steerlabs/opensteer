@@ -232,10 +232,11 @@ try {
     const tab = { ...viewer, title: "Launch brief" };
     await page.waitForFunction(
       ({ sessionId, id }) =>
-        (Reflect.get(window, "opensteerMock") as MockHostClient).mockBrowserPicture(
+        (Reflect.get(window, "opensteerMock") as MockHostClient).mockMediaPicture({
+          kind: "browser",
           sessionId,
-          id,
-        ) !== null &&
+          surfaceId: id,
+        }) !== null &&
         (document.querySelector(".browser-stage canvas")?.getBoundingClientRect().width ?? 0) > 0,
       tab,
     );
@@ -246,7 +247,8 @@ try {
         const m = Reflect.get(window, "opensteerMock") as MockHostClient;
         const now = Date.now();
         const geometryRevision =
-          m.mockBrowserPicture(tab.sessionId, tab.id)?.geometry.geometryRevision ?? 1;
+          m.mockMediaPicture({ kind: "browser", sessionId: tab.sessionId, surfaceId: tab.id })
+            ?.geometry.geometryRevision ?? 1;
         // The Host says where a Run acts by the tab it acts in.
         m.scriptPlaces().apply({
           type: "host.place-activity",
@@ -269,10 +271,11 @@ try {
     const cursor = page.locator(`.browser-stage .acur[data-thread-id="${flights}"]`);
     await page.waitForFunction(
       ({ sessionId, id }) =>
-        (Reflect.get(window, "opensteerMock") as MockHostClient).mockBrowserPicture(
+        (Reflect.get(window, "opensteerMock") as MockHostClient).mockMediaPicture({
+          kind: "browser",
           sessionId,
-          id,
-        ) !== null &&
+          surfaceId: id,
+        }) !== null &&
         (document.querySelector(".browser-stage canvas")?.getBoundingClientRect().width ?? 0) > 0,
       tab,
     );

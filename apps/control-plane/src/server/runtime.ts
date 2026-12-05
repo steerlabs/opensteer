@@ -44,12 +44,7 @@ import { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
 import { googleServiceAccountVerifier } from "../cloud-computers/provisioner-verifier.js";
 import { PostHogTelemetryForwarder } from "../telemetry/posthog-forwarder.js";
 import { ControlPlaneTelemetryStore } from "../telemetry/telemetry-store.js";
-import { RailpackHostedAppBuilder, type HostedAppBuilder } from "../hosted-apps/builder.js";
-import { HostedAppSecretCipher } from "../hosted-apps/cipher.js";
-import { FlyMachinesHostedAppRuntime, type HostedAppRuntime } from "../hosted-apps/fly-runtime.js";
-import { HostedAppsGateway } from "../hosted-apps/gateway.js";
-import { HostedAppsService } from "../hosted-apps/service.js";
-import { HostedAppsStore } from "../hosted-apps/store.js";
+import { HostedAppsPublishingBridge } from "../hosted-apps/publish-token.js";
 
 const operationResultCleanupIntervalMilliseconds = 5 * 60 * 1_000;
 
@@ -61,8 +56,7 @@ const operationResultCleanupIntervalMilliseconds = 5 * 60 * 1_000;
  */
 export interface ControlPlaneDependencies {
   readonly connectProvider?: ConnectResourceProvider;
-  readonly hostedAppBuilder?: HostedAppBuilder;
-  readonly hostedAppRuntime?: HostedAppRuntime;
+  readonly hostedAppsBridge?: HostedAppsPublishingBridge;
 }
 
 export async function startControlPlane(
@@ -172,44 +166,18 @@ export async function startControlPlane(
     const telemetryForwarder = config.telemetryPosthog
       ? new PostHogTelemetryForwarder(config.telemetryPosthog)
       : undefined;
-    const hostedApps = config.hostedApps
-      ? (() => {
-          const hostedConfig = config.hostedApps;
-          const hostedAppsStore = new HostedAppsStore(database, {
-            cipher: new HostedAppSecretCipher(config.adoptionOperationKey),
-            hostedAppsDomain: hostedConfig.domain,
-            maxAppsPerAccount: hostedConfig.maxAppsPerAccount,
-          });
-          const gateway = new HostedAppsGateway({
-            store: hostedAppsStore,
-            hostedAppsDomain: hostedConfig.domain,
-            secureCookies: config.publicOrigin.protocol === "https:",
-          });
-          const builder =
-            dependencies.hostedAppBuilder ??
-            new RailpackHostedAppBuilder({
-              registryPrefix: hostedConfig.registryPrefix,
-              proxyImage: hostedConfig.proxyImage,
-              flyApiToken: hostedConfig.flyApiToken,
-              ...(hostedConfig.buildkitHost ? { buildkitHost: hostedConfig.buildkitHost } : {}),
-              ...(hostedConfig.buildkitTls ? { buildkitTls: hostedConfig.buildkitTls } : {}),
-            });
-          const runtime =
-            dependencies.hostedAppRuntime ??
-            new FlyMachinesHostedAppRuntime({
-              apiToken: hostedConfig.flyApiToken,
-              orgSlug: hostedConfig.flyOrgSlug,
-              region: hostedConfig.flyRegion,
-            });
-          const service = new HostedAppsService({
-            store: hostedAppsStore,
-            builder,
-            runtime,
-            gateway,
-          });
-          return { service, gateway };
-        })()
-      : undefined;
+    const hostedAppsBridge =
+      dependencies.hostedAppsBridge ??
+      (config.hostedApps
+        ? new HostedAppsPublishingBridge({
+            publishApiUrl: config.hostedApps.publishApiUrl,
+            hostedAppsDomain: config.hostedApps.domain,
+            issuer: config.publicOrigin.origin,
+            tokenSigningKeyPem: config.hostedApps.tokenSigningKeyPem,
+            internalToken: config.hostedApps.internalToken,
+            maxAppsPerAccount: config.hostedApps.maxAppsPerAccount,
+          })
+        : undefined);
     const apns = push?.apns ? new ApnsClient(push.apns) : undefined;
     const fcm = push?.fcm ? new FcmClient(push.fcm) : undefined;
 
@@ -261,7 +229,7 @@ export async function startControlPlane(
           store: telemetryStore,
           ...(telemetryForwarder ? { forwarder: telemetryForwarder } : {}),
         },
-        ...(hostedApps ? { hostedApps } : {}),
+        ...(hostedAppsBridge ? { hostedAppsBridge } : {}),
       },
       { logger: config.environment !== "test" },
     );
@@ -426,8 +394,6 @@ export async function startControlPlane(
           await legacySweepPass;
           await cloudComputerClaimer?.close();
           await notificationDelivery?.close();
-          hostedApps?.gateway.close();
-          await hostedApps?.service.close();
           apns?.close();
           await server.close();
           await database.destroy();

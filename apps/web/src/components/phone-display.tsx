@@ -1,9 +1,5 @@
 import { StreamedContextMenu } from "./browser/streamed-context-menu.js";
-import {
-  displayFirstFrameTimeoutMs,
-  type DisplayClientDiagnostic,
-  type PhoneDisplayView,
-} from "@opensteer/protocol";
+import type { DisplayClientDiagnostic, PhoneDisplayView } from "@opensteer/protocol";
 import { reportDisplayDiagnostic, displayDiagnosticSource } from "../display-diagnostics.js";
 import {
   useCallback,
@@ -18,7 +14,23 @@ import {
   type MouseEvent,
   type PointerEvent,
 } from "react";
-import type { NativeViewerSource, HostClient, HostSnapshot } from "@opensteer/client/host";
+import {
+  mediaTargetForOwnerView,
+  mediaTargetForTaskSession,
+  type MediaPictureStatus,
+  type NativeViewerSource,
+  type HostClient,
+  type HostSnapshot,
+} from "@opensteer/client/host";
+import type { MediaSubscribeTarget } from "@opensteer/client/media";
+import { MediaStreamCanvas } from "../media/media-stream-canvas.js";
+import { drawnMediaPicture } from "../media/browser-frame-layout.js";
+import type { ViewerSurfaceSnapshot } from "../media/media-viewer-client.js";
+import {
+  useMediaPictureSource,
+  viewerPictureStatus,
+  type MediaPictureSource,
+} from "./browser/browser-picture.js";
 import {
   DisplayEditingSession,
   displayEditingAbilities,
@@ -51,7 +63,6 @@ import {
 } from "./phone-display-input.js";
 import {
   knownPhoneDisplayDecoding,
-  passingWindowPause,
   phoneDisplayDecoding,
   retainPhoneDisplayPicture,
   type PhoneDisplayPicture,
@@ -80,22 +91,34 @@ const noStore = {
   subscribe: () => () => undefined,
 };
 
-/** How long a passing pause of a Mac window's capture keeps its picture without a word. */
-export const passingWindowWordsMs = 2_000;
+/**
+ * A Mac window's picture, which the media plane carries (`MediaStreamCanvas`): its display
+ * socket carries control alone. Every canvas of it reports what it drew.
+ */
+export interface DisplayWindowPicture {
+  readonly target: MediaSubscribeTarget;
+  /** What draws it; null where this browser has no media viewer. */
+  readonly source: MediaPictureSource | null;
+  readonly mode: "control" | "watch";
+  /** Bumped by Open again and by a change of login or authority: the canvas subscribes anew. */
+  readonly attempt: number;
+  /** A canvas's report of its subscription and the picture it drew; null when it is gone. */
+  report(key: string, snapshot: ViewerSurfaceSnapshot | null): void;
+}
 
-/** One view's live display of a phone session, and its owner's hold on the phone. */
+/** One view's live display of a phone session or Mac window, and its owner's hold on it. */
 export interface ComputerDisplayView {
-  /** Why nothing current is shown, in the shared Watch words (`computerWatchStatus`). */
-  readonly reason:
-    | ReturnType<typeof computerDisplayStatus>["reason"]
-    | "decoder-unsupported"
-    /** A passing pause of a Mac window's capture outlasted its bound, over the kept picture. */
-    | "waiting";
+  /**
+   * Why nothing current is shown, in the shared Watch words (`computerWatchStatus`): the display
+   * socket's reasons. A Mac window's picture says its own (`pictureStatus`).
+   */
+  readonly reason: ReturnType<typeof computerDisplayStatus>["reason"] | "decoder-unsupported";
   readonly retrying: boolean;
   /** A picture is shown that may lag the phone: the stream restarts, or awaits a keyframe. */
   readonly startingWords: string;
+  /** A Mac window: its picture is the media plane's (`window`), and input is a mouse's. */
   readonly viewportEnabled: boolean;
-  /** The picture on the canvases, or null. */
+  /** The picture on the canvases, or null. A Mac window's `generation` is its geometryRevision. */
   readonly picture: PhoneDisplayPictureState["shown"];
   readonly snapshot: DisplaySnapshot;
   /** The stream's geometry generation, which navigation is sent in. */
@@ -103,11 +126,16 @@ export interface ComputerDisplayView {
   /**
    * The geometry pointer input is sent in: the shown picture's, while it is
    * the stream's current one and live. Null refuses input against a picture
-   * the phone has moved on from.
+   * the phone or window has moved on from.
    */
   readonly geometry: number | null;
   readonly lease: DisplayLease | null;
+  /** A phone's picture, decoded from its display socket. */
   readonly media: PhoneDisplayPicture | null;
+  /** A Mac window's picture on the media plane. */
+  readonly window: DisplayWindowPicture | null;
+  /** A Mac window's media picture as the view rules read it (`displayPictureWords`). */
+  readonly pictureStatus: MediaPictureStatus | null;
   reopen(): void;
   /** This view's input when input is available. */
   readonly input: PhoneDisplayInput | null;
@@ -117,10 +145,11 @@ export interface ComputerDisplayView {
 }
 
 /**
- * Holds the computer's live display while enabled: decoder support is asked
- * before any socket opens, the socket and decoder are shared with other views
- * of the session, and disabling — a hidden page, an unmount — ends any stroke,
- * resets input and lets go of both.
+ * Holds the computer's live display while enabled: for a phone, decoder support is asked
+ * before any socket opens, and the socket and decoder are shared with other views of the
+ * session; for a Mac window, the socket is control only and the picture is the media plane's,
+ * whose drawn geometry revision input names. Disabling — a hidden page, an unmount — ends any
+ * stroke, resets input and lets go of both.
  */
 export function useComputerDisplay({
   enabled,
@@ -144,7 +173,7 @@ export function useComputerDisplay({
 }): ComputerDisplayView {
   const [decoding, setDecoding] = useState(knownPhoneDisplayDecoding);
   useEffect(() => {
-    if (!enabled || !streamable || decoding !== undefined) return;
+    if (macWindow || !enabled || !streamable || decoding !== undefined) return;
     let current = true;
     void phoneDisplayDecoding().then((answer) => {
       if (current) setDecoding(answer);
@@ -152,7 +181,7 @@ export function useComputerDisplay({
     return () => {
       current = false;
     };
-  }, [decoding, enabled, streamable]);
+  }, [decoding, enabled, macWindow, streamable]);
 
   const selectScope = useCallback(
     (snapshot: HostSnapshot) => computerDisplayScope(snapshot, source),
@@ -170,7 +199,8 @@ export function useComputerDisplay({
   const authorityKey = useHostSelector(hostClient, selectAuthority);
   const [held, setHeld] = useState<{
     readonly lease: DisplayLease;
-    readonly media: PhoneDisplayPicture;
+    /** A phone's decoder; a Mac window's picture is the media plane's. */
+    readonly media: PhoneDisplayPicture | null;
     readonly editing: DisplayEditingSession;
     readonly sourceKey: string | null;
   } | null>(null);
@@ -180,6 +210,15 @@ export function useComputerDisplay({
   const [generation, setGeneration] = useState(0);
   const sourceKey = source ? JSON.stringify(source) : null;
   const { observe, picture: recovered } = ownerReconnect ?? {};
+  const windowPicture = useDisplayWindowPicture(hostClient, macWindow ? source : null);
+  const restartWindowPicture = windowPicture.restart;
+  const clearPicture = useCallback(
+    (media: PhoneDisplayPicture | null | undefined) => {
+      if (media) media.clear();
+      else if (macWindow) restartWindowPicture();
+    },
+    [macWindow, restartWindowPicture],
+  );
   const pictureOwner = useRef<{
     hostClient: HostClient;
     scope: string | null;
@@ -193,26 +232,26 @@ export function useComputerDisplay({
         previous.scope !== scope ||
         previous.sourceKey !== sourceKey)
     )
-      held?.media.clear();
+      clearPicture(held?.media);
     pictureOwner.current = { hostClient, scope, sourceKey };
-  }, [hostClient, scope, sourceKey, held?.media]);
+  }, [clearPicture, hostClient, scope, sourceKey, held?.media]);
   useLayoutEffect(() => {
     if (!held) return;
     const check = () => {
       if (computerDisplayAuthorityKey(hostClient.getSnapshot(), source, machineId) !== authorityKey)
-        held.media.clear();
+        clearPicture(held.media);
     };
     check();
     return hostClient.subscribe(check);
-  }, [authorityKey, held, hostClient, machineId, sourceKey]);
+  }, [authorityKey, clearPicture, held, hostClient, machineId, sourceKey]);
   const lease = held?.lease ?? null;
   const snapshot = useSyncExternalStore(
     lease?.subscribe ?? noStore.subscribe,
     lease?.getSnapshot ?? noStore.getSnapshot,
   );
   const pictureState = useSyncExternalStore(
-    held?.media.subscribe ?? noStore.subscribe,
-    held?.media.getSnapshot ?? noStore.getSnapshot,
+    held?.media?.subscribe ?? noStore.subscribe,
+    held?.media?.getSnapshot ?? noStore.getSnapshot,
   );
   const editing = held?.editing ?? null;
   const editingState = useSyncExternalStore(
@@ -279,18 +318,20 @@ export function useComputerDisplay({
     };
   }, []);
   useEffect(() => {
-    if (!enabled || !streamable || !scope || !source || !decoding || authorityKey === null) return;
+    if (!enabled || !streamable || !scope || !source || authorityKey === null) return;
+    // A phone's picture needs a decoder here; a Mac window's socket carries no picture.
+    if (!macWindow && !decoding) return;
     const streams = sharedDisplayStreams(hostClient, reportDisplayDiagnostic);
     const target = { scope, source, editing: 1 as const };
     const current = streams.retain(target);
-    const shared = retainPhoneDisplayPicture(streams, target, decoding, macWindow);
+    const shared = macWindow ? null : retainPhoneDisplayPicture(streams, target, decoding!);
     reportDisplayDiagnostic({
       transition: "retain",
       reason: "visible",
       ...displayDiagnosticSource(source),
     });
     const editing = new DisplayEditingSession(current);
-    setHeld({ lease: current, media: shared.picture, editing, sourceKey });
+    setHeld({ lease: current, media: shared?.picture ?? null, editing, sourceKey });
     const observeDisplay = () => {
       if (source.kind === "owner-view") observe?.(source, current.getSnapshot());
     };
@@ -301,7 +342,7 @@ export function useComputerDisplay({
     const unsubscribe = hostClient.subscribe(() => {
       if (invalidated || computerDisplayScope(hostClient.getSnapshot(), source) === scope) return;
       invalidated = true;
-      shared.picture.clear();
+      clearPicture(shared?.picture);
       streams.invalidate(
         (candidate) =>
           computerDisplayScope(hostClient.getSnapshot(), candidate.source) === candidate.scope,
@@ -329,12 +370,14 @@ export function useComputerDisplay({
       editing.dispose();
       current.resetInput();
       current.release();
-      shared.release();
+      shared?.release();
       setHeld(null);
     };
   }, [
+    clearPicture,
     decoding,
     enabled,
+    macWindow,
     generation,
     hostClient,
     observe,
@@ -347,7 +390,7 @@ export function useComputerDisplay({
   ]);
 
   const display = snapshot ?? idleSnapshot;
-  const media = pictureState ?? idlePicture;
+  const media = macWindow ? windowPicture.state : (pictureState ?? idlePicture);
   const streamGeneration = Math.max(display.display?.generation ?? 0, media.generation);
   useEffect(() => {
     input?.geometryChanged(streamGeneration);
@@ -355,7 +398,7 @@ export function useComputerDisplay({
 
   const status = !streamable
     ? { reason: "unsupported" as const, retrying: false }
-    : decoding === null
+    : !macWindow && decoding === null
       ? { reason: "decoder-unsupported" as const, retrying: false }
       : computerDisplayStatus(display, !macWindow);
   // A picture kept through a reconnect stands in for the new one; once the
@@ -368,31 +411,16 @@ export function useComputerDisplay({
     const timer = setTimeout(() => setStartingSlow(true), 5_000);
     return () => clearTimeout(timer);
   }, [enabled, awaiting]);
-  // The Mac's capture holding back its pictures of a window that is there (it re-reads the window
-  // while an agent's call runs, or after one changed it) is waiting, not a closed window; a closed
-  // window ends the stream with its own reason. Before any picture it says it waits. Once one was
-  // shown, the picture stays and the words come only if the pause outlasts a short bound. Past the
-  // Home's own first-picture bound the words are the stream's again.
-  const passing = macWindow && display.connection === "open" && passingWindowPause(display.display);
-  const [passingFor, setPassingFor] = useState<"new" | "long" | "expired">("new");
-  useEffect(() => {
-    setPassingFor("new");
-    if (!passing) return;
-    const long = setTimeout(() => setPassingFor("long"), passingWindowWordsMs);
-    const expired = setTimeout(() => setPassingFor("expired"), displayFirstFrameTimeoutMs);
-    return () => {
-      clearTimeout(long);
-      clearTimeout(expired);
-    };
-  }, [passing]);
-  const waitingForWindow = passing && passingFor !== "expired" && media.shown === null;
-  const pictureKeptWaiting = passing && passingFor !== "expired" && media.shown !== null;
+  // A Mac window's Watch or tab whose window is not its session's current one now, or not yet,
+  // sleeps on the media plane: it waits for the window, never an error.
   const shown = media.stale && startingSlow ? null : media.shown;
+  // A Mac window's input names the picture drawn, only while the Home's control is live at
+  // that very generation: never a picture the window has moved on from, nor one it has not reached.
   const geometry =
     shown &&
     !media.stale &&
     display.display?.state === "live" &&
-    shown.generation === streamGeneration
+    (macWindow ? display.display.generation : streamGeneration) === shown.generation
       ? shown.generation
       : null;
   useLayoutEffect(() => editing?.setGeometry(geometry), [editing, geometry]);
@@ -403,19 +431,13 @@ export function useComputerDisplay({
   return {
     ...status,
     viewportEnabled: macWindow,
-    reason: pictureKeptWaiting
-      ? passingFor === "long"
-        ? "waiting"
-        : null
-      : waitingForWindow ||
-          (shown !== null && display.connection !== "closed" && status.reason === "display-failed")
+    reason:
+      shown !== null && display.connection !== "closed" && status.reason === "display-failed"
         ? null
         : status.reason,
-    startingWords: waitingForWindow
-      ? "Waiting for the window…"
-      : startingSlow
-        ? "macOS is taking longer to start sharing this window."
-        : "Starting window sharing…",
+    startingWords: startingSlow
+      ? "macOS is taking longer to start sharing this window."
+      : "Starting window sharing…",
     picture: shown,
     snapshot: display,
     generation: streamGeneration,
@@ -423,13 +445,121 @@ export function useComputerDisplay({
     lease,
     reopen: () => {
       if (scope && source) sharedDisplayStreams(hostClient).reopen({ scope, source, editing: 1 });
+      if (macWindow) restartWindowPicture();
     },
     media: held?.media ?? null,
+    window: macWindow && held !== null ? windowPicture.picture : null,
+    pictureStatus: macWindow ? windowPicture.status : null,
     input,
     editing,
     editingContext: editingState?.context ?? null,
     receipt: editingState?.receipt ?? null,
   };
+}
+
+const noReports: ReadonlyMap<string, ViewerSurfaceSnapshot> = new Map();
+
+/**
+ * A Mac window's picture on the media plane, for its Watch (`task-session`) or its person's own
+ * view (`owner-view`): the target every canvas of it subscribes to, and what they drew — the
+ * newest live frame any of them shows, which input is mapped onto and names by its geometry
+ * revision. A new target or a restart starts from nothing drawn.
+ */
+function useDisplayWindowPicture(hostClient: HostClient, source: NativeViewerSource | null) {
+  const target = useMemo<MediaSubscribeTarget | null>(
+    () =>
+      source === null
+        ? null
+        : source.kind === "task-session"
+          ? mediaTargetForTaskSession(source.sessionId, source.appKey)
+          : mediaTargetForOwnerView(source),
+    [source === null ? null : JSON.stringify(source)],
+  );
+  const pictureSource = useMediaPictureSource(hostClient, target !== null);
+  const [attempt, setAttempt] = useState(0);
+  const restart = useCallback(() => setAttempt((value) => value + 1), []);
+  const epoch = `${attempt}|${target === null ? "" : JSON.stringify(target)}`;
+  const [reports, setReports] = useState<{
+    readonly epoch: string;
+    readonly map: ReadonlyMap<string, ViewerSurfaceSnapshot>;
+  }>({ epoch, map: noReports });
+  const current = reports.epoch === epoch ? reports.map : noReports;
+  const report = useCallback(
+    (key: string, snapshot: ViewerSurfaceSnapshot | null) =>
+      setReports((previous) => {
+        const map = new Map(previous.epoch === epoch ? previous.map : noReports);
+        if (snapshot) map.set(key, snapshot);
+        else if (!map.delete(key)) return previous;
+        return { epoch, map };
+      }),
+    [epoch],
+  );
+  const best = bestWindowReport(current);
+  const status: MediaPictureStatus | null =
+    target !== null && pictureSource === null
+      ? { state: "failed", stale: true, hasPicture: false, reason: "media-plane-unsupported" }
+      : viewerPictureStatus(best);
+  const drawn = status?.state === "protected" ? null : drawnMediaPicture(best);
+  const stale = status === null || status.stale;
+  const state = useMemo<PhoneDisplayPictureState>(
+    () => ({
+      shown: drawn
+        ? { generation: drawn.geometryRevision, width: drawn.width, height: drawn.height }
+        : null,
+      stale,
+      generation: drawn?.geometryRevision ?? 0,
+      waitingForKey: false,
+    }),
+    [drawn?.geometryRevision, drawn?.width, drawn?.height, stale],
+  );
+  const mode = source?.kind === "owner-view" ? "control" : "watch";
+  const picture = useMemo<DisplayWindowPicture | null>(
+    () => (target === null ? null : { target, source: pictureSource, mode, attempt, report }),
+    [attempt, mode, pictureSource, report, target],
+  );
+  return { picture, state, status, restart };
+}
+
+/** What a Mac window's canvases show together: a live frame if any shows one, else any frame. */
+function bestWindowReport(
+  reports: ReadonlyMap<string, ViewerSurfaceSnapshot>,
+): ViewerSurfaceSnapshot | null {
+  let best: ViewerSurfaceSnapshot | null = null;
+  const rank = (snapshot: ViewerSurfaceSnapshot) =>
+    snapshot.picture === "frame" ? (snapshot.phase === "live" && !snapshot.stale ? 2 : 1) : 0;
+  for (const snapshot of reports.values())
+    if (!best || rank(snapshot) > rank(best)) best = snapshot;
+  return best;
+}
+
+/**
+ * A Mac window's picture, drawn by the media viewer into a canvas that fills its frame. It
+ * reports every state to the view, and that it is gone when it unmounts.
+ */
+function DisplayWindowCanvas({ picture }: { readonly picture: DisplayWindowPicture }) {
+  const key = useRef<string | null>(null);
+  const { report } = picture;
+  useEffect(
+    () => () => {
+      if (key.current !== null) report(key.current, null);
+      key.current = null;
+    },
+    [report],
+  );
+  if (!picture.source) return null;
+  return (
+    <MediaStreamCanvas
+      key={picture.attempt}
+      className="phone-display__media"
+      mediaViewer={picture.source}
+      mode={picture.mode}
+      onState={(snapshot) => {
+        key.current = snapshot.key;
+        report(snapshot.key, snapshot);
+      }}
+      target={picture.target}
+    />
+  );
 }
 
 /**
@@ -454,7 +584,11 @@ export function ComputerDisplayScreen({
   readonly onEnlarge: (() => void) | null;
   readonly shown: boolean;
 }) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  // The canvas a phone is decoded into, or the frame a Mac window's media canvas fills.
+  const surfaceRef = useRef<HTMLElement | null>(null);
+  // What input is normalised to: a Mac window's drawn media picture (a phone's is its canvas's own).
+  const drawnSize = useRef(display.picture);
+  drawnSize.current = display.picture;
   const media = display.media;
   const input =
     interactive && shown && display.geometry !== null && display.snapshot.input === "available"
@@ -519,11 +653,11 @@ export function ComputerDisplayScreen({
     };
   }, []);
   useLayoutEffect(() => {
-    const canvas = canvasRef.current;
+    const canvas = surfaceRef.current;
     if (!canvas) return;
     const update = () => {
       const at = display.editingContext?.caret;
-      const rect = drawnPicture(canvas);
+      const rect = drawnPicture(canvas, drawnSize.current);
       const box = pictureRef.current?.getBoundingClientRect();
       setCaret(
         at && box
@@ -556,29 +690,10 @@ export function ComputerDisplayScreen({
   );
 
   useLayoutEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !media) return;
+    const canvas = surfaceRef.current;
+    if (!(canvas instanceof HTMLCanvasElement) || !media) return;
     return media.attach(canvas);
   }, [media]);
-
-  useLayoutEffect(() => {
-    const canvas = canvasRef.current;
-    if (
-      !display.viewportEnabled ||
-      !canvas ||
-      !display.lease ||
-      typeof ResizeObserver === "undefined"
-    )
-      return;
-    const update = () => {
-      const rect = canvas.getBoundingClientRect();
-      display.lease?.viewport(Math.max(rect.width, rect.height) * window.devicePixelRatio);
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(canvas);
-    return () => observer.disconnect();
-  }, [display.lease, display.viewportEnabled]);
 
   // A stroke this view started ends with it: the enlarged picture can close,
   // or input can become unavailable, while the finger is still down on the phone.
@@ -626,11 +741,11 @@ export function ComputerDisplayScreen({
 
   // React's wheel listener is passive; the page must not scroll under the phone.
   useEffect(() => {
-    const canvas = canvasRef.current;
+    const canvas = surfaceRef.current;
     if (!canvas || !input) return;
     const wheel = (event: WheelEvent) => {
       const at = geometry.current;
-      const picture = drawnPicture(canvas);
+      const picture = drawnPicture(canvas, drawnSize.current);
       const point = pictureFraction({ x: event.clientX, y: event.clientY }, picture, false);
       if (at === null || !point) return;
       event.preventDefault();
@@ -640,13 +755,13 @@ export function ComputerDisplayScreen({
     return () => canvas.removeEventListener("wheel", wheel);
   }, [input]);
 
-  const end = (event: PointerEvent<HTMLCanvasElement>, phase: "up" | "cancel") => {
+  const end = (event: PointerEvent<HTMLElement>, phase: "up" | "cancel") => {
     if (!input || pointer.current !== event.pointerId) return;
     if (mac) {
       const at = geometry.current;
       const point = pictureFraction(
         { x: event.clientX, y: event.clientY },
-        drawnPicture(event.currentTarget),
+        drawnPicture(event.currentTarget, drawnSize.current),
         true,
       );
       if (at !== null && point && phase === "up") {
@@ -664,7 +779,7 @@ export function ComputerDisplayScreen({
     }
     const point = pictureFraction(
       { x: event.clientX, y: event.clientY },
-      drawnPicture(event.currentTarget),
+      drawnPicture(event.currentTarget, drawnSize.current),
       true,
     );
     if (point) input.up(point, event.timeStamp);
@@ -676,8 +791,11 @@ export function ComputerDisplayScreen({
     : display.snapshot.display?.width && display.snapshot.display.height
       ? `${display.snapshot.display.width} / ${display.snapshot.display.height}`
       : defaultRatio;
+  // A phone's canvas, which its decoder draws into; a Mac window's frame, which its media canvas
+  // fills. Either takes the input, mapped into the picture drawn inside it.
+  const Surface = mac ? "span" : "canvas";
   const canvas = (
-    <canvas
+    <Surface
       aria-hidden
       className={[
         "computer-watch__frame",
@@ -703,7 +821,7 @@ export function ComputerDisplayScreen({
         if (!mac || !input || at === null) return;
         const point = pictureFraction(
           { x: event.clientX, y: event.clientY },
-          drawnPicture(event.currentTarget),
+          drawnPicture(event.currentTarget, drawnSize.current),
           false,
         );
         if (!point) return;
@@ -722,7 +840,7 @@ export function ComputerDisplayScreen({
         const target = event.currentTarget;
         const point = pictureFraction(
           { x: event.clientX, y: event.clientY },
-          drawnPicture(target),
+          drawnPicture(target, drawnSize.current),
           false,
         );
         if (!point) return;
@@ -749,7 +867,7 @@ export function ComputerDisplayScreen({
         if (!input || (!mac && pointer.current !== event.pointerId)) return;
         const point = pictureFraction(
           { x: event.clientX, y: event.clientY },
-          drawnPicture(event.currentTarget),
+          drawnPicture(event.currentTarget, drawnSize.current),
           pointer.current === event.pointerId,
         );
         const at = geometry.current;
@@ -757,8 +875,12 @@ export function ComputerDisplayScreen({
         else if (point) input.move(point, event.timeStamp);
       }}
       onPointerUp={(event) => end(event, "up")}
-      ref={canvasRef}
-    />
+      ref={(element: HTMLElement | null) => {
+        surfaceRef.current = element;
+      }}
+    >
+      {mac && display.window ? <DisplayWindowCanvas picture={display.window} /> : null}
+    </Surface>
   );
   // The canvas stays mounted whether it is shown, enlargeable or controlled:
   // a new canvas would be blank until the next picture is drawn.
@@ -865,12 +987,20 @@ export function ComputerDisplayScreen({
   );
 }
 
-/** The picture drawn inside the canvas, fitted as its CSS fits it. */
-function drawnPicture(canvas: HTMLCanvasElement) {
-  return fittedPicture(canvas.getBoundingClientRect(), {
-    width: canvas.width,
-    height: canvas.height,
-  });
+/**
+ * The picture drawn inside its frame, fitted as its CSS fits it: a phone's canvas at the size it
+ * was drawn, or a Mac window's frame at the size of the media picture drawn in it.
+ */
+function drawnPicture(
+  surface: HTMLElement,
+  picture: { readonly width: number; readonly height: number } | null,
+) {
+  return fittedPicture(
+    surface.getBoundingClientRect(),
+    surface instanceof HTMLCanvasElement
+      ? { width: surface.width, height: surface.height }
+      : { width: picture?.width ?? 0, height: picture?.height ?? 0 },
+  );
 }
 
 const navLabels: Partial<Record<PhoneNavigationTo, string>> = {
@@ -946,7 +1076,7 @@ export function PhoneControlBar({
 }
 
 function mouseEvent(
-  event: MouseEvent<HTMLCanvasElement>,
+  event: MouseEvent<HTMLElement>,
   phase: "down" | "move" | "up",
   point: { x: number; y: number },
 ): Extract<import("@opensteer/protocol").DisplayInputEvent, { kind: "mouse" }> {

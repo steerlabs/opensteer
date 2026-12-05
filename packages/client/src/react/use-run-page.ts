@@ -20,6 +20,7 @@ export interface RunPageInput extends Omit<RunPageMoment, "picture"> {
   readonly runId: string | null;
   /** Pane focus and coverage, independent of app background suspension. */
   readonly paneVisible: boolean;
+  /** Whether this device can decode a phone's display stream; without it a phone opens none. */
   readonly displayCapable: boolean;
   readonly room: { readonly height: number; readonly width: number } | null;
   readonly transcript?: number;

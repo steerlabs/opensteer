@@ -1,4 +1,5 @@
 import type { BrowserFrameView } from "@opensteer/client/host";
+import { mediaTargetKey, type MediaSubscribeTarget } from "@opensteer/client/media";
 import type { BrowserSurfaceId } from "@opensteer/core";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import { useEffect, useRef } from "react";
@@ -6,11 +7,13 @@ import { applyBrowserFrameLayout, mediaSnapshotToFrameView } from "./browser-fra
 import type { ViewerSurfaceSnapshot, WebMediaViewerClient } from "./media-viewer-client.js";
 
 /**
- * Mounts an off-main-thread `OffscreenCanvas` directly inside its parent
- * `.browser-frame` element (preserving `.browser-frame > canvas` CSS rules
- * and safe across React `<StrictMode>` double-invocation of effects).
- * The surface is subscribed only while its frame is on screen; remounting it subscribes again,
- * which is a failed surface's Retry.
+ * Mounts an off-main-thread `OffscreenCanvas` directly inside its parent element, for any media
+ * target: a browser tab (inside its `.browser-frame`, preserving `.browser-frame > canvas` CSS
+ * rules and its layout), or a Mac window or phone screen by its display source (fitted by its
+ * `className`). Safe across React `<StrictMode>` double-invocation of effects.
+ * The target is subscribed only while its frame is on screen; remounting it subscribes again,
+ * which is a failed target's Retry. Every state reports the picture drawn (`drawnMediaPicture`),
+ * and for a browser tab its `BrowserFrameView`.
  */
 export function MediaStreamCanvas({
   allowUpscale = false,
@@ -20,18 +23,17 @@ export function MediaStreamCanvas({
   mode,
   onState,
   role,
-  sessionId,
-  surfaceId,
+  target,
 }: {
   readonly allowUpscale?: boolean;
   readonly ariaLabel?: string;
   readonly className?: string;
   readonly mediaViewer: Pick<WebMediaViewerClient, "attachCanvas">;
   readonly mode: "control" | "watch";
+  /** `frame` is a browser tab's picture geometry; null for a display target. */
   readonly onState: (snapshot: ViewerSurfaceSnapshot, frame: BrowserFrameView | null) => void;
   readonly role?: string;
-  readonly sessionId: string;
-  readonly surfaceId: BrowserSurfaceId;
+  readonly target: MediaSubscribeTarget;
 }) {
   const anchorRef = useRef<HTMLSpanElement>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -39,6 +41,10 @@ export function MediaStreamCanvas({
   classNameRef.current = className;
   const onStateRef = useRef(onState);
   onStateRef.current = onState;
+  // Subscribed by what it names, not by the object a render passed.
+  const targetRef = useRef(target);
+  targetRef.current = target;
+  const targetKey = mediaTargetKey(target);
 
   useEffect(() => {
     if (canvasRef.current) {
@@ -50,6 +56,8 @@ export function MediaStreamCanvas({
     const anchor = anchorRef.current;
     const parent = anchor?.parentElement;
     if (!anchor || !parent) return;
+    const current = targetRef.current;
+    const surfaceId = current.kind === "browser" ? (current.surfaceId as BrowserSurfaceId) : null;
 
     const canvas = document.createElement("canvas");
     if (ariaLabel) canvas.setAttribute("aria-label", ariaLabel);
@@ -59,6 +67,9 @@ export function MediaStreamCanvas({
     parent.insertBefore(canvas, anchor);
 
     let latestFrame: BrowserFrameView | null = null;
+    const layout = () => {
+      if (surfaceId !== null) applyBrowserFrameLayout(canvas, latestFrame, allowUpscale);
+    };
 
     const readViewLongSide = (): number => {
       const rect = parent.getBoundingClientRect();
@@ -76,21 +87,20 @@ export function MediaStreamCanvas({
           })
         : null;
     const attachment = mediaViewer.attachCanvas(canvas, {
-      sessionId,
-      surfaceId,
+      target: current,
       mode,
       viewLongSide: readViewLongSide(),
       visible: observer === null,
       onState: (snapshot) => {
-        latestFrame = mediaSnapshotToFrameView(surfaceId, snapshot);
-        applyBrowserFrameLayout(canvas, latestFrame, allowUpscale);
+        latestFrame = surfaceId === null ? null : mediaSnapshotToFrameView(surfaceId, snapshot);
+        layout();
         onStateRef.current(snapshot, latestFrame);
       },
     });
     observer?.observe(parent);
 
     const handleResize = () => {
-      applyBrowserFrameLayout(canvas, latestFrame, allowUpscale);
+      layout();
       attachment.resize(readViewLongSide());
     };
     const stopResize = observeResize([parent], handleResize);
@@ -113,11 +123,12 @@ export function MediaStreamCanvas({
       observer?.disconnect();
       dprQuery?.removeEventListener("change", onDprChange);
       attachment.detach();
-      applyBrowserFrameLayout(canvas, null, allowUpscale);
+      latestFrame = null;
+      layout();
       canvas.remove();
       if (canvasRef.current === canvas) canvasRef.current = null;
     };
-  }, [allowUpscale, ariaLabel, mediaViewer, mode, role, sessionId, surfaceId]);
+  }, [allowUpscale, ariaLabel, mediaViewer, mode, role, targetKey]);
 
   return <span hidden ref={anchorRef} />;
 }

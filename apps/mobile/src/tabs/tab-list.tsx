@@ -648,11 +648,11 @@ const TabCard = memo(function TabCard(
   const lead = agents.agents[0];
   const acting = lead?.standing === "acting" || agents.unnamedActing;
   const waiting = props.needsYou || lead?.standing === "needs-you";
-  // The Home's still of the page, asked for again when the page changed, an agent started or
+  // The Home's still of the tab, asked for again when the tab changed, an agent started or
   // stopped in it, or the grid was come back to.
   const picture = useTabStill(
     hostClient,
-    props.shown && tab.kind === "page" ? tab.tabId : null,
+    props.shown && tab.kind !== "app" && tab.state !== "unavailable" ? tab.tabId : null,
     `${tab.updatedAt}|${acting ? "acting" : "idle"}|${props.visit}`,
   );
   const sharedUsers = tab.sharedByPerson

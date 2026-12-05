@@ -1,0 +1,23 @@
+app = "opensteer-apps-buildkit"
+primary_region = "iad"
+
+[build]
+  image = "moby/buildkit:v0.35.1-rootless"
+
+[experimental]
+  cmd = ["--addr", "tcp://0.0.0.0:1234"]
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 1234
+  auto_start_machines = true
+  auto_stop_machines = "stop"
+  min_machines_running = 0
+
+  [[services.ports]]
+    port = 1234
+
+  [services.concurrency]
+    type = "connections"
+    soft_limit = 8
+    hard_limit = 16

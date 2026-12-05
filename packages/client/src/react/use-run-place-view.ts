@@ -1,8 +1,9 @@
 import { useMemo } from "react";
 import type { TabKind } from "@opensteer/core";
+import type { MediaSubscribeTarget } from "@opensteer/media";
 import type { RunPlace } from "../host/run-place.js";
-import { computerAppIdentityKey } from "@opensteer/protocol";
 import type { HostClient } from "../host/client.js";
+import { mediaTargetForTab } from "../host/media-targets.js";
 import { runPlaceActing } from "../host/run-page.js";
 import { runPlacePictureSession } from "../host/run-place.js";
 import type { TabDestination } from "../host/surfaces.js";
@@ -14,13 +15,21 @@ export interface RunPlaceView {
   readonly placeKey: string;
   readonly destination: TabDestination | null;
   readonly binding?: TabDestination | null;
-  /** The Run's session at a window or phone, whose picture the tile shows. */
-  readonly sessionId?: string | null;
   /** The page session this device's view of a page tab is bound to. */
   readonly pageSession?: string | null;
-  /** The computer of a window or phone, and a window's app key in the Run's session. */
+  /**
+   * A phone place's Run session and computer, whose display stream shows its screen: a phone's
+   * screen shows on the display socket until phones move to the media plane. Null for any other
+   * place, and while this tab's activity is not the Run's.
+   */
+  readonly sessionId?: string | null;
   readonly machineId?: string | null;
-  readonly appKey?: string | null;
+  /**
+   * What a page or Mac window place's view subscribes to on the media plane
+   * (`mediaTargetForTab`): a page's browser target, a window's tab source. Null while a page is
+   * not bound to this device, for a phone, and for a tab that is gone.
+   */
+  readonly target: MediaSubscribeTarget | null;
   readonly title: string;
   readonly site: string | null;
   readonly kind: TabKind;
@@ -44,18 +53,9 @@ export function useRunPlaceView(
   const acting = useHostSelector(hostClient, (snapshot) =>
     entry === null ? false : runPlaceActing(entry, snapshot, activity, threadId),
   );
-  const pageSession = useHostSelector(hostClient, () => {
-    const viewer = tabId === null ? null : hostClient.tabViewer(tabId);
-    return viewer?.kind === "page" ? viewer.sessionId : null;
-  });
-  const appKey =
-    tab?.kind === "window" && tab.bundleId
-      ? computerAppIdentityKey({
-          bundleId: tab.bundleId,
-          displayName: tab.appName ?? tab.title,
-          teamId: null,
-        })
-      : null;
+  const viewer = useHostSelector(hostClient, () =>
+    tabId === null ? null : hostClient.tabViewer(tabId),
+  );
   const place = useMemo<RunPlaceView | null>(
     () =>
       entry === null
@@ -64,15 +64,19 @@ export function useRunPlaceView(
             placeKey: entry.data.tabId,
             destination,
             binding,
-            sessionId: runPlacePictureSession(tab?.kind, sessionId, entry.runId, activity),
-            pageSession,
-            machineId: tab?.computer.computerId ?? null,
-            appKey,
+            pageSession: viewer?.kind === "page" ? viewer.sessionId : null,
+            ...(tab?.kind === "phone"
+              ? {
+                  sessionId: runPlacePictureSession(sessionId, entry.runId, activity),
+                  machineId: tab.computer.computerId,
+                }
+              : {}),
+            target: tab ? mediaTargetForTab(tab, viewer) : null,
             kind: tab?.kind ?? (entry.data.site === null ? "window" : "page"),
             title: entry.data.title,
             site: entry.data.site,
           },
-    [activity, appKey, binding, destination, entry, pageSession, sessionId, tab],
+    [activity, binding, destination, entry, sessionId, tab, viewer],
   );
   return { acting, entry, place };
 }

@@ -456,6 +456,8 @@ export interface HostServerDependencies {
     import("./mcp/connected-agent-activity.js").ConnectedAgentActivityTracker,
     "current"
   >;
+  /** Where agents work now, as told to each owner over realtime. */
+  readonly placePresence?: Pick<import("./runtime/place-presence.js").PlacePresence, "current">;
   readonly notificationPreviews?: import("./notifications/notification-preview-service.js").NotificationPreviewService;
   readonly passkeys?: boolean;
   readonly fetch?: typeof globalThis.fetch;
@@ -652,7 +654,6 @@ export async function createHostServer(
   const appGateway = new AppGateway({
     apps: dependencies.apps,
     bridge: appBridge,
-    visitors: dependencies.apps,
     ...(dependencies.plugins?.pages ? { plugins: dependencies.plugins.pages } : {}),
     identity: dependencies.authenticator.identity,
     signingKey: dependencies.appOriginSigningKey,
@@ -2988,6 +2989,7 @@ export async function createHostServer(
       case "app.access.grant":
       case "app.access.revoke":
       case "app.host.deploy":
+      case "app.host.cancel":
       case "app.host.remove": {
         const result = await handleAppCommand(dependencies.apps, command, userId);
         if (command.type === "app.start") {
@@ -3441,7 +3443,8 @@ export async function createHostServer(
         ...(dependencies.liveText ? { liveText: dependencies.liveText } : {}),
         refreshOwner: () => dependencies.ownerProfile?.refreshSoon(),
         probeMachines: () => dependencies.runners.probeFullDiskAccess(),
-        // What each of the owner's connected agents is doing now, as this socket attaches.
+        // What each of the owner's connected agents is doing now, and where agents are working,
+        // as this socket attaches.
         attachedNotices: (userId) => [
           ...(dependencies.agentOperations?.liveWork?.current(userId) ?? []).map((notice) => ({
             type: "host.agent-working-in" as const,
@@ -3451,6 +3454,8 @@ export async function createHostServer(
             type: "host.connected-agent-activity" as const,
             ...notice,
           })),
+          // Unexpired presence, with its own sequence and expiry: the client forgot it on disconnect.
+          ...(dependencies.placePresence?.current(userId) ?? []),
         ],
         reauthenticate: async () =>
           (
@@ -4301,13 +4306,17 @@ function runnerAuxiliaryModuleDispatch(options: {
       onAttach: (stream) => {
         browserRunnerId = stream.identity.runnerId;
         browserAuxStreamId = stream.fence.auxiliaryStreamId;
-        options.mediaHub.notifyProducerAttached(browserRunnerId, browserAuxStreamId);
+        options.mediaHub.notifyProducerAttached(`${browserRunnerId}:browser`, browserAuxStreamId);
         options.browserRelay.attach(browserPeer, stream);
       },
       onDetach: (reason) => {
         options.browserRelay.detach(browserPeer, reason);
         if (browserRunnerId) {
-          options.mediaHub.notifyProducerLost(browserRunnerId, reason, browserAuxStreamId);
+          options.mediaHub.notifyProducerLost(
+            `${browserRunnerId}:browser`,
+            reason,
+            browserAuxStreamId,
+          );
         }
       },
       onMessage: (stream, message: BrowserRelayEvent) => {

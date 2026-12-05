@@ -24,7 +24,6 @@ const authorityOnlyFunctions = new Set([
   "readConnectionStanding",
   "executionEnvironmentAdmitted",
   "lineageHoldsComputer",
-  "admitAppVisitor",
 ]);
 
 const authorityModule = "packages/database/src/resource-access.ts";

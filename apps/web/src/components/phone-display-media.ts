@@ -269,14 +269,15 @@ export interface PhoneDisplayPictureState {
  * or a transient reconnect keeps the last picture, which stays true until
  * something newer decodes.
  */
-export function hidesPhoneDisplayPicture(
-  { connection, closeCode, display }: DisplaySnapshot,
-  macWindow = false,
-): boolean {
+export function hidesPhoneDisplayPicture({
+  connection,
+  closeCode,
+  display,
+}: DisplaySnapshot): boolean {
   return (
     connection === "closed" ||
     closeCode === displayViewerCloseCodes.loginEnded ||
-    (display?.state === "protected" && !(macWindow && passingWindowPause(display))) ||
+    display?.state === "protected" ||
     display?.state === "screen-off" ||
     display?.state === "stopped" ||
     display?.state === "failed" ||
@@ -285,19 +286,12 @@ export function hidesPhoneDisplayPicture(
 }
 
 /**
- * A Mac window's capture holding back its pictures for a moment (it re-reads the window after a
- * change): nothing private appeared, so the last picture, already seen, may stay.
- */
-export function passingWindowPause(display: DisplaySnapshot["display"]): boolean {
-  return display?.state === "protected" && display.reason === "target-unavailable";
-}
-
-/**
  * One decoder per phone session, however many views draw it: the newest
  * decoded picture is drawn into every attached canvas on the next animation
  * frame and kept for canvases that attach later. A picture superseded before
  * it was drawn is closed unseen, and a replayed one is never drawn, so a
- * joiner's first picture is the screen as it is now.
+ * joiner's first picture is the screen as it is now. Only a phone's picture
+ * comes this way: a Mac window's is the media plane's (`MediaStreamCanvas`).
  */
 type PictureLease = Pick<
   DisplayLease,
@@ -327,12 +321,9 @@ export class PhoneDisplayPicture {
     waitingForKey: true,
   };
   #disposed = false;
-  /** A Mac window's picture, which a passing pause of its capture keeps. */
-  readonly #macWindow: boolean;
 
-  constructor(lease: PictureLease, acceleration: HardwareAcceleration, macWindow = false) {
+  constructor(lease: PictureLease, acceleration: HardwareAcceleration) {
     this.#lease = lease;
-    this.#macWindow = macWindow;
     this.#decoder = new PhoneDisplayDecoder({
       acceleration,
       onPicture: (picture, frame) => this.#accept(picture, frame),
@@ -343,7 +334,7 @@ export class PhoneDisplayPicture {
     const unframe = lease.onFrame((frame) => this.#push(frame));
     const unlisten = lease.subscribe(() => {
       const snapshot = lease.getSnapshot();
-      if (hidesPhoneDisplayPicture(snapshot, this.#macWindow)) this.clear();
+      if (hidesPhoneDisplayPicture(snapshot)) this.clear();
       else if (snapshot.connection !== "open" && this.#state.shown) {
         this.#current = null;
         this.#update({ stale: true });
@@ -405,6 +396,10 @@ export class PhoneDisplayPicture {
     this.#update({ shown: null, stale: false });
   }
 
+  /**
+   * Stops decoding. A Run place's phone picture the conversation still counts keeps its pixels on
+   * the canvases (`preservePixels`) until the next decoder draws over them.
+   */
   dispose(preservePixels = false): void {
     if (this.#disposed) return;
     this.#disposed = true;
@@ -426,7 +421,7 @@ export class PhoneDisplayPicture {
 
   #push(frame: DisplayFrame): void {
     // Defence in depth: the Host forwards nothing while the phone is hidden.
-    if (this.#disposed || hidesPhoneDisplayPicture(this.#lease.getSnapshot(), this.#macWindow)) {
+    if (this.#disposed || hidesPhoneDisplayPicture(this.#lease.getSnapshot())) {
       frame.done();
       return;
     }
@@ -517,7 +512,6 @@ export function retainPhoneDisplayPicture(
   streams: DisplayStreams,
   target: ComputerDisplayTarget,
   acceleration: HardwareAcceleration,
-  macWindow = false,
 ): { readonly picture: PhoneDisplayPicture; readonly release: () => void } {
   let pool = pictures.get(streams);
   if (!pool) {
@@ -528,7 +522,7 @@ export function retainPhoneDisplayPicture(
   let held = pool.get(key);
   if (!held) {
     held = {
-      picture: new PhoneDisplayPicture(streams.retain(target), acceleration, macWindow),
+      picture: new PhoneDisplayPicture(streams.retain(target), acceleration),
       holds: 0,
     };
     pool.set(key, held);

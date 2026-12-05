@@ -999,11 +999,10 @@ a.app-tile__origin:hover {
   gap: var(--space-6);
 }
 
-.app-share__toggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-8);
+.app-share__note {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: var(--text-sm);
 }
 
 .app-share__delete {

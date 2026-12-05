@@ -12,12 +12,11 @@ import { registerMobileMockMedia } from "../browser/media-host-registry.js";
 import type { MobileHostPort, MobileHostPortFactory } from "./host-port.js";
 import { mockSignedOutDeploymentId } from "./mock-mode.js";
 
-/** The mock Home's pages are drawn as a real Home's are: through the media surface. */
+/** The mock Home draws pages and windows through the same surface as a real Home. */
 function withMockMedia<Client extends object>(client: Client, host: MockHostClient): Client {
   registerMobileMockMedia(client, {
-    read: (sessionId, surfaceId) => host.mockBrowserPicture(sessionId, surfaceId),
-    subscribe: (sessionId, surfaceId, listener) =>
-      host.subscribeBrowserWatch(sessionId, surfaceId, listener),
+    read: (target) => host.mockMediaPicture(target),
+    subscribe: (target, listener) => host.subscribeMockMedia(target, listener),
   });
   return client;
 }

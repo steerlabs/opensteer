@@ -17,16 +17,31 @@ import { useStartTaskFor } from "../start-task-draft.js";
 import { SurfaceMenu } from "../surface-menu.js";
 import { act, failureWords } from "../use-action.js";
 
-/** Why an app cannot be shared now, in the person's words; null when it can. */
+/**
+ * Why an app cannot be shared now, in the person's words; null when it can. Every app, page or
+ * server, is shared from a copy in Opensteer's cloud, never from this computer's own address.
+ */
 export function appShareUnavailable(app: App): string | null {
-  if (appIsServer(app)) {
-    if (app.hosted) return null;
-    if (app.access?.hostedAvailable) return null;
-    return "Only page apps can be shared for now: this app runs a server on your computer.";
-  }
-  if (app.access && !app.access.available)
-    return "Other people can't reach this Home, so its apps can't be shared.";
-  return null;
+  if (app.hosted || app.access?.hostedAvailable) return null;
+  return "Sharing publishes a copy to Opensteer's cloud, which needs an Opensteer Account.";
+}
+
+type HostedKind = "static" | "server";
+type HostedStatus = "draft" | "live" | "unshared" | "archived";
+
+/** What the cloud copy runs: said by the Home, or read from the app itself. */
+function hostedKind(app: App): HostedKind {
+  return app.hosted?.kind ?? (appIsServer(app) ? "server" : "static");
+}
+
+/** Where the cloud copy stands: said by the Home, or read from whether a version is live. */
+function hostedStatus(hosted: AppHostedView): HostedStatus {
+  return hosted.status ?? (hosted.live ? "live" : "draft");
+}
+
+/** "Dec 12" for an ISO time; null when there is none. */
+function day(at: string | null | undefined): string | null {
+  return at ? new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "short" }) : null;
 }
 
 const failedWords: Record<AppHostedStage, string> = {
@@ -66,20 +81,24 @@ function fixDraft(app: App, hosted: AppHostedView): string {
 type ShareActions = ReturnType<typeof useShareActions>;
 
 /**
- * Who may open an app — "Only you" or "Anyone with the link" — and, for a server app, the state
- * of the copy in Opensteer's cloud that its link opens, in one line. Everything shown is read
- * from the app's record, which the Home keeps current while a deploy runs: closing the dialog
- * loses nothing, and every screen shows the same.
+ * Who may open an app — "Only you" or "Anyone with the link" — and the state of the copy in
+ * Opensteer's cloud that its link opens, in one line. Page and server apps share the same way.
+ * Everything shown is read from the app's record, which the Home keeps current while a deploy
+ * runs: closing the dialog loses nothing, and every screen shows the same.
  */
 function useShareActions(app: App, hostClient: HostClient) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const server = appIsServer(app);
   const hosted = app.hosted ?? null;
+  const kind = hostedKind(app);
+  const status = hosted ? hostedStatus(hosted) : null;
   const unavailable = appShareUnavailable(app);
   // A server app is never shown as open to anyone unless it has a cloud copy.
   const shared = appIsShared(app);
   const entry = shared ? app.access?.entries[0] : undefined;
+  // A link opens a live cloud copy; one from before cloud copies opens the page app itself.
+  const linkWorks = Boolean(entry) && (hosted ? Boolean(hosted.live) : !server);
 
   const run = async (
     words: { readonly label: string; readonly done: string; readonly happened: string },
@@ -109,13 +128,19 @@ function useShareActions(app: App, hostClient: HostClient) {
     error,
     server,
     hosted,
+    kind,
+    status,
     shared,
     entry,
     unavailable,
-    /** Whether the link opens the app now: a page, or a server's live cloud copy. */
-    linkWorks: Boolean(entry) && (!server || Boolean(hosted?.live)),
-    /** Whether the link can be copied: live, or a server app whose first publish is starting. */
-    canCopyLink: Boolean(entry) && (!server || Boolean(hosted?.live) || Boolean(hosted?.operation)),
+    /** Whether the link opens the app now: its cloud copy is live. */
+    linkWorks,
+    /**
+     * Whether the link can be copied: live, its first publish is starting, or it is asleep (an
+     * archived copy keeps its link, which wakes when the person publishes again).
+     */
+    canCopyLink:
+      linkWorks || (Boolean(entry) && (Boolean(hosted?.operation) || status === "archived")),
     choose(audience: "only-you" | "link") {
       if ((audience === "link") === shared) return;
       if (audience === "only-you") {
@@ -125,8 +150,9 @@ function useShareActions(app: App, hostClient: HostClient) {
         );
         return;
       }
-      // A server app's link opens its cloud copy: put one there first if nothing is live yet.
-      const needsDeploy = server && !hosted?.live && !hosted?.operation;
+      // A link opens the cloud copy: publish one first when nothing is live or on its way. A copy
+      // kept since the app was made private serves again at once; an archived one publishes anew.
+      const needsDeploy = !hosted || status === "archived" || (!hosted.live && !hosted.operation);
       void run(
         { label: "share this app", done: "shared", happened: "this app was shared" },
         async () => {
@@ -143,6 +169,16 @@ function useShareActions(app: App, hostClient: HostClient) {
           happened: "the update started",
         },
         () => deploy(input),
+      );
+    },
+    cancel() {
+      void run(
+        {
+          label: "cancel this publish",
+          done: "cancelled",
+          happened: "the publish was cancelled",
+        },
+        () => hostClient.cancelHostedApp(app.appId),
       );
     },
     remove(after: () => void) {
@@ -263,8 +299,9 @@ function ShareStatus({
   readonly onClose: () => void;
 }) {
   const startTask = useStartTaskFor(share.hostClient);
-  const { app, busy, hosted, server, shared, unavailable, error } = share;
-  const elapsed = useElapsed(hosted?.operation?.startedAt ?? null);
+  const { app, busy, hosted, status, shared, unavailable, error } = share;
+  const operation = hosted?.operation ?? null;
+  const elapsed = useElapsed(operation?.startedAt ?? null);
   const line = (children: ReactNode, tone?: "danger") => (
     <p className={tone ? "app-share__status app-share__status--danger" : "app-share__status"}>
       {children}
@@ -277,74 +314,112 @@ function ShareStatus({
       {label}
     </button>
   );
-  const failed =
-    server && hosted?.failure ? (
+  const sep = <span className="app-share__sep">·</span>;
+  // A deploy on its way: the first publish counts up; an update names the version it brings.
+  const progress =
+    hosted && operation ? (
       <>
-        <span className="app-share__failure" title={hosted.failure.message}>
-          {hosted.live
-            ? `v${hosted.failure.sourceVersion} failed`
-            : failedWords[hosted.failure.stage]}
-        </span>
-        {action("Retry", () => void share.redeploy())}
-        {action("Fix", () => {
-          startTask(fixDraft(app, hosted));
-          onClose();
-        })}
+        <span className="spinner spinner--tiny" />
+        {operation.cancelling
+          ? "Cancelling…"
+          : hosted.live
+            ? `Updating to v${operation.sourceVersion}…`
+            : `Publishing… ${elapsed}`}
+        {operation.cancelling ? null : action("Cancel", () => share.cancel())}
       </>
     ) : null;
+  const failed = hosted?.failure ? (
+    <>
+      <span className="app-share__failure" title={hosted.failure.message}>
+        {hosted.live
+          ? `v${hosted.failure.sourceVersion} failed`
+          : failedWords[hosted.failure.stage]}
+      </span>
+      {action("Retry", () => void share.redeploy())}
+      {action("Fix", () => {
+        startTask(fixDraft(app, hosted));
+        onClose();
+      })}
+    </>
+  ) : null;
 
   if (!shared) {
     if (unavailable) return line(unavailable);
-    if (server && hosted?.operation) {
+    const mine = "Only you can open it";
+    if (progress)
       return line(
         <>
-          Only you can open it
-          <span className="app-share__sep">·</span>
-          <span className="spinner spinner--tiny" />
-          {hosted.live
-            ? `Updating to v${hosted.operation.sourceVersion}…`
-            : `Publishing… ${elapsed}`}
+          {mine}
+          {sep}
+          {progress}
         </>,
       );
-    }
-    if (failed) {
+    if (failed)
       return line(
         <>
-          Only you can open it
-          <span className="app-share__sep">·</span>
+          {mine}
+          {sep}
           {failed}
         </>,
       );
-    }
-    return line("Only you can open it");
-  }
-  if (!server || !hosted) return line("Anyone with the link can open it");
-
-  const { live, operation } = hosted;
-  if (!live) {
-    if (operation)
+    if (hosted && status === "unshared") {
+      // Made private: the cloud copy waits a while, so sharing again serves the same version.
+      const until = day(hosted.cleanupAt);
       return line(
         <>
-          <span className="spinner spinner--tiny" />
-          Publishing… {elapsed}
+          {mine}
+          {until ? (
+            <>
+              {sep}Cloud copy kept until {until}
+            </>
+          ) : null}
         </>,
       );
+    }
+    if (hosted && status === "archived") {
+      const since = day(hosted.archivedAt);
+      return line(
+        <>
+          {mine}
+          {sep}
+          {since ? `Archived ${since}` : "Archived"}
+          {action("Publish again", () => share.choose("link"))}
+        </>,
+      );
+    }
+    return line(mine);
+  }
+  if (!hosted) return line("Anyone with the link can open it");
+
+  const { live } = hosted;
+  if (!live) {
+    if (progress) return line(progress);
     if (failed) return line(failed);
+    if (status === "archived") {
+      // An idle copy was archived but its link stays: publishing again wakes the same link.
+      const since = day(hosted.archivedAt);
+      return line(
+        <>
+          {since ? `Link asleep since ${since}` : "Link asleep"}
+          {action("Publish again", () => void share.redeploy())}
+        </>,
+      );
+    }
     return line(<>Not live yet{action("Publish", () => void share.redeploy())}</>);
   }
+  // Visitors keep the live version while a newer one publishes, so name it.
   return line(
     <>
       <span className="status-dot status-dot--ok" />
-      Live
-      {operation ? (
+      {progress ? `Live v${live.sourceVersion}` : "Live"}
+      {progress ? (
         <>
-          <span className="app-share__sep">·</span>
-          <span className="spinner spinner--tiny" />
-          Updating to v{operation.sourceVersion}…
+          {sep}
+          {progress}
         </>
       ) : failed ? (
         <>
-          <span className="app-share__sep">·</span>
+          {sep}
           {failed}
         </>
       ) : app.version > live.sourceVersion ? (
@@ -394,7 +469,10 @@ function ShareFooter({
   );
 }
 
-/** The cloud copy's settings: its environment, its data, and deleting it. */
+/**
+ * The cloud copy's settings: a server's environment and whether its saved data lasts through
+ * updates (which the app declares, so it is said, not chosen), and deleting the copy.
+ */
 function CloudSettings({
   share,
   onBack,
@@ -413,6 +491,9 @@ function CloudSettings({
     if (initialConfirmDelete) setConfirming(true);
   }, [initialConfirmDelete]);
   const deploying = share.busy || hosted.operation !== null;
+  const server = share.kind === "server";
+  // An archived copy publishes only when the person shares it again, never from a setting.
+  const archived = share.status === "archived";
   const keyCheck = AppHostedEnvKeySchema.safeParse(key);
   const validKey = keyCheck.success;
   const keyError =
@@ -421,90 +502,100 @@ function CloudSettings({
       : null;
   return (
     <div className="app-share">
-      <section className="app-share__section">
-        <h3 className="app-share__heading">Environment</h3>
-        {hosted.envKeys.map((name) => (
-          <div className="app-share__env" key={name}>
-            <code>{name}</code>
-            <span className="app-share__secret">••••••</span>
-            <button
-              aria-label={`Remove ${name}`}
-              className="icon-btn"
-              disabled={deploying}
-              onClick={() => void share.redeploy({ env: { [name]: null } })}
-              type="button"
-            >
-              <Icon name="close" />
-            </button>
-          </div>
-        ))}
-        {adding ? (
-          <>
-            <form
-              className="app-share__env-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (!validKey || deploying) return;
-                void share.redeploy({ env: { [key]: value } }).then((ok) => {
-                  if (!ok) return;
-                  setAdding(false);
-                  setKey("");
-                  setValue("");
-                });
-              }}
-            >
-              <input
-                aria-label="Name"
-                autoFocus
-                className="field__input"
-                onChange={(event) => setKey(event.target.value.toUpperCase())}
-                placeholder="NAME"
-                value={key}
-              />
-              <input
-                aria-label="Value"
-                className="field__input"
-                onChange={(event) => setValue(event.target.value)}
-                placeholder="Value"
-                type="password"
-                value={value}
-              />
-              <button className="btn btn--small" disabled={!validKey || deploying} type="submit">
-                Save
+      {server ? (
+        <section className="app-share__section">
+          <h3 className="app-share__heading">Environment</h3>
+          {hosted.envKeys.map((name) => (
+            <div className="app-share__env" key={name}>
+              <code>{name}</code>
+              <span className="app-share__secret">••••••</span>
+              <button
+                aria-label={`Remove ${name}`}
+                className="icon-btn"
+                disabled={deploying || archived}
+                onClick={() => void share.redeploy({ env: { [name]: null } })}
+                type="button"
+              >
+                <Icon name="close" />
               </button>
-            </form>
-            {keyError ? (
-              <p className="app-share__status app-share__status--danger">{keyError}</p>
-            ) : null}
-          </>
-        ) : (
-          <div>
-            <button
-              className="btn btn--ghost btn--small"
-              disabled={deploying}
-              onClick={() => setAdding(true)}
-              type="button"
-            >
-              <Icon name="plus" />
-              Add
-            </button>
-          </div>
-        )}
-      </section>
-      <label className="app-share__toggle">
-        <span>Keep ./data between updates</span>
-        <input
-          checked={hosted.persistentData}
-          className="switch"
-          disabled={deploying}
-          onChange={(event) => void share.redeploy({ persistentData: event.target.checked })}
-          role="switch"
-          type="checkbox"
-        />
-      </label>
+            </div>
+          ))}
+          {adding ? (
+            <>
+              <form
+                className="app-share__env-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!validKey || deploying || archived) return;
+                  void share.redeploy({ env: { [key]: value } }).then((ok) => {
+                    if (!ok) return;
+                    setAdding(false);
+                    setKey("");
+                    setValue("");
+                  });
+                }}
+              >
+                <input
+                  aria-label="Name"
+                  autoFocus
+                  className="field__input"
+                  onChange={(event) => setKey(event.target.value.toUpperCase())}
+                  placeholder="NAME"
+                  value={key}
+                />
+                <input
+                  aria-label="Value"
+                  className="field__input"
+                  onChange={(event) => setValue(event.target.value)}
+                  placeholder="Value"
+                  type="password"
+                  value={value}
+                />
+                <button
+                  className="btn btn--small"
+                  disabled={!validKey || deploying || archived}
+                  type="submit"
+                >
+                  Save
+                </button>
+              </form>
+              {keyError ? (
+                <p className="app-share__status app-share__status--danger">{keyError}</p>
+              ) : null}
+            </>
+          ) : (
+            <div>
+              <button
+                className="btn btn--ghost btn--small"
+                disabled={deploying || archived}
+                onClick={() => setAdding(true)}
+                type="button"
+              >
+                <Icon name="plus" />
+                Add
+              </button>
+            </div>
+          )}
+        </section>
+      ) : null}
+      {server ? (
+        <section className="app-share__section">
+          <h3 className="app-share__heading">Saved data</h3>
+          <p className="app-share__note">
+            {hosted.persistentData
+              ? "What people save in this app, like accounts and uploads, stays when you update it."
+              : "What people save in this app is cleared each time you update it."}{" "}
+            The app decides this.
+          </p>
+        </section>
+      ) : null}
       {confirming ? (
         <div className="app-share__confirm">
-          <span>Delete the cloud copy and its ./data? Its links stop working.</span>
+          <span>
+            {server && hosted.persistentData
+              ? "Delete the cloud copy and everything saved in it? Its links stop working."
+              : "Delete the cloud copy? Its links stop working."}
+          </span>
           <div className="app-share__confirm-actions">
             <button
               className="btn btn--ghost btn--small"
@@ -603,10 +694,12 @@ export function AppShareDialog({
   const [view, setView] = useState<"share" | "settings" | "delete" | "logs">("share");
   const share = useShareActions(app, hostClient);
   const hosted = share.hosted;
+  // Only a running server writes logs; a page or an archived copy has none to read.
+  const logs = share.kind === "server" && share.status !== "archived";
   useEffect(() => {
     if (!hosted) setView("share");
   }, [hosted]);
-  const shown = hosted ? view : "share";
+  const shown = !hosted || (view === "logs" && !logs) ? "share" : view;
   const back = (title: string) => (
     <span className="app-share__back">
       <button aria-label="Back" className="icon-btn" onClick={() => setView("share")} type="button">
@@ -622,7 +715,9 @@ export function AppShareDialog({
           <SurfaceMenu
             items={[
               { icon: "settings", label: "Settings", onSelect: () => setView("settings") },
-              { icon: "list", label: "Logs", onSelect: () => setView("logs") },
+              ...(logs
+                ? [{ icon: "list" as const, label: "Logs", onSelect: () => setView("logs") }]
+                : []),
               {
                 danger: true,
                 icon: "trash",

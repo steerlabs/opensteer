@@ -1,13 +1,14 @@
-import {
-  compareSequence,
-  type Sequence,
-  type TabKind,
-  type PlaceEnteredEventView,
-} from "@opensteer/core";
+import { compareSequence, type Sequence, type PlaceEnteredEventView } from "@opensteer/core";
 import type { HostSnapshot } from "./client.js";
 import type { TabDestination } from "./surfaces.js";
 
 export type RunPlace = Pick<PlaceEnteredEventView, "runId" | "sequence" | "data">;
+/** A synchronized run-queue row: the Run, its revision and its latest place. */
+export interface QueueRunPlace {
+  readonly id: RunPlace["runId"];
+  readonly revision: Sequence;
+  readonly place: RunPlace["data"] | null;
+}
 
 /** Current Run places live outside every transcript window and catalog. */
 export class RunPlaceStore {
@@ -47,6 +48,34 @@ export class RunPlaceStore {
         this.end(event.runId, false);
     this.seed(events, false);
   }
+  /**
+   * One task's places: each queue row carries its Run's latest place at the row's revision, so
+   * the store is right with no transcript loaded; loaded `place` items are the same data and
+   * newest wins. A Run that `placed` held and the queue no longer lists has ended. Returns the
+   * Runs this task places now, for the next call. Publish with `flush`.
+   */
+  syncTask(
+    placed: ReadonlySet<string>,
+    runs: readonly QueueRunPlace[],
+    transcript: readonly RunPlace[],
+  ): Set<string> {
+    const queued = new Set(runs.map(({ id }) => id as string));
+    const next = new Set<string>();
+    for (const run of runs) {
+      if (!run.place) continue;
+      next.add(run.id);
+      this.accept({ runId: run.id, sequence: run.revision, data: run.place }, false);
+    }
+    for (const event of transcript) {
+      if (!queued.has(event.runId)) continue;
+      next.add(event.runId);
+      this.accept(event, false);
+    }
+    for (const runId of placed)
+      if (!queued.has(runId)) this.end(runId, false);
+      else next.add(runId);
+    return next;
+  }
   end(runId: string, notify = true): void {
     this.#ended.add(runId);
     // Like the Run queue, fence late reads without retaining every past Run forever.
@@ -83,37 +112,32 @@ export function runPlaceDestination(
   return snapshot.tabs.get(entry.data.tabId) ? { kind: "tab", tabId: entry.data.tabId } : null;
 }
 
-/** The Run's own session at a window or phone tab, which a picture of its work reads. */
+/**
+ * The Run's own session at a phone tab, which a picture of its work reads. A phone's screen shows
+ * on the display socket until phones move to the media plane; a Mac window's picture is its tab's
+ * media target (`mediaTargetForTab`) and needs no session here.
+ */
 export function runPlaceSessionId(
   entry: { readonly runId: string; readonly data: Pick<PlaceEnteredEventView["data"], "tabId"> },
   snapshot: Pick<HostSnapshot, "tabs" | "machines">,
 ): string | null {
   const tab = snapshot.tabs.get(entry.data.tabId);
-  if (!tab || (tab.kind !== "window" && tab.kind !== "phone")) return null;
+  if (tab?.kind !== "phone") return null;
   const session = snapshot.machines
     .find((machine) => machine.id === tab.computer.computerId)
-    ?.computerUse?.sessions.find(
-      (session) =>
-        session.runId === entry.runId &&
-        (tab.kind === "phone"
-          ? session.display
-          : session.apps.some((app) => app.bundleId === tab.bundleId)),
-    );
+    ?.computerUse?.sessions.find((session) => session.runId === entry.runId && session.display);
   return session?.sessionId ?? null;
 }
 
 /**
- * The session whose picture shows a Run's place. A window or phone session
- * shows its app's current window, which is this tab's only while the Host's
- * activity for this exact tab is the Run's latest: that record moves with the
- * Run between windows, so another window's picture never shows under this tab.
+ * The session whose picture shows a Run's phone place. A phone session shows its phone's current
+ * screen, which is this tab's only while the Host's activity for this exact tab is the Run's
+ * latest: that record moves with the Run, so another place's picture never shows under this tab.
  */
 export function runPlacePictureSession(
-  kind: TabKind | undefined,
   sessionId: string | null,
   runId: string,
   activity: readonly { readonly runId: string }[],
 ): string | null {
-  if (kind !== "window" && kind !== "phone") return sessionId;
   return activity.some((record) => record.runId === runId) ? sessionId : null;
 }

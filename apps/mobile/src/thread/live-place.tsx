@@ -1,18 +1,28 @@
 import {
+  displayPictureWords,
+  mediaPictureView,
   pageSiteLabel,
   reportRunPlacePicture,
   type HostClient,
   type RunPlacePicture,
   type RunPlacePictureReport,
 } from "@opensteer/client/host";
-import { useRunPlaceDisplay, useTabStill, type RunPlaceView } from "@opensteer/client/react";
+import {
+  forgetTabStill,
+  useRunPlaceDisplay,
+  useTab,
+  useTabStill,
+  type RunPlaceView,
+} from "@opensteer/client/react";
 import type { TabKind } from "@opensteer/core";
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Image, StyleSheet, View } from "react-native";
 import Animated from "react-native-reanimated";
-import { BrowserStream } from "../browser/browser-stream.js";
+import { browserCropCue } from "@opensteer/shared/browserPresentation";
+import { mediaPictureGeometry, mediaPictureStatus } from "../browser/media-picture.js";
+import { MobileMediaSurface } from "../browser/mobile-media-surface.js";
 import { ComputerDisplay } from "../computers/phone-display.js";
-import { macWindowVideoSupported } from "../computers/phone-display-native.js";
+import type { NativeMediaStatePayload } from "../computers/phone-display-native.js";
 import { color, radius, space } from "../theme.js";
 import { appear, dim, exit } from "../ui/motion.js";
 import { LastPictureChip } from "../ui/last-picture-chip.js";
@@ -24,86 +34,123 @@ interface SurfaceProps {
   readonly active: boolean;
   readonly place: RunPlaceView;
   readonly hostClient: HostClient;
-  /**
-   * Whether this view has drawn the place since it mounted. A Mac app's or
-   * phone's view starts blank however long the conversation has had a picture.
-   */
   readonly onPainted: (painted: boolean) => void;
+  readonly onWords: (words: string | null) => void;
   readonly threadId: string;
 }
 
 /**
- * What draws each kind of place. Each draws at the size it is laid out at, so
- * the pictures it asks for are only as large as what is drawn. None holds the
- * place's stream: the conversation's Run page holds it once, whichever form
- * shows it, so folding or unfolding never starts the picture over.
+ * The live picture of the place a conversation's Run is in. A page or Mac window draws the tab's
+ * media target and reports what made it to the screen. A phone's screen shows on the display
+ * socket until phones move to the media plane: it draws the conversation's one stream.
  */
-const surfaces: Record<TabKind, (props: SurfaceProps) => ReactNode> = {
-  page: BrowserSurface,
-  window: ComputerSurface,
-  phone: ComputerSurface,
-  app: () => null,
-};
-
-/** Whether this binary can decode the place's picture; every binary decodes a phone's. */
-export function displayCapable(place: RunPlaceView | null): boolean {
-  return place?.kind !== "window" || macWindowVideoSupported();
+export function PlaceSurface(props: SurfaceProps): ReactNode {
+  return props.place.kind === "phone" ? <PhoneSurface {...props} /> : <MediaSurface {...props} />;
 }
 
-/** The live picture of the place a conversation's Run is in, by the kind of place. */
-export function PlaceSurface(props: SurfaceProps): ReactNode {
-  const Surface = surfaces[props.place.kind];
-  return <Surface {...props} />;
+function MediaSurface({
+  active,
+  place,
+  hostClient,
+  onPainted,
+  onWords,
+  threadId,
+}: SurfaceProps): ReactNode {
+  const [state, setState] = useState<NativeMediaStatePayload | null>(null);
+  const tab = useTab(hostClient, place.placeKey);
+  const available = tab !== undefined && tab.state !== "unavailable" && place.kind !== "app";
+  const still = useTabStill(
+    hostClient,
+    available ? place.placeKey : null,
+    tab?.updatedAt ?? place.title,
+  );
+  const protectedPicture = state?.phase === "protected";
+  // The Home dropped the still of a protected picture: the shared cache drops it too, so neither
+  // form of the Run page, now or mounted later, draws it again.
+  useEffect(() => {
+    if (protectedPicture) forgetTabStill(hostClient, place.placeKey);
+  }, [hostClient, place.placeKey, protectedPicture]);
+  const geometry = available ? mediaPictureGeometry(state) : null;
+  const poster = available && !protectedPicture && state?.hasPicture === true;
+  const fallback = available && !protectedPicture && !poster && still ? still : null;
+  const status = mediaPictureStatus(state, fallback !== null);
+  const view = mediaPictureView(status);
+  const width =
+    geometry?.capture?.width ?? geometry?.viewportWidth ?? fallback?.width ?? state?.posterWidth;
+  const height =
+    geometry?.capture?.height ??
+    geometry?.viewportHeight ??
+    fallback?.height ??
+    state?.posterHeight;
+  useEffect(() => {
+    const painted = available && !protectedPicture && width !== undefined && height !== undefined;
+    onPainted(painted);
+    reportRunPlacePicture(
+      hostClient,
+      threadId,
+      place.placeKey,
+      painted
+        ? { kind: "drawn", width, height, stale: !active || view.stale }
+        : { kind: "cleared" },
+    );
+  }, [
+    active,
+    available,
+    height,
+    hostClient,
+    onPainted,
+    place.placeKey,
+    protectedPicture,
+    threadId,
+    view.stale,
+    width,
+  ]);
+
+  const words =
+    place.kind === "window"
+      ? displayPictureWords(status, {
+          target: place.title,
+          machine: tab?.computer.name ?? "Your Mac",
+          phone: false,
+        })
+      : view.asleep
+        ? "This tab is asleep."
+        : null;
+  useEffect(() => onWords(available ? words : null), [available, onWords, words]);
+  if (!available) return null;
+  return (
+    <>
+      <MobileMediaSurface
+        active={active && place.target !== null}
+        cornerRadius={browserCropCue.radius}
+        hostClient={hostClient}
+        mode="watch"
+        onState={setState}
+        preserve
+        style={StyleSheet.absoluteFill}
+        target={place.target}
+        upscale={geometry?.capture === undefined}
+      />
+      {fallback ? (
+        <Image
+          accessibilityIgnoresInvertColors
+          fadeDuration={0}
+          resizeMode="contain"
+          source={{ uri: fallback.uri }}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : null}
+    </>
+  );
 }
 
 /**
- * Whether a form's own view has drawn its place: a tab's view starts from the
- * tab's still or its media surface's last picture, a Mac app's or phone's only
- * once its first frame decodes.
+ * A phone place's screen, drawn from the conversation's one display stream: the Run page holds
+ * it once, whichever form shows it, so folding or unfolding never starts the picture over. It
+ * starts blank however long the conversation has had a picture, until its first frame decodes.
  */
-export function usePainted(place: RunPlaceView) {
-  return useState(place.kind === "page");
-}
-
-function BrowserSurface(props: SurfaceProps): ReactNode {
-  const { place, hostClient, onPainted, threadId } = props;
-  const tabId = place.placeKey;
-  const sessionId = place.pageSession ?? "";
-  // The Home's still of the tab: what shows until the media link draws, and while not live.
-  const still = useTabStill(hostClient, tabId, `${place.title}|${place.site ?? ""}`);
-  const report = useCallback(
-    (picture: RunPlacePictureReport) => {
-      onPainted(picture.kind === "drawn");
-      reportRunPlacePicture(hostClient, threadId, tabId, picture);
-    },
-    [hostClient, onPainted, tabId, threadId],
-  );
-  // Not drawing live (inactive behind an alert or the app switcher), it shows the tab's still.
-  return !props.active && still ? (
-    <Image
-      accessibilityIgnoresInvertColors
-      fadeDuration={0}
-      source={{ uri: still.uri }}
-      style={StyleSheet.absoluteFill}
-    />
-  ) : (
-    <BrowserStream
-      active={props.active}
-      hostClient={hostClient}
-      label={place.title}
-      onPicture={report}
-      preserveLastFrame
-      previewSessionId={tabId}
-      session={{ id: sessionId, state: "ready" }}
-      sharedWatch
-      still={still}
-      tabId={tabId}
-    />
-  );
-}
-
-function ComputerSurface(props: SurfaceProps): ReactNode {
-  const { place, hostClient, onPainted, threadId } = props;
+function PhoneSurface(props: SurfaceProps): ReactNode {
+  const { place, hostClient, onPainted, onWords, threadId } = props;
   const sessionId = place.sessionId ?? null;
   const placeKey = place.placeKey;
   const display = useRunPlaceDisplay(hostClient, threadId, placeKey);
@@ -114,6 +161,8 @@ function ComputerSurface(props: SurfaceProps): ReactNode {
     },
     [hostClient, onPainted, placeKey, threadId],
   );
+  // The caller's cover says what the conversation counts; a phone's view has no words of its own.
+  useEffect(() => onWords(null), [onWords]);
   if (sessionId === null || !place.machineId) return null;
   return (
     <ComputerDisplay
@@ -121,14 +170,10 @@ function ComputerSurface(props: SurfaceProps): ReactNode {
       hostClient={hostClient}
       label={place.title}
       machineId={place.machineId}
-      phone={place.kind === "phone"}
+      phone
       preserveLastFrame
       runPlace={{ display, report }}
-      source={{
-        kind: "task-session",
-        sessionId,
-        ...(place.kind === "window" && place.appKey ? { appKey: place.appKey } : {}),
-      }}
+      source={{ kind: "task-session", sessionId }}
     />
   );
 }
@@ -143,6 +188,7 @@ function ComputerSurface(props: SurfaceProps): ReactNode {
 export function PictureCover(props: {
   readonly place: RunPlaceView;
   readonly painted: boolean;
+  readonly words?: string | null;
   readonly picture: RunPlacePicture;
   /** The glyph's size in a small form; null for a page. */
   readonly glyph: number | null;
@@ -153,7 +199,7 @@ export function PictureCover(props: {
   const picture = props.painted ? props.picture : { ...props.picture, usable: false };
   const kind = place.kind;
   if (!picture.usable && props.glyph !== null) return <PlaceGlyph kind={kind} size={props.glyph} />;
-  if (picture.usable && picture.fresh) return null;
+  if (picture.usable && picture.fresh && !props.words) return null;
   const site = place.site ? pageSiteLabel(place.site) : null;
   return (
     <Animated.View
@@ -163,6 +209,11 @@ export function PictureCover(props: {
       style={[styles.cover, picture.usable ? styles.stale : styles.waiting]}
       testID={picture.usable ? "run-page-stale" : "run-page-waiting"}
     >
+      {props.words && props.glyph === null ? (
+        <AppText role="caption" style={styles.coverTitle}>
+          {props.words}
+        </AppText>
+      ) : null}
       {picture.usable ? (
         props.glyph === null ? (
           <LastPictureChip pulse={props.pulse ?? 0} />
@@ -187,7 +238,6 @@ export function pictureWords(picture: RunPlacePicture): string {
   return picture.usable && !picture.fresh ? ", last picture" : "";
 }
 
-/** Whether this conversation's agent acts in its Run's place right now. */
 /** What stands for a place with no picture to show: its kind, never an empty frame. */
 export function PlaceGlyph(props: { readonly kind: TabKind; readonly size: number }): ReactNode {
   return (

@@ -55,7 +55,9 @@ export function createAppHandlers(
         ),
       }),
     "apps.get": async (input: { appId: string }, context: HostApiServerContext) =>
-      rpcSuccess(await apps.read(requireSession(context).user.id, input.appId)),
+      rpcSuccess(
+        await apps.read(requireSession(context).user.id, input.appId, { refreshCloud: true }),
+      ),
     "apps.hosted.logs": async (input: { appId: string }, context: HostApiServerContext) =>
       rpcSuccess(await apps.hostedLogs(requireSession(context).user.id, input.appId)),
     "apps.view": async (
@@ -127,6 +129,7 @@ export async function handleAppCommand(
     | "grantAccess"
     | "revokeAccess"
     | "deployHosted"
+    | "cancelHosted"
     | "removeHosted"
   >,
   command: AppCommand,
@@ -140,6 +143,8 @@ export async function handleAppCommand(
       return apps.revokeAccess(actor, command);
     case "app.host.deploy":
       return { type: command.type, app: await apps.deployHosted(actor, command) };
+    case "app.host.cancel":
+      return { type: command.type, app: await apps.cancelHosted(actor, command) };
     case "app.host.remove":
       return { type: command.type, app: await apps.removeHosted(actor, command) };
     case "app.rename":

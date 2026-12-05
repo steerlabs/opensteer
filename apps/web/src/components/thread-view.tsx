@@ -1307,10 +1307,9 @@ const ThreadView = memo(function ThreadView({
   const pageVisible = usePageVisible();
   const room = useRoom(threadRef, pageHere && runPlace !== null);
   const typing = useTypingHere(threadRef, keyboardInset);
-  // The owner opens a Mac app's or phone's stream only once a decoder here can draw it.
-  const decoding = useDisplayDecoding(
-    runPlace !== null && (runPlace.kind === "window" || runPlace.kind === "phone"),
-  );
+  // A phone's screen is on the display socket: the owner opens its stream only once a decoder
+  // here can draw it.
+  const decoding = useDisplayDecoding(runPlace !== null && runPlace.kind === "phone");
   // Some form of the place is drawn: the page or its row here, or the head's
   // picture, which yields to the row where the bar has no room for it.
   const pictureShown = (!work || phone || workspaceDock.open) && !placeInMiddle;

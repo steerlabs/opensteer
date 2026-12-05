@@ -1,3 +1,5 @@
+import { MediaHub } from "../apps/host/src/media/media-hub.js";
+import { mediaRouter } from "../apps/host/src/media/media-service.js";
 /**
  * The proof of pool-runtime-in-guest.md on a real pool host: one Home (the product's browser
  * service and pool coordinator, the agent client, and the Runner's browser relay and bridge, in
@@ -366,8 +368,10 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
         return target ? Object.assign(Object.create(target), { main: true }) : target;
       },
     };
-    const newService = () =>
-      new BrowserService({
+    const newService = () => {
+      const mediaHub: MediaHub = new MediaHub(mediaRouter((): BrowserService => service));
+      const service = new BrowserService({
+        media: mediaHub,
         deploymentId: task.deploymentId,
         hostOrigin: new URL("http://127.0.0.1"),
         personal: true,
@@ -381,8 +385,10 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
         onSessionsChanged: () => {},
         targetResolver: targetResolver as never,
       });
+      return service;
+    };
     /**
-     * A Home's media link (`/v1/media`), served from its browser service's own hub. The guest's
+     * A Home's media link (`/v1/media`), served from the fixture's Home hub. The guest's
      * runtime pipe feeds that hub as the product's pooled relay feeds it (`linkPooledMediaPipe`).
      */
     const serveMedia = async (browser: BrowserService) => {
@@ -559,8 +565,7 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
             stream: 0,
             body: {
               requestId: randomUUID(),
-              sessionId: person.sessionId,
-              surfaceId: person.tabId,
+              target: { kind: "browser", sessionId: person.sessionId, surfaceId: person.tabId },
               mode: "control",
               maxLongSide: 1920,
               viewLongSide: 1280,

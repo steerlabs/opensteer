@@ -73,8 +73,11 @@ export class RunnerWire {
           options.shellData(incoming.headers.authorization, downstream);
           return;
         }
+        // As for plain requests, the Runner's credentials pass through (a media uplink's ticket).
+        const { authorization } = incoming.headers;
         const upstream = new WebSocket(`ws://127.0.0.1:${port}${incoming.url}`, {
           perMessageDeflate: false,
+          ...(authorization ? { headers: { authorization } } : {}),
         });
         this.#connections.add(downstream);
         this.#connections.add(upstream);

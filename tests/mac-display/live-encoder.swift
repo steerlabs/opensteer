@@ -80,9 +80,8 @@ final class Encoder {
     }
     func start(_ command: [String: Any]) {
         precondition(session == nil)
-        let mode: MacVideoRate.Mode = command.keys.contains("maxBitrate")
-            ? .negotiated(cap: command["maxBitrate"] as? Int) : .legacy
-        rate = MacVideoRate(maxFps: mode == .legacy ? 30 : command["maxFps"] as! Int, mode: mode)
+        rate = MacVideoRate(maxFps: command["maxFps"] as! Int,
+            mode: .negotiated(cap: command["maxBitrate"] as? Int))
         if let side = command["maxLongSide"] as? Int {
             let scale = min(1, Double(side) / canvasWidth)
             (width, height) = (max(2, Int(canvasWidth * scale) / 2 * 2), max(2, Int(canvasHeight * scale) / 2 * 2))
@@ -146,7 +145,7 @@ final class Encoder {
     func submit() {
         guard pending, inFlight < 3, let session, let picture else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        let interval = rate.mode == .legacy ? 0 : 1 / Double(plan.fps)
+        let interval = 1 / Double(plan.fps)
         let wait = last + interval - min(interval / 4, 1.0 / 120) - now
         if wait > 0 {
             if slot == nil {
@@ -217,7 +216,7 @@ final class Encoder {
             offset += size
         }
         emit(["key": key, "codec": codec, "captureUs": submission >> 9, "ptsUs": CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample)) * 1_000_000,
-            "width": width, "height": height], bytes)
+            "generation": epoch + 1, "width": width, "height": height], bytes)
         submit()
     }
     func command(_ value: [String: Any]) {

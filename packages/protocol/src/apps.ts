@@ -127,6 +127,14 @@ export const AppCommandSchema = z.discriminatedUnion("type", [
       "Changes to the hosted cloud container's environment variables: a value sets a key, null removes it, and keys left out keep their saved values.",
     ),
   }),
+  z.strictObject({
+    ...appCommand,
+    type: z.literal("app.host.cancel"),
+    removeIfNeverLive: z
+      .boolean()
+      .optional()
+      .describe("Remove the cloud record immediately if nothing has ever gone live yet."),
+  }),
   z.strictObject({ ...appCommand, type: z.literal("app.host.remove") }),
 ]);
 export type AppCommand = z.infer<typeof AppCommandSchema>;
@@ -165,6 +173,7 @@ export const AppCommandResultSchema = z.discriminatedUnion("type", [
     revoked: z.number().int().min(0),
   }),
   z.object({ type: z.literal("app.host.deploy"), app: AppViewSchema }),
+  z.object({ type: z.literal("app.host.cancel"), app: AppViewSchema }),
   z.object({ type: z.literal("app.host.remove"), app: AppViewSchema }),
 ]);
 export type AppCommandResult = z.infer<typeof AppCommandResultSchema>;

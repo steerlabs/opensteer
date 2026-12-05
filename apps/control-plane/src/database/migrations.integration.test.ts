@@ -1144,23 +1144,24 @@ integration("control-plane hosted app operations migration (0043)", () => {
       values (${accRun}, ${hadRun}), (${accStop}, ${hadStop})
     `.execute(database);
 
-    await migrateControlPlaneToLatest(database);
+    await migrateControlPlaneTo(database, "0043_hosted_app_operations");
 
-    const rows = await database
-      .selectFrom("hostedApps")
-      .select([
-        "id",
-        "state",
-        "sourceVersion",
-        "imageRef",
-        "runtimeUpstreamUrl",
-        "deployedAt",
-        "failureStage",
-        "failureSourceVersion",
-        "lastError",
-      ])
-      .orderBy("id")
-      .execute();
+    const { rows } = await sql<{
+      id: string;
+      state: string;
+      sourceVersion: number | null;
+      imageRef: string | null;
+      runtimeUpstreamUrl: string | null;
+      deployedAt: Date | null;
+      failureStage: string | null;
+      failureSourceVersion: number | null;
+      lastError: string | null;
+    }>`
+      select id, state, source_version, image_ref, runtime_upstream_url,
+             deployed_at, failure_stage, failure_source_version, last_error
+      from public.hosted_apps
+      order by id
+    `.execute(database);
 
     const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
     expect(byId[hadRun]).toMatchObject({
@@ -1192,12 +1193,30 @@ integration("control-plane hosted app operations migration (0043)", () => {
       lastError: "Interrupted before it finished. Try again.",
     });
 
-    const access = await database
-      .selectFrom("hostedAppAccess")
-      .select(["accessId", "revokedAt"])
-      .orderBy("accessId")
-      .execute();
+    const access = (
+      await sql<{ accessId: string; revokedAt: Date | null }>`
+        select access_id, revoked_at from public.hosted_app_access order by access_id
+      `.execute(database)
+    ).rows;
     expect(access.find((a) => a.accessId === accRun)?.revokedAt).toBeNull();
     expect(access.find((a) => a.accessId === accStop)?.revokedAt).not.toBeNull();
+
+    await expect(migrateControlPlaneToLatest(database)).rejects.toThrow();
+    expect(
+      (
+        await sql<{ count: string }>`select count(*) as count from public.hosted_apps`.execute(
+          database,
+        )
+      ).rows[0]?.count,
+    ).toBe("4");
+
+    // The migration can retire the tables after the legacy records have been moved.
+    await sql`delete from public.hosted_apps`.execute(database);
+    await migrateControlPlaneToLatest(database);
+    const remaining = await sql<{ hosted: string | null; access: string | null }>`
+      select to_regclass('public.hosted_apps') as hosted,
+             to_regclass('public.hosted_app_access') as access
+    `.execute(database);
+    expect(remaining.rows[0]).toEqual({ hosted: null, access: null });
   });
 });

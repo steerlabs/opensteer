@@ -7,7 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockHostClient, mockDeviceMachine, mockIphoneScreenDevice } from "@opensteer/client/mock";
 import { sharedDisplayStreams } from "@opensteer/client/integrations";
 import { type TabTarget } from "@opensteer/core";
-import { runPlacePicture, type HostSnapshot } from "@opensteer/client/host";
+import {
+  mediaTargetForOwnerView,
+  runPlacePicture,
+  type HostSnapshot,
+} from "@opensteer/client/host";
 import {
   useHostSelector,
   useOwnerViewReconnect,
@@ -16,11 +20,9 @@ import {
 import { LivePlace } from "./workspace/viewfinder.js";
 import { RunPlacePictureScope, useDisplayDecoding } from "./workspace/run-place-picture.js";
 import type { WebSocketClient } from "@opensteer/client/host";
-import {
-  displayFirstFrameTimeoutMs,
-  displayViewerCloseCodes,
-  type MachineSummary,
-} from "@opensteer/protocol";
+import { displayViewerCloseCodes, type MachineSummary } from "@opensteer/protocol";
+import { registerMediaPictureSource } from "./browser/browser-picture.js";
+import { viewerPictures } from "./browser/picture-source.test-support.js";
 
 /*
  * Ways the live phone Watch can fail in a page, each answered below:
@@ -117,7 +119,6 @@ vi.mock("./workspace/workspace-context.js", () => ({
 vi.mock("./workspace/tab-closer.js", () => ({ useTabCloser: () => () => undefined }));
 const { ComputerWatchView } = await import("./computer-watch.js");
 const { OwnerView } = await import("./workspace/owner-view.js");
-const { passingWindowWordsMs } = await import("./phone-display.js");
 const { PhoneControlBar } = await import("./phone-display.js");
 
 /** Opens a window or phone tab the way a person does and answers this device's view of it. */
@@ -194,8 +195,9 @@ beforeEach(async () => {
       return socket;
     },
   );
-  vi.spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect").mockReturnValue({
-    // A stage twice the phone's width: the picture is centred with 180px either side.
+  // A stage twice the picture's width: it is centred with 180px either side. A phone's stage is
+  // its canvas; a Mac window's is the frame its media canvas fills.
+  const stage = {
     left: 0,
     top: 0,
     width: 720,
@@ -205,7 +207,9 @@ beforeEach(async () => {
     x: 0,
     y: 0,
     toJSON: () => undefined,
-  });
+  };
+  vi.spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect").mockReturnValue(stage);
+  vi.spyOn(HTMLSpanElement.prototype, "getBoundingClientRect").mockReturnValue(stage);
   Object.assign(HTMLElement.prototype, {
     setPointerCapture: () => undefined,
     releasePointerCapture: () => undefined,
@@ -971,6 +975,19 @@ describe("negotiated phone viewer wire", () => {
   });
 });
 
+/** The Mac window's picture as the media plane draws it: the Home's live generation 1, 360×780. */
+const macPicture = { width: 360, height: 780, geometryRevision: 1 } as const;
+
+let macPictures: ReturnType<typeof viewerPictures>;
+
+/** The Mac window's media picture, drawn and not withheld. */
+function macShown(): boolean {
+  return (
+    document.querySelector("canvas.phone-display__media") !== null &&
+    document.querySelector(".phone-display__picture--hidden") === null
+  );
+}
+
 async function macOwner({ pictured = true }: { readonly pictured?: boolean } = {}) {
   const approved = (await client.listApprovedComputerApps()).find(
     (app) => app.target.kind === "app",
@@ -982,6 +999,8 @@ async function macOwner({ pictured = true }: { readonly pictured?: boolean } = {
     bundleId: approved.target.app.bundleId,
   });
   await settle();
+  macPictures = viewerPictures();
+  registerMediaPictureSource(client, macPictures.source);
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -1001,8 +1020,12 @@ async function macOwner({ pictured = true }: { readonly pictured?: boolean } = {
       />,
     ),
   );
-  if (pictured) await until(() => decoder.outputs.length > 0);
-  else await until(() => sockets.length > 0 && decoder.configs.length > 0);
+  await until(() => sockets.length > 0 && macPictures.attached().length > 0);
+  if (pictured) {
+    act(() => macPictures.draw(macPicture));
+    await until(macShown);
+  }
+  return view;
 }
 /** The words under the Mac window's picture, and whether it offers Open again. */
 function macStatus() {
@@ -1013,14 +1036,6 @@ function macStatus() {
     ),
   };
 }
-const passingWindowState = {
-  type: "display.state",
-  state: "protected",
-  reason: "target-unavailable",
-  generation: 1,
-  width: 0,
-  height: 0,
-} as const;
 async function negotiatedMacOwner() {
   await macOwner();
   expect(document.querySelector(".owner-view__view-only")?.textContent).toBe("View only");
@@ -1043,54 +1058,36 @@ async function negotiatedMacOwner() {
   return document.querySelector<HTMLTextAreaElement>("textarea.remote-keyboard-input")!;
 }
 describe("Mac owner viewer", () => {
-  it("says it is waiting for the window, with no Open again, while the Mac's capture has not started", async () => {
-    decoder.blocked = true;
-    await macOwner({ pictured: false });
-    act(() => sockets[0]!.deliver(passingWindowState));
-    expect(macStatus()).toEqual({ words: "Waiting for the window…", openAgain: false });
-    expect(document.body.textContent).not.toContain("has no open window");
-    // Past the Home's own first-picture bound, the words are what they were before.
-    act(() => sockets[0]!.deliver({ ...passingWindowState, state: "starting", reason: undefined }));
-    vi.useFakeTimers();
-    try {
-      act(() => sockets[0]!.deliver(passingWindowState));
-      expect(macStatus().words).toBe("Waiting for the window…");
-      await act(async () => vi.advanceTimersByTimeAsync(displayFirstFrameTimeoutMs));
-      expect(macStatus().words).toContain("has no open window");
-    } finally {
-      vi.useRealTimers();
-    }
+  it("draws the window's picture from its media target and never makes a legacy decoder", async () => {
+    const view = await macOwner();
+    expect(
+      macPictures.attached().map(({ target, mode, detached }) => ({ target, mode, detached })),
+    ).toEqual([{ target: mediaTargetForOwnerView(view), mode: "control", detached: false }]);
+    // The control socket's frames are not the picture: no decoder is configured for a Mac window.
+    await settle();
+    expect(decoder.configs).toEqual([]);
+    expect(decoder.outputs).toEqual([]);
   });
 
-  it("keeps the last picture through a passing pause of the Mac's capture, and says it waits only past a bound", async () => {
+  it("says the window is not live, with no Open again, while the window's picture sleeps", async () => {
+    await macOwner({ pictured: false });
+    act(() => macPictures.state({ phase: "failed", stale: true, reason: "asleep" }));
+    expect(macStatus()).toEqual({ words: "Not live right now.", openAgain: false });
+    expect(document.body.textContent).not.toContain("has no open window");
+    act(() => macPictures.draw(macPicture));
+    await until(macShown);
+    expect(macStatus().words).toBe("");
+  });
+
+  it("takes a protected picture off screen and says why, with no Open again", async () => {
     await macOwner();
-    expect(shown()).toBe(true);
-    vi.useFakeTimers();
-    try {
-      act(() => sockets[0]!.deliver({ ...passingWindowState, generation: 2 }));
-      // The picture stays, with nothing over it: a pause this short is not worth a word.
-      expect(shown()).toBe(true);
-      expect(macStatus()).toEqual({ words: "", openAgain: false });
-      await act(async () => vi.advanceTimersByTimeAsync(passingWindowWordsMs - 1));
-      expect(macStatus().words).toBe("");
-      await act(async () => vi.advanceTimersByTimeAsync(1));
-      // Past the bound it says so, over the same picture, with no Open again.
-      expect(shown()).toBe(true);
-      expect(macStatus().words).toMatch(/^Waiting for .+…$/u);
-      expect(macStatus().openAgain).toBe(false);
-      act(() =>
-        sockets[0]!.deliver({
-          type: "display.state",
-          state: "live",
-          generation: 2,
-          width: 360,
-          height: 780,
-        }),
-      );
-      expect(macStatus().words).toBe("");
-    } finally {
-      vi.useRealTimers();
-    }
+    act(() => macPictures.state({ phase: "protected", stale: true, reason: "minimized" }));
+    expect(macShown()).toBe(false);
+    expect(macStatus().words).toMatch(/ is minimized on /u);
+    expect(macStatus().openAgain).toBe(false);
+    act(() => macPictures.draw(macPicture));
+    await until(macShown);
+    expect(macStatus().words).toBe("");
   });
 
   it("still says a closed window has no open window, and offers Open again", async () => {
@@ -1126,6 +1123,8 @@ describe("Mac owner viewer", () => {
     if (initial.kind !== "window") throw new Error("Expected a window view");
     const view = initial.view;
     const activate = vi.spyOn(client, "activateTab");
+    macPictures = viewerPictures();
+    registerMediaPictureSource(client, macPictures.source);
     function ViewedWindow() {
       const viewer = useHostSelector(client, () => client.tabViewer(tab.tabId));
       const reconnect = useOwnerViewReconnect(client, tab.tabId);
@@ -1162,7 +1161,8 @@ describe("Mac owner viewer", () => {
     try {
       await act(async () => root!.render(<ViewedWindow />));
       await act(async () => vi.advanceTimersByTimeAsync(100));
-      expect(shown()).toBe(true);
+      act(() => macPictures.draw(macPicture, mediaTargetForOwnerView(view)));
+      expect(macShown()).toBe(true);
 
       act(() =>
         sockets[0]!.deliver({
@@ -1175,7 +1175,7 @@ describe("Mac owner viewer", () => {
         }),
       );
       expect(container.querySelector('[role="status"]')?.textContent).toBe("Reconnecting…");
-      expect(shown()).toBe(false);
+      expect(macShown()).toBe(false);
       expect(activate).not.toHaveBeenCalled();
       await act(async () => {
         const closing = client.closeComputerView(view.viewId, view.generation);
@@ -1195,11 +1195,70 @@ describe("Mac owner viewer", () => {
         view.generation,
       ]);
       expect(sockets).toHaveLength(2);
-      expect(shown()).toBe(true);
+      // The replacement view is its own media target, drawn afresh.
+      const fresh = mediaTargetForOwnerView(replacement.view);
+      expect(macPictures.attached().at(-1)).toMatchObject({ target: fresh, detached: false });
+      act(() => macPictures.draw(macPicture, fresh));
+      expect(macShown()).toBe(true);
       expect(container.textContent).not.toContain("Reconnecting…");
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("offers input only while the drawn picture is the live generation, naming its revision", async () => {
+    await negotiatedMacOwner();
+    const press = () =>
+      act(() => {
+        canvas().dispatchEvent(
+          new MouseEvent("mousedown", {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            buttons: 1,
+            detail: 1,
+            clientX: 270,
+            clientY: 390,
+          }),
+        );
+      });
+    // The window moved on to revision 2 on the media plane before the control lease went live there.
+    act(() => macPictures.draw({ ...macPicture, geometryRevision: 2 }));
+    press();
+    expect(remoteEvents()).toEqual([]);
+    act(() =>
+      sockets[0]!.deliver({
+        type: "display.state",
+        state: "live",
+        sharedInput: 1,
+        generation: 2,
+        width: 360,
+        height: 780,
+        editingVersion: 1,
+      }),
+    );
+    press();
+    expect(remoteEvents()).toMatchObject([{ kind: "mouse", phase: "down", x: 0.25, y: 0.5 }]);
+    expect(inputs().map((batch) => batch.geometry)).toEqual([2]);
+    // The lease moving on past the drawn picture stops input again until that picture is drawn.
+    ackInputs();
+    act(() =>
+      sockets[0]!.deliver({
+        type: "display.state",
+        state: "live",
+        sharedInput: 1,
+        generation: 3,
+        width: 360,
+        height: 780,
+        editingVersion: 1,
+      }),
+    );
+    const sent = inputs().length;
+    press();
+    expect(inputs()).toHaveLength(sent);
+    act(() => macPictures.draw({ ...macPicture, geometryRevision: 3 }));
+    press();
+    expect(inputs().at(-1)?.geometry).toBe(3);
   });
 
   it("keeps a new Runner's baseline resolved Desktop/helper view passive", async () => {
@@ -1700,6 +1759,7 @@ describe("phone owner controls", () => {
   });
 });
 
+// A phone Run place draws its screen from the display socket until phones move to the media plane.
 it.each([
   "ownership",
   "denial-before-release",

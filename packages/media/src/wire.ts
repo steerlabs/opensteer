@@ -139,6 +139,15 @@ export interface MediaCropRect {
   readonly height: number;
 }
 
+/**
+ * Viewer correlation. One viewer link may hold several `requestId`s (aliases) on one stream
+ * handle: viewers that reach the same exact capture target by different SUBSCRIBEs share it.
+ * The Home answers each SUBSCRIBE with its own OPEN `{ requestId }` on that handle (the record's
+ * `stream`), sends each payload once per link, and ends one alias with CLOSE `{ requestId }`. A
+ * viewer ends one alias with UNSUBSCRIBE `{ requestId }` (with its `stream`, if given, matching),
+ * or every alias of a handle with UNSUBSCRIBE `{ stream }` alone. The link's pacer for a handle
+ * goes only when its last alias leaves.
+ */
 export interface MediaOpenBody {
   readonly sessionId?: string;
   readonly surfaceId?: string;
@@ -157,9 +166,12 @@ export interface MediaConfigBody {
   readonly geometryRevision: number;
   readonly captureRevision?: number;
   readonly crop?: MediaCropRect;
+  /** A composed Mac window picture (native producers); absent for browser and phone pictures. */
+  readonly displayWindow?: true;
 }
 
-export type MediaStreamLifecycleState = "starting" | "live" | "asleep" | "failed";
+/** `protected` always carries its reason: the producer withholds pictures it could take. */
+export type MediaStreamLifecycleState = "starting" | "live" | "asleep" | "protected" | "failed";
 
 export interface MediaStateBody {
   readonly state: MediaStreamLifecycleState;
@@ -167,10 +179,19 @@ export interface MediaStateBody {
   readonly reason?: string;
 }
 
+/** How a viewer names a display picture; branded IDs are checked at the Home boundary. */
+export type MediaDisplaySource =
+  | { readonly kind: "task-session"; readonly sessionId: string; readonly appKey?: string }
+  | { readonly kind: "owner-view"; readonly viewId: string; readonly generation: number }
+  | { readonly kind: "tab"; readonly tabId: string };
+
+export type MediaSubscribeTarget =
+  | { readonly kind: "browser"; readonly sessionId: string; readonly surfaceId: string }
+  | { readonly kind: "display"; readonly source: MediaDisplaySource };
+
 export interface MediaSubscribeBody {
   readonly requestId: string;
-  readonly sessionId: string;
-  readonly surfaceId: string;
+  readonly target: MediaSubscribeTarget;
   readonly mode: "control" | "watch";
   /** The largest picture this device decodes; the stream never exceeds its viewers' smallest. */
   readonly maxLongSide: number;
@@ -718,6 +739,9 @@ function parseConfigBody(raw: unknown): MediaConfigBody {
       throw new MediaWireError("Invalid CONFIG.crop rect.");
     }
   }
+  if (o.displayWindow !== undefined && o.displayWindow !== true) {
+    throw new MediaWireError("CONFIG.displayWindow is present only as true.");
+  }
   return {
     epoch,
     codec,
@@ -729,10 +753,17 @@ function parseConfigBody(raw: unknown): MediaConfigBody {
     geometryRevision,
     ...(captureRevision !== undefined ? { captureRevision } : {}),
     ...(crop ? { crop } : {}),
+    ...(o.displayWindow === true ? { displayWindow: true as const } : {}),
   };
 }
 
-const VALID_STATES = new Set<MediaStreamLifecycleState>(["starting", "live", "asleep", "failed"]);
+const VALID_STATES = new Set<MediaStreamLifecycleState>([
+  "starting",
+  "live",
+  "asleep",
+  "protected",
+  "failed",
+]);
 
 function parseStateBody(raw: unknown): MediaStateBody {
   const o = asObject(raw, "STATE");
@@ -742,22 +773,81 @@ function parseStateBody(raw: unknown): MediaStateBody {
   }
   const epoch = assertU32(reqInt(o, "epoch"), "epoch");
   const reason = optString(o, "reason", 256);
+  if (state === "protected" && reason === undefined) {
+    throw new MediaWireError("A protected STATE carries its reason.");
+  }
   return { state, epoch, ...(reason ? { reason } : {}) };
+}
+
+/** Refuses any key a strict body does not define. */
+function onlyKeys(obj: Record<string, unknown>, allowed: readonly string[], label: string): void {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.includes(key)) throw new MediaWireError(`Unknown ${label} key: ${key}`);
+  }
+}
+
+// Bounds match the Home's schemas: browser surface and tab IDs travel up to 256 characters, app
+// keys up to 255, every other ID up to 128.
+const MEDIA_MAX_ID_LENGTH = 128;
+const MEDIA_MAX_SURFACE_ID_LENGTH = 256;
+const MEDIA_MAX_APP_KEY_LENGTH = 255;
+
+function parseDisplaySource(raw: unknown): MediaDisplaySource {
+  const o = asObject(raw, "SUBSCRIBE.target.source");
+  switch (o.kind) {
+    case "task-session": {
+      onlyKeys(o, ["kind", "sessionId", "appKey"], "task-session source");
+      const sessionId = reqString(o, "sessionId", MEDIA_MAX_ID_LENGTH);
+      const appKey = optString(o, "appKey", MEDIA_MAX_APP_KEY_LENGTH);
+      return { kind: "task-session", sessionId, ...(appKey !== undefined ? { appKey } : {}) };
+    }
+    case "owner-view": {
+      onlyKeys(o, ["kind", "viewId", "generation"], "owner-view source");
+      const viewId = reqString(o, "viewId", MEDIA_MAX_ID_LENGTH);
+      const generation = reqInt(o, "generation", 1);
+      if (!Number.isSafeInteger(generation)) {
+        throw new MediaWireError("owner-view generation must be a safe integer.");
+      }
+      return { kind: "owner-view", viewId, generation };
+    }
+    case "tab":
+      onlyKeys(o, ["kind", "tabId"], "tab source");
+      return { kind: "tab", tabId: reqString(o, "tabId", MEDIA_MAX_SURFACE_ID_LENGTH) };
+    default:
+      throw new MediaWireError("Unknown SUBSCRIBE display source kind.");
+  }
+}
+
+function parseSubscribeTarget(raw: unknown): MediaSubscribeTarget {
+  const o = asObject(raw, "SUBSCRIBE.target");
+  switch (o.kind) {
+    case "browser":
+      onlyKeys(o, ["kind", "sessionId", "surfaceId"], "browser target");
+      return {
+        kind: "browser",
+        sessionId: reqString(o, "sessionId", MEDIA_MAX_ID_LENGTH),
+        surfaceId: reqString(o, "surfaceId", MEDIA_MAX_SURFACE_ID_LENGTH),
+      };
+    case "display":
+      onlyKeys(o, ["kind", "source"], "display target");
+      return { kind: "display", source: parseDisplaySource(o.source) };
+    default:
+      throw new MediaWireError("Unknown SUBSCRIBE target kind.");
+  }
 }
 
 function parseSubscribeBody(raw: unknown): MediaSubscribeBody {
   const o = asObject(raw, "SUBSCRIBE");
-  const requestId = reqString(o, "requestId", 128);
-  const sessionId = reqString(o, "sessionId", 128);
-  const surfaceId = reqString(o, "surfaceId", 256);
+  onlyKeys(o, ["requestId", "target", "mode", "maxLongSide", "viewLongSide"], "SUBSCRIBE");
+  const requestId = reqString(o, "requestId", MEDIA_MAX_ID_LENGTH);
+  const target = parseSubscribeTarget(o.target);
   const mode = reqString(o, "mode", 16);
   if (mode !== "control" && mode !== "watch") {
     throw new MediaWireError(`Invalid SUBSCRIBE mode: ${mode}`);
   }
   return {
     requestId,
-    sessionId,
-    surfaceId,
+    target,
     mode,
     maxLongSide: assertDimension(reqInt(o, "maxLongSide", 1), "maxLongSide"),
     viewLongSide: assertDimension(reqInt(o, "viewLongSide", 1), "viewLongSide"),

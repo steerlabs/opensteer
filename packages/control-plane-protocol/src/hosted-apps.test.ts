@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  decodeHostedAppDeployBody,
-  encodeHostedAppDeployBody,
+  HostedAppDeployRequestSchema,
+  HostedAppUploadRequestSchema,
+  hostedAppMaxArchiveBytes,
   hostedAppShareLink,
   normalizePortableStartCommand,
 } from "./hosted-apps.js";
@@ -28,8 +29,9 @@ describe("control-plane-protocol hosted-apps", () => {
     );
   });
 
-  it("round-trips binary length-prefixed deploy payloads", () => {
-    const metadata = {
+  it("validates deploy metadata and bounds direct archive uploads", () => {
+    const serverMetadata = {
+      kind: "server" as const,
       appId: "app_11111111-1111-4111-8111-111111111111",
       name: "Erdos 617 Explorer",
       sourceVersion: 3,
@@ -38,11 +40,32 @@ describe("control-plane-protocol hosted-apps", () => {
       persistentData: true,
       env: { WEBHOOK_URL: "https://example.test/hooks/v1/abc" },
     };
-    const archive = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x01, 0x02]);
-    const encoded = encodeHostedAppDeployBody(metadata, archive);
-    const decoded = decodeHostedAppDeployBody(encoded);
-    expect(decoded.metadata).toEqual(metadata);
-    expect(Array.from(decoded.archive)).toEqual(Array.from(archive));
+    const uploadId = "22222222-2222-4222-8222-222222222222";
+    expect(
+      HostedAppDeployRequestSchema.parse({ metadata: serverMetadata, uploadId }).metadata,
+    ).toEqual(serverMetadata);
+
+    const staticMetadata = {
+      kind: "static" as const,
+      appId: "app_11111111-1111-4111-8111-111111111111",
+      name: "Static Report",
+      sourceVersion: 1,
+      sourceSha256: "b".repeat(64),
+    };
+    expect(
+      HostedAppDeployRequestSchema.parse({ metadata: staticMetadata, uploadId }).metadata,
+    ).toEqual(staticMetadata);
+    const hostedAppId = "had_22222222-2222-4222-8222-222222222222";
+    expect(
+      HostedAppUploadRequestSchema.safeParse({ hostedAppId, sizeBytes: hostedAppMaxArchiveBytes })
+        .success,
+    ).toBe(true);
+    expect(
+      HostedAppUploadRequestSchema.safeParse({
+        hostedAppId,
+        sizeBytes: hostedAppMaxArchiveBytes + 1,
+      }).success,
+    ).toBe(false);
   });
 
   it("formats hosted share links using the opensteer-share parameter", () => {

@@ -1,8 +1,4 @@
-import {
-  readBrowserPicture,
-  type BrowserPictureStatus,
-  type HostClient,
-} from "@opensteer/client/host";
+import { readMediaPicture, type HostClient, type MediaPictureStatus } from "@opensteer/client/host";
 import { useMemo } from "react";
 import type {
   ViewerSurfaceSnapshot,
@@ -10,41 +6,44 @@ import type {
 } from "../../media/media-viewer-client.js";
 import { acquireWebMediaViewer } from "../../media/media-viewer-registry.js";
 
-/** What draws a browser view's pictures: the media viewer, or what stands in for it in a mock. */
-export type BrowserPictureSource = Pick<WebMediaViewerClient, "attachCanvas">;
+/**
+ * What draws a view's media pictures (a browser tab, a Mac window): the media viewer, or what
+ * stands in for it in a mock.
+ */
+export type MediaPictureSource = Pick<WebMediaViewerClient, "attachCanvas">;
 
-const registered = new WeakMap<HostClient, BrowserPictureSource>();
+const registered = new WeakMap<HostClient, MediaPictureSource>();
 
 /** A client without a media link (the mock Home) draws its pictures through `source` instead. */
-export function registerBrowserPictureSource(
+export function registerMediaPictureSource(
   hostClient: HostClient,
-  source: BrowserPictureSource,
+  source: MediaPictureSource,
 ): void {
   registered.set(hostClient, source);
 }
 
-/** The one source of this client's browser pictures, or null where nothing can draw them. */
-export function browserPictureSource(hostClient: HostClient): BrowserPictureSource | null {
+/** The one source of this client's media pictures, or null where nothing can draw them. */
+export function mediaPictureSource(hostClient: HostClient): MediaPictureSource | null {
   return registered.get(hostClient) ?? acquireWebMediaViewer(hostClient);
 }
 
-export function useBrowserPictureSource(
+export function useMediaPictureSource(
   hostClient: HostClient,
   enabled = true,
-): BrowserPictureSource | null {
-  return useMemo(() => (enabled ? browserPictureSource(hostClient) : null), [enabled, hostClient]);
+): MediaPictureSource | null {
+  return useMemo(() => (enabled ? mediaPictureSource(hostClient) : null), [enabled, hostClient]);
 }
 
 /**
  * A media subscription as the view rules read it, read the same way as on mobile
- * (`readBrowserPicture`): a poster or decoded frame on the canvas is a picture to show, and a tab
- * that sleeps or a credential being refreshed is no failure.
+ * (`readMediaPicture`): a poster or decoded frame on the canvas is a picture to show, a target
+ * that sleeps or a credential being refreshed is no failure, and a protected picture shows nothing.
  */
-export function browserPictureStatus(
+export function viewerPictureStatus(
   snapshot: ViewerSurfaceSnapshot | null,
-): BrowserPictureStatus | null {
+): MediaPictureStatus | null {
   if (!snapshot) return null;
-  return readBrowserPicture({
+  return readMediaPicture({
     phase: snapshot.phase,
     reason: snapshot.reason,
     stale: snapshot.stale,

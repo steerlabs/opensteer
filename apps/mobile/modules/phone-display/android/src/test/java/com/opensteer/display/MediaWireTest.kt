@@ -72,20 +72,27 @@ class MediaWireTest {
     assertEquals(1920.0, config.body.captureWidth, 0.0)
     assertEquals(1080.0, config.body.captureHeight, 0.0)
     assertEquals(2.0, config.body.deviceScaleFactor, 0.0)
-    assertEquals(1, config.body.geometryRevision)
+    assertEquals(1L, config.body.geometryRevision)
 
     val subscribeBytes = fromHex(v["subscribeHex"] as String)
     val subscribe = MediaWire.decode(subscribeBytes) as MediaWireRecord.Subscribe
     val expectedSubscribe = MediaSubscribeBody(
       requestId = "r1",
-      sessionId = "bsn_1",
-      surfaceId = "tab_1",
+      target = MediaSubscribeTarget.Browser("bsn_1", "tab_1"),
       mode = "control",
       maxLongSide = 1920,
       viewLongSide = 1280,
     )
     assertEquals(MediaWireRecord.Subscribe(0L, expectedSubscribe), subscribe)
     assertArrayEquals(subscribeBytes, MediaWire.encodeSubscribe(expectedSubscribe))
+
+    val displayBytes = fromHex(v["displaySubscribeHex"] as String)
+    val display = MediaSubscribeBody("r2", MediaSubscribeTarget.Display(MediaDisplaySource.Tab("tab_1")),
+      "watch", 1920, 640)
+    assertEquals(MediaWireRecord.Subscribe(0L, display), MediaWire.decode(displayBytes))
+    assertArrayEquals(displayBytes, MediaWire.encodeSubscribe(display))
+    assertEquals(MediaWireRecord.State(0x01020304L, MediaStateBody("protected", 3L, "minimized")),
+      MediaWire.decode(fromHex(v["protectedStateHex"] as String)))
 
     val stateBytes = fromHex(v["stateHex"] as String)
     assertEquals(
@@ -186,25 +193,27 @@ class MediaWireTest {
     }
 
     fun subscribe(
+      target: MediaSubscribeTarget = MediaSubscribeTarget.Browser("bsn_1", "tab_1"),
       mode: String = "control",
       viewLongSide: Int = 1280,
       states: MutableList<MediaViewState> = ArrayList(),
       frames: MutableList<MediaFrameHeader> = ArrayList(),
+      configs: MutableList<MediaConfigBody> = ArrayList(),
+      posters: MutableList<MediaPosterHeader> = ArrayList(),
     ): MediaSubscriptionToken =
       client.subscribeLocked(
-        "bsn_1",
-        "tab_1",
+        target,
         mode,
         viewLongSide,
         object : MediaSubscriptionCallbacks {
           override fun onState(state: MediaViewState) {
             states.add(state)
           }
-          override fun onConfig(config: MediaConfigBody) = Unit
+          override fun onConfig(config: MediaConfigBody) { configs.add(config) }
           override fun onFrame(header: MediaFrameHeader, payload: ByteArray) {
             frames.add(header)
           }
-          override fun onPoster(header: MediaPosterHeader, payload: ByteArray) = Unit
+          override fun onPoster(header: MediaPosterHeader, payload: ByteArray) { posters.add(header) }
         },
       )
 
@@ -235,13 +244,18 @@ class MediaWireTest {
         ),
       )
 
-    fun config(stream: Long) =
+    fun close(stream: Long, requestId: String) =
+      client.handleRecordLocked(control(MediaRecordType.CLOSE, stream,
+        """{"requestId":"$requestId","code":1013,"tryAgain":true}"""))
+
+    fun config(stream: Long, displayWindow: Boolean? = null) =
       client.handleRecordLocked(
         control(
           MediaRecordType.CONFIG,
           stream,
           "{\"epoch\":1,\"codec\":1,\"viewportWidth\":1280,\"viewportHeight\":800,\"captureWidth\":1280," +
-            "\"captureHeight\":800,\"deviceScaleFactor\":1,\"geometryRevision\":1}",
+            "\"captureHeight\":800,\"deviceScaleFactor\":1,\"geometryRevision\":1" +
+            (if (displayWindow == true) ",\"displayWindow\":true" else "") + "}",
         ),
       )
 
@@ -336,7 +350,8 @@ class MediaWireTest {
     assertEquals(false, states.last().stale)
 
     // A controlling view joins and the channel subscribes again in place on the same stream.
-    h.subscribe(mode = "control", viewLongSide = 1920)
+    val controlFrames = ArrayList<MediaFrameHeader>()
+    val control = h.subscribe(mode = "control", viewLongSide = 1920, frames = controlFrames)
     assertEquals("control", h.subscribes.last().mode)
     h.open(3L)
     assertEquals(connecting(stale = true), states.last())
@@ -348,6 +363,8 @@ class MediaWireTest {
     h.frame(3L, 12L, key = true)
     watch.decoded(frames[2])
     assertEquals(false, states.last().stale)
+    assertEquals(acks, h.acks)
+    control.decoded(controlFrames[0])
     assertEquals(12L, h.acks.last())
   }
 
@@ -409,4 +426,114 @@ class MediaWireTest {
     h.client.unsubscribeTokenLocked(watch)
     assertTrue(h.sent.last() is MediaWireRecord.Unsubscribe)
   }
+  @Test
+  fun displayAliasesShareConfigAndCreditAndCloseIndependently() {
+    val h = LinkHarness()
+    val first = ArrayList<MediaFrameHeader>()
+    val second = ArrayList<MediaFrameHeader>()
+    val states = ArrayList<MediaViewState>()
+    val configs = ArrayList<MediaConfigBody>()
+    val posters = ArrayList<MediaPosterHeader>()
+    val watch = h.subscribe(target = MediaSubscribeTarget.Display(MediaDisplaySource.TaskSession("cus_1", "notes")),
+      frames = first)
+    h.open(5L)
+    h.config(5L, displayWindow = true)
+    h.poster(5L)
+    h.state(5L, "live")
+    val owner = h.subscribe(target = MediaSubscribeTarget.Display(MediaDisplaySource.OwnerView("cv_1", 4L)),
+      states = states, frames = second, configs = configs, posters = posters)
+    val ownerRequest = h.subscribes.last().requestId
+    h.open(5L)
+    assertEquals(true, configs.last().displayWindow)
+    assertEquals(1, posters.size)
+    assertEquals(live(stale = true), states.last())
+
+    h.frame(5L, 1L, key = true)
+    assertEquals(first, second)
+    watch.decoded(first[0])
+    assertEquals(emptyList<Long>(), h.acks)
+    owner.decoded(second[0])
+    watch.decoded(first[0])
+    assertEquals(listOf(1L), h.acks)
+
+    h.state(5L, "protected", "minimized")
+    assertEquals(MediaViewState(MediaViewPhase.PROTECTED, "minimized", true), states.last())
+    h.poster(5L)
+    h.frame(5L, 2L, key = true)
+    h.advance(7_000L)
+    assertEquals(1, first.size)
+    assertEquals(1, second.size)
+    assertEquals(1, posters.size)
+    assertEquals(MediaViewPhase.PROTECTED, states.last().phase)
+
+    h.close(5L, ownerRequest)
+    h.state(5L, "live")
+    h.frame(5L, 3L, key = true)
+    assertEquals(1, second.size)
+    watch.decoded(first[1])
+    assertEquals(listOf(1L, 3L), h.acks)
+    h.advance(250L)
+    assertEquals(3, h.subscribes.size)
+  }
+
+  @Test
+  fun aViewThatReleasesAFrameWithoutDecodingItNeverHoldsBackAnotherViewOfThePicture() {
+    val h = LinkHarness()
+    val first = ArrayList<MediaFrameHeader>()
+    val second = ArrayList<MediaFrameHeader>()
+    val hiddenStates = ArrayList<MediaViewState>()
+    val shown = h.subscribe(target = MediaSubscribeTarget.Display(MediaDisplaySource.TaskSession("cus_1", "notes")),
+      frames = first)
+    h.open(5L)
+    h.state(5L, "live")
+    val hidden = h.subscribe(target = MediaSubscribeTarget.Display(MediaDisplaySource.OwnerView("cv_1", 4L)),
+      states = hiddenStates, frames = second)
+    h.open(5L)
+
+    h.frame(5L, 1L, key = true)
+    h.frame(5L, 2L, key = false)
+    assertEquals(first, second)
+    shown.decoded(first[0])
+    shown.decoded(first[1])
+    assertEquals(emptyList<Long>(), h.acks)
+    // The other view has no surface for these frames: it releases them, and the picture goes on.
+    hidden.released(second[0])
+    assertEquals(listOf(1L), h.acks)
+    hidden.released(second[1])
+    assertEquals(listOf(1L, 2L), h.acks)
+    // Releasing never says a picture was drawn.
+    assertEquals(live(stale = true), hiddenStates.last())
+
+    // A later decoded frame of the releasing view still ends its staleness and acknowledges.
+    h.frame(5L, 3L, key = true)
+    hidden.decoded(second[2])
+    assertEquals(live(stale = false), hiddenStates.last())
+    assertEquals(listOf(1L, 2L), h.acks)
+    shown.decoded(first[2])
+    assertEquals(listOf(1L, 2L, 3L), h.acks)
+  }
+
+  @Test
+  fun aViewThatNeitherDecodesNorReleasesAFrameStillHoldsTheAcknowledgement() {
+    val h = LinkHarness()
+    val first = ArrayList<MediaFrameHeader>()
+    val second = ArrayList<MediaFrameHeader>()
+    val shown = h.subscribe(target = MediaSubscribeTarget.Display(MediaDisplaySource.TaskSession("cus_1", "notes")),
+      frames = first)
+    h.open(5L)
+    h.state(5L, "live")
+    val behind = h.subscribe(target = MediaSubscribeTarget.Display(MediaDisplaySource.OwnerView("cv_1", 4L)),
+      frames = second)
+    h.open(5L)
+
+    for (sequence in 1L..6L) h.frame(5L, sequence, key = sequence == 1L)
+    for (header in first) shown.decoded(header)
+    assertEquals(emptyList<Long>(), h.acks)
+    // A view that has really fallen behind holds the acknowledgement at its own progress.
+    behind.decoded(second[1])
+    assertEquals(listOf(2L), h.acks)
+    h.advance(60_000L)
+    assertEquals(listOf(2L), h.acks)
+  }
+
 }

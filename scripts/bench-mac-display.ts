@@ -1,7 +1,7 @@
-// Opt-in, offscreen only. OUT reuses the production-source-hashed Swift binary.
+// Opt-in media-plane benchmark, offscreen only. OUT caches the Swift binary by source hash.
 // OPENSTEER_MAC_BENCH_SCENARIO=lan,4g,weak-cell,edge,handover,mixed
 // OPENSTEER_MAC_BENCH_FPS=60 OPENSTEER_MAC_BENCH_DURATION=20
-// OPENSTEER_MAC_BENCH_OUT=<scratch directory> OPENSTEER_MAC_BENCH_LEGACY=1
+// OPENSTEER_MAC_BENCH_OUT=<scratch directory>
 import { spawn } from "node:child_process";
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {

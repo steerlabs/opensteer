@@ -1,3 +1,4 @@
+import { sameRunnerAuxiliaryFence } from "@opensteer/protocol";
 import { SessionPersonTools } from "../mcp/handlers/session-person.js";
 import {
   attemptStopStateCapability,
@@ -198,6 +199,7 @@ import type { AgentPhoneUpdateRelease } from "../agent-phone/update-release.js";
 import { RunToolTokenService } from "../agents/run-tool-tokens.js";
 import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { AgentCallerResolver } from "../mcp/agent-caller.js";
+import { PlacePresence } from "./place-presence.js";
 import { ConnectedAgentActivityTracker } from "../mcp/connected-agent-activity.js";
 import { ProductToolHandlers } from "../mcp/handlers/product.js";
 import { TriggerToolHandlers } from "../mcp/handlers/triggers.js";
@@ -224,7 +226,6 @@ import { RunFileRelay } from "../agents/run-file-relay.js";
 import { AppStore } from "@opensteer/database";
 import { appCertificateNames } from "../apps/app-certificate.js";
 import { AppService, dispatchAppChange } from "../apps/app-service.js";
-import { appShareLinks } from "../apps/app-share.js";
 import { HostedAppsClient } from "../apps/hosted-apps-client.js";
 import { BrowserLocalProfiles } from "../browser/browser-local-profiles.js";
 import { announceBrowserUsage } from "../browser/browser-presence.js";
@@ -250,7 +251,10 @@ import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
 import { ComputerUseService } from "../computer-use/computer-use-service.js";
 import { ComputerViewService } from "../computer-use/computer-view-service.js";
 import { DisplayStreamHub } from "../computer-use/display-stream-hub.js";
-import type { MediaHub } from "../media/media-hub.js";
+import { MediaHub } from "../media/media-hub.js";
+import { mediaRouter } from "../media/media-service.js";
+import { NativeMediaProvider } from "../media/native-media-provider.js";
+import { TabStills } from "../browser/tab-stills.js";
 import { PlaceContextService } from "../computer-use/place-context-service.js";
 import { HostAuthenticator } from "../identity/auth.js";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
@@ -1070,9 +1074,14 @@ export async function createHostRuntime(
     // The service is built from the hub and the hub tells it when a stream is
     // lost, so one of the two is bound after the other exists.
     let computerUse: ComputerUseService | undefined;
+    // Presence each owner was told, told again as a socket attaches; on the clock it expires by.
+    const placePresence = new PlacePresence(
+      () => options.browserActivityClock?.now() ?? Date.now(),
+    );
     let computerViews: ComputerViewService | undefined;
     let nativeTabs: NativeTabTargets | undefined;
     let displayStreams: DisplayStreamHub | undefined;
+    let nativeMedia: NativeMediaProvider | undefined;
     let pluginPackages: PluginPackageService | undefined;
     const deviceDrivers = new DeviceDriverResolver({
       store,
@@ -1143,6 +1152,7 @@ export async function createHostRuntime(
         computerViews?.forgetDevice(deviceId);
         nativeTabs?.forgetComputer(deviceId);
         displayStreams?.forgetDevice(deviceId);
+        nativeMedia?.sourcesChanged();
         tabs?.changed();
         announceResources("tab");
       },
@@ -1153,6 +1163,7 @@ export async function createHostRuntime(
         nativeTabs?.forgetComputer(binding.deviceId);
         nativeTabs?.forgetComputer(binding.runnerId);
         displayStreams?.forgetDriver(binding);
+        nativeMedia?.routeChanged(binding.runnerId);
         tabs?.changed();
         announceResources("tab");
       },
@@ -1167,12 +1178,15 @@ export async function createHostRuntime(
       onPhoneDisplayCapability: (status) =>
         app.log.info(status, "Phone display capability changed"),
       onChanged: (runnerId) => {
+        nativeMedia?.routeChanged(runnerId);
         announceResources("machine");
         notices.notify({ runnerId });
       },
       onComputerUseEvent: (deviceId, event, route) =>
         computerUse?.handleHelperEvent(deviceId, event, route),
       onRunnerDetached: (runnerId, reason) => {
+        mediaHub.notifyProducerLost(`${runnerId}:integrations`, reason);
+        nativeMedia?.routeChanged(runnerId);
         if (reason === "device-restarting") displayStreams?.forgetRunner(runnerId, reason);
         computerViews?.forgetRunner(runnerId, reason === "device-restarting" ? reason : undefined);
         nativeTabs?.forgetComputer(runnerId);
@@ -1180,6 +1194,23 @@ export async function createHostRuntime(
         computerUse?.forgetRunner(runnerId);
         tabs?.changed();
         announceResources("tab");
+      },
+      onNativeMediaEvent: (targetId, event) => {
+        if (event.type !== "runner.integrations.media.uplink.request") {
+          nativeMedia?.handleEvent(targetId, event);
+          return;
+        }
+        const fence = computerApps.integrationsMediaFence(event.runnerId);
+        if (!fence || !sameRunnerAuxiliaryFence(fence, event)) return;
+        nativeMedia?.uplinkRequested(fence);
+        const { ticket } = runnerAuthenticator.issueMediaUplinkTicket(fence);
+        void computerApps
+          .sendIntegrationsMediaControl({
+            ...fence,
+            type: "host.integrations.media.uplink",
+            ticket,
+          })
+          .catch(() => undefined);
       },
       onDisplayEvent: (runnerId, event) => displayStreams?.handlePhoneEvent(runnerId, event),
       onPluginDataRemoved: (runnerId, pluginId) =>
@@ -1341,6 +1372,7 @@ export async function createHostRuntime(
       // so opening, closing, gaining an app or acting is a change to publish.
       onError: (error) => reportComputerUseSweepError(error),
       onSessionsChanged: () => {
+        nativeMedia?.sourcesChanged();
         announceResources("machine");
         tabs?.changed();
       },
@@ -1353,28 +1385,29 @@ export async function createHostRuntime(
         record: (runId, deviceId) =>
           store.recordComputerUseStop({ runId, deviceId: DeviceIdSchema.parse(deviceId) }),
       },
+      // Told by tab id once the tab row exists: no read per call.
       onPlaceActivity: (input) => {
-        if (!input.ended) personalTelemetry?.emitFeature("computer_use");
-        void (async () => {
-          const deviceId = DeviceIdSchema.parse(input.place.machineId);
-          let query = database
-            .selectFrom("personalTabs")
-            .select(["id", "title"])
-            .where("ownerId", "=", input.ownerId)
-            .where("computerId", "=", deviceId)
-            .where("closedAt", "is", null);
-          if (input.place.kind === "phone") query = query.where("kind", "=", "phone");
-          else if (input.windowId) query = query.where("windowId", "=", input.windowId);
-          else return;
-          const row = await query.executeTakeFirst();
-          if (!row) return;
-          browser.noteTabActivity({ ...input, tabId: row.id, title: row.title });
-          if (!input.ended)
-            browser.beginRunTabPlace(
-              input.runId,
-              input.generation,
-            )({ tabId: row.id, title: row.title, site: null });
-        })().catch((error) => reportComputerUseSweepError(error));
+        browser.noteTabActivity(input);
+        if (input.ended) return;
+        personalTelemetry?.emitFeature("computer_use");
+        browser.beginRunTabPlace(
+          input.runId,
+          input.generation,
+        )({ tabId: input.tabId, title: input.title, site: null });
+      },
+      // Read once as a session's target moves to a window (or phone screen) it has no tab for.
+      findPlaceTab: async ({ ownerId, deviceId, windowId }) => {
+        let query = database
+          .selectFrom("personalTabs")
+          .select(["id as tabId", "title"])
+          .where("ownerId", "=", ownerId)
+          .where("computerId", "=", DeviceIdSchema.parse(deviceId))
+          .where("closedAt", "is", null);
+        query =
+          windowId === null
+            ? query.where("kind", "=", "phone")
+            : query.where("windowId", "=", windowId);
+        return (await query.executeTakeFirst()) ?? null;
       },
       resolveActor: (runId, ownerId) =>
         store.resolvePlaceActor({ agentBindingId: `run:${runId}`, ownerId }),
@@ -1426,12 +1459,35 @@ export async function createHostRuntime(
     const initialPooledRunnerId = config.managedHome?.browserPool
       ? await readManagedPoolMainRunner()
       : undefined;
-    // Before the browser service: its media hub admits Runners' uplinks with this.
     const runnerAuthenticator = new RunnerAuthenticator({
       issuancePrivateKey: keys.privateKey,
       store,
       temporaryRunnerAdmitted: (runnerId, connectionGeneration) =>
         temporaryComputers.admitted(runnerId, connectionGeneration),
+    });
+    const tabStills = new TabStills();
+    const mediaHub: MediaHub = new MediaHub({
+      ...mediaRouter(
+        (): BrowserService => browser,
+        () => nativeMedia,
+      ),
+      verifyUplinkTicket: (ticket) => runnerAuthenticator.verifyMediaUplinkTicket(ticket),
+      isUplinkCurrent: (claims) => {
+        if (claims.module === "integrations") {
+          const fence = computerApps.integrationsMediaFence(claims.runnerId);
+          return fence !== null && sameRunnerAuxiliaryFence(fence, claims);
+        }
+        if (claims.module !== "browser") return false;
+        const live = browserRelay.stream(claims.runnerId);
+        return (
+          live !== null &&
+          live.fence.auxiliaryStreamId === claims.auxiliaryStreamId &&
+          live.fence.connectionId === claims.connectionId &&
+          live.fence.bootId === claims.bootId &&
+          live.fence.connectionGeneration === claims.connectionGeneration
+        );
+      },
+      onLog: (event, fields) => app.log.info(fields ?? {}, event),
     });
     const browser = new BrowserService({
       requireAgentAccess: async (runnerId) =>
@@ -1507,7 +1563,10 @@ export async function createHostRuntime(
           personalTelemetry?.emitFeature("browser");
           return store.recordRunTabPlace(input);
         },
-        notice: (owner, notice) => realtime.sendToUsers([owner], notice),
+        notice: (owner, notice) => {
+          placePresence.note(owner, notice);
+          realtime.sendToUsers([owner], notice);
+        },
       },
       onSessionsChanged: (_sessionIds, options) =>
         announceResources(
@@ -1535,23 +1594,15 @@ export async function createHostRuntime(
           }
         : {}),
       targetResolver: runnerBrowsers,
-      media: {
-        verifyUplinkTicket: (ticket) => runnerAuthenticator.verifyMediaUplinkTicket(ticket),
-        isUplinkCurrent: (claims) => {
-          const live = browserRelay.stream(claims.runnerId);
-          return (
-            live !== null &&
-            live.fence.auxiliaryStreamId === claims.auxiliaryStreamId &&
-            live.fence.connectionId === claims.connectionId &&
-            live.fence.bootId === claims.bootId &&
-            live.fence.connectionGeneration === claims.connectionGeneration
-          );
-        },
-        onLog: (event, fields) => app.log.info(fields ?? {}, event),
-      },
+      media: mediaHub,
+      tabStills,
+      readWindowStill: async (ownerId, tabId, have) =>
+        nativeMedia?.readStill(ownerId, tabId, have) ?? null,
     });
-    const mediaHub = browser.media;
-    closeBrowserSession = (sessionId) => browser.closeAuthSession(sessionId);
+    closeBrowserSession = (sessionId) => {
+      browser.closeAuthSession(sessionId);
+      mediaHub.closeAuthSession(sessionId);
+    };
     let reportBrowserSignInError: (error: unknown) => void = () => undefined;
     let onSessionRequestClosed: AgentSessionService["requestClosed"] | undefined;
     let logBrowserSourceEvent: (event: string, fields: Record<string, unknown>) => void = () =>
@@ -1847,8 +1898,10 @@ export async function createHostRuntime(
         announceResources("machine", "tab");
       },
       log: (event, details) => logComputerLifecycle(event, details),
-      ended: (viewId, generation, reason) =>
-        displayStreams?.endOwnerView(viewId, generation, reason),
+      ended: (viewId, generation, reason) => {
+        displayStreams?.endOwnerView(viewId, generation, reason);
+        nativeMedia?.endOwnerView({ kind: "owner-view", viewId, generation }, reason);
+      },
     });
     nativeTabs = new NativeTabTargets({
       views: computerViews,
@@ -1862,10 +1915,35 @@ export async function createHostRuntime(
         computerApps.resolveWindow(computer, target, { timeoutMs: 10_000 }),
       users: (owner, computer, window) => computerUse!.nativeTargetUsers(owner, computer, window),
       phoneUnavailable: (computer) => computerApps.displayUnavailableReason(computer),
-      onWindowStateChanged: (ownerId, _computerId, windowId) => {
+      onWindowStateChanged: (ownerId, computerId, windowId) => {
+        nativeMedia?.windowChanged(ownerId, computerId, windowId);
         tabs?.windowChanged(ownerId, windowId);
         announceResources("tab");
       },
+    });
+    nativeMedia = new NativeMediaProvider({
+      media: mediaHub,
+      computerApps,
+      computerUse,
+      computerViews,
+      nativeTabs: {
+        windowState: async (ownerId, computerId, windowId, windowApp) => {
+          await requireDeviceAccess(
+            database,
+            DeviceIdSchema.parse(computerId),
+            "apps",
+            computerApps.attached(computerId),
+          );
+          return requiredService(nativeTabs, "Native tabs").windowState(
+            ownerId,
+            computerId,
+            windowId,
+            windowApp,
+          );
+        },
+      },
+      tabs: tabStore,
+      stills: tabStills,
     });
     tabs = new TabService({
       store: tabStore,
@@ -1938,7 +2016,11 @@ export async function createHostRuntime(
       deniedRows: deniedTabRows,
       onError: (error) => reportBrowserUsageError(error),
       // A closed tab is no longer where any connected agent works (late: the sessions come later).
-      closed: (ownerId, tabId) => agentSessionsLate?.liveWork.forgetTab(ownerId, tabId),
+      closed: (ownerId, tabId) => {
+        nativeMedia?.tabClosed(ownerId, tabId);
+        agentSessionsLate?.liveWork.forgetTab(ownerId, tabId);
+        placePresence.forgetTab(ownerId, tabId);
+      },
     });
     // A connection gaining authority settles Requests targeting the hosting
     // computer and resumes their agents. The reaction is bound once the platform
@@ -2342,11 +2424,20 @@ export async function createHostRuntime(
       computerUse,
       nativeTabs,
       tabs,
-      onTabUsed: (claims, tabId, title) =>
+      onTabUsed: (claims, tabId, title, target) => {
         browser.beginRunTabPlace(
           claims.runId,
           claims.bindingGeneration,
-        )({ tabId, title, site: null }),
+        )({ tabId, title, site: null });
+        computerUse?.placeTabBound({
+          runId: claims.runId,
+          bindingGeneration: claims.bindingGeneration,
+          deviceId: target.deviceId,
+          windowId: target.windowId,
+          tabId,
+          title,
+        });
+      },
       nativeTabTarget: async (owner, id) => {
         const row = await tabStore.get(owner, id);
         if (!row || (row.kind !== "window" && row.kind !== "phone"))
@@ -2549,6 +2640,7 @@ export async function createHostRuntime(
     const registeringRunners = new Set<string>();
     const catalogResetCompleted = new Set<string>();
     displayStreams = new DisplayStreamHub({
+      nativeCaptures: nativeMedia,
       onState: (runnerId, streamId, state) =>
         app.log.info({ runnerId, streamId, ...state }, "Phone display state changed"),
       log: (event, details) => logComputerLifecycle(event, details),
@@ -3782,7 +3874,7 @@ export async function createHostRuntime(
 
       store,
     });
-    // Signs the owner's app cookies; a share link's mac is derived from it under its own label.
+    // Signs the owner's private app cookies.
     const appOriginSigningKey = createHmac("sha256", config.authSecret)
       .update("opensteer-app-cookie-v1")
       .digest();
@@ -3802,9 +3894,6 @@ export async function createHostRuntime(
       },
     });
     apps = new AppService({
-      ...(config.appHostSuffix
-        ? { shareLinks: appShareLinks(appOriginSigningKey, config.appHostSuffix) }
-        : {}),
       hostedApps: hostedAppsClient,
       tunnels: new AppTunnelHub(runners),
       dataDirectory,
@@ -4309,6 +4398,7 @@ export async function createHostRuntime(
         connectionEffects: { stopLineage: driveConnectionCleanups },
         agentOperations: agentSessions,
         connectedAgentActivity,
+        placePresence,
         passkeys: config.passkeys === true,
         ...(notificationPreviews ? { notificationPreviews } : {}),
         attachments,
@@ -4698,6 +4788,7 @@ export async function createHostRuntime(
         computerViews?.shutdown();
         displayStreams?.close();
         mediaHub.close();
+        nativeMedia?.close();
         await step("computer use", () => computerUse.shutdown());
         computerApps.close();
         deviceDrivers.close();

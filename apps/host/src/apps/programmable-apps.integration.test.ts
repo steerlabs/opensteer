@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { expect, vi } from "vitest";
-import { createId, type AppId, type ComputerFolder, type ThreadId } from "@opensteer/core";
+import { type AppId, type ComputerFolder, type ThreadId } from "@opensteer/core";
 import { AppStore, type DatabaseSchema } from "@opensteer/database";
 import { describeStore } from "@opensteer/database/test-support/store";
 import { RealtimeHub } from "@opensteer/orchestration";
@@ -15,7 +15,6 @@ import type { Kysely } from "kysely";
 import { AppBridgeService } from "./app-bridge.js";
 import { AppGateway } from "./app-gateway.js";
 import { AppService } from "./app-service.js";
-import { appShareLinks } from "./app-share.js";
 import { AppTunnelHub, type AppRunners } from "./app-tunnel-hub.js";
 import { testHostApiContext } from "../server/test-host-api-context.js";
 
@@ -115,7 +114,7 @@ function bridgeTokenOf(html: string): string {
 }
 
 describeStore("programmable apps end-to-end", (it) => {
-  it("publishes static multi-file bundles, serves assets and SPA fallback to owner and share visitors, enforces API grants over HTTP bridge, rolls back, and cleans up surfaces", async ({
+  it("publishes static multi-file bundles, serves assets and SPA fallback to the owner while refusing visitors, enforces API grants over HTTP bridge, rolls back, and cleans up surfaces", async ({
     storeFixture,
   }) => {
     const { database, store, startRunFixture } = storeFixture;
@@ -124,7 +123,6 @@ describeStore("programmable apps end-to-end", (it) => {
     const agentHome: ComputerFolder = { computerId: f.runnerId, path: "/fixture/home" };
     const signingKey = Buffer.alloc(32, 11);
     const suffix = "e2e.apps.example.net";
-    const shareLinks = appShareLinks(signingKey, suffix);
 
     const pngHeader = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     let files = bundleFiles({
@@ -199,7 +197,6 @@ describeStore("programmable apps end-to-end", (it) => {
       tunnels: new AppTunnelHub(onlineRunners),
       tabs: { removeTabs: async () => [] },
       changed: () => undefined,
-      shareLinks,
     });
 
     const scope = {
@@ -303,7 +300,6 @@ describeStore("programmable apps end-to-end", (it) => {
       });
       const gateway = new AppGateway({
         apps: service,
-        visitors: service,
         bridge,
         identity: { isSessionCurrent: async () => true },
         signingKey,
@@ -488,41 +484,13 @@ describeStore("programmable apps end-to-end", (it) => {
           error: { reason: "app-api-approval-stale" },
         });
 
-        // Share link serves v1 bundle assets (CSS + PNG) to visitor while hiding /__opensteer/*
-        const grantedShare = await service.grantAccess(
-          { kind: "person", ownerId: f.userId },
-          { type: "app.access.grant", appId, kind: "link", idempotencyKey: createId("command") },
-        );
-        const shareLink = shareLinks.link(appId, grantedShare.accessId);
-        const shareToken = new URL(shareLink).searchParams.get(appOriginShareParameter)!;
+        // The Home gateway stays strictly owner-only: unauthenticated share-link attempts are refused.
         const visitEntry = await app.inject({
           method: "GET",
-          url: `/?${appOriginShareParameter}=${shareToken}`,
+          url: `/?${appOriginShareParameter}=unused-share-token`,
           headers: { host: hostHeader },
         });
-        expect(visitEntry.statusCode).toBe(303);
-        const visitorCookie = cookieOf(visitEntry);
-
-        const visitorCss = await app.inject({
-          method: "GET",
-          url: "/assets/style.css",
-          headers: { host: hostHeader, cookie: visitorCookie },
-        });
-        expect(visitorCss.statusCode).toBe(200);
-        expect(visitorCss.headers["content-type"]).toContain("text/css");
-        expect(visitorCss.body).toContain("--os-text");
-
-        const visitorBridge = await app.inject({
-          method: "GET",
-          url: "/__opensteer/api/info",
-          headers: {
-            host: hostHeader,
-            cookie: visitorCookie,
-            "sec-fetch-site": "same-origin",
-            "sec-fetch-dest": "empty",
-          },
-        });
-        expect(visitorBridge.statusCode).toBe(404);
+        expect(visitEntry.statusCode).toBe(403);
 
         // Granting API access to v1 revokes/restarts open bridge SSE streams AND still blocks
         // stale v2 code from borrowing v1's grant!

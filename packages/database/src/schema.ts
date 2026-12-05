@@ -2603,6 +2603,8 @@ export interface AppAccessTable {
 export interface AppHostedDeploymentTable {
   appId: import("@opensteer/core").AppId;
   deploymentId: import("@opensteer/core").AppHostedDeploymentId;
+  kind: import("@opensteer/core").AppHostedKind;
+  status: import("@opensteer/core").AppHostedStatus;
   url: string;
   persistentData: boolean;
   envKeys: JsonColumn<readonly string[]>;
@@ -2612,10 +2614,14 @@ export interface AppHostedDeploymentTable {
   operationStage: import("@opensteer/core").AppHostedStage | null;
   operationVersion: number | null;
   operationStartedAt: NullableTimestamp;
+  operationCancelling: boolean;
   failureStage: import("@opensteer/core").AppHostedStage | null;
   failureVersion: number | null;
   failureMessage: string | null;
   failedAt: NullableTimestamp;
+  unsharedAt: NullableTimestamp;
+  cleanupAt: NullableTimestamp;
+  archivedAt: NullableTimestamp;
   updatedAt: Timestamp;
 }
 export interface AppHostedCleanupQueueTable {

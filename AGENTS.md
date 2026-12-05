@@ -13,8 +13,7 @@
 
 - **One authority module.** Ownership ∩ grant ∩ task mode ∩ device switch ∩ target approval is
   resolved in `packages/database/src/resource-access.ts` (`admitExecution`, `authorizeTarget`,
-  `admitCommand`, `readConnectionStanding`, `executionEnvironmentAdmitted`, `lineageHoldsComputer`,
-  `admitAppVisitor`).
+  `admitCommand`, `readConnectionStanding`, `executionEnvironmentAdmitted`, `lineageHoldsComputer`).
 - **Two doors.** Connected-agent direct tools go through `AgentSessionService.run()`
   (`apps/host/src/agent-sessions/agent-session-service.ts`). Changes to the Home go through
   `dispatchCommand` (`apps/host/src/commands/dispatch.ts`) unless they can only narrow or remove
