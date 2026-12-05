@@ -235,12 +235,28 @@ describeStore("published app HTML", (it) => {
       ).toBe(false);
       expect(files.download).toHaveBeenCalledOnce();
 
-      const deviceSource = await service.publish(
-        actor,
-        "device-folder",
-        { name: "Device folder", path: "/srv/device-app", start: "node server.js" },
-        { targetRunnerId: runnerId, sourceOnTarget: true },
-      );
+      const publishDeviceSource = (key: string) =>
+        service.publish(
+          actor,
+          key,
+          { name: "Device folder", path: "/srv/device-app", start: "node server.js" },
+          { targetRunnerId: runnerId, sourceOnTarget: true },
+        );
+      await expect(publishDeviceSource("files-off")).rejects.toMatchObject({ code: "not_found" });
+      const deviceId = await f.store.requireSelfDeviceId(runnerId);
+      const device = await f.database
+        .selectFrom("devices")
+        .select(["accessPolicy", "accessPolicyRevision"])
+        .where("id", "=", deviceId)
+        .executeTakeFirstOrThrow();
+      await f.store.updateDeviceAccessPolicy({
+        deviceId,
+        ownerId: fixture.userId,
+        allowDeployment: false,
+        expectedRevision: device.accessPolicyRevision,
+        policy: { ...device.accessPolicy, reach: "owner" },
+      });
+      const deviceSource = await publishDeviceSource("device-folder");
       const inPlace = remote.starts.at(-1)!;
       expect(inPlace).toMatchObject({
         appId: deviceSource.appId,
