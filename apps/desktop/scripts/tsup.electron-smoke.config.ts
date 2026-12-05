@@ -1,3 +1,4 @@
+import { runnerBuildPlugins } from "../../../scripts/runner-build-options.js";
 import { signingBuildPlugin } from "./signing-build-plugin.js";
 import { build, defineConfig } from "tsup";
 import path from "node:path";
@@ -5,7 +6,8 @@ import path from "node:path";
 const smokeOutDir = process.env.OPENSTEER_ELECTRON_SMOKE_OUTDIR ?? ".electron-smoke";
 
 export const smokeConfig = {
-  esbuildPlugins: [signingBuildPlugin()],
+  // Several smokes start the desktop app's Runner worker.
+  esbuildPlugins: [signingBuildPlugin(), ...runnerBuildPlugins],
   // Empties the smoke directory, so fixtures that live in it (the passwords
   // policy broker) are built after this step.
   clean: true,

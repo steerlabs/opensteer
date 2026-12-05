@@ -66,7 +66,7 @@ function readsBrowser(request: AnyReplRequest): boolean {
       )
         return false;
       if (pageFunctionSource === undefined) {
-        const module = browserGuestModules()["page-functions.mjs"]!;
+        const module = browserGuestModules["page-functions.mjs"]!;
         pageFunctionSource = module.slice(module.indexOf("export function ") + 7).trimEnd();
       }
       return params?.functionDeclaration === pageFunctionSource;
