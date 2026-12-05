@@ -12,7 +12,6 @@ export default defineConfig({
     maxWorkers: 2,
     testTimeout: 60_000,
     hookTimeout: 30_000,
-    teardownTimeout: 15_000,
     retry: 0,
     restoreMocks: true,
   },

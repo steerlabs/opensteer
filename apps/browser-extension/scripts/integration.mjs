@@ -523,23 +523,15 @@ async function shoot(page, name, selector = null) {
   shots.push(file);
 }
 
-const extensionTimeoutMs =
-  Number.isInteger(Number(process.env.OPENSTEER_EXTENSION_TIMEOUT_MS)) &&
-  Number(process.env.OPENSTEER_EXTENSION_TIMEOUT_MS) > 0
-    ? Number(process.env.OPENSTEER_EXTENSION_TIMEOUT_MS)
-    : 300_000;
-
-async function appendReproSummary(reason) {
-  const summaryPath = process.env.GITHUB_STEP_SUMMARY;
-  if (!summaryPath) return;
-  const lastCheck = checks.at(-1) ?? "(before first check)";
+/** Where a failure is shown in CI, with the command that reruns it. */
+async function summarize(reason) {
+  if (!process.env.GITHUB_STEP_SUMMARY) return;
   await appendFile(
-    summaryPath,
+    process.env.GITHUB_STEP_SUMMARY,
     [
-      "### Failed browser extension integration journey",
+      "### Failed browser extension journey",
       "",
-      `- Reason: ${reason}`,
-      `- Last completed check (${checks.length} passed): ${lastCheck}`,
+      `${reason} (after ${checks.length} passed checks, the last: ${checks.at(-1) ?? "none"})`,
       "",
       "Reproduce locally:",
       "```sh",
@@ -547,25 +539,19 @@ async function appendReproSummary(reason) {
       "```",
       "",
     ].join("\n"),
-  ).catch(() => undefined);
+  );
 }
 
-const scriptTimer = setTimeout(() => {
-  const lastCheck = checks.at(-1) ?? "(before first check)";
-  const message = `Browser extension integration journey exceeded its ${Math.round(extensionTimeoutMs / 1000)} s bound after ${checks.length} checks (last: ${lastCheck}).`;
-  console.error(message);
-  void appendReproSummary(message)
-    .then(async () => {
-      for (const client of sockets.clients) client.terminate();
-      await context?.close().catch(() => undefined);
-      sockets.close();
-      loopbackServer.close();
-      remoteServer.close();
-      await rm(profile, { recursive: true, force: true }).catch(() => undefined);
-    })
+// The journey takes one to two minutes; a hung browser fails it at five, not at the job's limit.
+// Exiting closes Playwright's pipe, which ends the browser.
+const bound = setTimeout(() => {
+  const reason = `The journey passed its 5-minute bound`;
+  console.error(`${reason} after ${checks.length} checks (last: ${checks.at(-1) ?? "none"}).`);
+  void summarize(reason)
+    .then(() => rm(profile, { recursive: true, force: true }))
     .finally(() => process.exit(1));
-}, extensionTimeoutMs);
-scriptTimer.unref();
+}, 300_000);
+bound.unref();
 
 try {
   context = await chromium.launchPersistentContext(profile, {
@@ -1504,10 +1490,10 @@ try {
   );
   console.log(`Chrome extension journey passed (${checks.length} checks). Report: ${reportPath}`);
 } catch (error) {
-  await appendReproSummary(error instanceof Error ? error.message : String(error));
+  await summarize(error instanceof Error ? error.message : String(error));
   throw error;
 } finally {
-  clearTimeout(scriptTimer);
+  clearTimeout(bound);
   for (const client of sockets.clients) client.terminate();
   if (context) await context.close();
   sockets.close();

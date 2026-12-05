@@ -43,6 +43,5 @@ export default defineConfig({
     retry: 0,
     runner: "./scripts/quarantine-runner.ts",
     restoreMocks: true,
-    teardownTimeout: 15_000,
   },
 });
