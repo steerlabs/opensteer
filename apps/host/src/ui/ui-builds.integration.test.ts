@@ -280,7 +280,7 @@ it("refuses invalid bundles, accepts mobile metadata, and prunes unreferenced bl
         ...(runtimeVersions ? { runtimeVersions } : {}),
       }).then(unwrapRpcResult);
     await expect(putMobile()).rejects.toMatchObject({
-      code: "bad_request",
+      code: "invalid-payload",
       message: "Invalid input for commands.dispatch.",
     });
     await writeFile(

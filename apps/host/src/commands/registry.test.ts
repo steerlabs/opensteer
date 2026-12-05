@@ -38,11 +38,12 @@ vi.mock("../plugins/plugin-oauth-routes.js", async (original) => ({
 }));
 
 const { createCommandRegistry } = await import("./registry.js");
-type PersonCommandHandler<K extends CommandType> = import("./registry.js").PersonCommandHandler<K>;
+const { dispatchCommand } = await import("./dispatch.js");
 const { personActor } = await import("./actor.js");
 
 /** Where the person's `commands.dispatch` sent each type before the door existed. */
 const expectedFamily = (type: CommandType): string => {
+  if (type === "ui.publish" || type === "ui.activate") return "ui";
   if (type === "request.command.approve") return "command-requests";
   if (type === "computer.view.close" || type === "computer.view.renew") return "computer-views";
   if (type.startsWith("plugins.")) return "plugins";
@@ -92,14 +93,21 @@ describe("the command registry", () => {
           return { type: command.type };
         },
       } as never,
+      ui: {
+        command: async (_actor, command) => {
+          routed.family.push("ui");
+          return { type: "ui.activate", platform: command.platform, active: null };
+        },
+      },
       secretDigestKey: Buffer.alloc(32, 0x33),
     });
     for (const type of Object.keys(commandTable) as CommandType[]) {
       routed.family.length = 0;
-      expect(registry[type].accepts).toBe("person");
-      await (registry[type] as PersonCommandHandler<CommandType>).run(
+      expect(registry[type].accepts).toBe(expectedFamily(type) === "ui" ? "any" : "person");
+      await dispatchCommand(
         personActor(context),
-        { type } as unknown as Extract<HostApiCommand, { type: typeof type }> as never,
+        { type } as HostApiCommand,
+        { registry },
         context,
       );
       expect({ type, family: routed.family }).toEqual({ type, family: [expectedFamily(type)] });
