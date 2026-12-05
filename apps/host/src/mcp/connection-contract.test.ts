@@ -234,13 +234,14 @@ describe("the connection's actual MCP listing", () => {
           "connections",
           "requests",
           "activity",
-          ...(selectedGrant ? [] : ["settings", "engines", "problems"]),
+          ...(selectedGrant ? [] : ["settings", "engines", "problems", "ui"]),
           ...(!selectedGrant || apps ? ["devices"] : []),
         ].sort(),
       );
       // Its words name only those, and the connections area as this connection's own.
       expect(state.description).not.toMatch(/\bchats?\b|another agent|other AI apps/u);
       expect(state.description).toContain("connections: this connection");
+      expect(state.description.includes("ui: Home source revision")).toBe(!selectedGrant);
     },
   );
   it.each(shapes)(
