@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { format, resolveConfig } from "prettier";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const skillsRoot = resolve(root, "pluginEngine/skills");
@@ -29,13 +30,19 @@ const digests = Object.fromEntries(
 
 const introBody = stripFrontmatter(readFileSync(join(skillsRoot, "pluginEngine/SKILL.md"), "utf8"));
 
-writeFileSync(
-  join(implRoot, "pluginEngine-intro.gen.ts"),
+// Formatted as the repository's Prettier check expects, so a regeneration leaves a clean tree.
+const write = async (name, source) => {
+  const path = join(implRoot, name);
+  writeFileSync(path, await format(source, { ...(await resolveConfig(path)), filepath: path }));
+};
+
+await write(
+  "pluginEngine-intro.gen.ts",
   `/** The body of skills/pluginEngine/SKILL.md, without its frontmatter. MCP servers send it as their instructions. */\nexport const pluginEngineIntro = ${JSON.stringify(introBody)};\n`,
 );
 
-writeFileSync(
-  join(implRoot, "pluginEngine-skill-digests.gen.ts"),
+await write(
+  "pluginEngine-skill-digests.gen.ts",
   `/** SHA-256 of each file the PluginEngine app publishes as a skill, keyed by \`<skill>/<file>\`. */\nexport const pluginEngineSkillDigests: Readonly<Record<string, string>> = ${JSON.stringify(digests, null, 2)};\n`,
 );
 
