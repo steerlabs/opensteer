@@ -43,6 +43,7 @@ import {
   type HostNetworkSocketEvents,
 } from "@opensteer/client/connections";
 import { createHttpHostApiClient } from "@opensteer/client/host";
+import { decodeMediaRecord, MediaRecordType } from "@opensteer/media";
 import {
   BrowserClientMessageSchema,
   BrowserSessionIdSchema,
@@ -189,13 +190,7 @@ function observeRuntimeMessage(
       operation: randomUUID(),
       boundary,
       type: message.type,
-      ...(message.type === "stream.subscribe"
-        ? {
-            captureRegion: message.captureRegion,
-            frames: message.frames,
-            surfaceId: message.surfaceId,
-          }
-        : {}),
+      ...(message.type === "stream.subscribe" ? { surfaceId: message.surfaceId } : {}),
       ...(message.type === "input.pointer" || message.type === "input.wheel"
         ? {
             captureRevision: message.captureRevision,
@@ -519,23 +514,6 @@ async function main(): Promise<void> {
     logsDirectory: path.join(run, "logs"),
     supervisorExecutable: readPersonalProcessSupervisorRelease(resources),
   });
-  const legacyProducer = process.env.OPENSTEER_NATIVE_LEGACY_CAPTURE_PRODUCER === "1";
-  const runnerHook = path.join(root, "legacy-capture-producer.mjs");
-  if (legacyProducer) {
-    await import("node:fs/promises").then((fs) =>
-      fs.writeFile(
-        runnerHook,
-        `import {registerHooks} from 'node:module';
-registerHooks({load(url,context,next){const result=next(url,context);if(!url.endsWith('/runner.mjs'))return result;const source=String(result.source);const pattern=/sharedControl: 1,\\s*targetControl: 1,\\s*captureRegion: 1,/g;const matches=[...source.matchAll(pattern)];if(matches.length!==1)throw Error('Legacy producer fixture requires exactly one unsigned descriptor block');console.info(JSON.stringify({nativeHarnessLegacyCaptureProducer:true,descriptorTransformedBeforeSignature:true}));return {...result,source:source.replace(pattern,'sharedControl: 1, targetControl: 1,')};}});
-`,
-      ),
-    );
-    artifacts.event("compat.legacyProducerFixture", {
-      descriptorTransformedBeforeSignature: true,
-      module: "browser.captureRegion",
-      fixtureOnly: true,
-    });
-  }
   const encryptionKey = randomBytes(32);
   let manager: DesktopBrowserPresentationManager;
   const runtimeHandles: Awaited<ReturnType<typeof startLocalBrowserRuntime>>[] = [];
@@ -583,18 +561,7 @@ registerHooks({load(url,context,next){const result=next(url,context);if(!url.end
     processes: {
       run: (...args: Parameters<NodePersonalProcessPort["run"]>) => processes.run(...args),
       spawn: (spec) => {
-        const child = processes.spawn(
-          legacyProducer && spec.component === "runner"
-            ? {
-                ...spec,
-                environment: {
-                  ...spec.environment,
-                  NODE_OPTIONS:
-                    `${spec.environment.NODE_OPTIONS ?? ""} --import=${new URL(`file://${runnerHook}`).href}`.trim(),
-                },
-              }
-            : spec,
-        );
+        const child = processes.spawn(spec);
         if (child.pid) {
           const record = { component: spec.component, pid: child.pid, exited: false };
           ownedChildren.push(record);
@@ -791,18 +758,21 @@ registerHooks({load(url,context,next){const result=next(url,context);if(!url.end
         send: (data) => {
           if (typeof data === "string") {
             const value = z
-              .object({
-                type: z.string(),
-                surfaceId: z.string().optional(),
-                frames: z.boolean().optional(),
-                captureRegion: z.literal(true).optional(),
-              })
+              .object({ type: z.string(), surfaceId: z.string().optional() })
               .safeParse(JSON.parse(data) as unknown);
             if (value.success) {
               if (viewer && value.data.type === "stream.subscribe" && value.data.surfaceId)
                 viewer.surfaceId = value.data.surfaceId;
               outgoing.push({ owner: kit.shell?.webContents.id ?? -1, ...value.data });
               artifacts.event("host.outgoing", value.data);
+            }
+          } else if (socketPath === "/v1/media") {
+            // Pictures are asked for only here, on the media link.
+            const record = decodeMediaRecord(data);
+            if (record.type === MediaRecordType.SUBSCRIBE) {
+              const subscribed = { type: "media.subscribe", surfaceId: record.body.surfaceId };
+              outgoing.push({ owner: kit.shell?.webContents.id ?? -1, ...subscribed });
+              artifacts.event("host.outgoing", subscribed);
             }
           }
           socket.send(data);
@@ -1161,8 +1131,8 @@ registerHooks({load(url,context,next){const result=next(url,context);if(!url.end
       ? `Native mount setup failed; the app's Host route request was rejected: ${String(denial)}`
       : `Native mount setup failed after descriptor access succeeded; ${authorityEvents.some((event) => event.type === "admitted") ? "Host snapshot admitted" : "no Host snapshot admission observed"}; ${presentationEvents.length} presentation events; ${
           outgoing
-            .filter((item) => item.type === "stream.subscribe")
-            .map((item) => `frames:${item.frames}`)
+            .filter((item) => item.type === "stream.subscribe" || item.type === "media.subscribe")
+            .map((item) => item.type)
             .join(", ") || "no stream subscription"
         }. See capability-blocker.json and trace.jsonl.`;
     artifacts.json("native-mount-blocker.json", {

@@ -46,14 +46,12 @@ import type { BrowserHistoryStore, TabStore, TabRecord, TabWrite } from "@openst
 import { databaseOperation } from "@opensteer/database";
 import {
   BrowserAttachTicketClaimsSchema,
-  browserCaptureMaxTargets,
   BrowserClientMessageSchema,
   browserHostMethods,
   BrowserServerMessageSchema,
   browserSessionMaxThreads,
   BrowserSurfaceIdSchema,
   createBrowserSessionId,
-  decodeBrowserFrameEnvelope,
   RunnerAuxiliaryStreamIdSchema,
   RunnerBootIdSchema,
   RunnerBrowserModuleSchema,
@@ -120,10 +118,6 @@ function runnerTarget(options: {
   readonly passkeys?: boolean;
   readonly personFill?: PersonFillVersion | undefined;
   readonly sharedControl?: boolean;
-  readonly targetControl?: boolean;
-  readonly rasterDemand?: boolean;
-  readonly streamBackpressure?: boolean;
-  readonly browserVideo?: boolean;
   readonly editing?: boolean | 1 | 2 | undefined;
   readonly clipboard?: boolean | undefined;
   readonly connectionCommands?: boolean;
@@ -189,10 +183,6 @@ function runnerTarget(options: {
             sharedControl: options.sharedControl ?? true,
             editing: options.editing === true ? 1 : options.editing || undefined,
             clipboard: options.clipboard,
-            targetControl: options.targetControl ?? false,
-            rasterDemand: options.rasterDemand ?? false,
-            streamBackpressure: options.streamBackpressure ?? false,
-            browserVideo: options.browserVideo ?? false,
             placementKey: `runner:${runnerId}:${runtimeId}`,
             runtimeId,
           }
@@ -1780,7 +1770,11 @@ describe("BrowserService", () => {
       const nextInput = async () => {
         for (;;) {
           const command = await runtime.nextCommand();
-          if (command.type !== "stream.subscribe" && command.type !== "stream.unsubscribe")
+          if (
+            command.type !== "stream.subscribe" &&
+            command.type !== "stream.unsubscribe" &&
+            command.type !== "input.cancel"
+          )
             return command;
         }
       };
@@ -2365,7 +2359,7 @@ describe("BrowserService", () => {
         ),
         false,
       );
-      const key = await runtime.nextCommand();
+      const key = await nextAfterCancels(runtime);
       expect(key.type).toBe("input.key");
       expect(key.targeted).toBe(true);
       expect(key.consumerToken).not.toBe(forgedToken);
@@ -2467,7 +2461,6 @@ describe("BrowserService", () => {
       repository,
       tabs: memory.store,
       tabRestoreVersion: true,
-      targetControl: true,
     });
     const descriptor = await service.pageTabs.open(
       { kind: "person", ownerId },
@@ -2479,7 +2472,7 @@ describe("BrowserService", () => {
     const peer = new RecordingPeer("viewer");
     const view = await service.attach(ownerId, row.pageBinding!.sessionId, peer, consumerOptions());
     await view.handle(
-      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: row.id, frames: false })),
+      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: row.id })),
       false,
     );
     await service.pageTabs.closeViewers(ownerId, row);
@@ -2643,7 +2636,6 @@ describe("BrowserService", () => {
         targetResolver: runnerTarget({
           url: runtime.url,
           navigationVersion: capable,
-          targetControl: true,
         }),
       });
       cleanups.push(() => service.close());
@@ -2696,10 +2688,18 @@ describe("BrowserService", () => {
           ignoreCache: true,
         });
       } else
-        for (const ignoreCache of [false, true])
-          await expect(
-            send({ type: "navigation.reload", surfaceId: "page-1", ignoreCache }),
-          ).rejects.toMatchObject({ code: "conflict" });
+        for (const ignoreCache of [false, true]) {
+          // A refusal is said to the viewer, and its socket stays open.
+          await send({ type: "navigation.reload", surfaceId: "page-1", ignoreCache });
+          expect(control.text().at(-1)).toMatchObject({
+            type: "browser.error",
+            error: {
+              code: "conflict",
+              message: "Update the browser computer to reload without cache.",
+            },
+          });
+          expect(control.closed).toBeNull();
+        }
       await expect(
         watching.handle(
           Buffer.from(JSON.stringify({ type: "navigation.reload", ignoreCache: true })),
@@ -2707,10 +2707,9 @@ describe("BrowserService", () => {
         ),
       ).rejects.toMatchObject({ code: "forbidden" });
       await send({ type: "navigation.reload", surfaceId: "page-1" });
-      expect(await runtime.nextCommand()).toEqual({
-        type: "navigation.reload",
-        surfaceId: "page-1",
-      });
+      const reload = await runtime.nextCommand();
+      expect(reload).toMatchObject({ type: "navigation.reload", surfaceId: "page-1" });
+      expect(reload).not.toHaveProperty("ignoreCache");
     },
   );
   it.each([false, true])(
@@ -2778,7 +2777,6 @@ describe("BrowserService", () => {
       keys,
       runtime,
       repository: new MemoryBrowserRepository(ownerId),
-      targetControl: true,
     });
     const opened = await service.openAgentSession({
       agentBindingId: "run:viewer-surface",
@@ -2920,62 +2918,7 @@ describe("BrowserService", () => {
     attachment.close();
   });
 
-  it("keeps a tab's bounded last picture across target switches until its document changes", async () => {
-    const keys = generateKeyPairSync("ed25519");
-    const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
-    const ownerId = createId("user");
-    const service = freshService({
-      keys,
-      runtime,
-      repository: new MemoryBrowserRepository(ownerId),
-    });
-    const opened = await service.openAgentSession({
-      ownerId,
-
-      fresh: true,
-      agentBindingId: "return-picture",
-    });
-    const own = { id: "page-1", title: "Own", documentId: "document-1", geometryRevision: 0 };
-    const sibling = { id: "page-2", title: "Sibling" };
-    runtime.publishTabs({ surfaces: [own, sibling] });
-    await vi.waitFor(() =>
-      expect(service.pageInventory(opened.session.id)?.records.has("page-2")).toBe(true),
-    );
-    const peer = new RecordingPeer("return-picture");
-    const viewer = await service.attach(ownerId, opened.session.id, peer, consumerOptions());
-    const select = async (surfaceId: string, previous?: string) => {
-      await viewer.handle(
-        Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId })),
-        false,
-      );
-      if (previous)
-        expect(await runtime.nextCommand()).toMatchObject({
-          type: "stream.unsubscribe",
-          surfaceId: previous,
-        });
-      expect(await runtime.nextCommand()).toMatchObject({ type: "stream.subscribe", surfaceId });
-    };
-    await select("page-1");
-    runtime.sendFrame(browserFrame(1));
-    await vi.waitFor(() => expect(peer.binaryFrames).toHaveLength(1));
-    await select("page-2", "page-1");
-    await select("page-1", "page-2");
-    await vi.waitFor(() =>
-      expect(peer.binaryFrames, "The same document lost its last picture.").toHaveLength(2),
-    );
-    await select("page-2", "page-1");
-    runtime.publishTabs({ surfaces: [{ ...own, documentId: "document-2" }, sibling] });
-    await vi.waitFor(() =>
-      expect(service.pageInventory(opened.session.id)?.records.get("page-1")?.documentId).toBe(
-        "document-2",
-      ),
-    );
-    await select("page-1", "page-2");
-    expect(peer.binaryFrames).toHaveLength(2);
-    viewer.close();
-  });
-
-  it("serves the person a still of a page from a frame it already carried, without a runtime command", async () => {
+  it("serves the person a still of a page from its media poster, without a runtime command", async () => {
     const keys = generateKeyPairSync("ed25519");
     const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
     const ownerId = createId("user");
@@ -3015,31 +2958,23 @@ describe("BrowserService", () => {
       });
     // Nothing has carried a picture of it yet: there is no still, and none is captured for it.
     expect(await read("page-1")).toEqual({ still: null });
-    const peer = new RecordingPeer("still");
-    const viewer = await service.attach(ownerId, opened.session.id, peer, consumerOptions());
-    await viewer.handle(
-      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-1" })),
-      false,
-    );
-    expect(await runtime.nextCommand()).toMatchObject({ type: "stream.subscribe" });
-    runtime.sendFrame(
-      pictureFrame(
-        await sharp({ create: { background: "#369", channels: 3, height: 800, width: 1280 } })
-          .jpeg()
-          .toBuffer(),
-      ),
-    );
-    await vi.waitFor(() => expect(peer.binaryFrames).toHaveLength(1));
-    viewer.close();
-    expect(await runtime.nextCommand()).toMatchObject({ type: "stream.unsubscribe" });
     const commands = runtime.receivedCommands().length;
+    // The media stream's poster is the tab's picture; a poster of no known document is none.
+    const poster = await sharp({
+      create: { background: "#369", channels: 3, height: 400, width: 640 },
+    })
+      .jpeg()
+      .toBuffer();
+    service.keepTabPoster("page-1", null, poster);
+    expect(await read("page-1")).toEqual({ still: null });
+    service.keepTabPoster("page-1", "document-1", poster);
     const first = await read("page-1");
     expect(first.still).toMatchObject({ height: 320, width: 512 });
     expect(first.still?.image).toMatch(/^data:image\/jpeg;base64,/u);
     // What the reader holds is not sent again, and a tab that is not theirs has no still.
     expect(await read("page-1", first.still!.revision)).toEqual({ still: null, unchanged: true });
     expect(await read("page-2")).toEqual({ still: null });
-    // The page navigates: the picture was of another document, so it is gone.
+    // The page navigates: the poster was of another document, so it is gone.
     runtime.publishTabs({ surfaces: [{ ...page, documentId: "document-2" }] });
     await vi.waitFor(() =>
       expect(service.pageInventory(opened.session.id)?.records.get("page-1")?.documentId).toBe(
@@ -3067,7 +3002,7 @@ describe("BrowserService", () => {
       () => {},
     );
     outlet.surfaceId = "page-1";
-    outlet.subscription = "control";
+    outlet.subscribed = true;
     const surface: BrowserViewerSurface = {
       id: BrowserSurfaceIdSchema.parse("page-1"),
       state: "live",
@@ -3092,7 +3027,7 @@ describe("BrowserService", () => {
       expect(JSON.parse(peer.textFrames[1]!)).toMatchObject({ surface: { title: "Latest" } });
       outlet.sendSurface("page-1", { ...surface, title: "Latest" });
       expect(peer.textFrames).toHaveLength(2);
-      outlet.subscription = null;
+      outlet.subscribed = false;
       outlet.resetSubscription();
       outlet.sendSurface("page-1", surface);
       expect(peer.textFrames).toHaveLength(2);
@@ -3102,7 +3037,7 @@ describe("BrowserService", () => {
     }
   });
 
-  it("keeps control targets outside capture capacity and clears a closed target", async () => {
+  it("follows every tab its viewers name, with no capture limit, and clears a closed target", async () => {
     const keys = generateKeyPairSync("ed25519");
     const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
       targetedStreaming: true,
@@ -3113,17 +3048,16 @@ describe("BrowserService", () => {
       keys,
       runtime,
       repository: new MemoryBrowserRepository(ownerId),
-      targetControl: true,
     });
     const opened = await service.openAgentSession({
-      agentBindingId: "run:control-capacity",
+      agentBindingId: "run:follow-many",
       ownerId,
 
       fresh: true,
     });
-    const peer = new RecordingPeer("capacity-native");
+    const peer = new RecordingPeer("follow-native");
     const native = await service.attach(ownerId, opened.session.id, peer, consumerOptions());
-    const surfaces = Array.from({ length: browserCaptureMaxTargets + 1 }, (_, index) => ({
+    const surfaces = Array.from({ length: 12 }, (_, index) => ({
       active: index === 0,
       id: `page-${index + 1}`,
       title: "Tab",
@@ -3131,26 +3065,22 @@ describe("BrowserService", () => {
     }));
     runtime.publishTabs({ surfaces });
     await vi.waitFor(() =>
-      expect(service.pageInventory(opened.session.id)?.records.has("page-2")).toBe(true),
+      expect(service.pageInventory(opened.session.id)?.records.has("page-12")).toBe(true),
     );
     const surfaceId = surfaces.at(-1)!.id;
     await native.handle(
-      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId, frames: false })),
+      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId })),
       false,
     );
-    expect(await runtime.nextCommand()).toEqual({
-      type: "stream.subscribe",
-      surfaceId,
-      frames: false,
-    });
-    for (const surface of surfaces.slice(0, browserCaptureMaxTargets)) {
-      const stream = await service.attach(
+    expect(await runtime.nextCommand()).toEqual({ type: "stream.subscribe", surfaceId });
+    for (const surface of surfaces.slice(0, -1)) {
+      const viewer = await service.attach(
         ownerId,
         opened.session.id,
         new RecordingPeer(surface.id),
         consumerOptions(),
       );
-      await stream.handle(
+      await viewer.handle(
         Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: surface.id })),
         false,
       );
@@ -3165,10 +3095,11 @@ describe("BrowserService", () => {
       Buffer.from(JSON.stringify({ type: "stream.unsubscribe", surfaceId })),
       false,
     );
+    expect(peer.binaryFrames).toEqual([]);
     native.close();
   });
 
-  it("observes a native target without pictures and aggregates mixed consumers per surface", async () => {
+  it("follows a target for its dialogs and shares one runtime subscription among its viewers", async () => {
     const keys = generateKeyPairSync("ed25519");
     const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
       targetedStreaming: true,
@@ -3176,7 +3107,8 @@ describe("BrowserService", () => {
     const ownerId = createId("user");
 
     const repository = new MemoryBrowserRepository(ownerId);
-    const service = freshService({ keys, repository, runtime, targetControl: true });
+    const service = freshService({ keys, repository, runtime });
+    const dialogs = vi.spyOn(service.media, "notifyTargetDialog");
     const opened = await service.openAgentSession({
       agentBindingId: "run:native",
       ownerId,
@@ -3203,12 +3135,10 @@ describe("BrowserService", () => {
     await vi.waitFor(() =>
       expect(service.pageInventory(opened.session.id)?.records.has("page-2")).toBe(true),
     );
-    await send({ type: "stream.subscribe", surfaceId: "page-2", frames: false });
-    expect(await runtime.nextCommand()).toEqual({
-      type: "stream.subscribe",
-      surfaceId: "page-2",
-      frames: false,
-    });
+    // Whoever owes the tab's picture holds its deadline while the dialog waits for an answer.
+    expect(dialogs.mock.calls).toEqual([[opened.session.id, "page-2", true]]);
+    await send({ type: "stream.subscribe", surfaceId: "page-2" });
+    expect(await runtime.nextCommand()).toEqual({ type: "stream.subscribe", surfaceId: "page-2" });
     expect(native.textFrames.map((frame) => JSON.parse(frame))).toContainEqual({
       type: "browser.dialog.changed",
       surfaceId: "page-2",
@@ -3235,15 +3165,12 @@ describe("BrowserService", () => {
     expect(native.textFrames.slice(before).map((frame) => JSON.parse(frame))).toEqual([
       { type: "browser.dialog.changed", surfaceId: "page-2", dialog: null },
     ]);
+    expect(dialogs.mock.calls).toEqual([
+      [opened.session.id, "page-2", true],
+      [opened.session.id, "page-2", false],
+    ]);
 
-    const streamed = new RecordingPeer("streamed");
-    const stream = await service.attach(ownerId, opened.session.id, streamed, consumerOptions());
-    await stream.handle(
-      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-2" })),
-      false,
-    );
-    expect(await runtime.nextCommand()).toEqual({ type: "stream.subscribe", surfaceId: "page-2" });
-    // Another control consumer must not downgrade the shared picture subscription.
+    // Another viewer of the same tab shares its subscription; one leaving keeps it for the other.
     const second = await service.attach(
       ownerId,
       opened.session.id,
@@ -3251,38 +3178,29 @@ describe("BrowserService", () => {
       consumerOptions(),
     );
     await second.handle(
-      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-2", frames: false })),
+      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-2" })),
       false,
     );
-    const pageTwoFrame = browserFrame(1, "page-2");
-    runtime.sendFrame(pageTwoFrame);
-    await waitFor(() => streamed.binaryFrames.length === 1);
-    expect(native.binaryFrames).toHaveLength(0);
-    await stream.handle(
+    await second.handle(
       Buffer.from(JSON.stringify({ type: "stream.unsubscribe", surfaceId: "page-2" })),
       false,
     );
-    expect(await runtime.nextCommand()).toEqual({
-      type: "stream.subscribe",
-      surfaceId: "page-2",
-      frames: false,
-    });
     second.close();
-    await send({ type: "stream.subscribe", surfaceId: "page-1", frames: false });
-    expect(await runtime.nextCommand()).toEqual({
+    await send({ type: "stream.subscribe", surfaceId: "page-1" });
+    expect(await nextAfterCancels(runtime)).toEqual({
       type: "stream.unsubscribe",
       surfaceId: "page-2",
     });
-    expect(await runtime.nextCommand()).toEqual({
+    expect(await nextAfterCancels(runtime)).toEqual({
       type: "stream.subscribe",
       surfaceId: "page-1",
-      frames: false,
     });
     attachment.close();
-    expect(await runtime.nextCommand()).toEqual({
+    expect(await nextAfterCancels(runtime)).toEqual({
       type: "stream.unsubscribe",
       surfaceId: "page-1",
     });
+    expect(native.binaryFrames).toEqual([]);
     runtime.publishTabs({ surfaces: [{ ...surfaces[1]!, state: "suspended" }] });
     await vi.waitFor(
       () =>
@@ -3308,21 +3226,17 @@ describe("BrowserService", () => {
       }),
     );
     await asleep.handle(
-      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-2", frames: false })),
+      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-2" })),
       false,
     );
     expect(
       await withTimeout(runtime.nextCommand(), 1_000, {
         timeoutError: () => new Error("The suspended tab's subscribe never reached the runtime"),
       }),
-    ).toEqual({
-      type: "stream.subscribe",
-      surfaceId: "page-2",
-      frames: false,
-    });
+    ).toEqual({ type: "stream.subscribe", surfaceId: "page-2" });
     asleep.close();
     expect(
-      await withTimeout(runtime.nextCommand(), 1_000, {
+      await withTimeout(nextAfterCancels(runtime), 1_000, {
         timeoutError: () => new Error("The suspended tab's unsubscribe never reached the runtime"),
       }),
     ).toEqual({
@@ -3342,7 +3256,6 @@ describe("BrowserService", () => {
       keys,
       runtime,
       repository: new MemoryBrowserRepository(ownerId),
-      targetControl: true,
     });
     const opened = await service.openAgentSession({
       agentBindingId: "run:popup",
@@ -3398,115 +3311,7 @@ describe("BrowserService", () => {
     expect(popups(watcher)).toEqual([]);
   });
 
-  it("clears picture credit when switching the same consumer to control and back", async () => {
-    const keys = generateKeyPairSync("ed25519");
-    const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
-      targetedStreaming: true,
-    });
-    const ownerId = createId("user");
-
-    const service = freshService({
-      keys,
-      runtime,
-      repository: new MemoryBrowserRepository(ownerId),
-      targetControl: true,
-    });
-    const opened = await service.openAgentSession({
-      agentBindingId: "run:switch",
-      ownerId,
-
-      fresh: true,
-    });
-    const peer = new RecordingPeer("switch");
-    const attachment = await service.attach(ownerId, opened.session.id, peer, consumerOptions());
-    const send = (message: object) =>
-      attachment.handle(Buffer.from(JSON.stringify(message)), false);
-    await send({ type: "stream.subscribe", surfaceId: "page-1" });
-    expect(await runtime.nextCommand()).toEqual({ type: "stream.subscribe", surfaceId: "page-1" });
-    runtime.sendFrame(browserFrame(1));
-    await waitFor(() => peer.binaryFrames.length === 1);
-    await send({ type: "stream.subscribe", surfaceId: "page-1", frames: false });
-    expect(await runtime.nextCommand()).toEqual({
-      type: "stream.subscribe",
-      surfaceId: "page-1",
-      frames: false,
-    });
-    runtime.sendFrame(browserFrame(2));
-    const before = peer.textFrames.length;
-    runtime.sendServer({ type: "browser.dialog.changed", surfaceId: "page-1", dialog: null });
-    await waitFor(() => peer.textFrames.length > before);
-    expect(peer.binaryFrames).toHaveLength(1);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      await vi.advanceTimersByTimeAsync(16_000);
-      expect(peer.closed).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
-    await send({ type: "stream.subscribe", surfaceId: "page-1" });
-    expect(await runtime.nextCommand()).toEqual({ type: "stream.subscribe", surfaceId: "page-1" });
-    expect(peer.binaryFrames).toHaveLength(2);
-    const replayed = decodeBrowserFrameEnvelope(peer.binaryFrames[1]!).header;
-    expect(replayed.frameId).toBe(1);
-    expect(replayed.watchToken).not.toBe(
-      decodeBrowserFrameEnvelope(peer.binaryFrames[0]!).header.watchToken,
-    );
-    await send({ type: "stream.ack", token: replayed.watchToken });
-    runtime.sendFrame(browserFrame(3));
-    await waitFor(() => peer.binaryFrames.length === 3);
-    await send({ type: "stream.unsubscribe" });
-    expect(await runtime.nextCommand()).toEqual({
-      type: "stream.unsubscribe",
-      surfaceId: "page-1",
-    });
-    await send({ type: "navigation.reload", surfaceId: "page-2" });
-    expect(await runtime.nextCommand()).toMatchObject({
-      type: "navigation.reload",
-      surfaceId: "page-2",
-    });
-  });
-
-  it("refuses control-only on an older Runtime without altering its picture subscription", async () => {
-    const keys = generateKeyPairSync("ed25519");
-    const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
-      targetedStreaming: true,
-    });
-    const ownerId = createId("user");
-
-    const service = freshService({
-      keys,
-      runtime,
-      repository: new MemoryBrowserRepository(ownerId),
-    });
-    const opened = await service.openAgentSession({
-      agentBindingId: "run:old-control",
-      ownerId,
-
-      fresh: true,
-    });
-    const peer = new RecordingPeer("old-control");
-    const attachment = await service.attach(ownerId, opened.session.id, peer, consumerOptions());
-    const send = (message: object) =>
-      attachment.handle(Buffer.from(JSON.stringify(message)), false);
-    await send({ type: "stream.subscribe", surfaceId: "page-1" });
-    expect(await runtime.nextCommand()).toEqual({ type: "stream.subscribe", surfaceId: "page-1" });
-    await expect(
-      send({ type: "stream.subscribe", surfaceId: "page-1", frames: false }),
-    ).rejects.toMatchObject({
-      code: "conflict",
-      reason: "browser-target-control-unsupported",
-      message: expect.stringContaining("Update"),
-    });
-    runtime.sendFrame(browserFrame(1));
-    await waitFor(() => peer.binaryFrames.length === 1);
-    await send({ type: "stream.unsubscribe" });
-    expect(await runtime.nextCommand()).toEqual({
-      type: "stream.unsubscribe",
-      surfaceId: "page-1",
-    });
-  });
-
-  it("requires an explicit control target and retains access rechecks without pictures", async () => {
+  it("lets Watch follow a target passively and retains access rechecks without pictures", async () => {
     const keys = generateKeyPairSync("ed25519");
     const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
       targetedStreaming: true,
@@ -3514,7 +3319,7 @@ describe("BrowserService", () => {
     const ownerId = createId("user");
 
     const repository = new MemoryBrowserRepository(ownerId);
-    const service = freshService({ keys, runtime, repository, targetControl: true });
+    const service = freshService({ keys, runtime, repository });
     const opened = await service.openAgentSession({
       agentBindingId: "run:access-control",
       ownerId,
@@ -3522,51 +3327,69 @@ describe("BrowserService", () => {
       fresh: true,
     });
     const peer = new RecordingPeer("access-control");
+    const watchPeer = new RecordingPeer("watch-control");
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
       const attachment = await service.attach(ownerId, opened.session.id, peer, consumerOptions());
-      for (const frames of [undefined, true, false])
+      const watch = await service.attach(ownerId, opened.session.id, watchPeer, {
+        ...consumerOptions(),
+        mode: "watch",
+      });
+      for (const viewer of [attachment, watch])
         await expect(
-          attachment.handle(
-            Buffer.from(JSON.stringify({ type: "stream.subscribe", frames })),
-            false,
-          ),
+          viewer.handle(Buffer.from(JSON.stringify({ type: "stream.subscribe" })), false),
         ).rejects.toMatchObject({ code: "bad_request" });
-      const watch = await service.attach(
-        ownerId,
-        opened.session.id,
-        new RecordingPeer("watch-control"),
-        { ...consumerOptions(), mode: "watch" },
-      );
-      for (const frames of [undefined, true, false])
-        await expect(
-          watch.handle(Buffer.from(JSON.stringify({ type: "stream.subscribe", frames })), false),
-        ).rejects.toMatchObject({ code: "bad_request" });
-      await expect(
-        watch.handle(
-          Buffer.from(
-            JSON.stringify({ type: "stream.subscribe", surfaceId: "page-1", frames: false }),
-          ),
-          false,
-        ),
-      ).rejects.toMatchObject({ code: "forbidden" });
-      await attachment.handle(
+      // Watch follows a page: the runtime hears a plain subscription, never a selection or input.
+      await watch.handle(
         Buffer.from(
-          JSON.stringify({ type: "stream.subscribe", surfaceId: "page-1", frames: false }),
+          JSON.stringify({ type: "stream.subscribe", surfaceId: "page-1", selected: true }),
         ),
         false,
       );
       expect(await runtime.nextCommand()).toEqual({
         type: "stream.subscribe",
         surfaceId: "page-1",
-        frames: false,
       });
+      // Not vi.waitFor: under fake intervals it would advance the access recheck clock.
+      expect(watchPeer.text().some((message) => message.type === "browser.surface")).toBe(true);
+      for (const refused of [
+        { type: "surface.activate", surfaceId: "page-1" },
+        { type: "navigation.reload", surfaceId: "page-1" },
+        {
+          type: "input.key",
+          surfaceId: "page-1",
+          action: "down",
+          key: "a",
+          code: "KeyA",
+          modifiers: [],
+        },
+      ])
+        await expect(
+          watch.handle(Buffer.from(JSON.stringify(refused)), false),
+        ).rejects.toMatchObject({ code: "forbidden" });
+      // The control viewer of the same page shares the runtime's subscription.
+      await attachment.handle(
+        Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-1" })),
+        false,
+      );
+      const commands = runtime.receivedCommands();
+      expect(commands.filter((command) => command.type === "stream.subscribe")).toEqual([
+        { type: "stream.subscribe", surfaceId: "page-1" },
+      ]);
+      expect(
+        commands.filter((command) =>
+          ["surface.activate", "navigation.reload", "input.key"].includes(String(command.type)),
+        ),
+      ).toEqual([]);
+      expect(peer.binaryFrames).toEqual([]);
+      expect(watchPeer.binaryFrames).toEqual([]);
       const access = vi.spyOn(repository, "getBrowserSessionForOwner").mockResolvedValue(null);
       await vi.advanceTimersByTimeAsync(4_999);
       expect(access).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(peer.closed).toMatchObject({ code: 4003 });
-      expect(await runtime.nextCommand()).toEqual({
+      expect(watchPeer.closed).toMatchObject({ code: 4003 });
+      expect(await nextAfterCancels(runtime)).toEqual({
         type: "stream.unsubscribe",
         surfaceId: "page-1",
       });
@@ -4220,7 +4043,7 @@ describe("BrowserService", () => {
       const runId = createId("run");
       const threadId = createId("thread");
       const repository = new MemoryBrowserRepository(ownerId);
-      const service = freshService({ keys, repository, runtime, targetControl: true });
+      const service = freshService({ keys, repository, runtime });
       const authority = { agentBindingId: `run:${runId}`, ownerId };
       const opened = await service.openAgentSession({ ...authority, fresh: true });
       const cdp = await service.attachCdpForAgent(
@@ -4433,14 +4256,13 @@ describe("BrowserService", () => {
       ),
       false,
     );
-    await expect(runtime.nextCommand()).resolves.toEqual({
+    await expect(runtime.nextCommand()).resolves.toMatchObject({
       height: 900,
       surfaceId: "page-1",
       type: "viewport.set",
       width: 1_440,
     });
 
-    runtime.sendFrame(browserFrame(1));
     const recordsBeforePublish = vi.spyOn(service, "tabInventoryChanged");
     runtime.publishTabs({
       surfaces: [
@@ -4462,10 +4284,6 @@ describe("BrowserService", () => {
       false,
     );
     await expect(runtime.nextCommand()).resolves.toMatchObject({ type: "stream.subscribe" });
-
-    runtime.sendFrame(browserFrame(2));
-    await waitFor(() => peer.binaryFrames.length === 1);
-    expect(peer.binaryFrames[0]?.subarray(-4)).toEqual(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
 
     const authority = { agentBindingId: "run:test", ownerId };
     const agentSession = await service.openAgentSession({
@@ -4513,56 +4331,29 @@ describe("BrowserService", () => {
     await expect(attachedSessionIds(service, secondAuthority)).resolves.toEqual([]);
     expect(repository.session(started.session.id)?.state).toBe("ready");
 
-    const slowPeer = new SlowFramePeer("ui-slow");
-    const slowAttachment = await service.attach(
+    // A second viewer of the same tab joins the subscription already under way.
+    const joining = new RecordingPeer("ui-joining");
+    const joiningAttachment = await service.attach(
       ownerId,
       started.session.id,
-      slowPeer,
+      joining,
       consumerOptions(),
     );
-    // Joining a stream already under way starts from its current picture
-    // (frame 2) rather than a blank until the page next paints.
-    await slowAttachment.handle(
+    await joiningAttachment.handle(
       Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-1" })),
       false,
     );
-    await waitFor(() => slowPeer.binaryFrames.length === 1);
-    runtime.sendFrame(browserFrame(3));
-    runtime.sendFrame(browserFrame(4));
-    runtime.sendFrame(browserFrame(5));
-    const textFrameCount = vi.spyOn(service, "tabInventoryChanged");
-    runtime.publishTabs({
-      surfaces: [
-        {
-          active: true,
-          id: "page-1",
-          title: "Example",
-          url: "about:blank",
-        },
-      ],
-    });
-    // The tab commit follows the pictures on the same Runtime socket.
     await vi.waitFor(() =>
-      expect(textFrameCount).toHaveBeenCalledWith(started.session.id, expect.any(Array)),
+      expect(joining.text().some((message) => message.type === "browser.surface")).toBe(true),
     );
-    textFrameCount.mockRestore();
-    slowPeer.releaseFirstFrame();
-    const token = decodeBrowserFrameEnvelope(slowPeer.binaryFrames[0]!).header.watchToken;
-    await slowAttachment.handle(Buffer.from(JSON.stringify({ type: "stream.ack", token })), false);
-    await waitFor(() => slowPeer.binaryFrames.length === 2);
-    expect(
-      slowPeer.binaryFrames.map((frame) => decodeBrowserFrameEnvelope(frame).header.frameId),
-    ).toEqual([2, 5]);
-
-    await slowAttachment.handle(Buffer.from(JSON.stringify({ type: "stream.unsubscribe" })), false);
+    await joiningAttachment.handle(
+      Buffer.from(JSON.stringify({ type: "stream.unsubscribe" })),
+      false,
+    );
     await attachment.handle(Buffer.from(JSON.stringify({ type: "stream.unsubscribe" })), false);
-    await expect(runtime.nextCommand()).resolves.toMatchObject({ type: "stream.unsubscribe" });
-    const peerFrameCount = peer.binaryFrames.length;
-    const slowPeerFrameCount = slowPeer.binaryFrames.length;
-    runtime.sendFrame(browserFrame(6));
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(peer.binaryFrames).toHaveLength(peerFrameCount);
-    expect(slowPeer.binaryFrames).toHaveLength(slowPeerFrameCount);
+    await expect(nextAfterCancels(runtime)).resolves.toMatchObject({ type: "stream.unsubscribe" });
+    expect(peer.binaryFrames).toEqual([]);
+    expect(joining.binaryFrames).toEqual([]);
 
     await service.stop(ownerId, started.session.id);
     expect(repository.session(started.session.id)?.state).toBe("closed");
@@ -4579,7 +4370,6 @@ describe("BrowserService", () => {
       keys,
       runtime,
       repository: new MemoryBrowserRepository(ownerId),
-      targetControl: true,
     });
     const started = await service.start({ fresh: true, ownerId });
     runtime.publishTabs({
@@ -4600,7 +4390,7 @@ describe("BrowserService", () => {
     const attachment = await service.attach(ownerId, started.session.id, peer, consumerOptions());
     expect(peer.text()[0]).toMatchObject({ type: "browser.snapshot", surfaces: [] });
     await attachment.handle(
-      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-2", frames: false })),
+      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-2" })),
       false,
     );
     await vi.waitFor(() =>
@@ -4628,7 +4418,7 @@ describe("BrowserService", () => {
     const next = new RecordingPeer("later");
     const later = await service.attach(ownerId, started.session.id, next, consumerOptions());
     await later.handle(
-      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-2", frames: false })),
+      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-2" })),
       false,
     );
     expect(next.text()).toContainEqual({
@@ -5963,10 +5753,6 @@ function freshService(options: {
   readonly personal?: boolean;
   readonly sharedControl?: boolean;
   readonly connectionCommands?: boolean;
-  readonly targetControl?: boolean;
-  readonly rasterDemand?: boolean;
-  readonly streamBackpressure?: boolean;
-  readonly browserVideo?: boolean;
   readonly editing?: boolean | 1 | 2 | undefined;
   readonly clipboard?: boolean | undefined;
   readonly actorMetadataTimeoutMs?: number;
@@ -6009,10 +5795,6 @@ function freshService(options: {
       tabRestoreVersion: options.tabRestoreVersion ?? false,
       navigationAttributionVersion: options.navigationAttribution ?? options.history !== undefined,
       sharedControl: options.sharedControl ?? true,
-      targetControl: options.targetControl ?? false,
-      rasterDemand: options.rasterDemand ?? false,
-      streamBackpressure: options.streamBackpressure ?? false,
-      browserVideo: options.browserVideo ?? false,
       passkeys: options.passkeys === true,
       personFill: options.personFill,
       editing: options.editing,
@@ -6150,23 +5932,6 @@ class RecordingPeer implements BrowserConsumerPeer {
 
   text(): Array<{ type: string }> {
     return this.textFrames.map((frame) => JSON.parse(frame) as { type: string });
-  }
-}
-
-class SlowFramePeer extends RecordingPeer {
-  readonly #firstFrame = deferred<void>();
-
-  override send(data: Buffer | string, binary: boolean): Promise<void> {
-    if (!binary) {
-      this.textFrames.push(String(data));
-      return Promise.resolve();
-    }
-    this.binaryFrames.push(Buffer.from(data));
-    return this.binaryFrames.length === 1 ? this.#firstFrame.promise : Promise.resolve();
-  }
-
-  releaseFirstFrame(): void {
-    this.#firstFrame.resolve();
   }
 }
 
@@ -6761,6 +6526,16 @@ class MemoryBrowserRepository implements BrowserSessionRepository {
   }
 }
 
+/** The runtime's next command after a viewer's input cancels: its release on close, or a re-target. */
+async function nextAfterCancels(runtime: {
+  nextCommand(): Promise<Record<string, unknown>>;
+}): Promise<Record<string, unknown>> {
+  for (;;) {
+    const command = await runtime.nextCommand();
+    if (command.type !== "input.cancel") return command;
+  }
+}
+
 async function startFakeRuntime(
   publicKey: CryptoKeyLike,
   keyId: string,
@@ -6770,7 +6545,6 @@ async function startFakeRuntime(
     readonly deferInitialSnapshot?: boolean;
     readonly initialTabCount?: number;
     readonly initialDialog?: Record<string, unknown> | null;
-    readonly inputLanes?: boolean;
     readonly targetedStreaming?: boolean;
     readonly navigationAttribution?: boolean;
     readonly navigation?: boolean;
@@ -6787,7 +6561,6 @@ async function startFakeRuntime(
   nextCommand(): Promise<Record<string, unknown>>;
   receivedCommands(): readonly Record<string, unknown>[];
   releaseInitialSnapshots(): void;
-  sendFrame(frame: Buffer): void;
   sendServer(message: Record<string, unknown>): void;
   publishTabs(input: {
     surfaces: readonly (Partial<Omit<BrowserSurface, "id" | "openerId">> & {
@@ -6984,7 +6757,6 @@ async function startFakeRuntime(
             : {}),
           ...(claims.surfaceState === 1 ? { surfaceState: 1 } : {}),
           ...(claims.personFillVersion ? { personFillVersion: claims.personFillVersion } : {}),
-          ...(options.inputLanes ? { inputLanesVersion: 1 } : {}),
           ...(options.targetedStreaming !== false ? { targetedStreamingVersion: 1 } : {}),
           ...(options.cdpReplyBudget ? { cdpReplyBudget: 1, scriptCancellation: 1 } : {}),
           ...(options.scriptAttachments
@@ -7055,9 +6827,6 @@ async function startFakeRuntime(
     releaseInitialSnapshots: () => {
       for (const send of pendingInitialSnapshots.splice(0)) send();
     },
-    sendFrame: (frame) => {
-      for (const socket of sockets) socket.send(frame, { binary: true });
-    },
     publishTabs: (input) => {
       for (const socket of sockets) publishTabs(socket, input);
     },
@@ -7098,47 +6867,6 @@ function verifyTicket(
 }
 
 /** A frame of `surfaceId` carrying a real picture, as a runtime sends one. */
-function pictureFrame(image: Buffer, surfaceId = "page-1"): Buffer {
-  const header = Buffer.from(
-    JSON.stringify({
-      encoding: "jpeg",
-      geometryRevision: 0,
-      frameId: 1,
-      rasterHeight: 800,
-      rasterWidth: 1_280,
-      surfaceId,
-      viewportHeight: 800,
-      viewportWidth: 1_280,
-    }),
-  );
-  const frame = Buffer.alloc(4 + header.byteLength + image.byteLength);
-  frame.writeUInt32BE(header.byteLength, 0);
-  header.copy(frame, 4);
-  image.copy(frame, 4 + header.byteLength);
-  return frame;
-}
-
-function browserFrame(frameId: number, surfaceId = "page-1"): Buffer {
-  const header = Buffer.from(
-    JSON.stringify({
-      encoding: "jpeg",
-      geometryRevision: 0,
-      frameId,
-      rasterHeight: 1,
-      rasterWidth: 1,
-      surfaceId,
-      viewportHeight: 720,
-      viewportWidth: 1_280,
-    }),
-  );
-  const image = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
-  const frame = Buffer.alloc(4 + header.byteLength + image.byteLength);
-  frame.writeUInt32BE(header.byteLength, 0);
-  header.copy(frame, 4);
-  image.copy(frame, 4 + header.byteLength);
-  return frame;
-}
-
 class MaximumBrowserCatalogRepository extends MemoryBrowserRepository {
   readonly #profileCount: number;
   readonly #ownerId: UserId;
@@ -7424,715 +7152,9 @@ it("runs the next control socket command after a passkey authorization deadline"
   }
 });
 
-it.each([true, false])(
-  "aggregates picture density without resubscribing or sending unsupported runtime commands (capability %s)",
-  async (rasterDemand) => {
-    const keys = generateKeyPairSync("ed25519");
-    const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
-      targetedStreaming: true,
-    });
-    const ownerId = createId("user");
-    const service = freshService({
-      keys,
-      runtime,
-      rasterDemand,
-      repository: new MemoryBrowserRepository(ownerId),
-    });
-    const opened = await service.openAgentSession({
-      ownerId,
-
-      agentBindingId: "raster-demand",
-      fresh: true,
-    });
-    const phone = await service.attach(ownerId, opened.session.id, new RecordingPeer("phone"), {
-      ...consumerOptions(),
-      mode: "watch",
-    });
-    const desktop = await service.attach(
-      ownerId,
-      opened.session.id,
-      new RecordingPeer("desktop"),
-      consumerOptions(),
-    );
-    const send = (viewer: typeof phone, message: object) =>
-      viewer.handle(Buffer.from(JSON.stringify(message)), false);
-    await send(phone, { type: "stream.subscribe", surfaceId: "page-1" });
-    expect(await runtime.nextCommand()).toMatchObject({
-      type: "stream.subscribe",
-      surfaceId: "page-1",
-    });
-    await send(desktop, { type: "stream.subscribe", surfaceId: "page-1" });
-    await expect(
-      send(phone, { type: "stream.demand", surfaceId: "wrong-page", density: 1 }),
-    ).rejects.toMatchObject({ code: "conflict" });
-    await send(phone, { type: "stream.demand", surfaceId: "page-1", density: 0.75 });
-    await send(desktop, { type: "stream.demand", surfaceId: "page-1", density: 1.5 });
-    if (rasterDemand) {
-      expect(await runtime.nextCommand()).toEqual({
-        type: "stream.demand",
-        surfaceId: "page-1",
-        density: 1.5,
-      });
-      // The small preview cannot reduce the picture required by the larger pane.
-      await send(phone, { type: "stream.demand", surfaceId: "page-1", density: 1 });
-      await send(desktop, { type: "stream.demand", surfaceId: "page-1", density: 2 });
-      expect(await runtime.nextCommand()).toEqual({
-        type: "stream.demand",
-        surfaceId: "page-1",
-        density: 2,
-      });
-      // A holder without density demand stays at the default density.
-      const legacy = await service.attach(
-        ownerId,
-        opened.session.id,
-        new RecordingPeer("default-density"),
-        consumerOptions(),
-      );
-      await send(legacy, { type: "stream.subscribe", surfaceId: "page-1" });
-      await send(desktop, { type: "stream.demand", surfaceId: "page-1", density: 1 });
-      await send(legacy, { type: "stream.unsubscribe" });
-      expect(await runtime.nextCommand()).toEqual({
-        type: "stream.demand",
-        surfaceId: "page-1",
-        density: 1,
-      });
-      await send(phone, { type: "stream.demand", surfaceId: "page-1", density: 0.75 });
-      await send(desktop, { type: "stream.unsubscribe", surfaceId: "page-1" });
-      await send(phone, { type: "stream.unsubscribe", surfaceId: "page-1" });
-      expect(await runtime.nextCommand()).toMatchObject({ type: "stream.unsubscribe" });
-    } else {
-      // An ordered command provides the barrier for preceding writes.
-      await send(desktop, { type: "navigation.reload", surfaceId: "page-1" });
-      expect(await runtime.nextCommand()).toMatchObject({ type: "navigation.reload" });
-    }
-    expect(
-      runtime.receivedCommands().filter((command) => command.type === "stream.subscribe"),
-    ).toHaveLength(1);
-    expect(runtime.receivedCommands().some((command) => command.type === "input.cancel")).toBe(
-      false,
-    );
-    if (!rasterDemand)
-      expect(runtime.receivedCommands().some((command) => command.type === "stream.demand")).toBe(
-        false,
-      );
-    await service.close();
-  },
-);
-
-it("drives cumulative JPEG backpressure via stream.consumed, handles ingress drops, and keeps fast viewers unblocked", async () => {
+it("delivers cursor hints only to their controller and refuses Watch cursor resets", async () => {
   const keys = generateKeyPairSync("ed25519");
-  const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
-    targetedStreaming: true,
-  });
-  const ownerId = createId("user");
-  const service = freshService({
-    keys,
-    runtime,
-    streamBackpressure: true,
-    repository: new MemoryBrowserRepository(ownerId),
-  });
-  const opened = await service.openAgentSession({
-    ownerId,
-    agentBindingId: "backpressure-flow",
-    fresh: true,
-  });
-  const fastPeer = new RecordingPeer("fast-viewer");
-  const slowPeer = new RecordingPeer("slow-viewer");
-  const fast = await service.attach(ownerId, opened.session.id, fastPeer, consumerOptions());
-  const slow = await service.attach(ownerId, opened.session.id, slowPeer, {
-    ...consumerOptions(),
-    mode: "watch",
-  });
-  const send = (viewer: typeof fast, message: object) =>
-    viewer.handle(Buffer.from(JSON.stringify(message)), false);
-
-  // Viewers may never send Host-only stream.consumed.
-  await expect(
-    send(fast, { type: "stream.consumed", surfaceId: "page-1", frameId: 1 }),
-  ).rejects.toMatchObject({ code: "forbidden" });
-
-  await send(fast, { type: "stream.subscribe", surfaceId: "page-1", frameWindow: 1 });
-  expect(await runtime.nextCommand()).toMatchObject({
-    type: "stream.subscribe",
-    surfaceId: "page-1",
-    backpressure: 1,
-  });
-  await send(slow, { type: "stream.subscribe", surfaceId: "page-1", frameWindow: 1 });
-
-  // Frame 1 arrives from runtime: held until at least one viewer ACKs.
-  runtime.sendFrame(browserFrame(1, "page-1"));
-  await vi.waitFor(() => expect(fastPeer.binaryFrames.length).toBe(1));
-  await vi.waitFor(() => expect(slowPeer.binaryFrames.length).toBe(1));
-  for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
-  expect(runtime.receivedCommands().filter((c) => c.type === "stream.consumed")).toHaveLength(0);
-
-  // Fast viewer ACKs while slow viewer stays unacked -> Host immediately sends stream.consumed(1).
-  const token1 = decodeBrowserFrameEnvelope(fastPeer.binaryFrames[0]!).header.watchToken!;
-  await send(fast, { type: "stream.ack", surfaceId: "page-1", token: token1 });
-  expect(await runtime.nextCommand()).toEqual({
-    type: "stream.consumed",
-    surfaceId: "page-1",
-    frameId: 1,
-  });
-
-  // Geometry mismatch drop releases stream.consumed immediately.
-  const mismatchedHeader = Buffer.from(
-    JSON.stringify({
-      encoding: "jpeg",
-      geometryRevision: 99,
-      frameId: 2,
-      rasterHeight: 1,
-      rasterWidth: 1,
-      surfaceId: "page-1",
-      viewportHeight: 720,
-      viewportWidth: 1_280,
-    }),
-  );
-  const mismatchedImage = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
-  const mismatchedFrame = Buffer.alloc(
-    4 + mismatchedHeader.byteLength + mismatchedImage.byteLength,
-  );
-  mismatchedFrame.writeUInt32BE(mismatchedHeader.byteLength, 0);
-  mismatchedHeader.copy(mismatchedFrame, 4);
-  mismatchedImage.copy(mismatchedFrame, 4 + mismatchedHeader.byteLength);
-  runtime.sendFrame(mismatchedFrame);
-  expect(await runtime.nextCommand()).toEqual({
-    type: "stream.consumed",
-    surfaceId: "page-1",
-    frameId: 2,
-  });
-
-  // Unsubscribe both viewers -> no-viewer ingress drop must NOT send stream.consumed.
-  await send(fast, { type: "stream.unsubscribe", surfaceId: "page-1" });
-  await send(slow, { type: "stream.unsubscribe", surfaceId: "page-1" });
-  expect(await runtime.nextCommand()).toMatchObject({ type: "stream.unsubscribe" });
-  const consumedBefore = runtime
-    .receivedCommands()
-    .filter((c) => c.type === "stream.consumed").length;
-  runtime.sendFrame(browserFrame(3, "page-1"));
-  for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
-  expect(runtime.receivedCommands().filter((c) => c.type === "stream.consumed")).toHaveLength(
-    consumedBefore,
-  );
-  await service.close();
-});
-
-it("negotiates H.264 video when mutually supported, drops back to JPEG for mixed viewers, allows Watch stream.keyframe with 500ms coalescing, enforces key&&seq===1 on new generation, and skips stream.consumed & #latestFrames", async () => {
-  const keys = generateKeyPairSync("ed25519");
-  const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
-    targetedStreaming: true,
-  });
-  const ownerId = createId("user");
-  const service = freshService({
-    keys,
-    runtime,
-    streamBackpressure: true,
-    browserVideo: true,
-    repository: new MemoryBrowserRepository(ownerId),
-  });
-  const opened = await service.openAgentSession({
-    ownerId,
-    agentBindingId: "video-h264-flow",
-    fresh: true,
-  });
-  const send = (
-    viewer: { handle: (buf: Buffer, bin: boolean) => Promise<void> },
-    message: object,
-  ) => viewer.handle(Buffer.from(JSON.stringify(message)), false);
-
-  const makeH264Frame = (
-    frameId: number,
-    generation: number,
-    seq: number,
-    key: boolean,
-  ): Buffer => {
-    const header = Buffer.from(
-      JSON.stringify({
-        encoding: "h264",
-        codec: "avc1.640032",
-        key,
-        generation,
-        seq,
-        pts: frameId * 16_666,
-        frameId,
-        geometryRevision: 0,
-        rasterHeight: 600,
-        rasterWidth: 800,
-        surfaceId: "page-1",
-        viewportHeight: 600,
-        viewportWidth: 800,
-      }),
-      "utf8",
-    );
-    const payload = Buffer.from([0x00, 0x00, 0x00, 0x01, key ? 0x65 : 0x41, frameId & 0xff]);
-    const out = Buffer.alloc(4 + header.byteLength + payload.byteLength);
-    out.writeUInt32BE(header.byteLength, 0);
-    header.copy(out, 4);
-    payload.copy(out, 4 + header.byteLength);
-    return out;
-  };
-
-  // Control viewer opts into video: "h264" -> snapshot advertises video: ["h264"].
-  const controlPeer = new RecordingPeer("video-control");
-  const control = await service.attach(ownerId, opened.session.id, controlPeer, {
-    ...consumerOptions(),
-    video: ["h264"],
-  });
-  const controlSnapshot = JSON.parse(controlPeer.textFrames[0]!) as { video?: string[] };
-  expect(controlSnapshot.video).toEqual(["h264"]);
-
-  // Watch viewer also opts into video: "h264".
-  const watchPeer = new RecordingPeer("video-watch");
-  const watch = await service.attach(ownerId, opened.session.id, watchPeer, {
-    ...consumerOptions(),
-    mode: "watch",
-    video: ["h264"],
-  });
-  expect((JSON.parse(watchPeer.textFrames[0]!) as { video?: string[] }).video).toEqual(["h264"]);
-
-  await send(control, {
-    type: "stream.subscribe",
-    surfaceId: "page-1",
-    frameWindow: 1,
-    video: "h264",
-  });
-  expect(await runtime.nextCommand()).toMatchObject({
-    type: "stream.subscribe",
-    surfaceId: "page-1",
-    video: "h264",
-    backpressure: 1,
-  });
-  // Initial H.264 video budget is pushed via stream.demand automatically.
-  expect(await runtime.nextCommand()).toMatchObject({
-    type: "stream.demand",
-    surfaceId: "page-1",
-    maxBitrateBps: 4_000_000,
-    maxFps: 30,
-  });
-  await send(watch, {
-    type: "stream.subscribe",
-    surfaceId: "page-1",
-    frameWindow: 1,
-    video: "h264",
-  });
-
-  // Fable Trap #5: Watch viewer CAN send stream.keyframe (never forbidden!), and bursts coalesce at 500ms.
-  await send(watch, { type: "stream.keyframe", surfaceId: "page-1" });
-  await send(control, { type: "stream.keyframe", surfaceId: "page-1" });
-  expect(await runtime.nextCommand()).toEqual({ type: "stream.keyframe", surfaceId: "page-1" });
-
-  // Fable Trap #4: a new generation starting with non-key or seq !== 1 is dropped and asks for keyframe.
-  runtime.sendFrame(makeH264Frame(1, 1, 2, false));
-  for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
-  expect(controlPeer.binaryFrames).toHaveLength(0);
-
-  // Valid IDR (gen 1, seq 1) + delta (gen 1, seq 2) deliver in order to both viewers without stream.consumed!
-  runtime.sendFrame(makeH264Frame(2, 1, 1, true));
-  runtime.sendFrame(makeH264Frame(3, 1, 2, false));
-  await vi.waitFor(() => expect(controlPeer.binaryFrames).toHaveLength(2));
-  await vi.waitFor(() => expect(watchPeer.binaryFrames).toHaveLength(2));
-  const decodedControl = controlPeer.binaryFrames.map(
-    (buf) => decodeBrowserFrameEnvelope(buf).header,
-  );
-  expect(decodedControl.map((h) => [h.encoding, h.generation, h.seq, h.key])).toEqual([
-    ["h264", 1, 1, true],
-    ["h264", 1, 2, false],
-  ]);
-
-  // ACK H.264 frames -> Host MUST NOT send stream.consumed in H.264 mode (Fable Trap #3).
-  for (const h of decodedControl) {
-    await send(control, { type: "stream.ack", surfaceId: "page-1", token: h.watchToken! });
-  }
-  const decodedWatch = watchPeer.binaryFrames.map((buf) => decodeBrowserFrameEnvelope(buf).header);
-  for (const h of decodedWatch) {
-    await send(watch, { type: "stream.ack", surfaceId: "page-1", token: h.watchToken! });
-  }
-  for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
-  expect(runtime.receivedCommands().filter((c) => c.type === "stream.consumed")).toHaveLength(0);
-
-  // Joining a JPEG-only viewer on the same surface drops runtime back to JPEG (mixed viewers = JPEG in v1)
-  // AND the new JPEG viewer MUST NOT receive a cached H.264 frame from #latestFrames!
-  const jpegPeer = new RecordingPeer("jpeg-only");
-  const jpegViewer = await service.attach(ownerId, opened.session.id, jpegPeer, {
-    ...consumerOptions(),
-    mode: "watch",
-  });
-  expect((JSON.parse(jpegPeer.textFrames[0]!) as { video?: string[] }).video).toBeUndefined();
-  await send(jpegViewer, { type: "stream.subscribe", surfaceId: "page-1", frameWindow: 1 });
-  await vi.waitFor(() => {
-    const lastSub = runtime
-      .receivedCommands()
-      .findLast((c) => c.type === "stream.subscribe" && c.surfaceId === "page-1");
-    expect(lastSub).toMatchObject({
-      type: "stream.subscribe",
-      surfaceId: "page-1",
-      backpressure: 1,
-    });
-    expect("video" in lastSub!).toBe(false);
-  });
-  expect(jpegPeer.binaryFrames).toHaveLength(0);
-
-  await service.close();
-});
-
-it("arms the outlet pace timer when canAcceptFrame declines for pacing so stream.consumed never stalls", async () => {
-  vi.useFakeTimers();
-  try {
-    let now = 1_000;
-    const perfSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
-    try {
-      const sent: Buffer[] = [];
-      let readyCount = 0;
-      const peer: BrowserConsumerPeer = {
-        id: "paced-peer",
-        isOpen: () => true,
-        close: () => undefined,
-        send: async (data, binary) => {
-          if (binary && Buffer.isBuffer(data)) sent.push(data);
-        },
-      };
-      const outlet = new BrowserConsumerOutlet(
-        peer,
-        "control",
-        async () => true,
-        () => undefined,
-        () => {
-          readyCount += 1;
-        },
-      );
-      outlet.subscription = "frames";
-      outlet.frameWindow = true;
-      const makeFrame = (frameId: number) => {
-        const header = {
-          encoding: "jpeg" as const,
-          frameId,
-          geometryRevision: 0,
-          rasterHeight: 100,
-          rasterWidth: 100,
-          surfaceId: BrowserSurfaceIdSchema.parse("page-1"),
-          viewportHeight: 100,
-          viewportWidth: 100,
-        };
-        const headerBytes = Buffer.from(JSON.stringify(header), "utf8");
-        const image = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
-        const env = Buffer.alloc(4 + headerBytes.byteLength + image.byteLength);
-        env.writeUInt32BE(headerBytes.byteLength, 0);
-        headerBytes.copy(env, 4);
-        image.copy(env, 4 + headerBytes.byteLength);
-        return { env, header };
-      };
-      // Send frame 1, ack after 40ms -> window grows to 2 and baselineDelay = 40ms.
-      const f1 = makeFrame(1);
-      outlet.sendFrame(f1.env, f1.header);
-      await Promise.resolve();
-      now += 40;
-      const token1 = decodeBrowserFrameEnvelope(sent[0]!).header.watchToken!;
-      await outlet.acknowledge(token1);
-
-      // Send frame 2 -> window is 2, sets #paceAt = now + 20ms (baselineDelay / 2).
-      const f2 = makeFrame(2);
-      outlet.sendFrame(f2.env, f2.header);
-      await Promise.resolve();
-      readyCount = 0;
-
-      // Immediately after send completes, outlet is pace-limited and arms #paceTimer.
-      expect(outlet.canAcceptFrame(f2.env.byteLength)).toBe(false);
-      expect(readyCount).toBe(0);
-
-      // Advance 20ms -> pace timer fires and notifies onReady without waiting for a 1000ms watchdog!
-      now += 20;
-      await vi.advanceTimersByTimeAsync(20);
-      expect(readyCount).toBeGreaterThan(0);
-      expect(outlet.canAcceptFrame(f2.env.byteLength)).toBe(true);
-      outlet.close();
-    } finally {
-      perfSpy.mockRestore();
-    }
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it("keeps overflow keyframe backoff intact and recovers automatically after a second overflow inside the backoff window", async () => {
-  vi.useFakeTimers();
-  try {
-    let now = 1_000;
-    const perfSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
-    try {
-      const sent: Buffer[] = [];
-      const keyframeReasons: Array<"gap" | "overflow"> = [];
-      const peer: BrowserConsumerPeer = {
-        id: "video-overflow-peer",
-        isOpen: () => true,
-        close: () => undefined,
-        send: async (data, binary) => {
-          if (binary && Buffer.isBuffer(data)) sent.push(data);
-        },
-      };
-      const outlet = new BrowserConsumerOutlet(
-        peer,
-        "control",
-        async () => true,
-        () => undefined,
-        undefined,
-        {
-          onVideoKeyframe: (reason) => {
-            keyframeReasons.push(reason);
-          },
-        },
-      );
-      outlet.subscription = "frames";
-      outlet.frameWindow = true;
-      outlet.videoCodec = "h264";
-      const makeH264 = (frameId: number, generation: number, seq: number, key: boolean) => {
-        const header = {
-          encoding: "h264" as const,
-          codec: "avc1.640032",
-          key,
-          generation,
-          seq,
-          pts: frameId * 16_666,
-          frameId,
-          geometryRevision: 0,
-          rasterHeight: 600,
-          rasterWidth: 800,
-          surfaceId: BrowserSurfaceIdSchema.parse("page-1"),
-          viewportHeight: 600,
-          viewportWidth: 800,
-        };
-        const headerBytes = Buffer.from(JSON.stringify(header), "utf8");
-        const payload = Buffer.from([0x00, 0x00, 0x00, 0x01, key ? 0x65 : 0x41, frameId & 0xff]);
-        const env = Buffer.alloc(4 + headerBytes.byteLength + payload.byteLength);
-        env.writeUInt32BE(headerBytes.byteLength, 0);
-        headerBytes.copy(env, 4);
-        payload.copy(env, 4 + headerBytes.byteLength);
-        return { env, header };
-      };
-
-      // Overflow #1 at t=1000: 8 outstanding + 12 queued without ACKs; frame 21 overflows.
-      for (let i = 1; i <= 21; i += 1) {
-        const f = makeH264(i, 1, i, i === 1);
-        outlet.sendFrame(f.env, f.header);
-      }
-      expect(keyframeReasons).toEqual(["overflow"]);
-
-      // Additional deltas in generation 1 arriving while awaiting keyframe MUST NOT emit "gap" or bypass backoff.
-      now += 100;
-      for (let i = 22; i <= 25; i += 1) {
-        const f = makeH264(i, 1, i, false);
-        outlet.sendFrame(f.env, f.header);
-      }
-      expect(keyframeReasons).toEqual(["overflow"]);
-
-      // IDR (gen 2, seq 1) arrives at t=1150 and queues behind the still-stalled outstanding frames;
-      // 12 more deltas trigger Overflow #2 at t=1450 INSIDE the 1000 ms backoff window -> denied, queue dropped.
-      now += 350;
-      for (let seq = 1; seq <= 13; seq += 1) {
-        const f = makeH264(25 + seq, 2, seq, seq === 1);
-        outlet.sendFrame(f.env, f.header);
-      }
-      expect(keyframeReasons).toEqual(["overflow"]);
-
-      // More deltas inside the remaining backoff window still do NOT bypass backoff.
-      now += 200;
-      for (let seq = 14; seq <= 18; seq += 1) {
-        const f = makeH264(38 + seq, 2, seq, false);
-        outlet.sendFrame(f.env, f.header);
-      }
-      expect(keyframeReasons).toEqual(["overflow"]);
-
-      // Once the 1000 ms backoff expires (t=2000), the armed retry timer automatically requests a fresh IDR
-      // even if no further deltas arrive!
-      now = 2_000;
-      await vi.advanceTimersByTimeAsync(550);
-      expect(keyframeReasons).toEqual(["overflow", "overflow"]);
-
-      // ACK all outstanding frames so the recovered IDR (gen 3, seq 1) delivers immediately.
-      for (const raw of sent.splice(0)) {
-        const token = decodeBrowserFrameEnvelope(raw).header.watchToken!;
-        await outlet.acknowledge(token);
-      }
-      const idr = makeH264(60, 3, 1, true);
-      outlet.sendFrame(idr.env, idr.header);
-      expect(sent).toHaveLength(1);
-      expect(decodeBrowserFrameEnvelope(sent[0]!).header).toMatchObject({
-        encoding: "h264",
-        generation: 3,
-        seq: 1,
-        key: true,
-      });
-      outlet.close();
-    } finally {
-      perfSpy.mockRestore();
-    }
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it("retries coalesced runtime keyframes on Host ingress when an awaited IDR is dropped upstream", async () => {
-  vi.useFakeTimers();
-  try {
-    const keys = generateKeyPairSync("ed25519");
-    const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
-      targetedStreaming: true,
-    });
-    const ownerId = createId("user");
-    const service = freshService({
-      keys,
-      runtime,
-      streamBackpressure: true,
-      browserVideo: true,
-      repository: new MemoryBrowserRepository(ownerId),
-    });
-    const opened = await service.openAgentSession({
-      ownerId,
-      agentBindingId: "video-ingress-retry",
-      fresh: true,
-    });
-    const peer = new RecordingPeer("video-ingress-viewer");
-    const viewer = await service.attach(ownerId, opened.session.id, peer, {
-      ...consumerOptions(),
-      video: ["h264"],
-    });
-    await viewer.handle(
-      Buffer.from(
-        JSON.stringify({
-          type: "stream.subscribe",
-          surfaceId: "page-1",
-          frameWindow: 1,
-          video: "h264",
-        }),
-      ),
-      false,
-    );
-    await vi.waitFor(() =>
-      expect(runtime.receivedCommands().some((c) => c.type === "stream.subscribe")).toBe(true),
-    );
-    const makeDelta = (frameId: number, generation: number, seq: number): Buffer => {
-      const header = Buffer.from(
-        JSON.stringify({
-          encoding: "h264",
-          codec: "avc1.640032",
-          key: false,
-          generation,
-          seq,
-          pts: frameId * 16_666,
-          frameId,
-          geometryRevision: 0,
-          rasterHeight: 600,
-          rasterWidth: 800,
-          surfaceId: "page-1",
-          viewportHeight: 600,
-          viewportWidth: 800,
-        }),
-        "utf8",
-      );
-      const payload = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x41, frameId & 0xff]);
-      const out = Buffer.alloc(4 + header.byteLength + payload.byteLength);
-      out.writeUInt32BE(header.byteLength, 0);
-      header.copy(out, 4);
-      payload.copy(out, 4 + header.byteLength);
-      return out;
-    };
-    const keyframeCount = () =>
-      runtime.receivedCommands().filter((c) => c.type === "stream.keyframe").length;
-
-    // 1st orphaned delta (gen 1, seq 2) while awaitingKey triggers initial keyframe request.
-    runtime.sendFrame(makeDelta(1, 1, 2));
-    await vi.waitFor(() => expect(keyframeCount()).toBe(1));
-
-    // Suppose the awaited IDR was dropped upstream and a subsequent delta arrives after the 500 ms window:
-    // Host ingress MUST issue another coalesced stream.keyframe rather than latching permanently.
-    await vi.advanceTimersByTimeAsync(550);
-    runtime.sendFrame(makeDelta(2, 2, 2));
-    await vi.waitFor(() => expect(keyframeCount()).toBe(2));
-    await service.close();
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it("keeps stream.consumed backpressure active when a runtime falls back from H.264 to JPEG mid-stream", async () => {
-  const keys = generateKeyPairSync("ed25519");
-  const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
-    targetedStreaming: true,
-  });
-  const ownerId = createId("user");
-  const service = freshService({
-    keys,
-    runtime,
-    streamBackpressure: true,
-    browserVideo: true,
-    repository: new MemoryBrowserRepository(ownerId),
-  });
-  const opened = await service.openAgentSession({
-    ownerId,
-    agentBindingId: "video-fallback-bp",
-    fresh: true,
-  });
-  const peer = new RecordingPeer("video-fallback-viewer");
-  const viewer = await service.attach(ownerId, opened.session.id, peer, {
-    ...consumerOptions(),
-    video: ["h264"],
-  });
-  await viewer.handle(
-    Buffer.from(
-      JSON.stringify({
-        type: "stream.subscribe",
-        surfaceId: "page-1",
-        frameWindow: 1,
-        video: "h264",
-      }),
-    ),
-    false,
-  );
-  expect(await runtime.nextCommand()).toMatchObject({
-    type: "stream.subscribe",
-    surfaceId: "page-1",
-    video: "h264",
-    backpressure: 1,
-  });
-
-  // Runtime falls back to JPEG mid-stream while subscribed with video: "h264" + backpressure: 1.
-  const jpegHeader = Buffer.from(
-    JSON.stringify({
-      encoding: "jpeg",
-      frameId: 10,
-      geometryRevision: 0,
-      rasterHeight: 600,
-      rasterWidth: 800,
-      surfaceId: "page-1",
-      viewportHeight: 600,
-      viewportWidth: 800,
-    }),
-    "utf8",
-  );
-  const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
-  const jpegEnv = Buffer.alloc(4 + jpegHeader.byteLength + jpegBytes.byteLength);
-  jpegEnv.writeUInt32BE(jpegHeader.byteLength, 0);
-  jpegHeader.copy(jpegEnv, 4);
-  jpegBytes.copy(jpegEnv, 4 + jpegHeader.byteLength);
-  runtime.sendFrame(jpegEnv);
-  await vi.waitFor(() => expect(peer.binaryFrames).toHaveLength(1));
-
-  // Viewer ACKs the fallback JPEG -> Host sends stream.consumed for frameId 10!
-  const token = decodeBrowserFrameEnvelope(peer.binaryFrames[0]!).header.watchToken!;
-  await viewer.handle(
-    Buffer.from(JSON.stringify({ type: "stream.ack", surfaceId: "page-1", token })),
-    false,
-  );
-  await vi.waitFor(() =>
-    expect(runtime.receivedCommands().filter((c) => c.type === "stream.consumed")).toEqual([
-      { type: "stream.consumed", surfaceId: "page-1", frameId: 10 },
-    ]),
-  );
-  await service.close();
-});
-
-it("delivers cursor hints only to their controller and refuses Watch cursor queries", async () => {
-  const keys = generateKeyPairSync("ed25519");
-  const runtime = await startFakeRuntime(keys.publicKey, "host-primary", { inputLanes: true });
+  const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
   const ownerId = createId("user");
   const service = freshService({
     keys,
@@ -8199,14 +7221,7 @@ it("delivers cursor hints only to their controller and refuses Watch cursor quer
     const before = runtime.receivedCommands().length;
     await expect(
       watching.handle(
-        Buffer.from(
-          JSON.stringify({
-            type: "cursor.query",
-            surfaceId: "page-1",
-            cursorSequence: 3,
-            pointSequence: 3,
-          }),
-        ),
+        Buffer.from(JSON.stringify({ type: "cursor.reset", surfaceId: "page-1" })),
         false,
       ),
     ).rejects.toMatchObject({ code: "forbidden" });
@@ -8273,7 +7288,6 @@ it("routes ephemeral autofill only to its opted-in controlling consumer and stam
   const keys = generateKeyPairSync("ed25519");
   const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
     targetedStreaming: true,
-    inputLanes: true,
   });
   const ownerId = createId("user");
   const service = freshService({
@@ -8857,7 +7871,6 @@ it("sends authoritative sleep state after commit and keeps two viewers and Watch
     runtime,
     repository,
     surfaceState: true,
-    targetControl: true,
   });
   const opened = await service.openAgentSession({
     ownerId,
@@ -8881,25 +7894,19 @@ it("sends authoritative sleep state after commit and keeps two viewers and Watch
     () => undefined,
   );
   harness.close();
-  const attach = async (id: string, mode: "control" | "watch", frames = true) => {
+  const attach = async (id: string, mode: "control" | "watch") => {
     const peer = new RecordingPeer(id);
     const viewer = await service.attach(ownerId, sessionId, peer, {
       ...consumerOptions(),
       mode,
     });
     await viewer.handle(
-      Buffer.from(
-        JSON.stringify({
-          type: "stream.subscribe",
-          surfaceId: "page-1",
-          ...(frames ? {} : { frames: false }),
-        }),
-      ),
+      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-1" })),
       false,
     );
     return { viewer, peer };
   };
-  const { viewer: one } = await attach("one", "control", false);
+  const { viewer: one } = await attach("one", "control");
   const { viewer: two, peer: twoPeer } = await attach("two", "control");
   const { viewer: watch } = await attach("watch", "watch");
   await vi.waitFor(() =>
@@ -8921,7 +7928,7 @@ it("sends authoritative sleep state after commit and keeps two viewers and Watch
   );
   one.close();
   await two.handle(
-    Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-1", frames: false })),
+    Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-1" })),
     false,
   );
   await vi.waitFor(() => expect(lastState()).toMatchObject({ personUsed: [], viewed: ["page-1"] }));
@@ -8939,7 +7946,6 @@ it("sends authoritative sleep state after commit and keeps two viewers and Watch
       JSON.stringify({
         type: "stream.subscribe",
         surfaceId: "page-1",
-        frames: false,
         subscriptionRevision: 1,
         selected: true,
       }),
@@ -8955,7 +7961,6 @@ it("sends authoritative sleep state after commit and keeps two viewers and Watch
       JSON.stringify({
         type: "stream.subscribe",
         surfaceId: "missing-page",
-        frames: false,
         subscriptionRevision: 2,
       }),
     ),
@@ -9672,7 +8677,6 @@ it("publishes a passkey offer as a pin until the ceremony is cancelled", async (
     runtime,
     repository,
     surfaceState: true,
-    targetControl: true,
     passkeys: true,
     passkeysEnabled: true,
   });
@@ -9683,7 +8687,7 @@ it("publishes a passkey offer as a pin until the ceremony is cancelled", async (
     passkeys: "native",
   });
   await viewer.handle(
-    Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-1", frames: false })),
+    Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-1" })),
     false,
   );
   const ceremonyId = randomUUID();
@@ -14690,7 +13694,6 @@ describe("pooled identity open authority precheck and outage refusal words (pool
               cdpBoundary: true,
               surfaceState: 1,
               sharedControl: true,
-              mediaPlane: true,
               placementKey: `runner:${runnerId}:browser-main`,
               runtimeId: "browser-main",
             } as unknown as BrowserRuntimeTarget)

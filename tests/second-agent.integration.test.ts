@@ -967,14 +967,9 @@ integration("a second agent on the person's computer", () => {
         expect(surfaceId).toBe(tabId);
         const firstSocket = sockets.length;
         viewerEvents.length = 0;
-        const release = person.retainBrowserViewer(sessionId, surfaceId, {
-          picture: true,
-          captureRegion: true,
-          frameWindow: true,
-          rasterDemand: true,
-        });
+        const release = person.retainBrowserViewer(sessionId, surfaceId);
         try {
-          step = `receive the first viewer frame for Agent ${label.toUpperCase()}`;
+          step = `admit the viewer to Agent ${label.toUpperCase()}’s page`;
           await vi.waitFor(
             () => {
               expect(
@@ -989,9 +984,6 @@ integration("a second agent on the person's computer", () => {
                 url: new URL(`/account?agent=${label}`, siteOrigin).href,
                 title: "Account",
               });
-              const frame = person.browserFrames.get(sessionId, surfaceId);
-              expect(frame?.header.surfaceId).toBe(tabId);
-              expect(frame?.data.byteLength ?? 0).toBeGreaterThan(0);
             },
             { timeout: 10_000 },
           );

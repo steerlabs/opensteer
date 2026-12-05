@@ -21,6 +21,11 @@
  * - Zero 4K CPU JPEGs: crisp static text is achieved via hardware H.264 `REFINE`
  *   deltas (+150 ms and +500 ms after quiescence); small <=640 px `POSTER`
  *   thumbnails are emitted off-main-thread on settle/stop for `TabStills`.
+ * - Always keeps its last picture: a keyframe request re-encodes it as an IDR at
+ *   once. It reports `{ type: "picture", owed }` when it has no current picture to
+ *   give and when it delivered one; the `TabStream` escalates in between, and a
+ *   still it pushes is decoded here and becomes the picture, so viewers only ever
+ *   see H.264.
  */
 
 import {
@@ -72,6 +77,7 @@ type WorkerInbound =
       readonly epoch: number;
       readonly config: PageConfigPayload;
     }
+  | { readonly type: "still"; readonly jpeg: Uint8Array<ArrayBuffer> }
   | {
       readonly type: "stop";
     };
@@ -121,7 +127,11 @@ export class StreamEncoderWorker {
   #encoderFps = 0;
   #encoding = false;
   #lastEncodedTimestamp = 0;
+  /** The last picture; it shows the page as it is now unless a resize made it `#stale`. */
   #retainedFrame: VideoFrame | null = null;
+  #stale = false;
+  /** What this worker last told the TabStream; a session starts owing its first picture. */
+  #owed = true;
   #cadenceTimer: ReturnType<typeof setTimeout> | null = null;
   #refineTimer: ReturnType<typeof setTimeout> | null = null;
   #refineStep = 0;
@@ -131,9 +141,10 @@ export class StreamEncoderWorker {
   #watchdogTimer: ReturnType<typeof setInterval> | null = null;
   #reader: ReadableStreamDefaultReader<VideoFrame> | null = null;
   #closed = false;
-  #firstFrameNotified = false;
   #minFrameIntervalMs = 0;
   #lastSubmittedMs = -Infinity;
+  /** The frame rate the encoder page caps capture at; the page applies each change to its track. */
+  #captureFps: number;
 
   constructor(msg: Extract<WorkerInbound, { type: "start" }>) {
     this.#stream = msg.stream;
@@ -143,6 +154,7 @@ export class StreamEncoderWorker {
     this.#uplinkPort = msg.uplinkPort;
     this.#ratePlan = new MediaRatePlan(msg.maxFps, msg.maxBitrateBps);
     this.#minFrameIntervalMs = msg.maxFps > 0 ? 1000 / msg.maxFps : 0;
+    this.#captureFps = msg.maxFps;
 
     this.#uplinkPort.onmessage = (event) => this.#onHostRecord(event.data);
     this.#uplinkPort.onmessageerror = () => this.#fail("uplink-port-error");
@@ -178,37 +190,60 @@ export class StreamEncoderWorker {
   updateConfig(configSeq: number, config: PageConfigPayload): void {
     if (this.#closed || configSeq <= this.#hostConfigSeq) return;
     this.#hostConfigSeq = configSeq;
+    const previousConfig = this.#config;
+    const previous = captureSize(previousConfig);
     this.#config = config;
     this.#bumpLocalEpoch();
     if (this.#closed) return;
+    const expected = captureSize(config);
     const retained = this.#retainedFrame;
-    const expectedW = Math.round(
-      (config.crop?.width ?? config.viewportWidth) * config.deviceScaleFactor,
-    );
-    const expectedH = Math.round(
-      (config.crop?.height ?? config.viewportHeight) * config.deviceScaleFactor,
-    );
-    const retainedW = retained ? retained.displayWidth || retained.codedWidth : 0;
-    const retainedH = retained ? retained.displayHeight || retained.codedHeight : 0;
-    const retainedMatches =
-      retained !== null &&
-      Math.abs(retainedW - expectedW) <= 2 &&
-      Math.abs(retainedH - expectedH) <= 2;
-    if (!retainedMatches) {
-      // Do NOT stamp new viewport dimensions onto a stale pre-resize frame;
-      // wait for Chromium's fresh post-resize frame (nudged by TabCaptureHost).
-      this.#retainedFrame?.close();
-      this.#retainedFrame = null;
+    if (previousConfig.geometryRevision !== config.geometryRevision) {
+      // A new geometry revision (a navigation, a scale change) outdates the picture even at the
+      // same size: re-encoding it would show the previous document as the current one.
+      this.#stale = true;
+    } else if (previous.width !== expected.width || previous.height !== expected.height) {
+      // Chromium may already have delivered the post-resize frame before captureRevision settled.
+      this.#stale =
+        retained === null ||
+        Math.abs((retained.displayWidth || retained.codedWidth) - expected.width) > 2 ||
+        Math.abs((retained.displayHeight || retained.codedHeight) - expected.height) > 2;
+    }
+    if (this.#stale) {
+      // Never stamp the new geometry onto a pre-resize picture: the next real frame or a
+      // pushed still replaces it.
       this.#pending.clear();
       this.#clearRefineTimer();
       this.#clearCadenceTimer();
-    } else if (!this.#pending.hasPending) {
-      // Retained frame already matches the new capture dimensions (e.g. Chromium
-      // delivered the post-resize frame before captureRevision settled): re-encode
-      // immediately under the new epoch so static pages never stall with a stale CONFIG.
-      this.#queueRetainedFrame();
-      this.#tryEncodeNext();
     }
+    this.#keyframe();
+  }
+
+  /**
+   * Decodes a still of the page as it is now; it becomes the picture, sent as an IDR. A still
+   * shows the page at the config it arrived under, so one that a config change overtakes while it
+   * decodes is dropped rather than stamped with the new geometry.
+   */
+  async pushStill(jpeg: Uint8Array<ArrayBuffer>): Promise<void> {
+    const configSeq = this.#hostConfigSeq;
+    let frame: VideoFrame;
+    try {
+      const bitmap = await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }));
+      try {
+        frame = new VideoFrame(bitmap, { timestamp: Math.round(performance.now() * 1_000) });
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // The TabStream takes another.
+      return;
+    }
+    if (this.#closed || this.#hostConfigSeq !== configSeq) {
+      // The TabStream takes another.
+      frame.close();
+      return;
+    }
+    this.#needsKey = true;
+    this.#onSourceFrame(frame);
   }
 
   async stop(): Promise<void> {
@@ -277,6 +312,7 @@ export class StreamEncoderWorker {
       const clone = frame.clone();
       this.#retainedFrame?.close();
       this.#retainedFrame = clone;
+      this.#stale = false;
     } catch {
       // If clone fails, proceed with direct frame.
     }
@@ -587,11 +623,9 @@ export class StreamEncoderWorker {
     // transfers; post the Uint8Array directly so Blink serializes it inline over Mojo.
     this.#uplinkPort.postMessage(out);
 
-    if (!this.#firstFrameNotified) {
-      this.#firstFrameNotified = true;
-      if (typeof self !== "undefined" && typeof self.postMessage === "function") {
-        self.postMessage({ type: "first-frame", stream: this.#stream });
-      }
+    if (key && this.#owed) {
+      this.#owed = false;
+      this.#notify({ type: "picture", stream: this.#stream, owed: false });
     }
 
     // Drain any withheld newest raw frame immediately if credit allows.
@@ -636,12 +670,13 @@ export class StreamEncoderWorker {
             }),
           );
         }
-        if (this.#retainedFrame && !this.#pending.hasPending) {
-          this.#queueRetainedFrame();
-        }
-        this.#tryEncodeNext();
+        this.#keyframe();
       } else if (rec.type === MediaRecordType.RATE) {
         this.#ratePlan.setLimits(rec.maxFps || 60, rec.maxBitrateBps || null);
+        if (rec.maxFps > 0 && rec.maxFps !== this.#captureFps) {
+          this.#captureFps = rec.maxFps;
+          this.#notify({ type: "capture-rate", stream: this.#stream, maxFps: rec.maxFps });
+        }
         if (this.#encoderWidth > 0 && this.#encoderHeight > 0) {
           const plan = this.#ratePlan.plan(this.#encoderWidth, this.#encoderHeight);
           this.#minFrameIntervalMs = plan.fps > 0 ? 1000 / plan.fps : 0;
@@ -652,7 +687,7 @@ export class StreamEncoderWorker {
           const nextCap = clampLongSide(rec.maxLongSide);
           if (nextCap !== this.#maxLongSide) {
             this.#maxLongSide = nextCap;
-            if (this.#retainedFrame && !this.#pending.hasPending) {
+            if (this.#retainedFrame && !this.#stale && !this.#pending.hasPending) {
               this.#queueRetainedFrame();
               this.#tryEncodeNext(true);
             }
@@ -668,6 +703,22 @@ export class StreamEncoderWorker {
     } catch {
       // Ignore malformed host records.
     }
+  }
+
+  /** Re-encodes the kept picture as an IDR at once, or reports one owed when it is not current. */
+  #keyframe(): void {
+    if (!this.#retainedFrame || this.#stale) {
+      this.#owe();
+      return;
+    }
+    if (!this.#pending.hasPending) this.#queueRetainedFrame();
+    this.#tryEncodeNext();
+  }
+
+  #owe(): void {
+    if (this.#owed) return;
+    this.#owed = true;
+    this.#notify({ type: "picture", stream: this.#stream, owed: true });
   }
 
   #queueRetainedFrame(): void {
@@ -805,11 +856,24 @@ export class StreamEncoderWorker {
 
   #fail(reason: string): void {
     if (this.#closed) return;
-    if (typeof self !== "undefined" && typeof self.postMessage === "function") {
-      self.postMessage({ type: "fatal", stream: this.#stream, reason });
-    }
+    this.#notify({ type: "fatal", stream: this.#stream, reason });
     void this.stop();
   }
+
+  /** Tells the encoder page, which relays it to the TabStream. */
+  #notify(message: Record<string, unknown>): void {
+    if (typeof self !== "undefined" && typeof self.postMessage === "function") {
+      self.postMessage(message);
+    }
+  }
+}
+
+/** The raster a frame of this geometry has. */
+function captureSize(config: PageConfigPayload): { width: number; height: number } {
+  return {
+    width: Math.round((config.crop?.width ?? config.viewportWidth) * config.deviceScaleFactor),
+    height: Math.round((config.crop?.height ?? config.viewportHeight) * config.deviceScaleFactor),
+  };
 }
 
 function evenDimension(value: number): number {
@@ -838,6 +902,8 @@ if (isDedicatedWorker) {
       active = new StreamEncoderWorker(msg);
     } else if (msg.type === "update-config") {
       active?.updateConfig(msg.epoch, msg.config);
+    } else if (msg.type === "still") {
+      void active?.pushStill(msg.jpeg);
     } else if (msg.type === "stop") {
       const current = active;
       active = null;

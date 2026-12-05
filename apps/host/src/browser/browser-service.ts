@@ -1,17 +1,16 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { browserScriptHousekeepingMethod } from "../browser-use/browser-repl-messages.js";
 import { StandardCdpProfileLeases } from "./standard-cdp-profile-leases.js";
-import { BrowserVideoPacing } from "./browser-video-pacing.js";
-import { MediaCodec } from "@opensteer/media";
 import {
+  MediaHub,
   mediaCloseCodes,
   targetKeyOf,
-  type MediaHub,
+  type MediaHubOptions,
   type MediaStartProducerRequest,
   type MediaStopProducerRequest,
   type MediaViewerAuthorization,
 } from "../media/media-hub.js";
-import { TabStills, type TabPictureSource } from "./tab-stills.js";
+import { TabStills } from "./tab-stills.js";
 import {
   cdpCommandRefusal,
   connectionAutoAttachParameters,
@@ -79,7 +78,6 @@ import {
   BrowserRuntimeServerMessageSchema,
   type BrowserRuntimeServerMessage,
   type BrowserSessionState,
-  type BrowserVideoCodec,
 } from "@opensteer/protocol/browser";
 type BrowserAgentTabOpenInput = {
   identity: { kind: "guest"; computer?: RunnerId } | { kind: "profile"; profile: string };
@@ -163,7 +161,6 @@ import {
   type BrowserSessionCut,
 } from "@opensteer/database";
 import {
-  browserCaptureMaxTargets,
   BrowserClientMessageSchema,
   BrowserContextCandidateSchema,
   BrowserDialogSchema,
@@ -176,13 +173,11 @@ import {
   BrowserTabOpenRefusalDetailsSchema,
   browserViewerCloseCodes,
   createBrowserSessionId,
-  decodeBrowserFrameEnvelope,
   InitialPageReadySchema,
   previousReleaseEligibility,
   projectBrowserSessionOpener,
   staleBrowserTabInventoryReason,
   type AgentBrowserSessionSummary,
-  type BrowserBinaryFrameHeader,
   type BrowserClientMessage,
   type BrowserContextCandidate,
   type BrowserContextCandidateInput,
@@ -191,7 +186,6 @@ import {
   type BrowserPlacement,
   type BrowserPlacementSelector,
   type BrowserProfile,
-  type BrowserRasterDensity,
   type BrowserRuntimeActivity,
   type BrowserServerMessage,
   BrowserSessionIdSchema,
@@ -269,7 +263,6 @@ import { PasskeyService, type PasskeyViewer } from "./passkey-service.js";
 const olderBrowserDialogSchema = BrowserDialogSchema.omit({ id: true });
 
 const maxBrowserCommandBytes = 1_100_000;
-const maxBrowserFrameBytes = 8 * 1_024 * 1_024;
 const maxBrowserTextBytes = 1 * 1_024 * 1_024;
 /** Phone runtimes report their own engines; the shadow comparison is for desktop and standalone. */
 const phoneEngines = new Set(["wkwebview", "android-webview"]);
@@ -444,6 +437,24 @@ function browserCommandOutcomeUnknown(cause: "disconnected" | "unanswered"): Ope
   });
 }
 
+/** A viewer's message for a tab that closed, or was reopened, since it subscribed. */
+function browserTabClosedRefusal(): OpensteerError {
+  return new OpensteerError({
+    code: "not_found",
+    reason: "browser-tab-closed",
+    message: "This tab has closed or its viewer was replaced.",
+  });
+}
+
+/** A viewer's input written to the browser whose connection then failed: it may have run. */
+function browserViewerInputUnknown(): OpensteerError {
+  return new OpensteerError({
+    code: "conflict",
+    reason: "outcome-unknown",
+    message: "The browser may not have received that. Check the page before trying again.",
+  });
+}
+
 function browserActionFailure(reason: BrowserActionErrorCode, message: string): OpensteerError {
   return new OpensteerError({
     code: reason === "forbidden" ? "forbidden" : "conflict",
@@ -460,7 +471,7 @@ function browserActionFailure(reason: BrowserActionErrorCode, message: string): 
 const consumerMessageTypes: ReadonlySet<BrowserClientMessage["type"]> = new Set([
   "autofill.fill",
   "passwordSave.answer",
-  "cursor.query",
+  // Cursor hints are pushed by the page's engine; a viewer only resets its own.
   "cursor.reset",
   "input.command",
   "input.compose",
@@ -788,19 +799,12 @@ export interface BrowserRuntimeTarget {
   readonly surfaceState?: 1 | undefined;
   /** Shared pages, dialog IDs, view following and the attach ticket's initial size. */
   readonly sharedControl?: boolean;
-  /** The Runtime observes a target without starting a screencast. */
-  readonly targetControl?: boolean;
   readonly navigationVersion?: boolean;
   readonly navigationAttributionVersion?: boolean;
   readonly tabRestoreVersion?: boolean;
   readonly popupFollowVersion?: boolean;
   /** The Runtime reads the attach ticket's `actor` claim. */
   readonly actorClaim?: boolean;
-  readonly captureRegion?: boolean;
-  readonly rasterDemand?: boolean;
-  readonly streamBackpressure?: boolean;
-  readonly browserVideo?: boolean;
-  readonly mediaPlane?: boolean;
   readonly passkeys?: boolean;
   readonly editing?: 1 | 2 | undefined;
   readonly clipboard?: boolean | undefined;
@@ -1029,6 +1033,8 @@ interface BrowserServiceOptions {
   readonly pooledOnly?: boolean;
   /** New sessions' ids (a random one each by default); a search derives them from its seed. */
   readonly newSessionId?: () => BrowserSessionId;
+  /** How the service's media hub admits Runners' uplinks, and where it logs. */
+  readonly media?: Pick<MediaHubOptions, "verifyUplinkTicket" | "isUplinkCurrent" | "onLog">;
 }
 
 /**
@@ -1105,7 +1111,8 @@ export class BrowserService {
   readonly #onHistoryChanged: NonNullable<BrowserServiceOptions["onHistoryChanged"]>;
   readonly #workspaceTabs: TabStore | undefined;
   readonly #tabStills = new TabStills();
-  #mediaHub: MediaHub | undefined;
+  /** Every picture of this service's tabs reaches viewers through this hub (`/v1/media`). */
+  readonly media: MediaHub;
   readonly #onTabsChanged: NonNullable<BrowserServiceOptions["onTabsChanged"]>;
   /**
    * Pages whose saved URL is a destination their runtime has not committed yet (an intended
@@ -1324,6 +1331,14 @@ export class BrowserService {
   #operationTail = Promise.resolve();
 
   constructor(options: BrowserServiceOptions) {
+    this.media = new MediaHub({
+      ...options.media,
+      authorizeViewer: (input) => this.authorizeMediaViewer(input),
+      startProducer: (request) => this.startMediaStream(request),
+      stopProducer: (request) => this.stopMediaStream(request),
+      onPoster: ({ surfaceId, documentId, payload }) =>
+        this.keepTabPoster(surfaceId, documentId, payload),
+    });
     this.#pools = new Map(options.pools ?? []);
     this.#newSessionId = options.newSessionId ?? createBrowserSessionId;
     // A Home given a pool is a pooled computer, its coordinator here or not later (W11).
@@ -2086,18 +2101,19 @@ export class BrowserService {
         },
         readSessionState: () => this.#sessionState(sessionId),
         onPageChanged: () => this.#announcePresence(sessionId),
-        onTabPicture: (surfaceId, documentId, source) =>
-          this.#tabStills.keep(surfaceId, documentId, source),
+        onTabCapture: (surfaceId, documentId, base64) =>
+          this.#tabStills.keep(surfaceId, documentId, { kind: "capture", base64 }),
         onTabDocument: (surfaceId, documentId, state) => {
           this.#tabStills.settle(surfaceId, documentId);
-          this.#mediaHub?.setTargetDocument(sessionId, surfaceId, documentId);
-          if (state === "asleep") this.#mediaHub?.notifyTargetAsleep(sessionId, surfaceId);
-          else if (state === "live") this.#mediaHub?.notifyTargetAwake(sessionId, surfaceId);
-          else if (state === "removed") this.#mediaHub?.notifyTargetClosed(sessionId, surfaceId);
+          this.media.setTargetDocument(sessionId, surfaceId, documentId);
+          if (state === "asleep") this.media.notifyTargetAsleep(sessionId, surfaceId);
+          else if (state === "live") this.media.notifyTargetAwake(sessionId, surfaceId);
+          else if (state === "removed") this.media.notifyTargetClosed(sessionId, surfaceId);
         },
         onViewerInput: (userId, surfaceId) => {
-          this.#mediaHub?.markViewerInput(userId, sessionId, surfaceId);
+          this.media.markViewerInput(userId, sessionId, surfaceId);
         },
+        onTabDialog: (surfaceId, open) => this.media.notifyTargetDialog(sessionId, surfaceId, open),
         onTabsChanged: (structural) => {
           if (structural) void this.#flushTabDescriptors(sessionId).catch(this.#onError);
           else this.#queueTabDescriptors(sessionId);
@@ -2110,12 +2126,6 @@ export class BrowserService {
         surfaceState: target.surfaceState,
         sharedControl: target.sharedControl === true,
         navigation: target.navigationVersion === true,
-        targetControl: target.targetControl === true,
-        captureRegion: target.captureRegion === true,
-        rasterDemand: target.rasterDemand === true,
-        streamBackpressure: target.streamBackpressure === true,
-        browserVideo: target.browserVideo === true,
-        mediaPlane: target.mediaPlane === true,
         passkeys: false,
         passkeyOwnOrigins: this.#passkeyOwnOrigins,
         editing: target.editing,
@@ -2148,7 +2158,7 @@ export class BrowserService {
         onTerminal: () => {
           if (this.#brokers.get(sessionId) === broker) {
             this.#brokers.delete(sessionId);
-            this.#mediaHub?.notifySessionEnded(sessionId);
+            this.media.notifySessionEnded(sessionId);
             this.#dropSessionHolds(sessionId);
             this.#sessionProfiles.delete(sessionId);
           }
@@ -3851,7 +3861,7 @@ export class BrowserService {
           ...publicSession(record),
           navigationVersion: this.#brokers.get(record.id)?.navigationVersion,
           tabRestoreVersion: this.#brokers.get(record.id)?.tabRestoreVersion,
-          mediaPlaneVersion: this.#brokers.get(record.id)?.mediaPlaneVersion,
+          mediaPlaneVersion: 1,
           opener: projectBrowserSessionOpener(record.opener ?? null, {
             userId: ownerId,
             visibleThreadIds: visible,
@@ -3871,7 +3881,7 @@ export class BrowserService {
       ...publicSession(record),
       navigationVersion: this.#brokers.get(record.id)?.navigationVersion,
       tabRestoreVersion: this.#brokers.get(record.id)?.tabRestoreVersion,
-      mediaPlaneVersion: this.#brokers.get(record.id)?.mediaPlaneVersion,
+      mediaPlaneVersion: 1,
       opener: projectBrowserSessionOpener(record.opener ?? null, {
         userId: ownerId,
         visibleThreadIds: visible,
@@ -4574,11 +4584,13 @@ export class BrowserService {
   }
 
   /**
-   * A commit changed these catalog tabs: only the sessions that report or
-   * bound one of them read their cut again.
+   * A commit changed these catalog tabs (the Home's post-commit notice, the one place it learns
+   * of every tab close, reopen and rebinding): each broker reads its viewers' tab fence again,
+   * and only the sessions that report or bound one of them read their cut again.
    */
   shadowTabsChanged(tabIds: ReadonlySet<string>): void {
     if (tabIds.size === 0) return;
+    for (const broker of this.#brokers.values()) broker.tabsCommitted(tabIds);
     for (const [sessionId, shadow] of this.#shadows) {
       const surfaces = this.#brokers.get(sessionId)?.shadowFacts()?.surfaces;
       const prefix = `${sessionId}:`;
@@ -8955,7 +8967,6 @@ export class BrowserService {
       readonly editing?: 1 | 2 | undefined;
       readonly basicInput?: 1 | undefined;
       readonly surfaceState?: 1 | undefined;
-      readonly video?: readonly BrowserVideoCodec[] | undefined;
       /**
        * Whether the login that opened the socket is still signed in. Read once,
        * after this peer can be reached by `closeAuthSession`, so a login ended
@@ -9041,7 +9052,6 @@ export class BrowserService {
           basicInput: options.basicInput,
           surfaceState: options.surfaceState,
           autofill: options.autofill,
-          video: options.video,
         },
       );
       if (pooledViewer && !detached) {
@@ -9075,13 +9085,9 @@ export class BrowserService {
     return promise;
   }
 
-  setMediaHub(hub: MediaHub): void {
-    this.#mediaHub = hub;
-  }
-
   keepTabPoster(surfaceId: string, documentId: string | null, payload: Uint8Array): void {
     if (!documentId) return;
-    this.#tabStills.keep(surfaceId, documentId, { kind: "frame", data: payload });
+    this.#tabStills.keep(surfaceId, documentId, { kind: "poster", data: payload });
   }
 
   async authorizeMediaViewer(input: {
@@ -9188,13 +9194,6 @@ export class BrowserService {
       if (!info.exists) {
         return { allowed: false, code: mediaCloseCodes.ended, reason: "Tab not found" };
       }
-      if (!info.mediaPlane) {
-        return {
-          allowed: false,
-          code: mediaCloseCodes.ended,
-          reason: "media-plane-unsupported",
-        };
-      }
       const onDetached =
         pooledViewer && !input.reauthorize
           ? this.#pool(persisted.runnerId)?.gate.viewing()
@@ -9204,7 +9203,6 @@ export class BrowserService {
         targetKey: targetKeyOf(parsedSession.data, parsedSurface.data),
         producerId: persisted.runnerId,
         state: info.asleep ? "asleep" : "starting",
-        codecHint: info.videoCapable ? MediaCodec.H264_ANNEX_B : MediaCodec.JPEG,
         documentId: info.documentId,
         ...(onDetached ? { onDetached } : {}),
       };
@@ -9253,7 +9251,7 @@ export class BrowserService {
       peer.close(browserViewerCloseCodes.loginEnded, "Browser login ended");
     }
     this.#authConsumers.delete(sessionId);
-    this.#mediaHub?.closeAuthSession(sessionId);
+    this.media.closeAuthSession(sessionId);
   }
 
   stop(ownerId: UserId, sessionId: BrowserSessionId): Promise<void> {
@@ -9411,7 +9409,7 @@ export class BrowserService {
     if (!broker) return;
     this.#endPersonUse(broker.groupId);
     this.#brokers.delete(sessionId);
-    this.#mediaHub?.notifySessionEnded(sessionId);
+    this.media.notifySessionEnded(sessionId);
     this.#taskPageOpens.delete(sessionId);
     this.#dropSessionHolds(sessionId);
     void broker.stop().then(
@@ -9427,6 +9425,7 @@ export class BrowserService {
     if (this.#closePromise) return this.#closePromise;
     this.#closed = true;
     this.#closing.abort(unavailable("The Host browser service is shutting down."));
+    this.media.close();
     this.standardCdpTickets.revokePooled(() => true);
     this.#onTabsChanged();
     this.#authorityGeneration++;
@@ -9966,19 +9965,20 @@ export class BrowserService {
               : {}),
             readSessionState: () => this.#sessionState(sessionId),
             onPageChanged: () => this.#announcePresence(sessionId),
-            onTabPicture: (surfaceId, documentId, source) =>
-              this.#tabStills.keep(surfaceId, documentId, source),
+            onTabCapture: (surfaceId, documentId, base64) =>
+              this.#tabStills.keep(surfaceId, documentId, { kind: "capture", base64 }),
             onTabDocument: (surfaceId, documentId, state) => {
               this.#tabStills.settle(surfaceId, documentId);
-              this.#mediaHub?.setTargetDocument(sessionId, surfaceId, documentId);
-              if (state === "asleep") this.#mediaHub?.notifyTargetAsleep(sessionId, surfaceId);
-              else if (state === "live") this.#mediaHub?.notifyTargetAwake(sessionId, surfaceId);
-              else if (state === "removed")
-                this.#mediaHub?.notifyTargetClosed(sessionId, surfaceId);
+              this.media.setTargetDocument(sessionId, surfaceId, documentId);
+              if (state === "asleep") this.media.notifyTargetAsleep(sessionId, surfaceId);
+              else if (state === "live") this.media.notifyTargetAwake(sessionId, surfaceId);
+              else if (state === "removed") this.media.notifyTargetClosed(sessionId, surfaceId);
             },
             onViewerInput: (userId, surfaceId) => {
-              this.#mediaHub?.markViewerInput(userId, sessionId, surfaceId);
+              this.media.markViewerInput(userId, sessionId, surfaceId);
             },
+            onTabDialog: (surfaceId, open) =>
+              this.media.notifyTargetDialog(sessionId, surfaceId, open),
             ...(this.#workspaceTabs
               ? {
                   personTabGeneration: async (surfaceId: BrowserSurfaceId) => {
@@ -10004,12 +10004,6 @@ export class BrowserService {
             surfaceState: target.surfaceState,
             sharedControl: target.sharedControl === true,
             navigation: target.navigationVersion === true,
-            targetControl: target.targetControl === true,
-            captureRegion: target.captureRegion === true,
-            rasterDemand: target.rasterDemand === true,
-            streamBackpressure: target.streamBackpressure === true,
-            browserVideo: target.browserVideo === true,
-            mediaPlane: target.mediaPlane === true,
             passkeys: target.passkeys === true && this.#passkeys,
             passkeyOwnOrigins: this.#passkeyOwnOrigins,
             editing: target.editing,
@@ -10092,7 +10086,7 @@ export class BrowserService {
               this.#forgetActing(sessionId);
               this.#announcePresence(sessionId);
               this.#brokers.delete(sessionId);
-              this.#mediaHub?.notifySessionEnded(sessionId);
+              this.media.notifySessionEnded(sessionId);
               this.#taskPageOpens.delete(sessionId);
               this.#shadows.get(sessionId)?.stop();
               this.#shadows.delete(sessionId);
@@ -10142,7 +10136,7 @@ export class BrowserService {
           return { session, wasExisting: false };
         } catch (error) {
           this.#brokers.delete(sessionId);
-          this.#mediaHub?.notifySessionEnded(sessionId);
+          this.media.notifySessionEnded(sessionId);
           this.#taskPageOpens.delete(sessionId);
           this.#dropSessionHolds(sessionId);
           await broker.abort(`The session failed during ${stage}.`).catch(() => undefined);
@@ -11344,8 +11338,8 @@ interface HostedBrowserBrokerOptions {
   readonly personTabGeneration?: (surfaceId: BrowserSurfaceId) => Promise<number | null>;
   readonly onTabsChanged: (structural?: boolean) => void;
   readonly onRecordsChanged: (ids: readonly string[]) => void;
-  /** A picture of a tab's document this broker carried for a viewer or an agent. */
-  readonly onTabPicture?: (surfaceId: string, documentId: string, source: TabPictureSource) => void;
+  /** The whole viewport an agent just looked at, base64 as it came: the tab's picture for stills. */
+  readonly onTabCapture?: (surfaceId: string, documentId: string, base64: string) => void;
   /** The document a tab shows now, or null once it is closed, for whoever keeps its picture. */
   readonly onTabDocument?: (
     surfaceId: string,
@@ -11353,6 +11347,8 @@ interface HostedBrowserBrokerOptions {
     state?: "live" | "asleep" | "removed",
   ) => void;
   readonly onViewerInput?: (userId: UserId, surfaceId: string) => void;
+  /** A JavaScript dialog opened or closed on a tab, for whoever owes its picture. */
+  readonly onTabDialog?: (surfaceId: string, open: boolean) => void;
   readonly onActivity: (activity: BrowserRuntimeActivity) => void;
   /** The active page's title or site changed; called at most once per `pageNoticeDelayMs`. */
   readonly onPageChanged: () => void;
@@ -11361,12 +11357,6 @@ interface HostedBrowserBrokerOptions {
   readonly basicInput?: 1 | undefined;
   readonly surfaceState?: 1 | undefined;
   readonly sharedControl: boolean;
-  readonly targetControl: boolean;
-  readonly captureRegion: boolean;
-  readonly rasterDemand: boolean;
-  readonly streamBackpressure?: boolean;
-  readonly browserVideo?: boolean;
-  readonly mediaPlane?: boolean;
   readonly editing: 1 | 2 | undefined;
   readonly passkeys: boolean;
   readonly passkeyOwnOrigins: () => readonly string[];
@@ -11517,9 +11507,6 @@ export class HostedBrowserBroker {
   get tabRestoreVersion(): 1 | undefined {
     return this.#restoreTabs ? 1 : undefined;
   }
-  get mediaPlaneVersion(): 1 | undefined {
-    return this.mediaPlane ? 1 : undefined;
-  }
   get hasTabChanges(): boolean {
     return (
       this.#dirtyTabs.size > 0 ||
@@ -11545,35 +11532,12 @@ export class HostedBrowserBroker {
   readonly #onTabsChanged: (structural?: boolean) => void;
   readonly #onRecordsChanged: (ids: readonly string[]) => void;
   readonly #onActivity: (activity: BrowserRuntimeActivity) => void;
-  readonly #runtimeTargets = new Map<string, "control" | "jpeg" | "h264">();
-  readonly #runtimeRaster = new Map<
-    string,
-    {
-      density: BrowserRasterDensity;
-      wanted: BrowserRasterDensity;
-      lowerAt: number;
-      timer: NodeJS.Timeout | null;
-      maxBitrateBps?: number;
-      maxFps?: number;
-    }
-  >();
-  readonly #videoIngress = new Map<
-    string,
-    { generation: number; lastSeq: number; awaitingKey: boolean }
-  >();
-  readonly #lastKeyframeAt = new Map<string, number>();
-  readonly #keyframeTimers = new Map<string, NodeJS.Timeout>();
-  readonly #latestFrames = new Map<
-    string,
-    { frame: Buffer; header: BrowserBinaryFrameHeader; documentId: string }
-  >();
-  readonly #frameIds = new Map<string, number>();
-  readonly #lastJpegFrameIds = new Map<string, number>();
-  readonly #consumedFrameIds = new Map<string, number>();
-  readonly #lastFrameBytes = new Map<string, number>();
+  /** The surfaces the runtime was told some viewer follows. */
+  readonly #runtimeTargets = new Set<string>();
   readonly #onPageChanged: () => void;
-  readonly #onTabPicture: HostedBrowserBrokerOptions["onTabPicture"];
+  readonly #onTabCapture: HostedBrowserBrokerOptions["onTabCapture"];
   readonly #onTabDocument: HostedBrowserBrokerOptions["onTabDocument"];
+  readonly #onTabDialog: HostedBrowserBrokerOptions["onTabDialog"];
   readonly #onViewerInput: HostedBrowserBrokerOptions["onViewerInput"];
   #pageNoticeTimer: NodeJS.Timeout | null = null;
   readonly #cdpListeners = new Set<
@@ -11628,7 +11592,8 @@ export class HostedBrowserBroker {
    */
   readonly #pendingStateImports = new Map<string, PendingStateImport>();
   #scriptCleanup = 0;
-  #commandTail = Promise.resolve();
+  /** The lane of the Host's own commands and every agent's (`#sendCommand`). */
+  readonly #hostCommands = { tail: Promise.resolve() };
   #runtimeFrameTail = Promise.resolve();
   #stateImportTail = Promise.resolve();
   #streamReconcileTail = Promise.resolve();
@@ -11655,12 +11620,6 @@ export class HostedBrowserBroker {
   readonly basicInput?: 1 | undefined;
   readonly surfaceState?: 1 | undefined;
   readonly sharedControl: boolean;
-  readonly targetControl: boolean;
-  readonly captureRegion: boolean;
-  readonly rasterDemand: boolean;
-  readonly streamBackpressure: boolean;
-  readonly browserVideo: boolean;
-  readonly mediaPlane: boolean;
   readonly editing: 1 | 2 | undefined;
   readonly passkeys: boolean;
   readonly passkeyOwnOrigins: () => readonly string[];
@@ -11714,7 +11673,7 @@ export class HostedBrowserBroker {
               userId: outlet.userId,
               fullControl: outlet.mode === "control",
               mode: outlet.passkeys,
-              surfaceId: outlet.subscription === null ? null : outlet.surfaceId,
+              surfaceId: !outlet.subscribed ? null : outlet.surfaceId,
               live: outlet.peer.isOpen(),
               authorized: outlet.authorized,
               send: (message) => {
@@ -11732,20 +11691,15 @@ export class HostedBrowserBroker {
     this.#onRecordsChanged = options.onRecordsChanged;
     this.#onActivity = options.onActivity;
     this.#onPageChanged = options.onPageChanged;
-    this.#onTabPicture = options.onTabPicture;
+    this.#onTabCapture = options.onTabCapture;
     this.#onTabDocument = options.onTabDocument;
+    this.#onTabDialog = options.onTabDialog;
     this.#onViewerInput = options.onViewerInput;
     this.cdpBoundary = options.cdpBoundary;
     this.agentActions = options.agentActions;
     this.basicInput = options.basicInput;
     this.surfaceState = options.surfaceState;
     this.sharedControl = options.sharedControl;
-    this.targetControl = options.targetControl;
-    this.captureRegion = options.captureRegion;
-    this.rasterDemand = options.rasterDemand;
-    this.streamBackpressure = options.streamBackpressure === true;
-    this.browserVideo = options.browserVideo === true;
-    this.mediaPlane = options.mediaPlane === true;
     this.editing = options.editing;
     this.clipboard = options.clipboard;
     this.computer = options.computer;
@@ -11771,7 +11725,119 @@ export class HostedBrowserBroker {
     this.#readyPromise.catch(() => undefined);
   }
 
+  /**
+   * The catalog's word on each tab a viewer here follows: its generation while it is this
+   * session's open page, or null. Read once, at a viewer's subscribe or first message, and kept
+   * until a commit changes that tab (`tabsCommitted`): a viewer's input never reads the database.
+   * A read under way when a commit lands is never kept, so nothing after the commit uses it.
+   */
+  readonly #tabFences = new Map<
+    string,
+    { value: number | null | undefined; read: Promise<number | null> | null; epoch: number }
+  >();
+
+  /**
+   * Cancels a viewer's input when it stops showing its tab: after what it already sent (its own
+   * lane), and its generation advances so nothing older is applied.
+   */
+  #cancelViewerInput(outlet: BrowserConsumerOutlet): void {
+    void this.#sendCommand(
+      {
+        type: "input.cancel",
+        producerId: outlet.clipboardToken,
+        inputGeneration: outlet.inputGeneration++,
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      outlet.commands,
+    ).catch(() => undefined);
+  }
+
+  /** Control viewers that ended while the runtime was away, by their producer: their releases. */
+  readonly #pendingReleases = new Map<string, number>();
+
+  /** Releases an ended control viewer's held keys and buttons now, or once the runtime is back. */
+  #releaseViewer(producerId: string, inputGeneration: number, lane: { tail: Promise<void> }): void {
+    const remember = () => {
+      if (this.#settled) return;
+      if (this.#pendingReleases.size >= 64)
+        this.#pendingReleases.delete(this.#pendingReleases.keys().next().value!);
+      this.#pendingReleases.set(producerId, inputGeneration);
+    };
+    if (!this.#runtimeReady) {
+      remember();
+      return;
+    }
+    void this.#sendCommand(
+      {
+        type: "input.cancel",
+        producerId,
+        inputGeneration,
+        ...(this.#snapshot?.personFillVersion === 2 ? { ended: true as const } : {}),
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      lane,
+    ).catch(remember);
+  }
+
+  #flushPendingReleases(): void {
+    const releases = [...this.#pendingReleases];
+    this.#pendingReleases.clear();
+    for (const [producerId, inputGeneration] of releases)
+      this.#releaseViewer(producerId, inputGeneration, this.#hostCommands);
+  }
+
+  /** A commit changed these catalog tabs: what this broker knew of them is read again. */
+  tabsCommitted(tabIds: ReadonlySet<string>): void {
+    for (const id of tabIds) {
+      const fence = this.#tabFences.get(id);
+      if (!fence) continue;
+      fence.epoch++;
+      fence.value = undefined;
+      fence.read = null;
+    }
+  }
+
+  /** The tab's generation as the catalog has it now: at once while no commit has changed it. */
+  #tabGeneration(surfaceId: string): number | null | Promise<number | null> {
+    let fence = this.#tabFences.get(surfaceId);
+    if (!fence) {
+      // Forgetting one only costs a read: a session's viewers follow far fewer tabs.
+      if (this.#tabFences.size >= 512) this.#tabFences.delete(this.#tabFences.keys().next().value!);
+      fence = { value: undefined, read: null, epoch: 0 };
+      this.#tabFences.set(surfaceId, fence);
+    }
+    if (fence.value !== undefined) return fence.value;
+    if (fence.read) return fence.read;
+    const current = fence;
+    const epoch = current.epoch;
+    const read = this.#personTabGeneration!(BrowserSurfaceIdSchema.parse(surfaceId)).then(
+      (value) => {
+        if (current.epoch === epoch) {
+          current.value = value;
+          current.read = null;
+        }
+        return value;
+      },
+      (error: unknown) => {
+        if (current.epoch === epoch) current.read = null;
+        throw error;
+      },
+    );
+    current.read = read;
+    return read;
+  }
+
   removePersonTab(surfaceId: BrowserSurfaceId, generation?: number): void {
+    // The close is committed: whatever this broker knew of the tab is read again.
+    this.tabsCommitted(new Set([surfaceId]));
     const newerViewer =
       generation !== undefined &&
       [...this.#consumers.values()].some(
@@ -11816,8 +11882,7 @@ export class HostedBrowserBroker {
     for (const [id, row] of this.#tabs.rows) surfaces.set(id, row.state ?? "live");
     const viewing = new Set<string>();
     for (const outlet of this.#consumers.values()) {
-      const id =
-        outlet.subscription === null ? null : (outlet.surfaceId ?? this.#tabs.meta?.activeId);
+      const id = !outlet.subscribed ? null : (outlet.surfaceId ?? this.#tabs.meta?.activeId);
       if (id) viewing.add(id);
     }
     return {
@@ -11890,7 +11955,7 @@ export class HostedBrowserBroker {
     for (const id of this.#passkeys?.pendingSurfaceIds ?? [])
       pinned.add(BrowserSurfaceIdSchema.parse(id));
     for (const outlet of this.#consumers.values()) {
-      if (outlet.subscription === null) continue;
+      if (!outlet.subscribed) continue;
       const id = outlet.surfaceId ?? this.#tabs.meta?.activeId;
       if (id && this.#tabs.rows.has(id))
         (outlet.mode === "control" ? viewed : pinned).add(BrowserSurfaceIdSchema.parse(id));
@@ -12092,6 +12157,14 @@ export class HostedBrowserBroker {
       : undefined;
   }
 
+  /** The dialog a tab shows now, or none; whoever owes its picture hears when that changes. */
+  #setDialog(surfaceId: string, dialog: BrowserDialog | null): void {
+    const was = this.#dialogs.has(surfaceId);
+    if (dialog) this.#dialogs.set(surfaceId, dialog);
+    else this.#dialogs.delete(surfaceId);
+    if (was !== (dialog !== null)) this.#onTabDialog?.(surfaceId, dialog !== null);
+  }
+
   #noticePage(): void {
     if (this.#pageNoticeTimer !== null) return;
     this.#pageNoticeTimer = setTimeout(() => {
@@ -12115,7 +12188,6 @@ export class HostedBrowserBroker {
       readonly basicInput?: 1 | undefined;
       readonly surfaceState?: 1 | undefined;
       readonly autofill?: PersonFillVersion | undefined;
-      readonly video?: readonly BrowserVideoCodec[] | undefined;
     } = {},
   ): Promise<BrowserConsumerAttachment> {
     if (this.#settled) throw new OpensteerError({ code: "conflict", message: "Browser closed." });
@@ -12141,51 +12213,23 @@ export class HostedBrowserBroker {
       if (outlet.targetEpoch !== epoch) return true;
       return current === tabGeneration;
     };
-    outlet = new BrowserConsumerOutlet(
-      peer,
-      mode,
-      visible,
-      () => {
-        onClose();
-        const wasSubscribed = outlet.subscription !== null;
-        const previousSurfaceId = outlet.surfaceId;
-        this.#consumers.delete(peer.id);
-        this.refreshSessionState();
-        this.#passkeys?.refresh();
-        if (
-          outlet.mode === "control" &&
-          this.#runtimeReady &&
-          this.#snapshot?.inputLanesVersion === 1
-        )
-          void this.#sendCommand({
-            type: "input.cancel",
-            producerId: outlet.clipboardToken,
-            inputGeneration: outlet.inputGeneration,
-            ...(this.#snapshot.personFillVersion === 2 ? { ended: true as const } : {}),
-          }).catch(() => undefined);
-        if (wasSubscribed) {
-          this.#maybeSendConsumed(previousSurfaceId);
-          void this.#reconcileStreaming().catch(() => undefined);
-        }
-      },
-      () => this.#maybeSendConsumed(outlet.surfaceId),
-      {
-        onVideoKeyframe: (_reason) => {
-          const surfaceId = outlet.surfaceId;
-          if (!surfaceId || this.#runtimeTargets.get(surfaceId) !== "h264") return;
-          this.#requestRuntimeKeyframe(surfaceId);
-        },
-        onVideoBudgetChanged: () => {
-          void this.#reconcileStreaming().catch(() => undefined);
-        },
-      },
-    );
+    outlet = new BrowserConsumerOutlet(peer, mode, visible, () => {
+      onClose();
+      const wasSubscribed = outlet.surfaceId !== null;
+      this.#consumers.delete(peer.id);
+      this.refreshSessionState();
+      this.#passkeys?.refresh();
+      // Every end of a control socket (a close, an error, a half-open one liveness ended)
+      // releases what it held: its keys and buttons go up in the page. A runtime that is away
+      // gets the release once it is back.
+      if (outlet.mode === "control")
+        this.#releaseViewer(outlet.clipboardToken, outlet.inputGeneration, outlet.commands);
+      if (wasSubscribed) void this.#reconcileStreaming().catch(() => undefined);
+    });
     outlet.userId = userId;
     outlet.passkeys = this.passkeys ? passkeys : undefined;
     outlet.popups = popups && mode === "control";
     outlet.autofill = mode === "control" ? (negotiation.autofill ?? 0) : 0;
-    outlet.videoCapabilities =
-      this.browserVideo && negotiation.video?.includes("h264") ? ["h264"] : [];
     outlet.authorized = async () => (await visible()) && (await signedIn());
     this.#consumers.set(peer.id, outlet);
     try {
@@ -12218,7 +12262,6 @@ export class HostedBrowserBroker {
               basicInput: outlet.basicInput,
               surfaceState: outlet.surfaceState,
               autofill: outlet.autofill,
-              ...(outlet.videoCapabilities.length > 0 ? { video: outlet.videoCapabilities } : {}),
             },
           ),
         ),
@@ -12239,25 +12282,13 @@ export class HostedBrowserBroker {
     readonly exists: boolean;
     readonly asleep: boolean;
     readonly documentId: string | null;
-    readonly videoCapable: boolean;
-    readonly mediaPlane: boolean;
   } {
     const row = this.#tabs.rows.get(surfaceId);
-    if (!row) {
-      return {
-        exists: false,
-        asleep: false,
-        documentId: null,
-        videoCapable: this.browserVideo,
-        mediaPlane: this.mediaPlane,
-      };
-    }
+    if (!row) return { exists: false, asleep: false, documentId: null };
     return {
       exists: true,
       asleep: row.state === "suspended",
       documentId: row.documentId ?? null,
-      videoCapable: this.browserVideo,
-      mediaPlane: this.mediaPlane,
     };
   }
 
@@ -12579,16 +12610,7 @@ export class HostedBrowserBroker {
     this.#lastSessionState = undefined;
     ++this.#runtimeConnectionGeneration;
     this.#snapshot = null;
-    this.#dialogs.clear();
-    this.#latestFrames.clear();
-    this.#frameIds.clear();
-    this.#lastJpegFrameIds.clear();
-    this.#consumedFrameIds.clear();
-    this.#lastFrameBytes.clear();
-    this.#videoIngress.clear();
-    this.#lastKeyframeAt.clear();
-    for (const timer of this.#keyframeTimers.values()) clearTimeout(timer);
-    this.#keyframeTimers.clear();
+    for (const surfaceId of Array.from(this.#dialogs.keys())) this.#setDialog(surfaceId, null);
     this.#editingContexts.clear();
     for (const listener of this.#cdpTerminalListeners) {
       try {
@@ -12617,8 +12639,6 @@ export class HostedBrowserBroker {
     this.#pendingStateImports.clear();
     await this.#streamReconcileTail;
     this.#runtimeTargets.clear();
-    for (const raster of this.#runtimeRaster.values()) if (raster.timer) clearTimeout(raster.timer);
-    this.#runtimeRaster.clear();
   }
 
   async stop(): Promise<void> {
@@ -12855,105 +12875,9 @@ export class HostedBrowserBroker {
 
   async #handleRuntimeFrame(raw: RawData, isBinary: boolean): Promise<boolean> {
     if (this.#settled || this.#protocolFailed) return false;
+    // Pictures travel only over the media link: this channel carries JSON.
+    if (isBinary) throw new Error("Browser Runtime sent a binary frame.");
     const frame = rawDataBuffer(raw);
-    if (isBinary) {
-      if (frame.byteLength > maxBrowserFrameBytes + 20_000) {
-        throw new Error("Browser Runtime sent an oversized binary frame.");
-      }
-      if (!this.#runtimeReady) {
-        throw new Error("Browser Runtime sent a frame before the session was ready.");
-      }
-      const decoded = decodeBrowserFrameEnvelope(frame, maxBrowserFrameBytes);
-      if (decoded.header.watchToken) {
-        throw new Error("Browser Runtime sent a Host-only Watch token.");
-      }
-      const targetSurface = this.#tabs.rows.get(decoded.header.surfaceId);
-      if (!targetSurface) return false;
-      const isH264 = decoded.header.encoding === "h264";
-      if (decoded.header.frameId <= (this.#frameIds.get(decoded.header.surfaceId) ?? -1)) {
-        if (!isH264) this.#sendConsumed(decoded.header.surfaceId, decoded.header.frameId);
-        return false;
-      }
-      if (decoded.header.geometryRevision !== targetSurface.geometryRevision) {
-        if (isH264) this.#requestRuntimeKeyframe(decoded.header.surfaceId);
-        else this.#sendConsumed(decoded.header.surfaceId, decoded.header.frameId);
-        return false;
-      }
-      if (
-        ![...this.#consumers.values()].some(
-          (consumer) =>
-            consumer.subscription === "frames" && consumer.surfaceId === decoded.header.surfaceId,
-        )
-      )
-        return false;
-      if (isH264) {
-        const state = this.#videoIngress.get(decoded.header.surfaceId) ?? {
-          generation: 0,
-          lastSeq: 0,
-          awaitingKey: true,
-        };
-        const gen = decoded.header.generation!;
-        const seq = decoded.header.seq!;
-        const key = decoded.header.key!;
-        let accepted = false;
-        if (gen > state.generation) {
-          if (key && seq === 1) {
-            state.generation = gen;
-            state.lastSeq = 1;
-            state.awaitingKey = false;
-            accepted = true;
-          }
-        } else if (gen === state.generation && !state.awaitingKey && seq === state.lastSeq + 1) {
-          state.lastSeq = seq;
-          accepted = true;
-        }
-        this.#videoIngress.set(decoded.header.surfaceId, state);
-        if (!accepted) {
-          state.awaitingKey = true;
-          this.#requestRuntimeKeyframe(decoded.header.surfaceId);
-          return false;
-        }
-        if (key) {
-          // A fresh IDR just arrived: cancel any trailing coalesce timer so earlier gaps
-          // or joins do not trigger a redundant second IDR 500 ms later.
-          const pendingTimer = this.#keyframeTimers.get(decoded.header.surfaceId);
-          if (pendingTimer) {
-            clearTimeout(pendingTimer);
-            this.#keyframeTimers.delete(decoded.header.surfaceId);
-          }
-        }
-      }
-      this.#frameIds.set(decoded.header.surfaceId, decoded.header.frameId);
-      if (!isH264) {
-        this.#lastJpegFrameIds.set(decoded.header.surfaceId, decoded.header.frameId);
-        this.#lastFrameBytes.set(decoded.header.surfaceId, frame.byteLength);
-        this.#latestFrames.delete(decoded.header.surfaceId);
-        this.#latestFrames.set(decoded.header.surfaceId, {
-          frame,
-          header: decoded.header,
-          documentId: targetSurface.documentId,
-        });
-        let retainedBytes = [...this.#latestFrames.values()].reduce(
-          (sum, entry) => sum + entry.frame.byteLength,
-          0,
-        );
-        for (const [id, entry] of this.#latestFrames) {
-          if (retainedBytes <= 32 * 1024 * 1024) break;
-          this.#latestFrames.delete(id);
-          retainedBytes -= entry.frame.byteLength;
-        }
-        this.#onTabPicture?.(decoded.header.surfaceId, targetSurface.documentId, {
-          data: decoded.data,
-          kind: "frame",
-        });
-      }
-      for (const consumer of this.#consumers.values()) {
-        if (consumer.subscription === "frames" && consumer.surfaceId === decoded.header.surfaceId)
-          consumer.sendFrame(frame, decoded.header);
-      }
-      if (!isH264) this.#maybeSendConsumed(decoded.header.surfaceId);
-      return false;
-    }
     if (frame.byteLength > maxBrowserTextBytes) {
       throw new Error("Browser Runtime sent an oversized text frame.");
     }
@@ -13035,10 +12959,7 @@ export class HostedBrowserBroker {
         ) {
           const documentId = this.#tabs.rows.get(pending.surfaceId)?.documentId;
           if (documentId !== undefined)
-            this.#onTabPicture?.(pending.surfaceId, documentId, {
-              base64: message.result.data,
-              kind: "capture",
-            });
+            this.#onTabCapture?.(pending.surfaceId, documentId, message.result.data);
         }
         pending.resolve(message.result);
       }
@@ -13113,7 +13034,7 @@ export class HostedBrowserBroker {
       )
         throw new Error("Browser basic input or surface state was not negotiated.");
       this.#snapshot = message;
-      if (message.dialog) this.#dialogs.set(message.dialog.surfaceId, message.dialog);
+      if (message.dialog) this.#setDialog(message.dialog.surfaceId, message.dialog);
       return false;
     }
     if (message.type === "browser.tabs") {
@@ -13191,7 +13112,7 @@ export class HostedBrowserBroker {
         this.#pendingPersonUse.delete(tabId);
         this.#passkeys?.documentChanged(tabId);
         this.#editingContexts.delete(tabId);
-        this.#dialogs.delete(tabId);
+        this.#setDialog(tabId, null);
         this.#tabStateRevision++;
         if (this.#restoreTabs && stream.op === "change") {
           this.#dirtyTabs.delete(id);
@@ -13236,6 +13157,7 @@ export class HostedBrowserBroker {
           // (including on re-attach after a Runner restart) and flush any deferred
           // refreshSessionState() timer scheduled by #onState("ready").
           await this.#flushSessionState({ propagateError: true });
+          this.#flushPendingReleases();
           const reconnectReady = this.#reconnectReady;
           this.#reconnectReady = null;
           reconnectReady?.resolve();
@@ -13249,14 +13171,6 @@ export class HostedBrowserBroker {
       if (previousPage?.title !== page?.title || previousPage?.url !== page?.url)
         this.#noticePage();
       void this.#reconcileStreaming().catch(() => undefined);
-      for (const [id, frame] of this.#latestFrames)
-        if (
-          this.#tabs.rows.get(id)?.geometryRevision !== frame.header.geometryRevision ||
-          this.#tabs.rows.get(id)?.documentId !== frame.documentId
-        ) {
-          this.#latestFrames.delete(id);
-          this.#frameIds.delete(id);
-        }
       if (this.#onTabDocument) {
         for (const id of changes.updated) {
           const row = this.#tabs.rows.get(id);
@@ -13271,11 +13185,9 @@ export class HostedBrowserBroker {
         }
       }
       const changedIds = new Set([...changes.added, ...changes.updated, ...changes.removed]);
-      for (const consumer of this.#consumers.values()) {
-        consumer.dropPendingOutside(consumer.surfaceId);
+      for (const consumer of this.#consumers.values())
         if (consumer.surfaceId && changedIds.has(consumer.surfaceId))
           this.#sendViewerSurface(consumer);
-      }
       if (
         !becameReady &&
         (previousActive !== active ||
@@ -13289,8 +13201,7 @@ export class HostedBrowserBroker {
       assertBrowserDialogSurface(message.dialog, this.#surfaces);
       const dialogSurface = message.dialog?.surfaceId ?? message.surfaceId;
       if (dialogSurface) {
-        if (message.dialog) this.#dialogs.set(dialogSurface, message.dialog);
-        else this.#dialogs.delete(dialogSurface);
+        this.#setDialog(dialogSurface, message.dialog);
       }
       if (
         !message.surfaceId ||
@@ -13304,7 +13215,6 @@ export class HostedBrowserBroker {
       if (message.state === "closed") this.#runtimeEnded = true;
       if (message.state === "closing") {
         this.#runtimeReady = false;
-        this.#latestFrames.clear();
         // A pooled session the runtime ends on its own, not on a Stop, is not the person's
         // closing: its row stays as it is, and its end is a loss with its note.
         if (!this.#poolAdmission || this.#stopping) await this.#onState("closing");
@@ -13367,7 +13277,7 @@ export class HostedBrowserBroker {
       ) {
         consumer.clipboardOperations.delete(message.operationId);
         if (consumer.failedClipboardOperations.delete(message.operationId)) continue;
-        if (consumer.subscription === null || message.surfaceId !== consumer.surfaceId) {
+        if (!consumer.subscribed || message.surfaceId !== consumer.surfaceId) {
           if (consumer.retiredClipboardOperations.size >= 64) {
             const oldest = consumer.retiredClipboardOperations.values().next().value;
             if (oldest !== undefined) consumer.retiredClipboardOperations.delete(oldest);
@@ -13381,7 +13291,7 @@ export class HostedBrowserBroker {
         message.type === "clipboard.written" &&
         message.consumerToken === consumer.clipboardToken
       ) {
-        if (consumer.subscription === null || message.surfaceId !== consumer.surfaceId) {
+        if (!consumer.subscribed || message.surfaceId !== consumer.surfaceId) {
           if (consumer.retiredClipboardOperations.size >= 64) {
             const oldest = consumer.retiredClipboardOperations.values().next().value;
             if (oldest !== undefined) consumer.retiredClipboardOperations.delete(oldest);
@@ -13423,7 +13333,7 @@ export class HostedBrowserBroker {
         continue;
       if (
         message.type === "browser.contextmenu" &&
-        (consumer.subscription === null || message.surfaceId !== consumer.surfaceId)
+        (!consumer.subscribed || message.surfaceId !== consumer.surfaceId)
       )
         continue;
       if (allowPageWriteOnly) {
@@ -13477,7 +13387,7 @@ export class HostedBrowserBroker {
       // targeted viewer would take the active surface's editing for its own.
       if (
         message.type === "browser.editing" &&
-        (consumer.subscription === null || message.surfaceId !== consumer.surfaceId)
+        (!consumer.subscribed || message.surfaceId !== consumer.surfaceId)
       )
         continue;
       if (
@@ -13638,7 +13548,7 @@ export class HostedBrowserBroker {
   }
 
   #sendViewerSurface(outlet: BrowserConsumerOutlet): void {
-    if (!outlet.surfaceId || outlet.subscription === null) return;
+    if (!outlet.surfaceId || !outlet.subscribed) return;
     const row = this.#tabs.rows.get(outlet.surfaceId);
     if (!row) {
       outlet.sendSurface(outlet.surfaceId, null);
@@ -13757,19 +13667,10 @@ export class HostedBrowserBroker {
           ? message.surfaceId
           : outlet.surfaceId;
     const rejectRetarget = async (surfaceId: string, revision: number): Promise<void> => {
-      if (
-        outlet.mode === "control" &&
-        outlet.subscription !== null &&
-        this.#snapshot?.inputLanesVersion === 1
-      )
-        void this.#sendCommand({
-          type: "input.cancel",
-          producerId: outlet.clipboardToken,
-          inputGeneration: outlet.inputGeneration++,
-        }).catch(() => undefined);
+      if (outlet.mode === "control" && outlet.subscribed) this.#cancelViewerInput(outlet);
       outlet.surfaceId = null;
       outlet.tabGeneration = null;
-      outlet.subscription = null;
+      outlet.subscribed = false;
       outlet.subscriptionRevision = null;
       outlet.targetEpoch++;
       outlet.resetSubscription();
@@ -13795,21 +13696,12 @@ export class HostedBrowserBroker {
         // so closing the outgoing tab or an in-flight access recheck never kills the
         // incoming tab's shared socket.
         if (outlet.surfaceId !== null && outlet.surfaceId !== message.surfaceId) {
-          detachedOutgoing = outlet.subscription !== null;
-          if (
-            outlet.mode === "control" &&
-            outlet.subscription !== null &&
-            this.#snapshot?.inputLanesVersion === 1
-          )
-            void this.#sendCommand({
-              type: "input.cancel",
-              producerId: outlet.clipboardToken,
-              inputGeneration: outlet.inputGeneration++,
-            }).catch(() => undefined);
+          detachedOutgoing = outlet.subscribed;
+          if (outlet.mode === "control" && outlet.subscribed) this.#cancelViewerInput(outlet);
           outlet.subscriptionInputGeneration = outlet.inputGeneration;
           outlet.surfaceId = null;
           outlet.tabGeneration = null;
-          outlet.subscription = null;
+          outlet.subscribed = false;
           outlet.subscriptionRevision = null;
           outlet.targetEpoch++;
           outlet.resetSubscription();
@@ -13818,9 +13710,11 @@ export class HostedBrowserBroker {
         }
       }
       if (this.#personTabGeneration && requestedSurface) {
-        const generation = await this.#personTabGeneration(
-          BrowserSurfaceIdSchema.parse(requestedSurface),
-        );
+        // The tab fence: the catalog's generation of this tab, read at a subscribe and otherwise
+        // kept until a commit changes the tab (`tabsCommitted`). A message never reads it anew.
+        if (message.type === "stream.subscribe") this.tabsCommitted(new Set([requestedSurface]));
+        const known = this.#tabGeneration(requestedSurface);
+        const generation = known instanceof Promise ? await known : known;
         if (
           generation === null ||
           (outlet.surfaceId === requestedSurface &&
@@ -13837,10 +13731,23 @@ export class HostedBrowserBroker {
             await rejectRetarget(requestedSurface, message.subscriptionRevision);
             return Promise.resolve();
           }
-          throw new OpensteerError({
-            code: "not_found",
-            message: "This tab has closed or its viewer was replaced.",
-          });
+          if (message.type === "stream.subscribe")
+            throw new OpensteerError({
+              code: "not_found",
+              message: "This tab has closed or its viewer was replaced.",
+            });
+          // Anything else for a tab that closed or was reopened is refused and said; a control
+          // viewer's subscription to it ends with it, and its socket stays.
+          if (!this.#consumers.has(outlet.peer.id)) return Promise.resolve();
+          if (
+            outlet.retargetProtocol &&
+            outlet.surfaceId === requestedSurface &&
+            outlet.subscriptionRevision !== null
+          ) {
+            reconciledAfterDetach = true;
+            await rejectRetarget(requestedSurface, outlet.subscriptionRevision);
+          }
+          return this.#refuseViewer(outlet, message, browserTabClosedRefusal());
         }
         if (!this.#consumers.has(outlet.peer.id)) return Promise.resolve();
         if (message.type === "stream.subscribe") subscribedTabGeneration = generation;
@@ -13927,38 +13834,15 @@ export class HostedBrowserBroker {
         );
       }
       if (message.type === "stream.subscribe" || message.type === "stream.unsubscribe") {
-        const subscription =
-          message.type === "stream.subscribe"
-            ? message.frames === false
-              ? "control"
-              : "frames"
-            : null;
+        const subscribed = message.type === "stream.subscribe";
         const surfaceId = message.type === "stream.subscribe" ? (message.surfaceId ?? null) : null;
-        if (subscription !== null && !surfaceId)
+        if (subscribed && !surfaceId)
           return Promise.reject(
             new OpensteerError({
               code: "bad_request",
               message: "A viewer subscription requires a surface.",
             }),
           );
-        if (subscription === "control" && outlet.mode !== "control")
-          return Promise.reject(
-            new OpensteerError({
-              code: "forbidden",
-              message: "Only control viewers may observe a target without pictures.",
-            }),
-          );
-        if (subscription === "control" && !this.targetControl) {
-          const error = {
-            code: "conflict" as const,
-            reason: "browser-target-control-unsupported",
-            message: "Update the browser computer for control-only target subscriptions.",
-            retryable: false,
-          };
-          return outlet.sendText(JSON.stringify({ type: "browser.error", error })).then(() => {
-            throw new OpensteerError(error);
-          });
-        }
         if (surfaceId && !this.#surfaces.some((surface) => surface.id === surfaceId)) {
           if (
             message.type === "stream.subscribe" &&
@@ -13972,60 +13856,29 @@ export class HostedBrowserBroker {
             new OpensteerError({ code: "not_found", message: "Browser tab not found." }),
           );
         }
-        const frameWindow =
-          message.type === "stream.subscribe" && !!surfaceId && message.frameWindow === 1;
-        const captureRegion = message.type === "stream.subscribe" && message.captureRegion === true;
-        const videoCodec: BrowserVideoCodec | undefined =
-          message.type === "stream.subscribe" &&
-          subscription === "frames" &&
-          message.video === "h264" &&
-          outlet.videoCapabilities.includes("h264")
-            ? "h264"
-            : undefined;
         const requestedRevision =
           message.type === "stream.subscribe" ? (message.subscriptionRevision ?? null) : null;
         if (
-          outlet.subscription === subscription &&
+          outlet.subscribed === subscribed &&
           outlet.surfaceId === surfaceId &&
-          outlet.captureRegion === captureRegion &&
-          outlet.frameWindow === frameWindow &&
-          outlet.videoCodec === videoCodec &&
           outlet.subscriptionRevision === requestedRevision
         )
           return Promise.resolve();
         // A viewer's queued input is cancelled when it stops showing its tab (another tab, or none;
-        // a closed socket cancels too). A change of picture options on the same tab changes the
-        // meaning of nothing queued: keys carry no picture coordinates, a pointer or wheel event
-        // names its capture and geometry revisions and the runtime refuses it when they moved, and
-        // `frames`, `frameWindow` and `captureRegion` only choose and pace this viewer's pictures.
+        // a closed socket cancels too).
         const switchedSurface = outlet.surfaceId !== surfaceId;
-        if (
-          outlet.mode === "control" &&
-          outlet.subscription !== null &&
-          switchedSurface &&
-          this.#snapshot?.inputLanesVersion === 1
-        )
-          void this.#sendCommand({
-            type: "input.cancel",
-            producerId: outlet.clipboardToken,
-            inputGeneration: outlet.inputGeneration++,
-          }).catch(() => undefined);
+        if (outlet.mode === "control" && outlet.subscribed && switchedSurface)
+          this.#cancelViewerInput(outlet);
         const previous = {
-          subscription: outlet.subscription,
+          subscribed: outlet.subscribed,
           surfaceId: outlet.surfaceId,
           tabGeneration: outlet.tabGeneration,
           subscriptionRevision: outlet.subscriptionRevision,
-          captureRegion: outlet.captureRegion,
-          frameWindow: outlet.frameWindow,
-          videoCodec: outlet.videoCodec,
-          rasterDensity: outlet.rasterDensity,
         };
-        if (switchedSurface || outlet.subscription === null) outlet.rasterDensity = 2;
         if (switchedSurface) outlet.subscriptionInputGeneration = outlet.inputGeneration;
         outlet.surfaceId = surfaceId;
         outlet.tabGeneration = subscribedTabGeneration;
-        outlet.subscription = subscription;
-        outlet.videoCodec = videoCodec;
+        outlet.subscribed = subscribed;
         outlet.subscriptionRevision = requestedRevision;
         const epoch = ++outlet.targetEpoch;
         if (
@@ -14044,16 +13897,15 @@ export class HostedBrowserBroker {
         }
         this.refreshSessionState();
         // A pooled runtime may just have been adopted: the viewer's protection reaches it before
-        // the subscription does, so no frame passes ahead of it.
+        // the subscription does.
         if (this.#poolAdmission) await this.#flushSessionState();
         if (outlet.targetEpoch !== epoch) return Promise.resolve();
         this.#passkeys?.refresh();
         // Editing reaches a viewer only once it names what it shows, so each
         // subscription starts from that surface's current field.
-        const shown =
-          subscription === null
-            ? undefined
-            : this.#surfaces.find((surface) => surface.id === surfaceId);
+        const shown = subscribed
+          ? this.#surfaces.find((surface) => surface.id === surfaceId)
+          : undefined;
         const context = shown && this.#editingContexts.get(shown.id);
         if (
           (outlet.editing || outlet.basicInput) &&
@@ -14069,22 +13921,9 @@ export class HostedBrowserBroker {
               ),
             )
             .catch(() => undefined);
-        outlet.frameWindow = frameWindow;
-        outlet.captureRegion = captureRegion;
         outlet.resetSubscription();
-        outlet.subscription = subscription;
         this.#sendViewerSurface(outlet);
-        // Already streaming for someone else: this viewer starts from the
-        // current picture rather than a blank until the page next paints.
-        const latest = surfaceId ? this.#latestFrames.get(surfaceId) : undefined;
-        if (subscription === "frames" && latest) outlet.sendFrame(latest.frame, latest.header);
-        if (subscription === "frames" && surfaceId) {
-          this.#maybeSendConsumed(surfaceId);
-          if (videoCodec === "h264" && this.#runtimeTargets.get(surfaceId) === "h264") {
-            this.#requestRuntimeKeyframe(surfaceId);
-          }
-        }
-        if (subscription !== null && surfaceId) {
+        if (subscribed && surfaceId) {
           const dialog = this.#dialogs.get(surfaceId) ?? null;
           void outlet
             .sendText(
@@ -14101,11 +13940,7 @@ export class HostedBrowserBroker {
         return this.#reconcileStreaming().catch((error: unknown) => {
           if (outlet.targetEpoch === epoch) {
             outlet.resetSubscription();
-            outlet.subscription = previous.subscription;
-            outlet.captureRegion = previous.captureRegion;
-            outlet.frameWindow = previous.frameWindow;
-            outlet.videoCodec = previous.videoCodec;
-            outlet.rasterDensity = previous.rasterDensity;
+            outlet.subscribed = previous.subscribed;
             outlet.surfaceId = previous.surfaceId;
             outlet.tabGeneration = previous.tabGeneration;
             outlet.subscriptionRevision = previous.subscriptionRevision;
@@ -14119,37 +13954,11 @@ export class HostedBrowserBroker {
       if (detachedOutgoing && !reconciledAfterDetach)
         void this.#reconcileStreaming().catch(() => undefined);
     }
-    if (message.type === "stream.demand") {
-      if (outlet.subscription !== "frames" || outlet.surfaceId !== message.surfaceId)
-        return Promise.reject(
-          new OpensteerError({
-            code: "conflict",
-            message: "Raster demand must name this viewer's picture.",
-          }),
-        );
-      if (outlet.rasterDensity === message.density) return Promise.resolve();
-      outlet.rasterDensity = message.density;
-      return this.#reconcileStreaming();
-    }
-    if (message.type === "stream.ack")
-      return message.surfaceId && message.surfaceId !== outlet.surfaceId
-        ? Promise.resolve()
-        : outlet.acknowledge(message.token);
-    if (message.type === "stream.keyframe") {
-      if (
-        outlet.subscription === "frames" &&
-        outlet.surfaceId === message.surfaceId &&
-        this.#runtimeTargets.get(message.surfaceId) === "h264"
-      ) {
-        this.#requestRuntimeKeyframe(message.surfaceId);
-      }
-      return Promise.resolve();
-    }
     if (outlet.mode === "watch") {
       return Promise.reject(
         new OpensteerError({
           code: "forbidden",
-          message: "Watch can only manage its picture subscription and receipts.",
+          message: "Watch can only follow a page.",
         }),
       );
     }
@@ -14164,9 +13973,14 @@ export class HostedBrowserBroker {
     if (outlet.retargetProtocol && outlet.surfaceId === null) {
       if (message.type === "surface.activate" || message.type === "input.cancel")
         return Promise.resolve();
-      return Promise.reject(
+      // Its subscription ended (its tab closed, or a re-target was refused) while this was on its
+      // way: refused and said, never a protocol violation.
+      return this.#refuseViewer(
+        outlet,
+        message,
         new OpensteerError({
           code: "conflict",
+          reason: "browser-not-subscribed",
           message: "This viewer is not subscribed to an active tab.",
         }),
       );
@@ -14239,15 +14053,9 @@ export class HostedBrowserBroker {
         this.#onViewerInput?.(outlet.userId, addressedSurface);
       }
     }
-    if (message.type === "input.cancel" && this.#snapshot?.inputLanesVersion !== 1)
-      return Promise.resolve();
-    // A consumer can advance only its own generation, never choose its identity.
-    if (
-      message.inputGeneration !== undefined &&
-      message.inputGeneration === outlet.inputGeneration + 1
-    )
-      outlet.inputGeneration = message.inputGeneration;
-    // Never trust a producer identity supplied by the consumer.
+    // The Host is the one source of a viewer's identity, sequence and generation: a viewer says
+    // none of them, and anything it says is replaced. Its generation advances on its cancel and
+    // on each re-target, here and nowhere else.
     message = {
       ...message,
       producerId: outlet.clipboardToken,
@@ -14282,268 +14090,139 @@ export class HostedBrowserBroker {
         : undefined;
       message = { ...message, navigationId };
     }
-    return this.#sendCommand(
+    const outgoing =
       message.type === "input.key" ||
-        ((this.#snapshot?.editingVersion !== undefined || outlet.editing || outlet.basicInput) &&
-          (message.type === "input.pointer" ||
-            message.type === "input.command" ||
-            message.type === "clipboard.copy" ||
-            message.type === "clipboard.cut" ||
-            message.type === "clipboard.paste-data"))
+      ((this.#snapshot?.editingVersion !== undefined || outlet.editing || outlet.basicInput) &&
+        (message.type === "input.pointer" ||
+          message.type === "input.command" ||
+          message.type === "clipboard.copy" ||
+          message.type === "clipboard.cut" ||
+          message.type === "clipboard.paste-data"))
         ? { ...message, consumerToken: outlet.clipboardToken }
-        : message,
+        : message;
+    // On this viewer's own lane: in the order it sent them, never behind another viewer's write
+    // or an agent's access check. One still waiting when its socket ends is never written.
+    let submitted = false;
+    return this.#sendCommand(
+      outgoing,
+      undefined,
+      () => {
+        submitted = true;
+      },
+      undefined,
+      () => !outlet.closed,
+      undefined,
+      outlet.commands,
     ).catch((error: unknown) => {
       if (navigationId) this.#historyNavigations.delete(navigationId);
-      throw error;
+      // Written and then lost: it may have reached the page (rule 4).
+      return this.#refuseViewer(outlet, outgoing, submitted ? browserViewerInputUnknown() : error);
     });
   }
 
+  /**
+   * Says a refusal to the viewer whose message it was; its socket stays open (only a message the
+   * protocol does not allow closes it). A clipboard operation is settled by its own answer.
+   */
+  #refuseViewer(
+    outlet: BrowserConsumerOutlet,
+    message: BrowserClientMessage,
+    error: unknown,
+  ): Promise<void> {
+    // Upkeep the viewer sends on its own (a size, a release, a hint) is no act of the person's.
+    if (
+      message.type === "input.cancel" ||
+      message.type === "viewport.follow" ||
+      message.type === "viewport.set" ||
+      message.type === "cursor.reset" ||
+      message.type === "surface.activate"
+    )
+      return Promise.resolve();
+    const failure =
+      error instanceof OpensteerError
+        ? error
+        : new OpensteerError({
+            code: "conflict",
+            message: "The browser could not take that. Try again.",
+            cause: error,
+          });
+    if (
+      (message.type === "clipboard.copy" ||
+        message.type === "clipboard.cut" ||
+        message.type === "clipboard.paste-data") &&
+      failure.reason !== "outcome-unknown"
+    ) {
+      outlet.clipboardOperations.delete(message.operationId);
+      return outlet.sendText(
+        JSON.stringify({
+          type: "clipboard.result",
+          surfaceId: message.surfaceId,
+          operationId: message.operationId,
+          outcome: "refused",
+        }),
+      );
+    }
+    return outlet.sendText(
+      JSON.stringify({
+        type: "browser.error",
+        ...("operationId" in message && typeof message.operationId === "string"
+          ? { operationId: message.operationId }
+          : {}),
+        error: {
+          code:
+            failure.code === "not_found" ||
+            failure.code === "forbidden" ||
+            failure.code === "internal"
+              ? failure.code
+              : failure.code === "bad_request"
+                ? "bad_message"
+                : "conflict",
+          message: failure.message.slice(0, 2_000),
+          ...(failure.reason ? { reason: failure.reason.slice(0, 120) } : {}),
+          retryable: failure.retryable === true,
+        },
+      }),
+    );
+  }
+
+  /** Tells the runtime which surfaces some control or Watch viewer follows. */
   #reconcileStreaming(): Promise<void> {
     const operation = this.#streamReconcileTail.then(async () => {
       if (this.#settled) return;
       const surfaces = new Set<string>(this.#surfaces.map((surface) => surface.id));
-      const targets = new Set(
-        [...this.#consumers.values()].flatMap((consumer) =>
-          consumer.subscription === "frames" &&
-          consumer.surfaceId &&
-          surfaces.has(consumer.surfaceId)
-            ? [consumer.surfaceId]
-            : [],
-        ),
-      );
-      const admitted = new Set([...targets].slice(0, browserCaptureMaxTargets));
-      // Picture demand wins for a shared surface; observation consumes no capture slot.
-      // H.264 is enabled iff the runtime supports it and every frame-subscribed viewer
-      // on that surface requested H.264 (mixed viewers use JPEG in v1).
-      const wanted = new Map<string, "control" | "jpeg" | "h264">();
-      for (const target of admitted) {
-        let count = 0;
-        let allH264 = this.browserVideo;
-        for (const consumer of this.#consumers.values()) {
-          if (consumer.subscription !== "frames" || consumer.surfaceId !== target) continue;
-          count += 1;
-          if (consumer.videoCodec !== "h264") allH264 = false;
-        }
-        wanted.set(target, allH264 && count > 0 ? "h264" : "jpeg");
-      }
+      const wanted = new Set<string>();
       for (const consumer of this.#consumers.values())
-        if (
-          consumer.subscription === "control" &&
-          consumer.surfaceId &&
-          surfaces.has(consumer.surfaceId) &&
-          !wanted.has(consumer.surfaceId)
-        )
-          wanted.set(consumer.surfaceId, "control");
-      for (const target of this.#runtimeTargets.keys())
+        if (consumer.subscribed && consumer.surfaceId && surfaces.has(consumer.surfaceId))
+          wanted.add(consumer.surfaceId);
+      for (const target of this.#runtimeTargets)
         if (!wanted.has(target)) {
           await this.#sendCommand({
             type: "stream.unsubscribe",
             surfaceId: BrowserSurfaceIdSchema.parse(target),
           });
           this.#runtimeTargets.delete(target);
-          this.#lastJpegFrameIds.delete(target);
-          this.#consumedFrameIds.delete(target);
-          this.#lastFrameBytes.delete(target);
-          this.#videoIngress.delete(target);
-          this.#clearKeyframeTimer(target);
-          const raster = this.#runtimeRaster.get(target);
-          if (raster?.timer) clearTimeout(raster.timer);
-          this.#runtimeRaster.delete(target);
         }
-      for (const [target, mode] of wanted)
-        if (this.#runtimeTargets.get(target) !== mode) {
+      for (const target of wanted)
+        if (!this.#runtimeTargets.has(target)) {
           await this.#sendCommand({
             type: "stream.subscribe",
             surfaceId: BrowserSurfaceIdSchema.parse(target),
-            ...(mode === "control" ? { frames: false as const } : {}),
-            ...(mode === "h264" ? { video: "h264" as const } : {}),
-            ...(mode !== "control" && this.streamBackpressure ? { backpressure: 1 as const } : {}),
-            ...(this.captureRegion ? { captureRegion: true } : {}),
           });
-          this.#runtimeTargets.set(target, mode);
-          this.#videoIngress.delete(target);
-          this.#clearKeyframeTimer(target);
+          this.#runtimeTargets.add(target);
         }
-      if (this.rasterDemand || this.browserVideo) {
-        for (const [target, mode] of wanted) {
-          let raster = this.#runtimeRaster.get(target);
-          if (!raster) {
-            raster = { density: 2, wanted: 2, lowerAt: 0, timer: null };
-            this.#runtimeRaster.set(target, raster);
-          }
-          if (mode === "control") {
-            if (raster.timer) clearTimeout(raster.timer);
-            raster.timer = null;
-            raster.wanted = raster.density;
-            raster.lowerAt = 0;
-            delete raster.maxBitrateBps;
-            delete raster.maxFps;
-            continue;
-          }
-          const isH264 = mode === "h264";
-          if (!this.rasterDemand && !isH264) continue;
-          let density: BrowserRasterDensity = 0.75;
-          let maxBitrateBps: number | undefined;
-          let maxFps: number | undefined;
-          for (const viewer of this.#consumers.values()) {
-            if (viewer.subscription !== "frames" || viewer.surfaceId !== target) continue;
-            const viewerDensity = isH264
-              ? (Math.min(
-                  viewer.rasterDensity,
-                  viewer.videoPacing.budget.densityCap,
-                ) as BrowserRasterDensity)
-              : viewer.rasterDensity;
-            density = Math.max(density, viewerDensity) as BrowserRasterDensity;
-            if (isH264) {
-              const b = viewer.videoPacing.budget;
-              maxBitrateBps =
-                maxBitrateBps === undefined
-                  ? b.maxBitrateBps
-                  : Math.min(maxBitrateBps, b.maxBitrateBps);
-              maxFps = maxFps === undefined ? b.maxFps : Math.min(maxFps, b.maxFps);
-            }
-          }
-          const now = performance.now();
-          if (density !== raster.wanted) {
-            if (raster.timer) clearTimeout(raster.timer);
-            raster.timer = null;
-            raster.wanted = density;
-            raster.lowerAt = now + 1_000;
-          }
-          const videoBudgetChanged =
-            isH264 &&
-            ((maxBitrateBps !== undefined && maxBitrateBps !== raster.maxBitrateBps) ||
-              (maxFps !== undefined && maxFps !== raster.maxFps));
-          const densityReady =
-            density !== raster.density && (density >= raster.density || now >= raster.lowerAt);
-          if (density < raster.density && now < raster.lowerAt) {
-            raster.timer ??= setTimeout(() => {
-              raster.timer = null;
-              void this.#reconcileStreaming().catch(() => undefined);
-            }, raster.lowerAt - now);
-            raster.timer.unref();
-          }
-          if (!densityReady && !videoBudgetChanged) continue;
-          const nextDensity = densityReady ? density : raster.density;
-          if (densityReady && raster.timer) {
-            clearTimeout(raster.timer);
-            raster.timer = null;
-          }
-          await this.#sendCommand({
-            type: "stream.demand",
-            surfaceId: BrowserSurfaceIdSchema.parse(target),
-            density: nextDensity,
-            ...(isH264 && maxBitrateBps !== undefined ? { maxBitrateBps } : {}),
-            ...(isH264 && maxFps !== undefined ? { maxFps } : {}),
-          });
-          raster.density = nextDensity;
-          if (isH264) {
-            if (maxBitrateBps !== undefined) raster.maxBitrateBps = maxBitrateBps;
-            if (maxFps !== undefined) raster.maxFps = maxFps;
-          }
-        }
-      }
-      for (const target of this.#frameIds.keys())
-        if (!admitted.has(target)) {
-          this.#frameIds.delete(target);
-          this.#consumedFrameIds.delete(target);
-          this.#lastFrameBytes.delete(target);
-          this.#videoIngress.delete(target);
-          this.#clearKeyframeTimer(target);
-        }
-      for (const consumer of this.#consumers.values())
-        if (consumer.subscription === "frames" && consumer.surfaceId)
-          consumer.sendStreamState(admitted.has(consumer.surfaceId) ? "admitted" : "capacity");
     });
     this.#streamReconcileTail = operation.catch(() => undefined);
     return operation;
   }
 
-  #clearKeyframeTimer(surfaceId: string): void {
-    const timer = this.#keyframeTimers.get(surfaceId);
-    if (timer) {
-      clearTimeout(timer);
-      this.#keyframeTimers.delete(surfaceId);
-    }
-    this.#lastKeyframeAt.delete(surfaceId);
-  }
-
-  #requestRuntimeKeyframe(surfaceId: string): void {
-    if (
-      !this.browserVideo ||
-      this.#settled ||
-      this.#protocolFailed ||
-      !this.#runtimeReady ||
-      this.#runtimeTargets.get(surfaceId) !== "h264"
-    )
-      return;
-    const now = performance.now();
-    const last = this.#lastKeyframeAt.get(surfaceId) ?? -Infinity;
-    const elapsed = now - last;
-    if (elapsed < 500) {
-      if (!this.#keyframeTimers.has(surfaceId)) {
-        const timer = setTimeout(
-          () => {
-            this.#keyframeTimers.delete(surfaceId);
-            this.#requestRuntimeKeyframe(surfaceId);
-          },
-          Math.max(1, Math.ceil(500 - elapsed)),
-        );
-        timer.unref();
-        this.#keyframeTimers.set(surfaceId, timer);
-      }
-      return;
-    }
-    const pending = this.#keyframeTimers.get(surfaceId);
-    if (pending) {
-      clearTimeout(pending);
-      this.#keyframeTimers.delete(surfaceId);
-    }
-    this.#lastKeyframeAt.set(surfaceId, now);
-    void this.#sendCommand({
-      type: "stream.keyframe",
-      surfaceId: BrowserSurfaceIdSchema.parse(surfaceId),
-    }).catch(() => undefined);
-  }
-
-  #sendConsumed(surfaceId: string, frameId: number): void {
-    const mode = this.#runtimeTargets.get(surfaceId);
-    if (
-      !this.streamBackpressure ||
-      this.#settled ||
-      this.#protocolFailed ||
-      !this.#runtimeReady ||
-      (mode !== "jpeg" && mode !== "h264")
-    )
-      return;
-    if (frameId <= (this.#consumedFrameIds.get(surfaceId) ?? 0)) return;
-    this.#consumedFrameIds.set(surfaceId, frameId);
-    void this.#sendCommand({
-      type: "stream.consumed",
-      surfaceId: BrowserSurfaceIdSchema.parse(surfaceId),
-      frameId,
-    }).catch(() => undefined);
-  }
-
-  #maybeSendConsumed(surfaceId: string | null): void {
-    if (!surfaceId || !this.streamBackpressure) return;
-    const mode = this.#runtimeTargets.get(surfaceId);
-    if (mode !== "jpeg" && mode !== "h264") return;
-    // Only advance `stream.consumed` for JPEG frames (`#lastJpegFrameIds`); H.264 access units
-    // never trigger `stream.consumed`, while mid-stream runtime fallback to CDP JPEG seamlessly
-    // retains full cumulative backpressure.
-    const frameId = this.#lastJpegFrameIds.get(surfaceId);
-    if (frameId === undefined || frameId <= (this.#consumedFrameIds.get(surfaceId) ?? 0)) return;
-    const estimatedBytes = this.#lastFrameBytes.get(surfaceId) ?? 0;
-    for (const consumer of this.#consumers.values()) {
-      if (consumer.subscription !== "frames" || consumer.surfaceId !== surfaceId) continue;
-      if (consumer.canAcceptFrame(estimatedBytes)) {
-        this.#sendConsumed(surfaceId, frameId);
-        return;
-      }
-    }
-  }
-
+  /**
+   * Writes one command to the runtime after every earlier command of its `lane`. The Host's own
+   * commands and every agent's share one lane: each is checked (admission, access recheck, its
+   * caller's end) as its bytes leave, and only then marked written (`onSubmit`), so an agent's
+   * command is unknown exactly when it was written (rule 4, #785). A viewer has its own lane
+   * (`BrowserConsumerOutlet.commands`): its input keeps its order, and never waits behind another
+   * viewer's write or an agent's recheck.
+   */
   #sendCommand(
     message: BrowserClientMessage,
     signal?: AbortSignal,
@@ -14551,6 +14230,7 @@ export class HostedBrowserBroker {
     recheck?: () => Promise<void>,
     shouldSend?: () => boolean,
     beforeWrite?: () => void,
+    lane: { tail: Promise<void> } = this.#hostCommands,
   ): Promise<void> {
     if (
       message.type === "navigation.reload" &&
@@ -14568,11 +14248,11 @@ export class HostedBrowserBroker {
     let poolHold = admission?.now();
     const admitted =
       admission && !poolHold
-        ? this.#commandTail.then(async () => {
+        ? lane.tail.then(async () => {
             const ended = this.#poolEnded!.signal;
             poolHold = await admission.wait(signal ? AbortSignal.any([signal, ended]) : ended);
           })
-        : this.#commandTail;
+        : lane.tail;
     const generation = this.#runtimeConnectionGeneration;
     const tail = recheck ? admitted.then(recheck) : admitted;
     const operation = tail.then(
@@ -14599,55 +14279,7 @@ export class HostedBrowserBroker {
             );
             return;
           }
-          let compatible: BrowserClientMessage = message;
-          if (!this.streamBackpressure && compatible.type === "stream.subscribe") {
-            const { backpressure: _backpressure, ...legacy } = compatible;
-            compatible = legacy;
-          }
-          if (!this.browserVideo) {
-            if (compatible.type === "stream.subscribe") {
-              const { video: _video, ...legacy } = compatible;
-              compatible = legacy;
-            } else if (compatible.type === "stream.demand") {
-              const { maxBitrateBps: _maxBitrateBps, maxFps: _maxFps, ...legacy } = compatible;
-              compatible = legacy;
-            }
-          }
-          if (!this.captureRegion) {
-            if (compatible.type === "input.pointer" || compatible.type === "input.wheel") {
-              const { captureRevision: _captureRevision, ...legacy } = compatible;
-              compatible = legacy;
-            } else if (compatible.type === "stream.subscribe") {
-              const { captureRegion: _captureRegion, ...legacy } = compatible;
-              compatible = legacy;
-            }
-          }
-          if (this.#snapshot?.inputLanesVersion !== 1) {
-            const {
-              producerId: _producerId,
-              inputGeneration: _inputGeneration,
-              inputSequence: _inputSequence,
-              inputSequenceStart: _inputSequenceStart,
-              ...legacy
-            } = compatible;
-            compatible =
-              message.type === "autofill.fill" || message.type === "passwordSave.answer"
-                ? { ...legacy, producerId: message.producerId }
-                : legacy;
-            if (legacy.type === "input.pointer") {
-              const {
-                geometryRevision: _revision,
-                modifiers: _modifiers,
-                buttons: _buttons,
-                ...pointer
-              } = legacy;
-              compatible = pointer;
-            } else if (legacy.type === "input.wheel") {
-              const { geometryRevision: _revision, modifiers: _modifiers, ...wheel } = legacy;
-              compatible = wheel;
-            }
-          }
-          let runtimeMessage: object = compatible;
+          let runtimeMessage: object = message;
           if (!this.sharedControl) {
             switch (message.type) {
               case "viewport.follow":
@@ -14703,7 +14335,7 @@ export class HostedBrowserBroker {
         }),
     );
     const settled = admission ? operation.finally(() => poolHold?.release()) : operation;
-    this.#commandTail = settled.catch(() => undefined);
+    lane.tail = settled.catch(() => undefined);
     return settled;
   }
 
@@ -14734,12 +14366,6 @@ export class HostedBrowserBroker {
     this.#historyNavigations.clear();
     this.#historyDocuments.clear();
     this.#historyIcons.clear();
-    for (const raster of this.#runtimeRaster.values()) if (raster.timer) clearTimeout(raster.timer);
-    this.#runtimeRaster.clear();
-    for (const timer of this.#keyframeTimers.values()) clearTimeout(timer);
-    this.#keyframeTimers.clear();
-    this.#lastKeyframeAt.clear();
-    this.#videoIngress.clear();
     this.#passkeys?.close();
     if (state === "failed") {
       console.error("browser.session.failed", this.#sessionId, this.#failure ?? "unknown");
@@ -14828,27 +14454,13 @@ export class BrowserConsumerAttachment {
 
 /** How often a viewer's access to its session is read again. */
 const consumerAccessRecheckMs = 5_000;
-/** How long a Watch viewer may hold a picture before it is let go as stalled. */
-const watchAcknowledgementTimeoutMs = 15_000;
-const browserFrameCreditBytes = 1_024 * 1_024;
-const browserFrameCreditMax = 4;
-/** Matches BrowserWatchStore's `awaiting.size >= 8` cap for ordered H.264 video chunks. */
-const browserVideoOutstandingMax = 8;
-const browserVideoQueuedMaxFrames = 12;
-const browserVideoQueuedMaxBytes = 4 * 1_024 * 1_024;
-// Beyond this receipt delay, sending more pictures only risks a long stale queue.
-const browserFramePipelineDelayMs = 500;
-const browserFrameQueueBudgetMs = 32;
-const browserFrameRateEstimateMs = 10_000;
 
 /**
- * Each viewer has independent credit and one replaceable pending picture.
- * Negotiated viewers pipeline only while receipt timing permits, pacing writes
- * to avoid converting a frame-rate improvement into older pictures on screen.
+ * One viewer's control or Watch socket: the surface it follows and that surface's facts, its
+ * input and editing state. Pictures never travel here; they come over the media link.
  */
 export class BrowserConsumerOutlet {
   #surfaceLast: string | null = null;
-  #streamState: "admitted" | "capacity" | null = null;
   #surfacePending: {
     readonly surfaceId: string;
     readonly revision: number | null;
@@ -14857,14 +14469,6 @@ export class BrowserConsumerOutlet {
   } | null = null;
   readonly #sentIcons = new Set<string>();
   #surfaceSending = false;
-  frameWindow = false;
-  #window = 1;
-  #baselineDelay = Infinity;
-  readonly #receiptDelays: number[] = [];
-  #deliveryRate: { bytesPerMs: number; at: number } | null = null;
-  #lastReceipt: { sentAt: number; acknowledgedAt: number } | null = null;
-  #paceAt = 0;
-  #paceTimer: NodeJS.Timeout | null = null;
   userId: UserId | null = null;
   passkeys: PasskeyMode | undefined;
   /** Understands `browser.popup.opened`, and hears its own token for reporting native input. */
@@ -14877,49 +14481,21 @@ export class BrowserConsumerOutlet {
   readonly failedClipboardOperations = new Set<string>();
   readonly retiredClipboardOperations = new Set<string>();
   readonly editingCounters: Record<string, number> = {};
+  /** The Host's sequence and generation of this viewer's input: the only ones (a viewer says none). */
   inputSequence = 0;
   inputGeneration = 0;
   subscriptionInputGeneration = 0;
+  /** This viewer's own command lane to the runtime (`HostedBrowserBroker.#sendCommand`). */
+  readonly commands = { tail: Promise.resolve() };
   readonly peer: BrowserConsumerPeer;
   readonly mode: BrowserConsumerMode;
   readonly #stillVisible: () => Promise<boolean>;
   readonly #onClose: () => void;
-  readonly #onReady: (() => void) | undefined;
-  readonly #onVideoKeyframe: ((reason: "gap" | "overflow") => void) | undefined;
-  readonly #onVideoBudgetChanged: (() => void) | undefined;
   readonly #accessTimer: NodeJS.Timeout;
   #closed = false;
-  #frameInFlight = false;
-  #pending: { readonly frame: Buffer; readonly header: BrowserBinaryFrameHeader } | null = null;
-  readonly #videoQueue: Array<{
-    readonly frame: Buffer;
-    readonly header: BrowserBinaryFrameHeader;
-  }> = [];
-  #videoQueuedBytes = 0;
-  #videoGeneration = 0;
-  #videoLastSeq = 0;
-  #videoAwaitingKey = true;
-  #videoOverflowRetryTimer: NodeJS.Timeout | null = null;
-  readonly videoPacing = new BrowserVideoPacing();
-  videoCapabilities: readonly BrowserVideoCodec[] = [];
-  videoCodec: BrowserVideoCodec | undefined;
-  #outstanding = new Map<
-    string,
-    {
-      sentAt: number;
-      bytes: number;
-      timer: NodeJS.Timeout;
-      saturated: boolean;
-      h264: boolean;
-      videoSeq?: number;
-    }
-  >();
   readonly diagnostics: {
     editing?: Readonly<Record<string, number>>;
     stage: string;
-    frameId?: number;
-    bytes?: number;
-    durationMs?: number;
     code?: number;
     reason?: string;
   }[] = [];
@@ -14934,42 +14510,31 @@ export class BrowserConsumerOutlet {
     this.editingCounters[kind] = (this.editingCounters[kind] ?? 0) + 1;
     this.#diagnose({ stage: "editing", reason: kind });
   }
-  #lastFrameId = -1;
   #accessRead = false;
-  subscription: null | "frames" | "control" = null;
+  /** This viewer follows `surfaceId`: its dialogs, editing and surface facts reach it. */
+  subscribed = false;
   retargetProtocol = false;
   surfaceId: string | null = null;
   tabGeneration: number | null = null;
   subscriptionRevision: number | null = null;
   targetEpoch = 0;
-  captureRegion = false;
-  rasterDensity: BrowserRasterDensity = 2;
   basicInput = false;
   surfaceState = false;
   readonly basicClipboardResults = new Map<string, { next: number; readonly total: number }>();
   readonly writtenClipboardParts = new Map<string, { next: number; readonly total: number }>();
   editing: 1 | 2 | undefined;
   clipboard = false;
-  #captureRefusal: number | null = null;
 
   constructor(
     peer: BrowserConsumerPeer,
     mode: BrowserConsumerMode,
     stillVisible: () => Promise<boolean>,
     onClose: () => void,
-    onReady?: () => void,
-    videoHooks?: {
-      readonly onVideoKeyframe?: (reason: "gap" | "overflow") => void;
-      readonly onVideoBudgetChanged?: () => void;
-    },
   ) {
     this.peer = peer;
     this.mode = mode;
     this.#stillVisible = stillVisible;
     this.#onClose = onClose;
-    this.#onReady = onReady;
-    this.#onVideoKeyframe = videoHooks?.onVideoKeyframe;
-    this.#onVideoBudgetChanged = videoHooks?.onVideoBudgetChanged;
     this.#accessTimer = setInterval(() => void this.#recheckAccess(), consumerAccessRecheckMs);
     this.#accessTimer.unref();
   }
@@ -15003,33 +14568,12 @@ export class BrowserConsumerOutlet {
     }
   }
 
-  sendStreamState(state: "admitted" | "capacity"): void {
-    if (
-      this.#closed ||
-      this.subscription !== "frames" ||
-      !this.surfaceId ||
-      this.#streamState === state
-    )
-      return;
-    this.#streamState = state;
-    void this.sendText(
-      JSON.stringify({
-        type: "browser.stream.state",
-        surfaceId: this.surfaceId,
-        state,
-        ...(this.subscriptionRevision !== null
-          ? { subscriptionRevision: this.subscriptionRevision }
-          : {}),
-      }),
-    ).catch(() => undefined);
-  }
-
   sendSurface(
     surfaceId: string,
     surface: BrowserViewerSurface | null,
     icon: { key: string; favicon: string } | null = null,
   ): void {
-    if (this.#closed || this.subscription === null || this.surfaceId !== surfaceId) return;
+    if (this.#closed || !this.subscribed || this.surfaceId !== surfaceId) return;
     const revision = this.subscriptionRevision;
     const data = JSON.stringify({
       type: "browser.surface",
@@ -15066,413 +14610,14 @@ export class BrowserConsumerOutlet {
     }
   }
 
-  sendFrame(frame: Buffer, header: BrowserBinaryFrameHeader): void {
-    if (this.#closed || this.subscription !== "frames" || header.frameId <= this.#lastFrameId)
-      return;
-    if (
-      !this.captureRegion &&
-      header.capture &&
-      (header.capture.width !== header.viewportWidth ||
-        header.capture.height !== header.viewportHeight)
-    ) {
-      if (this.#captureRefusal !== header.capture.revision) {
-        this.#captureRefusal = header.capture.revision;
-        void this.sendText(
-          JSON.stringify({
-            type: "browser.error",
-            error: {
-              code: "conflict",
-              reason: "browser-capture-region-unsupported",
-              retryable: false,
-              message:
-                "Update this viewer to show a natively cropped browser page, or explicitly Fit the page.",
-            },
-          }),
-        ).catch(() => undefined);
-      }
-      return;
-    }
-    if (header.encoding === "h264") {
-      this.#enqueueOrSendVideo(frame, header);
-      return;
-    }
-    if (this.#videoQueue.length > 0) {
-      // Preserve frameId wire order when a JPEG settle still follows queued H.264 chunks.
-      const last = this.#videoQueue.at(-1);
-      if (last && last.header.encoding !== "h264") {
-        this.#videoQueuedBytes -= last.frame.byteLength;
-        this.#videoQueue[this.#videoQueue.length - 1] = { frame, header };
-        this.#videoQueuedBytes += frame.byteLength;
-      } else {
-        this.#videoQueue.push({ frame, header });
-        this.#videoQueuedBytes += frame.byteLength;
-      }
-      return;
-    }
-    if (
-      this.#frameInFlight ||
-      this.#outstanding.size >= this.#window ||
-      (this.#outstanding.size > 0 &&
-        this.#outstandingBytes() + this.#estimatedOutboundBytes(frame, header) >
-          browserFrameCreditBytes)
-    ) {
-      if (this.#pending) this.#diagnose({ stage: "drop", frameId: this.#pending.header.frameId });
-      this.#pending = { frame, header };
-      return;
-    }
-    if (this.frameWindow && performance.now() < this.#paceAt) {
-      if (this.#pending) this.#diagnose({ stage: "drop", frameId: this.#pending.header.frameId });
-      this.#pending = { frame, header };
-      this.#armPaceTimer();
-      return;
-    }
-    this.#transmitFrame(frame, header);
-  }
-
-  #outstandingBytes(): number {
-    let total = 0;
-    for (const item of this.#outstanding.values()) total += item.bytes;
-    return total;
-  }
-
-  #estimatedOutboundBytes(frame: Buffer, header: BrowserBinaryFrameHeader): number {
-    return (
-      frame.byteLength -
-      frame.readUInt32BE(0) +
-      Buffer.byteLength(
-        JSON.stringify({ ...header, watchToken: "00000000-0000-0000-0000-000000000000" }),
-      )
-    );
-  }
-
-  #canSendVideoNow(frame: Buffer, header: BrowserBinaryFrameHeader, now: number): boolean {
-    if (this.#frameInFlight) return false;
-    if (this.#outstanding.size >= browserVideoOutstandingMax) return false;
-    if (this.#outstanding.size > 0) {
-      const creditBytes = this.videoPacing.creditBytes(now);
-      if (this.#outstandingBytes() + this.#estimatedOutboundBytes(frame, header) > creditBytes) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  #dropQueuedVideoFrames(): void {
-    let write = 0;
-    let remainingBytes = 0;
-    for (const item of this.#videoQueue) {
-      if (item.header.encoding !== "h264") {
-        this.#videoQueue[write++] = item;
-        remainingBytes += item.frame.byteLength;
-      }
-    }
-    this.#videoQueue.length = write;
-    this.#videoQueuedBytes = remainingBytes;
-  }
-
-  #clearVideoOverflowRetry(): void {
-    if (this.#videoOverflowRetryTimer) {
-      clearTimeout(this.#videoOverflowRetryTimer);
-      this.#videoOverflowRetryTimer = null;
-    }
-  }
-
-  #requestOverflowKeyframe(now: number): void {
-    if (this.videoPacing.allowOverflowKeyframe(now)) {
-      this.#clearVideoOverflowRetry();
-      this.#onVideoKeyframe?.("overflow");
-      return;
-    }
-    if (this.#videoOverflowRetryTimer) return;
-    const delayMs = Math.max(50, this.videoPacing.overflowRetryDelayMs(now));
-    this.#videoOverflowRetryTimer = setTimeout(() => {
-      this.#videoOverflowRetryTimer = null;
-      if (this.#closed || !this.#videoAwaitingKey || this.videoCodec !== "h264") return;
-      this.#requestOverflowKeyframe(performance.now());
-    }, delayMs);
-    this.#videoOverflowRetryTimer.unref();
-  }
-
-  #enqueueOrSendVideo(frame: Buffer, header: BrowserBinaryFrameHeader): void {
-    const gen = header.generation!;
-    const seq = header.seq!;
-    const key = header.key!;
-    if (gen > this.#videoGeneration) {
-      if (!key || seq !== 1) {
-        const wasAwaiting = this.#videoAwaitingKey;
-        this.#videoAwaitingKey = true;
-        if (!wasAwaiting) this.#onVideoKeyframe?.("gap");
-        return;
-      }
-      this.#videoGeneration = gen;
-      this.#videoLastSeq = 1;
-      this.#videoAwaitingKey = false;
-      this.#clearVideoOverflowRetry();
-    } else if (gen === this.#videoGeneration) {
-      if (this.#videoAwaitingKey) {
-        // Already awaiting a keyframe (e.g. after overflow backoff): drop delta without bypassing backoff.
-        return;
-      }
-      if (seq !== this.#videoLastSeq + 1) {
-        this.#videoAwaitingKey = true;
-        this.#onVideoKeyframe?.("gap");
-        return;
-      }
-      this.#videoLastSeq = seq;
-    } else {
-      return;
-    }
-    const now = performance.now();
-    if (this.#videoQueue.length === 0 && this.#canSendVideoNow(frame, header, now)) {
-      this.#transmitFrame(frame, header);
-      return;
-    }
-    // Check if an oldest unacked frame indicates link stall while queueing.
-    const oldest = this.#outstanding.values().next().value;
-    if (oldest?.h264 && this.videoPacing.stalled(oldest.sentAt, now)) {
-      this.#onVideoBudgetChanged?.();
-    }
-    if (key) {
-      // A fresh IDR can replace any older queued GOP frames if we are near capacity.
-      if (
-        this.#videoQueue.length >= browserVideoQueuedMaxFrames ||
-        this.#videoQueuedBytes + frame.byteLength > browserVideoQueuedMaxBytes
-      ) {
-        this.#dropQueuedVideoFrames();
-      }
-    } else if (
-      this.#videoQueue.length >= browserVideoQueuedMaxFrames ||
-      this.#videoQueuedBytes + frame.byteLength > browserVideoQueuedMaxBytes
-    ) {
-      this.#dropQueuedVideoFrames();
-      this.#videoAwaitingKey = true;
-      this.#diagnose({ stage: "video-overflow", frameId: header.frameId });
-      this.#requestOverflowKeyframe(now);
-      return;
-    }
-    this.#videoQueue.push({ frame, header });
-    this.#videoQueuedBytes += frame.byteLength;
-  }
-
-  #transmitFrame(frame: Buffer, header: BrowserBinaryFrameHeader): void {
-    const isH264 = header.encoding === "h264";
-    this.#lastFrameId = header.frameId;
-    this.#frameInFlight = true;
-    const started = performance.now();
-    let outbound = frame;
-    {
-      const token = randomUUID();
-      const timer = setTimeout(
-        () =>
-          this.#end(
-            browserViewerCloseCodes.tryAgain,
-            "Browser presentation acknowledgement timed out",
-          ),
-        watchAcknowledgementTimeoutMs,
-      );
-      timer.unref();
-      const { capture: _capture, ...legacyHeader } = header;
-      const baseHeader = this.captureRegion ? header : legacyHeader;
-      const framedHeader =
-        this.subscriptionRevision !== null
-          ? { ...baseHeader, subscriptionRevision: this.subscriptionRevision }
-          : baseHeader;
-      outbound = watchFrameEnvelope(frame, framedHeader, token);
-      const videoSeq = isH264 ? this.videoPacing.sent(outbound.byteLength, started) : undefined;
-      this.#outstanding.set(token, {
-        sentAt: started,
-        bytes: outbound.byteLength,
-        timer,
-        saturated: this.#outstanding.size + 1 >= this.#window,
-        h264: isH264,
-        ...(videoSeq !== undefined ? { videoSeq } : {}),
-      });
-    }
-    if (!isH264 && this.frameWindow && this.#window > 1)
-      this.#paceAt =
-        started +
-        Math.max(
-          this.#baselineDelay / this.#window,
-          this.#deliveryRate ? outbound.byteLength / this.#deliveryRate.bytesPerMs : 0,
-        );
-    void this.peer.send(outbound, true).then(
-      () => {
-        this.#diagnose({
-          stage: "send",
-          frameId: header.frameId,
-          bytes: outbound.byteLength,
-          durationMs: performance.now() - started,
-        });
-        this.#frameInFlight = false;
-        this.#flushPending();
-        this.#onReady?.();
-      },
-      () => this.#end(browserViewerCloseCodes.tryAgain, "Slow browser consumer"),
-    );
-  }
-
-  /**
-   * True when this outlet can immediately transmit another JPEG frame without parking it in
-   * `#pending`. When blocked only by pacing, arms `#paceTimer` so `#onReady` fires when the pace
-   * window elapses (preventing a silent stall to the runtime's ACK watchdog).
-   */
-  canAcceptFrame(estimatedBytes = 0): boolean {
-    if (this.#closed || this.subscription !== "frames") return false;
-    if (this.#frameInFlight || this.#pending !== null) return false;
-    if (this.#outstanding.size >= this.#window) return false;
-    if (this.#outstanding.size > 0) {
-      let outstandingBytes = 0;
-      for (const item of this.#outstanding.values()) outstandingBytes += item.bytes;
-      if (outstandingBytes + estimatedBytes > browserFrameCreditBytes) return false;
-    }
-    if (this.frameWindow && performance.now() < this.#paceAt) {
-      this.#armPaceTimer();
-      return false;
-    }
-    return true;
-  }
-
-  #armPaceTimer(): void {
-    if (this.#paceTimer || this.#closed) return;
-    const targetPaceAt = this.#paceAt;
-    const delayMs = Math.max(1, Math.ceil(targetPaceAt - performance.now()));
-    this.#paceTimer = setTimeout(() => {
-      this.#paceTimer = null;
-      if (this.#paceAt === targetPaceAt) this.#paceAt = 0;
-      this.#flushPending();
-      this.#onReady?.();
-    }, delayMs);
-    this.#paceTimer.unref();
-  }
-
-  acknowledge(token: string): Promise<void> {
-    const receipt = this.#outstanding.get(token);
-    if (!receipt) return Promise.resolve();
-    const now = performance.now();
-    const delay = now - receipt.sentAt;
-    this.#diagnose({ stage: "credit", durationMs: delay });
-    clearTimeout(receipt.timer);
-    this.#outstanding.delete(token);
-    if (receipt.h264 && receipt.videoSeq !== undefined) {
-      if (this.videoPacing.ack(receipt.videoSeq, receipt.bytes, delay, now)) {
-        this.#onVideoBudgetChanged?.();
-      }
-      if (!this.#frameInFlight) this.#flushPending();
-      this.#onReady?.();
-      return Promise.resolve();
-    }
-    // A path change must be able to retire the old minimum. The bounded
-    // recent window also keeps one delayed receipt from defining the baseline.
-    const previousBaseline = this.#baselineDelay;
-    this.#receiptDelays.push(delay);
-    if (this.#receiptDelays.length > 16) this.#receiptDelays.shift();
-    this.#baselineDelay = Math.min(...this.#receiptDelays);
-    if (this.#baselineDelay > previousBaseline * 1.25) this.#deliveryRate = null;
-    if (this.frameWindow) {
-      const previous = this.#lastReceipt;
-      const spacing = previous ? now - previous.acknowledgedAt : 0;
-      // Concurrent writes whose receipts spread farther apart than their sends
-      // expose serialization or decoder pressure. Pace at that delivery rate
-      // rather than filling the link's queue with already-outdated pictures.
-      if (
-        previous &&
-        receipt.sentAt < previous.acknowledgedAt &&
-        spacing > receipt.sentAt - previous.sentAt + 5
-      )
-        this.#deliveryRate = { bytesPerMs: receipt.bytes / spacing, at: now };
-      else if (this.#deliveryRate && now - this.#deliveryRate.at > browserFrameRateEstimateMs)
-        this.#deliveryRate = null;
-      const ceiling = this.#deliveryRate
-        ? Math.max(
-            1,
-            Math.min(
-              browserFrameCreditMax,
-              Math.floor(
-                ((this.#baselineDelay + browserFrameQueueBudgetMs) *
-                  this.#deliveryRate.bytesPerMs) /
-                  receipt.bytes,
-              ),
-            ),
-          )
-        : browserFrameCreditMax;
-      this.#window = Math.min(this.#window, ceiling);
-      if (delay > 1.25 * this.#baselineDelay + 10)
-        this.#window = Math.max(1, Math.floor(this.#window / 2));
-      else if (receipt.saturated && delay <= browserFramePipelineDelayMs)
-        this.#window = Math.min(ceiling, this.#window + 1);
-      this.#lastReceipt = { sentAt: receipt.sentAt, acknowledgedAt: now };
-    }
-    if (!this.#frameInFlight) this.#flushPending();
-    this.#onReady?.();
-    return Promise.resolve();
-  }
-
-  /** Another tab came forward: a waiting picture of the one before is dropped. */
-  dropPendingOutside(activeSurfaceId: string | null): void {
-    if (this.#pending && this.#pending.header.surfaceId !== activeSurfaceId) this.#pending = null;
-    if (this.#videoQueue.length > 0) {
-      let write = 0;
-      let bytes = 0;
-      for (const item of this.#videoQueue) {
-        if (item.header.surfaceId === activeSurfaceId) {
-          this.#videoQueue[write++] = item;
-          bytes += item.frame.byteLength;
-        }
-      }
-      this.#videoQueue.length = write;
-      this.#videoQueuedBytes = bytes;
-    }
-  }
-
-  /** Subscribing again starts over: no credit owed, no picture waiting. */
+  /** Subscribing again starts over: the surface's facts are sent afresh. */
   resetSubscription(): void {
     this.#surfaceLast = null;
-    this.#streamState = null;
     this.#surfacePending = null;
-    for (const receipt of this.#outstanding.values()) clearTimeout(receipt.timer);
-    this.#outstanding.clear();
-    this.#window = 1;
-    this.#baselineDelay = Infinity;
-    this.#receiptDelays.length = 0;
-    this.#deliveryRate = null;
-    this.#lastReceipt = null;
-    this.#paceAt = 0;
-    if (this.#paceTimer) clearTimeout(this.#paceTimer);
-    this.#paceTimer = null;
-    this.#pending = null;
-    this.#videoQueue.length = 0;
-    this.#videoQueuedBytes = 0;
-    this.#videoGeneration = 0;
-    this.#videoLastSeq = 0;
-    this.#videoAwaitingKey = true;
-    this.#clearVideoOverflowRetry();
-    this.videoPacing.reset();
-    this.#lastFrameId = -1;
   }
 
-  #flushPending(): void {
-    if (this.#closed || this.#frameInFlight) return;
-    if (this.#videoQueue.length > 0) {
-      const head = this.#videoQueue[0]!;
-      const now = performance.now();
-      if (head.header.encoding === "h264") {
-        if (!this.#canSendVideoNow(head.frame, head.header, now)) return;
-      } else if (
-        this.#outstanding.size >= browserVideoOutstandingMax ||
-        (this.#outstanding.size > 0 &&
-          this.#outstandingBytes() + this.#estimatedOutboundBytes(head.frame, head.header) >
-            this.videoPacing.creditBytes(now))
-      ) {
-        return;
-      }
-      this.#videoQueue.shift();
-      this.#videoQueuedBytes -= head.frame.byteLength;
-      this.#transmitFrame(head.frame, head.header);
-      return;
-    }
-    const pending = this.#pending;
-    this.#pending = null;
-    if (pending) this.sendFrame(pending.frame, pending.header);
+  get closed(): boolean {
+    return this.#closed;
   }
 
   #end(code: number, reason: string): void {
@@ -15486,39 +14631,9 @@ export class BrowserConsumerOutlet {
     if (this.#closed) return;
     this.#closed = true;
     this.#surfacePending = null;
-    this.#pending = null;
-    this.#videoQueue.length = 0;
-    this.#videoQueuedBytes = 0;
-    this.#clearVideoOverflowRetry();
-    this.videoPacing.reset();
-    for (const receipt of this.#outstanding.values()) clearTimeout(receipt.timer);
-    this.#outstanding.clear();
-    this.#window = 1;
-    this.#baselineDelay = Infinity;
-    this.#receiptDelays.length = 0;
-    this.#deliveryRate = null;
-    this.#lastReceipt = null;
-    this.#paceAt = 0;
-    if (this.#paceTimer) clearTimeout(this.#paceTimer);
-    this.#paceTimer = null;
     clearInterval(this.#accessTimer);
     this.#onClose();
   }
-}
-
-function watchFrameEnvelope(
-  frame: Buffer,
-  header: BrowserBinaryFrameHeader,
-  token: string,
-): Buffer {
-  const originalHeaderLength = frame.readUInt32BE(0);
-  const encodedHeader = Buffer.from(JSON.stringify({ ...header, watchToken: token }), "utf8");
-  const image = frame.subarray(4 + originalHeaderLength);
-  const envelope = Buffer.allocUnsafe(4 + encodedHeader.byteLength + image.byteLength);
-  envelope.writeUInt32BE(encodedHeader.byteLength, 0);
-  encodedHeader.copy(envelope, 4);
-  image.copy(envelope, 4 + encodedHeader.byteLength);
-  return envelope;
 }
 
 export function publicProfile(record: BrowserProfileRecord): BrowserProfile {

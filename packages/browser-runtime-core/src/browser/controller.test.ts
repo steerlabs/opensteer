@@ -26,12 +26,10 @@ import {
   FakePage,
   FakeSink,
   flushMicrotasks,
-  jpeg,
   testSessionFilesRoot,
   validClaims,
   withoutTitleSamples,
 } from "../test-support/fakes.js";
-import { BrowserPaintTimeoutError } from "./backend.js";
 import { BrowserController } from "./controller.js";
 import { HostSignIns } from "./host-sign-ins.js";
 import { SessionFiles } from "./session-files.js";
@@ -640,54 +638,6 @@ describe("BrowserController", () => {
           .map((message) => JSON.stringify(message)),
       ).toEqual([]);
     } finally {
-      await controller.close();
-      await ledger.closeOwnedPages();
-      await ledger.close();
-    }
-  });
-
-  it("holds a viewer joining mid-wake until wake finishes instead of casting about:blank", async () => {
-    const controller = createController(undefined, {}, validClaims({ tabRestoreVersion: 1 }));
-    await controller.start();
-    const id = ledger.snapshot()[0]!.id;
-    const navStarted = Promise.withResolvers<void>();
-    const finishNav = Promise.withResolvers<void>();
-    let wokenPage: FakePage | null = null;
-    try {
-      await ledger.sleep(id, () => null);
-      const createPage = context.createPage.bind(context);
-      vi.spyOn(context, "createPage").mockImplementationOnce(async (...args) => {
-        const next = (await createPage(...args)) as FakePage;
-        wokenPage = next;
-        next.cdpSession.responses.set("Page.navigate", async (params?: Record<string, unknown>) => {
-          navStarted.resolve();
-          await finishNav.promise;
-          next.navigate(String(params?.url ?? "https://example.test/"), "Example");
-          return { frameId: await next.targetId(), loaderId: next.loaderId };
-        });
-        return next;
-      });
-      const waking = ledger.wake(id);
-      await navStarted.promise;
-      // Mid-wake: record.live exists (binding is non-null) with surface.state === "suspended".
-      expect(ledger.binding(id)?.surface.state).toBe("suspended");
-      expect(ledger.waking(id)).not.toBeNull();
-      let subscribedSettled = false;
-      const subscribed = controller.handle({ type: "stream.subscribe", surfaceId: id }).then(() => {
-        subscribedSettled = true;
-      });
-      for (let turn = 0; turn < 10; turn += 1) await flushMicrotasks();
-      expect(subscribedSettled).toBe(false);
-      expect(commandsNamed("Page.startScreencast", wokenPage!)).toHaveLength(0);
-      finishNav.resolve();
-      await waking;
-      await subscribed;
-      expect(subscribedSettled).toBe(true);
-      await vi.waitFor(() =>
-        expect(commandsNamed("Page.startScreencast", wokenPage!)).toHaveLength(1),
-      );
-    } finally {
-      finishNav.resolve();
       await controller.close();
       await ledger.closeOwnedPages();
       await ledger.close();
@@ -1405,10 +1355,13 @@ describe("BrowserController", () => {
       expect(await ledger.sleep(id, () => null)).toBe(false);
       held.release();
       await command;
-      await controller.handle({ type: "stream.subscribe", surfaceId: id, frames: false });
+      await controller.handle({ type: "stream.subscribe", surfaceId: id });
       expect(controller.sleepProtection(id)).toBe("viewer");
       expect(record.personUsed).toBe(false);
       await controller.handle({ type: "stream.unsubscribe", surfaceId: id });
+      expect(controller.sleepProtection(id)).toBeNull();
+      // A subscription that names no page follows none, so it keeps none awake.
+      await controller.handle({ type: "stream.subscribe" });
       expect(controller.sleepProtection(id)).toBeNull();
     } finally {
       held.release();
@@ -1508,45 +1461,6 @@ describe("BrowserController", () => {
       expect(ledger.snapshot()).toMatchObject([{ id: sleeping, state: "suspended" }]);
       expect(ledger.sealed).toBe(false);
     } finally {
-      await controller.close();
-      await ledger.close();
-    }
-  });
-  it("announces geometry before its pixels while a tab frame is in flight", async () => {
-    const controller = createController();
-    const held = gate({ label: "tab geometry frame", deadlineMs: 2000 });
-    const delivered = new KeyedStreamReceiver<BrowserTabRecord, BrowserTabStreamMeta>();
-    try {
-      await controller.start();
-      for (const message of sink.messages)
-        if (message.type === "browser.tabs") delivered.apply(message.stream);
-      await controller.handle({ type: "stream.subscribe" });
-      sink.sendServerImplementation = async (message) => {
-        if (message.type === "browser.tabs") {
-          await held.enter();
-          delivered.apply(message.stream);
-        }
-      };
-      const surfaceId = ledger.active()!.surface.id;
-      await controller.handle({ type: "viewport.set", surfaceId, width: 900, height: 600 });
-      await held.entered;
-      sink.sendFrameImplementation = async (frame) => {
-        expect(delivered.rows.get(surfaceId)?.geometryRevision).toBe(frame.header.geometryRevision);
-      };
-      page.cdpSession.emit("Page.screencastFrame", {
-        data: jpeg(900, 600).toString("base64"),
-        metadata: { deviceHeight: 600, deviceWidth: 900 },
-        sessionId: 1,
-      });
-      await flushMicrotasks();
-      expect(sink.frames).toHaveLength(0);
-      held.release();
-      await vi.waitFor(
-        () => expect(sink.frames, "The new geometry's frame never arrived.").toHaveLength(1),
-        { timeout: 1000 },
-      );
-    } finally {
-      held.release();
       await controller.close();
       await ledger.close();
     }
@@ -1865,13 +1779,7 @@ describe("BrowserController", () => {
   it("queries cursor hints outside the mutation lane and fences canceled observations", async () => {
     const controller = createController();
     await controller.start();
-    await controller.handle({ type: "stream.subscribe", captureRegion: true });
-    page.cdpSession.emit("Page.screencastFrame", {
-      data: jpeg(1280, 720).toString("base64"),
-      metadata: { deviceHeight: 720, deviceWidth: 1280 },
-      sessionId: 1,
-    });
-    await flushMicrotasks();
+    await controller.handle({ type: "stream.subscribe" });
     const surface = ledger.active()!.surface;
     const producerId = "00000000-0000-4000-8000-000000000001";
     page.cdpSession.responses.set("Page.getFrameTree", { frameTree: { frame: { id: "root" } } });
@@ -2872,13 +2780,7 @@ describe("BrowserController", () => {
         viewportHeight: 720,
         consumerToken: viewerA,
       });
-      await controller.handle({
-        type: "cursor.query",
-        surfaceId,
-        producerId: viewerA,
-        cursorSequence: 1,
-        pointSequence: 1,
-      });
+      await controller.handle({ type: "cursor.reset", surfaceId, producerId: viewerA });
       await controller.handle({
         type: "input.pointer",
         action: "up",
@@ -3256,65 +3158,52 @@ describe("BrowserController", () => {
     }
   });
 
-  it.each([false, true])(
-    "reserves capture capacity only for picture targets (control first: %s)",
-    async (controlFirst) => {
-      const controller = createController();
-      await controller.start();
-      const pages = [page];
-      for (let index = 1; index < 10; index += 1) {
-        const surface = await ledger.openSurface({ activate: false });
-        pages.push(ledger.binding(surface.id)!.page as FakePage);
-      }
-      await flushMicrotasks();
-      const surfaces = ledger.snapshot();
-      expect(surfaces).toHaveLength(10);
-      const native = surfaces[8]!;
-      const subscribeControl = () =>
-        controller.handle({ type: "stream.subscribe", surfaceId: native.id, frames: false });
-      if (controlFirst) await subscribeControl();
-      for (const surface of surfaces.slice(0, 8))
-        await controller.handle({ type: "stream.subscribe", surfaceId: surface.id });
-      if (!controlFirst) await subscribeControl();
-      expect(sink.messages.filter((message) => message.type === "browser.error")).toEqual([]);
-      expect(commandsNamed("Page.startScreencast", pages[8]!)).toHaveLength(0);
-      pages[8]!.cdpSession.emit("Page.javascriptDialogOpening", {
-        message: "Native dialog",
-        type: "alert",
-      });
-      await flushMicrotasks();
-      expect(sink.messages).toContainEqual(
-        expect.objectContaining({
-          type: "browser.dialog.changed",
-          surfaceId: native.id,
-          dialog: expect.objectContaining({ message: "Native dialog" }),
-        }),
+  it("follows any number of pages without pictures and tells each viewer its page's dialog", async () => {
+    const controller = createController();
+    await controller.start();
+    const pages = [page];
+    for (let index = 1; index < 10; index += 1) {
+      const surface = await ledger.openSurface({ activate: false });
+      pages.push(ledger.binding(surface.id)!.page as FakePage);
+    }
+    await flushMicrotasks();
+    const surfaces = ledger.snapshot();
+    expect(surfaces).toHaveLength(10);
+    for (const surface of surfaces)
+      await controller.handle({ type: "stream.subscribe", surfaceId: surface.id });
+    expect(sink.messages.filter((message) => message.type === "browser.error")).toEqual([]);
+    for (const subscribed of pages)
+      expect(commandsNamed("Page.startScreencast", subscribed)).toHaveLength(0);
+    for (const surface of surfaces) expect(controller.sleepProtection(surface.id)).toBe("viewer");
+    const followed = surfaces[8]!;
+    pages[8]!.cdpSession.emit("Page.javascriptDialogOpening", {
+      message: "Background dialog",
+      type: "alert",
+    });
+    await flushMicrotasks();
+    const dialogChanges = () =>
+      sink.messages.filter(
+        (message) => message.type === "browser.dialog.changed" && message.surfaceId === followed.id,
       );
-      await controller.handle({ type: "stream.subscribe", surfaceId: surfaces[0]!.id });
-      await controller.handle({ type: "stream.subscribe", surfaceId: surfaces[9]!.id });
-      await controller.handle({ type: "stream.subscribe", surfaceId: native.id });
-      expect(sink.messages.filter((message) => message.type === "browser.error")).toHaveLength(2);
-      expect(sink.messages).toContainEqual(
-        expect.objectContaining({
-          type: "browser.error",
-          error: expect.objectContaining({ reason: "browser-capture-limit" }),
-        }),
-      );
-      await controller.handle({
-        type: "stream.subscribe",
-        surfaceId: surfaces[0]!.id,
-        frames: false,
-      });
-      await controller.handle({ type: "stream.subscribe", surfaceId: surfaces[9]!.id });
-      expect(commandsNamed("Page.startScreencast", pages[9]!)).toHaveLength(1);
-      await controller.handle({ type: "stream.unsubscribe", surfaceId: surfaces[9]!.id });
-      await controller.handle({ type: "stream.subscribe", surfaceId: surfaces[0]!.id });
-      expect(commandsNamed("Page.startScreencast", pages[0]!)).toHaveLength(2);
-      expect(sink.messages.filter((message) => message.type === "browser.error")).toHaveLength(2);
-      await controller.close();
-      await ledger.close();
-    },
-  );
+    expect(dialogChanges()).toEqual([
+      expect.objectContaining({
+        dialog: expect.objectContaining({ message: "Background dialog" }),
+      }),
+    ]);
+    // Subscribing again starts the viewer from the page's dialog as it is now.
+    await controller.handle({ type: "stream.subscribe", surfaceId: followed.id });
+    expect(dialogChanges()).toHaveLength(2);
+    expect(dialogChanges()[1]).toMatchObject({
+      dialog: expect.objectContaining({ message: "Background dialog" }),
+    });
+    await controller.handle({ type: "stream.unsubscribe", surfaceId: followed.id });
+    expect(controller.sleepProtection(followed.id)).toBeNull();
+    pages[8]!.cdpSession.emit("Page.javascriptDialogClosed", { result: true });
+    await flushMicrotasks();
+    expect(dialogChanges()).toHaveLength(2);
+    await controller.close();
+    await ledger.close();
+  });
 
   describe("agent screenshots", () => {
     async function agentScreenshots() {
@@ -3498,7 +3387,12 @@ describe("BrowserController", () => {
     });
   });
 
-  it("publishes state immediately and starts one screencast only while subscribed", async () => {
+  // The reader's finding 1 on 5ebc2cbbd: the person turned to B and straight back to A while A's
+  // start was being prepared, and A stayed blank until an unrelated event. This test used to need
+  // a capture change to see A pictured again. The tab in view is pictured with nothing else
+  // happening, and a flip the follow view never saw costs no restart.
+
+  it("publishes state immediately and casts nothing for a viewer", async () => {
     const controller = createController();
     await controller.start();
 
@@ -3517,225 +3411,18 @@ describe("BrowserController", () => {
       "Runtime.addBinding",
       "Page.createIsolatedWorld",
     ]);
+    const sent = page.cdpSession.sent.length;
+    // Pictures travel over the media link: following the page asks it for nothing.
     await controller.handle({ type: "stream.subscribe" });
-    expect(page.cdpSession.sent.map((command) => command.method)).toEqual(
-      expect.arrayContaining(["Page.enable", "Page.startScreencast"]),
-    );
-    // The raster bound is twice the page's CSS size, for a Retina viewer.
-    expect(command("Page.startScreencast", page)?.parameters).toMatchObject({
-      maxHeight: 1_440,
-      maxWidth: 2_560,
-    });
-    expect(commandsNamed("Emulation.setDeviceMetricsOverride", page)).toHaveLength(1);
-    expect(commandsNamed("Page.captureScreenshot", page)).toHaveLength(0);
-    page.cdpSession.emit("Page.screencastFrame", {
-      data: jpeg(1_280, 720).toString("base64"),
-      metadata: { deviceHeight: 720, deviceWidth: 1_280 },
-      sessionId: 1,
-    });
-    await flushMicrotasks();
-    expect(sink.frames).toHaveLength(1);
-    expect(sink.frames[0]?.header).toMatchObject({
-      rasterHeight: 720,
-      rasterWidth: 1_280,
-      viewportHeight: 720,
-      viewportWidth: 1_280,
-    });
-    page.cdpSession.emit("Page.screencastFrame", {
-      data: jpeg(60, 40).toString("base64"),
-      metadata: { deviceHeight: 600, deviceWidth: 900 },
-      sessionId: 2,
-    });
-    await flushMicrotasks();
-    expect(sink.frames).toHaveLength(1);
-    expect(command("Page.screencastFrameAck", page)?.parameters).toEqual({ sessionId: 2 });
-    // A picture of a size the page never had means Chrome put the view back
-    // at its window's size: the view is sized again and the cast restarted.
-    expect(commandsNamed("Page.stopScreencast", page)).toHaveLength(1);
-    expect(commandsNamed("Page.startScreencast", page)).toHaveLength(2);
-    expect(command("Emulation.setVisibleSize", page)?.parameters).toEqual({
-      height: 720,
-      width: 1_280,
-    });
-    await controller.handle({
-      height: 650,
-      surfaceId: activeSurfaceId(),
-      type: "viewport.set",
-      width: 900,
-    });
-    expect(commandsNamed("Page.stopScreencast", page)).toHaveLength(2);
-    expect(commandsNamed("Page.startScreencast", page)).toHaveLength(3);
-    expect(command("Page.startScreencast", page)?.parameters).toMatchObject({
-      maxHeight: 1_300,
-      maxWidth: 1_800,
-    });
-    // Fitting to the size the page already shows changes nothing: the cast
-    // keeps running.
-    await controller.handle({
-      height: 650,
-      surfaceId: activeSurfaceId(),
-      type: "viewport.set",
-      width: 900,
-    });
-    expect(commandsNamed("Page.startScreencast", page)).toHaveLength(3);
-    page.cdpSession.emit("Page.screencastFrame", {
-      data: jpeg(900, 650).toString("base64"),
-      metadata: { deviceHeight: 650, deviceWidth: 900 },
-      sessionId: 3,
-    });
-    await flushMicrotasks();
-    expect(sink.frames.at(-1)?.header).toMatchObject({
-      viewportHeight: 650,
-      viewportWidth: 900,
-    });
+    await controller.handle({ type: "stream.subscribe", surfaceId: activeSurfaceId() });
+    expect(page.cdpSession.sent.slice(sent)).toEqual([]);
     await controller.handle({ type: "stream.unsubscribe" });
-    expect(commandsNamed("Page.stopScreencast", page)).toHaveLength(3);
-    await controller.close();
-    expect(commandsNamed("Page.stopScreencast", page)).toHaveLength(3);
-    await ledger.close();
-  });
-
-  it.each([
-    { width: 390, height: 4300, rasterWidth: 391, rasterHeight: 4311 },
-    { width: 4300, height: 390, rasterWidth: 7673, rasterHeight: 696 },
-  ])(
-    "accepts native raster aspect-fitting within integer CDP bounds: $width × $height",
-    async ({ width, height, rasterWidth, rasterHeight }) => {
-      const capture = { width, height, rasterScale: 2, revision: 1 };
-      Object.assign(page, {
-        capture: { read: () => capture, subscribe: () => () => undefined },
-        applyGeometry: async () => undefined,
-      });
-      const controller = createController();
-      await controller.start();
-      await controller.handle({
-        type: "viewport.set",
-        surfaceId: activeSurfaceId(),
-        width,
-        height,
-      });
-      await controller.handle({ type: "stream.subscribe", captureRegion: true });
-      page.cdpSession.emit("Page.screencastFrame", {
-        sessionId: 1,
-        data: jpeg(rasterWidth, rasterHeight).toString("base64"),
-        metadata: { deviceWidth: width, deviceHeight: height },
-      });
-      await flushMicrotasks();
-      expect(sink.frames).toHaveLength(1);
-      expect(commandsNamed("Page.stopScreencast", page)).toHaveLength(0);
-      await controller.close();
-      await ledger.close();
-    },
-  );
-
-  it("acknowledges malformed and undecodable frames and keeps the cast alive", async () => {
-    const controller = createController();
-    await controller.start();
-    await controller.handle({ type: "stream.subscribe" });
-    page.cdpSession.emit("Page.screencastFrame", { sessionId: 8, metadata: {} });
-    page.cdpSession.emit("Page.screencastFrame", {
-      sessionId: 9,
-      data: "invalid",
-      metadata: { deviceWidth: 1280, deviceHeight: 720 },
-    });
-    await flushMicrotasks();
-    expect(commandsNamed("Page.screencastFrameAck", page).map((entry) => entry.parameters)).toEqual(
-      [{ sessionId: 8 }, { sessionId: 9 }],
-    );
-    expect(commandsNamed("Page.stopScreencast", page)).toHaveLength(0);
-    page.cdpSession.emit("Page.screencastFrame", {
-      sessionId: 10,
-      data: jpeg(1280, 720).toString("base64"),
-      metadata: { deviceWidth: 1280, deviceHeight: 720 },
-    });
-    await flushMicrotasks();
-    expect(sink.frames).toHaveLength(1);
     await controller.close();
     await ledger.close();
   });
-
-  // The reader's finding 1 on 5ebc2cbbd: the person turned to B and straight back to A while A's
-  // start was being prepared, and A stayed blank until an unrelated event. This test used to need
-  // a capture change to see A pictured again. The tab in view is pictured with nothing else
-  // happening, and a flip the follow view never saw costs no restart.
-  it.each([false, true])(
-    "pictures A after A→B→A with nothing else happening, and restarts it once for a new capture (startup pending: %s)",
-    async (pending) => {
-      let capture = { width: 1280, height: 720, rasterScale: 1, revision: 1 };
-      const listeners = new Set<() => void>();
-      const attempts: AbortSignal[] = [];
-      const painted = Promise.withResolvers<void>();
-      Object.assign(page, {
-        capture: {
-          read: () => capture,
-          subscribe: (listener: () => void) => {
-            listeners.add(listener);
-            return () => listeners.delete(listener);
-          },
-        },
-        applyGeometry: async () => undefined,
-        settleRendering: async (signal: AbortSignal) => {
-          attempts.push(signal);
-          // A's first paint comes only when the test says so, unless the wait is given up.
-          if (pending && attempts.length === 1)
-            await Promise.race([
-              painted.promise,
-              new Promise<void>((resolve) =>
-                signal.addEventListener("abort", () => resolve(), { once: true }),
-              ),
-            ]);
-        },
-      });
-      const starts = () => commandsNamed("Page.startScreencast", page).length;
-      const controller = createController();
-      await controller.start();
-      const first = activeSurfaceId();
-      const second = await ledger.openSurface({ activate: false });
-      await flushMicrotasks();
-      const subscription = controller.handle({ type: "stream.subscribe", captureRegion: true });
-      await flushMicrotasks();
-      await Promise.all([ledger.activate(second.id), ledger.activate(first)]);
-      await flushMicrotasks();
-      if (pending) {
-        // A's paint is still waited for: the person never left it, as the follow view reads it.
-        expect(attempts[0]?.aborted).toBe(false);
-        expect(starts()).toBe(0);
-        painted.resolve();
-      }
-      await subscription;
-      await flushMicrotasks();
-      expect(starts()).toBe(1);
-      page.cdpSession.emit("Page.screencastFrame", {
-        sessionId: 1,
-        data: jpeg(1280, 720).toString("base64"),
-        metadata: { deviceWidth: 1280, deviceHeight: 720 },
-      });
-      await flushMicrotasks();
-      expect(sink.frames.at(-1)?.header.capture).toEqual({ width: 1280, height: 720, revision: 1 });
-      capture = { width: 800, height: 600, rasterScale: 1, revision: 2 };
-      for (const listener of listeners) listener();
-      await flushMicrotasks();
-      expect(starts()).toBe(2);
-      expect(attempts.at(-1)?.aborted).toBe(false);
-      page.cdpSession.emit("Page.screencastFrame", {
-        sessionId: 2,
-        data: jpeg(800, 600).toString("base64"),
-        metadata: { deviceWidth: 800, deviceHeight: 600 },
-      });
-      await flushMicrotasks();
-      expect(sink.frames.at(-1)?.header.capture).toEqual({ width: 800, height: 600, revision: 2 });
-      page.cdpSession.emit("Page.javascriptDialogOpening", { message: "Resume", type: "alert" });
-      page.cdpSession.emit("Page.javascriptDialogClosed", {});
-      await flushMicrotasks();
-      await controller.handle({ type: "viewport.set", surfaceId: first, width: 1300, height: 800 });
-      expect(starts()).toBeGreaterThan(2);
-      await controller.close();
-      await ledger.close();
-    },
-  );
 
   it.each(["input.pointer", "input.wheel"] as const)(
-    "distinguishes pending/stale geometry from unsupported cropped %s",
+    "maps %s through the page's capture region now, with no picture running",
     async (type) => {
       let capture: { width: number; height: number; rasterScale: number; revision: number } | null =
         null;
@@ -3745,244 +3432,56 @@ describe("BrowserController", () => {
       });
       const controller = createController();
       await controller.start();
-      await controller.handle({ type: "stream.subscribe", captureRegion: true });
-      const point = {
-        surfaceId: activeSurfaceId(),
-        viewportWidth: 1280,
-        viewportHeight: 720,
-        x: 0.5,
-        y: 0.5,
-      };
+      const surfaceId = activeSurfaceId();
+      // A control subscription alone: nothing captures the page.
+      await controller.handle({ type: "stream.subscribe", surfaceId });
+      const revision = () => ledger.active()!.surface.geometryRevision ?? 0;
+      const point = { surfaceId, viewportWidth: 1280, viewportHeight: 720, x: 0.5, y: 0.5 };
       const input =
         type === "input.pointer"
           ? { ...point, type, action: "move" as const, button: "none" as const }
           : { ...point, type, deltaX: 0, deltaY: 12 };
-      const refusal = () =>
-        sink.messages.filter((message) => message.type === "browser.error").at(-1);
-      await controller.handle(input);
-      expect(refusal()).toMatchObject({ error: { reason: "browser-input-stale-geometry" } });
-      capture = { width: 1280, height: 720, rasterScale: 1, revision: 1 };
-      await controller.handle({
-        ...input,
-        geometryRevision: (ledger.active()!.surface.geometryRevision ?? 0) + 1,
+      const dispatched = () =>
+        commandsNamed("Input.dispatchMouseEvent", page).map((entry) => entry.parameters);
+      const refusals = () => sink.messages.filter((message) => message.type === "browser.error");
+      const stale = expect.objectContaining({
+        error: expect.objectContaining({ reason: "browser-input-stale-geometry" }),
       });
-      expect(refusal()).toMatchObject({ error: { reason: "browser-input-stale-geometry" } });
-      await controller.handle({ ...input, viewportWidth: 1200 });
-      expect(refusal()).toMatchObject({ error: { reason: "browser-input-stale-geometry" } });
+      // While the engine's capture region is moving (a resize, mount or park), no picture shows
+      // where the point lands: it is refused, never mapped through the layout viewport.
+      await controller.handle({ ...input, geometryRevision: revision() });
+      expect(refusals()).toEqual([stale]);
+      expect(dispatched()).toHaveLength(0);
+      // A picture of another capture region names another spot, though the geometry is the same.
       capture = { width: 800, height: 600, rasterScale: 1, revision: 2 };
-      await controller.handle(input);
-      expect(refusal()).toMatchObject({ error: { reason: "browser-capture-region-unsupported" } });
-      await controller.handle({ ...input, captureRevision: 1 });
-      expect(refusal()).toMatchObject({ error: { reason: "browser-input-stale-geometry" } });
-      await controller.close();
-      await ledger.close();
-    },
-  );
-
-  it("admits legacy full-layout native aiming and refuses legacy cropped aiming", async () => {
-    let capture = { width: 1280, height: 720, rasterScale: 1, revision: 1 };
-    const listeners = new Set<() => void>();
-    Object.assign(page, {
-      capture: {
-        read: () => capture,
-        subscribe: (listener: () => void) => {
-          listeners.add(listener);
-          return () => listeners.delete(listener);
-        },
-      },
-      applyGeometry: async () => undefined,
-    });
-    const controller = createController();
-    await controller.start();
-    await controller.handle({ type: "stream.subscribe", captureRegion: true });
-    const input = {
-      type: "input.wheel" as const,
-      surfaceId: activeSurfaceId(),
-      viewportWidth: 1280,
-      viewportHeight: 720,
-      x: 0.5,
-      y: 0.5,
-      deltaX: 0,
-      deltaY: 12,
-    };
-    await controller.handle(input);
-    expect(command("Input.dispatchMouseEvent", page)?.parameters).toMatchObject({ x: 640, y: 360 });
-    capture = { width: 800, height: 600, rasterScale: 1, revision: 2 };
-    for (const listener of listeners) listener();
-    await flushMicrotasks();
-    await controller.handle(input);
-    expect(sink.messages).toContainEqual(
-      expect.objectContaining({
-        type: "browser.error",
-        error: expect.objectContaining({ reason: "browser-capture-region-unsupported" }),
-      }),
-    );
-    await controller.handle({
-      ...input,
-      captureRevision: 2,
-      geometryRevision: ledger.active()!.surface.geometryRevision,
-    });
-    expect(command("Input.dispatchMouseEvent", page)?.parameters).toMatchObject({ x: 400, y: 300 });
-    expect(commandsNamed("Page.getLayoutMetrics", page)).toHaveLength(0);
-    await controller.close();
-    await ledger.close();
-  });
-
-  it("keeps the stream subscribed after a paint timeout and starts on a new capture", async () => {
-    let capture = { width: 1280, height: 720, rasterScale: 1, revision: 1 };
-    const listeners = new Set<() => void>();
-    const lateFrame = Promise.withResolvers<void>();
-    const settleRendering = vi
-      .fn()
-      .mockRejectedValueOnce(new BrowserPaintTimeoutError())
-      .mockReturnValue(lateFrame.promise);
-    const releaseRendering = vi.fn();
-    Object.assign(page.cdpSession, { retainRendering: () => releaseRendering });
-    Object.assign(page, {
-      capture: {
-        read: () => capture,
-        subscribe: (listener: () => void) => {
-          listeners.add(listener);
-          return () => listeners.delete(listener);
-        },
-      },
-      settleRendering,
-      applyGeometry: async () => undefined,
-    });
-    const controller = createController();
-    try {
-      await controller.start();
-      await controller.handle({ type: "stream.subscribe", captureRegion: true });
+      await controller.handle({ ...input, captureRevision: 1, geometryRevision: revision() });
+      await controller.handle({ ...input, geometryRevision: revision() });
+      expect(refusals()).toEqual([stale, stale, stale]);
+      expect(dispatched()).toHaveLength(0);
+      // A picture of the region now spans it.
+      await controller.handle({ ...input, captureRevision: 2, geometryRevision: revision() });
+      expect(dispatched().at(-1)).toMatchObject({ x: 400, y: 300 });
+      // A zoomed page takes the point through its zoom.
+      ledger.recordPageScale(surfaceId, 2);
+      await controller.handle({ ...input, captureRevision: 2, geometryRevision: revision() });
+      expect(dispatched().at(-1)).toMatchObject({ x: 200, y: 150 });
+      // A picture of an earlier geometry is refused, and the next input is taken.
+      const before = dispatched().length;
+      await controller.handle({ ...input, captureRevision: 2, geometryRevision: revision() - 1 });
+      expect(refusals()).toHaveLength(4);
+      expect(refusals().at(-1)).toEqual(stale);
+      expect(dispatched()).toHaveLength(before);
+      await controller.handle({ ...input, captureRevision: 2, geometryRevision: revision() });
+      expect(dispatched()).toHaveLength(before + 1);
       expect(commandsNamed("Page.startScreencast", page)).toHaveLength(0);
-      expect(releaseRendering).toHaveBeenCalledOnce();
-      capture = { ...capture, revision: 2 };
-      for (const listener of listeners) listener();
-      lateFrame.resolve();
-      await vi.waitFor(() => expect(commandsNamed("Page.startScreencast", page)).toHaveLength(1), {
-        timeout: 1_000,
-      });
-      page.cdpSession.emit("Page.screencastFrame", {
-        sessionId: 1,
-        data: jpeg(1280, 720).toString("base64"),
-        metadata: { deviceWidth: 1280, deviceHeight: 720 },
-      });
-      await flushMicrotasks();
-      expect(sink.frames).toHaveLength(1);
-      expect(sink.messages.some((message) => message.type === "browser.error")).toBe(false);
-    } finally {
-      lateFrame.resolve();
       await controller.close();
       await ledger.close();
-    }
-  });
-
-  it.each(["recovers", "unsubscribes"] as const)(
-    "%s during paint retry with the same loaded page and geometry",
-    async (outcome) => {
-      const capture = { width: 1280, height: 720, rasterScale: 1, revision: 1 };
-      const timeout = new BrowserPaintTimeoutError();
-      const settleRendering = vi
-        .fn()
-        .mockRejectedValueOnce(timeout)
-        .mockRejectedValueOnce(timeout)
-        .mockResolvedValue(undefined);
-      let holds = 0;
-      const retainRendering = vi.fn(() => {
-        holds++;
-        return () => holds--;
-      });
-      Object.assign(page.cdpSession, { retainRendering });
-      Object.assign(page, {
-        capture: { read: () => capture, subscribe: () => () => undefined },
-        settleRendering,
-        applyGeometry: async () => undefined,
-      });
-      const controller = createController();
-      await controller.start();
-      const surfaceId = activeSurfaceId();
-      const { geometryRevision, loading } = ledger.binding(surfaceId)!.surface;
-      expect(loading).not.toBe(true);
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        await controller.handle({ type: "stream.subscribe", captureRegion: true });
-        expect(holds).toBe(0);
-        expect(commandsNamed("Page.startScreencast", page)).toHaveLength(0);
-
-        if (outcome === "unsubscribes") {
-          expect(vi.getTimerCount()).toBe(1);
-          await controller.handle({ type: "stream.unsubscribe" });
-          expect(vi.getTimerCount()).toBe(0);
-          await vi.advanceTimersByTimeAsync(30_000);
-          expect(retainRendering).toHaveBeenCalledOnce();
-          expect(holds).toBe(0);
-          expect(commandsNamed("Page.startScreencast", page)).toHaveLength(0);
-          return;
-        }
-
-        await vi.advanceTimersByTimeAsync(999);
-        expect(settleRendering).toHaveBeenCalledOnce();
-        await vi.advanceTimersByTimeAsync(1);
-        expect(settleRendering).toHaveBeenCalledTimes(2);
-        expect(holds).toBe(0);
-        expect(vi.getTimerCount()).toBe(1);
-        await vi.advanceTimersByTimeAsync(1_999);
-        expect(commandsNamed("Page.startScreencast", page)).toHaveLength(0);
-        await vi.advanceTimersByTimeAsync(1);
-        expect(commandsNamed("Page.startScreencast", page)).toHaveLength(1);
-        expect(ledger.binding(surfaceId)?.surface.geometryRevision).toBe(geometryRevision);
-        expect(ledger.binding(surfaceId)?.surface.loading).toBe(loading);
-        expect(retainRendering).toHaveBeenCalledTimes(3);
-        expect(holds).toBe(1);
-        // The paint backoff timer is gone; only the running cast's first-frame timer remains.
-        expect(vi.getTimerCount()).toBe(1);
-        page.cdpSession.emit("Page.screencastFrame", {
-          sessionId: 1,
-          data: jpeg(1280, 720).toString("base64"),
-          metadata: { deviceWidth: 1280, deviceHeight: 720 },
-        });
-        await flushMicrotasks();
-        expect(sink.frames).toHaveLength(1);
-        expect(vi.getTimerCount()).toBe(0);
-        await controller.handle({ type: "stream.unsubscribe" });
-        expect(holds).toBe(0);
-      } finally {
-        await controller.close();
-        await ledger.close();
-        vi.useRealTimers();
-      }
     },
   );
 
-  it("returns from native startup without a descriptor and restarts when it is published", async () => {
-    let capture: { width: number; height: number; rasterScale: number; revision: number } | null =
-      null;
-    const listeners = new Set<() => void>();
-    Object.assign(page, {
-      capture: {
-        read: () => capture,
-        subscribe: (listener: () => void) => {
-          listeners.add(listener);
-          return () => listeners.delete(listener);
-        },
-      },
-      settleRendering: async () => undefined,
-      applyGeometry: async () => undefined,
-    });
-    const controller = createController();
-    await controller.start();
-    await controller.handle({ type: "stream.subscribe", captureRegion: true });
-    expect(commandsNamed("Page.startScreencast", page)).toHaveLength(0);
-    capture = { width: 1280, height: 720, rasterScale: 1, revision: 1 };
-    for (const listener of listeners) listener();
-    await flushMicrotasks();
-    expect(commandsNamed("Page.startScreencast", page)).toHaveLength(1);
-    await controller.close();
-    await ledger.close();
-  });
-
-  it("maps input and frames with the size the page was given, a scrollbar included", async () => {
-    // Chromium's visual viewport leaves out a classic or styled scrollbar,
-    // while the screencast pictures the whole viewport the page was given.
+  it("maps input with the size the page was given, a scrollbar included", async () => {
+    // Chromium's visual viewport leaves out a classic or styled scrollbar, while a picture shows
+    // the whole viewport the page was given.
     page.cdpSession.responses.set("Page.getLayoutMetrics", {
       layoutViewport: { clientWidth: 1_265 },
       cssLayoutViewport: { clientWidth: 1_265 },
@@ -3992,16 +3491,6 @@ describe("BrowserController", () => {
     await controller.start();
     await controller.handle({ type: "stream.subscribe" });
     const surfaceId = activeSurfaceId();
-    page.cdpSession.emit("Page.screencastFrame", {
-      data: jpeg(1_280, 720).toString("base64"),
-      metadata: { deviceHeight: 720, deviceWidth: 1_280 },
-      sessionId: 1,
-    });
-    await flushMicrotasks();
-    expect(sink.frames.at(-1)?.header).toMatchObject({
-      viewportHeight: 720,
-      viewportWidth: 1_280,
-    });
     await controller.handle({
       action: "move",
       button: "none",
@@ -4020,15 +3509,18 @@ describe("BrowserController", () => {
       button: "none",
       surfaceId,
       type: "input.pointer",
-      viewportHeight: 705,
-      viewportWidth: 1_265,
+      viewportHeight: 720,
+      viewportWidth: 1_280,
       x: 0.5,
       y: 0.5,
     });
 
     expect(
       commandsNamed("Input.dispatchMouseEvent", page).map((entry) => entry.parameters),
-    ).toEqual([expect.objectContaining({ x: 640, y: 360 })]);
+    ).toEqual([
+      expect.objectContaining({ x: 640, y: 360 }),
+      expect.objectContaining({ x: 640, y: 360 }),
+    ]);
     // Emulated streams use the ledger's viewport without native-density reads.
     expect(commandsNamed("Page.getLayoutMetrics", page)).toHaveLength(0);
     expect(commandsNamed("Emulation.setDeviceMetricsOverride", page)).toHaveLength(1);
@@ -4270,40 +3762,49 @@ describe("BrowserController", () => {
     await ledger.close();
   });
 
-  it("silently drops input from a frame whose viewport is stale", async () => {
+  it("refuses input aimed at a picture from before a resize, and takes the next", async () => {
     const controller = createController();
     await controller.start();
-    // The person's view resized the page; input aimed at a frame of the old
-    // size names another spot and is dropped.
+    const surfaceId = activeSurfaceId();
+    const before = ledger.active()!.surface.geometryRevision;
+    // The person's view resized the page; a point on a picture of the old size names another spot.
+    await controller.handle({ height: 600, surfaceId, type: "viewport.follow", width: 800 });
+    const after = ledger.active()!.surface.geometryRevision;
+    expect(after).not.toBe(before);
+    const point = { surfaceId, viewportHeight: 720, viewportWidth: 1_280, x: 0.5, y: 0.5 };
     await controller.handle({
-      height: 600,
-      surfaceId: activeSurfaceId(),
-      type: "viewport.follow",
-      width: 800,
-    });
-    await controller.handle({
+      ...point,
       action: "move",
       button: "none",
-      surfaceId: activeSurfaceId(),
       type: "input.pointer",
-      viewportHeight: 720,
-      viewportWidth: 1_280,
-      x: 0.5,
-      y: 0.5,
+      geometryRevision: before,
+      modifiers: [],
     });
     await controller.handle({
+      ...point,
       deltaX: 0,
       deltaY: 20,
-      surfaceId: activeSurfaceId(),
       type: "input.wheel",
-      viewportHeight: 720,
-      viewportWidth: 1_280,
-      x: 0.5,
-      y: 0.5,
+      geometryRevision: before,
+      modifiers: [],
     });
-
     expect(commandsNamed("Input.dispatchMouseEvent", page)).toHaveLength(0);
-    expect(sink.messages.filter((message) => message.type === "browser.error")).toHaveLength(0);
+    expect(
+      sink.messages
+        .filter((message) => message.type === "browser.error")
+        .map((message) => message.error.reason),
+    ).toEqual(["browser-input-stale-geometry", "browser-input-stale-geometry"]);
+    await controller.handle({
+      ...point,
+      viewportHeight: 600,
+      viewportWidth: 800,
+      action: "move",
+      button: "none",
+      type: "input.pointer",
+      geometryRevision: after,
+      modifiers: [],
+    });
+    expect(command("Input.dispatchMouseEvent", page)?.parameters).toMatchObject({ x: 400, y: 300 });
     await controller.close();
     await ledger.close();
   });
@@ -4507,7 +4008,7 @@ describe("BrowserController", () => {
     }
   });
 
-  it("does not emit browser.error when a closing tab notifies its capture listener while streaming", async () => {
+  it("does not emit browser.error when a closing tab a viewer follows notifies its capture listener", async () => {
     const second = new FakePage();
     const listeners = new Set<() => void>();
     let capture: { width: number; height: number; rasterScale: number; revision: number } | null = {
@@ -4547,8 +4048,7 @@ describe("BrowserController", () => {
       const secondId = ledger.surfaceIdForTarget(await second.targetId())!;
       expect(secondId).toBeDefined();
       await controller.handle({ type: "surface.activate", surfaceId: secondId });
-      await controller.handle({ type: "stream.subscribe" });
-      await vi.waitFor(() => expect(command("Page.startScreencast", second)).toBeDefined());
+      await controller.handle({ type: "stream.subscribe", surfaceId: secondId });
       await controller.handle({ type: "surface.close", surfaceId: secondId });
       for (let turn = 0; turn < 10; turn += 1) await flushMicrotasks();
       expect(sink.messages.filter((message) => message.type === "browser.error")).toEqual([]);
@@ -5177,55 +4677,123 @@ describe("BrowserController", () => {
     await ledger.close();
   });
 
-  it("changes targeted raster demand while retaining a drag and authoritative geometry", async () => {
-    const controller = createController();
+  it("brackets a burst of queued keys once and closes it before a click and when the lane drains", async () => {
+    const cdp = page.cdpSession;
+    const controller = createController(
+      undefined,
+      {},
+      validClaims({ editingVersion: 2, clipboard: false }),
+    );
     await controller.start();
+    await flushMicrotasks();
     const surfaceId = activeSurfaceId();
-    try {
-      await controller.handle({ type: "stream.subscribe", surfaceId });
-      const geometry = { ...ledger.active()!.surface };
-      const point = { surfaceId, viewportWidth: 1280, viewportHeight: 720, x: 0.25, y: 0.25 };
-      await controller.handle({ type: "input.pointer", action: "down", button: "left", ...point });
-      await controller.handle({ type: "stream.demand", surfaceId, density: 0.75 });
-      expect(command("Page.startScreencast", page)?.parameters).toMatchObject({
-        maxWidth: 960,
-        maxHeight: 540,
+    const world = cdp.sent.find(
+      (entry) =>
+        entry.method === "Runtime.addBinding" &&
+        String(entry.parameters?.executionContextName).startsWith("opensteer-editing-"),
+    )!.parameters!;
+    cdp.emit("Runtime.executionContextCreated", {
+      context: {
+        id: 7,
+        uniqueId: globalThis.crypto.randomUUID(),
+        name: world.executionContextName,
+        origin: "https://example.test",
+        auxData: { frameId: "main", isDefault: false },
+      },
+    });
+    cdp.emit("Runtime.bindingCalled", {
+      name: world.name,
+      executionContextId: 7,
+      payload: JSON.stringify({
+        fieldId: "1:control:text:false:false",
+        selectionRevision: 0,
+        field: { kind: "text", multiline: false, sensitive: false },
+        caret: null,
+      }),
+    });
+    await flushMicrotasks();
+    // What reaches the page, in order: the bracket's open and close, each key and the click.
+    const trace = () =>
+      cdp.sent.flatMap((entry) => {
+        const expression = String(entry.parameters?.expression ?? "");
+        if (expression.startsWith("globalThis.editingOwner?.beginInput(")) return ["begin"];
+        if (expression.startsWith("globalThis.editingOwner?.finishInput(")) return ["finish"];
+        if (entry.method === "Input.dispatchKeyEvent")
+          return [`key:${String(entry.parameters?.key)}`];
+        if (entry.method === "Input.dispatchMouseEvent")
+          return [`mouse:${String(entry.parameters?.type)}`];
+        return [];
       });
-      expect(ledger.active()!.surface).toEqual(geometry);
-      expect(commandsNamed("Emulation.setDeviceMetricsOverride", page)).toHaveLength(1);
-      await controller.handle({ type: "input.pointer", action: "move", button: "none", ...point });
-      expect(command("Input.dispatchMouseEvent", page)?.parameters).toMatchObject({
-        type: "mouseMoved",
-        button: "left",
-        buttons: 1,
-        x: 320,
-        y: 180,
-      });
-      page.cdpSession.emit("Page.screencastFrame", {
-        data: jpeg(960, 540).toString("base64"),
-        metadata: { deviceHeight: 720, deviceWidth: 1280 },
-        sessionId: 1,
-      });
-      await flushMicrotasks();
-      expect(sink.frames.at(-1)?.header).toMatchObject({
-        viewportWidth: 1280,
-        viewportHeight: 720,
-        rasterWidth: 960,
-        rasterHeight: 540,
-      });
-      const starts = commandsNamed("Page.startScreencast", page).length;
-      await controller.handle({ type: "stream.demand", surfaceId, density: 0.75 });
-      expect(commandsNamed("Page.startScreencast", page)).toHaveLength(starts);
-      await controller.handle({ type: "input.pointer", action: "up", button: "left", ...point });
-      expect(command("Input.dispatchMouseEvent", page)?.parameters).toMatchObject({
-        type: "mouseReleased",
-        button: "left",
-        buttons: 0,
-      });
-    } finally {
-      await controller.close();
-      await ledger.close();
-    }
+    const producerId = globalThis.crypto.randomUUID();
+    const key = (letter: string): BrowserClientMessage => ({
+      type: "input.key",
+      surfaceId,
+      producerId,
+      code: `Key${letter.toUpperCase()}`,
+      key: letter,
+      text: letter,
+      action: "down",
+      modifiers: [],
+    });
+    // The page is slow on the first key: the rest of the word queues behind it.
+    const slow = Promise.withResolvers<unknown>();
+    let first = true;
+    cdp.responses.set("Input.dispatchKeyEvent", () => {
+      if (!first) return {};
+      first = false;
+      return slow.promise;
+    });
+    const typed = [..."hello"].map((letter) => controller.handle(key(letter)));
+    await flushMicrotasks();
+    slow.resolve({});
+    await Promise.all(typed);
+    await vi.waitFor(() => expect(trace().at(-1)).toBe("finish"));
+    expect(trace()).toEqual(["begin", "key:h", "key:e", "key:l", "key:l", "key:o", "finish"]);
+
+    // A click after queued keys reaches the page only once their bracket has closed.
+    cdp.sent.length = 0;
+    const slowAgain = Promise.withResolvers<unknown>();
+    first = true;
+    cdp.responses.set("Input.dispatchKeyEvent", () => {
+      if (!first) return {};
+      first = false;
+      return slowAgain.promise;
+    });
+    const point = {
+      type: "input.pointer",
+      surfaceId,
+      producerId,
+      x: 0.5,
+      y: 0.5,
+      viewportWidth: 1_280,
+      viewportHeight: 720,
+      button: "left",
+      clickCount: 1,
+    } as const;
+    const queued = [
+      controller.handle(key("a")),
+      controller.handle(key("b")),
+      controller.handle({ ...point, action: "down" }),
+      controller.handle({ ...point, action: "up" }),
+      controller.handle(key("c")),
+    ];
+    await flushMicrotasks();
+    slowAgain.resolve({});
+    await Promise.all(queued);
+    await vi.waitFor(() => expect(trace().at(-1)).toBe("finish"));
+    expect(trace()).toEqual([
+      "begin",
+      "key:a",
+      "key:b",
+      "finish",
+      "mouse:mousePressed",
+      "mouse:mouseReleased",
+      "begin",
+      "key:c",
+      "finish",
+    ]);
+    await controller.close();
+    await ledger.close();
   });
 
   it("names the held button on moves so drags select text instead of hovering", async () => {
@@ -5965,7 +5533,7 @@ describe("BrowserController", () => {
     await ledger.close();
   });
 
-  it("rejects malformed frames, unsafe navigation, and oversized streams", async () => {
+  it("rejects malformed messages and unsafe navigation", async () => {
     const controller = createController();
     await controller.start();
     await controller.handle({ type: "stream.subscribe" });
@@ -5992,7 +5560,6 @@ describe("BrowserController", () => {
     expect(commandsNamed("Page.navigate", page)).toHaveLength(0);
     await controller.close();
     await controller.close();
-    expect(commandsNamed("Page.stopScreencast", page)).toHaveLength(1);
     await ledger.close();
   });
 
@@ -6029,12 +5596,14 @@ describe("BrowserController", () => {
     await ledger.close();
   });
 
-  it("bounds surface command admission and correlates each refusal", async () => {
+  it("delays surface commands behind a slow one, in order, and refuses none for waiting", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
     let releaseNavigation: () => void = () => undefined;
     const navigation = new Promise<void>((resolve) => {
       releaseNavigation = resolve;
     });
     page.cdpSession.responses.set("Page.navigate", async () => navigation);
+    // The general command bound (here 1) no longer bounds a surface's ordered input.
     const controller = createController(1);
     await controller.start();
 
@@ -6042,19 +5611,24 @@ describe("BrowserController", () => {
       type: "navigation.go",
       url: "https://opensteer.com/slow",
     });
-    const waiting = controller.handle({ type: "navigation.reload", inputSequence: 1 });
-    await controller.handle({ type: "navigation.reload", inputSequence: 2 });
-    await controller.handle({ type: "navigation.reload", inputSequence: 3 });
-    const overloads = sink.messages.filter(
-      (message) => message.type === "browser.error" && message.error.code === "conflict",
+    const waiting = [1, 2, 3].map((inputSequence) =>
+      controller.handle({ type: "navigation.reload", inputSequence }),
     );
-    expect(overloads).toMatchObject([
-      { inputSequence: 2, error: { reason: "browser-input-overload" } },
-      { inputSequence: 3, error: { reason: "browser-input-overload" } },
-    ]);
+    // Far longer than the old 250 ms age refusal.
+    vi.advanceTimersByTime(5_000);
+    await flushMicrotasks();
+    const refusals = () =>
+      sink.messages.filter(
+        (message) => message.type === "browser.error" && message.error.code === "conflict",
+      );
+    expect(refusals()).toEqual([]);
+    expect(commandsNamed("Page.reload", page)).toHaveLength(0);
 
     releaseNavigation();
-    await Promise.all([activeCommand, waiting]);
+    await Promise.all([activeCommand, ...waiting]);
+    expect(commandsNamed("Page.reload", page)).toHaveLength(3);
+    expect(refusals()).toEqual([]);
+    vi.useRealTimers();
     await controller.close();
     await ledger.close();
   });
@@ -6778,207 +6352,6 @@ describe("BrowserController", () => {
         await ledger.close();
       }
     });
-  });
-
-  it("preserves backpressure across stream.subscribe(video: h264, backpressure: 1) so fatal video fallback holds CDP ACKs until stream.consumed", async () => {
-    let onFatal: ((reason: string) => void) | undefined;
-    (
-      page as unknown as { screencastFlowControl?: boolean; video?: unknown }
-    ).screencastFlowControl = true;
-    (page as unknown as { video?: unknown }).video = {
-      start: async (_budget: unknown, callbacks: { onFatal: (reason: string) => void }) => {
-        onFatal = callbacks.onFatal;
-        return {
-          update: async () => undefined,
-          requestKeyframe: () => undefined,
-          close: async () => undefined,
-        };
-      },
-    };
-    const controller = createController();
-    await controller.start();
-    try {
-      const surface = ledger.snapshot()[0]!;
-      await controller.handle({
-        type: "stream.subscribe",
-        surfaceId: surface.id,
-        video: "h264",
-        backpressure: 1,
-      });
-      await vi.waitFor(() => expect(onFatal).toBeDefined());
-      expect(commandsNamed("Page.startScreencast", page)).toHaveLength(0);
-
-      // Video encoder dies -> controller's ScreencastController falls back to CDP JPEG WITH backpressure restored!
-      onFatal!("encoder-died");
-      await vi.waitFor(() => expect(commandsNamed("Page.startScreencast", page)).toHaveLength(1));
-      const startCommand = command("Page.startScreencast", page);
-      expect(
-        (startCommand?.parameters as Record<string, unknown> | undefined)?.maxFramesInFlight,
-      ).toBe(1);
-      expect((startCommand?.parameters as Record<string, unknown> | undefined)?.sendLastFrame).toBe(
-        true,
-      );
-
-      page.cdpSession.emit("Page.screencastFrame", {
-        data: jpeg(1_280, 720).toString("base64"),
-        metadata: { deviceHeight: 720, deviceWidth: 1_280 },
-        sessionId: 91,
-      });
-      await vi.waitFor(() => expect(sink.frames.length).toBeGreaterThanOrEqual(1));
-      expect(commandsNamed("Page.screencastFrameAck", page)).toHaveLength(0);
-
-      const frameId = sink.frames.at(-1)!.header.frameId;
-      await controller.handle({
-        type: "stream.consumed",
-        surfaceId: surface.id,
-        frameId,
-      });
-      await vi.waitFor(() =>
-        expect(commandsNamed("Page.screencastFrameAck", page)).toHaveLength(1),
-      );
-    } finally {
-      await controller.close();
-      await ledger.close();
-    }
-  });
-
-  it("keeps held CDP ACKs and stream.consumed in one frameId space across coalesced video stills (DRIFT-A) and unsubscribe/resubscribe (DRIFT-B)", async () => {
-    let videoCallbacks:
-      | {
-          onStill: (still: {
-            data: Buffer;
-            rasterWidth: number;
-            rasterHeight: number;
-            pageScale: number;
-          }) => void;
-          onFatal: (reason: string) => void;
-        }
-      | undefined;
-    (
-      page as unknown as { screencastFlowControl?: boolean; video?: unknown }
-    ).screencastFlowControl = true;
-    (page as unknown as { video?: unknown }).video = {
-      start: async (_budget: unknown, callbacks: NonNullable<typeof videoCallbacks>) => {
-        videoCallbacks = callbacks;
-        return {
-          update: async () => undefined,
-          requestKeyframe: () => undefined,
-          close: async () => undefined,
-        };
-      },
-    };
-    const controller = createController();
-    await controller.start();
-    try {
-      const surface = ledger.snapshot()[0]!;
-
-      // DRIFT-A: emit 3 video stills rapidly so VideoFrameStream coalesces one before send,
-      // then trigger fatal fallback to CDP JPEG. Held ACK MUST release immediately on
-      // stream.consumed(wireFrameId) without waiting for the 1 s watchdog!
-      await controller.handle({
-        type: "stream.subscribe",
-        surfaceId: surface.id,
-        video: "h264",
-        backpressure: 1,
-      });
-      await vi.waitFor(() => expect(videoCallbacks).toBeDefined());
-      const stillBytes = jpeg(1_280, 720);
-      videoCallbacks!.onStill({
-        data: stillBytes,
-        rasterWidth: 1_280,
-        rasterHeight: 720,
-        pageScale: 1,
-      });
-      videoCallbacks!.onStill({
-        data: stillBytes,
-        rasterWidth: 1_280,
-        rasterHeight: 720,
-        pageScale: 1,
-      });
-      videoCallbacks!.onStill({
-        data: stillBytes,
-        rasterWidth: 1_280,
-        rasterHeight: 720,
-        pageScale: 1,
-      });
-      await vi.waitFor(() => expect(sink.frames.length).toBeGreaterThanOrEqual(2));
-
-      videoCallbacks!.onFatal("encoder-died");
-      await vi.waitFor(() => expect(commandsNamed("Page.startScreencast", page)).toHaveLength(1));
-
-      const beforeFallbackCount = sink.frames.length;
-      page.cdpSession.emit("Page.screencastFrame", {
-        data: stillBytes.toString("base64"),
-        metadata: { deviceHeight: 720, deviceWidth: 1_280 },
-        sessionId: 101,
-      });
-      await vi.waitFor(() => expect(sink.frames.length).toBe(beforeFallbackCount + 1));
-      expect(commandsNamed("Page.screencastFrameAck", page)).toHaveLength(0);
-
-      const fallbackWireId = sink.frames.at(-1)!.header.frameId;
-      // Wire ID must equal the allocator's ID (4, with still #2 coalesced — not rewritten to 3!).
-      expect(fallbackWireId).toBe(4);
-      await controller.handle({
-        type: "stream.consumed",
-        surfaceId: surface.id,
-        frameId: fallbackWireId,
-      });
-      // Released immediately on microtask without waiting for the 1,000 ms watchdog!
-      expect(commandsNamed("Page.screencastFrameAck", page)).toHaveLength(1);
-      expect(command("Page.screencastFrameAck", page)?.parameters).toEqual({ sessionId: 101 });
-
-      // DRIFT-B: unsubscribe and re-subscribe creates a fresh ScreencastController whose
-      // frameIds MUST continue from the controller's monotonic wire sequence so backpressure
-      // stays active on both frame 1 and frame 2!
-      await controller.handle({ type: "stream.unsubscribe", surfaceId: surface.id });
-      await controller.handle({
-        type: "stream.subscribe",
-        surfaceId: surface.id,
-        backpressure: 1,
-      });
-      await vi.waitFor(() => expect(commandsNamed("Page.startScreencast", page)).toHaveLength(2));
-
-      const beforeResub1 = sink.frames.length;
-      page.cdpSession.emit("Page.screencastFrame", {
-        data: stillBytes.toString("base64"),
-        metadata: { deviceHeight: 720, deviceWidth: 1_280 },
-        sessionId: 102,
-      });
-      await vi.waitFor(() => expect(sink.frames.length).toBe(beforeResub1 + 1));
-      const resubWireId1 = sink.frames.at(-1)!.header.frameId;
-      expect(resubWireId1).toBeGreaterThan(fallbackWireId);
-      expect(commandsNamed("Page.screencastFrameAck", page)).toHaveLength(1);
-
-      await controller.handle({
-        type: "stream.consumed",
-        surfaceId: surface.id,
-        frameId: resubWireId1,
-      });
-      expect(commandsNamed("Page.screencastFrameAck", page)).toHaveLength(2);
-
-      // 2nd frame on the fresh cast MUST STILL hold its ACK (not bypass backpressure)!
-      const beforeResub2 = sink.frames.length;
-      page.cdpSession.emit("Page.screencastFrame", {
-        data: stillBytes.toString("base64"),
-        metadata: { deviceHeight: 720, deviceWidth: 1_280 },
-        sessionId: 103,
-      });
-      await vi.waitFor(() => expect(sink.frames.length).toBe(beforeResub2 + 1));
-      const resubWireId2 = sink.frames.at(-1)!.header.frameId;
-      expect(resubWireId2).toBeGreaterThan(resubWireId1);
-      expect(commandsNamed("Page.screencastFrameAck", page)).toHaveLength(2);
-
-      await controller.handle({
-        type: "stream.consumed",
-        surfaceId: surface.id,
-        frameId: resubWireId2,
-      });
-      expect(commandsNamed("Page.screencastFrameAck", page)).toHaveLength(3);
-      expect(command("Page.screencastFrameAck", page)?.parameters).toEqual({ sessionId: 103 });
-    } finally {
-      await controller.close();
-      await ledger.close();
-    }
   });
 });
 

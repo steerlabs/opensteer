@@ -215,7 +215,7 @@ it.each([true, false])(
       viewer.surfaceId = second.surfaceId = surfaceId;
       assert(browser);
       const cdp = await browser.context.pages()[0]!.cdp();
-      send({ type: "stream.subscribe", frames: false, surfaceId, producerId: token });
+      send({ type: "stream.subscribe", surfaceId, producerId: token });
       send({ type: "navigation.go", url: fixture.origin, surfaceId });
       await expect
         .poll(() => evaluate(cdp, "typeof window.runCeremony"), { timeout: 4500 })

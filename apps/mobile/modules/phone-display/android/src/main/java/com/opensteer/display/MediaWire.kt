@@ -34,7 +34,6 @@ object MediaRecordType {
   const val STATE: Int = 12
   const val SUBSCRIBE: Int = 13
   const val UNSUBSCRIBE: Int = 14
-  const val REPLAY_THROUGH: Int = 15
   const val CLOSE: Int = 16
 }
 
@@ -101,30 +100,28 @@ data class MediaOpenBody(
   val surfaceId: String? = null,
   val codec: Int? = null,
   val requestId: String? = null,
-  val instanceId: String? = null,
 )
 
 data class MediaStateBody(
   val state: String,
   val epoch: Long,
   val reason: String? = null,
-  val caughtUp: Boolean? = null,
 )
-data class MediaReplayThroughBody(val epoch: Long, val sequence: Long)
 data class MediaCloseBody(
   val reason: String? = null,
   val code: Int? = null,
   val requestId: String? = null,
   val tryAgain: Boolean? = null,
 )
-data class MediaHaveCursor(val epoch: Long, val sequence: Long, val instanceId: String? = null)
 data class MediaSubscribeBody(
   val requestId: String,
   val sessionId: String,
   val surfaceId: String,
   val mode: String,
-  val have: MediaHaveCursor? = null,
-  val maxLongSide: Int? = null,
+  /** The largest picture this device decodes; the stream never exceeds its viewers' smallest. */
+  val maxLongSide: Int,
+  /** The long side the view shows now; later changes travel as viewer `RATE.maxLongSide`. */
+  val viewLongSide: Int,
 )
 data class MediaUnsubscribeBody(
   val stream: Long? = null,
@@ -142,7 +139,6 @@ sealed class MediaWireRecord {
   data class State(val stream: Long, val body: MediaStateBody) : MediaWireRecord()
   data class Subscribe(val stream: Long, val body: MediaSubscribeBody) : MediaWireRecord()
   data class Unsubscribe(val stream: Long, val body: MediaUnsubscribeBody) : MediaWireRecord()
-  data class ReplayThrough(val stream: Long, val body: MediaReplayThroughBody) : MediaWireRecord()
   data class Close(val stream: Long, val body: MediaCloseBody) : MediaWireRecord()
 }
 
@@ -210,30 +206,15 @@ object MediaWire {
     return b.array()
   }
 
-  fun encodeSubscribe(
-    requestId: String,
-    sessionId: String,
-    surfaceId: String,
-    mode: String,
-    have: MediaHaveCursor?,
-    maxLongSide: Int?,
-  ): ByteArray {
+  fun encodeSubscribe(body: MediaSubscribeBody): ByteArray {
     val sb = StringBuilder(160)
     sb.append('{')
-    sb.append("\"requestId\":\"").append(escapeJson(requestId)).append('"')
-    sb.append(",\"sessionId\":\"").append(escapeJson(sessionId)).append('"')
-    sb.append(",\"surfaceId\":\"").append(escapeJson(surfaceId)).append('"')
-    sb.append(",\"mode\":\"").append(escapeJson(mode)).append('"')
-    if (have != null) {
-      sb.append(",\"have\":{\"epoch\":").append(have.epoch).append(",\"sequence\":").append(have.sequence)
-      if (have.instanceId != null) {
-        sb.append(",\"instanceId\":\"").append(escapeJson(have.instanceId)).append('"')
-      }
-      sb.append('}')
-    }
-    if (maxLongSide != null) {
-      sb.append(",\"maxLongSide\":").append(maxLongSide)
-    }
+    sb.append("\"requestId\":\"").append(escapeJson(body.requestId)).append('"')
+    sb.append(",\"sessionId\":\"").append(escapeJson(body.sessionId)).append('"')
+    sb.append(",\"surfaceId\":\"").append(escapeJson(body.surfaceId)).append('"')
+    sb.append(",\"mode\":\"").append(escapeJson(body.mode)).append('"')
+    sb.append(",\"maxLongSide\":").append(body.maxLongSide)
+    sb.append(",\"viewLongSide\":").append(body.viewLongSide)
     sb.append('}')
     return encodeControlJson(MediaRecordType.SUBSCRIBE, 0L, sb.toString())
   }
@@ -252,6 +233,40 @@ object MediaWire {
     }
     sb.append('}')
     return encodeControlJson(MediaRecordType.UNSUBSCRIBE, stream ?: 0L, sb.toString())
+  }
+
+  /** A producer's OPEN, naming the codec it sends. Byte-exact with `@opensteer/media`. */
+  fun encodeOpen(stream: Long, codec: Int): ByteArray =
+    encodeControlJson(MediaRecordType.OPEN, stream, "{\"codec\":$codec}")
+
+  /** A producer's CONFIG, keys in the order `@opensteer/media` writes them so the bytes match. */
+  fun encodeConfig(stream: Long, body: MediaConfigBody): ByteArray {
+    val sb = StringBuilder(256)
+    sb.append("{\"epoch\":").append(body.epoch)
+    sb.append(",\"codec\":").append(body.codec)
+    sb.append(",\"viewportWidth\":").append(jsonNumber(body.viewportWidth))
+    sb.append(",\"viewportHeight\":").append(jsonNumber(body.viewportHeight))
+    sb.append(",\"captureWidth\":").append(jsonNumber(body.captureWidth))
+    sb.append(",\"captureHeight\":").append(jsonNumber(body.captureHeight))
+    sb.append(",\"deviceScaleFactor\":").append(jsonNumber(body.deviceScaleFactor))
+    sb.append(",\"geometryRevision\":").append(body.geometryRevision)
+    if (body.captureRevision != null) sb.append(",\"captureRevision\":").append(body.captureRevision)
+    body.crop?.let { crop ->
+      sb.append(",\"crop\":{\"x\":").append(jsonNumber(crop.x)).append(",\"y\":").append(jsonNumber(crop.y))
+      sb.append(",\"width\":").append(jsonNumber(crop.width)).append(",\"height\":").append(jsonNumber(crop.height)).append('}')
+    }
+    sb.append('}')
+    return encodeControlJson(MediaRecordType.CONFIG, stream, sb.toString())
+  }
+
+  /** A producer's CLOSE: it ended on its own, for `reason`. */
+  fun encodeClose(stream: Long, reason: String): ByteArray =
+    encodeControlJson(MediaRecordType.CLOSE, stream, "{\"reason\":\"${escapeJson(reason)}\"}")
+
+  /** A finite number as JavaScript's `JSON.stringify` writes it: integers bare, others shortest. */
+  internal fun jsonNumber(value: Double): String {
+    if (!value.isFinite()) throw MediaWireFormatException("Non-finite control number")
+    return if (value == Math.rint(value) && Math.abs(value) < 1e15) value.toLong().toString() else value.toString()
   }
 
   private fun encodeControlJson(type: Int, stream: Long, json: String): ByteArray {
@@ -349,7 +364,6 @@ object MediaWire {
       MediaRecordType.STATE,
       MediaRecordType.SUBSCRIBE,
       MediaRecordType.UNSUBSCRIBE,
-      MediaRecordType.REPLAY_THROUGH,
       MediaRecordType.CLOSE -> {
         if (data.size < MediaWireConstants.CONTROL_HEADER_BYTES) throw MediaWireFormatException("Truncated control")
         val jsonLen = u32(b, 8).toInt()
@@ -368,7 +382,6 @@ object MediaWire {
               surfaceId = map["surfaceId"] as? String,
               codec = (map["codec"] as? Number)?.toInt(),
               requestId = map["requestId"] as? String,
-              instanceId = map["instanceId"] as? String,
             ),
           )
           MediaRecordType.CONFIG -> {
@@ -404,43 +417,24 @@ object MediaWire {
               state = map["state"] as String,
               epoch = (map["epoch"] as? Number)?.toLong() ?: 0L,
               reason = map["reason"] as? String,
-              caughtUp = map["caughtUp"] as? Boolean,
             ),
           )
-          MediaRecordType.SUBSCRIBE -> {
-            @Suppress("UNCHECKED_CAST")
-            val haveMap = map["have"] as? Map<String, Any?>
-            val have = if (haveMap != null) {
-              MediaHaveCursor(
-                epoch = (haveMap["epoch"] as Number).toLong(),
-                sequence = (haveMap["sequence"] as Number).toLong(),
-                instanceId = haveMap["instanceId"] as? String,
-              )
-            } else null
-            MediaWireRecord.Subscribe(
-              stream = stream,
-              body = MediaSubscribeBody(
-                requestId = map["requestId"] as String,
-                sessionId = map["sessionId"] as String,
-                surfaceId = map["surfaceId"] as String,
-                mode = map["mode"] as String,
-                have = have,
-                maxLongSide = (map["maxLongSide"] as? Number)?.toInt(),
-              ),
-            )
-          }
+          MediaRecordType.SUBSCRIBE -> MediaWireRecord.Subscribe(
+            stream = stream,
+            body = MediaSubscribeBody(
+              requestId = map["requestId"] as String,
+              sessionId = map["sessionId"] as String,
+              surfaceId = map["surfaceId"] as String,
+              mode = map["mode"] as String,
+              maxLongSide = (map["maxLongSide"] as Number).toInt(),
+              viewLongSide = (map["viewLongSide"] as Number).toInt(),
+            ),
+          )
           MediaRecordType.UNSUBSCRIBE -> MediaWireRecord.Unsubscribe(
             stream = stream,
             body = MediaUnsubscribeBody(
               stream = (map["stream"] as? Number)?.toLong(),
               requestId = map["requestId"] as? String,
-            ),
-          )
-          MediaRecordType.REPLAY_THROUGH -> MediaWireRecord.ReplayThrough(
-            stream = stream,
-            body = MediaReplayThroughBody(
-              epoch = (map["epoch"] as Number).toLong(),
-              sequence = (map["sequence"] as Number).toLong(),
             ),
           )
           MediaRecordType.CLOSE -> MediaWireRecord.Close(
@@ -460,16 +454,19 @@ object MediaWire {
     }
   }
 
-  private fun escapeJson(s: String): String {
+  /** A string's body as JavaScript's `JSON.stringify` writes it. */
+  internal fun escapeJson(s: String): String {
     val sb = StringBuilder(s.length)
     for (ch in s) {
       when (ch) {
         '"' -> sb.append("\\\"")
         '\\' -> sb.append("\\\\")
+        '\b' -> sb.append("\\b")
+        '\u000C' -> sb.append("\\f")
         '\n' -> sb.append("\\n")
         '\r' -> sb.append("\\r")
         '\t' -> sb.append("\\t")
-        else -> sb.append(ch)
+        else -> if (ch < ' ') sb.append(String.format("\\u%04x", ch.code)) else sb.append(ch)
       }
     }
     return sb.toString()

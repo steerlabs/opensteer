@@ -36,7 +36,6 @@ export const MediaRecordType = {
   STATE: 12,
   SUBSCRIBE: 13,
   UNSUBSCRIBE: 14,
-  REPLAY_THROUGH: 15,
   CLOSE: 16,
 } as const;
 export type MediaRecordTypeValue = (typeof MediaRecordType)[keyof typeof MediaRecordType];
@@ -145,7 +144,6 @@ export interface MediaOpenBody {
   readonly surfaceId?: string;
   readonly codec?: MediaCodecValue;
   readonly requestId?: string;
-  readonly instanceId?: string;
 }
 
 export interface MediaConfigBody {
@@ -161,21 +159,12 @@ export interface MediaConfigBody {
   readonly crop?: MediaCropRect;
 }
 
-export type MediaStreamLifecycleState =
-  "starting" | "live" | "asleep" | "paused" | "stopped" | "failed";
+export type MediaStreamLifecycleState = "starting" | "live" | "asleep" | "failed";
 
 export interface MediaStateBody {
   readonly state: MediaStreamLifecycleState;
   readonly epoch: number;
   readonly reason?: string;
-  /** True when the Host resumed from `SUBSCRIBE.have` and the viewer already holds the latest frame. */
-  readonly caughtUp?: boolean;
-}
-
-export interface MediaSubscribeHave {
-  readonly epoch: number;
-  readonly sequence: number;
-  readonly instanceId?: string;
 }
 
 export interface MediaSubscribeBody {
@@ -183,18 +172,15 @@ export interface MediaSubscribeBody {
   readonly sessionId: string;
   readonly surfaceId: string;
   readonly mode: "control" | "watch";
-  readonly have?: MediaSubscribeHave;
-  readonly maxLongSide?: number;
+  /** The largest picture this device decodes; the stream never exceeds its viewers' smallest. */
+  readonly maxLongSide: number;
+  /** The long side the view shows now; later changes travel as viewer `RATE.maxLongSide`. */
+  readonly viewLongSide: number;
 }
 
 export interface MediaUnsubscribeBody {
   readonly stream?: number;
   readonly requestId?: string;
-}
-
-export interface MediaReplayThroughBody {
-  readonly epoch: number;
-  readonly sequence: number;
 }
 
 export interface MediaCloseBody {
@@ -229,11 +215,6 @@ export type MediaControlRecord =
       readonly type: typeof MediaRecordType.UNSUBSCRIBE;
       readonly stream: number;
       readonly body: MediaUnsubscribeBody;
-    }
-  | {
-      readonly type: typeof MediaRecordType.REPLAY_THROUGH;
-      readonly stream: number;
-      readonly body: MediaReplayThroughBody;
     }
   | {
       readonly type: typeof MediaRecordType.CLOSE;
@@ -344,7 +325,6 @@ function isKnownRecordType(value: number): value is MediaRecordTypeValue {
     value === MediaRecordType.STATE ||
     value === MediaRecordType.SUBSCRIBE ||
     value === MediaRecordType.UNSUBSCRIBE ||
-    value === MediaRecordType.REPLAY_THROUGH ||
     value === MediaRecordType.CLOSE
   );
 }
@@ -752,14 +732,7 @@ function parseConfigBody(raw: unknown): MediaConfigBody {
   };
 }
 
-const VALID_STATES = new Set<MediaStreamLifecycleState>([
-  "starting",
-  "live",
-  "asleep",
-  "paused",
-  "stopped",
-  "failed",
-]);
+const VALID_STATES = new Set<MediaStreamLifecycleState>(["starting", "live", "asleep", "failed"]);
 
 function parseStateBody(raw: unknown): MediaStateBody {
   const o = asObject(raw, "STATE");
@@ -769,19 +742,7 @@ function parseStateBody(raw: unknown): MediaStateBody {
   }
   const epoch = assertU32(reqInt(o, "epoch"), "epoch");
   const reason = optString(o, "reason", 256);
-  let caughtUp: boolean | undefined;
-  if (o.caughtUp !== undefined) {
-    if (typeof o.caughtUp !== "boolean") {
-      throw new MediaWireError("Expected boolean for STATE.caughtUp.");
-    }
-    caughtUp = o.caughtUp;
-  }
-  return {
-    state,
-    epoch,
-    ...(reason ? { reason } : {}),
-    ...(caughtUp !== undefined ? { caughtUp } : {}),
-  };
+  return { state, epoch, ...(reason ? { reason } : {}) };
 }
 
 function parseSubscribeBody(raw: unknown): MediaSubscribeBody {
@@ -793,27 +754,13 @@ function parseSubscribeBody(raw: unknown): MediaSubscribeBody {
   if (mode !== "control" && mode !== "watch") {
     throw new MediaWireError(`Invalid SUBSCRIBE mode: ${mode}`);
   }
-  let have: MediaSubscribeHave | undefined;
-  if (o.have !== undefined) {
-    const h = asObject(o.have, "SUBSCRIBE.have");
-    const instanceId = optString(h, "instanceId", 128);
-    have = {
-      epoch: assertU32(reqInt(h, "epoch"), "have.epoch"),
-      sequence: assertU32(reqInt(h, "sequence"), "have.sequence"),
-      ...(instanceId !== undefined ? { instanceId } : {}),
-    };
-  }
-  let maxLongSide: number | undefined;
-  if (o.maxLongSide !== undefined) {
-    maxLongSide = assertDimension(reqInt(o, "maxLongSide", 1), "maxLongSide");
-  }
   return {
     requestId,
     sessionId,
     surfaceId,
     mode,
-    ...(have ? { have } : {}),
-    ...(maxLongSide !== undefined ? { maxLongSide } : {}),
+    maxLongSide: assertDimension(reqInt(o, "maxLongSide", 1), "maxLongSide"),
+    viewLongSide: assertDimension(reqInt(o, "viewLongSide", 1), "viewLongSide"),
   };
 }
 
@@ -830,26 +777,16 @@ function parseUnsubscribeBody(raw: unknown): MediaUnsubscribeBody {
   };
 }
 
-function parseReplayThroughBody(raw: unknown): MediaReplayThroughBody {
-  const o = asObject(raw, "REPLAY_THROUGH");
-  return {
-    epoch: assertU32(reqInt(o, "epoch"), "epoch"),
-    sequence: assertU32(reqInt(o, "sequence"), "sequence"),
-  };
-}
-
 function parseOpenBody(raw: unknown): MediaOpenBody {
   const o = asObject(raw, "OPEN");
   const sessionId = optString(o, "sessionId", 128);
   const surfaceId = optString(o, "surfaceId", 256);
   const requestId = optString(o, "requestId", 128);
-  const instanceId = optString(o, "instanceId", 128);
   const codec = o.codec !== undefined ? assertCodec(reqInt(o, "codec", 1)) : undefined;
   return {
     ...(sessionId !== undefined ? { sessionId } : {}),
     ...(surfaceId !== undefined ? { surfaceId } : {}),
     ...(requestId !== undefined ? { requestId } : {}),
-    ...(instanceId !== undefined ? { instanceId } : {}),
     ...(codec !== undefined ? { codec } : {}),
   };
 }
@@ -913,10 +850,6 @@ export function decodeMediaRecord(bytes: Uint8Array): MediaRecord {
     case MediaRecordType.UNSUBSCRIBE: {
       const { stream, parsed } = readControlJson(bytes, MediaRecordType.UNSUBSCRIBE);
       return { type: MediaRecordType.UNSUBSCRIBE, stream, body: parseUnsubscribeBody(parsed) };
-    }
-    case MediaRecordType.REPLAY_THROUGH: {
-      const { stream, parsed } = readControlJson(bytes, MediaRecordType.REPLAY_THROUGH);
-      return { type: MediaRecordType.REPLAY_THROUGH, stream, body: parseReplayThroughBody(parsed) };
     }
     case MediaRecordType.CLOSE: {
       const { stream, parsed } = readControlJson(bytes, MediaRecordType.CLOSE);

@@ -24,7 +24,17 @@ import {
   type DesktopHostWebSocketEvent,
   type DesktopOpenHostWebSocketInput,
 } from "@opensteer/protocol/desktop";
-import { app, BrowserWindow, clipboard, ClipboardItem, ipcMain, Menu, protocol } from "electron";
+import { peekMediaRecord } from "@opensteer/media";
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  ClipboardItem,
+  ipcMain,
+  Menu,
+  protocol,
+  type MessagePortMain,
+} from "electron";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -42,11 +52,13 @@ import { desktopBridgeChannels } from "../src/bridge/desktop-bridge-channels.js"
 import {
   handleCancelHostRequest,
   handleCloseHostWebSocket,
+  handleOpenHostMediaPort,
   handleOpenHostWebSocket,
   handleSendHostWebSocket,
 } from "../src/bridge/methods/host.js";
 import { viewerClipboardHandlers } from "../src/bridge/methods/viewer-clipboard.js";
 import { ElectronBrowserLauncher } from "../src/browser/electron-browser-launcher.js";
+import { MediaHub, targetKeyOf } from "../../host/src/media/media-hub.js";
 
 if (
   !guestMarkerExists(path.join(process.env.HOME!, ".opensteer-test-guest")) &&
@@ -88,6 +100,56 @@ let personalHost: MockPersonalHost | undefined;
 let pageTabAlias: { readonly from: string; readonly to: string } | undefined;
 let launcher: ElectronBrowserLauncher | undefined;
 const token = "baseline-viewer-smoke-capability-0000000000000000";
+/**
+ * The Host's media plane, as the Home runs it: the viewer's pictures come only over `/v1/media`
+ * (docs/browser-streaming.md), from the Electron tab capture that Desktop Main hands this
+ * in-process runtime's streams, the way it hands them to the Runner.
+ */
+const mediaProducerId = "baseline-viewer-runtime";
+const mediaPorts = new Map<number, MessagePortMain>();
+const media = new MediaHub({
+  authorizeViewer: async ({ sessionId, surfaceId }) => ({
+    allowed: true,
+    targetKey: targetKeyOf(sessionId, surfaceId),
+    producerId: mediaProducerId,
+    state: "starting",
+    documentId: null,
+  }),
+  startProducer: async (request) => {
+    await attachment!.handle(
+      JSON.stringify({
+        type: "media.start",
+        stream: request.stream,
+        surfaceId: request.surfaceId,
+        maxLongSide: request.maxLongSide,
+        maxBitrateBps: request.maxBitrateBps,
+        maxFps: request.maxFps,
+        ...(request.minGeneration !== undefined ? { minGeneration: request.minGeneration } : {}),
+      }),
+    );
+  },
+  stopProducer: async (request) => {
+    await attachment?.handle(
+      JSON.stringify({ type: "media.stop", stream: request.stream, surfaceId: request.surfaceId }),
+    );
+  },
+});
+const mediaProducer = media.attachLocalProducer(mediaProducerId, {
+  send: (record) => {
+    const port = mediaPorts.get(peekMediaRecord(record).stream);
+    if (port) port.postMessage(record);
+    else runtime?.handleMediaControl(record);
+  },
+  close: () => undefined,
+});
+const mediaRecord = (data: unknown): Uint8Array | null =>
+  data instanceof Uint8Array
+    ? data
+    : data instanceof ArrayBuffer
+      ? new Uint8Array(data)
+      : ArrayBuffer.isView(data)
+        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        : null;
 let fixtureOrigin = "";
 const hostSockets = new Map<string, { owner: number; socket: WebSocket }>();
 const closeHostSockets = (owner: number) => {
@@ -148,6 +210,42 @@ const bridge = {
         const held = hostSockets.get(input.connectionId);
         if (held?.owner === owner) held.socket.close(input.code, input.reason);
       },
+      // Desktop Main's `/v1/media` port: the socket's binary records, both ways, as they are.
+      openMediaPort: async (owner: number, _options: unknown, port: MessagePortMain) => {
+        const connectionId = `desktop_media_${randomUUID()}`;
+        const url = new URL("/v1/media", fixtureOrigin);
+        url.protocol = "ws:";
+        const socket = new WebSocket(url);
+        hostSockets.set(connectionId, { owner, socket });
+        const pending: Uint8Array[] = [];
+        socket.on("open", () => {
+          for (const record of pending.splice(0)) socket.send(record);
+        });
+        socket.on("message", (raw) => {
+          const data = Buffer.isBuffer(raw)
+            ? raw
+            : Array.isArray(raw)
+              ? Buffer.concat(raw)
+              : Buffer.from(raw);
+          port.postMessage(new Uint8Array(data));
+        });
+        socket.on("close", (code, reason) => {
+          hostSockets.delete(connectionId);
+          port.postMessage({ type: "close", code, reason: reason.toString() });
+          port.close();
+        });
+        port.on("message", (event) => {
+          const record = mediaRecord(event.data);
+          if (!record) {
+            socket.close(1000, "Client closed");
+            return;
+          }
+          if (socket.readyState === WebSocket.OPEN) socket.send(record);
+          else pending.push(record);
+        });
+        port.on("close", () => socket.close(1000, "Client closed"));
+        port.start();
+      },
       closeSocketsForOwner: closeHostSockets,
       // The fixture route answers at once; there is nothing to abandon.
       cancelRequest: () => undefined,
@@ -158,6 +256,7 @@ const hostHandlers = [
   [desktopBridgeChannels.cancelHostRequest, handleCancelHostRequest(bridge)],
   [desktopBridgeChannels.openHostWebSocket, handleOpenHostWebSocket(bridge)],
   [desktopBridgeChannels.sendHostWebSocket, handleSendHostWebSocket(bridge)],
+  [desktopBridgeChannels.openHostMediaPort, handleOpenHostMediaPort(bridge)],
   [desktopBridgeChannels.closeHostWebSocket, handleCloseHostWebSocket(bridge)],
 ] as const;
 const wss = new WebSocketServer({ noServer: true });
@@ -194,6 +293,15 @@ const server = createServer((request, response) => {
   });
 });
 server.on("upgrade", (request, socket, head) => {
+  if (request.url === "/v1/media") {
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      media.attachViewerSocket(ws, {
+        userId: mock.getSnapshot().user!.id,
+        authSessionId: "baseline-viewer",
+      });
+    });
+    return;
+  }
   if (request.url?.startsWith("/v1/realtime") && personalHost) {
     wss.handleUpgrade(request, socket, head, (ws) => {
       bridgeMockPersonalRealtime(personalHost!, ws, pageTabAlias ? { pageTabAlias } : undefined);
@@ -231,6 +339,21 @@ async function main() {
         accept: () => undefined,
       },
       pagePolicyPreloadPath: path.resolve("dist/browser-page-preload.cjs"),
+      mediaPortSink: {
+        attachMediaStreamPort: (stream, port) => {
+          mediaPorts.get(stream)?.close();
+          mediaPorts.set(stream, port);
+          port.on("message", (event) => {
+            const record = mediaRecord(event.data);
+            if (record && peekMediaRecord(record).stream === stream) mediaProducer.ingest(record);
+          });
+          port.on("close", () => {
+            if (mediaPorts.get(stream) === port) mediaPorts.delete(stream);
+          });
+          port.start();
+          return true;
+        },
+      },
     });
     const browserLauncher = launcher;
     await mock.load();
@@ -267,7 +390,6 @@ async function main() {
         runtimeMessages.push(message);
         viewerHost.runtimeMessage(message);
       },
-      sendFrame: async (frame) => viewerHost.runtimeFrame(frame),
     });
     const runtimeSnapshot = viewerHost.runtimeSnapshot;
     assert(runtimeSnapshot);
@@ -311,6 +433,12 @@ async function main() {
           ),
         });
       const url = new URL(request.url);
+      // The viewer names its picture worker by its source path; the shell script bundles it.
+      if (url.pathname === "/media-viewer.worker.ts")
+        return new Response(
+          await readFile(path.join(path.dirname(bundle!), "media-viewer.worker.js")),
+          { headers: { "Content-Type": "text/javascript" } },
+        );
       if (url.pathname === "/viewer.js" || url.pathname === "/viewer.css")
         return new Response(
           await readFile(path.join(path.dirname(bundle!), url.pathname.slice(1))),
@@ -735,6 +863,7 @@ async function main() {
     ipcMain.removeHandler(desktopBridgeChannels.reportDisplayDiagnostic);
     for (const ws of wss.clients) ws.terminate();
     for (const held of hostSockets.values()) held.socket.terminate();
+    media.close();
     await attachment?.close();
     await runtime?.shutdown();
     launcher?.close();

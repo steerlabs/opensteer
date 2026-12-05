@@ -226,10 +226,10 @@ try {
   ) => {
     const geometryRevision = await page.evaluate(
       ({ sessionId, surfaceId }) =>
-        (Reflect.get(window, "opensteerMock") as MockHostClient).browserWatchFrame(
+        (Reflect.get(window, "opensteerMock") as MockHostClient).mockBrowserPicture(
           sessionId,
           surfaceId,
-        )?.header.geometryRevision ?? 1,
+        )?.geometry.geometryRevision ?? 1,
       { sessionId: target.sessionId, surfaceId: target.id },
     );
     const at = Date.now();
@@ -265,10 +265,10 @@ try {
   const pictureHeader = (target: TabRef) =>
     page.evaluate(
       ({ sessionId, surfaceId }) =>
-        (Reflect.get(window, "opensteerMock") as MockHostClient).browserWatchFrame(
+        (Reflect.get(window, "opensteerMock") as MockHostClient).mockBrowserPicture(
           sessionId,
           surfaceId,
-        )!.header,
+        )!.geometry,
       { sessionId: target.sessionId, surfaceId: target.id },
     );
   const cropPicture = (target: TabRef, region: { width: number; height: number } | null) =>
@@ -311,7 +311,7 @@ try {
   await page.locator(middleLayer).waitFor();
   await page.waitForFunction(
     ({ sessionId, surfaceId }) =>
-      (Reflect.get(window, "opensteerMock") as MockHostClient).browserWatchFrame(
+      (Reflect.get(window, "opensteerMock") as MockHostClient).mockBrowserPicture(
         sessionId,
         surfaceId,
       ) !== null &&
@@ -821,10 +821,10 @@ try {
   await check("18 · a point outside the captured region hides the cursor", async () => {
     const view = await page.evaluate(
       ({ sessionId, surfaceId }) =>
-        (Reflect.get(window, "opensteerMock") as MockHostClient).browserWatchFrame(
+        (Reflect.get(window, "opensteerMock") as MockHostClient).mockBrowserPicture(
           sessionId,
           surfaceId,
-        )!.header,
+        )!.geometry,
       { sessionId: here.sessionId, surfaceId: here.id },
     );
     const crop = (region: { width: number; height: number } | null) =>

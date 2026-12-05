@@ -1599,7 +1599,7 @@ describe("MobileClient attachment reconciliation", () => {
     expect(await read()).toEqual(["browser-target-control-v1"]);
     options.verification = {
       status: "compatible",
-      capabilities: ["browser-target-control-v1", "browser-capture-region-v1"],
+      capabilities: ["browser-target-control-v1", "browser-control-retarget-v1"],
     };
     expect(await read({ revalidate: true })).toEqual(options.verification.capabilities);
     expect(port.attached).toHaveLength(1);

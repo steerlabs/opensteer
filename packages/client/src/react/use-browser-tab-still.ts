@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import type { BrowserTabPicture } from "../host/browser-last-picture.js";
+import type { BrowserTabPicture } from "../host/browser-tab-picture.js";
 import type { HostClient, HostSnapshot } from "../host/client.js";
 import { useHostSelector } from "./use-host-snapshot.js";
 

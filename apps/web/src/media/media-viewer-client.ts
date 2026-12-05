@@ -21,7 +21,9 @@ import type {
 export type { ViewerSurfaceSnapshot };
 
 export interface MediaSurfaceAttachment {
-  resize(maxLongSide: number): void;
+  resize(viewLongSide: number): void;
+  /** A hidden surface unsubscribes; shown again, it subscribes and gets a keyframe. */
+  setVisible(visible: boolean): void;
   detach(): void;
 }
 
@@ -98,7 +100,8 @@ export class WebMediaViewerClient {
       readonly sessionId: string;
       readonly surfaceId: string;
       readonly mode: "control" | "watch";
-      readonly maxLongSide: number;
+      readonly viewLongSide: number;
+      readonly visible: boolean;
       readonly onState: (snapshot: ViewerSurfaceSnapshot) => void;
     },
   ): MediaSurfaceAttachment {
@@ -108,6 +111,7 @@ export class WebMediaViewerClient {
       queueMicrotask(() => options.onState(unavailableWorkerSnapshot(key)));
       return {
         resize: () => undefined,
+        setVisible: () => undefined,
         detach: () => undefined,
       };
     }
@@ -121,15 +125,19 @@ export class WebMediaViewerClient {
         surfaceId: options.surfaceId,
         mode: options.mode,
         canvas: offscreen,
-        maxLongSide: Math.max(64, Math.round(options.maxLongSide)),
+        viewLongSide: Math.max(64, Math.round(options.viewLongSide)),
+        visible: options.visible,
       } satisfies ViewerWorkerCommand,
       [offscreen],
     );
     let detached = false;
     return {
-      resize: (maxLongSide) => {
+      resize: (viewLongSide) => {
         if (detached || this.#disposed) return;
-        this.#post({ type: "resize", key, maxLongSide: Math.max(64, Math.round(maxLongSide)) });
+        this.#post({ type: "resize", key, viewLongSide: Math.max(64, Math.round(viewLongSide)) });
+      },
+      setVisible: (visible) => {
+        if (!detached && !this.#disposed) this.#post({ type: "visible", key, visible });
       },
       detach: () => {
         if (detached) return;
@@ -235,13 +243,13 @@ export class WebMediaViewerClient {
 function unavailableWorkerSnapshot(key: string): ViewerSurfaceSnapshot {
   return {
     key,
-    status: "unavailable",
+    phase: "failed",
     reason: "media-plane-unsupported",
+    stale: true,
+    picture: "none",
     config: null,
     displayedEpoch: null,
     displayedGeometryRevision: null,
-    hasLiveFrame: false,
-    stale: false,
   };
 }
 

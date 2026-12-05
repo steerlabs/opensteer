@@ -18,6 +18,11 @@ import {
   type PlaceItem,
 } from "@opensteer/client/host";
 import { initializeBrowserMessageOutbox } from "../../host/message-outbox.js";
+import {
+  registerBrowserPictureSource,
+  type BrowserPictureSource,
+} from "../browser/browser-picture.js";
+import { mockPictureSource } from "../browser/mock-picture-source.js";
 
 import { AppShell } from "../app-shell.js";
 import { AutomationDetailPage } from "../automations/automation-detail.js";
@@ -60,7 +65,8 @@ const viewport = { queries: new Set<EventTarget>(), width: 1440 };
 async function resize(width: number) {
   viewport.width = width;
   await act(async () => {
-    for (const query of viewport.queries) query.dispatchEvent(new Event("change"));
+    // The queries that exist when the window changes; a listener may make new ones.
+    for (const query of Array.from(viewport.queries)) query.dispatchEvent(new Event("change"));
   });
   await settle();
 }
@@ -145,6 +151,8 @@ async function mount(
     mock?: Omit<MockHostClientOptions, "latencyMs" | "now">;
     /** The Host the last mount drew, as a page reload finds it. */
     sameHost?: boolean;
+    /** What draws browser pictures; by default the mock Home's, as the app's mock mode does. */
+    pictures?: (mock: MockHostClient) => BrowserPictureSource;
     shell?: Partial<
       Pick<
         Parameters<typeof AppShell>[0],
@@ -171,6 +179,11 @@ async function mount(
     write: async (key, value) => void messageRecords.set(key, value),
     remove: async (key) => void messageRecords.delete(key),
   });
+  // As the app does in mock mode: the mock Home's pictures take the media viewer's path.
+  registerBrowserPictureSource(
+    sessionClient ?? client,
+    options.pictures?.(client) ?? mockPictureSource(client),
+  );
   const node = document.createElement("div");
   document.body.append(node);
   root = createRoot(node);

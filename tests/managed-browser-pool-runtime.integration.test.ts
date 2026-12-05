@@ -1524,6 +1524,7 @@ describe("Managed browser pool review fixes (W1-W4, S2, S4-S7, idle holds)", () 
         runnerId,
         hostKey,
         browser: {
+          media: host.browser.media,
           adoptPool: async (id, coordinator) => {
             if (failAdoptOnce) {
               failAdoptOnce = false;
@@ -2669,6 +2670,7 @@ describe("Managed browser pool review fixes (W1-W4, S2, S4-S7, idle holds)", () 
         maxDelayMs: 60,
         idleParkMs: null,
         browser: {
+          media: host.browser.media,
           adoptPool: async (id, coordinator) => {
             if (failFirstAdopt) {
               failFirstAdopt = false;
@@ -3307,6 +3309,7 @@ describe("Managed browser pool review fixes (W1-W4, S2, S4-S7, idle holds)", () 
         maxDelayMs: 60,
         idleParkMs: null,
         browser: {
+          media: host.browser.media,
           adoptPool: async (id, coordinator) => {
             if (failOnce) {
               failOnce = false;
@@ -3363,6 +3366,7 @@ describe("Managed browser pool review fixes (W1-W4, S2, S4-S7, idle holds)", () 
           };
           const relay1 = createManagedPooledRelay({
             browserRelay: hub,
+            mediaHub: host.browser.media,
             runnerId,
             runnerName: "Cloud Computer",
             environmentIds: [],
@@ -3384,6 +3388,7 @@ describe("Managed browser pool review fixes (W1-W4, S2, S4-S7, idle holds)", () 
           // Second fence: guest instance changes right after hub.attach(), while relay.attach() runs.
           const relay2 = createManagedPooledRelay({
             browserRelay: hub,
+            mediaHub: host.browser.media,
             runnerId,
             runnerName: "Cloud Computer",
             environmentIds: [],

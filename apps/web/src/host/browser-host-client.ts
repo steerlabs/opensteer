@@ -7,7 +7,6 @@ import {
   type BrowserPreferencesStorage,
   type WebSocketClient,
 } from "@opensteer/client/host";
-import { isBrowserH264Supported } from "../components/browser/browser-presenter.js";
 import { desktopBridge } from "../desktop/desktop-bridge.js";
 import type { DesktopMediaPortOpener } from "../media/media-viewer-client.js";
 import {
@@ -97,7 +96,6 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
         ?.reportRealtimeDiagnostic?.(record)
         .catch(() => undefined),
     viewerPlatform: /Mac|iPhone|iPad|iPod/u.test(navigator.platform) ? "mac" : "pc",
-    browserVideo: isBrowserH264Supported,
     origin: { app: desktopBridge() ? "desktop" : "web", device: browserDevice() },
     ...(options.webSocketFactory ? { webSocketFactory: options.webSocketFactory } : {}),
   });

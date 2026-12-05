@@ -44,7 +44,6 @@ import { startPersonalRuntime } from "../runtime/personal-startup.test-support.j
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import {
   BrowserServerMessageSchema,
-  decodeBrowserFrameEnvelope,
   hostApiVersionHeader,
   personalWebBuildId,
   type BrowserViewerSurface,
@@ -526,12 +525,7 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
         expect(sibling.cookies.get("e2e-app")).toBe(secrets.alphaApp);
         expect(sibling.cookies.get("e2e-parent")).toBe(secrets.alphaParent);
         expect(hasAnonymous(sibling)).toBe(false);
-        const shown = await visit(viewerOne, "www.alpha.test");
-        await viewerOne.screenshot(
-          shown.at,
-          join(artifacts, "04-hosted-session-signed-in"),
-          screenshots,
-        );
+        await visit(viewerOne, "www.alpha.test");
       },
     );
 
@@ -1185,7 +1179,6 @@ async function stopProcess(child: ChildProcess): Promise<void> {
 
 class Viewer {
   readonly #socket: WebSocket;
-  readonly #frames: { at: number; bytes: Uint8Array; encoding: string }[] = [];
   readonly #closed: Promise<void>;
   #surface: BrowserViewerSurface | null = null;
 
@@ -1196,22 +1189,10 @@ class Viewer {
     this.#socket = socket;
     this.#closed = new Promise((done) => socket.once("close", () => done()));
     socket.on("message", (data: WebSocket.RawData, isBinary: boolean) => {
-      if (!isBinary) {
-        const message = BrowserServerMessageSchema.parse(JSON.parse(data.toString()));
-        if (message.type === "browser.surface" && message.surfaceId === surfaceId)
-          this.#surface = message.surface;
-        return;
-      }
-      const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
-      try {
-        const frame = decodeBrowserFrameEnvelope(new Uint8Array(bytes));
-        this.#frames.push({ at: Date.now(), bytes: frame.data, encoding: frame.header.encoding });
-        if (this.#frames.length > 4) this.#frames.shift();
-        if (frame.header.watchToken)
-          this.send({ type: "stream.ack", token: frame.header.watchToken });
-      } catch {
-        // Only complete frames are kept for screenshots.
-      }
+      if (isBinary) return;
+      const message = BrowserServerMessageSchema.parse(JSON.parse(data.toString()));
+      if (message.type === "browser.surface" && message.surfaceId === surfaceId)
+        this.#surface = message.surface;
     });
   }
 
@@ -1270,17 +1251,6 @@ class Viewer {
 
   closed(): Promise<void> {
     return this.#closed;
-  }
-
-  /** A picture streamed after the observed navigation committed. */
-  async screenshot(since: number, basePath: string, screenshots: string[]): Promise<void> {
-    const frame = await waitForValue(
-      `a streamed frame of the page (${this.#frames.length} frames kept)`,
-      async () => this.#frames.findLast((candidate) => candidate.at >= since),
-    );
-    const path = `${basePath}.${frame.encoding === "jpeg" ? "jpg" : frame.encoding}`;
-    await writeFile(path, frame.bytes);
-    screenshots.push(path);
   }
 
   close(): void {

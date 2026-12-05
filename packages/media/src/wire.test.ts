@@ -209,19 +209,14 @@ describe("media-wire binary codec", () => {
           sessionId: "bsn_1",
           surfaceId: "tab_1",
           mode: "control",
-          have: { epoch: 2, sequence: 19 },
-          maxLongSide: 1920,
+          maxLongSide: 4096,
+          viewLongSide: 1920,
         },
       }),
       encodeControlRecord({
         type: MediaRecordType.UNSUBSCRIBE,
         stream: 7,
         body: { stream: 7 },
-      }),
-      encodeControlRecord({
-        type: MediaRecordType.REPLAY_THROUGH,
-        stream: 7,
-        body: { epoch: 2, sequence: 44 },
       }),
       encodeControlRecord({
         type: MediaRecordType.CLOSE,
@@ -300,7 +295,12 @@ describe("media-wire binary codec", () => {
       rateHex: string;
       posterHex: string;
       configHex: string;
-      replayThroughHex: string;
+      subscribeHex: string;
+      stateHex: string;
+      openHex: string;
+      jpegConfigHex: string;
+      jpegFrameHex: string;
+      closeHex: string;
     };
 
     const frame = encodeFrameRecord(
@@ -355,11 +355,72 @@ describe("media-wire binary codec", () => {
     });
     expect(Buffer.from(config).toString("hex")).toBe(vectors.configHex);
 
-    const replayThrough = encodeControlRecord({
-      type: MediaRecordType.REPLAY_THROUGH,
-      stream: 0x01020304,
-      body: { epoch: 3, sequence: 14 },
+    const subscribe = encodeControlRecord({
+      type: MediaRecordType.SUBSCRIBE,
+      stream: 0,
+      body: {
+        requestId: "r1",
+        sessionId: "bsn_1",
+        surfaceId: "tab_1",
+        mode: "control",
+        maxLongSide: 1920,
+        viewLongSide: 1280,
+      },
     });
-    expect(Buffer.from(replayThrough).toString("hex")).toBe(vectors.replayThroughHex);
+    expect(Buffer.from(subscribe).toString("hex")).toBe(vectors.subscribeHex);
+
+    const state = encodeControlRecord({
+      type: MediaRecordType.STATE,
+      stream: 0x01020304,
+      body: { state: "failed", epoch: 3, reason: "no-picture" },
+    });
+    expect(Buffer.from(state).toString("hex")).toBe(vectors.stateHex);
+
+    // What a phone's JPEG producer sends: OPEN, CONFIG, a key FRAME and CLOSE.
+    const open = encodeControlRecord({
+      type: MediaRecordType.OPEN,
+      stream: 0x01020304,
+      body: { codec: MediaCodec.JPEG },
+    });
+    expect(Buffer.from(open).toString("hex")).toBe(vectors.openHex);
+
+    const jpegConfig = encodeControlRecord({
+      type: MediaRecordType.CONFIG,
+      stream: 0x01020304,
+      body: {
+        epoch: 0x0002_0001,
+        codec: MediaCodec.JPEG,
+        viewportWidth: 412,
+        viewportHeight: 892,
+        captureWidth: 1082,
+        captureHeight: 2342,
+        deviceScaleFactor: 2.625,
+        geometryRevision: 4,
+      },
+    });
+    expect(Buffer.from(jpegConfig).toString("hex")).toBe(vectors.jpegConfigHex);
+
+    const jpegFrame = encodeFrameRecord(
+      {
+        flags: MediaFrameFlags.KEY,
+        codec: MediaCodec.JPEG,
+        stream: 0x01020304,
+        epoch: 0x0002_0001,
+        sequence: 7,
+        keySequence: 7,
+        ptsMicros: 0x0000_0001_0002_0003,
+        width: 1082,
+        height: 2342,
+      },
+      new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+    );
+    expect(Buffer.from(jpegFrame).toString("hex")).toBe(vectors.jpegFrameHex);
+
+    const close = encodeControlRecord({
+      type: MediaRecordType.CLOSE,
+      stream: 0x01020304,
+      body: { reason: "tab-closed" },
+    });
+    expect(Buffer.from(close).toString("hex")).toBe(vectors.closeHex);
   });
 });

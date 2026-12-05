@@ -8,7 +8,6 @@ import {
   type ComputerDisplayTarget,
   type DisplayLease,
 } from "../integrations/phone-display-stream.js";
-import { browserTabPicture, rememberBrowserLastPicture } from "./browser-last-picture.js";
 import type { HostClient } from "./client.js";
 import { hostSnapshotStore } from "./host-snapshot-store.js";
 import { runPlaceSessionId, runPlacePictureSession } from "./run-place.js";
@@ -48,6 +47,13 @@ class PictureOwner {
   #display: DisplayLease | null = null;
   #drawn = false;
   #presented = false;
+  /** What a page place's view drew, as it reported: the tab's media picture, poster or still. */
+  #page: {
+    readonly sessionId: string;
+    readonly tabId: string;
+    readonly awake: boolean;
+    drawn: { readonly width: number; readonly height: number; readonly stale: boolean } | null;
+  } | null = null;
   #reconciling = false;
   readonly #decoders = new Set<RunPlaceDisplay>();
 
@@ -132,6 +138,7 @@ class PictureOwner {
   #stopStream(): void {
     this.#streamKey = null;
     this.#presented = false;
+    this.#page = null;
     for (const stop of this.#streamStops.splice(0)) stop();
     for (const decoder of this.#decoders) decoder.release();
     this.#display?.release();
@@ -196,20 +203,13 @@ class PictureOwner {
         if (streamKey !== this.#streamKey) {
           this.#stopStream();
           this.#streamKey = streamKey;
-          const update = () => this.#browserPicture(sessionId, tabId, awake);
-          this.#streamStops.push(this.client.subscribeBrowserWatch(sessionId, tabId, update));
-          this.#streamStops.push(this.client.browserFrames.subscribe(sessionId, update, tabId));
-          if (awake)
-            this.#streamStops.push(
-              this.client.retainBrowserWatch(sessionId, tabId, {
-                captureRegion: true,
-                frameWindow: true,
-                rasterDemand: true,
-                video: true,
-              }),
-            );
+          this.#page = { sessionId, tabId, awake, drawn: null };
+          this.#streamStops.push(
+            this.client.subscribeBrowserWatch(sessionId, tabId, this.#browserPicture),
+          );
+          if (awake) this.#streamStops.push(this.client.retainBrowserWatch(sessionId, tabId));
         }
-        this.#browserPicture(sessionId, tabId, awake);
+        this.#browserPicture();
         return;
       }
       const sessionId = runPlacePictureSession(
@@ -263,20 +263,21 @@ class PictureOwner {
     }
   };
 
-  #browserPicture(sessionId: string, tabId: string, awake: boolean): void {
-    const state = this.client.browserWatchState(sessionId, tabId);
-    const frame = state.frame;
-    if (frame) rememberBrowserLastPicture(this.client.browserWatchFrames, sessionId, tabId, frame);
-    const kept =
-      !awake || state.status !== "unavailable" ? browserTabPicture(this.client, tabId) : null;
-    const width = frame?.header.rasterWidth ?? kept?.width;
-    const height = frame?.header.rasterHeight ?? kept?.height;
+  /**
+   * A page's pixels are drawn by its media view, which reports them; they are fresh only while
+   * the picture is from the current subscription and the tab's Watch socket is admitted.
+   */
+  readonly #browserPicture = (): void => {
+    const page = this.#page;
+    if (!page) return;
+    const drawn = page.drawn;
+    const state = this.client.browserWatchState(page.sessionId, page.tabId);
     this.#set({
-      usable: frame !== null || kept !== null,
-      fresh: awake && frame !== null && state.status === "live",
-      ...(width && height ? { aspect: width / height } : {}),
+      usable: drawn !== null,
+      fresh: page.awake && drawn !== null && !drawn.stale && state.status === "live",
+      ...(drawn ? { aspect: drawn.width / drawn.height } : {}),
     });
-  }
+  };
 
   readonly #displayPicture = (): void => {
     const snapshot = this.#display?.getSnapshot();
@@ -297,11 +298,26 @@ class PictureOwner {
   };
 
   report(placeKey: string, report: RunPlacePictureReport): void {
+    if (placeKey !== this.picture.placeKey || this.#holds === 0) return;
+    if (this.#page) {
+      if (report.kind === "cleared") this.#page.drawn = null;
+      else if (
+        Number.isFinite(report.width) &&
+        Number.isFinite(report.height) &&
+        report.width > 0 &&
+        report.height > 0
+      )
+        this.#page.drawn = {
+          width: report.width,
+          height: report.height,
+          stale: report.stale === true,
+        };
+      this.#browserPicture();
+      return;
+    }
     if (
-      placeKey !== this.picture.placeKey ||
       (this.#entry !== null &&
         this.client.getSnapshot().tabs.get(this.#entry.data.tabId)?.kind === "page") ||
-      this.#holds === 0 ||
       this.#authority === null ||
       this.#display === null ||
       this.#display.getSnapshot().connection === "closed"

@@ -6,21 +6,23 @@
  *   in-process local producers (`attachLocalProducer`).
  * - Persistent multiplexed Viewer media downlinks (`/v1/media`), one shared
  *   BBR-style `MediaLinkEstimator` per viewer link.
- * - Per-stream 4 MiB GOP ring (`MediaGopRing`) storing verbatim received wire
- *   buffers so fan-out to N viewers performs zero payload copies, zero JSON
- *   encoding, and zero Zod parsing on the frame hot path.
- * - Instant `REPLAY_THROUGH` join/reconnect and `have=(epoch, seq)` delta resume.
+ * - Fan-out of the exact received frame buffer to N viewers: zero payload
+ *   copies, zero JSON, zero Zod on the frame hot path.
+ * - Join without replay: CONFIG, STATE and the poster, then one coalesced
+ *   keyframe request; a viewer's first frame is always a keyframe.
+ * - The picture deadline: a stream that owes its viewers a picture for 3.5 s
+ *   tells them `failed` / `no-picture` until the next keyframe.
  * - Bounded warm linger after last viewer leaves so returning within 20s gets
- *   an instant picture without cold-starting capture.
+ *   a picture without cold-starting capture.
  */
 
-import { randomUUID } from "node:crypto";
 import type { UserId } from "@opensteer/core";
 import { OpensteerError } from "@opensteer/core";
 import {
   MEDIA_INITIAL_BITRATE_BPS,
+  MEDIA_FRAME_HEADER_BYTES,
   MEDIA_MAX_BITRATE_BPS,
-  MediaGopRing,
+  MediaCodec,
   MediaLinkEstimator,
   MediaRecordType,
   MediaWireVersionError,
@@ -38,9 +40,10 @@ import {
   readKeyReqRecord,
   readPosterRecord,
   readRateRecord,
-  type CachedMediaFrame,
   type MediaCodecValue,
   type MediaStreamLifecycleState,
+  type MediaSubscribeBody,
+  type PacedFrame,
 } from "@opensteer/media";
 import type { MediaUplinkTicketClaims } from "@opensteer/protocol/browser-relay";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
@@ -58,12 +61,35 @@ export const mediaCloseCodes = {
   updateRequired: 4010,
 } as const;
 
+/**
+ * Whether the hub's close of a producer ends it for good: the Home is stopping, the producer's
+ * access was revoked, or it was replaced or let go (`tryAgain`: a newer producer for the same
+ * device, or `notifyProducerLost`). A close for a record the hub could not read ends only that
+ * connection, and the producer opens another.
+ */
+export function endsMediaProducer(code: number): boolean {
+  return (
+    code === mediaCloseCodes.hostShutdown ||
+    code === mediaCloseCodes.accessEnded ||
+    code === mediaCloseCodes.tryAgain
+  );
+}
+
 const defaultWarmLingerMs = 20_000;
 const defaultMaxWarmPerProducer = 4;
-const defaultFirstFrameTimeoutMs = 15_000;
+/** A picture owed this long is reported to every viewer as `failed` / `no-picture`. */
+const pictureDeadlineMs = 3_500;
+/**
+ * A picture owed this long means the producer is gone: the stream ends retryably and
+ * viewers subscribe again onto a fresh producer. Far beyond the TabStream's own retries.
+ */
+const pictureRestartMs = 15_000;
 const defaultProducerGraceMs = 5_000;
-const defaultRefreshCoalesceMs = 300;
-const defaultMaxSocketBufferedBytes = 8 * 1_024 * 1_024;
+const keyRequestCoalesceMs = 300;
+/** A viewer socket queueing this much of a stream's bitrate skips to the next keyframe. */
+const maxQueuedMs = 250;
+/** JPEG keyframes become tab stills at most this often. */
+const stillIntervalMs = 1_000;
 const defaultRoundTripPingMs = 2_000;
 const defaultDrivingWindowMs = 10_000;
 const defaultProfileHysteresisMs = 400;
@@ -77,15 +103,14 @@ const defaultMaxSubscriptionsPerViewer = 64;
 const retryableTeardownReasons = new Set([
   "producer-lost",
   "uplink-closed",
-  "first-frame-timeout",
-  "slow-viewer",
+  "no-picture",
   "producer-start-failed",
   "invalid-media-record",
   "epoch-exhausted",
 ]);
 
-function clampLongSide(value: number | undefined): number {
-  if (value === undefined || !Number.isFinite(value) || value <= 0) return defaultMaxLongSide;
+function clampLongSide(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return defaultMaxLongSide;
   return Math.max(defaultMinLongSide, Math.min(defaultHardMaxLongSide, Math.round(value)));
 }
 
@@ -100,7 +125,6 @@ export type MediaViewerAuthorization =
       readonly targetKey: string;
       readonly producerId: string;
       readonly state: "live" | "asleep" | "starting";
-      readonly codecHint?: MediaCodecValue;
       readonly documentId?: string | null;
       /** Optional hold disposer (e.g. pooled browser viewing hold) invoked when the subscription detaches. */
       readonly onDetached?: () => void;
@@ -114,6 +138,14 @@ export type MediaViewerAuthorization =
 export interface MediaProducerSink {
   send(record: Uint8Array): void;
   close(code: number, reason: string): void;
+}
+
+/** An in-process producer's link to the hub, from `attachLocalProducer`. */
+export interface MediaProducerLink {
+  /** One record from the producer; ignored once a newer producer replaced this one or it left. */
+  ingest(record: Uint8Array): void;
+  /** The producer is gone: its streams wait out the producer grace for one to attach again. */
+  detach(): void;
 }
 
 export interface MediaStartProducerRequest {
@@ -160,7 +192,6 @@ export interface MediaHubOptions {
   readonly now?: () => number;
   readonly warmLingerMs?: number;
   readonly maxWarmPerProducer?: number;
-  readonly firstFrameTimeoutMs?: number;
   readonly producerGraceMs?: number;
 }
 
@@ -189,14 +220,17 @@ interface ViewerSubscription {
   readonly mode: "control" | "watch";
   readonly pacer: ViewerStreamPacer;
   readonly onDetached?: (() => void) | undefined;
-  maxLongSide: number;
+  /** The largest picture this viewer's device decodes. */
+  readonly maxLongSide: number;
+  /** The long side this viewer shows now. */
+  viewLongSide: number;
   lastInputAtMs: number;
-  hasLiveFrame: boolean;
+  /** A frame reached this viewer, so a poster would replace a better picture. */
+  delivered: boolean;
 }
 
 interface MediaStreamEntry {
   readonly handle: number;
-  readonly instanceId: string;
   readonly targetKey: string;
   readonly sessionId: string;
   readonly surfaceId: string;
@@ -207,19 +241,23 @@ interface MediaStreamEntry {
   epoch: number;
   minGeneration: number;
   lastSequence: number;
-  firstFrameReceived: boolean;
-  firstFrameDeadlineMs: number | null;
+  /** Since when a keyframe is owed to the stream's viewers (start, join, skip, KEYREQ, new epoch). */
+  pictureOwedSinceMs: number | null;
+  keyRequestedAtMs: number;
+  keyRequestDueAtMs: number | null;
   producerGraceUntilMs: number | null;
   producerStarted: boolean;
   warmExpiresAtMs: number | null;
-  refreshAtMs: number;
-  refreshPendingAtMs: number | null;
   maxBitrateBps: number;
   maxFps: number;
   maxLongSide: number;
   bitrateAtMs: number;
   profileAtMs: number | null;
-  readonly ring: MediaGopRing;
+  config: Uint8Array | null;
+  configEpoch: number;
+  poster: Uint8Array | null;
+  still: { readonly payload: Uint8Array; readonly width: number; readonly height: number } | null;
+  stillAtMs: number;
   readonly subscribers: Set<ViewerSubscription>;
 }
 
@@ -228,13 +266,14 @@ export class MediaHub {
   readonly #now: () => number;
   readonly #warmLingerMs: number;
   readonly #maxWarmPerProducer: number;
-  readonly #firstFrameTimeoutMs: number;
   readonly #producerGraceMs: number;
 
   readonly #producers = new Map<string, ProducerConnection>();
   readonly #activeAuxStreams = new Map<string, string>();
   readonly #streamsByHandle = new Map<number, MediaStreamEntry>();
   readonly #streamsByTarget = new Map<string, MediaStreamEntry>();
+  /** The tabs, by browser session, that show a JavaScript dialog now. */
+  readonly #dialogs = new Map<string, Set<string>>();
   readonly #viewers = new Set<ViewerConnection>();
   readonly #viewersBySocket = new Map<WebSocket, ViewerConnection>();
   readonly #claimedNonces = new Set<string>();
@@ -249,7 +288,6 @@ export class MediaHub {
     this.#now = options.now ?? (() => performance.now());
     this.#warmLingerMs = options.warmLingerMs ?? defaultWarmLingerMs;
     this.#maxWarmPerProducer = options.maxWarmPerProducer ?? defaultMaxWarmPerProducer;
-    this.#firstFrameTimeoutMs = options.firstFrameTimeoutMs ?? defaultFirstFrameTimeoutMs;
     this.#producerGraceMs = options.producerGraceMs ?? defaultProducerGraceMs;
   }
 
@@ -295,30 +333,62 @@ export class MediaHub {
       return;
     }
 
-    const producerId = claims.runnerId;
-    const previous = this.#producers.get(producerId);
-    if (previous) {
-      previous.sink.close(mediaCloseCodes.tryAgain, "Superseded by newer media uplink");
-      this.#producers.delete(producerId);
-    }
-
     installWebSocketLiveness(socket);
-    const conn: ProducerConnection = {
-      producerId,
-      claims,
-      sink: {
-        send: (record) => this.#sendBinary(socket, record),
-        close: (code, reason) => {
-          if (socket.readyState === socket.OPEN || socket.readyState === socket.CONNECTING) {
-            socket.close(code, reason);
-          }
-        },
+    const conn = this.#attachProducer(claims.runnerId, claims, {
+      send: (record) => this.#sendBinary(socket, record),
+      close: (code, reason) => {
+        if (socket.readyState === socket.OPEN || socket.readyState === socket.CONNECTING) {
+          socket.close(code, reason);
+        }
       },
-    };
-    this.#producers.set(producerId, conn);
+    });
 
-    // Restart any streams in uplink grace (or active) with a strictly monotonic generation
-    // and a fresh first-frame deadline so Runner/TabStream disconnects can never freeze viewers.
+    socket.on("message", (raw, binary) => {
+      if (this.#producers.get(conn.producerId) !== conn) return;
+      if (!binary) {
+        socket.close(mediaCloseCodes.protocolViolation, "Binary media frames required");
+        return;
+      }
+      if (this.#options.isUplinkCurrent && !this.#options.isUplinkCurrent(claims)) {
+        socket.close(mediaCloseCodes.accessEnded, "Media uplink fence ended");
+        return;
+      }
+      this.#ingest(conn, rawDataBuffer(raw));
+    });
+
+    const onEnd = () => this.#detachProducer(conn);
+    socket.once("close", onEnd);
+    socket.once("error", onEnd);
+  }
+
+  /** Attaches an in-process producer: a pool guest's runtime pipe, or a test's. */
+  attachLocalProducer(producerId: string, sink: MediaProducerSink): MediaProducerLink {
+    if (this.#closed) {
+      sink.close(mediaCloseCodes.hostShutdown, "Host stopping");
+      return { ingest: () => undefined, detach: () => undefined };
+    }
+    const conn = this.#attachProducer(producerId, null, sink);
+    return {
+      ingest: (record) => this.#ingest(conn, record),
+      detach: () => this.#detachProducer(conn),
+    };
+  }
+
+  /**
+   * The one producer attach, for uplinks and in-process producers alike: it replaces and closes
+   * the previous producer, and restarts the producer's streams with a strictly monotonic
+   * generation and a fresh picture deadline, so a producer that went away never freezes viewers.
+   */
+  #attachProducer(
+    producerId: string,
+    claims: MediaUplinkTicketClaims | null,
+    sink: MediaProducerSink,
+  ): ProducerConnection {
+    const conn: ProducerConnection = { producerId, sink, claims };
+    const previous = this.#producers.get(producerId);
+    this.#producers.set(producerId, conn);
+    previous?.sink.close(mediaCloseCodes.tryAgain, "Superseded by a newer media producer");
+
     const attachedNow = this.#now();
     for (const stream of Array.from(this.#streamsByHandle.values())) {
       if (stream.producerId !== producerId || !stream.producerStarted) continue;
@@ -328,55 +398,25 @@ export class MediaHub {
       }
       this.#restartProducerStream(stream, attachedNow);
     }
+    return conn;
+  }
 
-    socket.on("message", (raw, binary) => {
-      if (this.#producers.get(producerId) !== conn) return;
-      if (!binary) {
-        socket.close(mediaCloseCodes.protocolViolation, "Binary media frames required");
-        return;
-      }
-      if (this.#options.isUplinkCurrent && !this.#options.isUplinkCurrent(claims)) {
-        socket.close(mediaCloseCodes.accessEnded, "Media uplink fence ended");
-        return;
-      }
-      // Copy into an exact-size Uint8Array so MediaGopRing never retains Node/ws receive slabs.
-      const view = rawDataBuffer(raw);
-      const exact = new Uint8Array(view.byteLength);
-      exact.set(view);
-      this.ingestProducerRecord(producerId, exact);
-    });
-
-    const onEnd = () => {
-      if (this.#producers.get(producerId) !== conn) return;
-      this.#producers.delete(producerId);
-      this.#enterProducerGrace(producerId, "uplink-closed");
-    };
-    socket.once("close", onEnd);
-    socket.once("error", onEnd);
+  #detachProducer(conn: ProducerConnection): void {
+    if (this.#producers.get(conn.producerId) !== conn) return;
+    this.#producers.delete(conn.producerId);
+    this.#enterProducerGrace(conn.producerId, "uplink-closed");
   }
 
   /**
-   * Attaches an in-process producer (for ManagedPool, local runtimes, and tests).
-   * Returns a disposer that detaches the producer.
+   * One raw binary record from the current producer `conn`. Hot path for `FRAME`: reads the fixed
+   * header, sends the exact buffer to each viewer the pacer admits, replies with a 16-byte ACK.
    */
-  attachLocalProducer(producerId: string, sink: MediaProducerSink): () => void {
-    const conn: ProducerConnection = { producerId, sink, claims: null };
-    this.#producers.set(producerId, conn);
-    return () => {
-      if (this.#producers.get(producerId) === conn) {
-        this.#producers.delete(producerId);
-      }
-    };
-  }
-
-  /**
-   * Ingests one raw binary record from a producer (either WS uplink or local).
-   * Hot path for `FRAME`: reads 6 integers, stores exact buffer in GOP ring,
-   * sends exact buffer to each viewer with credit, replies with 16-byte ACK.
-   */
-  ingestProducerRecord(producerId: string, raw: Uint8Array): void {
-    const conn = this.#producers.get(producerId);
-    if (!conn) return;
+  #ingest(conn: ProducerConnection, received: Uint8Array): void {
+    if (this.#producers.get(conn.producerId) !== conn) return;
+    // An exact-size copy, so a kept poster or still never retains a socket's receive slab.
+    const raw = new Uint8Array(received.byteLength);
+    raw.set(received);
+    const producerId = conn.producerId;
     let peek: ReturnType<typeof peekMediaRecord>;
     try {
       peek = peekMediaRecord(raw);
@@ -413,13 +453,10 @@ export class MediaHub {
           this.#handleProducerFrame(conn, stream, raw, now);
           return;
         case MediaRecordType.CONFIG:
-          this.#handleProducerConfig(stream, raw);
+          this.#handleProducerConfig(stream, raw, now);
           return;
         case MediaRecordType.POSTER:
           this.#handleProducerPoster(stream, raw);
-          return;
-        case MediaRecordType.STATE:
-          this.#handleProducerState(stream, raw);
           return;
         case MediaRecordType.OPEN: {
           const rec = decodeMediaRecord(raw);
@@ -518,7 +555,14 @@ export class MediaHub {
   /** Updates the tab's document ID (for `TabStills` poster correlation). */
   setTargetDocument(sessionId: string, surfaceId: string, documentId: string | null): void {
     const stream = this.#streamsByTarget.get(targetKeyOf(sessionId, surfaceId));
-    if (stream) stream.documentId = documentId;
+    if (stream) this.#setDocument(stream, documentId);
+  }
+
+  /** A held still shows the document before, so it never becomes a still of the next. */
+  #setDocument(stream: MediaStreamEntry, documentId: string | null): void {
+    if (stream.documentId === documentId) return;
+    stream.documentId = documentId;
+    stream.still = null;
   }
 
   /** Transitions a tab to asleep: stops capture immediately and sends `STATE asleep` + cached poster. */
@@ -527,9 +571,9 @@ export class MediaHub {
     if (!stream || stream.state === "asleep") return;
     stream.state = "asleep";
     stream.warmExpiresAtMs = null;
-    stream.firstFrameDeadlineMs = null;
+    stream.pictureOwedSinceMs = null;
+    stream.keyRequestDueAtMs = null;
     stream.producerGraceUntilMs = null;
-    stream.ring.clearFrames();
     if (stream.producerStarted) {
       stream.producerStarted = false;
       this.#stopProducer(stream);
@@ -542,9 +586,7 @@ export class MediaHub {
     for (const sub of stream.subscribers) {
       sub.pacer.invalidateToKey();
       this.#sendBinary(sub.viewer.socket, stateRecord);
-      if (stream.ring.posterRecord) {
-        this.#sendBinary(sub.viewer.socket, stream.ring.posterRecord);
-      }
+      if (stream.poster) this.#sendBinary(sub.viewer.socket, stream.poster);
     }
   }
 
@@ -559,8 +601,36 @@ export class MediaHub {
     this.#restartProducerStream(stream, this.#now());
   }
 
+  /**
+   * A JavaScript dialog opened or closed on a tab. Its geometry waits for the answer, which
+   * viewers give on the control socket, so no picture is owed meanwhile: the deadline holds
+   * (nothing is reported `failed`, nothing restarts) and starts again in full once it closes.
+   */
+  notifyTargetDialog(sessionId: string, surfaceId: string, open: boolean): void {
+    let surfaces = this.#dialogs.get(sessionId);
+    if (open) {
+      if (!surfaces) this.#dialogs.set(sessionId, (surfaces = new Set()));
+      surfaces.add(surfaceId);
+    } else {
+      surfaces?.delete(surfaceId);
+      if (surfaces?.size === 0) this.#dialogs.delete(sessionId);
+    }
+    const stream = this.#streamsByTarget.get(targetKeyOf(sessionId, surfaceId));
+    if (!stream || stream.state === "asleep") return;
+    if (open && stream.state === "failed") {
+      stream.state = "starting";
+      this.#broadcast(stream, this.#stateRecord(stream));
+    }
+    if (!open && stream.pictureOwedSinceMs !== null) stream.pictureOwedSinceMs = this.#now();
+  }
+
+  #dialogOpen(stream: MediaStreamEntry): boolean {
+    return this.#dialogs.get(stream.sessionId)?.has(stream.surfaceId) ?? false;
+  }
+
   /** Ends a single target stream (e.g. tab closed) and notifies subscribed viewers. */
   notifyTargetClosed(sessionId: string, surfaceId: string, reason = "tab-closed"): void {
+    this.notifyTargetDialog(sessionId, surfaceId, false);
     const stream = this.#streamsByTarget.get(targetKeyOf(sessionId, surfaceId));
     if (!stream) return;
     this.#teardownStream(stream, reason, true);
@@ -568,6 +638,7 @@ export class MediaHub {
 
   /** Ends all streams belonging to a browser session. */
   notifySessionEnded(sessionId: string, reason = "session-ended"): void {
+    this.#dialogs.delete(sessionId);
     for (const stream of Array.from(this.#streamsByHandle.values())) {
       if (stream.sessionId === sessionId) {
         this.#teardownStream(stream, reason, true);
@@ -667,55 +738,44 @@ export class MediaHub {
   sweep(): void {
     const now = this.#now();
     for (const stream of Array.from(this.#streamsByHandle.values())) {
-      // 1. Warm linger expiration
       if (stream.warmExpiresAtMs !== null && now >= stream.warmExpiresAtMs) {
         this.#teardownStream(stream, "warm-expired", true);
         continue;
       }
-      // 1b. Producer uplink grace expiration
       if (stream.producerGraceUntilMs !== null && now >= stream.producerGraceUntilMs) {
         this.#teardownStream(stream, "producer-lost", true);
         continue;
       }
-      // 2. First-frame startup deadline
       if (
         stream.producerStarted &&
-        !stream.firstFrameReceived &&
-        stream.firstFrameDeadlineMs !== null &&
-        now >= stream.firstFrameDeadlineMs
+        stream.pictureOwedSinceMs !== null &&
+        !this.#dialogOpen(stream)
       ) {
-        this.#teardownStream(stream, "first-frame-timeout", true);
-        continue;
-      }
-      // 3. Per-viewer stall & persistent-slow checks
-      let anyWaiting = false;
-      for (const sub of Array.from(stream.subscribers)) {
-        sub.pacer.sweep(now);
-        if (sub.pacer.waitingForKey) anyWaiting = true;
-        if (sub.pacer.isPersistentlySlow(now)) {
-          this.#sendBinary(
-            sub.viewer.socket,
-            encodeControlRecord({
-              type: MediaRecordType.CLOSE,
-              stream: stream.handle,
-              body: { reason: "slow-viewer", code: mediaCloseCodes.tryAgain, tryAgain: true },
-            }),
-          );
-          this.#removeSubscription(sub);
+        const owedMs = now - stream.pictureOwedSinceMs;
+        if (owedMs >= pictureRestartMs) {
+          this.#teardownStream(stream, "no-picture", true);
+          continue;
+        }
+        if (owedMs >= pictureDeadlineMs && stream.state !== "failed") {
+          stream.state = "failed";
+          this.#broadcast(stream, this.#stateRecord(stream));
         }
       }
-      // 4. Coalesced KEYREQ flush
-      if (
-        stream.state === "live" &&
-        stream.refreshPendingAtMs !== null &&
-        anyWaiting &&
-        now >= stream.refreshPendingAtMs
-      ) {
-        this.#requestProducerKeyframe(stream, now);
-      } else if (!anyWaiting) {
-        stream.refreshPendingAtMs = null;
+      let wantsKeyframe = false;
+      for (const sub of Array.from(stream.subscribers)) {
+        const congested = this.#congested(sub);
+        sub.pacer.sweep(now, congested);
+        if (sub.pacer.isStuck(now)) {
+          this.#closeStuck(sub, congested);
+          continue;
+        }
+        if (sub.pacer.readyForKey && !congested) wantsKeyframe = true;
       }
-      // 5. Resolution hysteresis & adaptive bitrate propagation
+      if (wantsKeyframe) this.#requestKeyframe(stream, now);
+      if (stream.keyRequestDueAtMs !== null && now >= stream.keyRequestDueAtMs) {
+        this.#sendKeyRequest(stream, now);
+      }
+      if (stream.still && now - stream.stillAtMs >= stillIntervalMs) this.#keepStill(stream, now);
       this.#reconcileRate(stream, now);
     }
   }
@@ -758,7 +818,7 @@ export class MediaHub {
     if (staleGeneration || header.epoch < stream.epoch) {
       // Silently drop and ACK in-flight frames from a prior epoch/generation (e.g.
       // during a sleep->wake or Personal Desktop stream restart) so they cannot tear
-      // down the restarted stream or prematurely satisfy `firstFrameReceived`.
+      // down the restarted stream or pay a picture the restarted producer owes.
       conn.sink.send(encodeAckRecord(stream.handle, header.epoch, header.sequence));
       return;
     }
@@ -770,100 +830,63 @@ export class MediaHub {
     const key = isKeyFrame(header);
     stream.codec = header.codec;
     stream.producerGraceUntilMs = null;
-
-    if (header.epoch > stream.epoch) {
-      stream.epoch = header.epoch;
-      stream.lastSequence = 0;
-      stream.ring.clearFrames();
-      for (const sub of stream.subscribers) {
-        sub.pacer.onEpochChanged(header.epoch);
-        sub.pacer.invalidateToKey();
-      }
-    }
+    if (header.epoch > stream.epoch) this.#advanceEpoch(stream, header.epoch, now);
     stream.lastSequence = header.sequence;
 
-    // Discard pre-first-key deltas on cold start
-    if (!stream.firstFrameReceived && !key) {
-      conn.sink.send(encodeAckRecord(stream.handle, header.epoch, header.sequence));
-      return;
-    }
-
-    if (!stream.firstFrameReceived) {
-      stream.firstFrameReceived = true;
-      stream.firstFrameDeadlineMs = null;
-    }
-
-    if (stream.state !== "live") {
-      stream.state = "live";
-      const liveState = encodeControlRecord({
-        type: MediaRecordType.STATE,
-        stream: stream.handle,
-        body: { state: "live", epoch: header.epoch },
-      });
-      for (const sub of stream.subscribers) {
-        this.#sendBinary(sub.viewer.socket, liveState);
-      }
-    }
-
     if (key) {
-      stream.refreshPendingAtMs = null;
-    }
-
-    const { overflowed } = stream.ring.push(header, raw);
-    if (overflowed) {
-      for (const sub of stream.subscribers) {
-        if (sub.pacer.replaying) sub.pacer.invalidateToKey();
+      stream.pictureOwedSinceMs = null;
+      stream.keyRequestDueAtMs = null;
+      if (stream.state !== "live") {
+        stream.state = "live";
+        this.#broadcast(stream, this.#stateRecord(stream));
+      }
+      if (header.codec === MediaCodec.JPEG && this.#options.onPoster) {
+        stream.still = {
+          payload: raw.subarray(MEDIA_FRAME_HEADER_BYTES),
+          width: header.width,
+          height: header.height,
+        };
+        if (now - stream.stillAtMs >= stillIntervalMs) this.#keepStill(stream, now);
       }
     }
 
-    // Feed JPEG frames (Linux Playwright) to TabStills lazily
-    if (header.codec === 2 && this.#options.onPoster) {
-      this.#options.onPoster({
-        sessionId: stream.sessionId,
-        surfaceId: stream.surfaceId,
-        documentId: stream.documentId,
-        payload: raw.subarray(40),
-        width: header.width,
-        height: header.height,
-      });
-    }
-
-    const cached: CachedMediaFrame = {
+    const frame: PacedFrame = {
       epoch: header.epoch,
       sequence: header.sequence,
-      keySequence: header.keySequence,
       key,
-      bytes: raw,
+      bytes: raw.byteLength,
     };
-
-    let needsRefresh = false;
+    const longSide = Math.max(header.width, header.height);
+    let wantsKeyframe = false;
     for (const sub of stream.subscribers) {
-      // Ensure subscriber received current epoch's CONFIG before its first frame of that epoch.
+      // A picture larger than this viewer decodes never reaches it; the resized one will.
+      if (longSide > sub.maxLongSide) {
+        sub.pacer.invalidateToKey();
+        continue;
+      }
       if (
-        stream.ring.configRecord &&
-        stream.ring.configEpoch === header.epoch &&
+        stream.config &&
+        stream.configEpoch === header.epoch &&
         sub.pacer.lastSentConfigEpoch !== header.epoch
       ) {
-        this.#sendBinary(sub.viewer.socket, stream.ring.configRecord);
+        this.#sendBinary(sub.viewer.socket, stream.config);
         sub.pacer.markConfigSent(header.epoch);
       }
-      const decision = sub.pacer.onLiveFrame(cached, stream.ring, now);
-      for (const frame of decision.frames) {
-        sub.hasLiveFrame = true;
-        this.#sendBinary(sub.viewer.socket, frame.bytes);
+      const congested = this.#congested(sub);
+      if (sub.pacer.admit(frame, now, congested)) {
+        sub.delivered = true;
+        this.#sendBinary(sub.viewer.socket, raw);
+      } else if (sub.pacer.readyForKey && !congested) {
+        wantsKeyframe = true;
       }
-      if (decision.needsRefresh) needsRefresh = true;
     }
-
-    if (needsRefresh) {
-      this.#requestProducerKeyframe(stream, now);
-    }
+    if (wantsKeyframe) this.#requestKeyframe(stream, now);
 
     // Acknowledge immediately to producer uplink so producer credit advances without waiting for viewers.
     conn.sink.send(encodeAckRecord(stream.handle, header.epoch, header.sequence));
   }
 
-  #handleProducerConfig(stream: MediaStreamEntry, raw: Uint8Array): void {
+  #handleProducerConfig(stream: MediaStreamEntry, raw: Uint8Array, now: number): void {
     if (!stream.producerStarted || stream.state === "asleep") return;
     const rec = decodeMediaRecord(raw);
     if (rec.type !== MediaRecordType.CONFIG) return;
@@ -871,26 +894,30 @@ export class MediaHub {
     if (epoch < stream.epoch || (stream.minGeneration > 0 && epoch >>> 16 < stream.minGeneration)) {
       return;
     }
-    const epochAdvanced = epoch > stream.epoch;
-    if (epochAdvanced) {
-      stream.epoch = epoch;
-      stream.lastSequence = 0;
-    }
+    if (epoch > stream.epoch) this.#advanceEpoch(stream, epoch, now);
     stream.codec = rec.body.codec;
-    stream.ring.setConfig(epoch, raw);
+    stream.config = raw;
+    stream.configEpoch = epoch;
     for (const sub of stream.subscribers) {
-      if (epochAdvanced) {
-        sub.pacer.onEpochChanged(epoch);
-        sub.pacer.invalidateToKey();
-      }
       sub.pacer.markConfigSent(epoch);
       this.#sendBinary(sub.viewer.socket, raw);
     }
   }
 
+  /** A new epoch restarts every viewer at its first keyframe, which the producer now owes. */
+  #advanceEpoch(stream: MediaStreamEntry, epoch: number, now: number): void {
+    stream.epoch = epoch;
+    stream.lastSequence = 0;
+    stream.pictureOwedSinceMs ??= now;
+    for (const sub of stream.subscribers) {
+      sub.pacer.onEpochChanged(epoch);
+      sub.pacer.invalidateToKey();
+    }
+  }
+
   #handleProducerPoster(stream: MediaStreamEntry, raw: Uint8Array): void {
     const poster = readPosterRecord(raw);
-    stream.ring.setPoster(raw);
+    stream.poster = raw;
     this.#options.onPoster?.({
       sessionId: stream.sessionId,
       surfaceId: stream.surfaceId,
@@ -900,36 +927,22 @@ export class MediaHub {
       height: poster.header.height,
     });
     for (const sub of stream.subscribers) {
-      if (!sub.hasLiveFrame) {
-        this.#sendBinary(sub.viewer.socket, raw);
-      }
+      if (!sub.delivered) this.#sendBinary(sub.viewer.socket, raw);
     }
   }
 
-  #handleProducerState(stream: MediaStreamEntry, raw: Uint8Array): void {
-    const rec = decodeMediaRecord(raw);
-    if (rec.type !== MediaRecordType.STATE) return;
-    if (
-      rec.body.epoch < stream.epoch ||
-      (stream.minGeneration > 0 && rec.body.epoch >>> 16 < stream.minGeneration)
-    ) {
-      return;
-    }
-    if (
-      rec.body.state === "starting" &&
-      stream.firstFrameReceived &&
-      rec.body.epoch <= stream.epoch
-    ) {
-      return;
-    }
-    stream.state = rec.body.state;
-    if (rec.body.state === "stopped" || rec.body.state === "failed") {
-      this.#teardownStream(stream, rec.body.reason ?? rec.body.state, false);
-      return;
-    }
-    for (const sub of stream.subscribers) {
-      this.#sendBinary(sub.viewer.socket, raw);
-    }
+  /** Hands the newest JPEG keyframe to tab stills, at most once per `stillIntervalMs`. */
+  #keepStill(stream: MediaStreamEntry, now: number): void {
+    const still = stream.still;
+    if (!still) return;
+    stream.still = null;
+    stream.stillAtMs = now;
+    this.#options.onPoster?.({
+      sessionId: stream.sessionId,
+      surfaceId: stream.surfaceId,
+      documentId: stream.documentId,
+      ...still,
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -957,25 +970,11 @@ export class MediaHub {
           const ack = readAckRecord(raw);
           const sub = viewer.subscriptions.get(ack.stream);
           if (!sub) return;
-          const res = sub.pacer.onAck(ack.epoch, ack.sequence, sub.stream.ring, now);
-          if (sub.pacer.outstandingCount === 0) this.#pingViewer(viewer);
-          if (res.configRecord) this.#sendBinary(viewer.socket, res.configRecord);
-          if (res.replayThrough) {
-            this.#sendBinary(
-              viewer.socket,
-              encodeControlRecord({
-                type: MediaRecordType.REPLAY_THROUGH,
-                stream: sub.stream.handle,
-                body: res.replayThrough,
-              }),
-            );
-          }
-          for (const frame of res.frames) {
-            sub.hasLiveFrame = true;
-            this.#sendBinary(viewer.socket, frame.bytes);
-          }
-          if (res.needsRefresh && sub.stream.state === "live") {
-            this.#requestProducerKeyframe(sub.stream, now);
+          if (sub.pacer.onAck(ack.epoch, ack.sequence, now)) {
+            if (sub.pacer.outstandingCount === 0) this.#pingViewer(viewer);
+            if (sub.pacer.readyForKey && !this.#congested(sub)) {
+              this.#requestKeyframe(sub.stream, now);
+            }
           }
           this.#reconcileRate(sub.stream, now);
           return;
@@ -989,28 +988,7 @@ export class MediaHub {
             viewer.socket.close(mediaCloseCodes.tryAgain, "Decoder resets did not drain");
             return;
           }
-          if (!result.accepted) return;
-          // Try serving immediately from GOP ring before bothering the producer!
-          const replay = sub.pacer.beginFromRing(sub.stream.ring, now);
-          if (replay.started) {
-            if (replay.configRecord) this.#sendBinary(viewer.socket, replay.configRecord);
-            if (replay.replayThrough) {
-              this.#sendBinary(
-                viewer.socket,
-                encodeControlRecord({
-                  type: MediaRecordType.REPLAY_THROUGH,
-                  stream: sub.stream.handle,
-                  body: replay.replayThrough,
-                }),
-              );
-            }
-            for (const frame of replay.frames) {
-              sub.hasLiveFrame = true;
-              this.#sendBinary(viewer.socket, frame.bytes);
-            }
-          } else if (sub.stream.state === "live") {
-            this.#requestProducerKeyframe(sub.stream, now);
-          }
+          if (result.accepted) this.#requestKeyframe(sub.stream, now);
           return;
         }
         case MediaRecordType.RATE: {
@@ -1019,8 +997,8 @@ export class MediaHub {
           if (!sub) return;
           if (rate.maxLongSide > 0) {
             const clamped = clampLongSide(rate.maxLongSide);
-            if (clamped !== sub.maxLongSide) {
-              sub.maxLongSide = clamped;
+            if (clamped !== sub.viewLongSide) {
+              sub.viewLongSide = clamped;
               sub.stream.profileAtMs = now + defaultProfileHysteresisMs;
             }
           }
@@ -1061,21 +1039,7 @@ export class MediaHub {
     }
   }
 
-  async #handleSubscribe(
-    viewer: ViewerConnection,
-    body: {
-      readonly requestId: string;
-      readonly sessionId: string;
-      readonly surfaceId: string;
-      readonly mode: "control" | "watch";
-      readonly have?: {
-        readonly epoch: number;
-        readonly sequence: number;
-        readonly instanceId?: string;
-      };
-      readonly maxLongSide?: number;
-    },
-  ): Promise<void> {
+  async #handleSubscribe(viewer: ViewerConnection, body: MediaSubscribeBody): Promise<void> {
     if (
       viewer.pendingRequests.size >= defaultMaxPendingSubscribesPerViewer ||
       viewer.subscriptions.size >= defaultMaxSubscriptionsPerViewer
@@ -1132,36 +1096,38 @@ export class MediaHub {
     }
 
     const now = this.#now();
-    const requestedLongSide = clampLongSide(body.maxLongSide);
     let stream = this.#streamsByTarget.get(auth.targetKey);
     if (!stream) {
       const handle = this.#nextHandle++;
       stream = {
         handle,
-        instanceId: randomUUID(),
         targetKey: auth.targetKey,
         sessionId: body.sessionId,
         surfaceId: body.surfaceId,
         producerId: auth.producerId,
         documentId: auth.documentId ?? null,
-        codec: auth.codecHint,
+        // The producer's OPEN, CONFIG and frames say what it encodes.
+        codec: undefined,
         state: auth.state === "asleep" ? "asleep" : "starting",
         epoch: 0,
         minGeneration: 0,
         lastSequence: 0,
-        firstFrameReceived: false,
-        firstFrameDeadlineMs: null,
+        pictureOwedSinceMs: null,
+        keyRequestedAtMs: -Infinity,
+        keyRequestDueAtMs: null,
         producerGraceUntilMs: null,
         producerStarted: false,
         warmExpiresAtMs: null,
-        refreshAtMs: -Infinity,
-        refreshPendingAtMs: null,
         maxBitrateBps: MEDIA_INITIAL_BITRATE_BPS,
         maxFps: defaultMaxFps,
-        maxLongSide: requestedLongSide,
+        maxLongSide: defaultMaxLongSide,
         bitrateAtMs: -Infinity,
         profileAtMs: null,
-        ring: new MediaGopRing(),
+        config: null,
+        configEpoch: 0,
+        poster: null,
+        still: null,
+        stillAtMs: -Infinity,
         subscribers: new Set(),
       };
       this.#streamsByHandle.set(handle, stream);
@@ -1170,7 +1136,7 @@ export class MediaHub {
     } else {
       // Cancel warm linger immediately on rejoin!
       stream.warmExpiresAtMs = null;
-      if (auth.documentId !== undefined) stream.documentId = auth.documentId;
+      if (auth.documentId !== undefined) this.#setDocument(stream, auth.documentId);
     }
 
     // Replace any prior subscription for this same stream on this viewer IN PLACE
@@ -1190,14 +1156,15 @@ export class MediaHub {
       mode: body.mode,
       pacer: new ViewerStreamPacer(stream.handle, viewer.link),
       ...(auth.onDetached ? { onDetached: auth.onDetached } : {}),
-      maxLongSide: requestedLongSide,
+      maxLongSide: clampLongSide(body.maxLongSide),
+      viewLongSide: clampLongSide(body.viewLongSide),
       lastInputAtMs: -Infinity,
-      hasLiveFrame: false,
+      delivered: false,
     };
     viewer.subscriptions.set(stream.handle, sub);
     stream.subscribers.add(sub);
 
-    // 1. Always send OPEN first on the media link so ordering is guaranteed.
+    // OPEN always comes first, so everything after it belongs to this subscription.
     this.#sendBinary(
       viewer.socket,
       encodeControlRecord({
@@ -1207,102 +1174,38 @@ export class MediaHub {
           sessionId: stream.sessionId,
           surfaceId: stream.surfaceId,
           requestId: body.requestId,
-          instanceId: stream.instanceId,
           ...(stream.codec !== undefined ? { codec: stream.codec } : {}),
         },
       }),
     );
 
-    // 2. Sleeping tab: send STATE asleep + poster and never wake the tab.
+    // Sleeping tab: STATE asleep + poster, and the tab is never woken.
     // Trust fresh `auth.state` when the broker says the tab is awake so a stale
     // `stream.state === "asleep"` never traps a viewer after a missed wake notice.
-    const isAsleep = auth.state === "asleep" && !stream.producerStarted;
-    if (isAsleep) {
+    if (auth.state === "asleep" && !stream.producerStarted) {
       stream.state = "asleep";
-      this.#sendBinary(
-        viewer.socket,
-        encodeControlRecord({
-          type: MediaRecordType.STATE,
-          stream: stream.handle,
-          body: { state: "asleep", epoch: stream.epoch },
-        }),
-      );
-      if (stream.ring.posterRecord) {
-        this.#sendBinary(viewer.socket, stream.ring.posterRecord);
-      }
+      this.#sendBinary(viewer.socket, this.#stateRecord(stream));
+      if (stream.poster) this.#sendBinary(viewer.socket, stream.poster);
       return;
     }
-    if (stream.state === "asleep") {
-      stream.state = "starting";
-    }
-    if (stream.producerStarted && this.#effectiveTargetLongSide(stream) !== stream.maxLongSide) {
-      stream.profileAtMs = now;
-    }
+    if (stream.state === "asleep") stream.state = "starting";
 
-    // 3. Warm/live stream with GOP ring: instant delta resume (scoped to instanceId) or REPLAY_THROUGH catch-up!
-    const resumed = sub.pacer.beginFromRing(stream.ring, now, body.have, stream.instanceId);
-    if (resumed.started) {
-      if (resumed.caughtUp) {
-        sub.hasLiveFrame = true;
-      }
-      if (resumed.configRecord) {
-        this.#sendBinary(viewer.socket, resumed.configRecord);
-      }
-      this.#sendBinary(
-        viewer.socket,
-        encodeControlRecord({
-          type: MediaRecordType.STATE,
-          stream: stream.handle,
-          body: {
-            state: "live",
-            epoch: stream.epoch,
-            ...(resumed.caughtUp ? { caughtUp: true } : {}),
-          },
-        }),
-      );
-      if (resumed.replayThrough) {
-        this.#sendBinary(
-          viewer.socket,
-          encodeControlRecord({
-            type: MediaRecordType.REPLAY_THROUGH,
-            stream: stream.handle,
-            body: resumed.replayThrough,
-          }),
-        );
-      }
-      for (const frame of resumed.frames) {
-        sub.hasLiveFrame = true;
-        this.#sendBinary(viewer.socket, frame.bytes);
-      }
-      this.#reconcileRate(stream, now);
-      return;
+    if (stream.config) {
+      this.#sendBinary(viewer.socket, stream.config);
+      sub.pacer.markConfigSent(stream.configEpoch);
     }
-
-    // 4. Cold start (or ring exceeded viewer replay budget): send poster placeholder + state.
-    if (stream.ring.posterRecord) {
-      this.#sendBinary(viewer.socket, stream.ring.posterRecord);
-    }
-    this.#sendBinary(
-      viewer.socket,
-      encodeControlRecord({
-        type: MediaRecordType.STATE,
-        stream: stream.handle,
-        body: { state: stream.state, epoch: stream.epoch },
-      }),
-    );
+    this.#sendBinary(viewer.socket, this.#stateRecord(stream));
+    if (stream.poster) this.#sendBinary(viewer.socket, stream.poster);
 
     if (stream.producerStarted) {
-      // Producer already live (ring too large for this slow viewer) -> request fresh IDR.
-      if (stream.state === "live") {
-        this.#requestProducerKeyframe(stream, now);
-      }
+      if (this.#targetLongSide(stream) !== stream.maxLongSide) stream.profileAtMs = now;
       this.#reconcileRate(stream, now);
+      this.#requestKeyframe(stream, now);
       return;
     }
-
-    // Start producer cleanly!
     stream.producerStarted = true;
-    stream.firstFrameDeadlineMs = now + this.#firstFrameTimeoutMs;
+    stream.pictureOwedSinceMs = now;
+    stream.maxLongSide = this.#targetLongSide(stream);
     this.#startProducer(stream);
   }
 
@@ -1315,7 +1218,7 @@ export class MediaHub {
 
     if (stream.subscribers.size > 0) {
       const now = this.#now();
-      if (stream.producerStarted && this.#effectiveTargetLongSide(stream) !== stream.maxLongSide) {
+      if (stream.producerStarted && this.#targetLongSide(stream) !== stream.maxLongSide) {
         stream.profileAtMs = now;
       }
       this.#reconcileRate(stream, now);
@@ -1329,12 +1232,35 @@ export class MediaHub {
     }
 
     stream.warmExpiresAtMs = this.#now() + this.#warmLingerMs;
+    stream.pictureOwedSinceMs = null;
+    stream.keyRequestDueAtMs = null;
+    // Nobody is owed a picture now: a viewer that returns is owed one afresh, with its own
+    // deadline, and never told `failed` for the one before.
+    if (stream.state === "failed") stream.state = "starting";
     const warm = Array.from(this.#streamsByHandle.values())
       .filter((s) => s.producerId === stream.producerId && s.warmExpiresAtMs !== null)
       .sort((a, b) => a.warmExpiresAtMs! - b.warmExpiresAtMs!);
     for (const evicted of warm.slice(0, Math.max(0, warm.length - this.#maxWarmPerProducer))) {
       this.#teardownStream(evicted, "warm-capacity", true);
     }
+  }
+
+  /** A viewer that made no delivery progress for `stuckMs` is closed; it reconnects. */
+  #closeStuck(sub: ViewerSubscription, congested: boolean): void {
+    if (congested) {
+      // Nothing more gets through this socket, a CLOSE record included.
+      sub.viewer.socket.terminate();
+      return;
+    }
+    this.#sendBinary(
+      sub.viewer.socket,
+      encodeControlRecord({
+        type: MediaRecordType.CLOSE,
+        stream: sub.stream.handle,
+        body: { reason: "slow-viewer", code: mediaCloseCodes.tryAgain, tryAgain: true },
+      }),
+    );
+    this.#removeSubscription(sub);
   }
 
   #restartProducerStream(stream: MediaStreamEntry, now: number): void {
@@ -1345,22 +1271,14 @@ export class MediaHub {
     }
     stream.minGeneration = nextGen;
     stream.state = "starting";
-    stream.firstFrameReceived = false;
     stream.lastSequence = 0;
     stream.warmExpiresAtMs = null;
     stream.producerGraceUntilMs = null;
-    stream.firstFrameDeadlineMs = now + this.#firstFrameTimeoutMs;
+    stream.pictureOwedSinceMs = now;
+    stream.keyRequestDueAtMs = null;
     stream.producerStarted = true;
-    stream.ring.clearFrames();
-    const startingState = encodeControlRecord({
-      type: MediaRecordType.STATE,
-      stream: stream.handle,
-      body: { state: "starting", epoch: stream.epoch },
-    });
-    for (const sub of stream.subscribers) {
-      sub.pacer.invalidateToKey();
-      this.#sendBinary(sub.viewer.socket, startingState);
-    }
+    for (const sub of stream.subscribers) sub.pacer.invalidateToKey();
+    this.#broadcast(stream, this.#stateRecord(stream));
     this.#startProducer(stream);
   }
 
@@ -1374,18 +1292,21 @@ export class MediaHub {
       }
       stream.producerGraceUntilMs = now + this.#producerGraceMs;
       stream.state = "starting";
-      const reconnecting = encodeControlRecord({
-        type: MediaRecordType.STATE,
-        stream: stream.handle,
-        body: { state: "starting", epoch: stream.epoch, reason },
-      });
-      for (const sub of stream.subscribers) {
-        this.#sendBinary(sub.viewer.socket, reconnecting);
-      }
+      this.#broadcast(
+        stream,
+        encodeControlRecord({
+          type: MediaRecordType.STATE,
+          stream: stream.handle,
+          body: { state: "starting", epoch: stream.epoch, reason },
+        }),
+      );
     }
   }
 
   #startProducer(targetStream: MediaStreamEntry): void {
+    // Nothing would carry pictures from a producer with no media link: it starts when one
+    // attaches, and the picture deadline runs meanwhile.
+    if (!this.#producers.has(targetStream.producerId)) return;
     void this.#options
       .startProducer({
         stream: targetStream.handle,
@@ -1441,7 +1362,6 @@ export class MediaHub {
       this.#sendBinary(sub.viewer.socket, closeRecord);
     }
     stream.subscribers.clear();
-    stream.ring.clearAll();
 
     if (notifyProducer && stream.producerStarted) {
       stream.producerStarted = false;
@@ -1466,26 +1386,79 @@ export class MediaHub {
       .catch(() => undefined);
   }
 
-  #requestProducerKeyframe(stream: MediaStreamEntry, now: number): void {
-    const earliest = stream.refreshAtMs + defaultRefreshCoalesceMs;
-    if (now < earliest) {
-      stream.refreshPendingAtMs = Math.min(stream.refreshPendingAtMs ?? Infinity, earliest);
+  /**
+   * One keyframe answers everyone waiting: while one is owed nothing more is asked
+   * (the producer's TabStream owns its retries), and requests are spaced by
+   * `keyRequestCoalesceMs` so joins in a burst cost the encoder one IDR.
+   */
+  #requestKeyframe(stream: MediaStreamEntry, now: number): void {
+    if (
+      !stream.producerStarted ||
+      stream.state === "asleep" ||
+      stream.pictureOwedSinceMs !== null
+    ) {
       return;
     }
-    stream.refreshAtMs = now;
-    stream.refreshPendingAtMs = null;
-    const prod = this.#producers.get(stream.producerId);
-    if (prod) {
-      prod.sink.send(encodeKeyReqRecord(stream.handle, stream.epoch));
-    }
+    stream.pictureOwedSinceMs = now;
+    const earliest = stream.keyRequestedAtMs + keyRequestCoalesceMs;
+    if (now < earliest) stream.keyRequestDueAtMs = earliest;
+    else this.#sendKeyRequest(stream, now);
   }
 
-  #effectiveTargetLongSide(stream: MediaStreamEntry): number {
+  #sendKeyRequest(stream: MediaStreamEntry, now: number): void {
+    stream.keyRequestedAtMs = now;
+    stream.keyRequestDueAtMs = null;
+    this.#producers
+      .get(stream.producerId)
+      ?.sink.send(encodeKeyReqRecord(stream.handle, stream.epoch));
+  }
+
+  #stateRecord(stream: MediaStreamEntry): Uint8Array {
+    return encodeControlRecord({
+      type: MediaRecordType.STATE,
+      stream: stream.handle,
+      body: {
+        state: stream.state,
+        epoch: stream.epoch,
+        ...(stream.state === "failed" ? { reason: "no-picture" } : {}),
+      },
+    });
+  }
+
+  #broadcast(stream: MediaStreamEntry, record: Uint8Array): void {
+    for (const sub of stream.subscribers) this.#sendBinary(sub.viewer.socket, record);
+  }
+
+  /** The viewer's socket already queues about `maxQueuedMs` of this stream. */
+  #congested(sub: ViewerSubscription): boolean {
+    return sub.viewer.socket.bufferedAmount > (sub.stream.maxBitrateBps / 8_000) * maxQueuedMs;
+  }
+
+  /**
+   * Never above the smallest picture any viewer decodes; within that, as large as the
+   * largest view among those driving (control viewers when present) and legible at the
+   * current bitrate.
+   */
+  #targetLongSide(stream: MediaStreamEntry): number {
     const subs = [...stream.subscribers];
     if (subs.length === 0) return stream.maxLongSide;
     const controlSubs = subs.filter((s) => s.mode === "control");
-    const resolutionDrivers = controlSubs.length > 0 ? controlSubs : subs;
-    return Math.max(...resolutionDrivers.map((s) => s.maxLongSide));
+    const drivers = controlSubs.length > 0 ? controlSubs : subs;
+    const view = Math.max(...drivers.map((s) => s.viewLongSide));
+    const legible = legibleLongSide(
+      stream.maxBitrateBps >= MEDIA_MAX_BITRATE_BPS ? null : stream.maxBitrateBps,
+      16,
+      10,
+      640,
+      view,
+    );
+    return Math.min(this.#decodableLongSide(stream), view, legible);
+  }
+
+  #decodableLongSide(stream: MediaStreamEntry): number {
+    let smallest = defaultHardMaxLongSide;
+    for (const sub of stream.subscribers) smallest = Math.min(smallest, sub.maxLongSide);
+    return smallest;
   }
 
   #reconcileRate(stream: MediaStreamEntry, now: number): void {
@@ -1522,36 +1495,26 @@ export class MediaHub {
 
     if (stream.profileAtMs !== null && now >= stream.profileAtMs) {
       stream.profileAtMs = null;
-      // Control viewers govern resolution when present so a watch-only spectator cannot inflate resolution.
-      const controlSubs = subs.filter((s) => s.mode === "control");
-      const resolutionDrivers = controlSubs.length > 0 ? controlSubs : subs;
-      const maxRequested = Math.max(...resolutionDrivers.map((s) => s.maxLongSide));
-      const legible = legibleLongSide(
-        stream.maxBitrateBps >= MEDIA_MAX_BITRATE_BPS ? null : stream.maxBitrateBps,
-        16,
-        10,
-        640,
-        maxRequested,
-      );
-      const nextLongSide = Math.min(maxRequested, legible);
-      if (Math.abs(nextLongSide - stream.maxLongSide) >= 160) {
-        stream.maxLongSide = nextLongSide;
+      const next = this.#targetLongSide(stream);
+      // Hysteresis spares small jitter, never a picture a viewer cannot decode.
+      if (
+        stream.maxLongSide > this.#decodableLongSide(stream) ||
+        Math.abs(next - stream.maxLongSide) >= 160
+      ) {
+        stream.maxLongSide = next;
         changed = true;
       }
     }
 
     if (!changed) return;
-    const prod = this.#producers.get(stream.producerId);
-    if (prod) {
-      prod.sink.send(
-        encodeRateRecord({
-          stream: stream.handle,
-          maxBitrateBps: stream.maxBitrateBps,
-          maxFps: stream.maxFps,
-          maxLongSide: stream.maxLongSide,
-        }),
-      );
-    }
+    this.#producers.get(stream.producerId)?.sink.send(
+      encodeRateRecord({
+        stream: stream.handle,
+        maxBitrateBps: stream.maxBitrateBps,
+        maxFps: stream.maxFps,
+        maxLongSide: stream.maxLongSide,
+      }),
+    );
   }
 
   #pingViewer(viewer: ViewerConnection): void {
@@ -1569,10 +1532,6 @@ export class MediaHub {
 
   #sendBinary(socket: WebSocket, bytes: Uint8Array): void {
     if (socket.readyState !== socket.OPEN) return;
-    if (socket.bufferedAmount + bytes.byteLength > defaultMaxSocketBufferedBytes) {
-      socket.close(mediaCloseCodes.tryAgain, "Media socket buffer exceeded");
-      return;
-    }
     socket.send(bytes, { binary: true }, (error) => {
       if (error && socket.readyState === socket.OPEN) {
         socket.close(mediaCloseCodes.tryAgain, "Media send failed");

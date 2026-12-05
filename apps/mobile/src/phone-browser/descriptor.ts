@@ -17,8 +17,6 @@ export function phoneBrowserDescriptor(
     tabRestoreVersion: 1,
     popupFollowVersion: 1,
     sharedControl: 1,
-    targetControl: 1,
-    rasterDemand: 1,
     basicInput: 1,
     surfaceState: 1,
     ...(qualification.platform === "ios" && qualification.agentActions ? { agentActions: 1 } : {}),

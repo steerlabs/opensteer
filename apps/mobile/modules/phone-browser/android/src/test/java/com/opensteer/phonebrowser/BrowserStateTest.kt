@@ -46,49 +46,4 @@ class BrowserStateTest {
     assertThrows(BrowserFailure::class.java) { TargetMarkers.match("fresh", mapOf("foreign" to "old")) }
     assertThrows(BrowserFailure::class.java) { TargetMarkers.match("fresh", mapOf("first" to "fresh", "second" to "fresh")) }
   }
-
-  @Test fun captureHasNoWorkWithoutDemandAndOnlyExactAcknowledgementsRestoreCredit() {
-    val credit = CaptureCredit()
-    assertNull(credit.density())
-    credit.demand("viewer", 0.5, true)
-    assertEquals(0.5, credit.density()!!, 0.001)
-    credit.issue("viewer", "frame")
-    assertNull(credit.density())
-    assertThrows(BrowserFailure::class.java) { credit.ack("other", "frame") }
-    assertThrows(BrowserFailure::class.java) { credit.ack("viewer", "stale") }
-    assertNull(credit.density())
-    credit.ack("viewer", "frame")
-    assertEquals(0.5, credit.density()!!, 0.001)
-    credit.stop()
-    assertNull(credit.density())
-    assertThrows(BrowserFailure::class.java) { credit.ack("viewer", "frame") }
-  }
-  @Test fun navigationRetiresFrameCreditButKeepsViewerDemand() {
-    val credit = CaptureCredit()
-    credit.demand("viewer", 0.5, true)
-    credit.issue("viewer", "old-document-frame")
-    credit.invalidate()
-    assertEquals(0.5, credit.density()!!, 0.001)
-    assertThrows(BrowserFailure::class.java) { credit.ack("viewer", "old-document-frame") }
-    credit.issue("viewer", "new-document-frame")
-    assertNull(credit.density())
-  }
-
-  @Test fun aSlowViewerCannotConsumeAnotherViewersFrameCredit() {
-    val credit = CaptureCredit()
-    credit.demand("slow", 1.0, true)
-    credit.demand("person", 0.5, true)
-    credit.issue("slow", "slow-frame")
-    assertEquals("person", credit.channel())
-    assertEquals(1.0, credit.density()!!, 0.001)
-    credit.issue("person", "person-frame")
-    assertNull(credit.channel())
-    credit.ack("person", "person-frame")
-    assertEquals("person", credit.channel())
-    assertThrows(BrowserFailure::class.java) { credit.ack("slow", "person-frame") }
-    credit.demand("slow", 1.0, false)
-    assertEquals(0.5, credit.density()!!, 0.001)
-    assertThrows(BrowserFailure::class.java) { credit.ack("slow", "slow-frame") }
-  }
-
 }

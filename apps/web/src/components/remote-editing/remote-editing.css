@@ -37,3 +37,19 @@
   border-radius: var(--radius-xs);
   box-shadow: var(--edge-plate), var(--lift-float);
 }
+/* What the page copied that the browser would not write without a gesture: one tap writes it. */
+.remote-copy-chip {
+  position: absolute;
+  z-index: 5;
+  right: 12px;
+  bottom: 12px;
+  padding: 6px 12px;
+  color: var(--text);
+  font: inherit;
+  background: var(--sheen) var(--surface-elevated);
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-xs);
+  box-shadow: var(--edge-plate), var(--lift-float);
+  cursor: pointer;
+  pointer-events: auto;
+}

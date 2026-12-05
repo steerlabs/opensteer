@@ -47,18 +47,6 @@ class Admission(private val now: () -> Long, private val primaryCurrent: () -> B
     @Synchronized fun release() { lease.release() }
 }
 
-class FrameCredit {
-    private var outstanding: String? = null
-    private var closed = false
-    @Synchronized fun reserve(token: String): Boolean {
-        if (closed || outstanding != null) return false
-        outstanding = token
-        return true
-    }
-    @Synchronized fun ack(token: String) { if (outstanding == token) outstanding = null }
-    @Synchronized fun close() { closed = true; outstanding = null }
-}
-
 class Retirement(
     private val persist: (String) -> Unit,
     private val fence: () -> Unit,

@@ -127,13 +127,27 @@ export function RemoteEditingProxy({
     readonly id: number;
     readonly contextId: string | undefined;
   } | null>(null);
+  /** What the page copied that this browser would not write without a gesture: one tap writes it. */
+  const [copyOffer, setCopyOffer] = useState<readonly EditingClipboardPayloadItem[] | null>(null);
   const clipboard = useRef<ViewerClipboard | null>(null);
   if (!clipboard.current) {
     const native = desktopBridge()?.writeViewerClipboard;
-    clipboard.current = new ViewerClipboard((message) => {
-      if (alive.current) setError(message);
-    }, native);
+    clipboard.current = new ViewerClipboard(
+      (message) => {
+        if (alive.current) setError(message);
+      },
+      native,
+      (items) => {
+        if (alive.current) setCopyOffer(items);
+      },
+    );
   }
+  // An offer the person leaves alone goes after a while; a newer copy replaces it.
+  useEffect(() => {
+    if (!copyOffer) return;
+    const timer = setTimeout(() => setCopyOffer(null), 30_000);
+    return () => clearTimeout(timer);
+  }, [copyOffer]);
   // A refusal this page explains itself, in its own words.
   const refuse = useCallback((words: string) => {
     if (alive.current) setError(words);
@@ -247,8 +261,11 @@ export function RemoteEditingProxy({
       if (step.refusal) setError(editingRefusalMessages[step.refusal]);
       const ownRevision = ++revision.current;
       if (step.instruction.preventDefault) native?.preventDefault();
+      // A website's own Copy (#783) answers a click, Enter or Space whatever the target's
+      // clipboard: wherever the page's writes reach this view, the write is armed under this
+      // gesture so a browser that needs one takes it.
       if (
-        current.current.abilities.clipboard === "full" &&
+        current.current.wire.subscribeClipboard &&
         event.type === "keydown" &&
         step.operations.some(
           (operation) =>
@@ -350,7 +367,7 @@ export function RemoteEditingProxy({
         if (composing) element.current?.blur();
       },
       activate: () => {
-        if (current.current.enabled && current.current.abilities.clipboard === "full")
+        if (current.current.enabled && current.current.wire.subscribeClipboard)
           clipboard.current!.armActivation();
       },
       perform: (operation) => {
@@ -739,6 +756,35 @@ export function RemoteEditingProxy({
         <span className="remote-editing-error" role="status">
           {error}
         </span>
+      ) : null}
+      {copyOffer ? (
+        <button
+          className="remote-copy-chip"
+          data-remote-copy-chip=""
+          type="button"
+          // The chip is this view's own control, never input to the page under it.
+          onPointerDown={(event) => event.stopPropagation()}
+          onPointerMove={(event) => event.stopPropagation()}
+          onPointerUp={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            const items = copyOffer;
+            // Written from this tap: the gesture the browser asked for.
+            void clipboard.current!.write(items).then(
+              () => {
+                if (alive.current) setCopyOffer((offered) => (offered === items ? null : offered));
+              },
+              (reason: unknown) =>
+                refuse(
+                  reason instanceof DOMException && reason.name === "NotAllowedError"
+                    ? "Allow clipboard access for this page in your browser, then copy again."
+                    : presentFailure(reason, "copy"),
+                ),
+            );
+          }}
+        >
+          Copy
+        </button>
       ) : null}
     </>
   );

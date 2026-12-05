@@ -164,7 +164,6 @@ import {
 } from "./lifecycle.js";
 import { PlaceActivityStore } from "./place-activity.js";
 import { placeByKey } from "./places.js";
-import { reconcileBrowserLastPictures } from "./browser-last-picture.js";
 import { compareTaskOrder, mergeTaskEntries } from "./task-entries.js";
 import { FencedReads, type FencedRead } from "./fenced-reads.js";
 import { threadStopTarget } from "./thread-activity.js";
@@ -257,8 +256,6 @@ export interface HttpHostClientOptions {
 
   readonly prepareSocket?: () => Promise<unknown>;
   readonly webSocketFactory?: (url: string) => WebSocketClient;
-  /** Returns true when this viewer platform can decode H.264 Annex-B browser video streams. */
-  readonly browserVideo?: () => boolean;
 }
 
 // Keep thumbnails across remounts without retaining unbounded file bytes on phones.
@@ -301,7 +298,6 @@ export class HttpHostClient {
   readonly #baseUrl: URL;
   readonly #stream: ScopedPersonalStream;
   readonly #prepareSocket: HttpHostClientOptions["prepareSocket"];
-  readonly #browserVideo: () => boolean;
   #probe: { nonce: string; finish(): void; abort(): void } | undefined;
   #checkingHandshake = false;
   readonly #realtimeLiveness: HttpHostClientOptions["realtimeLiveness"];
@@ -498,14 +494,11 @@ export class HttpHostClient {
     },
     (attempt, unreadableFrames) =>
       this.#reconnectDelay(attempt, unreadableFrames ? 5 * 60_000 : undefined),
-    () => this.#capabilities?.includes("browser-capture-region-v1") === true,
     (sessionId, surfaceId, hadSurface) => {
       this.#browserEditing.disconnect(sessionId, surfaceId);
       this.browserPasskeys.disconnect(sessionId, surfaceId);
       if (hadSurface) this.#update(this.#snapshot);
     },
-    () => this.#capabilities?.includes("browser-frame-window-v1") === true,
-    () => this.#capabilities?.includes("browser-raster-demand-v1") === true,
     (sessionId, surfaceId, code) => {
       // A stale resource-bound session/target can end with 4002 before browser.surface arrives;
       // drop that exact session's hint once so SelectedPlace falls back to activateTab (never on 4003).
@@ -522,12 +515,9 @@ export class HttpHostClient {
     },
     (attempt, unreadableFrames) =>
       this.#reconnectDelay(attempt, unreadableFrames ? 5 * 60_000 : undefined),
-    () => this.#capabilities?.includes("browser-capture-region-v1") === true,
     (_sessionId, _surfaceId, hadSurface) => {
       if (hadSurface) this.#update(this.#snapshot);
     },
-    () => this.#capabilities?.includes("browser-frame-window-v1") === true,
-    () => this.#capabilities?.includes("browser-raster-demand-v1") === true,
   );
   #targetedBrowserSocket(
     sessionId: string,
@@ -554,7 +544,6 @@ export class HttpHostClient {
       url.searchParams.set("autofill", "2");
     }
     url.searchParams.set("editing", "2");
-    if (this.#browserVideo()) url.searchParams.set("video", "h264");
     return this.#webSocketFactory(url.toString());
   }
   /** A page viewer may attach only to a listed page tab this device activated into that session. */
@@ -618,8 +607,6 @@ export class HttpHostClient {
   readonly browserWatchState = this.#targetedWatch.get;
   readonly browserViewerState = this.#targetedControl.status;
   readonly subscribeBrowserViewer = this.#targetedControl.subscribeStatus;
-  readonly browserWatchFrame = (sessionId: string, surfaceId: string) =>
-    this.#targetedWatch.get(sessionId, surfaceId).frame;
   readonly subscribeBrowserWatch = this.#targetedWatch.subscribe;
   async readBrowserContextCandidate(sessionId: string, tabId: string) {
     return unwrapRpcResult(await this.rpc["browser.contextCandidate.get"]({ sessionId, tabId }));
@@ -828,7 +815,6 @@ export class HttpHostClient {
   constructor(options: HttpHostClientOptions) {
     this.#origin = options.origin;
     this.#prepareSocket = options.prepareSocket;
-    this.#browserVideo = options.browserVideo ?? (() => false);
     this.#realtimeLiveness = options.realtimeLiveness;
     this.#reportRealtimeFrame = options.reportRealtimeFrame;
     this.#resources = new PersonalResourceReads({
@@ -1040,7 +1026,6 @@ export class HttpHostClient {
       browserProfileManageAvailable:
         this.#capabilities?.includes("browser-profile-manage-v1") === true,
       programmableAppsAvailable: this.#capabilities?.includes("programmable-apps-v1") === true,
-      browserMediaAvailable: this.#capabilities?.includes("browser-media-v1") === true,
       searchSuggestionsAvailable:
         this.#capabilities?.includes("browser-search-suggestions-v1") === true,
       iphoneAppsAvailable: this.#capabilities?.includes("iphone-apps-v1") === true,
@@ -1150,39 +1135,15 @@ export class HttpHostClient {
     editing: this.#browserEditing,
     cursor: this.#browserCursor,
     scope: this.#browserPresentationScope,
-    claim: (sessionId, surfaceId, token) =>
-      this.#targetedControl.claim(sessionId, surfaceId, token),
-    accept: (sessionId, surfaceId, token) =>
-      this.#targetedControl.accept(sessionId, surfaceId, token),
-    get: (sessionId, surfaceId) => this.#targetedControl.get(sessionId, surfaceId).frame,
-    rasterDemand: (sessionId, surfaceId) =>
-      this.#targetedControl.rasterDemand(sessionId, surfaceId),
     subscribe: (sessionId, listener, surfaceId) =>
       this.#targetedControl.subscribe(sessionId, surfaceId, listener),
-    subscribeVideo: (sessionId, surfaceId, listener) =>
-      this.#targetedControl.subscribeVideo(sessionId, surfaceId, listener),
-    requestKeyframe: (sessionId, surfaceId) =>
-      this.#targetedControl.requestKeyframe(sessionId, surfaceId),
-    fallbackVideoToJpeg: (sessionId, surfaceId) =>
-      this.#targetedControl.fallbackVideoToJpeg(sessionId, surfaceId),
   };
   readonly browserWatchFrames: BrowserFrameStore = {
     mode: "watch",
     invalidationKey: this.#targetedWatch.invalidationKey,
     scope: this.#browserPresentationScope,
-    claim: (sessionId, surfaceId, token) => this.#targetedWatch.claim(sessionId, surfaceId, token),
-    accept: (sessionId, surfaceId, token) =>
-      this.acceptBrowserWatchFrame(sessionId, token, surfaceId),
-    get: (sessionId, surfaceId) => this.#targetedWatch.get(sessionId, surfaceId).frame,
-    rasterDemand: (sessionId, surfaceId) => this.#targetedWatch.rasterDemand(sessionId, surfaceId),
     subscribe: (sessionId, listener, surfaceId) =>
       this.#targetedWatch.subscribe(sessionId, surfaceId, listener),
-    subscribeVideo: (sessionId, surfaceId, listener) =>
-      this.#targetedWatch.subscribeVideo(sessionId, surfaceId, listener),
-    requestKeyframe: (sessionId, surfaceId) =>
-      this.#targetedWatch.requestKeyframe(sessionId, surfaceId),
-    fallbackVideoToJpeg: (sessionId, surfaceId) =>
-      this.#targetedWatch.fallbackVideoToJpeg(sessionId, surfaceId),
   };
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -3589,50 +3550,16 @@ export class HttpHostClient {
     sessionId: string,
     surfaceId: string,
     options?: {
-      readonly picture?: boolean;
       readonly asleep?: boolean;
-      readonly captureRegion?: boolean;
-      readonly frameWindow?: boolean;
-      readonly rasterDemand?: boolean;
-      readonly video?: boolean;
       readonly selected?: boolean;
       readonly connect?: boolean;
     },
-  ): (() => void) => {
-    if (
-      options?.picture === false &&
-      options.connect !== false &&
-      this.#capabilities !== null &&
-      !this.#capabilities.includes("browser-target-control-v1")
-    )
-      throw new Error("This Host does not advertise browser-target-control-v1.");
-    return this.#targetedControl.retain(sessionId, surfaceId, options);
-  };
+  ): (() => void) => this.#targetedControl.retain(sessionId, surfaceId, options);
 
-  readonly retainBrowserWatch = (
-    sessionId: string,
-    surfaceId: string,
-    options?: {
-      readonly captureRegion?: boolean;
-      readonly frameWindow?: boolean;
-      readonly rasterDemand?: boolean;
-      readonly video?: boolean;
-    },
-  ): (() => void) => this.#targetedWatch.retain(sessionId, surfaceId, options);
-
-  acceptBrowserWatchFrame(sessionId: string, token: string, surfaceId: string): void {
-    this.#targetedWatch.accept(sessionId, surfaceId, token);
-    this.#targetedControl.accept(sessionId, surfaceId, token);
-  }
+  readonly retainBrowserWatch = (sessionId: string, surfaceId: string): (() => void) =>
+    this.#targetedWatch.retain(sessionId, surfaceId);
 
   sendBrowserCommand(sessionId: string, command: BrowserCommand): void {
-    if (
-      command.type === "stream.subscribe" &&
-      !this.#capabilities?.includes("browser-frame-window-v1")
-    ) {
-      const { frameWindow: _frameWindow, ...legacy } = command;
-      command = legacy;
-    }
     if (
       command.type === "navigation.reload" &&
       command.ignoreCache !== undefined &&
@@ -3640,13 +3567,6 @@ export class HttpHostClient {
         ?.navigationVersion !== 1
     )
       throw new Error("This browser does not support reloading without cache.");
-    if (
-      command.type === "stream.subscribe" &&
-      !this.#capabilities?.includes("browser-capture-region-v1")
-    ) {
-      const { captureRegion: _captureRegion, ...legacy } = command;
-      command = legacy;
-    }
     if (
       command.type === "stream.subscribe" &&
       !this.#capabilities?.includes("browser-control-retarget-v1")
@@ -4885,7 +4805,6 @@ export class HttpHostClient {
       tabReopenAvailable: capabilities.includes("tab-reopen-v1"),
       browserProfileManageAvailable: capabilities.includes("browser-profile-manage-v1"),
       programmableAppsAvailable: capabilities.includes("programmable-apps-v1"),
-      browserMediaAvailable: capabilities.includes("browser-media-v1"),
       searchSuggestionsAvailable: capabilities.includes("browser-search-suggestions-v1"),
       iphoneAppsAvailable: capabilities.includes("iphone-apps-v1"),
       devicesAvailable: capabilities.includes("devices-v1"),
@@ -5583,13 +5502,6 @@ export class HttpHostClient {
         const allowed = (sessionId: string, surfaceId: string, asleep: boolean) =>
           this.#browserTargetAllowed(sessionId, surfaceId, asleep);
         reconcileBrowserTargets = () => {
-          const document = (sessionId: string, tabId: string) =>
-            this.#browserTargetAuthorized(sessionId, tabId)
-              ? (this.browserViewerSurface(sessionId, tabId)?.documentId ?? null)
-              : undefined;
-          const sessionForTab = (tabId: string) => this.#pageSessions.get(tabId);
-          reconcileBrowserLastPictures(this.browserWatchFrames, document, sessionForTab);
-          reconcileBrowserLastPictures(this.browserFrames, document, sessionForTab);
           if (this.#snapshot.connection === "connected")
             this.#placeActivity.reconcile(
               (key) => placeByKey(this.#snapshot, key)?.availability === "ready",
@@ -5691,7 +5603,6 @@ export class HttpHostClient {
       browserProfileManageAvailable:
         this.#capabilities?.includes("browser-profile-manage-v1") === true,
       programmableAppsAvailable: this.#capabilities?.includes("programmable-apps-v1") === true,
-      browserMediaAvailable: this.#capabilities?.includes("browser-media-v1") === true,
       searchSuggestionsAvailable:
         this.#capabilities?.includes("browser-search-suggestions-v1") === true,
       iphoneAppsAvailable: this.#capabilities?.includes("iphone-apps-v1") === true,

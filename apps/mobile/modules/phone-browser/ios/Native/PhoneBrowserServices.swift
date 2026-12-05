@@ -15,7 +15,7 @@ final class PhoneBrowserServices: IphoneBrowserServices, @unchecked Sendable {
     let pool = PhoneBrowserPool.shared
     try pool.gate.adopt(IphoneBrowserTransport.shared.connection.epoch)
     try PhoneBrowserNative.setAdmission(self, epoch: pool.gate.current)
-    try PhoneBrowserNative.setFrameSink(self, epoch: pool.gate.current)
+    try PhoneBrowserNative.setCaptureSink(self, epoch: pool.gate.current)
     IphoneBrowserTransport.shared.register(self)
     installed = true
   }
@@ -29,6 +29,7 @@ final class PhoneBrowserServices: IphoneBrowserServices, @unchecked Sendable {
     Task { @MainActor in
       let pool = PhoneBrowserPool.shared
       guard pool.gate.current == epoch else { return }
+      pool.media.fence()
       pool.invalidateWork(before: epoch + 1)
       for tab in pool.tabs.values where pool.state.tabs[tab.id] == .live {
         if pool.foreground { pool.preserveScroll(tab) }
@@ -98,15 +99,15 @@ final class PhoneBrowserServices: IphoneBrowserServices, @unchecked Sendable {
 }
 
 @available(iOS 17, *)
-@MainActor extension PhoneBrowserServices: PhoneBrowserFrameSink {
-  func receiveAction(_ frame: PhoneBrowserFrame) async -> Bool {
+@MainActor extension PhoneBrowserServices: PhoneBrowserCaptureSink {
+  func receiveAction(_ frame: PhoneBrowserAgentCapture) async -> Bool {
     let pool = PhoneBrowserPool.shared
     guard pool.gate.current == frame.epoch, pool.foreground, let tab = pool.tabs[frame.tabId],
       tab.documentId == frame.documentId, tab.geometryRevision == frame.geometryRevision,
-      let channel = frame.channelId, let attachment = frame.attachmentId, let request = frame.requestId,
       let viewport = frame.geometry["nativeViewport"] as? [String: Double] else { return false }
+    let channel = frame.channelId, attachment = frame.attachmentId, request = frame.requestId
     do {
-      let writer = try IphoneBrowserTransport.shared.frameWriter(epoch: frame.epoch, channelId: channel)
+      let writer = try IphoneBrowserTransport.shared.resultWriter(epoch: frame.epoch, channelId: channel)
       let size: [String: Any] = ["width": Int(viewport["width"] ?? 0), "height": Int(viewport["height"] ?? 0)]
       var result: [String: Any] = ["type": "page.capture", "format": frame.mimeType == "image/png" ? "png" : "jpeg",
         "viewport": size, "width": frame.width, "height": frame.height]
@@ -122,34 +123,6 @@ final class PhoneBrowserServices: IphoneBrowserServices, @unchecked Sendable {
             }) ?? false
           }) { continuation.resume(returning: $0) }
       }
-    } catch { return false }
-  }
-
-  func receive(_ frame: PhoneBrowserFrame) -> Bool {
-    let pool = PhoneBrowserPool.shared
-    guard pool.gate.current == frame.epoch, pool.foreground, let tab = pool.tabs[frame.tabId],
-      tab.sessionId == frame.sessionId, tab.generation == frame.generation, tab.documentId == frame.documentId,
-      tab.geometryRevision == frame.geometryRevision, let viewport = frame.geometry["nativeViewport"] as? [String: Double] else { return false }
-    let size: [String: Any] = ["width": Int(viewport["width"] ?? 0), "height": Int(viewport["height"] ?? 0)]
-    do {
-      if frame.channelId == nil {
-        guard !frame.channelIds.isEmpty else { return false }
-        for channel in frame.channelIds {
-          try viewer(channelId: channel, sessionId: frame.sessionId, epoch: frame.epoch, control: false)
-          let writer = try IphoneBrowserTransport.shared.frameWriter(epoch: frame.epoch, channelId: channel)
-          let header: [String: Any] = ["surfaceId": frame.tabId, "frameId": frame.captureRevision,
-            "geometryRevision": frame.geometryRevision, "rasterWidth": frame.width, "rasterHeight": frame.height,
-            "viewportWidth": size["width"]!, "viewportHeight": size["height"]!,
-            "capture": size.merging(["revision": frame.captureRevision]) { _, next in next },
-            "encoding": frame.mimeType == "image/png" ? "png" : "jpeg"]
-          writer.writeFrame(header: header, pixels: frame.bytes) { _ in
-            Task { @MainActor in
-              if pool.gate.current == frame.epoch { tab.capture.ack(channel: channel, token: frame.token) }
-            }
-          }
-        }
-      } else { return false }
-      return true
     } catch { return false }
   }
 }

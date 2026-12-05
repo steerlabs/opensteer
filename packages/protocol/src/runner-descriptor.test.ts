@@ -65,7 +65,6 @@ function descriptor() {
       browser: {
         runtimeId: "browser",
         signIn: { version: 2, future: true },
-        targetControl: 1,
         future: true,
       },
       integrations: {
@@ -117,7 +116,6 @@ describe("the owning Runner descriptor reader", () => {
       runtimeId: "browser",
       wireVersion: 1,
       stateImport: true,
-      targetControl: 1,
     };
     expect(
       RunnerDescriptorSchema.parse({ ...wire, modules: { ...wire.modules, browser } }).modules
@@ -255,17 +253,13 @@ describe("the owning Runner descriptor reader", () => {
           signIn: { version: 9 },
           cdpBoundary: 9,
           sharedControl: 9,
-          targetControl: 9,
-          captureRegion: 9,
         },
         integrations: { ...wire.modules.integrations, macWindowVideoVersion: 9 },
       },
     });
     expect(parsed.modules.browser?.signIn).toBeUndefined();
-    expect(parsed.modules.browser?.targetControl).toBeUndefined();
     expect(parsed.modules.browser?.cdpBoundary).toBeUndefined();
     expect(parsed.modules.browser?.sharedControl).toBeUndefined();
-    expect(parsed.modules.browser?.captureRegion).toBeUndefined();
     expect(parsed.modules.integrations?.macWindowVideoVersion).toBeUndefined();
   });
 

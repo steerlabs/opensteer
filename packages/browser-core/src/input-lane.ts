@@ -29,7 +29,21 @@ export interface InputLaneDiagnostic {
   readonly outcome: "completed" | "rejected" | "canceled";
 }
 
-/** Unsent runs can change; a dispatched operation always completes before the next one. */
+/**
+ * How many entries a surface's lane holds before it refuses: never reached by a person's input,
+ * only by a page that takes none at all (a renderer that stopped answering).
+ */
+export const inputLaneCapacity = 4_096;
+/** The bytes a surface's lane holds before it refuses, for the same page. */
+export const inputLaneCapacityBytes = 2_097_152;
+
+/**
+ * One surface's ordered input. A dispatched operation always completes before the next one starts.
+ * While one runs, a move or wheel turn merges into the waiting run it continues; every other entry
+ * (a click, key, text, composition) waits its turn, however long, and is never dropped for its age
+ * or for the lane's length. Only a page that takes nothing fills `limit` (entries) or
+ * `inputLaneCapacityBytes`: what comes then is refused, and the refusal is said to its sender.
+ */
 export class BrowserInputLane {
   readonly #pending: Entry[] = [];
   #executing: Entry | null = null;
@@ -96,12 +110,11 @@ export class BrowserInputLane {
       return previous.done;
     }
     const bytes = utf8Size(JSON.stringify(message));
-    // Cleanup has its own capacity, reserved by the controller for admitted presses.
+    // Cleanup has its own capacity, reserved by the controller for admitted presses. Nothing is
+    // refused for waiting: a slow page delays input, in order, and only one that takes none fills.
     if (
       !cleanup &&
-      (this.#pending.length >= this.limit ||
-        this.#bytes + bytes > 2_097_152 ||
-        (this.#pending[0] && now - this.#pending[0].admitted > 250))
+      (this.#pending.length >= this.limit || this.#bytes + bytes > inputLaneCapacityBytes)
     ) {
       this.#record(
         {

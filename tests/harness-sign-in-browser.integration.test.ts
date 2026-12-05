@@ -43,7 +43,7 @@ import {
   hostApiVersion,
   hostApiVersionHeader,
 } from "../packages/deployment-authority/src/index.js";
-import { waitForBrowserFrame } from "./browser-sessions.test-support.js";
+import { waitForBrowserSurface } from "./browser-sessions.test-support.js";
 
 const loopbackSignIn = "fixture-loopback";
 const replacementSignIn = "fixture-replacement";
@@ -492,10 +492,10 @@ async function clickFromViewer(
   );
   try {
     await once(socket, "open", { signal: AbortSignal.timeout(5_000) });
-    const frame = waitForBrowserFrame(socket, true);
+    const followed = waitForBrowserSurface(socket, surfaceId);
     socket.send(JSON.stringify({ type: "stream.subscribe", surfaceId }));
-    const { header } = await frame;
-    expect(header.surfaceId).toBe(surfaceId);
+    const { surface } = await followed;
+    if (!surface) throw new Error("The sign-in page closed before the viewer followed it.");
     for (const action of ["down", "up"] as const) {
       socket.send(
         JSON.stringify({
@@ -504,8 +504,11 @@ async function clickFromViewer(
           clickCount: 1,
           surfaceId,
           type: "input.pointer",
-          viewportHeight: header.viewportHeight,
-          viewportWidth: header.viewportWidth,
+          // The page's centre at the geometry the viewer was told of; the runtime maps a point
+          // through that geometry, never through the view size named here.
+          geometryRevision: surface.geometryRevision,
+          viewportHeight: 600,
+          viewportWidth: 800,
           x: 0.5,
           y: 0.5,
         }),

@@ -10,11 +10,7 @@ final class PhoneBrowserTransportTests: XCTestCase {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let ledger = try PhoneBrowserReplayLedger(directory: directory)
-    let queue = DispatchQueue(label: "test.allocation-and-native-drain")
-    var deadlines: [() -> Void] = []
-    var writes: [(Error?) -> Void] = []
-    var closed = false
-    let connection = PhoneBrowserConnection(now: { clock.now }, queue: queue, scheduleWriteTimeout: { _, work in deadlines.append(work) })
+    let connection = PhoneBrowserConnection(now: { clock.now })
     try connection.configure(epoch: 0, runtimeId: "phone", ledger: ledger)
     defer { connection.offline(reason: "test-finished") }
     let key = Curve25519.Signing.PrivateKey()
@@ -24,9 +20,7 @@ final class PhoneBrowserTransportTests: XCTestCase {
     welcome["browserAttachPublicKeys"] = [["keyId": "test", "publicKeyPem": IphoneProofs.publicKeyPem(key)]]
     var events: [[String: Any]] = []
     connection.setObserver { events.append($0) }
-    try connection.adopt(welcome, sender: { message, completed in
-      if case .data = message { writes.append(completed) } else { completed(nil) }
-    }, close: { closed = true })
+    try connection.adopt(welcome, sender: { _, completed in completed(nil) }, close: {})
     let fence = fences["fence"] as! [String: Any]
     let capability: [String: Any] = ["runtimeId": "phone", "capabilityGeneration": 1, "capabilityLeaseId": "bcl_11111111-1111-4111-8111-111111111111"]
     try connection.receive(fence.merging(["type": "capability.grant", "requestId": "grant", "lease": capability.merging(["expiresAt": "2026-11-09T12:02:00.000Z"]) { _, next in next }]) { _, next in next })
@@ -74,21 +68,6 @@ final class PhoneBrowserTransportTests: XCTestCase {
     XCTAssertEqual(try connection.permit("action:later", epoch: 0).claims["identity"] as? NSDictionary, identity as NSDictionary)
     try connection.detachAgent(epoch: 0, attachmentId: attachment)
     XCTAssertThrowsError(try connection.permit("action:later", epoch: 0))
-    let writer = try connection.frameWriter(epoch: 0, channelId: channel)
-    var header = try vector("frames")["header"] as! [String: Any]
-    header.removeValue(forKey: "watchToken")
-    var results: [Bool] = []
-    writer.writeFrame(header: header, pixels: Data([1])) { results.append($0) }
-    queue.sync {}
-    XCTAssertTrue(results.isEmpty)
-    writer.writeFrame(header: header, pixels: Data([2])) { results.append($0) }
-    XCTAssertEqual(writes.count, 1)
-    XCTAssertEqual(results, [false])
-    deadlines[0]()
-    XCTAssertTrue(closed, "A timeout cannot release credit while the socket still owns the previous picture")
-    XCTAssertEqual(results, [false, false])
-    writes[0](nil)
-    XCTAssertEqual(results, [false, false])
   }
   private func vector(_ name: String) throws -> [String: Any] {
     var root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -205,31 +184,6 @@ final class PhoneBrowserTransportTests: XCTestCase {
     XCTAssertThrowsError(try PhoneBrowserReplayLedger(directory: directory))
     try FileManager.default.removeItem(at: directory)
     XCTAssertThrowsError(try PhoneBrowserReplayLedger(directory: directory, allowCreate: false))
-  }
-
-  func testFrameVectors() throws {
-    let fixture = try vector("frames")
-    func bytes(_ text: String) -> Data {
-      var data = Data(); var offset = text.startIndex
-      while offset < text.endIndex {
-        let end = text.index(offset, offsetBy: 2)
-        data.append(UInt8(text[offset..<end], radix: 16)!); offset = end
-      }
-      return data
-    }
-    let frame = bytes(fixture["envelopeHex"] as! String)
-    let relay = bytes(fixture["relayEnvelopeHex"] as! String)
-    let decoded = try PhoneBrowserFrames.decodeRelay(relay)
-    XCTAssertEqual(decoded.payload, frame)
-    let padded = Data(repeating: 0, count: 13) + relay
-    XCTAssertEqual(try PhoneBrowserFrames.decodeRelay(padded.dropFirst(13)).payload, frame)
-    XCTAssertEqual(try PhoneBrowserFrames.envelope(header: fixture["header"] as! [String: Any], payload: bytes(fixture["payloadHex"] as! String)), frame)
-    let encoded = try PhoneBrowserFrames.relay(header: decoded.header, frame: frame)
-    XCTAssertEqual(try PhoneBrowserFrames.decodeRelay(encoded).payload, frame)
-    for invalid in fixture["invalidHex"] as! [String] {
-      XCTAssertThrowsError(try PhoneBrowserFrames.validateFrame(bytes(invalid)))
-    }
-    XCTAssertThrowsError(try PhoneBrowserFrames.relay(header: decoded.header, frame: Data(count: 8 * 1024 * 1024 + 1)))
   }
 
   func testWelcomeAcceptsOnlyOldOrPhoneGrantAndSignsBrowserProof() throws {
@@ -361,25 +315,7 @@ final class PhoneBrowserTransportTests: XCTestCase {
     XCTAssertTrue(detached.contains(attachment))
     XCTAssertThrowsError(try connection.permit("action:opening", epoch: 0))
     XCTAssertThrowsError(try connection.commitAttach(epoch: 0, attachHandle: handle, claimsDigest: verified["claimsDigest"] as! String, replayTransition: proposed))
-    let writer = try connection.frameWriter(epoch: 0, channelId: channelId)
-    var header = try vector("frames")["header"] as! [String: Any]
-    let watchToken = UUID().uuidString
-    header["watchToken"] = watchToken
-    let hostToken = expectation(description: "Host-only Watch tokens cannot be sent by the phone runtime")
-    writer.writeFrame(header: header, pixels: Data([0xff])) { delivered in XCTAssertFalse(delivered); hostToken.fulfill() }
-    await fulfillment(of: [hostToken], timeout: 2)
-    header.removeValue(forKey: "watchToken")
-    let sent = expectation(description: "Native frame delivered without JavaScript or a Host Watch token")
-    writer.writeFrame(header: header, pixels: Data([0xff, 0xd8, 0xff, 0xd9])) { delivered in XCTAssertTrue(delivered); sent.fulfill() }
-    await fulfillment(of: [sent], timeout: 2)
-    let duplicate = expectation(description: "The same native frame cannot be replayed")
-    writer.writeFrame(header: header, pixels: Data([0xff])) { delivered in XCTAssertFalse(delivered); duplicate.fulfill() }
-    await fulfillment(of: [duplicate], timeout: 2)
-    header["frameId"] = 8
-    let nextFrame = expectation(description: "Socket completion, not a viewer Watch acknowledgement, admits the next native frame")
-    writer.writeFrame(header: header, pixels: Data([0xff])) { delivered in XCTAssertTrue(delivered); nextFrame.fulfill() }
-    await fulfillment(of: [nextFrame], timeout: 2)
-    XCTAssertEqual(sends.binarySequences(), [1, 2])
+    let writer = try connection.resultWriter(epoch: 0, channelId: channelId)
     let result = expectation(description: "One-shot pixels are encoded only on the native socket writer")
     try connection.receive(fence.merging(["type": "browser.client-message", "channelId": channelId, "capability": capability,
       "message": agentAttach]) { _, next in next })
@@ -432,8 +368,10 @@ final class PhoneBrowserTransportTests: XCTestCase {
     XCTAssertEqual(events.last!["reason"] as? String, "reconnect")
     XCTAssertEqual(try AuxiliaryFence(events.last!["fence"] as! [String: Any]), try AuxiliaryFence(fence))
     let dropped = expectation(description: "Writer from a lost stream drops native pictures")
-    writer.writeFrame(header: header, pixels: Data([0xff])) { delivered in XCTAssertFalse(delivered); dropped.fulfill() }
+    writer.writePixelResult(message: ["type": "agent.result", "requestId": "observed", "attachmentId": attachment, "result": ["type": "page.capture"]],
+      dataPath: ["result", "data"], pixels: Data([1])) { delivered in XCTAssertFalse(delivered); dropped.fulfill() }
     await fulfillment(of: [dropped], timeout: 2)
+    XCTAssertEqual(sends.binaryCount(), 0, "Pictures of tabs never travel on the browser module stream")
     XCTAssertThrowsError(try connection.permit(permit, epoch: 0))
     try connection.adopt(welcome, sender: { _, completion in completion(nil) }, close: {})
     try connection.receive(fence.merging(["type": "capability.grant", "lease": lease, "requestId": "grant"]) { _, next in next })
@@ -441,6 +379,66 @@ final class PhoneBrowserTransportTests: XCTestCase {
     let nextHandle = (events.last!["message"] as! [String: Any])["attachHandle"] as! String
     _ = try connection.verifyAttach(epoch: connection.epoch, attachHandle: nextHandle)
     XCTAssertThrowsError(try connection.commitAttach(epoch: connection.epoch, attachHandle: nextHandle, claimsDigest: verified["claimsDigest"] as! String, replayTransition: proposed))
+  }
+
+  func testAMediaUplinkTicketOpensTheUplinkAndNeverReachesJavaScript() throws {
+    let fixture = try vector("fences")
+    let ticketFixture = try vector("attach-tickets")
+    let now = (fixture["now"] as! NSNumber).int64Value
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var timers: [(milliseconds: Int, work: () -> Void)] = []
+    let connection = PhoneBrowserConnection(now: { now }, scheduleMedia: { milliseconds, work in
+      timers.append((milliseconds, work)); let index = timers.count - 1
+      return { timers[index].milliseconds = -1 }
+    })
+    try connection.configure(epoch: 0, runtimeId: "phone", ledger: PhoneBrowserReplayLedger(directory: directory))
+    var welcome = fixture["welcome"] as! [String: Any]
+    welcome["browserWireVersion"] = 2
+    welcome["browserAttachPublicKeys"] = [["keyId": "fixture", "publicKeyPem": ticketFixture["publicKeyPem"]!]]
+    var events: [[String: Any]] = []
+    connection.setObserver { events.append($0) }
+    let sends = BrowserSentMessages()
+    var sockets: [MediaTestSocket] = []
+    try connection.adopt(welcome, sender: { message, completion in sends.append(message); completion(nil) }, close: {},
+      openMedia: { ticket in let socket = MediaTestSocket(ticket: ticket); sockets.append(socket); return socket })
+    let fence = fixture["fence"] as! [String: Any]
+    let listener = MediaTestListener()
+    connection.media.listener = listener
+    let heardBefore = events.count
+    try connection.receive(fence.merging(["type": "browser.media.uplink", "ticket": "a.b.c"]) { _, next in next })
+    XCTAssertEqual(events.count, heardBefore, "The ticket is a credential JavaScript never sees")
+    XCTAssertEqual(sockets.map(\.ticket), ["a.b.c"])
+    XCTAssertFalse(connection.media.send(Data([1])), "Nothing is sent before the uplink opens")
+    sockets[0].open()
+    sockets[0].deliver(Data([1, 2]))
+    XCTAssertEqual(listener.heard, ["opened", "1,2"])
+    XCTAssertTrue(connection.media.send(Data([9])))
+    XCTAssertEqual(sockets[0].sent, [Data([9])])
+    sockets[0].completeSends = false
+    XCTAssertTrue(connection.media.send(Data(count: PhoneBrowserMediaUplink.maxBufferedBytes - 1)))
+    XCTAssertFalse(connection.media.send(Data([9, 9])), "A Host that stops reading is let go")
+    XCTAssertTrue(sockets[0].closed)
+    XCTAssertEqual(timers.map(\.milliseconds), [250])
+    timers[0].work()
+    let request = sends.texts().last!
+    XCTAssertEqual(request["type"] as? String, "browser.media.uplink.request")
+    XCTAssertEqual(try AuxiliaryFence(request), try AuxiliaryFence(fence))
+    XCTAssertEqual(timers.last?.milliseconds, PhoneBrowserMediaUplink.ticketWatchdogMs, "A request that brings no ticket is asked again")
+    timers.last!.work()
+    XCTAssertEqual(timers.last?.milliseconds, 500)
+    try connection.receive(fence.merging(["type": "browser.media.uplink", "ticket": "d.e.f"]) { _, next in next })
+    XCTAssertEqual(timers.last?.milliseconds, -1, "A ticket cancels the pending request")
+    sockets[1].open()
+    sockets[1].end()
+    XCTAssertFalse(connection.media.isConnected)
+    XCTAssertThrowsError(try connection.receive(fence.merging(["type": "browser.media.uplink", "ticket": "g.h.i", "extra": 1]) { _, next in next }))
+    let pending = timers.count
+    connection.offline(reason: "background")
+    XCTAssertTrue(timers.suffix(from: pending - 1).allSatisfy { $0.milliseconds == -1 }, "The uplink asks for nothing once its module stream ended")
+    XCTAssertThrowsError(try connection.receive(fence.merging(["type": "browser.media.uplink", "ticket": "j.k.l"]) { _, next in next }))
+    XCTAssertEqual(sockets.count, 2)
+    XCTAssertEqual(sends.binaryCount(), 0)
   }
 
   func testReplacedStreamsLateFailureLeavesItsSuccessorOnline() throws {
@@ -532,13 +530,46 @@ private final class BrowserSentMessages: @unchecked Sendable {
   func append(_ message: URLSessionWebSocketTask.Message) {
     lock.lock(); messages.append(message); lock.unlock()
   }
-  func binarySequences() -> [Int] {
+  func binaryCount() -> Int {
+    lock.lock(); defer { lock.unlock() }
+    return messages.filter { if case .data = $0 { return true } else { return false } }.count
+  }
+  func texts() -> [[String: Any]] {
     lock.lock(); defer { lock.unlock() }
     return messages.compactMap { message in
-      guard case .data(let bytes) = message else { return nil }
-      return (try? PhoneBrowserFrames.decodeRelay(bytes).header["sequence"]) as? Int
+      guard case .string(let text) = message else { return nil }
+      return try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
     }
   }
+}
+
+/// A media uplink socket the test opens, answers and closes by hand.
+private final class MediaTestSocket: PhoneBrowserMediaSocket, @unchecked Sendable {
+  let ticket: String
+  var sent: [Data] = []
+  var closed = false
+  var completeSends = true
+  private var opened: (() -> Void)?
+  private var received: ((Data) -> Void)?
+  private var ended: (() -> Void)?
+  init(ticket: String) { self.ticket = ticket }
+  func start(opened: @escaping () -> Void, received: @escaping (Data) -> Void, closed: @escaping () -> Void) {
+    self.opened = opened; self.received = received; ended = closed
+  }
+  func send(_ record: Data, completion: @escaping (Bool) -> Void) {
+    sent.append(record)
+    if completeSends { completion(true) }
+  }
+  func close() { closed = true }
+  func open() { opened?() }
+  func deliver(_ record: Data) { received?(record) }
+  func end() { ended?() }
+}
+
+private final class MediaTestListener: PhoneBrowserMediaUplinkListener, @unchecked Sendable {
+  var heard: [String] = []
+  func mediaUplinkOpened() { heard.append("opened") }
+  func mediaUplinkReceived(_ record: Data) { heard.append(record.map(String.init).joined(separator: ",")) }
 }
 
 private final class BrowserTestClock: @unchecked Sendable {

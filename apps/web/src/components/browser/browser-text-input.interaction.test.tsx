@@ -12,6 +12,7 @@ import {
 import { BrowserSurfaceIdSchema } from "@opensteer/protocol";
 import { BrowserCursorStore } from "@opensteer/client/host";
 import { BrowserViewport } from "./browser-viewport.js";
+import { scriptedPictures } from "./picture-source.test-support.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const firstSurface = BrowserSurfaceIdSchema.parse("srf_00000000-0000-4000-8000-000000000001");
@@ -43,10 +44,8 @@ afterEach(() => {
 
 function frame(surfaceId = firstSurface): BrowserFrameView {
   return {
-    data: Uint8Array.from([0xff, 0xd8, 0xff]).buffer,
     header: {
-      encoding: "jpeg",
-      frameId: 1,
+      geometryRevision: 0,
       rasterHeight: 600,
       rasterWidth: 800,
       surfaceId,
@@ -72,26 +71,20 @@ type ViewOptions = {
   inputEpoch: string;
 };
 async function setup(editing?: BrowserEditingStore, cursor?: BrowserCursorStore) {
-  let picture: BrowserFrameView | null = frame();
-  let pictureSession = "browser-a";
+  const pictures = scriptedPictures();
   let options: ViewOptions = {
     activeSurfaceId: firstSurface,
     canInput: true,
     occluded: false,
-    sessionId: pictureSession,
+    sessionId: "browser-a",
     visible: true,
     live: true,
     inputEpoch: "document-a",
   };
-  const changed = new Set<() => void>();
   const frames: BrowserFrameStore = {
     ...(editing ? { editing } : {}),
     ...(cursor ? { cursor } : {}),
-    get: (id) => (id === pictureSession ? picture : null),
-    subscribe: (_id, listener) => {
-      changed.add(listener);
-      return () => changed.delete(listener);
-    },
+    subscribe: () => () => undefined,
   };
   const commands: BrowserCommand[] = [];
   let reject = false;
@@ -111,6 +104,7 @@ async function setup(editing?: BrowserEditingStore, cursor?: BrowserCursorStore)
           documentId="doc"
           frames={frames}
           phoneLayout
+          pictureSource={pictures.source}
           onCommand={send}
           onOpenLink={() => undefined}
         />,
@@ -123,11 +117,8 @@ async function setup(editing?: BrowserEditingStore, cursor?: BrowserCursorStore)
       for (const paint of paints.splice(0)) paint(performance.now());
     });
   const receive = (next: BrowserFrameView | null, sessionId = options.sessionId) =>
-    act(() => {
-      picture = next;
-      pictureSession = sessionId;
-      for (const listener of changed) listener();
-    });
+    act(() => pictures.show(next, sessionId));
+  pictures.show(frame());
   render();
   await present();
   return {
@@ -554,16 +545,15 @@ describe("browser text entry through the presented page", async () => {
     ]);
   });
 
-  it.each(["tab", "session", "frame", "hidden", "occluded", "disabled"] as const)(
+  it.each(["tab", "session", "hidden", "occluded", "disabled"] as const)(
     "fences late IME events when its %s becomes unavailable",
     async (change) => {
-      const { commands, container, receive, render } = await setup();
+      const { commands, container, render } = await setup();
       const target = keyboard(container);
       composition(target, "compositionstart");
       input(target, "private draft", true, "insertCompositionText");
       if (change === "tab") render({ activeSurfaceId: secondSurface });
       if (change === "session") render({ sessionId: "browser-b" });
-      if (change === "frame") receive(null);
       if (change === "hidden") render({ visible: false });
       if (change === "occluded") render({ occluded: true });
       if (change === "disabled") render({ canInput: false });
@@ -583,6 +573,61 @@ describe("browser text entry through the presented page", async () => {
       );
     },
   );
+
+  it("keeps typing while the picture is stale and refuses only the pointer until a fresh one", async () => {
+    const { commands, container, present, receive } = await setup();
+    const viewport = container.querySelector<HTMLElement>(".browser-canvas")!;
+    Object.assign(viewport, { setPointerCapture: vi.fn() });
+    vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue({
+      width: 400,
+      height: 300,
+      top: 0,
+      left: 0,
+    } as DOMRect);
+    const press = () =>
+      void act(() =>
+        viewport.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            bubbles: true,
+            button: 0,
+            clientX: 200,
+            clientY: 150,
+            pointerId: 1,
+          }),
+        ),
+      );
+    const presses = () =>
+      commands.filter((command) => command.type === "input.pointer" && command.action === "down");
+    // The subscription lost its picture: the last one stays, stale.
+    receive(null);
+    await present();
+    const target = keyboard(container);
+    composition(target, "compositionstart");
+    input(target, "draft", true, "insertCompositionText");
+    composition(target, "compositionend", "draft");
+    input(target, "draft", false, "insertCompositionText");
+    expect(textCommands(commands)).toEqual([
+      {
+        type: "clipboard.paste",
+        surfaceId: firstSurface,
+        text: "draft",
+        contextId: expect.any(String),
+      },
+    ]);
+    void act(() =>
+      target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "a", code: "KeyA" })),
+    );
+    expect(
+      commands.some((command) => command.type === "input.key" && command.code === "KeyA"),
+    ).toBe(true);
+    press();
+    expect(presses()).toEqual([]);
+    // A frame of the current subscription is decoded: the pointer aims again.
+    receive(frame());
+    await present();
+    press();
+    expect(presses()).toHaveLength(1);
+  });
 
   it("does not carry unfinished text into the next presented tab", async () => {
     const { commands, container, present, receive, render } = await setup();
@@ -692,9 +737,20 @@ it("applies only the current pointer cursor and resets on leave, scroll, geometr
     await hint(sequence());
     expect(stage.style.cursor).toBe("default");
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(5_000);
     });
-    expect(commands.some((c) => c.type === "cursor.query")).toBe(true);
+    // Hints are pushed by the page's engine: the viewer never polls for them.
+    expect(commands.some((c) => (c.type as string) === "cursor.query")).toBe(false);
+    await hover();
+    await act(async () => {
+      for (const paint of paints.splice(0)) paint(performance.now());
+    });
+    await hint(sequence(), "text");
+    // A pushed hint stands until the next one; nothing expires it while the pointer rests.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(stage.style.cursor).toBe("text");
     await hover();
     await act(async () => {
       for (const paint of paints.splice(0)) paint(performance.now());
@@ -814,8 +870,11 @@ describe("browser viewport finger input", () => {
       finger("pointerdown", 150, 2);
     }
     if (reason === "navigation") render({ inputEpoch: "next-document" });
-    if (reason === "geometry")
+    if (reason === "geometry") {
+      // Geometry changes with the first picture drawn at it.
       receive({ ...frame(), header: { ...frame().header, geometryRevision: 2 } });
+      await present();
+    }
     if (reason === "background")
       void act(() => document.dispatchEvent(new Event("visibilitychange")));
     if (reason === "background") void act(() => window.dispatchEvent(new Event("blur")));

@@ -694,9 +694,7 @@ export async function runJourney(kit: NativeBrowserE2EKit): Promise<void> {
       );
       await delay(500);
       assert(
-        !kit.outgoing
-          .slice(wireStart)
-          .some((message) => message.type === "stream.subscribe" && message.frames !== false),
+        !kit.outgoing.slice(wireStart).some((message) => message.type === "media.subscribe"),
         "Native failure started picture subscription",
       );
       assert.equal(

@@ -5,12 +5,10 @@ import {
   StandardCdpLeaseReconciliationSchema,
   StandardCdpModeSchema,
 } from "./standard-cdp.js";
-import { encodeFrameEnvelope, decodeFrameEnvelope } from "@opensteer/browser-core/bytes";
 import { IsoDateTimeSchema } from "@opensteer/core";
 import { z } from "zod";
 import {
   BrowserAttachPublicKeysSchema,
-  BrowserBinaryFrameHeaderSchema,
   BrowserClientMessageSchema,
   BrowserEngineSchema,
   BrowserRuntimeServerMessageSchema,
@@ -27,7 +25,6 @@ import {
   RunnerAuxiliaryRejectedSchema,
   RunnerAuxiliaryRequestIdSchema,
   RunnerAuxiliaryWelcomeSchema,
-  type RunnerAuxiliaryFrameFence,
 } from "./runner-auxiliary.js";
 
 const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
@@ -264,80 +261,7 @@ export function createBrowserRelayToHostMessageSchema(_negotiation: BrowserRelay
 export const BrowserRelayToHostMessageSchema = createBrowserRelayToHostMessageSchema();
 export type BrowserRelayToHostMessage = z.infer<typeof BrowserRelayToHostMessageSchema>;
 
-export const BrowserRelayFrameHeaderSchema = z.strictObject({
-  ...relayEventBase,
-  capability: BrowserCapabilityReferenceSchema,
-  channelId: BrowserChannelIdSchema,
-  sequence: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-  type: z.literal("browser.frame"),
-});
-export type BrowserRelayFrameHeader = z.infer<typeof BrowserRelayFrameHeaderSchema>;
-
 export { BrowserAttachPublicKeysSchema };
-
-const maxHeaderBytes = 16 * 1_024;
-export const maxRelayedBrowserFrameBytes = 8 * 1_024 * 1_024;
-export const maxBrowserRelayEnvelopeBytes = maxRelayedBrowserFrameBytes + maxHeaderBytes + 4;
-
-export class BrowserRelayFrameError extends Error {
-  constructor(message: string, options: { readonly cause?: unknown } = {}) {
-    super(message, options.cause === undefined ? undefined : { cause: options.cause });
-    this.name = "BrowserRelayFrameError";
-  }
-}
-
-export function encodeBrowserRelayFrameBytes(
-  header: BrowserRelayFrameHeader,
-  frame: Uint8Array,
-): Uint8Array {
-  validateBrowserRuntimeFrameBytes(frame);
-  const output = encodeFrameEnvelope(BrowserRelayFrameHeaderSchema.parse(header), frame);
-  if (output.byteLength - frame.byteLength - 4 > maxHeaderBytes) throw invalidFrame();
-  return output;
-}
-
-export function decodeBrowserRelayFrameBytes(value: Uint8Array): {
-  readonly frame: Uint8Array;
-  readonly header: BrowserRelayFrameHeader;
-} {
-  if (value.byteLength > maxBrowserRelayEnvelopeBytes) throw invalidFrame();
-  try {
-    const split = decodeFrameEnvelope(value);
-    const header = BrowserRelayFrameHeaderSchema.parse(split.header);
-    validateBrowserRuntimeFrameBytes(split.payload);
-    return { frame: split.payload, header };
-  } catch (error) {
-    throw invalidFrame(error);
-  }
-}
-
-export function validateBrowserRuntimeFrameBytes(value: Uint8Array): void {
-  if (value.byteLength > maxRelayedBrowserFrameBytes) throw invalidFrame();
-  try {
-    const split = decodeFrameEnvelope(value);
-    BrowserBinaryFrameHeaderSchema.parse(split.header);
-  } catch (error) {
-    throw invalidFrame(error);
-  }
-}
-
-export function encodeBrowserRelayFrame(header: BrowserRelayFrameHeader, frame: Buffer): Buffer {
-  const encoded = encodeBrowserRelayFrameBytes(header, frame);
-  return Buffer.from(encoded.buffer, encoded.byteOffset, encoded.byteLength);
-}
-export function decodeBrowserRelayFrame(value: Buffer): {
-  readonly frame: Buffer;
-  readonly header: BrowserRelayFrameHeader;
-} {
-  const decoded = decodeBrowserRelayFrameBytes(value);
-  return {
-    frame: Buffer.from(decoded.frame.buffer, decoded.frame.byteOffset, decoded.frame.byteLength),
-    header: decoded.header,
-  };
-}
-export function validateBrowserRuntimeFrame(value: Buffer): void {
-  validateBrowserRuntimeFrameBytes(value);
-}
 
 export function sameBrowserCapability(
   left: BrowserCapabilityReference,
@@ -348,20 +272,4 @@ export function sameBrowserCapability(
     left.capabilityGeneration === right.capabilityGeneration &&
     left.runtimeId === right.runtimeId
   );
-}
-
-export function browserRelayFrameFence(header: BrowserRelayFrameHeader): RunnerAuxiliaryFrameFence {
-  return {
-    auxiliaryStreamId: header.auxiliaryStreamId,
-    bootId: header.bootId,
-    connectionGeneration: header.connectionGeneration,
-    connectionId: header.connectionId,
-    connectionLeaseId: header.connectionLeaseId,
-    module: header.module,
-    runnerId: header.runnerId,
-  };
-}
-
-function invalidFrame(cause?: unknown): BrowserRelayFrameError {
-  return new BrowserRelayFrameError("The relayed browser frame is invalid.", { cause });
 }

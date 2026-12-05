@@ -8,6 +8,8 @@ import { createId, type TabId } from "@opensteer/core";
 import { browserClientLifecycle } from "../host/browser-lifecycle.js";
 import { pageVisible } from "../page-visibility.js";
 import { Viewfinder } from "../components/workspace/viewfinder.js";
+import { registerBrowserPictureSource } from "../components/browser/browser-picture.js";
+import { mockPictureSource } from "../components/browser/mock-picture-source.js";
 import {
   RunPlacePictureScope,
   useDisplayDecoding,
@@ -59,6 +61,8 @@ const smoke = {
     const control = client.retainBrowserViewer(sessionId, surfaceId);
     const watch = client.retainBrowserWatch(sessionId, surfaceId);
     const owner = new MockHostClient({ latencyMs: 0, lifecycle: browserClientLifecycle() });
+    // As the app's mock mode does: the mock Home's pictures take the media viewer's path.
+    registerBrowserPictureSource(owner, mockPictureSource(owner));
     await owner.load();
     const approved = (await owner.listApprovedComputerApps()).find(
       (entry) => entry.target.kind === "app",

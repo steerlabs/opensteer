@@ -57,7 +57,6 @@ internal class NativeTab(val id: String, val profileName: String, var url: Strin
   var interactive = true
   var targetPath: String? = null
   var committedUrl = "about:blank"
-  val frameRevisions = mutableMapOf<String, MutableList<Long>>()
   var title = ""
   var canGoBack = false
   var canGoForward = false
@@ -107,7 +106,8 @@ internal class PhoneBrowserPool(
   private val rendererWaits = mutableMapOf<String, RendererWait>()
   var onConstruct: ((NativeTab, WebView) -> Unit)? = null
   var onEditingContextChanged: ((NativeTab) -> Unit)? = null
-  var onCommitted: (() -> Unit)? = null
+  /** Any change `changed` publishes, the tab's geometry among them. */
+  var onChanged: ((NativeTab) -> Unit)? = null
   var onDocumentRetired: ((NativeTab) -> Unit)? = null
   var onSuspended: ((NativeTab) -> Unit)? = null
   var onTabRemoved: ((NativeTab) -> Unit)? = null
@@ -279,7 +279,7 @@ internal class PhoneBrowserPool(
         tab.document.complete(Unit)
         val bridge = JSONObject.quote(tab.ackBridge)
         view.evaluateJavascript("""(()=>{const channel=window[$bridge];const changed=()=>channel.postMessage('geometry');const active=()=>{let e=document.activeElement;while(e&&e.shadowRoot&&e.shadowRoot.activeElement)e=e.shadowRoot.activeElement;return e};const editable=(e)=>!!e&&(e.isContentEditable||((e.tagName==='TEXTAREA'||(e.tagName==='INPUT'&&!['button','checkbox','color','file','hidden','image','radio','range','reset','submit'].includes((e.type||'text').toLowerCase())))&&!e.readOnly&&!e.disabled));addEventListener('resize',changed,{passive:true});addEventListener('scroll',changed,{passive:true});if(window.visualViewport){visualViewport.addEventListener('resize',changed,{passive:true});visualViewport.addEventListener('scroll',changed,{passive:true})}addEventListener('focusin',()=>channel.postMessage('focus'));addEventListener('focusout',()=>setTimeout(()=>{if(!editable(active()))channel.postMessage('focus')},0));changed()})()""", null)
-        onCommitted?.invoke(); schedulePictures()
+        schedulePictures()
         changed(tab, "documentChanged")
         if (!tab.failed) tab.navigationId?.let { id -> changed(tab, "navigationCommitted", mapOf("navigationId" to id)); tab.navigationId = null }
       }
@@ -549,6 +549,7 @@ internal class PhoneBrowserPool(
     tab.revision++
     emit(name, ref(tab) + mapOf("metadata" to metadata(tab)) + extra)
     tab.presented?.changed(tab)
+    onChanged?.invoke(tab)
   }
 
   /** The page's history, without the blank document every tab starts from. */
@@ -625,7 +626,6 @@ internal class PhoneBrowserPool(
   }
 
   fun retireDocument(tab: NativeTab) {
-    tab.frameRevisions.clear()
     onDocumentRetired?.invoke(tab)
     rendererWaits.filterValues { it.tab === tab }.keys.toList().forEach { rendererWaits.remove(it)?.ready?.completeExceptionally(BrowserFailure("stale-document")) }
     tab.document.completeExceptionally(BrowserFailure("stale-document"))
@@ -645,7 +645,7 @@ internal class PhoneBrowserPool(
   fun downloadStarted(tab: NativeTab) {
     if (!tab.document.isDone && tab.documentId != null) {
       tab.document.complete(Unit); tab.loading = false; tab.navigationId = null
-      onCommitted?.invoke(); changed(tab)
+      changed(tab)
     }
   }
 
@@ -715,7 +715,7 @@ internal class PhoneBrowserPool(
   }
 
   private fun destroyView(tab: NativeTab) {
-    tab.live = false; tab.frameRevisions.clear()
+    tab.live = false
     onViewDestroyed?.invoke(tab)
     tab.targetPath = null
     tab.connection?.finishComposingText(); tab.connection = null; tab.editor = null; tab.compositionStart = null

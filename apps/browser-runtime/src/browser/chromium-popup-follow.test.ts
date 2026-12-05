@@ -47,12 +47,11 @@ async function openPage() {
   await rootCdpNavigate(session.ledger, id, site.origin);
   await session.controller.handle({ type: "stream.subscribe", surfaceId: id });
   await session.fit(id, size);
+  // The person watches the page: its media stream pictures it.
+  await session.watch(id);
   await vi.waitFor(
     () =>
-      expect(
-        session.frames.some((f) => f.header.surfaceId === id),
-        "the page streamed its first frame",
-      ).toBe(true),
+      expect(session.pictures(id).length, "the page streamed its first picture").toBeGreaterThan(0),
     step,
   );
   const opened = () =>
@@ -121,7 +120,7 @@ describe("a popup follows the viewer whose input opened it", () => {
     }, step);
     // A frame's scripts and target precede its compositor surface becoming hit-testable.
     await vi.waitFor(async () => {
-      const frame = page.frames.findLast((frame) => frame.header.surfaceId === page.id);
+      const frame = page.pictures(page.id).at(-1);
       const button = frame
         ? await redBoxInFrame((expression) => page.read(page.id, expression), frame)
         : null;
@@ -131,7 +130,7 @@ describe("a popup follows the viewer whose input opened it", () => {
           button.right > inButton.x * button.width &&
           button.top < inButton.y * button.height &&
           button.bottom > inButton.y * button.height,
-        "the streamed frame shows the button at the click point",
+        "the streamed picture shows the button at the click point",
       ).toBe(true);
     }, step);
     await page.click();
@@ -268,7 +267,7 @@ describe("a popup follows the viewer whose input opened it", () => {
     await page.ledger.binding(page.id)!.cdp.send("Page.bringToFront");
     await page.read(page.id, `document.body.innerHTML = '';`);
     await vi.waitFor(async () => {
-      const frame = page.frames.findLast((f) => f.header.surfaceId === page.id);
+      const frame = page.pictures(page.id).at(-1);
       const box = frame
         ? await redBoxInFrame((expression) => page.read(page.id, expression), frame)
         : null;
@@ -282,7 +281,7 @@ describe("a popup follows the viewer whose input opened it", () => {
     );
     await vi.waitFor(async () => {
       expect(await page.read(page.id, "window.frameReady"), "the link iframe loaded").toBe(true);
-      const frame = page.frames.findLast((f) => f.header.surfaceId === page.id);
+      const frame = page.pictures(page.id).at(-1);
       const box = frame
         ? await redBoxInFrame((expression) => page.read(page.id, expression), frame)
         : null;

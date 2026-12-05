@@ -133,7 +133,7 @@ describe("viewer clipboard gesture ownership", () => {
     expect(native).toHaveBeenCalledTimes(2);
     clipboard.dispose();
   });
-  it("keeps the activation arm alive past 500ms network RTT and expires silently after 2s", async () => {
+  it("keeps the activation arm alive through a slow page's Copy and expires silently after 5s", async () => {
     vi.useFakeTimers();
     try {
       let representations: Record<string, Promise<Blob>> = {};
@@ -153,15 +153,62 @@ describe("viewer clipboard gesture ownership", () => {
       const clipboard = new ViewerClipboard((message) => errors.push(message));
 
       clipboard.armActivation();
-      await vi.advanceTimersByTimeAsync(900);
+      // A Copy button that fetches its link first writes seconds after the click.
+      await vi.advanceTimersByTimeAsync(3_000);
       await clipboard.written([text("delayed-copy")]);
       expect(write).toHaveBeenCalledTimes(1);
       expect(await (await representations["text/plain"]!).text()).toBe("delayed-copy");
       expect(errors).toEqual([]);
 
       clipboard.armActivation();
-      await vi.advanceTimersByTimeAsync(2_100);
+      await vi.advanceTimersByTimeAsync(5_100);
       expect(errors).toEqual([]);
+      clipboard.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("offers what the browser refused to write without a gesture, and says nothing failed", async () => {
+    vi.useFakeTimers();
+    try {
+      let representations: Record<string, Promise<Blob>> = {};
+      vi.stubGlobal(
+        "ClipboardItem",
+        class {
+          constructor(data: Record<string, Promise<Blob>>) {
+            representations = data;
+          }
+        },
+      );
+      const write = vi.fn(async (): Promise<void> => {
+        await Promise.all(Object.values(representations));
+        throw new DOMException("No user gesture.", "NotAllowedError");
+      });
+      vi.stubGlobal("navigator", { clipboard: { write } });
+      const errors: string[] = [];
+      const offers: (string | null)[] = [];
+      const clipboard = new ViewerClipboard(
+        (message) => errors.push(message),
+        undefined,
+        (items) => offers.push(items ? new TextDecoder().decode(items[0]!.bytes) : null),
+      );
+      // Armed, but the browser refused even that write (Firefox without promised items).
+      clipboard.armActivation();
+      await clipboard.written([text("armed")]);
+      // Past the gesture: written directly, refused.
+      await vi.advanceTimersByTimeAsync(6_000);
+      await clipboard.written([text("late")]);
+      expect(offers).toEqual(["armed", "late"]);
+      expect(errors).toEqual([]);
+      // An image is no tap's to fix: it is said, never offered.
+      await expect(
+        clipboard.written([{ type: "image/png", bytes: new Uint8Array([1]) }]),
+      ).rejects.toThrow("Copy Image");
+      expect(offers).toEqual(["armed", "late"]);
+      // A write that goes clears any offer.
+      write.mockImplementation(async () => undefined);
+      await clipboard.written([text("taken")]);
+      expect(offers.at(-1)).toBeNull();
       clipboard.dispose();
     } finally {
       vi.useRealTimers();

@@ -125,8 +125,6 @@ export interface BrowserRuntimeHealth {
   wholeContextCdp?: 1;
   standardCdpLeaseRecovery: 1;
   standardCdpAttemptRecovery: 1;
-  streamBackpressure?: 1;
-  browserVideo?: 1;
   localProfileStorage?: { storageInstanceId: string; engine: BrowserEngine };
   profileHostCount: number;
   runtimeId: string;
@@ -438,8 +436,6 @@ export class BrowserRuntime implements NativePresentationSource {
       connectionCommands: 1,
       standardCdpLeaseRecovery: 1,
       standardCdpAttemptRecovery: 1,
-      ...(this.launcher.screencastFlowControl ? { streamBackpressure: 1 as const } : {}),
-      ...(this.launcher.supportsBrowserVideo ? { browserVideo: 1 as const } : {}),
       ...(this.launcher.hostCost === "process" && this.localProfileStorage?.engine === "chromium"
         ? { wholeContextCdp: 1 as const }
         : {}),

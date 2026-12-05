@@ -165,7 +165,6 @@ async function browserUseHome() {
             : {}),
           cdpBoundary: 1,
           sharedControl: 1,
-          targetControl: 1,
           tabRestoreVersion: 1,
           surfaceState: 1,
           popupFollowVersion: 1,
@@ -289,6 +288,7 @@ async function browserUseHome() {
   const home = await createHostServer(
     hostServerTestDependencies({
       browser,
+      mediaHub: browser.media,
       store,
       discovery: signHostDiscovery(key, {
         canonicalOrigin: "http://127.0.0.1",
@@ -384,42 +384,37 @@ async function browserUseHome() {
       },
     ],
     send: async (frame, binary) => {
-      if (binary) await hub.handleBinary(peer, Buffer.from(frame));
-      else {
-        const message = BrowserRuntimeRelayToHostMessageSchema.parse(JSON.parse(String(frame)));
-        if (message.type === "browser.server-message") {
-          faults.onServerMessage?.(message.message);
-          const response = BrowserServerMessageSchema.safeParse(message.message).data;
-          if (
-            response?.type === "cdp.error" &&
-            response.error.reason === "browser-command-cancelled"
-          )
-            cancellationAcknowledged.resolve(response.requestId);
-        }
-        if (
-          message.type === "browser.server-message" &&
-          faults.dropBrowserReply &&
-          message.message &&
-          typeof message.message === "object" &&
-          "type" in message.message &&
-          message.message.type === "cdp.result"
-        ) {
-          faults.dropBrowserReply = false;
-          const { message: _discardedReply, ...channel } = message;
-          await hub.handleMessage(peer, {
-            ...channel,
-            type: "browser.closed",
-            code: 1011,
-            reason: "Fixture dropped the correlated reply",
-          });
-        } else if (message.type === "browser.server-message" && faults.replaceBrowserResponse) {
-          await hub.handleMessage(peer, {
-            ...message,
-            message: faults.replaceBrowserResponse(message.message),
-          });
-        } else if (message.type !== "runner.auxiliary.heartbeat")
-          await hub.handleMessage(peer, message);
+      if (binary) throw new Error("The browser relay carries no binary frames.");
+      const message = BrowserRuntimeRelayToHostMessageSchema.parse(JSON.parse(String(frame)));
+      if (message.type === "browser.server-message") {
+        faults.onServerMessage?.(message.message);
+        const response = BrowserServerMessageSchema.safeParse(message.message).data;
+        if (response?.type === "cdp.error" && response.error.reason === "browser-command-cancelled")
+          cancellationAcknowledged.resolve(response.requestId);
       }
+      if (
+        message.type === "browser.server-message" &&
+        faults.dropBrowserReply &&
+        message.message &&
+        typeof message.message === "object" &&
+        "type" in message.message &&
+        message.message.type === "cdp.result"
+      ) {
+        faults.dropBrowserReply = false;
+        const { message: _discardedReply, ...channel } = message;
+        await hub.handleMessage(peer, {
+          ...channel,
+          type: "browser.closed",
+          code: 1011,
+          reason: "Fixture dropped the correlated reply",
+        });
+      } else if (message.type === "browser.server-message" && faults.replaceBrowserResponse) {
+        await hub.handleMessage(peer, {
+          ...message,
+          message: faults.replaceBrowserResponse(message.message),
+        });
+      } else if (message.type !== "runner.auxiliary.heartbeat")
+        await hub.handleMessage(peer, message);
     },
   });
   await home.listen({ port: 0, host: "127.0.0.1" });

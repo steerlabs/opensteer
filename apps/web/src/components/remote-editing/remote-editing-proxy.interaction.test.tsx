@@ -2,7 +2,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { EditingOperation, EditingTargetAbilities } from "@opensteer/client/editing";
+import type {
+  EditingClipboardPayloadItem,
+  EditingOperation,
+  EditingTargetAbilities,
+} from "@opensteer/client/editing";
 import type { EditingContext } from "@opensteer/protocol/editing";
 import { RemoteEditingProxy, type RemoteEditingProxyHandle } from "./remote-editing-proxy.js";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -39,6 +43,8 @@ function setup(
     abilities?: EditingTargetAbilities;
     enabled?: boolean;
     onKey?: (event: KeyboardEvent) => boolean;
+    /** The wire delivers the page's own clipboard writes, as a browser page's does. */
+    pageWrites?: boolean;
   } = {},
 ) {
   const container = document.createElement(options.insideForm ? "form" : "div");
@@ -47,11 +53,24 @@ function setup(
   const operations: EditingOperation[] = [];
   const leave = vi.fn();
   let handle: RemoteEditingProxyHandle | null = null;
+  let pageWrite: ((items: readonly EditingClipboardPayloadItem[]) => void) | null = null;
   const wire = {
     send: vi.fn(async (operation: EditingOperation) => {
       operations.push(operation);
       return undefined;
     }),
+    ...(options.pageWrites
+      ? {
+          subscribeClipboard: (
+            onWritten: (items: readonly EditingClipboardPayloadItem[]) => void,
+          ) => {
+            pageWrite = onWritten;
+            return () => {
+              pageWrite = null;
+            };
+          },
+        }
+      : {}),
   };
   const render = (next: typeof options = {}) =>
     act(() => {
@@ -90,6 +109,8 @@ function setup(
     render,
     focusTouch: () => act(() => handle?.focus(true)),
     pointerDown: () => act(() => handle?.pointerDown()),
+    activate: () => act(() => handle?.activate()),
+    pageWrite: (items: readonly EditingClipboardPayloadItem[]) => act(() => pageWrite?.(items)),
     pasteFromMenu: (contextId?: string) => act(() => handle?.pasteFromMenu(contextId)),
   };
 }
@@ -589,6 +610,73 @@ describe("real shared proxy element", () => {
       vi.useRealTimers();
     }
   });
+  it("arms a website's Copy on a click, Enter or Space for a text-only clipboard target", async () => {
+    let representations: Record<string, Promise<Blob>> = {};
+    vi.stubGlobal(
+      "ClipboardItem",
+      class {
+        constructor(data: Record<string, Promise<Blob>>) {
+          representations = data;
+        }
+      },
+    );
+    const write = vi.fn(async () => {
+      await Promise.all(Object.values(representations));
+    });
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { write } });
+    const { activate, element, pageWrite } = setup({
+      abilities: { ...abilities, clipboard: "text" },
+      pageWrites: true,
+    });
+    // A click on the page (its pointer-up) arms the write under that gesture.
+    activate();
+    expect(write).toHaveBeenCalledTimes(1);
+    await pageWrite([
+      { type: "text/plain", bytes: new TextEncoder().encode("https://site.test/share") },
+    ]);
+    await act(async () => undefined);
+    expect(await (await representations["text/plain"]!).text()).toBe("https://site.test/share");
+    // So does Enter on a focused Copy button.
+    act(() => {
+      element().dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "Enter", code: "Enter" }),
+      );
+    });
+    expect(write).toHaveBeenCalledTimes(2);
+  });
+
+  it("offers a one-tap Copy when the browser refuses a page's write without a gesture", async () => {
+    vi.stubGlobal(
+      "ClipboardItem",
+      class {
+        constructor(_data: unknown) {}
+      },
+    );
+    let allowed = false;
+    const write = vi.fn(async () => {
+      if (!allowed) throw new DOMException("No user gesture.", "NotAllowedError");
+    });
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { write } });
+    const { container, pageWrite } = setup({
+      abilities: { ...abilities, clipboard: "text" },
+      pageWrites: true,
+    });
+    // The page wrote long after any gesture: the browser refuses, and nothing is said as failed.
+    await pageWrite([{ type: "text/plain", bytes: new TextEncoder().encode("late link") }]);
+    await act(async () => undefined);
+    const chip = container.querySelector<HTMLButtonElement>("[data-remote-copy-chip]");
+    expect(chip?.textContent).toBe("Copy");
+    expect(container.querySelector(".remote-editing-error")).toBeNull();
+    // The chip's own tap is the gesture: it writes, and goes.
+    allowed = true;
+    await act(async () => {
+      chip!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      chip!.click();
+    });
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(container.querySelector("[data-remote-copy-chip]")).toBeNull();
+  });
+
   it("renders local preedit when the target has no composition ability", () => {
     const { element, container, operations } = setup({
       abilities: { ...abilities, composition: false },

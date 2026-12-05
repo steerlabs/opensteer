@@ -20,7 +20,6 @@ import {
   type RunnerAuxiliaryFrameFence,
   type RunnerAuxiliaryRequestId,
 } from "@opensteer/protocol";
-import { readBrowserFrameHeader } from "@opensteer/protocol/browser";
 import {
   BrowserCapabilityLeaseIdSchema,
   BrowserCapabilityReferenceSchema,
@@ -31,7 +30,6 @@ import {
   type BrowserCapabilityLease,
   type BrowserCapabilityReference,
   type BrowserChannelId,
-  type BrowserRelayFrameHeader,
 } from "@opensteer/protocol/browser-relay";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -82,8 +80,6 @@ const erasureTimeoutMs = 120_000;
 const maxPendingRequests = 64;
 const maxQueuedControlBytes = 2 * 1_024 * 1_024;
 const maxQueuedControlItems = 256;
-const maxQueuedFrameBytes = 32 * 1_024 * 1_024;
-const maxQueuedFrameSurfaces = 128;
 /**
  * How long a person's own tab keeps reconnecting after its Runner restarts:
  * once, from the first loss, however many restarts follow inside it.
@@ -142,7 +138,6 @@ interface PlacementCapabilityLease {
 interface RoutedChannel {
   readonly channelId: BrowserChannelId;
   readonly connection: RunnerBrowserConnection;
-  lastSequence: number;
   readonly placementLease: PlacementCapabilityLease;
   reconnecting: boolean;
 }
@@ -220,7 +215,6 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
     this.#requestTimeoutMs = options.requestTimeoutMs ?? requestTimeoutMs;
     const hooks: RunnerBrowserHooks = {
       onAttached: (stream) => this.#notifyAdmission(stream.identity.runnerId),
-      onFrame: (stream, frame) => this.#handleFrame(stream, frame.header, frame.frame),
       onLost: (stream, reason) => this.#handleDisconnect(stream, reason),
       onMessage: (stream, message) => this.#handleMessage(stream, message),
     };
@@ -340,17 +334,11 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       passkeys: browser.passkeys === 1,
       editing: browser.editing,
       clipboard: browser.editing === 1 || browser.clipboard === true,
-      targetControl: browser.targetControl === 1,
       navigationVersion: browser.navigationVersion === 1,
       navigationAttributionVersion: browser.navigationAttributionVersion === 1,
       tabRestoreVersion: browser.tabRestoreVersion === 1,
       popupFollowVersion: browser.popupFollowVersion === 1,
       actorClaim: browser.actorClaim === 1,
-      captureRegion: browser.captureRegion === 1,
-      rasterDemand: browser.rasterDemand === 1,
-      streamBackpressure: browser.streamBackpressure === 1,
-      browserVideo: browser.browserVideo === 1,
-      mediaPlane: browser.mediaPlane === 1,
       computer: { name: stream.identity.name, runnerId: placement.runnerId },
       wholeContextCdp: browser.wholeContextCdp === 1 && browser.standardCdpLeaseRecovery === 1,
       standardCdpLineage: browser.standardCdpLineage === 1,
@@ -538,7 +526,6 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       const routedChannel: RoutedChannel = {
         channelId,
         connection,
-        lastSequence: -1,
         placementLease: activePlacementLease,
         reconnecting: restart !== undefined,
       };
@@ -939,19 +926,6 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
     }
 
     throw relayError("The browser relay sent an unsolicited health response.");
-  }
-
-  async #handleFrame(
-    stream: RunnerAuxiliaryStream,
-    header: BrowserRelayFrameHeader,
-    frame: Buffer,
-  ): Promise<void> {
-    const channel = this.#requireChannel(stream, header.channelId, header.capability);
-    if (header.sequence <= channel.lastSequence) {
-      throw relayError("The browser frame sequence went backwards.");
-    }
-    channel.lastSequence = header.sequence;
-    channel.connection.acceptFrame(frame);
   }
 
   #handleDisconnect(stream: RunnerAuxiliaryStream, reason: RunnerStreamLossReason): void {
@@ -1411,11 +1385,6 @@ class RunnerBrowserConnection extends EventEmitter implements BrowserRuntimeConn
   readonly reconnect: PersonBrowserReconnect | undefined;
   #controlBytes = 0;
   readonly #controls: Buffer[] = [];
-  readonly #frames = new Map<
-    string,
-    Array<{ readonly frame: Buffer; readonly h264: boolean; readonly key: boolean }>
-  >();
-  #frameBytes = 0;
   #pumpScheduled = false;
   readonly #router: RunnerBrowserRuntimeRouter;
   initialPage: InitialPageReady | undefined;
@@ -1533,64 +1502,6 @@ class RunnerBrowserConnection extends EventEmitter implements BrowserRuntimeConn
     this.#schedulePump();
   }
 
-  acceptFrame(frame: Buffer): void {
-    if (this.#closed) return;
-    let surfaceId: string;
-    let h264: boolean;
-    let key: boolean;
-    try {
-      const header = readBrowserFrameHeader(frame);
-      surfaceId = header.surfaceId;
-      h264 = header.encoding === "h264";
-      key = h264 && header.key === true;
-    } catch {
-      return;
-    }
-    let queue = this.#frames.get(surfaceId);
-    if (!queue) {
-      queue = [];
-      this.#frames.set(surfaceId, queue);
-    }
-    const last = queue.at(-1);
-    if (!h264 && last && !last.h264) {
-      // Replacing a surface's queued still keeps its position and avoids stale JPEG buildup.
-      this.#frameBytes += frame.byteLength - last.frame.byteLength;
-      queue[queue.length - 1] = { frame, h264: false, key: false };
-    } else {
-      // H.264 access units and interleaved stills must preserve strict wire order.
-      if (queue.length >= 64) {
-        // Drop the oldest GOP up to the next IDR keyframe (rather than shifting 1 frame and
-        // leaving orphaned deltas). Preserve non-H.264 stills when clearing an orphaned GOP.
-        const nextKeyIndex = queue.findIndex((item, index) => index > 0 && item.key);
-        if (nextKeyIndex > 0) {
-          for (let i = 0; i < nextKeyIndex; i += 1) {
-            this.#frameBytes -= queue[i]!.frame.byteLength;
-          }
-          queue.splice(0, nextKeyIndex);
-        } else {
-          let write = 0;
-          for (const item of queue) {
-            if (!item.h264) {
-              queue[write++] = item;
-            } else {
-              this.#frameBytes -= item.frame.byteLength;
-            }
-          }
-          queue.length = write;
-        }
-      }
-      queue.push({ frame, h264, key });
-      this.#frameBytes += frame.byteLength;
-    }
-    for (const [id, queued] of this.#frames) {
-      if (this.#frameBytes <= maxQueuedFrameBytes && this.#frames.size <= maxQueuedFrameSurfaces)
-        break;
-      this.#frames.delete(id);
-      for (const item of queued) this.#frameBytes -= item.frame.byteLength;
-    }
-    this.#schedulePump();
-  }
-
   acceptError(error: Error): void {
     if (this.#closed) return;
     this.emit("error", error);
@@ -1609,8 +1520,6 @@ class RunnerBrowserConnection extends EventEmitter implements BrowserRuntimeConn
   #clearQueues(): void {
     this.#controls.length = 0;
     this.#controlBytes = 0;
-    this.#frames.clear();
-    this.#frameBytes = 0;
   }
 
   #schedulePump(): void {
@@ -1623,18 +1532,8 @@ class RunnerBrowserConnection extends EventEmitter implements BrowserRuntimeConn
       if (control) {
         this.#controlBytes -= control.byteLength;
         this.emit("message", control as RawData, false);
-      } else {
-        const next = this.#frames.entries().next().value;
-        if (next) {
-          const [surfaceId, queue] = next;
-          const item = queue.shift()!;
-          this.#frames.delete(surfaceId);
-          if (queue.length > 0) this.#frames.set(surfaceId, queue);
-          this.#frameBytes -= item.frame.byteLength;
-          this.emit("message", item.frame as RawData, true);
-        }
       }
-      if (this.#controls.length > 0 || this.#frames.size > 0) this.#schedulePump();
+      if (this.#controls.length > 0) this.#schedulePump();
     });
   }
 }

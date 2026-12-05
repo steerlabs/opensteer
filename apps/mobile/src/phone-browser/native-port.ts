@@ -70,7 +70,6 @@ export type NativeViewerMessage = Extract<
       | "browser.cursor"
       | "browser.editing"
       | "browser.activity"
-      | "browser.stream.state"
       | "browser.contextmenu"
       | "clipboard.result"
       | "clipboard.part"
@@ -79,8 +78,12 @@ export type NativeViewerMessage = Extract<
 >;
 
 type AttachCommand = Extract<RoutedHostToBrowserRelayMessage, { type: "browser.attach" }>;
+/** Native keeps the media uplink ticket, a credential, and opens the uplink itself. */
 export type PhoneRelayCommand =
-  | Exclude<RoutedHostToBrowserRelayMessage, AttachCommand | { type: `host.auxiliary.${string}` }>
+  | Exclude<
+      RoutedHostToBrowserRelayMessage,
+      AttachCommand | { type: `host.auxiliary.${string}` | "browser.media.uplink" }
+    >
   | (Omit<AttachCommand, "attachTicket"> & { readonly attachHandle: string });
 
 export type PhoneBrowserNativeEvent =
@@ -172,7 +175,10 @@ export class PhoneBrowserError extends Error {
   }
 }
 
-/** Native owns deadlines, authority revalidation, transport, keys, storage and all pixels. */
+/**
+ * Native owns deadlines, authority revalidation, transport, keys, storage and all pixels: the
+ * media uplink, its tickets, and the producers that picture tabs on it (docs/browser-streaming.md).
+ */
 export interface PhoneBrowserNativePort {
   initialize(
     input: Epoch & { deploymentId: string; runnerId: string },
@@ -285,16 +291,21 @@ export interface PhoneBrowserNativePort {
       message: BrowserClientMessage;
     },
   ): Promise<void>;
-  setCaptureDemand(
+  /**
+   * The Host's `media.start` for a live tab, on the viewer channel it came on: native starts the
+   * tab's JPEG producer under `stream` on the media uplink, or gives its producer the new budget.
+   */
+  startMedia(
     input: NativeTabRef & {
       channelId: string;
-      density: number;
-      frames: boolean;
-      frameWindow?: 1;
-      maxFps: 8;
+      stream: number;
+      maxLongSide: number;
+      maxFps: number;
+      minGeneration?: number;
     },
   ): Promise<void>;
-  ackFrame(input: NativeTabRef & { channelId: string; token: string }): Promise<void>;
+  /** The Host's `media.stop`: the producer of `stream` ends without telling the Host back. */
+  stopMedia(input: Epoch & { stream: number }): Promise<void>;
   captureOnce(
     input: NativeDocumentRef & {
       channelId: string;

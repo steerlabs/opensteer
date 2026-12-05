@@ -224,13 +224,7 @@ import {
   runFileProofHeader,
   runFileTransferContentType,
 } from "@opensteer/protocol";
-import {
-  BrowserRelayFrameError,
-  browserRelayFrameFence,
-  decodeBrowserRelayFrame,
-  maxBrowserRelayEnvelopeBytes,
-  type HostToBrowserRelayMessage,
-} from "@opensteer/protocol/browser-relay";
+import { type HostToBrowserRelayMessage } from "@opensteer/protocol/browser-relay";
 import { BoundedAsyncInbox } from "@opensteer/shared/boundedAsyncInbox";
 import { parseHttpEndpointBaseUrl } from "@opensteer/shared/httpEndpoint";
 import { processStopTimeoutMs } from "@opensteer/shared/processControl";
@@ -369,7 +363,11 @@ const maxWebSocketFrameBytes = 1 * 1_024 * 1_024;
 const maxChallengedRunnerConnections = 8;
 const maxChallengedChannelRuntimeConnections = 8;
 const maxWebSocketBufferedBytes = 8 * 1_024 * 1_024;
-const maxBrowserRelayFrameBytes = maxBrowserRelayEnvelopeBytes;
+/**
+ * The payload limit of WebSocket routes that state none of their own (app proxies, trigger CDP
+ * bridges, tab sources); every Opensteer socket below checks its own, smaller one.
+ */
+const maxWebSocketPayloadBytes = 8 * 1_024 * 1_024 + 16 * 1_024 + 4;
 /** How long a stopping Host lets each WebSocket finish closing before ending it. */
 const webSocketShutdownGraceMs = 2_000;
 /**
@@ -377,7 +375,6 @@ const webSocketShutdownGraceMs = 2_000;
  * it off, leaving time for what closes after HTTP, the database last of all.
  */
 const httpShutdownGraceMs = processStopTimeoutMs - 3_000;
-const maxBrowserRelayQueuedBytes = 2 * maxBrowserRelayFrameBytes;
 function harnessUpdateCommandId(...parts: string[]) {
   const digest = createHash("sha256").update(parts.join("\0")).digest("hex");
   const variant = ["8", "9", "a", "b"][Number.parseInt(digest[16] ?? "0", 16) % 4] ?? "8";
@@ -512,7 +509,8 @@ export interface HostServerDependencies {
   >;
   readonly computerViews?: ComputerViewService;
   readonly displayStreams?: DisplayStreamHub;
-  readonly mediaHub?: MediaHub;
+  /** The browser service's media hub: every picture of a tab reaches its viewers through it. */
+  readonly mediaHub: MediaHub;
   /** The Host's computer-use sessions, for the rows that show one. */
   readonly computerUse?: Pick<ComputerUseService, "sessionsForRunner"> &
     Partial<Pick<ComputerUseService, "deviceForSession">>;
@@ -709,7 +707,7 @@ export async function createHostServer(
   app.addHook("onClose", async () => stopFollowingSignIns());
   await app.register(websocket, {
     options: {
-      maxPayload: maxBrowserRelayFrameBytes,
+      maxPayload: maxWebSocketPayloadBytes,
       perMessageDeflate: false,
     },
     preClose: closeWebSocketsWithin(webSocketShutdownGraceMs, httpShutdownGraceMs, app.server),
@@ -745,8 +743,6 @@ export async function createHostServer(
       readonly passkeys: "native" | "notice" | undefined;
       readonly popups: boolean;
       readonly autofill: PersonFillVersion | undefined;
-      readonly video:
-        readonly import("@opensteer/protocol/browser").BrowserVideoCodec[] | undefined;
     }
   >();
   const realtimeSocketSessions = new WeakMap<object, AuthenticatedHostSession>();
@@ -3384,7 +3380,7 @@ export async function createHostServer(
         log: app.log,
         browserAttachPublicKeys: dependencies.browserAttachPublicKeys,
         browserRelay: dependencies.browserRelay,
-        ...(dependencies.mediaHub ? { mediaHub: dependencies.mediaHub } : {}),
+        mediaHub: dependencies.mediaHub,
         ...(dependencies.refuseLocalMainBrowserRelay ? { refuseLocalMainBrowserRelay: true } : {}),
         channels: dependencies.channels.service,
         computerApps: dependencies.computerApps,
@@ -3405,11 +3401,10 @@ export async function createHostServer(
       hub: dependencies.displayStreams,
       authenticator: dependencies.authenticator,
     });
-  if (dependencies.mediaHub)
-    registerMediaRoutes(app, {
-      hub: dependencies.mediaHub,
-      authenticator: dependencies.authenticator,
-    });
+  registerMediaRoutes(app, {
+    hub: dependencies.mediaHub,
+    authenticator: dependencies.authenticator,
+  });
 
   app.get(
     "/v1/realtime",
@@ -3477,7 +3472,6 @@ export async function createHostServer(
       basicInput?: string;
       surfaceState?: string;
       autofill?: string;
-      video?: string;
     };
   }>(
     "/v1/browser-sessions/:sessionId/connect",
@@ -3514,7 +3508,6 @@ export async function createHostServer(
                 : request.query.autofill === "1"
                   ? 1
                   : undefined,
-          video: request.query.video?.split(",").includes("h264") ? (["h264"] as const) : undefined,
         });
       },
       websocket: true,
@@ -3535,7 +3528,6 @@ export async function createHostServer(
           basicInput: admitted.basicInput,
           surfaceState: admitted.surfaceState,
           autofill: admitted.autofill,
-          video: admitted.video,
         },
         async () => {
           try {
@@ -3595,7 +3587,6 @@ export function advertisedCapabilities(
     | "passkeys"
     | "notificationPreviews"
     | "deviceDrivers"
-    | "mediaHub"
   >,
 ): readonly HostCapability[] {
   return [
@@ -3623,12 +3614,8 @@ export function advertisedCapabilities(
     "integration-app-finish-v1",
     "integration-app-return-port-v1",
     ...(dependencies.passkeys === true ? ["browser-passkeys-v1" as const] : []),
-    "browser-frame-window-v1",
-    "browser-raster-demand-v1",
     "browser-control-retarget-v1",
-    "browser-capture-region-v1",
     "browser-search-suggestions-v1",
-    ...(dependencies.mediaHub ? ["browser-media-v1" as const] : []),
     "tab-reopen-v1",
     "browser-profile-manage-v1",
     ...(dependencies.assets ? (["agent-images-v1"] as const) : []),
@@ -3643,6 +3630,10 @@ export function advertisedCapabilities(
   ];
 }
 
+/**
+ * A tab's control or Watch socket. Only a message the protocol does not allow ends it (4002); a
+ * refusal of a viewer's input is answered on the socket (`browser.error`), which stays open.
+ */
 function attachBrowserSocket(
   socket: WebSocket,
   browser: BrowserService,
@@ -3656,10 +3647,12 @@ function attachBrowserSocket(
     readonly basicInput: 1 | undefined;
     readonly surfaceState: 1 | undefined;
     readonly autofill: PersonFillVersion | undefined;
-    readonly video?: readonly import("@opensteer/protocol/browser").BrowserVideoCodec[] | undefined;
   },
   signedIn: () => Promise<boolean>,
 ): void {
+  // A half-open viewer is terminated by liveness, which closes it like any other end: the keys
+  // and buttons it held in the page are released (`HostedBrowserBroker`, every end of a control
+  // socket).
   installWebSocketLiveness(socket);
   // As on the realtime socket: an expired credential ends this connection and
   // the client reconnects with the one it holds now.
@@ -4053,7 +4046,7 @@ function attachRunnerAuxiliarySocket(options: {
     readonly publicKeyPem: string;
   }[];
   readonly browserRelay: RunnerBrowserHub;
-  readonly mediaHub?: MediaHub;
+  readonly mediaHub: MediaHub;
   readonly refuseLocalMainBrowserRelay?: boolean;
   readonly channels: ChannelService;
   readonly computerApps: ComputerAppHub;
@@ -4068,7 +4061,7 @@ function attachRunnerAuxiliarySocket(options: {
   installWebSocketLiveness(socket);
   const dispatch = runnerAuxiliaryModuleDispatch(options)[module];
   const { peer } = dispatch;
-  const inbox = new BoundedAsyncInbox<{ readonly frame: Buffer; readonly isBinary: boolean }>({
+  const inbox = new BoundedAsyncInbox<Buffer>({
     maxBytes: dispatch.maxQueuedBytes,
     maxItems: 64,
   });
@@ -4105,14 +4098,12 @@ function attachRunnerAuxiliarySocket(options: {
   challengeTimeout.unref();
   socket.on("message", (raw, isBinary) => {
     try {
-      if (!stream && isBinary) {
-        throw badMessage("Binary frames are forbidden before authentication");
-      }
+      if (isBinary) throw badMessage("Runner module streams carry no binary frames");
       const frame = rawDataBuffer(raw);
-      if (frame.byteLength > (isBinary ? dispatch.maxFrameBytes : maxWebSocketFrameBytes)) {
+      if (frame.byteLength > maxWebSocketFrameBytes) {
         throw badMessage("Runner module frame is too large");
       }
-      inbox.push({ bytes: frame.byteLength, value: { frame, isBinary } });
+      inbox.push({ bytes: frame.byteLength, value: frame });
     } catch (error) {
       inbox.close(error);
       outcome(false, "input-queue-exceeded");
@@ -4134,15 +4125,7 @@ function attachRunnerAuxiliarySocket(options: {
   void (async () => {
     await dispatch.send(challenge);
     for await (const item of inbox) {
-      if (item.isBinary) {
-        if (!stream || !dispatch.allowsBinary) {
-          throw badMessage("This Runner module stream carries no binary frames");
-        }
-        options.runners.assertAuxiliaryFence(peer, dispatch.binaryFence(item.frame));
-        await dispatch.onBinary(item.frame);
-        continue;
-      }
-      const parsed = parseFrame(item.frame);
+      const parsed = parseFrame(item);
       if (!stream) {
         const proof = RunnerAuxiliaryAuthenticateSchema.parse(parsed);
         const claims = await options.authenticator
@@ -4254,12 +4237,10 @@ type RunnerAuxiliaryHandshakeMessage = Extract<
  * One module's half of an auxiliary stream.
  *
  * Authentication, fencing, heartbeats and lease renewal are identical for every
- * module and stay in the handler above; this says only what differs — how large
- * a frame may be, whether binary frames mean anything, and who owns the stream
- * once it is admitted.
+ * module and stay in the handler above; this says only what differs — how much
+ * may wait in its queue, and who owns the stream once it is admitted.
  */
-interface RunnerAuxiliaryModuleDispatchBase<Message extends RunnerAuxiliaryModuleFrame> {
-  readonly maxFrameBytes: number;
+interface RunnerAuxiliaryModuleDispatch<Message extends RunnerAuxiliaryModuleFrame> {
   readonly maxQueuedBytes: number;
   readonly peer: RunnerAuxiliaryPeer;
   /** What this module adds to its welcome and to every lease renewal. */
@@ -4274,15 +4255,6 @@ interface RunnerAuxiliaryModuleDispatchBase<Message extends RunnerAuxiliaryModul
   send(message: RunnerAuxiliaryHandshakeMessage): Promise<void>;
 }
 
-type RunnerAuxiliaryModuleDispatch<Message extends RunnerAuxiliaryModuleFrame> =
-  | (RunnerAuxiliaryModuleDispatchBase<Message> & { readonly allowsBinary: false })
-  | (RunnerAuxiliaryModuleDispatchBase<Message> & {
-      readonly allowsBinary: true;
-      /** Reads only the fence of a binary frame, so a stale one never reaches the owner. */
-      binaryFence(frame: Buffer): RunnerAuxiliaryFrameFence;
-      onBinary(frame: Buffer): Promise<void>;
-    });
-
 function runnerAuxiliaryModuleDispatch(options: {
   readonly authenticator: RunnerAuthenticator;
   readonly browserAttachPublicKeys: readonly {
@@ -4290,7 +4262,7 @@ function runnerAuxiliaryModuleDispatch(options: {
     readonly publicKeyPem: string;
   }[];
   readonly browserRelay: RunnerBrowserHub;
-  readonly mediaHub?: MediaHub;
+  readonly mediaHub: MediaHub;
   readonly refuseLocalMainBrowserRelay?: boolean;
   readonly channels: ChannelService;
   readonly computerApps: ComputerAppHub;
@@ -4312,7 +4284,6 @@ function runnerAuxiliaryModuleDispatch(options: {
   const shellPeer = shellControlPeer(socket, `runner-shell-peer:${randomUUID()}`);
   let browserRunnerId: RunnerId | undefined;
   const issueBrowserMediaTicket = (stream: RunnerAuxiliaryStream) => {
-    if (!options.mediaHub || stream.identity.modules.browser?.mediaPlane !== 1) return;
     const { ticket } = options.authenticator.issueMediaUplinkTicket(stream.fence);
     void browserPeer
       .send({
@@ -4325,22 +4296,18 @@ function runnerAuxiliaryModuleDispatch(options: {
   let browserAuxStreamId: string | undefined;
   return {
     browser: {
-      allowsBinary: true,
-      binaryFence: (frame) => decodeBrowserRelayFrameForFence(frame),
       leaseFields: () => ({ browserAttachPublicKeys: [...options.browserAttachPublicKeys] }),
-      maxFrameBytes: maxBrowserRelayFrameBytes,
-      maxQueuedBytes: maxBrowserRelayQueuedBytes,
+      maxQueuedBytes: 4 * maxWebSocketFrameBytes,
       onAttach: (stream) => {
         browserRunnerId = stream.identity.runnerId;
         browserAuxStreamId = stream.fence.auxiliaryStreamId;
-        options.mediaHub?.notifyProducerAttached(browserRunnerId, browserAuxStreamId);
+        options.mediaHub.notifyProducerAttached(browserRunnerId, browserAuxStreamId);
         options.browserRelay.attach(browserPeer, stream);
       },
-      onBinary: (frame) => options.browserRelay.handleBinary(browserPeer, frame),
       onDetach: (reason) => {
         options.browserRelay.detach(browserPeer, reason);
         if (browserRunnerId) {
-          options.mediaHub?.notifyProducerLost(browserRunnerId, reason, browserAuxStreamId);
+          options.mediaHub.notifyProducerLost(browserRunnerId, reason, browserAuxStreamId);
         }
       },
       onMessage: (stream, message: BrowserRelayEvent) => {
@@ -4359,8 +4326,6 @@ function runnerAuxiliaryModuleDispatch(options: {
       send: (message) => browserPeer.send(message),
     },
     integrations: {
-      allowsBinary: false,
-      maxFrameBytes: computerAppMaxFrameBytes,
       maxQueuedBytes: 4 * computerAppMaxFrameBytes,
       onAttach: (stream) => options.computerApps.attach(integrationsPeer, stream),
       onDetach: (reason) => options.computerApps.detach(integrationsPeer, reason),
@@ -4372,8 +4337,6 @@ function runnerAuxiliaryModuleDispatch(options: {
       send: (message) => integrationsPeer.send(message),
     },
     messaging: {
-      allowsBinary: false,
-      maxFrameBytes: maxWebSocketFrameBytes,
       maxQueuedBytes: 4 * maxWebSocketFrameBytes,
       onAttach: (stream) => options.messagingRelay.attach(messagingPeer, stream),
       onDetach: (reason) => options.messagingRelay.detach(messagingPeer, reason),
@@ -4398,8 +4361,6 @@ function runnerAuxiliaryModuleDispatch(options: {
       send: (message) => messagingPeer.send(message),
     },
     shell: {
-      allowsBinary: false,
-      maxFrameBytes: maxWebSocketFrameBytes,
       maxQueuedBytes: 4 * maxWebSocketFrameBytes,
       onAttach: (stream) => options.shellControl.attach(shellPeer, stream),
       onDetach: (reason) => options.shellControl.detach(shellPeer, reason),
@@ -4411,17 +4372,6 @@ function runnerAuxiliaryModuleDispatch(options: {
       send: (message) => shellPeer.send(message),
     },
   };
-}
-
-/** Reads only the fence out of a binary relay frame, so a stale one is refused
- * before its payload reaches the relay. */
-function decodeBrowserRelayFrameForFence(frame: Buffer): RunnerAuxiliaryFrameFence {
-  try {
-    return browserRelayFrameFence(decodeBrowserRelayFrame(frame).header);
-  } catch (error) {
-    if (error instanceof BrowserRelayFrameError) throw badMessage(error.message);
-    throw error;
-  }
 }
 
 async function respondToRuntimeRequest(

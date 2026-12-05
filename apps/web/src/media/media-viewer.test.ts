@@ -2,12 +2,23 @@ import {
   MediaCodec,
   MediaFrameFlags,
   MediaPosterMime,
+  MediaRecordType,
+  decodeMediaRecord,
+  encodeControlRecord,
+  encodeFrameRecord,
+  encodePosterRecord,
   type MediaConfigBody,
   type MediaFrameHeader,
+  type MediaRecord,
 } from "@opensteer/media";
 import { BrowserSurfaceIdSchema } from "@opensteer/core";
 import type { HostClient } from "@opensteer/client/host";
-import type { MediaSubscriptionHandle } from "@opensteer/client/media";
+import {
+  MediaLinkClient,
+  type BinaryMediaTransportCallbacks,
+  type MediaSubscriptionCallbacks,
+  type MediaSubscriptionHandle,
+} from "@opensteer/client/media";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mediaSnapshotToFrameView } from "./browser-frame-layout.js";
 import { WebMediaViewerClient } from "./media-viewer-client.js";
@@ -24,33 +35,102 @@ function makeFakeCanvas() {
   return { canvas: canvas as unknown as OffscreenCanvas, drawImage };
 }
 
-function makeFakeHandle() {
-  const acks: Array<{ epoch: number; sequence: number }> = [];
-  const keyReqs: number[] = [];
-  const resizes: number[] = [];
-  let unsubscribed = false;
-  let clearedHaveCount = 0;
+/** A stand-in subscription: records what the decoder tells the link. */
+function makeFakeLink() {
+  const decoded: Array<{ epoch: number; sequence: number }> = [];
+  let keyRequests = 0;
+  let callbacks: MediaSubscriptionCallbacks | null = null;
   const handle: MediaSubscriptionHandle = {
     requestId: "sub_1",
     stream: 1,
-    sendAck: (epoch, sequence) => acks.push({ epoch, sequence }),
-    requestKeyframe: (epoch) => keyReqs.push(epoch),
-    setMaxLongSide: (n) => resizes.push(n),
-    clearHave: () => {
-      clearedHaveCount += 1;
+    decoded: (header) => decoded.push({ epoch: header.epoch, sequence: header.sequence }),
+    requestKeyframe: () => {
+      keyRequests += 1;
     },
-    unsubscribe: () => {
-      unsubscribed = true;
-    },
+    setViewLongSide: () => undefined,
+    unsubscribe: () => undefined,
   };
   return {
-    handle,
-    acks,
-    keyReqs,
-    resizes,
-    clearedHaveCount: () => clearedHaveCount,
-    isUnsubscribed: () => unsubscribed,
+    subscribe: (next: MediaSubscriptionCallbacks) => {
+      callbacks = next;
+      return handle;
+    },
+    get callbacks() {
+      return callbacks!;
+    },
+    decoded,
+    keyRequests: () => keyRequests,
   };
+}
+
+type FakeDecoder = {
+  state: string;
+  decoded: Array<{ type: string; timestamp: number }>;
+  output: (frame: unknown) => void;
+  error: (err: unknown) => void;
+};
+
+/** Stubs WebCodecs; returns every VideoDecoder created and a rAF queue to run by hand. */
+function stubWebCodecs() {
+  const rafQueue: Array<() => void> = [];
+  vi.stubGlobal("requestAnimationFrame", (cb: () => void) => {
+    rafQueue.push(cb);
+    return rafQueue.length;
+  });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  const decoders: FakeDecoder[] = [];
+  class FakeEncodedVideoChunk {
+    readonly type: string;
+    readonly timestamp: number;
+    constructor(init: { type: string; timestamp: number }) {
+      this.type = init.type;
+      this.timestamp = init.timestamp;
+    }
+  }
+  class FakeVideoDecoder {
+    state = "unconfigured";
+    readonly decoded: Array<{ type: string; timestamp: number }> = [];
+    readonly output: (frame: unknown) => void;
+    readonly error: (err: unknown) => void;
+    constructor(init: { output: (frame: unknown) => void; error: (err: unknown) => void }) {
+      this.output = init.output;
+      this.error = init.error;
+      decoders.push(this);
+    }
+    configure() {
+      this.state = "configured";
+    }
+    decode(chunk: FakeEncodedVideoChunk) {
+      this.decoded.push({ type: chunk.type, timestamp: chunk.timestamp });
+    }
+    close() {
+      this.state = "closed";
+    }
+  }
+  vi.stubGlobal("EncodedVideoChunk", FakeEncodedVideoChunk);
+  vi.stubGlobal("VideoDecoder", FakeVideoDecoder);
+  const videoFrame = (timestamp: number) => ({
+    timestamp,
+    displayWidth: 2560,
+    displayHeight: 1600,
+    codedWidth: 2560,
+    codedHeight: 1600,
+    close: vi.fn(),
+  });
+  return { rafQueue, decoders, videoFrame };
+}
+
+function stubImageBitmaps() {
+  const closed: number[] = [];
+  let next = 1;
+  vi.stubGlobal(
+    "createImageBitmap",
+    vi.fn(async () => {
+      const id = next++;
+      return { width: 640, height: 400, close: () => closed.push(id) };
+    }),
+  );
+  return closed;
 }
 
 function h264Header(seq: number, key: boolean, epoch = 1): MediaFrameHeader {
@@ -80,250 +160,139 @@ const sampleConfig: MediaConfigBody = {
   crop: { x: 0, y: 0, width: 1280, height: 800 },
 };
 
+const posterHeader = {
+  stream: 1,
+  epoch: 1,
+  width: 640,
+  height: 400,
+  mime: MediaPosterMime.JPEG,
+  payloadLength: 4,
+};
+const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
 describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () => {
-  it("ACKs on VideoDecoder dequeue, suppresses REPLAY_THROUGH catch-up frames, and coalesces to 1 rAF paint", () => {
-    const rafQueue: Array<() => void> = [];
-    vi.stubGlobal("requestAnimationFrame", (cb: () => void) => {
-      rafQueue.push(cb);
-      return rafQueue.length;
-    });
-    vi.stubGlobal("cancelAnimationFrame", vi.fn());
-
-    type MockDecoderInstance = {
-      state: string;
-      ondequeue: (() => void) | null;
-      configured: unknown[];
-      decoded: Array<{ type: string; timestamp: number }>;
-      output: (frame: unknown) => void;
-      error: (err: unknown) => void;
-    };
-    const decoders: MockDecoderInstance[] = [];
-
-    class FakeEncodedVideoChunk {
-      readonly type: string;
-      readonly timestamp: number;
-      readonly data: BufferSource;
-      constructor(init: { type: string; timestamp: number; data: BufferSource }) {
-        this.type = init.type;
-        this.timestamp = init.timestamp;
-        this.data = init.data;
-      }
-    }
-    class FakeVideoDecoder {
-      state = "unconfigured";
-      decodeQueueSize = 0;
-      ondequeue: (() => void) | null = null;
-      readonly configured: unknown[] = [];
-      readonly decoded: Array<{ type: string; timestamp: number }> = [];
-      readonly output: (frame: unknown) => void;
-      readonly error: (err: unknown) => void;
-      constructor(init: { output: (frame: unknown) => void; error: (err: unknown) => void }) {
-        this.output = init.output;
-        this.error = init.error;
-        decoders.push(this);
-      }
-      configure(cfg: unknown) {
-        this.configured.push(cfg);
-        this.state = "configured";
-      }
-      decode(chunk: FakeEncodedVideoChunk) {
-        this.decoded.push({ type: chunk.type, timestamp: chunk.timestamp });
-        // Immediate dequeue simulates hardware input queue consumption before output!
-        this.decodeQueueSize = 0;
-        this.ondequeue?.();
-      }
-      close() {
-        this.state = "closed";
-      }
-    }
-
-    vi.stubGlobal("EncodedVideoChunk", FakeEncodedVideoChunk);
-    vi.stubGlobal("VideoDecoder", FakeVideoDecoder);
-
+  it("ACKs at decoder output, never before, and paints only the newest frame per animation frame", () => {
+    const { rafQueue, decoders, videoFrame } = stubWebCodecs();
     const { canvas, drawImage } = makeFakeCanvas();
-    const { handle, acks, keyReqs } = makeFakeHandle();
+    const link = makeFakeLink();
     const snapshots: ViewerSurfaceSnapshot[] = [];
+    const decoder = new StreamCanvasDecoder(
+      "s1",
+      canvas,
+      (snap) => snapshots.push(snap),
+      link.subscribe,
+      1280,
+    );
+    link.callbacks.onConfig!(sampleConfig);
 
-    const decoder = new StreamCanvasDecoder("s1", canvas, (snap) => snapshots.push(snap));
-    decoder.bind(handle);
-    decoder.onConfig(sampleConfig);
-    decoder.onStatus("live");
-    decoder.onReplayThrough({ epoch: 1, sequence: 2 });
-
-    // Pre-key delta is skipped, immediately ACKed, AND triggers a rate-limited KEYREQ (P0-2).
+    // Without a reference picture a delta is skipped (not acknowledged) and a keyframe is asked for.
     decoder.onFrame(h264Header(0, false), new Uint8Array([0, 0, 0, 1, 0x41]));
-    expect(acks).toEqual([{ epoch: 1, sequence: 0 }]);
-    expect(keyReqs).toEqual([1]);
+    expect(link.keyRequests()).toBe(1);
+    expect(decoders).toHaveLength(0);
 
-    // Feed IDR seq=1, delta seq=2 (replay target), delta seq=3 (newest live).
     decoder.onFrame(h264Header(1, true), new Uint8Array([0, 0, 0, 1, 0x65]));
     decoder.onFrame(h264Header(2, false), new Uint8Array([0, 0, 0, 1, 0x41]));
     decoder.onFrame(h264Header(3, false), new Uint8Array([0, 0, 0, 1, 0x41]));
+    expect(decoders[0]!.decoded.map((c) => c.type)).toEqual(["key", "delta", "delta"]);
+    expect(link.decoded).toEqual([]);
 
-    // All three chunks were ACKed immediately on dequeue BEFORE any output or rAF!
-    expect(acks).toEqual([
-      { epoch: 1, sequence: 0 },
-      { epoch: 1, sequence: 1 },
-      { epoch: 1, sequence: 2 },
-      { epoch: 1, sequence: 3 },
-    ]);
-    expect(drawImage).not.toHaveBeenCalled();
-
-    const mockDec = decoders[0]!;
-    const makeFrame = (ts: number) => ({
-      timestamp: ts,
-      displayWidth: 2560,
-      displayHeight: 1600,
-      codedWidth: 2560,
-      codedHeight: 1600,
-      close: vi.fn(),
-    });
-
-    // seq=1 is below replayThrough=2 -> suppressed (closed immediately, never painted!).
-    const f1 = makeFrame(1);
-    mockDec.output(f1);
+    const f1 = videoFrame(1);
+    const f2 = videoFrame(2);
+    const f3 = videoFrame(3);
+    decoders[0]!.output(f1);
+    expect(link.decoded).toEqual([{ epoch: 1, sequence: 1 }]);
+    decoders[0]!.output(f2);
+    decoders[0]!.output(f3);
+    expect(link.decoded.map((d) => d.sequence)).toEqual([1, 2, 3]);
     expect(f1.close).toHaveBeenCalledOnce();
-    expect(rafQueue).toHaveLength(0);
-
-    // seq=2 hits replayThrough=2 -> scheduled for paint; seq=3 arrives before rAF -> coalesces!
-    const f2 = makeFrame(2);
-    const f3 = makeFrame(3);
-    mockDec.output(f2);
-    mockDec.output(f3);
-    expect(f2.close).toHaveBeenCalledOnce(); // Superseded frame closed immediately, zero leak!
-    expect(f3.close).not.toHaveBeenCalled();
+    expect(f2.close).toHaveBeenCalledOnce();
+    expect(drawImage).not.toHaveBeenCalled();
     expect(rafQueue).toHaveLength(1);
 
-    // Run rAF: only newest frame f3 is painted and then closed.
     rafQueue[0]!();
     expect(drawImage).toHaveBeenCalledExactlyOnceWith(f3, 0, 0, 2560, 1600);
     expect(f3.close).toHaveBeenCalledOnce();
-
-    const latest = snapshots.at(-1)!;
-    expect(latest.hasLiveFrame).toBe(true);
-    expect(latest.stale).toBe(false);
-    expect(latest.displayedEpoch).toBe(1);
-    expect(latest.displayedGeometryRevision).toBe(7);
-
-    // Pause transitions to stale=true while keeping hasLiveFrame=true; new frame clears stale!
-    decoder.onStatus("paused");
-    expect(snapshots.at(-1)!.stale).toBe(true);
-    expect(snapshots.at(-1)!.hasLiveFrame).toBe(true);
-
-    decoder.onStatus("live");
-    decoder.onFrame(h264Header(4, true), new Uint8Array([0, 0, 0, 1, 0x65]));
-    const f4 = makeFrame(4);
-    mockDec.output(f4);
-    rafQueue[1]!();
-    expect(snapshots.at(-1)!.stale).toBe(false);
-
+    expect(snapshots.at(-1)).toMatchObject({
+      picture: "frame",
+      displayedEpoch: 1,
+      displayedGeometryRevision: 7,
+    });
     decoder.dispose();
   });
 
-  it("decodes JPEG frames & posters and ignores late posters after a live frame", async () => {
-    const closedBitmaps: number[] = [];
-    let nextBitmapId = 1;
-    vi.stubGlobal(
-      "createImageBitmap",
-      vi.fn(async () => {
-        const id = nextBitmapId++;
-        return {
-          width: 640,
-          height: 400,
-          close: () => closedBitmaps.push(id),
-        };
-      }),
-    );
+  it("recovers from a decoder error by asking for a keyframe and waiting for it", () => {
+    const { decoders, videoFrame } = stubWebCodecs();
+    const { canvas } = makeFakeCanvas();
+    const link = makeFakeLink();
+    const decoder = new StreamCanvasDecoder("s3", canvas, () => undefined, link.subscribe, 1280);
 
+    decoder.onFrame(h264Header(1, true), new Uint8Array([0, 0, 0, 1, 0x65]));
+    decoder.onFrame(h264Header(2, false), new Uint8Array([0, 0, 0, 1, 0x41]));
+    decoders[0]!.error(new Error("decode-boom"));
+    expect(link.keyRequests()).toBe(1);
+    expect(decoders[0]!.state).toBe("closed");
+    // Output of the dead decoder acknowledges nothing.
+    decoders[0]!.output(videoFrame(2));
+    expect(link.decoded).toEqual([]);
+
+    decoder.onFrame(h264Header(3, false), new Uint8Array([0, 0, 0, 1, 0x41]));
+    expect(decoders).toHaveLength(1);
+    decoder.onFrame(h264Header(4, true), new Uint8Array([0, 0, 0, 1, 0x65]));
+    expect(decoders).toHaveLength(2);
+    decoders[1]!.output(videoFrame(decoders[1]!.decoded.at(-1)!.timestamp));
+    expect(link.decoded).toEqual([{ epoch: 1, sequence: 4 }]);
+    decoder.dispose();
+  });
+
+  it("draws posters until a frame decodes and never over a decoded frame", async () => {
+    const closedBitmaps = stubImageBitmaps();
     const { canvas, drawImage } = makeFakeCanvas();
-    const { handle, acks } = makeFakeHandle();
+    const link = makeFakeLink();
     const snapshots: ViewerSurfaceSnapshot[] = [];
-    const decoder = new StreamCanvasDecoder("s2", canvas, (snap) => snapshots.push(snap));
-    decoder.bind(handle);
-    decoder.onConfig({ ...sampleConfig, codec: MediaCodec.JPEG });
-
-    // Poster before live frame draws cleanly.
-    decoder.onPoster(
-      {
-        stream: 1,
-        epoch: 1,
-        width: 640,
-        height: 400,
-        mime: MediaPosterMime.JPEG,
-        payloadLength: 4,
-      },
-      new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+    const decoder = new StreamCanvasDecoder(
+      "s2",
+      canvas,
+      (snap) => snapshots.push(snap),
+      link.subscribe,
+      1280,
     );
-    await vi.waitFor(() => expect(drawImage).toHaveBeenCalledTimes(1));
+    link.callbacks.onConfig!({ ...sampleConfig, codec: MediaCodec.JPEG });
 
-    // Live JPEG frame ACKs, draws, and marks hasLiveFrame=true.
+    decoder.onPoster(posterHeader, jpegBytes);
+    await vi.waitFor(() => expect(snapshots.at(-1)?.picture).toBe("poster"));
+    expect(drawImage).toHaveBeenCalledTimes(1);
+
     decoder.onFrame(
-      {
-        stream: 1,
-        epoch: 1,
-        sequence: 1,
-        keySequence: 1,
-        codec: MediaCodec.JPEG,
-        flags: MediaFrameFlags.KEY,
-        width: 1280,
-        height: 800,
-        payloadLength: 4,
-        ptsMicros: 1000,
-      },
-      new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+      { ...h264Header(1, true), codec: MediaCodec.JPEG, payloadLength: 4 },
+      jpegBytes,
     );
-    await vi.waitFor(() => expect(acks).toEqual([{ epoch: 1, sequence: 1 }]));
+    await vi.waitFor(() => expect(link.decoded).toEqual([{ epoch: 1, sequence: 1 }]));
     expect(drawImage).toHaveBeenCalledTimes(2);
-    expect(snapshots.at(-1)?.hasLiveFrame).toBe(true);
+    expect(snapshots.at(-1)?.picture).toBe("frame");
 
-    // Late poster after live frame is ignored (never overwrites live pixels).
-    decoder.onPoster(
-      {
-        stream: 1,
-        epoch: 1,
-        width: 640,
-        height: 400,
-        mime: MediaPosterMime.JPEG,
-        payloadLength: 4,
-      },
-      new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
-    );
+    decoder.onPoster(posterHeader, jpegBytes);
     await Promise.resolve();
     expect(drawImage).toHaveBeenCalledTimes(2);
     expect(closedBitmaps).toEqual([1, 2]);
     decoder.dispose();
   });
 
-  it("synthesizes accurate input/geometry BrowserFrameView from ViewerSurfaceSnapshot", () => {
+  it("maps a snapshot to the geometry pointer input aims at, only once a frame is shown", () => {
     const surfaceId = BrowserSurfaceIdSchema.parse("srf_00000000-0000-4000-8000-000000000001");
-    expect(
-      mediaSnapshotToFrameView(surfaceId, {
-        key: "s1",
-        status: "connecting",
-        config: sampleConfig,
-        displayedEpoch: null,
-        displayedGeometryRevision: null,
-        hasLiveFrame: false,
-        stale: false,
-      }),
-    ).toBeNull();
-
-    const frame = mediaSnapshotToFrameView(surfaceId, {
+    const base = {
       key: "s1",
-      status: "live",
+      phase: "live",
+      stale: false,
       config: sampleConfig,
       displayedEpoch: 2,
       displayedGeometryRevision: 7,
-      hasLiveFrame: true,
-      stale: false,
-    });
-    expect(frame?.header).toEqual({
-      encoding: "h264",
-      frameId: 2,
+    } as const;
+    expect(mediaSnapshotToFrameView(surfaceId, { ...base, picture: "poster" })).toBeNull();
+    expect(mediaSnapshotToFrameView(surfaceId, { ...base, picture: "frame" })?.header).toEqual({
       geometryRevision: 7,
       rasterWidth: 2560,
       rasterHeight: 1600,
@@ -333,249 +302,237 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
       capture: { width: 1280, height: 800, revision: 3 },
     });
   });
+});
 
-  it("P0-11 & P0-12: coalesces ondequeue ACKs to decodeQueueSize and drains highest queued ACK on decoder error", () => {
-    const decoders: CoalescingVideoDecoder[] = [];
-    class CoalescingVideoDecoder {
-      state = "unconfigured";
-      decodeQueueSize = 0;
-      ondequeue: (() => void) | null = null;
-      readonly output: (frame: unknown) => void;
-      readonly error: (err: unknown) => void;
-      constructor(init: { output: (frame: unknown) => void; error: (err: unknown) => void }) {
-        this.output = init.output;
-        this.error = init.error;
-        decoders.push(this);
+/** A real `MediaLinkClient` over an in-memory socket, feeding one decoder as the worker does. */
+function workerSurface(stubs: ReturnType<typeof stubWebCodecs>) {
+  const sent: MediaRecord[] = [];
+  let transport: BinaryMediaTransportCallbacks | null = null;
+  const client = new MediaLinkClient(
+    (cb) => {
+      transport = cb;
+      return {
+        readyState: "open",
+        send: (record) => sent.push(decodeMediaRecord(record)),
+        close: () => undefined,
+      };
+    },
+    { maxLongSide: 4096 },
+  );
+  const snapshots: ViewerSurfaceSnapshot[] = [];
+  const { canvas } = makeFakeCanvas();
+  const decoder = new StreamCanvasDecoder(
+    "surface",
+    canvas,
+    (snap) => snapshots.push(snap),
+    (callbacks, viewLongSide) =>
+      client.subscribe({
+        sessionId: "bsn_1",
+        surfaceId: "tab_1",
+        mode: "control",
+        viewLongSide,
+        callbacks,
+      }),
+    1280,
+    false,
+  );
+  const deliver = (raw: Uint8Array) => transport!.onMessage(raw);
+  const requestId = () => {
+    const subscribe = sent.filter((r) => r.type === MediaRecordType.SUBSCRIBE).at(-1);
+    return subscribe?.type === MediaRecordType.SUBSCRIBE ? subscribe.body.requestId : "";
+  };
+  const record = {
+    open: () =>
+      encodeControlRecord({
+        type: MediaRecordType.OPEN,
+        stream: 7,
+        body: { requestId: requestId() },
+      }),
+    config: () =>
+      encodeControlRecord({
+        type: MediaRecordType.CONFIG,
+        stream: 7,
+        body: { ...sampleConfig, epoch: 1 },
+      }),
+    state: () =>
+      encodeControlRecord({
+        type: MediaRecordType.STATE,
+        stream: 7,
+        body: { state: "live", epoch: 1 },
+      }),
+    poster: () => encodePosterRecord({ ...posterHeader, stream: 7 }, jpegBytes),
+    keyframe: (sequence = 1) =>
+      encodeFrameRecord(
+        { ...h264Header(sequence, true), stream: 7 },
+        new Uint8Array([0, 0, 0, 1, 0x65]),
+      ),
+  };
+  const show = () => {
+    decoder.setVisible(true);
+    transport!.onOpen();
+  };
+  return {
+    client,
+    decoder,
+    sent,
+    snapshots,
+    deliver,
+    record,
+    show,
+    /** Runs the newest decoder's output for the last chunk it was given. */
+    output: () => {
+      const latest = stubs.decoders.at(-1)!;
+      latest.output(stubs.videoFrame(latest.decoded.at(-1)!.timestamp));
+    },
+  };
+}
+
+describe("a worker surface is stale until a frame of its subscription is decoded", () => {
+  const orders = [
+    ["config", "state", "poster", "keyframe"],
+    ["keyframe", "config", "state", "poster"],
+    ["poster", "keyframe", "state", "config"],
+    ["state", "poster", "config", "keyframe"],
+    ["keyframe", "poster", "config", "state"],
+  ] as const;
+  it.each(orders.map((order) => [order.join(" → "), order] as const))(
+    "%s",
+    async (_label, order) => {
+      stubImageBitmaps();
+      const stubs = stubWebCodecs();
+      const s = workerSurface(stubs);
+      s.show();
+      s.deliver(s.record.open());
+      for (const name of order) {
+        s.deliver(s.record[name]());
+        expect(s.snapshots.at(-1)?.stale).toBe(true);
       }
-      configure() {
-        this.state = "configured";
-      }
-      decode() {
-        this.decodeQueueSize += 1;
-      }
-      close() {
-        this.state = "closed";
-      }
-    }
-    class FakeChunk {
-      readonly init: { type: string; timestamp: number; data: BufferSource };
-      constructor(init: { type: string; timestamp: number; data: BufferSource }) {
-        this.init = init;
-      }
-    }
-
-    vi.stubGlobal("EncodedVideoChunk", FakeChunk);
-    vi.stubGlobal("VideoDecoder", CoalescingVideoDecoder);
-
-    const { canvas } = makeFakeCanvas();
-    const { handle, acks, keyReqs, clearedHaveCount } = makeFakeHandle();
-    const decoder = new StreamCanvasDecoder("s3", canvas, () => undefined);
-    decoder.bind(handle);
-    decoder.onConfig(sampleConfig);
-    decoder.onStatus("live");
-
-    // Enqueue 3 frames before any dequeue fires -> decodeQueueSize = 3.
-    decoder.onFrame(h264Header(1, true), new Uint8Array([0, 0, 0, 1, 0x65]));
-    decoder.onFrame(h264Header(2, false), new Uint8Array([0, 0, 0, 1, 0x41]));
-    decoder.onFrame(h264Header(3, false), new Uint8Array([0, 0, 0, 1, 0x41]));
-    expect(acks).toEqual([]);
-
-    const latestDecoder = decoders.at(-1)!;
-    // Coalesced dequeue drops queue size from 3 -> 1 -> sends ONE cumulative ACK for seq=2!
-    latestDecoder.decodeQueueSize = 1;
-    latestDecoder.ondequeue?.();
-    expect(acks).toEqual([{ epoch: 1, sequence: 2 }]);
-
-    // Decoder error with seq=3 still queued -> drains ACK(1, 3), clears have, requests keyframe!
-    latestDecoder.error(new Error("decode-boom"));
-    expect(acks).toEqual([
-      { epoch: 1, sequence: 2 },
-      { epoch: 1, sequence: 3 },
-    ]);
-    expect(clearedHaveCount()).toBeGreaterThan(0);
-    expect(keyReqs).toContain(sampleConfig.epoch);
-
-    decoder.dispose();
-  });
-
-  it("decodes frames from a re-created stream that restarts at the same wire epoch and sequence 1 after onStreamReset", () => {
-    let decodedCount = 0;
-    class CountingVideoDecoder {
-      state = "unconfigured";
-      decodeQueueSize = 0;
-      ondequeue: (() => void) | null = null;
-      readonly output: (frame: unknown) => void;
-      constructor(init: { output: (frame: unknown) => void }) {
-        this.output = init.output;
-      }
-      configure() {
-        this.state = "configured";
-      }
-      decode(chunk: { init: { timestamp: number } }) {
-        decodedCount += 1;
-        this.output({
-          timestamp: chunk.init.timestamp,
-          displayWidth: 1280,
-          displayHeight: 800,
-          close: () => undefined,
-        });
-      }
-      close() {
-        this.state = "closed";
-      }
-    }
-    class FakeChunk {
-      readonly init: { type: string; timestamp: number; data: BufferSource };
-      constructor(init: { type: string; timestamp: number; data: BufferSource }) {
-        this.init = init;
-      }
-    }
-
-    vi.stubGlobal("EncodedVideoChunk", FakeChunk);
-    vi.stubGlobal("VideoDecoder", CountingVideoDecoder);
-
-    const { canvas } = makeFakeCanvas();
-    const { handle } = makeFakeHandle();
-    const decoder = new StreamCanvasDecoder("s4", canvas, () => undefined);
-    decoder.bind(handle);
-
-    // Stream A decodes 500 frames at epoch 0x00010001.
-    const restartedConfig = { ...sampleConfig, epoch: 0x00010001 };
-    decoder.onConfig(restartedConfig);
-    decoder.onStatus("live");
-    for (let seq = 1; seq <= 500; seq += 1) {
-      decoder.onFrame(
-        { ...h264Header(seq, seq === 1), epoch: 0x00010001 },
-        new Uint8Array([0, 0, 0, 1, seq === 1 ? 0x65 : 0x41]),
+      // The poster drawing never counts either.
+      await vi.waitFor(() =>
+        expect(s.snapshots.some((snap) => snap.picture === "poster")).toBe(true),
       );
-    }
-    expect(decodedCount).toBe(500);
+      expect(s.snapshots.at(-1)?.stale).toBe(true);
+      s.output();
+      expect(s.snapshots.at(-1)).toMatchObject({ phase: "live", stale: false });
+      expect(s.sent.filter((r) => r.type === MediaRecordType.ACK)).toEqual([
+        { type: MediaRecordType.ACK, stream: 7, epoch: 1, sequence: 1 },
+      ]);
+      s.decoder.dispose();
+    },
+  );
+});
 
-    // Host stream closes/restarts with a fresh TabStream beginning again at epoch 0x00010001, seq 1..60.
-    decoder.onStreamReset();
-    decoder.onStatus("connecting", "producer-lost");
-    decoder.onConfig(restartedConfig);
-    decoder.onStatus("live");
-    for (let seq = 1; seq <= 60; seq += 1) {
-      decoder.onFrame(
-        { ...h264Header(seq, seq === 1), epoch: 0x00010001 },
-        new Uint8Array([0, 0, 0, 1, seq === 1 ? 0x65 : 0x41]),
-      );
-    }
-    expect(decodedCount).toBe(560);
+describe("a hidden worker surface", () => {
+  it("unsubscribes, keeps its last picture marked stale, and subscribes again when shown", () => {
+    const stubs = stubWebCodecs();
+    const s = workerSurface(stubs);
+    // Attached hidden: nothing is subscribed until it is on screen.
+    expect(s.sent).toEqual([]);
+    s.show();
+    s.deliver(s.record.open());
+    s.deliver(s.record.keyframe());
+    s.output();
+    stubs.rafQueue.at(-1)!();
+    expect(s.snapshots.at(-1)).toMatchObject({ stale: false, picture: "frame" });
 
-    decoder.dispose();
+    s.decoder.setVisible(false);
+    expect(s.sent.at(-1)?.type).toBe(MediaRecordType.UNSUBSCRIBE);
+    expect(s.snapshots.at(-1)).toMatchObject({
+      phase: "connecting",
+      stale: true,
+      picture: "frame",
+    });
+    expect(stubs.decoders[0]!.state).toBe("closed");
+
+    s.decoder.setVisible(true);
+    expect(s.sent.at(-1)).toMatchObject({
+      type: MediaRecordType.SUBSCRIBE,
+      body: { maxLongSide: 4096, viewLongSide: 1280 },
+    });
+    s.deliver(s.record.open());
+    s.deliver(s.record.keyframe(2));
+    s.output();
+    expect(s.snapshots.at(-1)).toMatchObject({ stale: false });
+    s.decoder.dispose();
+  });
+});
+
+describe("a browser that cannot decode the stream", () => {
+  it("says so when no H.264 profile configures, and asks for no more pictures", () => {
+    const stubs = stubWebCodecs();
+    const tried: string[] = [];
+    vi.stubGlobal(
+      "VideoDecoder",
+      class {
+        state = "unconfigured";
+        configure(config: VideoDecoderConfig) {
+          tried.push(`${config.codec}/${config.hardwareAcceleration}`);
+          throw new TypeError("Unsupported codec");
+        }
+        close() {
+          this.state = "closed";
+        }
+      },
+    );
+    const s = workerSurface(stubs);
+    s.show();
+    s.deliver(s.record.open());
+    s.deliver(s.record.keyframe());
+    expect(tried).toHaveLength(3);
+    expect(s.snapshots.at(-1)).toMatchObject({
+      phase: "failed",
+      reason: "decoder-unsupported",
+      stale: true,
+    });
+    expect(s.sent.at(-1)?.type).toBe(MediaRecordType.UNSUBSCRIBE);
+    // Showing it again cannot help, so it subscribes nothing.
+    const sent = s.sent.length;
+    s.decoder.setVisible(false);
+    s.decoder.setVisible(true);
+    expect(s.sent).toHaveLength(sent);
+    s.decoder.dispose();
   });
 
-  it("P1-4 & P2-5: uses monotonic per-decoder timestamps across epoch resets and clears replayThrough on recovery", () => {
-    const rafQueue: Array<() => void> = [];
-    vi.stubGlobal("requestAnimationFrame", (cb: () => void) => {
-      rafQueue.push(cb);
-      return rafQueue.length;
-    });
-    vi.stubGlobal("cancelAnimationFrame", vi.fn());
-
-    const decoders: Array<{
-      decoded: Array<{ type: string; timestamp: number }>;
-      output: (frame: unknown) => void;
-      error: (err: unknown) => void;
-    }> = [];
-    class FakeChunk {
-      readonly type: string;
-      readonly timestamp: number;
-      constructor(init: { type: string; timestamp: number; data: BufferSource }) {
-        this.type = init.type;
-        this.timestamp = init.timestamp;
-      }
-    }
-    class QueuingDecoder {
-      state = "unconfigured";
-      decodeQueueSize = 0;
-      ondequeue: (() => void) | null = null;
-      readonly decoded: Array<{ type: string; timestamp: number }> = [];
-      readonly output: (frame: unknown) => void;
-      readonly error: (err: unknown) => void;
-      constructor(init: { output: (frame: unknown) => void; error: (err: unknown) => void }) {
-        this.output = init.output;
-        this.error = init.error;
-        decoders.push(this);
-      }
-      configure() {
-        this.state = "configured";
-      }
-      decode(chunk: FakeChunk) {
-        this.decoded.push({ type: chunk.type, timestamp: chunk.timestamp });
-        this.decodeQueueSize = 0;
-        this.ondequeue?.();
-      }
-      close() {
-        this.state = "closed";
-      }
-    }
-    vi.stubGlobal("EncodedVideoChunk", FakeChunk);
-    vi.stubGlobal("VideoDecoder", QueuingDecoder);
-
-    const { canvas } = makeFakeCanvas();
-    const { handle } = makeFakeHandle();
-    const snapshots: ViewerSurfaceSnapshot[] = [];
-    const decoder = new StreamCanvasDecoder("s5", canvas, (snap) => snapshots.push(snap));
-    decoder.bind(handle);
-
-    // Frame 1 at epoch=1, seq=1 stays in-flight while epoch advances to epoch=2, seq=1.
-    const cfg1 = { ...sampleConfig, epoch: 1, geometryRevision: 7 };
-    const cfg2 = { ...sampleConfig, epoch: 2, geometryRevision: 9 };
-    decoder.onConfig(cfg1);
-    decoder.onStatus("live");
-    decoder.onFrame(h264Header(1, true, 1), new Uint8Array([0, 0, 0, 1, 0x65]));
-
-    decoder.onConfig(cfg2);
-    decoder.onFrame(h264Header(1, true, 2), new Uint8Array([0, 0, 0, 1, 0x65]));
-
-    const dec1 = decoders[0]!;
-    // Both chunks received distinct monotonic timestamps (1 and 2) despite both having sequence=1.
-    expect(dec1.decoded.map((c) => c.timestamp)).toEqual([1, 2]);
-
-    // Emitting output 1 then output 2 correlates each frame to its exact epoch & geometryRevision!
-    dec1.output({
-      timestamp: dec1.decoded[0]!.timestamp,
-      displayWidth: 1280,
-      displayHeight: 800,
-      close: vi.fn(),
-    });
-    rafQueue.shift()!();
-    expect(snapshots.at(-1)?.displayedEpoch).toBe(1);
-    expect(snapshots.at(-1)?.displayedGeometryRevision).toBe(7);
-
-    dec1.output({
-      timestamp: dec1.decoded[1]!.timestamp,
-      displayWidth: 1280,
-      displayHeight: 800,
-      close: vi.fn(),
-    });
-    rafQueue.shift()!();
-    expect(snapshots.at(-1)?.displayedEpoch).toBe(2);
-    expect(snapshots.at(-1)?.displayedGeometryRevision).toBe(9);
-
-    // P2-5: active replayThrough is cleared when #recoverDecoder runs so post-recovery frames paint!
-    decoder.onReplayThrough({ epoch: 2, sequence: 10 });
-    dec1.error(new Error("decode-error"));
-    decoder.onFrame(h264Header(2, true, 2), new Uint8Array([0, 0, 0, 1, 0x65]));
-    const dec2 = decoders[1]!;
-    const recoveredFrame = {
-      timestamp: dec2.decoded[0]!.timestamp,
-      displayWidth: 1280,
-      displayHeight: 800,
-      close: vi.fn(),
-    };
-    dec2.output(recoveredFrame);
-    expect(rafQueue).toHaveLength(1);
-    rafQueue.shift()!();
-    expect(recoveredFrame.close).toHaveBeenCalledOnce();
-
-    decoder.dispose();
+  it("says so without WebCodecs at all", () => {
+    const stubs = stubWebCodecs();
+    vi.stubGlobal("VideoDecoder", undefined);
+    const s = workerSurface(stubs);
+    s.show();
+    s.deliver(s.record.open());
+    s.deliver(s.record.keyframe());
+    expect(s.snapshots.at(-1)).toMatchObject({ phase: "failed", reason: "decoder-unsupported" });
+    s.decoder.dispose();
   });
 
-  it("P0-1: acquireWebMediaViewer returns null when Worker construction throws and handles async worker.onerror", async () => {
+  it("gives up only once the last profile is refused, recovering from any other decoder error", () => {
+    const stubs = stubWebCodecs();
+    const s = workerSurface(stubs);
+    s.show();
+    s.deliver(s.record.open());
+    const refused = Object.assign(new Error("Unsupported configuration"), {
+      name: "NotSupportedError",
+    });
+    // Each refused profile falls back to the next, which a keyframe configures.
+    for (const sequence of [1, 2]) {
+      s.deliver(s.record.keyframe(sequence));
+      stubs.decoders.at(-1)!.error(refused);
+      expect(s.snapshots.at(-1)?.reason).toBeUndefined();
+    }
+    // On the last profile a decode error that is not a refusal still recovers.
+    s.deliver(s.record.keyframe(3));
+    stubs.decoders.at(-1)!.error(new Error("decode-boom"));
+    expect(s.snapshots.at(-1)?.reason).toBeUndefined();
+    s.deliver(s.record.keyframe(4));
+    expect(stubs.decoders).toHaveLength(4);
+    stubs.decoders.at(-1)!.error(refused);
+    expect(s.snapshots.at(-1)).toMatchObject({ phase: "failed", reason: "decoder-unsupported" });
+    expect(s.sent.at(-1)?.type).toBe(MediaRecordType.UNSUBSCRIBE);
+    s.decoder.dispose();
+  });
+});
+
+describe("acquireWebMediaViewer", () => {
+  it("returns null when Worker construction throws and reports an async worker.onerror", async () => {
     vi.stubGlobal("HTMLCanvasElement", {
       prototype: { transferControlToOffscreen: () => ({}) },
     });
@@ -593,11 +550,9 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
       mediaWebSocketUrl: () => "wss://host.test/v1/media",
     } as unknown as HostClient;
     expect(acquireWebMediaViewer(fakeHostClient)).toBeNull();
-    // Cached unavailable: subsequent renders also return null cleanly.
     expect(acquireWebMediaViewer(fakeHostClient)).toBeNull();
     disposeWebMediaViewer(fakeHostClient);
 
-    // Async worker.onerror notifies attached listeners with media-plane-unsupported so React falls back.
     const triggerErrors: Array<() => void> = [];
     vi.stubGlobal(
       "Worker",
@@ -620,113 +575,32 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
       sessionId: "bsn_1",
       surfaceId: "tab_1",
       mode: "control",
-      maxLongSide: 1280,
+      viewLongSide: 1280,
+      visible: true,
       onState: (snap) => received.push(snap),
     });
 
-    expect(triggerErrors).toHaveLength(1);
     triggerErrors[0]!();
     expect(client.workerFailed).toBe(true);
-    expect(received).toHaveLength(1);
-    expect(received[0]).toMatchObject({
-      status: "unavailable",
-      reason: "media-plane-unsupported",
-    });
+    expect(received).toEqual([
+      expect.objectContaining({ phase: "failed", reason: "media-plane-unsupported" }),
+    ]);
 
-    // Further attachCanvas calls on a failed worker notify unavailable via microtask without throwing.
     const lateReceived: ViewerSurfaceSnapshot[] = [];
     client.attachCanvas(fakeDomCanvas, {
       sessionId: "bsn_1",
       surfaceId: "tab_2",
       mode: "watch",
-      maxLongSide: 640,
+      viewLongSide: 640,
+      visible: true,
       onState: (snap) => lateReceived.push(snap),
     });
     await Promise.resolve();
-    expect(lateReceived).toHaveLength(1);
-    expect(lateReceived[0]).toMatchObject({
-      status: "unavailable",
-      reason: "media-plane-unsupported",
-    });
+    expect(lateReceived).toEqual([
+      expect.objectContaining({ phase: "failed", reason: "media-plane-unsupported" }),
+    ]);
 
     attachment.detach();
     client.dispose();
-  });
-
-  it("clears stale on static-page caught-up reconnect (onCaughtUp) without falsely clearing on mismatched epoch or reset", () => {
-    class ImmediateDecoder {
-      state = "unconfigured";
-      decodeQueueSize = 0;
-      ondequeue: (() => void) | null = null;
-      readonly output: (frame: unknown) => void;
-      constructor(init: { output: (frame: unknown) => void }) {
-        this.output = init.output;
-      }
-      configure() {
-        this.state = "configured";
-      }
-      decode(chunk: { timestamp: number }) {
-        this.output({
-          timestamp: chunk.timestamp,
-          displayWidth: 1280,
-          displayHeight: 800,
-          close: () => undefined,
-        });
-      }
-      close() {
-        this.state = "closed";
-      }
-    }
-    class FakeChunk {
-      readonly timestamp: number;
-      constructor(init: { timestamp: number }) {
-        this.timestamp = init.timestamp;
-      }
-    }
-    vi.stubGlobal("VideoDecoder", ImmediateDecoder);
-    vi.stubGlobal("EncodedVideoChunk", FakeChunk);
-
-    const { canvas } = makeFakeCanvas();
-    const { handle, clearedHaveCount } = makeFakeHandle();
-    const snapshots: ViewerSurfaceSnapshot[] = [];
-    const decoder = new StreamCanvasDecoder("s-reconnect", canvas, (s) => snapshots.push(s));
-    decoder.bind(handle);
-
-    const cfg = { ...sampleConfig, epoch: 3 };
-    decoder.onConfig(cfg);
-    decoder.onStatus("live");
-    decoder.onFrame(h264Header(1, true, 3), new Uint8Array([0, 0, 0, 1, 0x65]));
-    expect(snapshots.at(-1)).toMatchObject({
-      status: "live",
-      hasLiveFrame: true,
-      stale: false,
-      displayedEpoch: 3,
-    });
-
-    // Brief disconnect on a static page -> marks stale while preserving configured decoder & `have`.
-    decoder.onStatus("connecting");
-    expect(snapshots.at(-1)).toMatchObject({ status: "connecting", stale: true });
-    expect(clearedHaveCount()).toBe(0);
-
-    // Host answers STATE(live) without caughtUp -> stays stale until caught-up or frame arrives.
-    decoder.onStatus("live");
-    expect(snapshots.at(-1)).toMatchObject({ status: "live", stale: true });
-
-    // Mismatched epoch onCaughtUp must NOT clear stale.
-    decoder.onCaughtUp(99);
-    expect(snapshots.at(-1)).toMatchObject({ status: "live", stale: true });
-
-    // Matching epoch onCaughtUp clears stale immediately with zero new frames!
-    decoder.onCaughtUp(3);
-    expect(snapshots.at(-1)).toMatchObject({ status: "live", hasLiveFrame: true, stale: false });
-
-    // After onStreamReset (new stream instance), onCaughtUp MUST NOT clear stale before a new frame paints.
-    decoder.onStreamReset();
-    decoder.onStatus("connecting");
-    decoder.onStatus("live");
-    decoder.onCaughtUp(3);
-    expect(snapshots.at(-1)).toMatchObject({ status: "live", stale: true });
-
-    decoder.dispose();
   });
 });

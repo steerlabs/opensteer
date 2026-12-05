@@ -8,8 +8,7 @@
     "no-unreasoned-skip-or-retry:a6e350cf90a1dcdd6a2d": 1
   },
   "apps/browser-runtime/src/browser/chromium-follow-view.test.ts": {
-    "no-polling-loop-in-tests:908fe1510da0e7c6aa21": 1,
-    "no-real-time-wait-in-tests:63c6e631f226af8510cc": 2,
+    "no-real-time-wait-in-tests:63c6e631f226af8510cc": 1,
     "no-real-time-wait-in-tests:78e8dab4e43cdc8c619b": 1,
     "no-real-time-wait-in-tests:8d9ed028dfc68b44b6ed": 1
   },
@@ -21,7 +20,6 @@
     "no-real-time-wait-in-tests:33c5bf1507fb96d8c9e2": 1,
     "no-real-time-wait-in-tests:b2564ae2ffe11bbda058": 1,
     "no-real-time-wait-in-tests:c354c48a8a883d5053d3": 1,
-    "no-real-time-wait-in-tests:e96b527c7c5fa2300b5a": 1,
     "no-real-time-wait-in-tests:f506c8f279954b73d932": 2
   },
   "apps/browser-runtime/src/browser/harness-actions-input-lifecycle.test.ts": {
@@ -290,7 +288,6 @@
     "no-unreasoned-skip-or-retry:048eb28ff6863259b257": 1
   },
   "apps/host/src/browser/browser-route.integration.test.ts": {
-    "no-real-time-wait-in-tests:dd481bdd9c45a2ba8013": 3,
     "no-unreasoned-skip-or-retry:048eb28ff6863259b257": 1
   },
   "apps/host/src/browser/browser-service.test.ts": {
@@ -313,18 +310,10 @@
   "apps/host/src/browser/trigger-cdp-bridge.test.ts": {
     "no-real-time-wait-in-tests:5f0694a5b4efdce3518e": 2
   },
-  "apps/host/src/channels/channel-pipeline.integration.test.ts": {
-    "no-real-time-wait-in-tests:bb29d32c9e248a2bbda2": 1,
-    "no-unbounded-created-promise:349f93c8da0faadafc8d": 1,
-    "no-unreasoned-skip-or-retry:048eb28ff6863259b257": 1
-  },
   "apps/host/src/channels/imessage-channel.integration.test.ts": {
     "no-real-time-wait-in-tests:6bce074810a2445fa5d5": 1,
     "no-real-time-wait-in-tests:d10aced78ccc7468a14e": 1,
     "no-real-time-wait-in-tests:e8db78da12f12aa2a7ff": 1,
-    "no-unreasoned-skip-or-retry:048eb28ff6863259b257": 1
-  },
-  "apps/host/src/channels/messaging-end-to-end.integration.test.ts": {
     "no-unreasoned-skip-or-retry:048eb28ff6863259b257": 1
   },
   "apps/host/src/computer-use/computer-use-service.test.ts": {
@@ -534,15 +523,7 @@
     "no-unit-test-timeout:b751cf85b709f0cc8c87": 4
   },
   "packages/client/src/host/host-session-client.test.ts": {
-    "no-polling-loop-in-tests:29216a105795ec3cb027": 1,
-    "no-real-time-wait-in-tests:be34fa3cf5cca0f11bf4": 1,
-    "no-real-time-wait-in-tests:cf5d6134e051a86dba71": 4,
-    "no-real-time-wait-in-tests:e315687433d57e526362": 1,
-    "no-real-time-wait-in-tests:ecaa3ffa0d18cfd8f4fc": 3,
-    "no-real-time-wait-in-tests:f43cb05d58960e5d264e": 6,
-    "no-unbounded-created-promise:5de3d9d42633700ef1b6": 1,
-    "no-unbounded-created-promise:d3280e7f9d0a9a9baf64": 1,
-    "no-unit-test-timeout:d8b93ec1965ef8de171f": 1
+    "no-real-time-wait-in-tests:ecaa3ffa0d18cfd8f4fc": 1
   },
   "packages/client/src/mock/mock-host-client.test.ts": {
     "no-real-time-wait-in-tests:3df4a53cfe59a8dbfbef": 2
@@ -583,9 +564,6 @@
   },
   "packages/database/src/store-request-and-authority.integration.test.ts": {
     "no-unbounded-created-promise:74e71042dfce6cc431b9": 1
-  },
-  "packages/database/src/store-results-messaging-history.integration.test.ts": {
-    "no-unbounded-created-promise:a74f3ed2f2839be23071": 1
   },
   "packages/database/src/store-runner-and-browser.integration.test.ts": {
     "no-unbounded-created-promise:141e4f6940e276cfcdaa": 1,
@@ -709,11 +687,6 @@
     "no-unreasoned-skip-or-retry:048eb28ff6863259b257": 1
   },
   "tests/browser-sessions-viewer.integration.test.ts": {
-    "no-real-time-wait-in-tests:19b000f23df1d1eef6c6": 1,
-    "no-real-time-wait-in-tests:76815dab53c963ac59af": 1,
-    "no-real-time-wait-in-tests:e8db78da12f12aa2a7ff": 1
-  },
-  "tests/browser-sessions.test-support.ts": {
     "no-real-time-wait-in-tests:76815dab53c963ac59af": 1
   },
   "tests/check-steps.test.ts": {

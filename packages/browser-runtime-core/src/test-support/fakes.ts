@@ -23,7 +23,6 @@ import type {
 import type { BrowserControllerSink } from "../browser/controller.js";
 import type { ViewportCapture, ViewportCaptureRequest } from "../browser/viewport-capture.js";
 import type { AttachTicketVerifier } from "../security/attach-ticket.js";
-import type { BrowserFrame } from "../stream/frame.js";
 interface SentCdpCommand {
   method: string;
   parameters: Record<string, unknown> | undefined;
@@ -548,15 +547,8 @@ export class FakeSink implements BrowserControllerSink {
   get tabs() {
     return committedBrowserTabs(this.messages);
   }
-  readonly frames: BrowserFrame[] = [];
   readonly messages: BrowserRuntimeServerMessage[] = [];
-  sendFrameImplementation: ((frame: BrowserFrame) => Promise<void>) | null = null;
   sendServerImplementation: ((message: BrowserRuntimeServerMessage) => Promise<void>) | null = null;
-
-  async sendFrame(frame: BrowserFrame): Promise<void> {
-    this.frames.push(frame);
-    await this.sendFrameImplementation?.(frame);
-  }
 
   async sendServer(message: BrowserRuntimeServerMessage): Promise<void> {
     this.messages.push(message);

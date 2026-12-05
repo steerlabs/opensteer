@@ -82,6 +82,8 @@ export function composeIphoneBrowserPort(
     detachAgent: (input) => invoke(() => connection.detachAgent(input)),
     performAction: (input) => invoke(() => views.performAction(input)),
     applyViewerInput: (input) => invoke(() => views.applyViewerInput(input)),
+    startMedia: (input) => invoke(() => views.startMedia(input)),
+    stopMedia: (input) => invoke(() => views.stopMedia(input)),
     authorizeCdp: unsupported,
     openCdpPipe: unsupported,
     sendCdp: unsupported,

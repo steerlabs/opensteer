@@ -12,6 +12,7 @@ Pod::Spec.new do |s|
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
   s.dependency 'IphoneApps'
+  s.dependency 'PhoneDisplay'
   s.frameworks = 'UIKit', 'WebKit'
   s.source_files = 'PhoneBrowserModule.swift', 'Core/**/*.swift', 'Native/**/*.swift', 'Generated/*.swift'
   resources = ['Resources/*.js']

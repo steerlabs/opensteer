@@ -245,6 +245,15 @@ export class PageEditingObserver {
   #started = false;
   #remoteSync: Promise<void> | null = null;
   #focusEmulated = false;
+  /**
+   * The person's keys in a burst share one input bracket in the page (`beginInput` before the
+   * first, `finishInput` after the last), so a key that waited behind another costs its dispatch
+   * alone, not three round trips. A burst is only keys already queued on the page's lane: the
+   * bracket closes (`settleInput`) as soon as the lane has no key next, before anything else this
+   * observer does, and before any other operation reaches the page. A lone key is bracketed as
+   * before; its finish just no longer holds up the lane.
+   */
+  #keyBracket: { readonly frame: string; readonly context: number } | null = null;
 
   constructor(
     cdp: CdpSession,
@@ -527,6 +536,7 @@ export class PageEditingObserver {
     producer?: string,
     follows = false,
   ): Promise<boolean> {
+    await this.settleInput();
     if (this.#activeChild)
       return this.#activeChild.edit(edit, composition, admitted, producer, follows);
     const focus = this.#focused;
@@ -733,6 +743,7 @@ export class PageEditingObserver {
     producer?: string,
     follows = false,
   ): Promise<boolean> {
+    await this.settleInput();
     if (this.#activeChild)
       return this.#activeChild.command(contextId, command, action, producer, follows);
     const relative = caretRelativeEditingCommands.has(command);
@@ -876,6 +887,7 @@ export class PageEditingObserver {
       readonly follows: boolean;
     },
   ): Promise<boolean> {
+    await this.settleInput();
     if (this.#activeChild) return this.#activeChild.#clipboard(contextId, action, options);
     const { requireNonSensitive, mutatesSelection, producer, follows } = options;
     const admitted = () =>
@@ -954,26 +966,63 @@ export class PageEditingObserver {
     }
   }
 
+  /**
+   * A person's key into the focused field: inside the burst's bracket, opened by its first key
+   * (`#keyBracket`). The bracket stays open after the key; `settleInput` closes it.
+   */
   async input<T>(action: () => Promise<T>, producer?: string): Promise<T> {
-    if (this.#activeChild) return this.#activeChild.input(action, producer);
+    if (this.#activeChild) {
+      // Focus moved into a child frame: this frame's bracket ends before the child's opens.
+      if (this.#keyBracket) await this.#settleOwn();
+      return this.#activeChild.input(action, producer);
+    }
+    for (const child of this.#children.values()) if (child.inputOpen) await child.settleInput();
     const focus = this.#focused;
     if (focus) await this.#close(focus, this.#context.contextId, producer);
     const current = this.#focused;
+    const open = this.#keyBracket;
+    if (open && (open.frame !== current?.frame || open.context !== current.context))
+      await this.#settleOwn();
     if (!current) return action();
-    if (this.#native) {
-      await this.#native.callFrame(current.frame, current.context, "beginInput");
-    } else {
-      await this.#cdp.send("Runtime.evaluate", {
-        contextId: current.context,
-        expression: "globalThis.editingOwner?.beginInput()",
-        silent: true,
-      });
+    if (!this.#keyBracket) {
+      if (this.#native) {
+        await this.#native.callFrame(current.frame, current.context, "beginInput");
+      } else {
+        await this.#cdp.send("Runtime.evaluate", {
+          contextId: current.context,
+          expression: "globalThis.editingOwner?.beginInput()",
+          silent: true,
+        });
+      }
+      this.#keyBracket = { frame: current.frame, context: current.context };
     }
-    try {
-      return await action();
-    } finally {
-      await this.#finishInput(current.frame, current.context, false);
-    }
+    return action();
+  }
+
+  /**
+   * Closes the open key bracket, here and in every child frame: the page's lane has nothing more
+   * for it, or something other than a key comes next. Resolves once the page has the close.
+   */
+  settleInput(): Promise<void> {
+    // Taken at once, before any await: a key that comes after this call opens a new bracket,
+    // and the page has the close before that bracket's open.
+    const closes = [this.#settleOwn()];
+    for (const child of this.#children.values()) closes.push(child.settleInput());
+    return Promise.all(closes).then(() => undefined);
+  }
+
+  /** Whether a key bracket is open here or in a child frame. */
+  get inputOpen(): boolean {
+    return (
+      this.#keyBracket !== null || [...this.#children.values()].some((child) => child.inputOpen)
+    );
+  }
+
+  #settleOwn(): Promise<void> {
+    const open = this.#keyBracket;
+    if (!open) return Promise.resolve();
+    this.#keyBracket = null;
+    return this.#finishInput(open.frame, open.context, false);
   }
 
   /**
@@ -985,6 +1034,7 @@ export class PageEditingObserver {
     dispatch: () => Promise<unknown>,
     producer?: string,
   ): Promise<{ handled: boolean; sensitive: boolean; text: string | null }> {
+    await this.settleInput();
     await this.#closeActiveComposition(producer);
     const armed: ArmedCopyContext[] = [];
     const armedKeys = new Set<string>();
@@ -1204,6 +1254,8 @@ export class PageEditingObserver {
       composer.admitted?.();
       await this.#cdp.send("Input.insertText", { text });
     }).catch(() => undefined);
+    // The close is its own act: its bracket ends with it, whatever comes next.
+    await this.#settleOwn();
   }
 
   #stale(): false {
@@ -1564,6 +1616,8 @@ export class PageEditingObserver {
 
   async close(): Promise<void> {
     this.#closed = true;
+    // The owner stops with its world below; an open key bracket ends with it.
+    this.#keyBracket = null;
     this.#withdrawBindings(() => true);
     // A frame's renderer going is its document leaving it: the page's observer
     // judges what comes next. The page's own closing ends every verdict.

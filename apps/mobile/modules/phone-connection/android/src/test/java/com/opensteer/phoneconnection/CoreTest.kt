@@ -8,7 +8,6 @@ import java.io.File
 
 class CoreTest {
     private fun vector(name: String) = Wire.parse(File(System.getProperty("phone.vectors"), "$name.v1.json").readText(), 2_097_152)
-    private fun hex(text: String) = text.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
     private fun refused(reason: String? = null, operation: () -> Unit) {
         try { operation(); fail("Expected refusal") } catch (error: Refused) { if (reason != null) assertEquals(reason, error.reason) }
     }
@@ -57,16 +56,6 @@ class CoreTest {
             if (case["accepted"]!!.jsonPrimitive.boolean) state = state.claim(case.text("nonce"), expires, case.number("now"), 4096)
             else refused(case.text("error")) { state.claim(case.text("nonce"), expires, case.number("now"), 4096) }
         }
-    }
-    @Test fun `native frame writer matches both exact portable envelopes and invalid bytes`() {
-        val vector = vector("frames")
-        val frame = hex(vector.text("envelopeHex", max = 100000))
-        assertArrayEquals(frame, FrameCodec.envelope(vector.obj("header"), hex(vector.text("payloadHex"))))
-        val relay = hex(vector.text("relayEnvelopeHex", max = 100000))
-        assertArrayEquals(relay, FrameCodec.relay(vector.obj("relayHeader"), frame))
-        assertArrayEquals(frame, FrameCodec.decodeRelay(relay).second)
-        for (entry in vector["invalidHex"]!!.jsonArray) refused { FrameCodec.validateFrame(hex(entry.jsonPrimitive.content)) }
-        refused { FrameCodec.validateFrame(ByteArray(FrameCodec.MAX_FRAME + 1)) }
     }
     @Test fun `ledger is fail closed across loss corruption restart capacity and concurrent witnesses`() {
         val memory = Memory()

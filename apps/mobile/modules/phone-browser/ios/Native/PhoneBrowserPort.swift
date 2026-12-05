@@ -37,8 +37,7 @@ extension BrowserNavigationInput: BrowserReference {}
 extension BrowserDialogInput: BrowserReference {}
 extension BrowserUploadInput: BrowserReference {}
 extension BrowserCaptureInput: BrowserReference {}
-extension BrowserCaptureDemand: BrowserReference {}
-extension BrowserAckInput: BrowserReference {}
+extension BrowserMediaStartInput: BrowserReference {}
 
 struct BrowserWireInput: Record, BrowserReference {
   @Field var epoch: Int = -1

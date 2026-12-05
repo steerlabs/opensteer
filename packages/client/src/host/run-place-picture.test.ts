@@ -12,8 +12,7 @@ import { tabFixture, tabStoreFixture } from "../test-support/tab-fixtures.js";
 import type { Tab, TabId } from "@opensteer/core";
 import type { TabViewer } from "@opensteer/protocol";
 import { BrowserWatchStore } from "./browser-watch.js";
-import { reconcileBrowserLastPictures } from "./browser-last-picture.js";
-import type { BrowserFrameStore, HostClient, HostSnapshot } from "./client.js";
+import type { HostClient, HostSnapshot } from "./client.js";
 import type { WebSocketClient } from "./host-session-client.js";
 import { RunPlaceStore } from "./run-place.js";
 import {
@@ -66,7 +65,7 @@ class Socket implements WebSocketClient {
       data: message instanceof ArrayBuffer ? message : JSON.stringify(message),
     });
   }
-  browserFrame(surfaceId = tabId): void {
+  admit(): void {
     this.receive({
       type: "browser.snapshot",
       sessionId,
@@ -76,24 +75,6 @@ class Socket implements WebSocketClient {
       dialog: null,
       surfaces: [],
     });
-    const header = new TextEncoder().encode(
-      JSON.stringify({
-        encoding: "jpeg",
-        frameId: 1,
-        geometryRevision: 1,
-        watchToken: "00000000-0000-4000-8000-000000000001",
-        surfaceId,
-        viewportWidth: 800,
-        viewportHeight: 600,
-        rasterWidth: 800,
-        rasterHeight: 600,
-      }),
-    );
-    const bytes = new Uint8Array(4 + header.length + 4);
-    new DataView(bytes.buffer).setUint32(0, header.length);
-    bytes.set(header, 4);
-    bytes.set([0xff, 0xd8, 0xff, 0xd9], 4 + header.length);
-    this.receive(bytes.buffer);
   }
   displayFrame(sequence: number): void {
     this.receive(
@@ -128,19 +109,6 @@ function fixture(phone = true) {
     undefined,
     () => 100,
   );
-  const control = new BrowserWatchStore(
-    () => {
-      throw Error("Unexpected control lease");
-    },
-    "control",
-    undefined,
-    () => 100,
-  );
-  const frames = (store: BrowserWatchStore): BrowserFrameStore => ({
-    get: (session, surface) => store.get(session, surface).frame,
-    subscribe: (session, listener, surface) => store.subscribe(session, surface, listener),
-    invalidationKey: store.invalidationKey,
-  });
   const tabs = tabStoreFixture([
     tabFixture({ tabId }),
     tabFixture({ tabId: otherTabId }),
@@ -202,28 +170,12 @@ function fixture(phone = true) {
     browserWatchState: watch.get,
     subscribeBrowserWatch: watch.subscribe,
     retainBrowserWatch: watch.retain.bind(watch),
-    browserWatchFrames: frames(watch),
-    browserFrames: frames(control),
     connectComputerDisplay: () => {
       const socket = new Socket();
       displays.push(socket);
       return socket;
     },
   } as unknown as HostClient;
-  const reconcilePictures = () => {
-    for (const frames of [client.browserWatchFrames, client.browserFrames])
-      reconcileBrowserLastPictures(
-        frames,
-        (_sessionId, id) =>
-          tabs.get(id) ? (tabs.get(id)?.state === "asleep" ? null : "document") : undefined,
-        (id) => {
-          const viewer = viewers.get(id);
-          return viewer?.kind === "page" ? viewer.sessionId : undefined;
-        },
-      );
-  };
-  reconcilePictures();
-  const stopPictures = tabs.subscribe(reconcilePictures);
   let sequence = 0;
   function enter(place: PlaceRef, id = runId) {
     const entry = PlaceEnteredEventViewSchema.parse({
@@ -254,7 +206,6 @@ function fixture(phone = true) {
     },
     rebind(id: string, sessionId: string) {
       viewers.set(id, { kind: "page", sessionId, surfaceId: id } as TabViewer);
-      reconcilePictures();
       for (const listener of listeners) listener();
     },
     update(patch: Partial<HostSnapshot>) {
@@ -262,67 +213,67 @@ function fixture(phone = true) {
       for (const listener of listeners) listener();
     },
     dispose() {
-      stopPictures();
       clearRunPlacePictures(client);
       sharedDisplayStreams(client).dispose();
       places.dispose();
       watch.dispose();
-      control.dispose();
     },
   };
 }
 
-it("holds the real browser watch across forms, keeps sleeping pictures and aspect, and clears revoked pictures", () => {
+it("holds the tab's Watch across forms and takes its picture from what its media view reports", () => {
   const f = fixture();
   f.enter(browserPlace);
   const release = retainRunPlacePicture(f.client, threadId, runId, false);
   const read = () => runPlacePicture(f.client, threadId);
+  const drawn = (stale: boolean, place = browserPlace) =>
+    reportRunPlacePicture(f.client, threadId, place, {
+      kind: "drawn",
+      width: 800,
+      height: 600,
+      stale,
+    });
   try {
     const socket = f.sockets[0]!;
     socket.open();
-    socket.browserFrame();
-    const frame = f.watch.get(sessionId, tabId).frame;
-    expect(read()).toEqual({
-      placeKey: browserPlace,
-      usable: true,
-      fresh: true,
-      aspect: 4 / 3,
-    });
+    socket.admit();
+    // The Watch socket carries no picture: nothing is usable until the view draws one.
+    expect(read()).toEqual({ placeKey: browserPlace, usable: false, fresh: false, aspect: null });
+    drawn(true);
+    expect(read()).toEqual({ placeKey: browserPlace, usable: true, fresh: false, aspect: 4 / 3 });
+    drawn(false);
+    expect(read()).toEqual({ placeKey: browserPlace, usable: true, fresh: true, aspect: 4 / 3 });
     for (const form of ["page", "bar", "row", "page"]) {
       const unmount = subscribeRunPlacePicture(f.client, threadId, () => {});
       unmount();
-      expect(f.watch.get(sessionId, tabId).frame, form).toBe(frame);
+      expect(read().fresh, form).toBe(true);
       expect(socket.readyState).toBe(1);
       expect(f.sockets).toHaveLength(1);
     }
+    // A Watch socket that is not admitted makes no picture current.
     f.watch.suspend(true);
     expect(read()).toMatchObject({ usable: true, fresh: false });
+    f.watch.suspend(false);
+    f.sockets.at(-1)!.open();
+    f.sockets.at(-1)!.admit();
+    expect(read()).toMatchObject({ usable: true, fresh: true });
+    // Asleep, the tab is another stream: the view shows its still, which is never fresh.
     f.setTabs(
       [...f.client.getSnapshot().tabs.rows.values()].map((tab) =>
         tab.tabId === tabId ? { ...tab, state: "asleep" } : tab,
       ),
     );
-    expect(f.watch.get(sessionId, tabId).frame).toBeNull();
-    expect(read()).toMatchObject({ usable: true, fresh: false, aspect: 4 / 3 });
-    expect(f.sockets).toHaveLength(1);
-    f.watch.reconcile(
-      () => false,
-      () => false,
-    );
     expect(read()).toMatchObject({ usable: false, fresh: false });
-    f.watch.reconcile(
-      () => true,
-      () => true,
-    );
-    f.watch.suspend(false);
+    drawn(false);
+    expect(read()).toMatchObject({ usable: true, fresh: false, aspect: 4 / 3 });
+    reportRunPlacePicture(f.client, threadId, browserPlace, { kind: "cleared" });
+    expect(read()).toMatchObject({ usable: false, fresh: false, aspect: 4 / 3 });
+    // Another place: what the old place's view reports no longer counts.
     f.enter(otherTabId);
-    expect(read()).toMatchObject({ usable: false, fresh: false, aspect: 4 / 3 });
-    const next = f.sockets.at(-1)!;
-    next.open();
-    next.browserFrame(otherTabId);
+    drawn(false);
+    expect(read()).toMatchObject({ placeKey: otherTabId, usable: false, fresh: false });
+    drawn(false, otherTabId);
     expect(read().usable).toBe(true);
-    next.close(4003);
-    expect(read()).toMatchObject({ usable: false, fresh: false, aspect: 4 / 3 });
     release();
     const nextRun = createId("run");
     f.enter(otherTabId, nextRun);
@@ -412,29 +363,28 @@ it.each(["phone", "window"] as const)(
   },
 );
 
-it("keeps the same sleeping tab's picture through a replacement session and fences revocation", () => {
+it("asks a sleeping tab's view again after a replacement session, and never calls a still fresh", () => {
   const f = fixture();
   f.enter(browserPlace);
   const release = retainRunPlacePicture(f.client, threadId, runId, false);
   try {
     f.sockets[0]!.open();
-    f.sockets[0]!.browserFrame();
+    f.sockets[0]!.admit();
     f.setTabs(
       [...f.client.getSnapshot().tabs.rows.values()].map((tab) => ({ ...tab, state: "asleep" })),
     );
+    reportRunPlacePicture(f.client, threadId, browserPlace, {
+      kind: "drawn",
+      width: 800,
+      height: 600,
+      stale: true,
+    });
+    expect(runPlacePicture(f.client, threadId)).toMatchObject({ usable: true, fresh: false });
     const replacement = BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000002");
     f.rebind(tabId, replacement);
-    f.watch.reconcile(
-      () => false,
-      (session) => session === replacement,
-    );
-    expect(runPlacePicture(f.client, threadId)).toMatchObject({ usable: true, fresh: false });
-    expect(f.sockets).toHaveLength(1);
-    f.watch.reconcile(
-      () => false,
-      () => false,
-    );
     expect(runPlacePicture(f.client, threadId)).toMatchObject({ usable: false, fresh: false });
+    // An asleep tab opens no Watch socket.
+    expect(f.sockets).toHaveLength(1);
   } finally {
     release();
     f.dispose();

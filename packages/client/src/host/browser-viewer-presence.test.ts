@@ -169,8 +169,8 @@ describe("a client is a browser viewer only while the person can see the picture
     const { client, device, page, sessionId, open } = await viewing();
     client.retainBrowserViewer(sessionId, page.tabId);
     client.retainBrowserWatch(sessionId, page.tabId);
-    // A pictureless control socket is a viewer to the Home too: it holds the browser awake.
-    client.retainBrowserViewer(sessionId, page.tabId, { picture: false });
+    // A second control holder shares its tab's socket: it is the same viewer to the Home.
+    client.retainBrowserViewer(sessionId, page.tabId, { selected: true });
     expect(open()).toHaveLength(2);
     vi.useFakeTimers();
     device.show(false);
@@ -199,9 +199,9 @@ describe("a client is a browser viewer only while the person can see the picture
     expect(open()).toHaveLength(0);
   });
 
-  it("lets go of a control socket without a picture too: the Home counts it as a viewer", async () => {
+  it("lets go of a control socket nobody draws a picture for too: the Home counts it as a viewer", async () => {
     const { client, device, page, sessionId, open } = await viewing();
-    client.retainBrowserViewer(sessionId, page.tabId, { picture: false });
+    client.retainBrowserViewer(sessionId, page.tabId);
     expect(open()).toHaveLength(1);
     vi.useFakeTimers();
     device.show(false);

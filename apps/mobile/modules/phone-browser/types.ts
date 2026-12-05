@@ -128,6 +128,8 @@ export interface PhoneBrowserNativePort extends Pick<
   | "sendCdp"
   | "closeCdpPipe"
   | "releaseCdp"
+  | "startMedia"
+  | "stopMedia"
 > {
   initialize(
     input: Epoch & { deploymentId: string; runnerId: string },
@@ -217,16 +219,6 @@ export interface PhoneBrowserNativePort extends Pick<
       message: BrowserClientMessage;
     },
   ): Promise<void>;
-  setCaptureDemand(
-    input: NativeTabRef & {
-      channelId: string;
-      density: number;
-      frames: boolean;
-      frameWindow?: 1;
-      maxFps: 8;
-    },
-  ): Promise<void>;
-  ackFrame(input: NativeTabRef & { channelId: string; token: string }): Promise<void>;
   captureOnce(
     input: NativeDocumentRef & {
       channelId: string;

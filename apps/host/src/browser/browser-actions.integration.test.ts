@@ -312,7 +312,7 @@ integration("session-scoped browser agent backends", () => {
       }),
     ).toEqual({
       code: 4002,
-      reason: "Watch can only manage its picture subscription and receipts.",
+      reason: "Watch can only follow a page.",
     });
     const before = f.phone.receivedCommands().length;
     const activation = testRpcData(

@@ -14,9 +14,12 @@ import {
   BrowserModuleRelay,
   FileRunnerIdentityStore,
   LocalBrowserRuntimeBridge,
+  MediaUplink,
   RunnerDataDirectoryLock,
   RunnerModuleConnection,
+  keepRuntimeMediaPipe,
   moduleReadiness,
+  type RunnerModuleStream,
 } from "@opensteer/runner-client";
 import { createPublicKey, randomUUID, type KeyObject } from "node:crypto";
 import { PlaywrightChromiumLauncher } from "./browser/playwright-launcher.js";
@@ -250,7 +253,25 @@ async function startBrowserRelay(options: {
     url: new URL(`http://127.0.0.1:${options.localPort}`),
   });
   const capabilities = await bridge.capabilities();
-  const module = new BrowserModuleRelay(bridge);
+  // Pictures go to the Host over the media uplink, as a Runner's do: the Host's ticket opens it,
+  // and this runtime's `/v1/media` pipe feeds it.
+  const uplink = new MediaUplink({
+    transport: {
+      hostOrigin: options.hostUrl,
+      mode: options.mode,
+      ...(options.controlCaPath ? { controlCaPath: options.controlCaPath } : {}),
+    },
+    requestTicket: () => module.requestMediaUplinkTicket(),
+    onLog: (message, fields) =>
+      process.stdout.write(
+        `${JSON.stringify({ ...fields, event: "browser-runtime.relay", message })}\n`,
+      ),
+  });
+  const module = new BrowserModuleRelay(bridge, false, {
+    onMediaUplinkTicket: (ticket) => void uplink.connectWithTicket(ticket),
+  });
+  let attachedStream: RunnerModuleStream | undefined;
+  let mediaPipe: { close(): void } | undefined;
   const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
   const connection = new RunnerModuleConnection({
     bootId,
@@ -267,14 +288,11 @@ async function startBrowserRelay(options: {
           cdpBoundary: 1,
           ...(options.headless ? { editing: 2 as const, clipboard: true } : {}),
           sharedControl: 1,
-          targetControl: 1,
           navigationVersion: 1,
           navigationAttributionVersion: 1,
           tabRestoreVersion: 1,
           surfaceState: 1,
           popupFollowVersion: 1,
-          captureRegion: 1,
-          rasterDemand: 1,
           ...(options.passkeys ? { passkeys: options.passkeys } : {}),
         },
       },
@@ -299,8 +317,24 @@ async function startBrowserRelay(options: {
     },
     module: "browser",
     mode: options.mode,
-    onStream: (stream) => module.attach(stream),
-    onStreamClosed: () => module.detach(),
+    onStream: async (stream) => {
+      attachedStream = stream;
+      uplink.activate();
+      await module.attach(stream);
+      if (attachedStream !== stream) return;
+      mediaPipe = keepRuntimeMediaPipe({
+        bridge,
+        onPipe: (pipe) => uplink.setRuntimeMediaPipe(pipe),
+        onRecord: (record) => uplink.sendRecord(record),
+      });
+    },
+    onStreamClosed: () => {
+      attachedStream = undefined;
+      mediaPipe?.close();
+      mediaPipe = undefined;
+      uplink.deactivate();
+      module.detach();
+    },
     onStreamFrame: (frame, isBinary) => module.handleFrame(frame, isBinary),
     readiness: () => moduleReadiness("browser", "ready"),
   });

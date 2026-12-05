@@ -18,11 +18,23 @@ export interface CursorPoint {
 }
 export type CursorHint = Omit<CursorPoint, "x" | "y"> & { cursor: BrowserCursor };
 
-/** One coalesced observation per page, independent of its mutation lane. */
+/**
+ * A CDP page says nothing when its cursor changes under a pointer that rests (a hover that
+ * restyles, a page that finishes laying out): its point is asked once more this long after the
+ * answer that followed the move.
+ */
+const restQueryMs = 300;
+
+/**
+ * One coalesced observation per page, independent of its mutation lane. It is pushed, never
+ * polled: a viewer's move, the end of a press, key or wheel turn, and (in Electron) the engine's
+ * own cursor change each ask the page once, and the answer goes to that viewer.
+ */
 export class PageCursorHints {
   readonly #world = `opensteer-cursor-${randomUUID()}`;
   #point: CursorPoint | null = null;
-  #pointSequence = 0;
+  /** A CDP page's point, until the query after its rest is scheduled. */
+  #restDue: CursorPoint | null = null;
   #context: Promise<number> | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #running = false;
@@ -48,7 +60,7 @@ export class PageCursorHints {
   }
   point(point: CursorPoint, held = false): () => void {
     this.#point = point;
-    this.#pointSequence = point.cursorSequence;
+    this.#restDue = this.native ? null : point;
     this.#held = held;
     if (!held) this.#schedule();
     return () => {
@@ -56,20 +68,6 @@ export class PageCursorHints {
       this.#held = false;
       this.#schedule();
     };
-  }
-  refresh(consumerToken: string, sequence: number, pointSequence: number): void {
-    if (
-      this.#held ||
-      this.#pauses > 0 ||
-      this.#pointSequence !== pointSequence ||
-      this.#point?.consumerToken !== consumerToken ||
-      sequence < this.#point.cursorSequence
-    )
-      return;
-    // A refresh advances only this controller's point; it never creates one.
-    if (sequence !== this.#point.cursorSequence)
-      this.#point = { ...this.#point, cursorSequence: sequence };
-    this.#schedule();
   }
   pause(): () => void {
     this.#pauses++;
@@ -89,6 +87,7 @@ export class PageCursorHints {
     if (consumerToken && this.#point?.consumerToken !== consumerToken) return;
     const point = this.#point;
     this.#point = null;
+    this.#restDue = null;
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
     if (point && !this.#closed) this.#publish(point, "default");
@@ -105,7 +104,7 @@ export class PageCursorHints {
     this.#context = null;
     this.invalidate();
   };
-  #schedule(): void {
+  #schedule(after = 0): void {
     if (
       this.#closed ||
       !this.#point ||
@@ -120,7 +119,7 @@ export class PageCursorHints {
         this.#timer = null;
         void this.#query();
       },
-      Math.max(0, 100 - (performance.now() - this.#lastQuery)),
+      Math.max(after, 100 - (performance.now() - this.#lastQuery)),
     );
   }
   #publish(point: CursorPoint, cursor: BrowserCursor): void {
@@ -168,6 +167,10 @@ export class PageCursorHints {
       clearTimeout(deadline);
       this.#running = false;
       if (this.#point !== point) this.#schedule();
+      else if (this.#restDue === point) {
+        this.#restDue = null;
+        this.#schedule(restQueryMs);
+      }
     }
   }
 }

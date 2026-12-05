@@ -7,7 +7,7 @@ internal class BrowserFailure(val reason: String, message: String = reason) : Ru
     "unsupported-operation", "target-suspended", "target-closed", "stale-document", "stale-geometry", "ambiguous", "not-found", "not-actionable", "dialog-open", "stale-dialog", "timeout", "forbidden", "too-large", "outcome-unknown" -> reason
     "ambiguous-target" -> "ambiguous"
     "target-not-ready", "file-not-ready" -> "timeout"
-    "capture-busy", "invalid-viewport", "invalid-demand", "navigation-failed" -> "not-actionable"
+    "capture-busy", "invalid-viewport", "navigation-failed" -> "not-actionable"
     "stale-input", "stale-presentation", "stale-frame" -> "stale-document"
     "browser-unavailable", "cdp-command-failed" -> "unsupported-operation"
     else -> "forbidden"
@@ -107,32 +107,6 @@ internal object TargetMarkers {
   }
 }
 
-internal class CaptureCredit {
-  private val demands = mutableMapOf<String, Double>()
-  private val outstanding = mutableMapOf<String, String>()
-  fun demand(channelId: String, density: Double, frames: Boolean) {
-    if (!density.isFinite() || density <= 0.0 || density > 4.0) throw BrowserFailure("invalid-demand")
-    if (frames) demands[channelId] = density else {
-      demands.remove(channelId)
-      outstanding.remove(channelId)
-    }
-  }
-  fun channel(): String? = demands.keys.firstOrNull { !outstanding.containsKey(it) }
-  fun density(): Double? = if (channel() != null) demands.values.maxOrNull() else null
-  fun issue(channelId: String, token: String) {
-    if (!demands.containsKey(channelId) || outstanding.containsKey(channelId)) throw BrowserFailure("capture-busy")
-    val density = demands.remove(channelId)!!
-    demands[channelId] = density
-    outstanding[channelId] = token
-  }
-  fun ack(channelId: String, token: String) {
-    if (outstanding[channelId] != token) throw BrowserFailure("stale-frame")
-    outstanding.remove(channelId)
-  }
-  fun invalidate() { outstanding.clear() }
-  fun stop() { demands.clear(); outstanding.clear() }
-}
-
 internal class InputSequences {
   private data class Lane(val generation: Long, val sequence: Long)
   private val lanes = mutableMapOf<Pair<String, String>, Lane>()
@@ -186,11 +160,10 @@ internal object NativeIntegers {
   }
 }
 
+/** An agent's capture raster: the captured region at the WebView's own pixels, within bounds. */
 internal object CaptureRaster {
-  fun size(nativeWidth: Double, nativeHeight: Double, cssWidth: Double, cssHeight: Double, density: Double, css: Boolean): Pair<Int,Int> {
-    val width = (if (css) cssWidth else nativeWidth)*density
-    val height = (if (css) cssHeight else nativeHeight)*density
-    if (listOf(width,height,density).any { !it.isFinite() } || width <= 0 || height <= 0) throw BrowserFailure("invalid-demand")
+  fun size(width: Double, height: Double): Pair<Int,Int> {
+    if (listOf(width,height).any { !it.isFinite() } || width <= 0 || height <= 0) throw BrowserFailure("invalid-viewport")
     if (width > 7680 || height > 4320) throw BrowserFailure("too-large")
     val w = Math.round(width).toInt().coerceAtLeast(1); val h = Math.round(height).toInt().coerceAtLeast(1)
     if (w !in 1..7680 || h !in 1..4320 || w.toLong()*h > 16777216) throw BrowserFailure("too-large")

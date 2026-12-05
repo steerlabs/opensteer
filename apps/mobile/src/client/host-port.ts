@@ -94,7 +94,6 @@ export type MobileHostPortFactory = (input: {
 
 export function createNetworkHostPort(options: {
   readonly browserPreferencesStorage?: BrowserPreferencesStorage;
-  readonly browserVideo?: () => boolean;
   readonly streamCache?: (deploymentId: DeploymentId) => PersonalStreamCache;
   readonly fetch: HostFetch;
   readonly lifecycle: ClientLifecycle;
@@ -168,7 +167,6 @@ export function createNetworkHostPort(options: {
         ...(connectionController ? { connectionController } : {}),
         ...(clientScope ? { clientScope } : {}),
         baseUrl: origin,
-        ...(options.browserVideo ? { browserVideo: options.browserVideo } : {}),
         ...(options.browserPreferencesStorage
           ? { browserPreferencesStorage: options.browserPreferencesStorage }
           : {}),

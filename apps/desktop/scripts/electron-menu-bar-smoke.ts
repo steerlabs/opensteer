@@ -623,7 +623,7 @@ async function homeStop(): Promise<void> {
                 if (type === "browser.snapshot") {
                   liveViewSnapshots += 1;
                 }
-                if (type && type !== "browser.frame") note(`message ${type}`);
+                if (type) note(`message ${type}`);
               } catch {
                 // Ignore malformed non-JSON frame here; client validates it.
               }
@@ -678,14 +678,12 @@ async function homeStop(): Promise<void> {
     },
   });
   let releaseLiveView: (() => void) | null = null;
-  let unsubscribeLiveViewFrames: (() => void) | null = null;
   shutdown.add({
     component: "live-watch",
     step: "close",
     order: 20,
     timeoutMs: 2_000,
     stop: () => {
-      unsubscribeLiveViewFrames?.();
       releaseLiveView?.();
       liveClient.dispose();
     },
@@ -731,21 +729,7 @@ async function homeStop(): Promise<void> {
     assert.equal(state.pageId, initialPageId, `The person's tab reloaded (${stage})`);
     assert.equal(state.value, typedNote, `The person's form text changed (${stage})`);
   };
-  let lastAckedWatchToken: string | null = null;
-  const acknowledgeLiveViewFrame = () => {
-    const token = liveClient.browserWatchFrames.get(session.id, personSurfaceId)?.header.watchToken;
-    if (token && token !== lastAckedWatchToken) {
-      lastAckedWatchToken = token;
-      liveClient.acceptBrowserWatchFrame(session.id, token, personSurfaceId);
-    }
-  };
-  unsubscribeLiveViewFrames = liveClient.browserWatchFrames.subscribe(
-    session.id,
-    acknowledgeLiveViewFrame,
-    personSurfaceId,
-  );
   releaseLiveView = liveClient.retainBrowserWatch(session.id, personSurfaceId);
-  acknowledgeLiveViewFrame();
   await waitFor(
     "live view admitted before Stop",
     () =>
@@ -1155,7 +1139,6 @@ async function homeStop(): Promise<void> {
       admissionId: state.admissionId ?? null,
       status: state.status,
       error: state.error,
-      frame: state.frame !== null,
     };
     const last = watchSamples.at(-1) as { state: unknown } | undefined;
     if (JSON.stringify(last?.state) !== JSON.stringify(sample))

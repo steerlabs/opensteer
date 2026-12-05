@@ -1,6 +1,7 @@
 package com.opensteer.phonebrowser
 
 import com.opensteer.phoneconnection.BrowserTransport
+import com.opensteer.phoneconnection.MediaUplink
 import com.opensteer.phoneconnection.core.Refused
 import com.opensteer.phoneconnection.core.text
 import kotlinx.serialization.json.*
@@ -10,7 +11,6 @@ internal class PhoneBrowserServices(
   private val transport: () -> BrowserTransport,
   private val binding: (String) -> Map<String, Any>,
   private val current: (PhoneBrowserArtifact) -> Boolean,
-  private val completedFrame: (PhoneBrowserArtifact) -> Unit
 ) : PhoneBrowserAuthority, PhoneBrowserSink {
   private fun <Result> admitted(epoch: Int, action: (BrowserTransport) -> Result): Result {
     gate.check(epoch)
@@ -43,29 +43,16 @@ internal class PhoneBrowserServices(
   override fun <Result> withAttachment(epoch: Int, attachmentId: String, sessionId: String, operation: () -> Result): Result = admitted(epoch) {
     it.withAttachment(epoch, attachmentId, sessionId, operation)
   }
-  override fun acknowledge(epoch: Int, channelId: String, token: String) = admitted(epoch) { it.ack(epoch, channelId, token) }
-  override fun frameWritable(epoch: Int, channelId: String) = try {
-    admitted(epoch) { it.frameWritable(epoch, channelId) }
+  override fun captureWritable(epoch: Int, channelId: String) = try {
+    admitted(epoch) { it.captureWritable(epoch, channelId) }
   } catch (_: BrowserFailure) { false }
   override fun deliver(artifact: PhoneBrowserArtifact) = admitted(artifact.epoch) { writer ->
     if (!current(artifact)) throw BrowserFailure("stale-document")
-    val completed: (Boolean) -> Unit = { if (artifact.token != null) completedFrame(artifact) }
-    if (artifact.requestId != null) {
-      val attachment = artifact.attachmentId ?: throw BrowserFailure("forbidden")
-      writer.requireAttachment(artifact.epoch, attachment, artifact.sessionId, artifact.channelId)
-      writer.capture(artifact.epoch, artifact.channelId, artifact.requestId, artifact.bytes, attachment, { current(artifact) }, completed)
-    } else {
-      if (artifact.token == null) throw BrowserFailure("forbidden")
-      writer.viewer(artifact.epoch, artifact.channelId, artifact.sessionId, false)
-      val geometry = artifact.geometry
-      val header = nativeJson(mapOf("surfaceId" to artifact.tabId, "frameId" to artifact.captureRevision,
-        "geometryRevision" to artifact.geometryRevision, "rasterWidth" to artifact.width, "rasterHeight" to artifact.height,
-        "viewportWidth" to geometry.width, "viewportHeight" to geometry.height,
-        "capture" to mapOf("revision" to artifact.captureRevision, "width" to geometry.width, "height" to geometry.height),
-        "encoding" to artifact.mimeType.removePrefix("image/"))) as JsonObject
-      writer.frame(artifact.epoch, artifact.channelId, header, artifact.bytes, { current(artifact) }, completed)
-    }
+    writer.requireAttachment(artifact.epoch, artifact.attachmentId, artifact.sessionId, artifact.channelId)
+    writer.capture(artifact.epoch, artifact.channelId, artifact.requestId, artifact.bytes, artifact.attachmentId, { current(artifact) }) {}
   }
+  /** The media uplink of the current browser module stream, once one exists. */
+  fun mediaUplink(): MediaUplink? = try { transport().media } catch (_: Refused) { null }
 }
 
 internal fun nativeJson(value: Any?): JsonElement = when (value) {

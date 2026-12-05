@@ -5,23 +5,13 @@ import { writeFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 import { decodeBase64Url } from "@opensteer/shared/base64url";
-import {
-  BrowserAttachTicketClaimsSchema,
-  BrowserBinaryFrameHeaderSchema,
-} from "@opensteer/protocol/browser";
-import {
-  BrowserRelayFrameHeaderSchema,
-  encodeBrowserRelayFrameBytes,
-  decodeBrowserRelayFrameBytes,
-} from "@opensteer/protocol/browser-relay";
+import { BrowserAttachTicketClaimsSchema } from "@opensteer/protocol/browser";
 import {
   verifyAttachTicket,
   transitionReplayLedger,
   type ReplayLedgerState,
 } from "./attach-ticket-policy.js";
-import { encodeFrameEnvelope, decodeFrameEnvelope } from "./bytes.js";
 import tickets from "../test-vectors/attach-tickets.v1.json" with { type: "json" };
-import frames from "../test-vectors/frames.v1.json" with { type: "json" };
 import fences from "../test-vectors/fences.v1.json" with { type: "json" };
 
 it("runs the portable entry points without Node globals or reachable built-ins", async () => {
@@ -37,7 +27,6 @@ it("runs the portable entry points without Node globals or reachable built-ins",
     "key-codes",
     "input-lane",
     "page-policy",
-    "latest-frame-stream",
   ];
   const result = await build({
     stdin: {
@@ -69,38 +58,9 @@ it("runs the portable entry points without Node globals or reachable built-ins",
   const sandbox = { TextEncoder, TextDecoder, URL, console, performance };
   const api = runInNewContext(`${code}; portable`, sandbox) as {
     utf8Size(value: string): number;
-    encodeFrameEnvelope(header: unknown, payload: Uint8Array): Uint8Array;
-    decodeFrameEnvelope(bytes: Uint8Array): { header: unknown; payload: Uint8Array };
-    decodeBrowserRelayFrameBytes(bytes: Uint8Array): { header: unknown; frame: Uint8Array };
   };
   expect(api.utf8Size("A😀字")).toBe(8);
-  expect(
-    api.decodeFrameEnvelope(api.encodeFrameEnvelope({ ok: true }, new Uint8Array([1]))).header,
-  ).toEqual({ ok: true });
-  expect(
-    api.decodeBrowserRelayFrameBytes(Uint8Array.from(Buffer.from(frames.relayEnvelopeHex, "hex")))
-      .header,
-  ).toEqual(frames.relayHeader);
   expect(Object.keys(result.metafile?.inputs ?? {})).not.toHaveLength(0);
-});
-
-it("shares exact single and double-envelope bytes with native encoders, including offset views", () => {
-  const payload = new Uint8Array(Buffer.from(frames.payloadHex, "hex"));
-  const header = BrowserBinaryFrameHeaderSchema.parse(frames.header);
-  const encoded = encodeFrameEnvelope(header, payload);
-  expect(Buffer.from(encoded).toString("hex")).toBe(frames.envelopeHex);
-  const padded = new Uint8Array(encoded.byteLength + 5);
-  padded.set(encoded, 3);
-  expect(decodeFrameEnvelope(padded.subarray(3, -2))).toEqual({ header, payload });
-  const relayHeader = BrowserRelayFrameHeaderSchema.parse(frames.relayHeader);
-  expect(Buffer.from(encodeBrowserRelayFrameBytes(relayHeader, encoded)).toString("hex")).toBe(
-    frames.relayEnvelopeHex,
-  );
-  expect(
-    decodeBrowserRelayFrameBytes(new Uint8Array(Buffer.from(frames.relayEnvelopeHex, "hex"))),
-  ).toEqual({ header: relayHeader, frame: encoded });
-  for (const hex of frames.invalidHex)
-    expect(() => decodeFrameEnvelope(new Uint8Array(Buffer.from(hex, "hex")))).toThrow();
 });
 
 it("shares signed malicious-ticket vectors and commits replay admission before returning claims", async () => {

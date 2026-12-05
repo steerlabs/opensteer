@@ -56,7 +56,7 @@ enum PhoneBrowserValidation {
       Set(storage.keys) == Set(["storageInstanceId", "engine"]),
       storage["storageInstanceId"] as? String == qualification["storageInstanceId"] as? String,
       let storageId = storage["storageInstanceId"] as? String, UUID(uuidString: storageId) != nil else { throw PhoneBrowserFailure.forbidden }
-    let expected = ["wireVersion", "navigationVersion", "navigationAttributionVersion", "tabRestoreVersion", "popupFollowVersion", "sharedControl", "targetControl", "rasterDemand", "basicInput", "surfaceState"]
+    let expected = ["wireVersion", "navigationVersion", "navigationAttributionVersion", "tabRestoreVersion", "popupFollowVersion", "sharedControl", "basicInput", "surfaceState"]
     guard Set(descriptor.keys).isSubset(of: Set(expected + ["runtimeId", "localProfileStorage", "fileStaging", "agentActions"])) else { throw PhoneBrowserFailure.forbidden }
     for field in expected { _ = try WireField.int(descriptor, field, range: field == "wireVersion" ? 2...2 : 1...1) }
     if descriptor["agentActions"] != nil {

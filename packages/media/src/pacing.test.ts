@@ -1,165 +1,104 @@
 import { describe, expect, it } from "vitest";
-import { ViewerStreamPacer } from "./pacing.js";
+import { ViewerStreamPacer, type PacedFrame, type ViewerPacingLimits } from "./pacing.js";
 import { MediaLinkEstimator } from "./rate.js";
-import { MediaGopRing, type CachedMediaFrame } from "./ring.js";
-import {
-  MediaCodec,
-  MediaFrameFlags,
-  MediaRecordType,
-  encodeControlRecord,
-  encodeFrameRecord,
-  readFrameHeader,
-} from "./wire.js";
 
-function pushFrame(
-  ring: MediaGopRing,
-  epoch: number,
-  sequence: number,
-  keySequence: number,
-  key: boolean,
-  size = 10_000,
-): CachedMediaFrame {
-  const bytes = encodeFrameRecord(
-    {
-      flags: key ? MediaFrameFlags.KEY : MediaFrameFlags.NONE,
-      codec: MediaCodec.H264_ANNEX_B,
-      stream: 1,
-      epoch,
-      sequence,
-      keySequence,
-      ptsMicros: sequence * 16_666,
-      width: 1280,
-      height: 720,
-    },
-    new Uint8Array(size),
-  );
-  ring.push(readFrameHeader(bytes), bytes);
-  return { epoch, sequence, keySequence, key, bytes };
+const limits: ViewerPacingLimits = {
+  maxOutstandingFrames: 2,
+  maxCreditBytes: 1_000_000,
+  maxCreditAgeCeilingMs: 1_500,
+  creditAgeSlackMs: 250,
+  stuckMs: 15_000,
+  maxDiscardedFrames: 64,
+};
+
+function frame(epoch: number, sequence: number, key: boolean, bytes = 10_000): PacedFrame {
+  return { epoch, sequence, key, bytes };
 }
 
 describe("ViewerStreamPacer", () => {
-  it("replays GOP with REPLAY_THROUGH, skips slow viewers cleanly, and resumes on ACK drain", () => {
-    const link = new MediaLinkEstimator();
-    const ring = new MediaGopRing();
-    const cfg = encodeControlRecord({
-      type: MediaRecordType.CONFIG,
-      stream: 1,
-      body: {
-        epoch: 1,
-        codec: MediaCodec.H264_ANNEX_B,
-        viewportWidth: 1280,
-        viewportHeight: 720,
-        captureWidth: 1280,
-        captureHeight: 720,
-        deviceScaleFactor: 1,
-        geometryRevision: 1,
-      },
-    });
-    ring.setConfig(1, cfg);
-    pushFrame(ring, 1, 1, 1, true, 10_000);
-    pushFrame(ring, 1, 2, 1, false, 10_000);
-
-    const pacer = new ViewerStreamPacer(1, link, {
-      maxOutstandingFrames: 2,
-      maxCreditBytes: 1_000_000,
-      maxCreditAgeCeilingMs: 1_500,
-      creditAgeSlackMs: 250,
-      replayBudgetMs: 1_500,
-      deliveryEstimateLifetimeMs: 30_000,
-      unmeasuredReplayBytes: 512_000,
-      slowViewerCloseMs: 15_000,
-      maxDiscardedFrames: 64,
-    });
-
-    // Joiner gets CONFIG + REPLAY_THROUGH + both cached frames
-    const joined = pacer.beginFromRing(ring, 100);
-    expect(joined.started).toBe(true);
-    expect(joined.configRecord).toBe(cfg);
-    expect(joined.replayThrough).toEqual({ epoch: 1, sequence: 2 });
-    expect(joined.frames.map((f) => f.sequence)).toEqual([1, 2]);
-
-    // Ack drains catch-up lane
-    pacer.onAck(1, 2, ring, 120);
-    expect(pacer.replaying).toBe(false);
-    expect(pacer.outstandingCount).toBe(0);
-
-    // Send 2 live frames without acking -> 3rd frame causes slow-viewer skip
-    const f3 = pushFrame(ring, 1, 3, 1, false, 10_000);
-    const f4 = pushFrame(ring, 1, 4, 1, false, 10_000);
-    const f5 = pushFrame(ring, 1, 5, 1, false, 10_000);
-    expect(pacer.onLiveFrame(f3, ring, 200).frames.map((f) => f.sequence)).toEqual([3]);
-    expect(pacer.onLiveFrame(f4, ring, 220).frames.map((f) => f.sequence)).toEqual([4]);
-    const stalled = pacer.onLiveFrame(f5, ring, 240);
-    expect(stalled.stalled).toBe(true);
-    expect(pacer.waitingForKey).toBe(true);
-
-    // When viewer drains outstanding frames (ack 4), pacer replays from ring automatically
-    const recovered = pacer.onAck(1, 4, ring, 300);
-    expect(recovered.replayThrough).toEqual({ epoch: 1, sequence: 5 });
-    expect(recovered.frames.length).toBeGreaterThan(0);
+  it("admits nothing before the first keyframe", () => {
+    const pacer = new ViewerStreamPacer(1, new MediaLinkEstimator(), limits);
+    expect(pacer.readyForKey).toBe(true);
+    expect(pacer.admit(frame(1, 1, false), 100, false)).toBe(false);
+    expect(pacer.admit(frame(1, 2, true), 110, false)).toBe(true);
+    expect(pacer.admit(frame(1, 3, false), 120, false)).toBe(true);
     expect(pacer.waitingForKey).toBe(false);
   });
 
-  it("coalesces KEYREQ resets and drains discarded acks safely", () => {
-    const link = new MediaLinkEstimator();
-    const ring = new MediaGopRing();
-    const pacer = new ViewerStreamPacer(1, link);
+  it("skips to the next keyframe when out of credit, never a backlog, and is ready again once drained", () => {
+    const pacer = new ViewerStreamPacer(1, new MediaLinkEstimator(), limits);
+    expect(pacer.admit(frame(1, 1, true), 100, false)).toBe(true);
+    expect(pacer.admit(frame(1, 2, false), 110, false)).toBe(true);
+    // Two frames outstanding fill the window: the third is refused and the viewer skips.
+    expect(pacer.admit(frame(1, 3, false), 120, false)).toBe(false);
+    expect(pacer.waitingForKey).toBe(true);
+    expect(pacer.readyForKey).toBe(false);
+    // Deltas that follow are never queued for later.
+    expect(pacer.admit(frame(1, 4, false), 130, false)).toBe(false);
 
-    const f1 = pushFrame(ring, 1, 1, 1, true, 10_000);
-    expect(pacer.onLiveFrame(f1, ring, 100).frames.length).toBe(1);
+    expect(pacer.onAck(1, 2, 200)).toBe(true);
+    expect(pacer.readyForKey).toBe(true);
+    // Frames 3 and 4 are gone for good; the next keyframe is the first thing sent.
+    expect(pacer.admit(frame(1, 5, false), 210, false)).toBe(false);
+    expect(pacer.admit(frame(1, 6, true), 220, false)).toBe(true);
+    expect(pacer.waitingForKey).toBe(false);
+  });
+
+  it("skips when the socket is congested even with credit left", () => {
+    const pacer = new ViewerStreamPacer(1, new MediaLinkEstimator(), limits);
+    expect(pacer.admit(frame(1, 1, true), 100, false)).toBe(true);
+    expect(pacer.onAck(1, 1, 120)).toBe(true);
+    expect(pacer.admit(frame(1, 2, false), 130, true)).toBe(false);
+    expect(pacer.readyForKey).toBe(true);
+    // A keyframe waits while the socket stays congested, and goes once it drains.
+    expect(pacer.admit(frame(1, 3, true), 140, true)).toBe(false);
+    expect(pacer.admit(frame(1, 4, true), 150, false)).toBe(true);
+  });
+
+  it("is stuck only while it makes no delivery progress", () => {
+    const pacer = new ViewerStreamPacer(1, new MediaLinkEstimator(), limits);
+    pacer.admit(frame(1, 1, true), 0, false);
+    pacer.admit(frame(1, 2, false), 0, false);
+    pacer.admit(frame(1, 3, false), 10, false);
+    pacer.sweep(15_009, false);
+    expect(pacer.isStuck(15_009)).toBe(false);
+    expect(pacer.isStuck(15_010)).toBe(true);
+
+    // Progress clears it; a drained viewer waiting on the producer is never stuck.
+    pacer.onAck(1, 2, 15_020);
+    expect(pacer.isStuck(40_000)).toBe(false);
+    pacer.admit(frame(1, 4, true), 40_000, true);
+    expect(pacer.isStuck(55_000)).toBe(true);
+    pacer.sweep(40_100, false);
+    expect(pacer.isStuck(60_000)).toBe(false);
+  });
+
+  it("coalesces KEYREQ resets and drains discarded acks safely", () => {
+    const pacer = new ViewerStreamPacer(1, new MediaLinkEstimator());
+    expect(pacer.admit(frame(1, 1, true), 100, false)).toBe(true);
 
     expect(pacer.onKeyframeRequest(150)).toEqual({ accepted: true, overflowed: false });
-    // Second request inside retry window is coalesced
+    expect(pacer.readyForKey).toBe(true);
+    // Second request inside the retry window is coalesced.
     expect(pacer.onKeyframeRequest(300)).toEqual({ accepted: false, overflowed: false });
-    // Late ack for discarded frame 1 does not crash or falsely credit new frames
-    const ackRes = pacer.onAck(1, 1, ring, 320);
-    expect(ackRes.frames).toEqual([]);
+    // A late ack for the discarded frame frees nothing it should not.
+    expect(pacer.onAck(1, 1, 320)).toBe(true);
+    expect(pacer.outstandingCount).toBe(0);
   });
 
-  it("P0-1: exits replay mode immediately on reaching ring tail and delivers subsequent live IDRs", () => {
-    const link = new MediaLinkEstimator();
-    const ring = new MediaGopRing();
-    pushFrame(ring, 1, 1, 1, true, 5_000);
-    pushFrame(ring, 1, 2, 1, false, 5_000);
-    pushFrame(ring, 1, 3, 1, false, 5_000);
-
-    const pacer = new ViewerStreamPacer(1, link);
-    const joined = pacer.beginFromRing(ring, 100);
-    expect(joined.frames.map((f) => f.sequence)).toEqual([1, 2, 3]);
-    // Must exit replay mode even while frames 1..3 are still outstanding (unacked).
-    expect(pacer.replaying).toBe(false);
-    expect(pacer.outstandingCount).toBe(3);
-
-    // When a new IDR arrives and resets the ring to length 1, viewer receives it cleanly.
-    const f4Key = pushFrame(ring, 1, 4, 4, true, 5_000);
-    expect(ring.length).toBe(1);
-    const live = pacer.onLiveFrame(f4Key, ring, 120);
-    expect(live.frames.map((f) => f.sequence)).toEqual([4]);
-  });
-
-  it("P0-11: does not swallow replay/live ACKs when discarded pre-KEYREQ frames have higher sequences", () => {
-    const link = new MediaLinkEstimator();
-    const ring = new MediaGopRing();
-    const pacer = new ViewerStreamPacer(1, link);
-
-    const f10 = pushFrame(ring, 1, 10, 10, true, 5_000);
-    const f11 = pushFrame(ring, 1, 11, 10, false, 5_000);
-    pacer.onLiveFrame(f10, ring, 100);
-    pacer.onLiveFrame(f11, ring, 110);
-
-    // Decoder error triggers KEYREQ -> sequences 10, 11 move to discarded.
+  it("does not swallow live ACKs when discarded pre-KEYREQ frames have higher sequences", () => {
+    const pacer = new ViewerStreamPacer(1, new MediaLinkEstimator());
+    pacer.admit(frame(1, 10, true, 5_000), 100, false);
+    pacer.admit(frame(1, 11, false, 5_000), 110, false);
     expect(pacer.onKeyframeRequest(120)).toEqual({ accepted: true, overflowed: false });
 
-    // Producer restarts in epoch 2 with sequence resetting to 1 (P0-4) or replays lower seq.
+    // Producer restarts in epoch 2 with sequence resetting to 1.
     pacer.onEpochChanged(2);
-    const e2f1 = pushFrame(ring, 2, 1, 1, true, 5_000);
-    const e2f2 = pushFrame(ring, 2, 2, 1, false, 5_000);
-    expect(pacer.onLiveFrame(e2f1, ring, 130).frames.map((f) => f.sequence)).toEqual([1]);
-    expect(pacer.onLiveFrame(e2f2, ring, 140).frames.map((f) => f.sequence)).toEqual([2]);
+    expect(pacer.admit(frame(2, 1, true, 5_000), 130, false)).toBe(true);
+    expect(pacer.admit(frame(2, 2, false, 5_000), 140, false)).toBe(true);
     expect(pacer.outstandingCount).toBe(2);
 
-    // Cumulative ACK for (epoch 2, seq 2) clears both outstanding frames cleanly.
-    pacer.onAck(2, 2, ring, 160);
+    pacer.onAck(2, 2, 160);
     expect(pacer.outstandingCount).toBe(0);
     expect(pacer.bytesInFlight).toBe(0);
   });

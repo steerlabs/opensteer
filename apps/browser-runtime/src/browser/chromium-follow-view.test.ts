@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  browserFrameFits,
   browserFrameLimits,
   defaultBrowserViewport,
   type CdpParameters,
@@ -42,10 +41,8 @@ import {
 
 import {
   asRecord,
-  closeBackgroundTab,
   evaluationValue,
   executablePath,
-  expectPictureRepaired,
   jpegSize,
   redBoxInFrame,
   rootCdpNavigate,
@@ -58,11 +55,11 @@ import {
   startHarnessBridge,
   waitFor,
   waitForAsync,
+  type CastPicture,
   type PageSizeRequest,
   type PageState,
   type PictureBox,
   type PointerEntry,
-  type TimedFrame,
 } from "./chromium.test-support.js";
 /**
  * A page is the size of the person's view, as a window is, and an agent may
@@ -105,21 +102,15 @@ describe("real Chromium pages follow the person's view", () => {
     // the panel at the default window resizes nothing.
     const startSize = await session.pageState(root);
     expect(startSize).toMatchObject(defaultBrowserViewport);
-    await session.frameAt(root, defaultBrowserViewport);
     const writesAtStart = session.metricsWrites(root).length;
-    const castsAtStart = session.screencastStarts(root).length;
     await session.follow(root, defaultBrowserViewport);
     const defaultFollowWrote = session.metricsWrites(root).length - writesAtStart;
     expect(defaultFollowWrote).toBe(0);
-    expect(session.screencastStarts(root)).toHaveLength(castsAtStart);
 
-    // The person's view follows: the page takes the size and is pictured at it.
+    // The person's view follows: the page takes the size.
     await session.follow(root, { width: 1_000, height: 700 });
-    expect(await session.pageState(root)).toMatchObject({
-      width: 1_000,
-      height: 700,
-    });
-    const followed = await session.frameAt(root, {
+    const followed = await session.pageState(root);
+    expect(followed).toMatchObject({
       width: 1_000,
       height: 700,
     });
@@ -132,19 +123,15 @@ describe("real Chromium pages follow the person's view", () => {
       width: 1_000,
     });
 
-    // The same size again, and again after the viewer reconnects,
-    // reaches no page and restarts no cast.
+    // The same size again, and again after the viewer reconnects, reaches no page.
     const writesBeforeRepeat = session.metricsWrites(root).length;
-    const castsBeforeRepeat = session.screencastStarts(root).length;
     await session.follow(root, { width: 1_000, height: 700 });
     await session.follow(root, { width: 1_000, height: 700 });
-    const castsAfterRepeat = session.screencastStarts(root).length;
     await session.controller.handle({ type: "stream.unsubscribe" });
     await session.controller.handle({ type: "stream.subscribe" });
     await session.follow(root, { width: 1_000, height: 700 });
     const repeatWrites = session.metricsWrites(root).length - writesBeforeRepeat;
     expect(repeatWrites).toBe(0);
-    expect(castsAfterRepeat).toBe(castsBeforeRepeat);
 
     // A phone's Fit and its new tab size the page they name, never where
     // the session's next pages start.
@@ -266,12 +253,9 @@ describe("real Chromium pages follow the person's view", () => {
       followOfDefaultWrote: defaultFollowWrote,
       followed: {
         requested: { width: 1_000, height: 700 },
-        frame: followed.header,
+        page: followed,
       },
-      repeatedFollow: {
-        metricsWrites: repeatWrites,
-        castRestarts: castsAfterRepeat - castsBeforeRepeat,
-      },
+      repeatedFollow: { metricsWrites: repeatWrites },
       phoneFitThenPhoneTab: phoneTabSize,
       agentTabAfterPhoneFit: {
         size: agentTab,
@@ -574,13 +558,13 @@ describe("real Chromium pages follow the person's view", () => {
     };
   }, 60_000);
 
-  it("never ends a held press or restarts the stream for a size write that changes nothing", async () => {
+  it("never ends a held press for a size write that changes nothing", async () => {
     const session = await startFollowSession({ path: "/press" });
     const root = session.rootSurfaceId;
     await session.controller.handle({ type: "stream.subscribe" });
     await session.follow(root, { width: 900, height: 650 });
-    await session.frameAt(root, { width: 900, height: 650 });
     const shown = { width: 900, height: 650 };
+    expect(await session.pageState(root)).toMatchObject(shown);
     const pointer = (action: "down" | "move" | "up", at: PageSizeRequest, x = 0.5, y = 0.5) =>
       session.controller.handle({
         action,
@@ -593,12 +577,10 @@ describe("real Chromium pages follow the person's view", () => {
         x,
         y,
       });
-    const casts = () => session.screencastStarts(root).length;
     const pressLog = async () => (await session.read(root, "window.pointerLog")) as PointerEntry[];
     await session.read(root, "window.pointerLog = []");
 
     // The same size while the person holds the button: the press survives.
-    const castsBefore = casts();
     await pointer("down", shown);
     await session.follow(root, shown);
     await pointer("move", shown, 0.6, 0.6);
@@ -606,10 +588,9 @@ describe("real Chromium pages follow the person's view", () => {
     expect(heldThroughNoOp).toMatchObject({ type: "mousemove", buttons: 1 });
     await pointer("up", shown, 0.6, 0.6);
     expect((await pressLog()).filter((entry) => entry.type === "mouseup")).toHaveLength(1);
-    expect(casts()).toBe(castsBefore);
 
     // The panel resizes under the agent's fixed size: the page shows the
-    // same thing, so the press survives and the cast keeps running.
+    // same thing, so the press survives.
     const attach = asRecord(
       await session.agent("Target.attachToTarget", {
         flatten: true,
@@ -623,9 +604,11 @@ describe("real Chromium pages follow the person's view", () => {
       page,
     );
     const agentShown = { width: 700, height: 500 };
-    await session.frameAt(root, agentShown);
+    await waitForAsync(async () => {
+      const state = await session.pageState(root);
+      return state.width === agentShown.width && state.height === agentShown.height;
+    });
     await session.read(root, "window.pointerLog = []");
-    const castsUnderAgent = casts();
     const writesUnderAgent = session.metricsWrites(root).length;
     await pointer("down", agentShown);
     await session.follow(root, { width: 1_000, height: 700 });
@@ -636,7 +619,6 @@ describe("real Chromium pages follow the person's view", () => {
       buttons: 1,
     });
     await pointer("up", agentShown, 0.6, 0.6);
-    expect(casts()).toBe(castsUnderAgent);
     expect(session.metricsWrites(root)).toHaveLength(writesUnderAgent);
     // The agent's clear returns to the size the panel has now.
     await session.agent("Emulation.clearDeviceMetricsOverride", {}, page);
@@ -644,7 +626,6 @@ describe("real Chromium pages follow the person's view", () => {
       width: 1_000,
       height: 700,
     });
-    await session.frameAt(root, { width: 1_000, height: 700 });
 
     // The control: a write that changes the page does end the press first.
     await session.read(root, "window.pointerLog = []");
@@ -664,7 +645,6 @@ describe("real Chromium pages follow the person's view", () => {
     followReport.heldPress = {
       heldThroughNoOpFollow: heldThroughNoOp,
       heldThroughFollowUnderAgentSize: heldUnderAgentSize,
-      castRestartsForNoOps: 0,
       changingFollowReleasedFirst: changedLog,
       passed: true,
     };
@@ -674,7 +654,7 @@ describe("real Chromium pages follow the person's view", () => {
     const session = await startFollowSession({ path: "/press" });
     const root = session.rootSurfaceId;
     await session.controller.handle({ type: "stream.subscribe" });
-    await session.frameAt(root, defaultBrowserViewport);
+    expect(await session.pageState(root)).toMatchObject(defaultBrowserViewport);
 
     // A burst far past the 128-command queue, sent without waiting.
     const writesBeforeBurst = session.metricsWrites(root).length;
@@ -690,7 +670,6 @@ describe("real Chromium pages follow the person's view", () => {
       width: 1_000,
       height: 700,
     });
-    await session.frameAt(root, { width: 1_000, height: 700 });
     expect(session.errors()).toEqual([]);
 
     // A click between two sizes lands at the size before it, then the
@@ -735,28 +714,29 @@ describe("real Chromium pages follow the person's view", () => {
       height: 630,
     });
 
-    // A sustained drag keeps pictures coming, and the last size is
-    // pictured soon after the drag ends.
+    // A sustained drag applies each size in turn, and a press aimed at a picture from the start of
+    // the drag names another spot: it is refused.
     const dragSizes = Array.from({ length: 40 }, (_, index) => ({
       width: 600 + index * 10 + (index === 39 ? 10 : 0),
       height: 700,
     }));
-    const dragFramesStart = session.frames.length;
     const dragStarted = performance.now();
-    const dragging: Promise<void>[] = [];
-    let lastFollowSent = dragStarted;
-    for (const size of dragSizes) {
-      lastFollowSent = performance.now();
-      dragging.push(session.follow(root, size));
-      await delay(50, browserTestSignal());
-    }
+    await session.follow(root, dragSizes[0]!);
+    const startRevision = session.ledger.binding(root)!.surface.geometryRevision;
+    const writesBeforeDrag = session.metricsWrites(root).length;
+    for (const size of dragSizes.slice(1)) await session.follow(root, size);
     const dragEnded = performance.now();
-    // A press aimed at a picture from the start of the drag is refused.
+    expect(session.metricsWrites(root).slice(writesBeforeDrag)).toEqual(
+      dragSizes.slice(1).map((size) => expect.objectContaining(size)),
+    );
     await session.read(root, "window.pointerLog = []");
+    const errorsBeforeStalePress = session.errors().length;
     await session.controller.handle({
       action: "down",
       button: "left",
       clickCount: 1,
+      geometryRevision: startRevision,
+      modifiers: [],
       surfaceId: root,
       type: "input.pointer",
       viewportHeight: dragSizes[0]!.height,
@@ -764,44 +744,29 @@ describe("real Chromium pages follow the person's view", () => {
       x: 0.5,
       y: 0.5,
     });
-    await Promise.all(dragging);
     const finalSize = dragSizes.at(-1)!;
-    const finalFrame = await session.frameAt(root, finalSize, lastFollowSent);
-    const finalFrameMs = Math.round(finalFrame.at - lastFollowSent);
-    const dragFrames = session.frames
-      .slice(dragFramesStart)
-      .filter((frame) => frame.at >= dragStarted && frame.at <= dragEnded);
     const stalePress = ((await session.read(root, "window.pointerLog")) as PointerEntry[]).filter(
       (entry) => entry.type === "mousedown",
     );
-    expect(dragFrames.length).toBeGreaterThan(0);
-    // No picture from before a resize is labeled with the size after it.
-    expect(dragFrames.filter((frame) => !sameShape(frame.header))).toEqual([]);
-    expect(finalFrameMs).toBeLessThan(2_000);
+    const stalePressRefusals = session.errors().slice(errorsBeforeStalePress);
     expect(stalePress).toEqual([]);
+    expect(stalePressRefusals).toEqual([
+      expect.objectContaining({
+        error: expect.objectContaining({ reason: "browser-input-stale-geometry" }),
+      }),
+    ]);
     expect(await session.pageState(root)).toMatchObject(finalSize);
-    expect(session.errors()).toEqual([]);
     followReport.drag = {
       burst: { follows: 300, metricsWrites: burstWrites, queueErrors: 0 },
       clickBetweenSizes: clicks,
       sustained: {
         follows: dragSizes.length,
         durationMs: Math.round(dragEnded - dragStarted),
-        framesDuringDrag: dragFrames.length,
-        frameTimesMs: dragFrames.map((frame) => Math.round(frame.at - dragStarted)),
-        frameSizesDuringDrag: dragFrames.map(
-          (frame) =>
-            `${frame.header.viewportWidth}x${frame.header.viewportHeight} raster ${frame.header.rasterWidth}x${frame.header.rasterHeight}`,
-        ),
-        // A picture whose shape is not its page's: pixels from before a
-        // resize, labeled with the size after it.
-        framesWithAnotherShape: dragFrames.filter((frame) => !sameShape(frame.header)).length,
         metricsWrites: session
           .metricsWrites(root)
           .slice(-dragSizes.length)
           .map((metrics) => `${String(metrics.width)}x${String(metrics.height)}`),
         finalSize,
-        finalFrameAfterLastFollowMs: finalFrameMs,
       },
       staleFramePressRefused: stalePress.length === 0,
       passed: true,
@@ -979,140 +944,6 @@ describe("real Chromium pages follow the person's view", () => {
       popupAfterResizeStayedBehind: popupStayedBehind,
       harnessLine: told.stderr.trim(),
       harnessLineRepeated: toldAgain.stderr !== "",
-      passed: true,
-    };
-  }, 60_000);
-
-  it("pictures a page at its whole size, scrollbar included, at up to twice its pixels", async () => {
-    const session = await startFollowSession({ path: "/scrollbar" });
-    const root = session.rootSurfaceId;
-    await session.controller.handle({ type: "stream.subscribe" });
-
-    // A styled scrollbar takes width from the layout, not from the page.
-    await session.follow(root, { width: 900, height: 650 });
-    const scrollbarFrame = await session.frameAt(root, {
-      width: 900,
-      height: 650,
-    });
-    const layout = await session.pageState(root);
-    const edge = asRecord(
-      await session.read(
-        root,
-        "(() => { const r = document.getElementById('edge').getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; })()",
-      ),
-    );
-    await session.read(root, "window.pointerLog = []");
-    const edgeX = (Number(edge.left) + Number(edge.right)) / 2;
-    const edgeY = (Number(edge.top) + Number(edge.bottom)) / 2;
-    for (const action of ["down", "up"] as const) {
-      await session.controller.handle({
-        action,
-        button: "left",
-        clickCount: 1,
-        surfaceId: root,
-        type: "input.pointer",
-        viewportHeight: scrollbarFrame.header.viewportHeight,
-        viewportWidth: scrollbarFrame.header.viewportWidth,
-        x: edgeX / scrollbarFrame.header.viewportWidth,
-        y: edgeY / scrollbarFrame.header.viewportHeight,
-      });
-    }
-    const edgeClick = ((await session.read(root, "window.pointerLog")) as PointerEntry[]).find(
-      (entry) => entry.type === "mousedown",
-    );
-    expect(edgeClick?.target).toBe("edge");
-    const framesBefore = session.frames.length;
-    await session.read(root, "document.getElementById('state').textContent = 'repainted'");
-    await waitFor(() => session.frames.length > framesBefore);
-    expect(session.frames.at(-1)?.header).toMatchObject({
-      viewportWidth: 900,
-      viewportHeight: 650,
-    });
-
-    // The cast asks for twice the page's pixels, never past the bound.
-    const rasters: Record<string, unknown>[] = [];
-    for (const size of [
-      { width: 1_280, height: 800 },
-      { width: 1_600, height: 1_000 },
-      { width: 3_800, height: 2_100 },
-    ]) {
-      const since = performance.now();
-      await session.follow(root, size);
-      const frame = await session.frameAt(root, size, since);
-      const cap = session.screencastStarts(root).at(-1);
-      const decoded = jpegSize(frame.data);
-      const capWidth = Number(cap?.maxWidth);
-      const capHeight = Number(cap?.maxHeight);
-      expect(capWidth).toBeLessThanOrEqual(size.width * 2);
-      expect(capHeight).toBeLessThanOrEqual(size.height * 2);
-      expect(capWidth).toBeGreaterThanOrEqual(size.width);
-      expect(capHeight).toBeGreaterThanOrEqual(size.height);
-      expect(browserFrameFits(capWidth, capHeight)).toBe(true);
-      if (browserFrameFits(size.width * 2, size.height * 2)) {
-        expect({ capWidth, capHeight }).toEqual({
-          capWidth: size.width * 2,
-          capHeight: size.height * 2,
-        });
-      }
-      expect(decoded).toEqual({
-        width: frame.header.rasterWidth,
-        height: frame.header.rasterHeight,
-      });
-      expect(decoded.width).toBeLessThanOrEqual(capWidth);
-      expect(decoded.height).toBeLessThanOrEqual(capHeight);
-      expect(browserFrameFits(decoded.width, decoded.height)).toBe(true);
-      rasters.push({
-        page: size,
-        cap: { width: capWidth, height: capHeight },
-        raster: decoded,
-      });
-    }
-
-    // A tall page an agent sizes is pictured shrunk into the frame bound;
-    // the picture's rounding never makes it look like another size.
-    const attach = asRecord(
-      await session.agent("Target.attachToTarget", {
-        flatten: true,
-        targetId: session.rootTargetId,
-      }),
-    );
-    const page = String(attach.sessionId);
-    const tall = { width: 390, height: 4_300 };
-    const tallPictures: Record<string, unknown>[] = [];
-    for (const deviceScaleFactor of [1, 2]) {
-      const since = performance.now();
-      await session.agent(
-        "Emulation.setDeviceMetricsOverride",
-        { ...tall, deviceScaleFactor, mobile: false },
-        page,
-      );
-      const frame = await session.frameAt(root, tall, since);
-      const cap = session.screencastStarts(root).at(-1);
-      const decoded = jpegSize(frame.data);
-      expect(decoded.width).toBeLessThanOrEqual(Number(cap?.maxWidth));
-      expect(decoded.height).toBeLessThanOrEqual(Number(cap?.maxHeight));
-      expect(sameShape(frame.header)).toBe(true);
-      tallPictures.push({
-        deviceScaleFactor,
-        page: tall,
-        cap: { width: cap?.maxWidth, height: cap?.maxHeight },
-        raster: decoded,
-        shrunk: decoded.width < tall.width * deviceScaleFactor,
-      });
-    }
-    expect(tallPictures.at(-1)).toMatchObject({ shrunk: true });
-    await session.agent("Emulation.clearDeviceMetricsOverride", {}, page);
-    expect(session.errors()).toEqual([]);
-    followReport.pictures = {
-      tallAgentSizedPage: tallPictures,
-      styledScrollbar: {
-        layout,
-        scrollbarShown: layout.clientWidth < layout.width,
-        frameHeader: scrollbarFrame.header,
-        edgeButton: edge,
-        edgeClick,
-      },
-      rasters,
       passed: true,
     };
   }, 60_000);
@@ -1412,29 +1243,21 @@ describe("real Chromium pages follow the person's view", () => {
         5_000,
         { timeoutError: () => new Error("timed out") },
       ).catch(() => false);
-    /** The first picture of a page at `size` since `since`, or null after five seconds. */
-    const pictureWithin = async (
+    /** How long after `since` the page was laid out at `size`, or null after five seconds. */
+    const sizedWithin = async (
       surfaceId: BrowserSurfaceId,
       size: PageSizeRequest,
       since: number,
-    ): Promise<TimedFrame | null> => {
-      const matches = (frame: TimedFrame) =>
-        frame.at >= since &&
-        frame.header.surfaceId === surfaceId &&
-        frame.header.viewportWidth === size.width &&
-        frame.header.viewportHeight === size.height &&
-        sameShape(frame.header);
-      await waitFor(() => session.frames.some(matches), 5_000).catch(() => undefined);
-      return session.frames.find(matches) ?? null;
+    ): Promise<number | null> => {
+      const sized = await waitForAsync(async () => {
+        const state = await session.pageState(surfaceId).catch(() => null);
+        return state?.width === size.width && state.height === size.height;
+      }, 5_000).then(
+        () => true,
+        () => false,
+      );
+      return sized ? Math.round(performance.now() - since) : null;
     };
-    const shown = (frame: TimedFrame | null, since: number) =>
-      frame
-        ? {
-            afterMs: Math.round(frame.at - since),
-            raster: `${frame.header.rasterWidth}x${frame.header.rasterHeight}`,
-            viewport: `${frame.header.viewportWidth}x${frame.header.viewportHeight}`,
-          }
-        : null;
     const dialogShownWithin = (from: number, surfaceId: BrowserSurfaceId, since: number) =>
       waitFor(
         () =>
@@ -1582,7 +1405,7 @@ describe("real Chromium pages follow the person's view", () => {
     const dragSettled = await settles(Promise.all(dragging));
     const dragSettledMs = Math.round(performance.now() - dragSince);
     const panel = drag.at(-1)!;
-    const dragPicture = await pictureWithin(personTab, panel, dragSince);
+    const dragSizedMs = await sizedWithin(personTab, panel, dragSince);
     const dragLayout = await session.pageState(personTab);
 
     // They turn to the agent's tab and see its dialog, then turn back
@@ -1606,14 +1429,14 @@ describe("real Chromium pages follow the person's view", () => {
       }),
     );
     viewerFollows.push(session.follow(personTab, panel));
-    const backPicture = await pictureWithin(personTab, panel, backSince);
+    const backSizedMs = await sizedWithin(personTab, panel, backSince);
     const dialogHidden = messages
       .slice(backFrom)
       .some((message) => message.type === "browser.dialog.changed" && message.dialog === null);
     const paused = await settles(session.controller.handle({ type: "stream.unsubscribe" }));
     const resumeSince = performance.now();
     const resumed = await settles(session.controller.handle({ type: "stream.subscribe" }));
-    const resumedPicture = await pictureWithin(personTab, panel, resumeSince);
+    const resumedSizedMs = await sizedWithin(personTab, panel, resumeSince);
 
     // They turn to the agent's tab again and answer; the agent's held
     // write completes and the tab's picture returns at the agent's size.
@@ -1642,7 +1465,7 @@ describe("real Chromium pages follow the person's view", () => {
     const writeOutcome = await withTimeout(agentWrite, 5_000, {
       timeoutError: () => new Error("timed out"),
     }).catch(() => "unanswered within 5s");
-    const agentPicture = await pictureWithin(agentTab, agentSize, answerSince);
+    const agentSizedMs = await sizedWithin(agentTab, agentSize, answerSince);
     const followsSettled = await settles(Promise.all(viewerFollows));
     const page = asRecord(
       await agentRead(
@@ -1662,17 +1485,17 @@ describe("real Chromium pages follow the person's view", () => {
       personDrag: {
         settledWithin5s: dragSettled,
         settledMs: dragSettledMs,
-        picture: shown(dragPicture, dragSince),
+        sizedMs: dragSizedMs,
         layout: dragLayout,
       },
       turnToAgentTab: { settledWithin5s: turned, dialogShownMs },
       turnBackWithoutAnswering: {
         settledWithin5s: turnedBack,
-        picture: shown(backPicture, backSince),
+        sizedMs: backSizedMs,
         dialogHidden,
         pauseSettledWithin5s: paused,
         resumeSettledWithin5s: resumed,
-        resumedPicture: shown(resumedPicture, resumeSince),
+        resumedSizedMs,
       },
       turnToAgentTabAgain: {
         settledWithin5s: turnedAgain,
@@ -1681,7 +1504,7 @@ describe("real Chromium pages follow the person's view", () => {
       answer: {
         settledWithin5s: answered,
         answer: page.answer,
-        agentTabPicture: shown(agentPicture, answerSince),
+        agentTabSizedMs: agentSizedMs,
         agentTabLayout: { height: page.height, width: page.width },
       },
       viewerFollowsSettledWithin5s: followsSettled,
@@ -1698,7 +1521,7 @@ describe("real Chromium pages follow the person's view", () => {
       layout: { height: panel.height, width: panel.width },
       settledWithin5s: true,
     });
-    expect(dragPicture).not.toBeNull();
+    expect(dragSizedMs).not.toBeNull();
     expect(outcome.turnToAgentTab.settledWithin5s).toBe(true);
     expect(dialogShownMs).not.toBeNull();
     expect(outcome.turnBackWithoutAnswering).toMatchObject({
@@ -1707,8 +1530,8 @@ describe("real Chromium pages follow the person's view", () => {
       resumeSettledWithin5s: true,
       settledWithin5s: true,
     });
-    expect(backPicture).not.toBeNull();
-    expect(resumedPicture).not.toBeNull();
+    expect(backSizedMs).not.toBeNull();
+    expect(resumedSizedMs).not.toBeNull();
     expect(outcome.turnToAgentTabAgain.settledWithin5s).toBe(true);
     expect(dialogShownAgainMs).not.toBeNull();
     expect(outcome.answer).toMatchObject({
@@ -1716,7 +1539,7 @@ describe("real Chromium pages follow the person's view", () => {
       answer: true,
       settledWithin5s: true,
     });
-    expect(agentPicture).not.toBeNull();
+    expect(agentSizedMs).not.toBeNull();
     expect(followsSettled).toBe(true);
     expect(outcome.errors).toEqual([]);
   }, 90_000);
@@ -1729,24 +1552,6 @@ describe("real Chromium pages follow the person's view", () => {
     const session = await startFollowSession({ path: "/plain" });
     const messages = session.sink.messages;
     const tabA = session.rootSurfaceId;
-    // Tab A's casts as Chromium answered them, from before it is first streamed: each start it
-    // answered is running, and counted so, or was stopped. Once the person has left A, none runs.
-    const castsOnA = { started: 0, stopped: 0 };
-    {
-      const cdp = session.ledger.binding(tabA)?.cdp;
-      if (!cdp) throw new Error("The root tab has no page.");
-      const send = cdp.send.bind(cdp);
-      cdp.send = ((method: string, parameters?: Record<string, unknown>) => {
-        const sent = send(method, parameters);
-        if (method === "Page.startScreencast")
-          void sent.then(
-            () => (castsOnA.started += 1),
-            () => undefined,
-          );
-        else if (method === "Page.stopScreencast") castsOnA.stopped += 1;
-        return sent;
-      }) as typeof cdp.send;
-    }
     await session.controller.handle({ type: "stream.subscribe" });
     await session.controller.handle({
       type: "surface.open",
@@ -1838,17 +1643,9 @@ describe("real Chromium pages follow the person's view", () => {
       answerA: await answerOf(tabA),
       dialogB: session.ledger.dialogOf(tabB),
     };
-    // B's own answer answers B, and B's picture returns.
-    const answeredAt = performance.now();
+    // B's own answer answers B.
     const own = await answerWith(dialogB.id, false);
     await waitForAsync(async () => (await answerOf(tabB)) !== null).catch(() => undefined);
-    const sizeB = session.ledger.viewportOf(tabB);
-    const pictureB = sizeB
-      ? await session.frameAt(tabB, sizeB, answeredAt).catch(() => null)
-      : null;
-    if (pictureB) {
-      await writeFile(join(directory, "chromium-stale-dialog-b-answered.jpeg"), pictureB.data);
-    }
     const outcome = {
       dialogs: { a: dialogA, b: dialogB },
       lateAnswerForA,
@@ -1857,7 +1654,6 @@ describe("real Chromium pages follow the person's view", () => {
         ...own,
         answerB: await answerOf(tabB),
         dialogB: session.ledger.dialogOf(tabB),
-        picture: pictureB?.header ?? null,
       },
       errors: session.errors(),
     };
@@ -1890,11 +1686,10 @@ describe("real Chromium pages follow the person's view", () => {
       settledWithin5s: true,
       shown: [null],
     });
-    expect(pictureB).not.toBeNull();
     expect(outcome.errors).toHaveLength(1);
-    // A, which the person left for B, pictures nothing: every start Chromium answered there stopped.
-    expect(castsOnA.started).toBeGreaterThan(0);
-    expect(castsOnA.stopped).toBe(castsOnA.started);
+    // Following the pages for their dialogs pictures neither: pictures come over the media link.
+    expect(session.screencastStarts(tabA)).toEqual([]);
+    expect(session.screencastStarts(tabB)).toEqual([]);
   }, 30_000);
 
   it("lands the person's click where an agent's phone layout pictures a button, zoomed out or not", async () => {
@@ -1906,7 +1701,6 @@ describe("real Chromium pages follow the person's view", () => {
     await mkdir(directory, { recursive: true });
     const session = await startFollowSession({ path: "/plain" });
     const root = session.rootSurfaceId;
-    const binding = session.ledger.binding(root)!;
     const agentSession = String(
       asRecord(
         await session.agent("Target.attachToTarget", {
@@ -1915,20 +1709,16 @@ describe("real Chromium pages follow the person's view", () => {
         }),
       ).sessionId,
     );
-    const latest = { pageScaleFactor: null as unknown };
-    const onFrame = (value: unknown) => {
-      latest.pageScaleFactor = asRecord(asRecord(value).metadata).pageScaleFactor;
-    };
-    binding.cdp.on("Page.screencastFrame", onFrame);
-    cleanup.push(async () => binding.cdp.off("Page.screencastFrame", onFrame));
-    await session.controller.handle({ type: "stream.subscribe" });
+    // The person watches the page: its pictures come from its media stream, whose cast also
+    // tells the runtime the page's zoom that their input is taken through.
+    await session.controller.handle({ type: "stream.subscribe", surfaceId: root });
+    await session.watch(root);
     const phone = { height: 844, width: 390 };
-    const atPhoneSize = (since: number) => (frame: TimedFrame) =>
-      frame.at >= since &&
-      frame.header.surfaceId === root &&
-      frame.header.viewportWidth === phone.width &&
-      frame.header.viewportHeight === phone.height &&
-      sameShape(frame.header);
+    const atPhoneSize = (since: number) => (picture: CastPicture) =>
+      picture.at >= since &&
+      picture.deviceWidth === phone.width &&
+      picture.deviceHeight === phone.height &&
+      sameShape(jpegSize(picture.data), phone);
     const results = [];
     for (const scenario of [
       // No viewport tag: a phone lays the page out 980px wide, zoomed out to fit.
@@ -1980,7 +1770,7 @@ describe("real Chromium pages follow the person's view", () => {
         },
         agentSession,
       );
-      await waitFor(() => session.frames.some(atPhoneSize(metricsAt)), 5_000);
+      await waitFor(() => session.pictures(root).some(atPhoneSize(metricsAt)), 5_000);
       const placedAt = performance.now();
       await session.read(
         root,
@@ -1995,20 +1785,20 @@ describe("real Chromium pages follow the person's view", () => {
           })()`,
       );
       // The person aims where the picture shows the button.
-      const seen: { box: PictureBox | null; frame: TimedFrame | null } = {
+      const seen: { box: PictureBox | null; picture: CastPicture | null } = {
         box: null,
-        frame: null,
+        picture: null,
       };
       await waitForAsync(async () => {
-        const frame = session.frames.findLast(atPhoneSize(placedAt));
-        if (!frame || frame === seen.frame) return false;
-        seen.frame = frame;
-        seen.box = await redBoxInFrame((expression) => session.read(root, expression), frame);
+        const picture = session.pictures(root).findLast(atPhoneSize(placedAt));
+        if (!picture || picture === seen.picture) return false;
+        seen.picture = picture;
+        seen.box = await redBoxInFrame((expression) => session.read(root, expression), picture);
         return seen.box !== null;
       }, 5_000).catch(() => undefined);
-      const { box, frame } = seen;
-      if (!box || !frame) throw new Error(`The button was never pictured in ${scenario.name}.`);
-      await writeFile(join(directory, `chromium-${scenario.name}.jpeg`), frame.data);
+      const { box, picture } = seen;
+      if (!box || !picture) throw new Error(`The button was never pictured in ${scenario.name}.`);
+      await writeFile(join(directory, `chromium-${scenario.name}.jpeg`), picture.data);
       const aim = {
         x: (box.left + box.right) / 2 / box.width,
         y: (box.top + box.bottom) / 2 / box.height,
@@ -2038,10 +1828,14 @@ describe("real Chromium pages follow the person's view", () => {
       );
       results.push({
         scenario,
-        header: frame.header,
+        picture: {
+          deviceWidth: picture.deviceWidth,
+          deviceHeight: picture.deviceHeight,
+          raster: jpegSize(picture.data),
+        },
         pictureBox: box,
         aim,
-        pageScaleFactor: latest.pageScaleFactor,
+        pageScaleFactor: picture.pageScale,
         page,
         errors: session.errors(),
       });
@@ -2071,259 +1865,12 @@ describe("real Chromium pages follow the person's view", () => {
     }
   }, 60_000);
 
-  it("keeps the root picture at its followed size when a background tab closes", async () => {
-    const outcome = await closeBackgroundTab("background-close", { stalePictures: false });
-    followReport.backgroundTabClose = [
-      ...((followReport.backgroundTabClose as unknown[] | undefined) ?? []),
-      outcome,
-    ];
-    expectPictureRepaired(outcome);
-  }, 30_000);
-
-  it("repairs the root picture again for each stale picture that arrives after a background tab closes", async () => {
-    const outcome = await closeBackgroundTab("background-close-stale", { stalePictures: true });
-    followReport.backgroundTabCloseStale = outcome;
-    expectPictureRepaired(outcome);
-    const handedOver = outcome.frames.filter((frame) => frame.source === "fixture");
-    expect(handedOver).toHaveLength(5);
-    expect(handedOver.every((frame) => !frame.fitsPage)).toBe(true);
-    // The burst during the first repair asks for one more repair, however
-    // many pictures it holds; each later picture asks for one more again,
-    // and Chromium's own pictures follow from the last.
-    expect(outcome.restarts.length).toBeGreaterThanOrEqual(4);
-    expect(outcome.restarts.slice(1, 4).map((restart) => restart.causes)).toEqual([
-      handedOver.slice(0, 3).map((frame) => frame.index),
-      [handedOver[3]!.index],
-      [handedOver[4]!.index],
-    ]);
-  }, 30_000);
-
   /*
    * Re-check 10, R5 on Linux: the renderer of the page in view crashes and the page is loaded
    * again at the same size. Whatever Chrome does with the session's cast, the person gets a
    * picture: from the cast if Chrome kept it, else once the time the follow view gives a first
    * picture is up (R10) and it starts the cast again.
    */
-  it("pictures a still page again after its renderer crashed and it reloaded at the same size", async () => {
-    const session = await startFollowSession({ path: "/plain" });
-    const root = session.rootSurfaceId;
-    await session.controller.handle({ type: "stream.subscribe" });
-    const size = { width: 900, height: 650 };
-    await session.follow(root, size);
-    await session.frameAt(root, size);
-    const binding = session.ledger.binding(root);
-    if (!binding) throw new Error("Missing the root page");
-    let crashed = false;
-    binding.cdp.on("Inspector.targetCrashed", () => {
-      crashed = true;
-    });
-    await binding.cdp.send("Inspector.enable");
-    const startsBefore = session.screencastStarts(root).length;
-    const stopsBefore = session
-      .commands(root)
-      .filter((entry) => entry.method === "Page.stopScreencast").length;
-    // The renderer dies; Chromium answers nothing from it.
-    void binding.cdp.send("Page.crash").catch(() => undefined);
-    await waitFor(() => crashed);
-    const reloadedAt = performance.now();
-    await rootCdpNavigate(session.ledger, root, `${session.origin}/plain`);
-    await session.loaded(root);
-    const frame = await session.frameAt(root, size, reloadedAt);
-    const follow = (
-      session.controller as unknown as {
-        readonly screencast: { readonly diagnostics: ReadonlyArray<{ readonly stage: string }> };
-      }
-    ).screencast.diagnostics;
-    followReport.rendererCrash = {
-      // What Chrome did with the cast, as the follow view saw it.
-      castsStartedAfter: session.screencastStarts(root).length - startsBefore,
-      castsStoppedAfter:
-        session.commands(root).filter((entry) => entry.method === "Page.stopScreencast").length -
-        stopsBefore,
-      firstFrameTimeouts: follow.filter((entry) => entry.stage === "cast-first-frame-timeout")
-        .length,
-      pictureAfterMs: Math.round(frame.at - reloadedAt),
-      passed: true,
-    };
-    expect(frame.header).toMatchObject({ viewportHeight: 650, viewportWidth: 900 });
-    expect(session.errors()).toEqual([]);
-  }, 30_000);
-
-  it("pictures a tab whose dialog waits as soon as the list showing it again goes out", async () => {
-    const directory = join(
-      process.env.OPENSTEER_BROWSER_FOLLOW_E2E_ARTIFACT_DIR ??
-        join(tmpdir(), "opensteer-browser-follow-e2e"),
-      "waiting-tab-return",
-    );
-    await mkdir(directory, { recursive: true });
-    const session = await startFollowSession({ path: "/plain" });
-    const tabA = session.rootSurfaceId;
-    // When each message reached the viewer, to order it against the frames.
-    const timed: Array<{ readonly at: number; readonly message: BrowserRuntimeServerMessage }> = [];
-    session.sink.sendServerImplementation = async (message) => {
-      timed.push({ at: performance.now(), message });
-    };
-    const size = { width: 900, height: 640 };
-    await session.follow(tabA, size);
-    await session.controller.handle({ type: "stream.subscribe" });
-    await session.frameAt(tabA, size);
-    await session.controller.handle({ type: "surface.open", url: `${session.origin}/plain` });
-    const tabB = session.ledger.active()?.surface.id;
-    if (!tabB || tabB === tabA) throw new Error("The person's second tab did not open.");
-    await session.loaded(tabB);
-    const sizeB = session.ledger.viewportOf(tabB)!;
-    const pictureOf = (surfaceId: BrowserSurfaceId, at: PageSizeRequest, since: number) =>
-      session.frames.find(
-        (frame) =>
-          frame.at >= since &&
-          frame.header.surfaceId === surfaceId &&
-          frame.header.viewportWidth === at.width &&
-          frame.header.viewportHeight === at.height &&
-          sameShape(frame.header),
-      ) ?? null;
-
-    // A asks while the person reads it; they turn to B and back without answering.
-    const shownAt = performance.now();
-    await session.controller.handle({ surfaceId: tabA, type: "surface.activate" });
-    await waitFor(() => pictureOf(tabA, size, shownAt) !== null);
-    await session.read(
-      tabA,
-      "setTimeout(() => { window.answer = confirm('Keep waiting?'); document.getElementById('state').textContent = 'answered ' + window.answer; }, 0); true",
-    );
-    await waitFor(() => session.ledger.dialogOf(tabA) !== null);
-    const dialog = session.ledger.dialogOf(tabA)!;
-    const awayAt = performance.now();
-    await session.controller.handle({ surfaceId: tabB, type: "surface.activate" });
-    await waitFor(() => pictureOf(tabB, sizeB, awayAt) !== null);
-    const returnedAt = performance.now();
-    const pictureReceived = Promise.withResolvers<void>();
-    const recordFrame = session.sink.sendFrameImplementation;
-    session.sink.sendFrameImplementation = async (frame) => {
-      await recordFrame?.(frame);
-      const list = listShowingA();
-      if (list && pictureOf(tabA, size, list.at)) pictureReceived.resolve();
-    };
-    // A viewer takes a picture only of the page the latest list shows, so
-    // A's picture counts once the list showing A went out.
-    const listShowingA = () =>
-      timed.find(
-        ({ at, message }) =>
-          at >= returnedAt &&
-          message.type === "browser.tabs" &&
-          message.stream.op === "change" &&
-          message.stream.meta?.activeId === tabA,
-      );
-    await session.controller.handle({ surfaceId: tabA, type: "surface.activate" });
-    await pictureReceived.promise;
-    const list = listShowingA();
-    const retained = list ? pictureOf(tabA, size, list.at) : null;
-    const dialogOpenAtPicture = session.ledger.dialogOpen(tabA);
-    const picturesBeforeList = session.frames
-      .filter(
-        (frame) =>
-          frame.at >= returnedAt &&
-          frame.header.surfaceId === tabA &&
-          (list === undefined || frame.at < list.at),
-      )
-      .map((frame) => ({
-        afterReturnMs: Math.round(frame.at - returnedAt),
-        header: frame.header,
-      }));
-    const reshown = timed.find(
-      ({ at, message }) =>
-        at >= returnedAt &&
-        message.type === "browser.dialog.changed" &&
-        message.dialog?.surfaceId === tabA,
-    );
-    if (retained) await writeFile(join(directory, "chromium-retained.jpeg"), retained.data);
-
-    // Answered, the page draws again.
-    const answeredAt = performance.now();
-    await session.controller.handle({
-      accept: true,
-      dialogId: shownDialog(session.sink.messages).id,
-      type: "dialog.respond",
-    });
-    await waitFor(
-      () =>
-        session.frames.some(
-          (frame) =>
-            frame.at >= answeredAt &&
-            frame.header.surfaceId === tabA &&
-            retained !== null &&
-            !frame.data.equals(retained.data),
-        ),
-      5_000,
-    ).catch(() => undefined);
-    const live =
-      session.frames.find(
-        (frame) =>
-          frame.at >= answeredAt &&
-          frame.header.surfaceId === tabA &&
-          retained !== null &&
-          !frame.data.equals(retained.data),
-      ) ?? null;
-    if (live) await writeFile(join(directory, "chromium-live-after-answer.jpeg"), live.data);
-    const outcome = {
-      size,
-      dialog,
-      retained: retained
-        ? {
-            afterReturnMs: Math.round(retained.at - returnedAt),
-            header: retained.header,
-            decoded: jpegSize(retained.data),
-            afterListMs: list ? Math.round(retained.at - list.at) : null,
-          }
-        : null,
-      picturesBeforeList,
-      dialogOpenAtPicture,
-      reshownDialog:
-        reshown?.message.type === "browser.dialog.changed" ? reshown.message.dialog : null,
-      order: [
-        ...timed
-          .filter(({ at, message }) => at >= returnedAt && message.type !== "cdp.event")
-          .map(({ at, message }) => ({ at, entry: message.type })),
-        ...session.frames
-          .filter((frame) => frame.at >= returnedAt && frame.header.surfaceId === tabA)
-          .map((frame) => ({ at: frame.at, entry: `frame A #${frame.header.frameId}` })),
-      ]
-        .filter(({ at }) => at <= answeredAt)
-        .sort((left, right) => left.at - right.at)
-        .map(({ at, entry }) => `${Math.round(at - returnedAt)}ms ${entry}`),
-      live: live ? { afterAnswerMs: Math.round(live.at - answeredAt), header: live.header } : null,
-      page: await session.read(
-        tabA,
-        "({ answer: window.answer, state: document.getElementById('state').textContent })",
-      ),
-      errors: session.errors(),
-    };
-    followReport.waitingTabReturn = outcome;
-    await writeFile(
-      join(directory, "chromium-waiting-tab-return.json"),
-      `${JSON.stringify({ executablePath, ...outcome }, null, 2)}\n`,
-    );
-    expect(outcome.retained, JSON.stringify(outcome.order)).not.toBeNull();
-    expect(outcome.picturesBeforeList, JSON.stringify(outcome.order)).toEqual([]);
-    expect(outcome.retained!.header).toMatchObject({
-      surfaceId: tabA,
-      viewportHeight: size.height,
-      viewportWidth: size.width,
-    });
-    expect(outcome.retained!.decoded).toEqual({
-      height: outcome.retained!.header.rasterHeight,
-      width: outcome.retained!.header.rasterWidth,
-    });
-    expect(outcome.dialogOpenAtPicture).toBe(true);
-    expect(outcome.reshownDialog).toEqual(dialog);
-    expect(outcome.live).not.toBeNull();
-    expect(outcome.live!.header).toMatchObject({
-      surfaceId: tabA,
-      viewportHeight: size.height,
-      viewportWidth: size.width,
-    });
-    expect(outcome.page).toEqual({ answer: true, state: "answered true" });
-    expect(outcome.errors).toEqual([]);
-  }, 30_000);
 
   it("opens a session's first page at its ticket's size and keeps sessions of one profile apart", async () => {
     const site = await serveFollowFixture();
@@ -2392,11 +1939,9 @@ describe("real Chromium pages follow the person's view", () => {
     const unsizedLoad = await second.evaluate("window.loadSize");
     expect(unsizedLoad).toEqual(defaultBrowserViewport);
     await first.deliver({ type: "stream.subscribe" });
-    await waitFor(() => first.sink.frames.length > 0);
-    const firstFrame = first.sink.frames[0]!.header;
-    expect(firstFrame).toMatchObject({
-      viewportWidth: 1_111,
-      viewportHeight: 777,
+    expect(await first.evaluate("({ width: innerWidth, height: innerHeight })")).toEqual({
+      width: 1_111,
+      height: 777,
     });
 
     // Two sessions of one profile share a browser, never a size.
@@ -2448,7 +1993,6 @@ describe("real Chromium pages follow the person's view", () => {
       ticketViewport: {
         requested: { width: 1_111, height: 777 },
         firstLoad: sizedLoad,
-        firstFrame,
       },
       withoutTicketViewport: { firstLoad: unsizedLoad },
       sharedProfileHost: {
@@ -2459,167 +2003,6 @@ describe("real Chromium pages follow the person's view", () => {
       },
       passed: true,
     };
-  }, 60_000);
-
-  it("resumes the root picture at its followed size after an agent or person closes the active tab", async () => {
-    const directory = join(
-      process.env.OPENSTEER_BROWSER_FOLLOW_E2E_ARTIFACT_DIR ??
-        join(tmpdir(), "opensteer-browser-follow-e2e"),
-      "headless-close",
-    );
-    await mkdir(directory, { recursive: true });
-    const session = await startFollowSession({ path: "/press" });
-    const root = session.rootSurfaceId;
-    const size = { width: 1_000, height: 700 };
-    const binding = session.ledger.binding(root)!;
-    const attached = asRecord(
-      await session.agent("Target.attachToTarget", {
-        flatten: true,
-        targetId: session.rootTargetId,
-      }),
-    );
-    await session.read(
-      root,
-      `document.getElementById("pad").style.cssText = "position:fixed;inset:0;background:repeating-linear-gradient(45deg,#e8f2ff,#e8f2ff 40px,#cfe2fa 40px,#cfe2fa 80px)";
-         document.getElementById("pad").textContent = "Root page — 1000 × 700"`,
-    );
-    await session.controller.handle({ type: "stream.subscribe" });
-    const results = [];
-    for (const creator of ["agent", "person", "window.open", "target=_blank"] as const) {
-      for (const closer of ["agent", "person"] as const) {
-        const label = `${creator}-${closer}`;
-        const rawFrames: unknown[] = [];
-        const onFrame = (value: unknown) => {
-          const frame = asRecord(value);
-          rawFrames.push({
-            at: performance.now(),
-            metadata: frame.metadata,
-            raster: jpegSize(Buffer.from(String(frame.data), "base64")),
-          });
-        };
-        binding.cdp.on("Page.screencastFrame", onFrame);
-        await session.follow(root, size);
-        const before = await session.frameAt(root, size);
-        await writeFile(join(directory, `${label}-before.jpeg`), before.data);
-        const existing = new Set(session.ledger.snapshot().map((surface) => surface.id));
-        if (creator === "agent") {
-          await session.agent("Target.createTarget", {
-            url: `${session.origin}/plain`,
-          });
-        } else if (creator === "person") {
-          await session.controller.handle({
-            type: "surface.open",
-            url: `${session.origin}/plain`,
-          });
-        } else if (creator === "window.open") {
-          await session.openPopup(String(attached.sessionId));
-        } else {
-          await session.read(
-            root,
-            `(() => {
-                const link = document.createElement("a");
-                link.href = "/plain";
-                link.target = "_blank";
-                link.rel = "opener";
-                document.body.append(link);
-                link.click();
-                link.remove();
-              })()`,
-          );
-        }
-        await waitFor(() => session.ledger.snapshot().some((surface) => !existing.has(surface.id)));
-        const tab = session.ledger.snapshot().find((surface) => !existing.has(surface.id))!.id;
-        const targetId = session.ledger.binding(tab)!.targetId;
-        await session.loaded(tab);
-        await session.controller.handle({
-          type: "surface.activate",
-          surfaceId: tab,
-        });
-        await session.frameAt(tab, size);
-        // The surviving page must recover its own size, including when
-        // a person-created tab or popup was shown at a different size.
-        const tabSize = creator === "agent" ? size : { width: 900, height: 600 };
-        await session.follow(tab, tabSize);
-        await session.frameAt(tab, tabSize);
-        const windows = await Promise.all(
-          [session.rootTargetId, targetId].map((targetId) =>
-            binding.cdp.send("Browser.getWindowForTarget", { targetId }),
-          ),
-        );
-        const rootWrites = session.metricsWrites(root).length;
-        const closingAt = performance.now();
-        if (closer === "agent") {
-          await session.agent("Target.closeTarget", { targetId });
-        } else {
-          await session.controller.handle({
-            type: "surface.close",
-            surfaceId: tab,
-          });
-        }
-        const matches = (frame: TimedFrame) =>
-          frame.at >= closingAt &&
-          frame.header.surfaceId === root &&
-          frame.header.viewportWidth === size.width &&
-          frame.header.viewportHeight === size.height;
-        // The root draws nothing until the click below, so only the runtime
-        // can picture it again here; no time limit is needed to show that.
-        await waitFor(() => session.frames.some(matches)).catch(() => undefined);
-        const resumed = session.frames.find(matches);
-        if (resumed) await writeFile(join(directory, `${label}-after.jpeg`), resumed.data);
-        const pointersBefore = (await session.read(root, "window.pointerLog.length")) as number;
-        if (resumed) {
-          for (const action of ["down", "up"] as const) {
-            await session.controller.handle({
-              action,
-              button: "left",
-              clickCount: 1,
-              surfaceId: root,
-              type: "input.pointer",
-              viewportHeight: size.height,
-              viewportWidth: size.width,
-              x: 0.5,
-              y: 0.5,
-            });
-          }
-        }
-        results.push({
-          creator,
-          closer,
-          closedTabSize: tabSize,
-          windows,
-          layout: await session.pageState(root),
-          layoutMetrics: await binding.cdp.send("Page.getLayoutMetrics"),
-          rawFrames,
-          resumed: resumed?.header ?? null,
-          resumeMs: resumed ? resumed.at - closingAt : null,
-          layoutWritesAfterClose: session.metricsWrites(root).length - rootWrites,
-          pointerEvents:
-            ((await session.read(root, "window.pointerLog.length")) as number) - pointersBefore,
-          errors: session.errors(),
-        });
-        binding.cdp.off("Page.screencastFrame", onFrame);
-      }
-    }
-    await writeFile(
-      join(directory, "chromium-headless-close.json"),
-      `${JSON.stringify({ executablePath, results }, null, 2)}\n`,
-    );
-    followReport.headlessClose = results;
-    for (const result of results) {
-      expect(result.errors).toEqual([]);
-      expect(
-        result.resumed,
-        `${result.creator}: ${result.closer} close must restore the root picture`,
-      ).toMatchObject({
-        rasterWidth: 1_000,
-        rasterHeight: 700,
-        viewportWidth: 1_000,
-        viewportHeight: 700,
-      });
-      expect(result.layout).toMatchObject({ width: 1_000, height: 700 });
-      expect(result.layoutWritesAfterClose).toBe(0);
-      expect(result.pointerEvents).toBe(2);
-    }
   }, 60_000);
 
   /** A button filling the page's top-left corner that asks before it acts and keeps each answer. */
@@ -2962,12 +2345,11 @@ console.log(JSON.stringify(await js("window.answers")));`);
     const second = session.ledger.active()?.surface.id;
     if (!second || second === first) throw new Error("The person's second tab did not open.");
     await session.loaded(second);
-    // The person aims at the first tab's picture.
-    const shownSince = performance.now();
+    // The person aims at the first tab.
     await session.controller.handle({ surfaceId: first, type: "surface.activate" });
     await session.follow(first, panel);
     await session.read(first, confirmButton);
-    await session.frameAt(first, panel, shownSince);
+    await session.laidOut(first, panel);
     const press = (action: "down" | "up") =>
       session.controller.handle({
         action,
@@ -3007,7 +2389,8 @@ console.log(JSON.stringify(await js("window.answers")));`);
     );
     const secondSize = { height: 640, width: 900 };
     const sized = await settledWithin(session.follow(second, secondSize));
-    const secondPicture = await session.frameAt(second, secondSize, turnSince);
+    await session.laidOut(second, secondSize);
+    const secondLaidOutMs = Math.round(performance.now() - turnSince);
     const opened = await settledWithin(
       session.controller.handle({ type: "surface.open", url: `${session.origin}/plain?third` }),
     );
@@ -3027,15 +2410,12 @@ console.log(JSON.stringify(await js("window.answers")));`);
             message.type === "browser.dialog.changed" && message.dialog?.id === dialog.id,
         ),
     );
-    const answerSince = performance.now();
     const answered = await settledWithin(
       session.controller.handle({ accept: true, dialogId: dialog.id, type: "dialog.respond" }),
     );
     const clickFinished = await settledWithin(releasing);
     const answers = await session.read(first, "window.answers");
-    // A page under a dialog is pictured once the dialog closes, and input
-    // reaches only a page the view pictures: the person clicks on that picture.
-    await session.frameAt(first, panel, answerSince);
+    await session.laidOut(first, panel);
 
     // The person closes the tab whose page shows a dialog; the tab left shows.
     const closingClick = (await personClick()).releasing.catch(() => undefined);
@@ -3046,16 +2426,19 @@ console.log(JSON.stringify(await js("window.answers")));`);
     );
     const remaining = session.ledger.active()?.surface.id;
     const remainingSize = remaining ? session.ledger.viewportOf(remaining) : null;
-    const remainingPicture =
+    const remainingLaidOut =
       remaining && remainingSize
-        ? await session.frameAt(remaining, remainingSize, closeSince)
+        ? await session.laidOut(remaining, remainingSize).then(
+            () => Math.round(performance.now() - closeSince),
+            () => null,
+          )
         : null;
     await closingClick;
     const afterClose = {
       closed,
       firstGone: !session.ledger.snapshot().some((surface) => surface.id === first),
       remaining,
-      remainingPictureMs: remainingPicture ? Math.round(remainingPicture.at - closeSince) : null,
+      remainingLaidOutMs: remainingLaidOut,
       viewerDialog: messages
         .slice(closeFrom)
         .flatMap((message) =>
@@ -3109,7 +2492,7 @@ console.log(JSON.stringify(await js("window.answers")));`);
       whileWaiting: {
         turnToSecond: turned,
         sizeSecond: sized,
-        secondPictureMs: Math.round(secondPicture.at - turnSince),
+        secondLaidOutMs,
         openThird: opened,
         thirdOpened: third !== undefined && third !== first && third !== second,
         sameDialogStillWaiting: stillWaiting,
@@ -3149,7 +2532,7 @@ console.log(JSON.stringify(await js("window.answers")));`);
       errors: [],
     });
     expect(afterClose.closed.ms).toBeLessThan(1_000);
-    expect(afterClose.remainingPictureMs).not.toBeNull();
+    expect(afterClose.remainingLaidOutMs).not.toBeNull();
     expect(agentClose).toMatchObject({
       closed: { settled: true },
       tabGone: true,
@@ -3237,7 +2620,6 @@ console.log(JSON.stringify(await js("window.answers")));`);
         const sizeBeforeAnswer = session.ledger.viewportOf(popup!);
         if (session.metricsWrites(popup!).length === 0) expect(sizeBeforeAnswer).toBeNull();
         expect(session.ledger.active()?.surface.id).toBe(popup);
-        const answeredAt = performance.now();
         await withTimeout(
           session.controller.handle({
             type: "dialog.respond",
@@ -3264,8 +2646,6 @@ console.log(JSON.stringify(await js("window.answers")));`);
           finished: true,
           answer: type === "confirm" ? true : null,
         });
-        const frame = await session.frameAt(popup!, size, answeredAt);
-        await writeFile(join(directory, `chromium-inline-${type}.jpeg`), frame.data);
         outcomes.push({
           type,
           dialog,
@@ -3273,7 +2653,6 @@ console.log(JSON.stringify(await js("window.answers")));`);
           sizeBeforeAnswer,
           state,
           answer,
-          frame: frame.header,
           messages: session.sink.messages
             .slice(from)
             .filter(
@@ -3302,55 +2681,3 @@ console.log(JSON.stringify(await js("window.answers")));`);
     }
   }, 30_000);
 });
-
-it("shows a viewer no blank frame across the wake of the tab it follows: the last picture until the page is back (TS5)", async () => {
-  const session = await startFollowSession({ path: "/scrollbar" });
-  const root = session.rootSurfaceId;
-  // A second live tab decodes pictures while the followed one sleeps.
-  const decoder = (await session.ledger.openSurface()).id;
-  const pictured = (frame: TimedFrame) =>
-    redBoxInFrame((expression) => session.read(decoder, expression), frame);
-  // The person's view of this one tab, as the web's targeted stream subscribes.
-  await session.controller.handle({ type: "stream.subscribe", surfaceId: root });
-  await session.follow(root, defaultBrowserViewport);
-  const shown = await session.frameAt(root, defaultBrowserViewport);
-  expect(await pictured(shown)).not.toBeNull();
-  expect(await session.ledger.sleep(root, () => null)).toBe(true);
-  const since = performance.now();
-  const requestId = randomUUID();
-  await session.controller.handle({
-    type: "cdp.command",
-    requestId,
-    command: { method: "Opensteer.resumeTab", parameters: { surfaceId: root } },
-  });
-  await session.follow(root, defaultBrowserViewport);
-  await session.loaded(root);
-  // Every frame from the wake on, until the page is pictured again, shows the page: none is blank.
-  const after: { at: number; pictured: boolean }[] = [];
-  await waitForAsync(async () => {
-    for (const frame of session.frames.filter(
-      (candidate) => candidate.at >= since && candidate.header.surfaceId === root,
-    )) {
-      if (after.some((entry) => entry.at === frame.at)) continue;
-      after.push({ at: frame.at, pictured: (await pictured(frame)) !== null });
-    }
-    return after.some((entry) => entry.pictured);
-  }, 10_000).catch((error: unknown) => {
-    process.stdout.write(
-      `${JSON.stringify({
-        event: "ts5.no-picture",
-        after,
-        all: session.frames
-          .filter((candidate) => candidate.at >= since)
-          .map((candidate) => ({
-            at: Math.round(candidate.at - since),
-            surface: candidate.header.surfaceId,
-          })),
-      })}\n`,
-    );
-    throw error;
-  });
-  process.stdout.write(`${JSON.stringify({ event: "ts5.frames-across-wake", after })}\n`);
-  const first = after.findIndex((entry) => entry.pictured);
-  expect(after.slice(0, first)).toEqual([]);
-}, 60_000);

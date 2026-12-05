@@ -625,9 +625,6 @@ export class PhoneBrowserManager {
           type: "capability.accepted",
           capability: capabilityReference(lease),
         });
-      } else if (message.type === "browser.media.uplink") {
-        // Phone Browser delivers frames over its own native bridge rather than the desktop media uplink.
-        return;
       } else {
         this.#assertCapability(message.capability);
         if (message.type === "capability.revoke") {
@@ -831,7 +828,8 @@ export class PhoneBrowserManager {
       session,
       epoch,
       claims,
-      subscriptions: new Map(),
+      subscriptions: new Set(),
+      media: new Set(),
       held: [],
     };
     this.#channels.set(channel.id, channel);
@@ -860,7 +858,6 @@ export class PhoneBrowserManager {
       state: "ready",
       dialog: first?.dialog ?? null,
       targetedStreamingVersion: 1,
-      inputLanesVersion: 1,
       ...(claims.navigationAttributionVersion ? { navigationAttributionVersion: 1 } : {}),
       ...(claims.basicInput ? { basicInput: 1 } : {}),
       ...(claims.surfaceState ? { surfaceState: 1 } : {}),
@@ -1033,6 +1030,11 @@ export class PhoneBrowserManager {
       await this.#command(channel, message, authorityHandle);
       return;
     }
+    if (message.type === "media.stop") {
+      for (const held of this.#channels.values()) held.media.delete(message.stream);
+      await this.#native.stopMedia({ epoch: channel.epoch, stream: message.stream });
+      return;
+    }
     const id = "surfaceId" in message ? message.surfaceId : undefined;
     const clipboard =
       message.type === "clipboard.part"
@@ -1047,39 +1049,24 @@ export class PhoneBrowserManager {
         "The clipboard operation is no longer bound to this document.",
       );
     const tab = clipboard?.tab ?? this.#requireTab(session, id ?? session.activeId);
-    if (
-      message.type === "stream.subscribe" ||
-      message.type === "stream.demand" ||
-      message.type === "stream.unsubscribe" ||
-      message.type === "stream.ack"
-    ) {
-      if (message.type === "stream.ack") {
-        if (channel.subscriptions.has(tab.id) && isLive(tab))
-          await this.#native.ackFrame({
-            ...this.#ref(tab),
-            channelId: channel.id,
-            token: message.token,
-          });
-        return;
-      }
-      const wasReceiving = channel.subscriptions.get(tab.id)?.frames === true;
-      if (message.type === "stream.unsubscribe") channel.subscriptions.delete(tab.id);
-      else {
-        const previous = channel.subscriptions.get(tab.id);
-        channel.subscriptions.set(tab.id, {
-          density: message.type === "stream.demand" ? message.density : (previous?.density ?? 1),
-          frames:
-            message.type === "stream.subscribe"
-              ? message.frames !== false
-              : (previous?.frames ?? false),
-          ...(message.type === "stream.subscribe" && message.frameWindow
-            ? { frameWindow: message.frameWindow }
-            : {}),
-        });
-      }
-      if (wasReceiving && !channel.subscriptions.get(tab.id)?.frames)
-        await this.#releaseCovered(undefined, tab.id);
-      await this.#capture(channel, tab);
+    if (message.type === "stream.subscribe" || message.type === "stream.unsubscribe") {
+      if (message.type === "stream.subscribe") channel.subscriptions.add(tab.id);
+      else if (channel.subscriptions.delete(tab.id)) await this.#releaseCovered(undefined, tab.id);
+      return;
+    }
+    if (message.type === "media.start") {
+      // The Host's own command: native pictures the live tab on its media uplink.
+      this.#assertLive(tab);
+      await this.#native.startMedia({
+        ...this.#ref(tab),
+        channelId: channel.id,
+        stream: message.stream,
+        maxLongSide: message.maxLongSide,
+        maxFps: message.maxFps,
+        ...(message.minGeneration !== undefined ? { minGeneration: message.minGeneration } : {}),
+      });
+      for (const held of this.#channels.values()) held.media.delete(message.stream);
+      channel.media.add(message.stream);
       return;
     }
     if (message.type === "surface.close")
@@ -1105,7 +1092,7 @@ export class PhoneBrowserManager {
       await this.#dialog(tab, message.dialogId, message.accept, message.promptText);
       return;
     }
-    if (message.type === "cursor.query" || message.type === "cursor.reset") {
+    if (message.type === "cursor.reset") {
       await this.#native.applyViewerInput({ ...this.#ref(tab), channelId: channel.id, message });
       return;
     }
@@ -1775,8 +1762,9 @@ export class PhoneBrowserManager {
     }
   }
 
-  #hasReceivers(tabId: string): boolean {
-    return [...this.#channels.values()].some((channel) => channel.subscriptions.get(tabId)?.frames);
+  /** A remote viewer follows the tab: it stays live for that viewer's input. */
+  #hasFollowers(tabId: string): boolean {
+    return [...this.#channels.values()].some((channel) => channel.subscriptions.has(tabId));
   }
 
   #claimCovered(
@@ -1839,7 +1827,7 @@ export class PhoneBrowserManager {
           ? "Another agent is using this phone's browser."
           : "An agent is using this phone's browser.",
       );
-    if (previous && !previous.owner && !owner && this.#hasReceivers(previous.tabId))
+    if (previous && !previous.owner && !owner && this.#hasFollowers(previous.tabId))
       throw new PhoneBrowserError(
         "target-suspended",
         "Another device is using this phone's browser.",
@@ -1868,7 +1856,7 @@ export class PhoneBrowserManager {
           (owner.attachmentId && held.owner.attachmentId !== owner.attachmentId))
       )
         return;
-      if (this.#hasReceivers(held.tabId)) {
+      if (this.#hasFollowers(held.tabId)) {
         held.owner = null;
         return;
       }
@@ -1898,11 +1886,6 @@ export class PhoneBrowserManager {
     tab.state = state;
     tab.lastUsed = ++this.#lru;
     this.#publishTab(tab);
-    const session = this.#requireSession(tab.sessionId);
-    for (const channelId of session.channels) {
-      const channel = this.#channels.get(channelId);
-      if (channel) await this.#capture(channel, tab);
-    }
   }
 
   async #retain(tab: PhoneTab): Promise<void> {
@@ -1987,7 +1970,7 @@ export class PhoneBrowserManager {
     channel.session.channels.delete(channel.id);
     const covered = this.#covered;
     await this.#releaseCovered({ channel });
-    if (covered && !covered.owner && channel.subscriptions.get(covered.tabId)?.frames)
+    if (covered && !covered.owner && channel.subscriptions.has(covered.tabId))
       await this.#releaseCovered(undefined, covered.tabId);
     for (const [id, attachment] of this.#attachments)
       if (attachment.channel === channel) this.#attachments.delete(id);
@@ -1998,6 +1981,8 @@ export class PhoneBrowserManager {
         this.#cdp.delete(key);
         await pending.then((cdp) => cdp.close()).catch(() => undefined);
       }
+    for (const stream of channel.media)
+      await this.#native.stopMedia({ epoch: this.#epoch, stream }).catch(() => undefined);
     await this.#native.closeChannel({ epoch: this.#epoch, channelId: channel.id, code: 1000 });
     if (!channel.session.channels.size) {
       for (const tab of channel.session.tabs.values()) await this.#retain(tab);
@@ -2022,18 +2007,6 @@ export class PhoneBrowserManager {
       sessionId: session.claims.sessionId,
     });
     this.#sessions.delete(session.claims.sessionId);
-  }
-
-  async #capture(channel: PhoneChannel, tab: PhoneTab): Promise<void> {
-    const demand = channel.subscriptions.get(tab.id);
-    await this.#native.setCaptureDemand({
-      ...this.#ref(tab),
-      channelId: channel.id,
-      density: demand?.density ?? 1,
-      frames: Boolean(demand?.frames && isLive(tab)),
-      maxFps: 8,
-      ...(demand?.frameWindow ? { frameWindow: demand.frameWindow } : {}),
-    });
   }
 
   #acceptMetadata(tab: PhoneTab, metadata: NativeTabMetadata): boolean {

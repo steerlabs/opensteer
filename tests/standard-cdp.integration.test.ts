@@ -173,6 +173,7 @@ async function startRelayFixture(
   const home = await createHostServer(
     hostServerTestDependencies({
       browser,
+      mediaHub: browser.media,
       store,
       discovery: signHostDiscovery(key, {
         canonicalOrigin: "http://127.0.0.1",
@@ -228,11 +229,9 @@ async function startRelayFixture(
       },
     ],
     send: async (frame, binary) => {
-      if (binary) await hub.handleBinary(peer, Buffer.from(frame));
-      else {
-        const message = BrowserRuntimeRelayToHostMessageSchema.parse(JSON.parse(String(frame)));
-        if (message.type !== "runner.auxiliary.heartbeat") await hub.handleMessage(peer, message);
-      }
+      if (binary) throw new Error("The browser relay carries no binary frames.");
+      const message = BrowserRuntimeRelayToHostMessageSchema.parse(JSON.parse(String(frame)));
+      if (message.type !== "runner.auxiliary.heartbeat") await hub.handleMessage(peer, message);
     },
   });
   const homeUrl = (await home.listen({ port: 0, host: "127.0.0.1" })).replace(/^http/u, "ws");

@@ -151,7 +151,7 @@ describe("TabCaptureHost", () => {
     };
   }
 
-  it("serializes getDisplayMedia acquires, matches by attemptId, invalidates on start/config, and notifies on renderer crash", async () => {
+  it("serializes getDisplayMedia acquires, matches by attemptId, relays pictures, nudges and stills, and notifies on renderer crash", async () => {
     const attachedPorts: number[] = [];
     const host = new TabCaptureHost({
       distDir,
@@ -167,6 +167,7 @@ describe("TabCaptureHost", () => {
     const wc1 = makeWebContents(1);
     const wc2 = makeWebContents(2);
     const ended1: string[] = [];
+    const pictures1: boolean[] = [];
     const release1 = vi.fn();
     const release2 = vi.fn();
 
@@ -183,6 +184,7 @@ describe("TabCaptureHost", () => {
         geometryRevision: 1,
       },
       onEnded: (reason) => ended1.push(reason),
+      onPicture: (owed) => pictures1.push(owed),
     });
     const p2 = host.startCapture(wc2 as never, release2, {
       stream: 20,
@@ -197,6 +199,7 @@ describe("TabCaptureHost", () => {
         geometryRevision: 1,
       },
       onEnded: () => undefined,
+      onPicture: () => undefined,
     });
 
     await vi.waitFor(() => {
@@ -227,16 +230,48 @@ describe("TabCaptureHost", () => {
       { type: "started", stream: 10, attemptId: firstPayload.attemptId },
     );
     const s1 = await p1;
+    // Only the TabStream asks the page to paint.
+    expect(wc1.invalidate).not.toHaveBeenCalled();
+    s1.nudge();
     expect(wc1.invalidate).toHaveBeenCalledTimes(1);
 
-    // updateConfig forwards epoch + config AND nudges Chromium compositor with invalidate().
     s1.updateConfig(1, {
       viewportWidth: 1440,
       viewportHeight: 900,
       deviceScaleFactor: 2,
       geometryRevision: 2,
     });
-    expect(wc1.invalidate).toHaveBeenCalledTimes(2);
+    const still = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+    s1.pushStill(still);
+    expect(win.sent.map(({ payload }) => payload)).toEqual([
+      {
+        type: "update-config",
+        stream: 10,
+        epoch: 1,
+        config: {
+          viewportWidth: 1440,
+          viewportHeight: 900,
+          deviceScaleFactor: 2,
+          geometryRevision: 2,
+        },
+      },
+      { type: "still", stream: 10, jpeg: still },
+    ]);
+    expect(wc1.invalidate).toHaveBeenCalledTimes(1);
+
+    // The worker's picture reports reach the stream that started this attempt, and no other.
+    for (const [attemptId, owed] of [
+      [firstPayload.attemptId + 999, false],
+      [firstPayload.attemptId, false],
+      [firstPayload.attemptId, true],
+    ] as const) {
+      electronMock.emitIpc(
+        "opensteer-media-encoder:event",
+        { sender: win.webContents },
+        { type: "picture", stream: 10, attemptId, owed },
+      );
+    }
+    expect(pictures1).toEqual([false, true]);
 
     await vi.waitFor(() => {
       expect(win.posted.length).toBe(2);
@@ -286,6 +321,7 @@ describe("TabCaptureHost", () => {
           geometryRevision: 1,
         },
         onEnded: () => undefined,
+        onPicture: () => undefined,
       }),
     ).rejects.toThrow();
     expect(releaseOnWindowError).toHaveBeenCalledTimes(1);
@@ -318,6 +354,7 @@ describe("TabCaptureHost", () => {
           geometryRevision: 1,
         },
         onEnded: () => undefined,
+        onPicture: () => undefined,
       }),
     ).rejects.toThrow("port-attach-boom");
     expect(releaseOnAttachError).toHaveBeenCalledTimes(1);

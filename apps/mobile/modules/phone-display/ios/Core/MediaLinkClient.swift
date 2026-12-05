@@ -1,51 +1,60 @@
 import Foundation
 
+public enum MediaViewPhase: String {
+  case connecting, live, failed
+}
+
+/// Everything a view needs to say about its subscription.
+public struct MediaViewState: Equatable {
+  public let phase: MediaViewPhase
+  /// Why it failed: `no-picture`, `asleep`, `update-required`, `auth-expired`, or the Host's CLOSE reason.
+  public let reason: String?
+  /// No frame received on this subscription has been decoded yet: what the view shows is an
+  /// earlier picture (or the poster). CONFIG, STATE and posters never end it.
+  public let stale: Bool
+}
+
 public struct MediaSubscriptionCallbacks {
   public let onAttached: ((MediaSubscriptionToken) -> Void)?
-  public let onStatus: (String, String?) -> Void
-  public let onCaughtUp: ((UInt32) -> Void)?
+  public let onState: (MediaViewState) -> Void
   public let onConfig: (MediaConfigBody) -> Void
-  public let onReplayThrough: (MediaReplayThroughBody) -> Void
   public let onFrame: (MediaFrameHeader, Data) -> Void
   public let onPoster: (MediaPosterHeader, Data) -> Void
-  public let onStreamReset: (() -> Void)?
 
   public init(
     onAttached: ((MediaSubscriptionToken) -> Void)? = nil,
-    onStatus: @escaping (String, String?) -> Void,
-    onCaughtUp: ((UInt32) -> Void)? = nil,
+    onState: @escaping (MediaViewState) -> Void,
     onConfig: @escaping (MediaConfigBody) -> Void,
-    onReplayThrough: @escaping (MediaReplayThroughBody) -> Void,
     onFrame: @escaping (MediaFrameHeader, Data) -> Void,
-    onPoster: @escaping (MediaPosterHeader, Data) -> Void,
-    onStreamReset: (() -> Void)? = nil
+    onPoster: @escaping (MediaPosterHeader, Data) -> Void
   ) {
     self.onAttached = onAttached
-    self.onStatus = onStatus
-    self.onCaughtUp = onCaughtUp
+    self.onState = onState
     self.onConfig = onConfig
-    self.onReplayThrough = onReplayThrough
     self.onFrame = onFrame
     self.onPoster = onPoster
-    self.onStreamReset = onStreamReset
   }
 }
 
 public protocol MediaSubscriptionToken: AnyObject {
-  func sendAck(epoch: UInt32, sequence: UInt32)
-  func requestKeyframe(epoch: UInt32)
-  func setMaxLongSide(_ maxLongSide: Int)
-  func clearHave()
+  /// Call at decoder output for a frame `onFrame` delivered: acknowledges it and ends staleness.
+  func decoded(_ header: MediaFrameHeader)
+  /// The decoder lost its reference picture.
+  func requestKeyframe()
+  func setViewLongSide(_ longSide: Int)
+  /// A hidden view unsubscribes; subscribing again is also a failed view's Retry.
   func unsubscribe()
 }
+
+/// VideoToolbox decodes H.264 up to 4096 pixels on the long side on every supported iPhone.
+let maxDecodableLongSide = 4096
 
 /// Shared multiplexed `/v1/media` WebSocket connection pool on iOS.
 /// Runs 100% natively via `URLSessionWebSocketTask`: zero video or JPEG bytes
 /// ever cross the React Native JS bridge.
 ///
 /// Keyed by `(endpointUrl, apiVersion)` (NOT `authHeader`) so rotating a
-/// short-lived Bearer access token updates the pooled link in place without
-/// tearing down live subscriptions or dropping resume cursors.
+/// short-lived Bearer access token updates the pooled link in place.
 public final class NativeMediaLinkPool {
   public static let shared = NativeMediaLinkPool()
 
@@ -71,7 +80,7 @@ public final class NativeMediaLinkPool {
     sessionId: String,
     surfaceId: String,
     mode: String,
-    maxLongSide: Int,
+    viewLongSide: Int,
     callbacks: MediaSubscriptionCallbacks
   ) -> MediaSubscriptionToken {
     let key = PoolKey(url: endpointUrl, apiVersion: apiVersion)
@@ -99,7 +108,7 @@ public final class NativeMediaLinkPool {
         sessionId: sessionId,
         surfaceId: surfaceId,
         mode: mode,
-        maxLongSide: maxLongSide,
+        viewLongSide: viewLongSide,
         callbacks: callbacks
       )
     }
@@ -108,57 +117,65 @@ public final class NativeMediaLinkPool {
 }
 
 final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
-  private static let retryableCloseReasons: Set<String> = [
-    "slow-viewer",
-    "producer-lost",
-    "uplink-closed",
-    "first-frame-timeout",
-    "producer-start-failed",
-    "invalid-media-record",
-    "epoch-exhausted",
-  ]
+  private static let keyframeAfterMs = 1_000
+  private static let noPictureAfterMs = 6_000
+  private static let updateRequiredReason = "update-required"
 
   private struct TargetKey: Hashable {
     let sessionId: String
     let surfaceId: String
   }
 
+  private struct FramePosition {
+    let stream: UInt32
+    let epoch: UInt32
+    let sequence: UInt32
+
+    func precedes(epoch: UInt32, sequence: UInt32) -> Bool {
+      self.epoch < epoch || (self.epoch == epoch && self.sequence <= sequence)
+    }
+  }
+
   private final class ListenerHandle: MediaSubscriptionToken {
     weak var owner: NativeMediaLinkClient?
     weak var channel: SharedChannel?
     let mode: String
-    var targetLongSide: Int
+    var viewLongSide: Int
     let callbacks: MediaSubscriptionCallbacks
     var closed = false
+    /// The first frame handed to this view on the channel's current Host subscription.
+    var firstFrame: FramePosition?
+    var stale = true
+    /// The 6 s watchdog fired without the Host saying anything.
+    var noPicture = false
+    var watchdog: [DispatchWorkItem] = []
+    var lastAck: (epoch: UInt32, sequence: UInt32)?
+    var emitted: MediaViewState?
 
     init(
       owner: NativeMediaLinkClient,
       channel: SharedChannel,
       mode: String,
-      targetLongSide: Int,
+      viewLongSide: Int,
       callbacks: MediaSubscriptionCallbacks
     ) {
       self.owner = owner
       self.channel = channel
       self.mode = mode
-      self.targetLongSide = targetLongSide
+      self.viewLongSide = viewLongSide
       self.callbacks = callbacks
     }
 
-    func sendAck(epoch: UInt32, sequence: UInt32) {
-      owner?.sendAck(for: self, epoch: epoch, sequence: sequence)
+    func decoded(_ header: MediaFrameHeader) {
+      owner?.decoded(for: self, header: header)
     }
 
-    func requestKeyframe(epoch: UInt32) {
-      owner?.requestKeyframe(for: self, epoch: epoch)
+    func requestKeyframe() {
+      owner?.requestKeyframe(for: self)
     }
 
-    func setMaxLongSide(_ maxLongSide: Int) {
-      owner?.setMaxLongSide(for: self, maxLongSide: maxLongSide)
-    }
-
-    func clearHave() {
-      owner?.clearHave(for: self)
+    func setViewLongSide(_ longSide: Int) {
+      owner?.setViewLongSide(for: self, longSide: longSide)
     }
 
     func unsubscribe() {
@@ -172,12 +189,10 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     let sessionId: String
     let surfaceId: String
     var mode: String
-    var maxLongSide: Int
+    var viewLongSide: Int
     var stream: UInt32?
-    var instanceId: String?
-    var have: MediaHaveCursor?
-    var status: String = "connecting"
-    var statusReason: String?
+    var phase: MediaViewPhase = .connecting
+    var reason: String?
     var lastConfig: MediaConfigBody?
     var lastPoster: (MediaPosterHeader, Data)?
     var resubscribeWork: DispatchWorkItem?
@@ -191,34 +206,34 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
       sessionId: String,
       surfaceId: String,
       mode: String,
-      maxLongSide: Int
+      viewLongSide: Int
     ) {
       self.targetKey = targetKey
       self.requestId = requestId
       self.sessionId = sessionId
       self.surfaceId = surfaceId
       self.mode = mode
-      self.maxLongSide = maxLongSide
+      self.viewLongSide = viewLongSide
     }
 
-    func recomputeDemand() -> (modeChanged: Bool, longSideChanged: Bool) {
+    func recomputeDemand() -> (modeChanged: Bool, viewChanged: Bool) {
       var hasControl = false
       var maxControlSide = 0
       var maxAnySide = 0
       for listener in listeners where !listener.closed {
         if listener.mode == "control" {
           hasControl = true
-          if listener.targetLongSide > maxControlSide { maxControlSide = listener.targetLongSide }
+          if listener.viewLongSide > maxControlSide { maxControlSide = listener.viewLongSide }
         }
-        if listener.targetLongSide > maxAnySide { maxAnySide = listener.targetLongSide }
+        if listener.viewLongSide > maxAnySide { maxAnySide = listener.viewLongSide }
       }
       let nextMode = hasControl ? "control" : "watch"
-      let nextLongSide = max(256, hasControl ? maxControlSide : maxAnySide)
+      let nextView = max(256, hasControl ? maxControlSide : maxAnySide)
       let modeChanged = nextMode != mode
       mode = nextMode
-      let longSideChanged = nextLongSide != maxLongSide
-      maxLongSide = nextLongSide
-      return (modeChanged, longSideChanged)
+      let viewChanged = nextView != viewLongSide
+      viewLongSide = nextView
+      return (modeChanged, viewChanged)
     }
   }
 
@@ -234,6 +249,8 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
   private var pingTimer: DispatchSourceTimer?
   var socketOpen = false
   var sendOverrideForTesting: ((Data) -> Void)?
+  /// Runs `work` after `ms` on the link queue; tests replace it to drive time by hand.
+  var schedule: (Int, DispatchWorkItem) -> Void
   private var updateRequired = false
   private var nextRequestId: UInt64 = 1
   private var reconnectAttempts = 0
@@ -254,6 +271,7 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     self.apiVersion = apiVersion
     self.queue = queue
     self.onEmpty = onEmpty
+    self.schedule = { ms, work in queue.asyncAfter(deadline: .now() + .milliseconds(ms), execute: work) }
     super.init()
   }
 
@@ -268,11 +286,11 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
       reconnectAttempts = 0
       ensureConnectedLocked()
     } else if !nextHeader.isEmpty && nextHeader != openedAuthHeader {
-      // Proactively rotate onto the refreshed bearer token before the old socket hits
-      // the Host's 10-minute expiry close, preserving `have` cursors for instant delta resume.
+      // Rotate onto the refreshed bearer token before the old socket hits the Host's expiry close.
       closeSocketLocked(code: .normalClosure, reason: "Auth rotated")
       for channel in channelsByTarget.values where !channel.closed {
-        channel.stream = nil
+        endHostSubscriptionLocked(channel)
+        setPhaseLocked(channel, .connecting)
       }
       reconnectAttempts = 0
       ensureConnectedLocked()
@@ -283,10 +301,10 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     sessionId: String,
     surfaceId: String,
     mode: String,
-    maxLongSide: Int,
+    viewLongSide: Int,
     callbacks: MediaSubscriptionCallbacks
   ) -> MediaSubscriptionToken {
-    let clamped = max(128, min(4096, maxLongSide))
+    let clamped = max(128, min(4096, viewLongSide))
     let targetKey = TargetKey(sessionId: sessionId, surfaceId: surfaceId)
 
     if let existing = channelsByTarget[targetKey], !existing.closed {
@@ -294,15 +312,14 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
         owner: self,
         channel: existing,
         mode: mode,
-        targetLongSide: clamped,
+        viewLongSide: clamped,
         callbacks: callbacks
       )
       callbacks.onAttached?(handle)
       existing.listeners.append(handle)
       let demand = existing.recomputeDemand()
-
-      // Seed the joining view with current channel state/config/poster immediately.
-      callbacks.onStatus(existing.status, existing.statusReason)
+      publishLocked(handle)
+      syncWatchdogLocked(handle)
       if let cfg = existing.lastConfig {
         callbacks.onConfig(cfg)
       }
@@ -310,30 +327,31 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
         callbacks.onPoster(poster.0, poster.1)
       }
 
-      if !updateRequired && socketOpen {
-        if demand.modeChanged || (existing.stream == nil && existing.have != nil) {
-          // A newly joining listener has a fresh decoder with no history: omit `have`
-          // so the Host replays CONFIG + latest keyframe/GOP even on a static page.
-          resubscribeInPlaceLocked(existing, includeHave: false)
+      if existing.phase == .failed && !updateRequired {
+        // A view joining a failed subscription is a Retry: ask the Host again.
+        retryLocked(existing)
+      } else if socketOpen {
+        if demand.modeChanged {
+          resubscribeInPlaceLocked(existing)
         } else if let stream = existing.stream {
-          if demand.longSideChanged {
+          if demand.viewChanged {
             sendBinaryLocked(
               MediaWire.encodeRate(
                 stream: stream,
                 maxBitrateBps: 0,
                 maxFps: 0,
-                maxLongSide: UInt16(existing.maxLongSide)
+                maxLongSide: UInt16(existing.viewLongSide)
               )
             )
           }
-          // Ask the Host ring/producer for an IDR so the joining view paints immediately.
-          sendBinaryLocked(
-            MediaWire.encodeKeyReq(stream: stream, epoch: existing.lastConfig?.epoch ?? 0)
-          )
+          // The joining view has no reference picture: one keyframe paints it.
+          if existing.phase == .live {
+            sendBinaryLocked(
+              MediaWire.encodeKeyReq(stream: stream, epoch: existing.lastConfig?.epoch ?? 0)
+            )
+          }
         }
       } else if !updateRequired {
-        // Joining while disconnected/reconnecting: clear `have` so onOpen replays CONFIG + GOP.
-        existing.have = nil
         ensureConnectedLocked()
       }
       return handle
@@ -347,21 +365,25 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
       sessionId: sessionId,
       surfaceId: surfaceId,
       mode: mode,
-      maxLongSide: clamped
+      viewLongSide: clamped
     )
-    channel.status = updateRequired ? "update-required" : "connecting"
+    if updateRequired {
+      channel.phase = .failed
+      channel.reason = Self.updateRequiredReason
+    }
     let handle = ListenerHandle(
       owner: self,
       channel: channel,
       mode: mode,
-      targetLongSide: clamped,
+      viewLongSide: clamped,
       callbacks: callbacks
     )
     callbacks.onAttached?(handle)
     channel.listeners.append(handle)
     channelsByTarget[targetKey] = channel
     channelsByRequest[requestId] = channel
-    callbacks.onStatus(channel.status, nil)
+    publishLocked(handle)
+    syncWatchdogLocked(handle)
 
     if !updateRequired {
       ensureConnectedLocked()
@@ -372,48 +394,74 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     return handle
   }
 
-  private func sendAck(for handle: ListenerHandle, epoch: UInt32, sequence: UInt32) {
+  private func decoded(for handle: ListenerHandle, header: MediaFrameHeader) {
     queue.async { [weak self] in
-      guard let self, !handle.closed, let channel = handle.channel, !channel.closed,
-        self.socketOpen, let stream = channel.stream
-      else { return }
-      self.sendBinaryLocked(MediaWire.encodeAck(stream: stream, epoch: epoch, sequence: sequence))
+      self?.decodedLocked(handle, header: header)
     }
   }
 
-  private func requestKeyframe(for handle: ListenerHandle, epoch: UInt32) {
-    queue.async { [weak self] in
-      guard let self, !handle.closed, let channel = handle.channel, !channel.closed,
-        self.socketOpen, let stream = channel.stream
-      else { return }
-      self.sendBinaryLocked(MediaWire.encodeKeyReq(stream: stream, epoch: epoch))
+  private func decodedLocked(_ handle: ListenerHandle, header: MediaFrameHeader) {
+    guard !handle.closed, let channel = handle.channel, !channel.closed,
+      let first = handle.firstFrame, header.stream == first.stream, header.stream == channel.stream,
+      first.precedes(epoch: header.epoch, sequence: header.sequence)
+    else { return }
+    if handle.stale {
+      handle.stale = false
+      handle.noPicture = false
+      syncWatchdogLocked(handle)
+      publishLocked(handle)
+    }
+    handle.lastAck = (header.epoch, header.sequence)
+    flushAckLocked(channel)
+  }
+
+  /// ACKs the oldest picture any view has decoded, so a fast thumbnail never outruns the viewport.
+  private func flushAckLocked(_ channel: SharedChannel) {
+    guard socketOpen, let stream = channel.stream else { return }
+    var minAck: (epoch: UInt32, sequence: UInt32)?
+    for listener in channel.listeners where !listener.closed {
+      guard let ack = listener.lastAck else { continue }
+      if let current = minAck,
+        current.epoch < ack.epoch || (current.epoch == ack.epoch && current.sequence <= ack.sequence)
+      {
+        continue
+      }
+      minAck = ack
+    }
+    if let minAck {
+      sendBinaryLocked(MediaWire.encodeAck(stream: stream, epoch: minAck.epoch, sequence: minAck.sequence))
     }
   }
 
-  private func setMaxLongSide(for handle: ListenerHandle, maxLongSide: Int) {
-    let clamped = max(128, min(4096, maxLongSide))
+  private func requestKeyframe(for handle: ListenerHandle) {
     queue.async { [weak self] in
       guard let self, !handle.closed, let channel = handle.channel, !channel.closed else { return }
-      if handle.targetLongSide == clamped { return }
-      handle.targetLongSide = clamped
+      self.sendKeyRequestLocked(channel)
+    }
+  }
+
+  private func sendKeyRequestLocked(_ channel: SharedChannel) {
+    guard socketOpen, let stream = channel.stream else { return }
+    sendBinaryLocked(MediaWire.encodeKeyReq(stream: stream, epoch: channel.lastConfig?.epoch ?? 0))
+  }
+
+  private func setViewLongSide(for handle: ListenerHandle, longSide: Int) {
+    let clamped = max(128, min(4096, longSide))
+    queue.async { [weak self] in
+      guard let self, !handle.closed, let channel = handle.channel, !channel.closed else { return }
+      if handle.viewLongSide == clamped { return }
+      handle.viewLongSide = clamped
       let demand = channel.recomputeDemand()
-      if demand.longSideChanged, self.socketOpen, let stream = channel.stream {
+      if demand.viewChanged, self.socketOpen, let stream = channel.stream {
         self.sendBinaryLocked(
           MediaWire.encodeRate(
             stream: stream,
             maxBitrateBps: 0,
             maxFps: 0,
-            maxLongSide: UInt16(channel.maxLongSide)
+            maxLongSide: UInt16(channel.viewLongSide)
           )
         )
       }
-    }
-  }
-
-  private func clearHave(for handle: ListenerHandle) {
-    queue.async { [weak self] in
-      guard self != nil, !handle.closed, let channel = handle.channel, !channel.closed else { return }
-      channel.have = nil
     }
   }
 
@@ -431,24 +479,27 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
   private func unsubscribeLocked(_ handle: ListenerHandle) {
     guard !handle.closed else { return }
     handle.closed = true
+    disarmWatchdogLocked(handle)
     guard let channel = handle.channel, !channel.closed else { return }
     channel.listeners.removeAll { $0 === handle || $0.closed }
 
     if !channel.listeners.isEmpty {
       let demand = channel.recomputeDemand()
       if demand.modeChanged && !updateRequired && socketOpen {
-        // Last control viewer left while watch listeners remain: re-send SUBSCRIBE with
-        // mode="watch" (preserving `have`) so the Host downgrades cleanly without blanking.
-        resubscribeInPlaceLocked(channel, includeHave: true)
-      } else if demand.longSideChanged, socketOpen, let stream = channel.stream {
-        sendBinaryLocked(
-          MediaWire.encodeRate(
-            stream: stream,
-            maxBitrateBps: 0,
-            maxFps: 0,
-            maxLongSide: UInt16(channel.maxLongSide)
+        resubscribeInPlaceLocked(channel)
+      } else {
+        if demand.viewChanged, socketOpen, let stream = channel.stream {
+          sendBinaryLocked(
+            MediaWire.encodeRate(
+              stream: stream,
+              maxBitrateBps: 0,
+              maxFps: 0,
+              maxLongSide: UInt16(channel.viewLongSide)
+            )
           )
-        )
+        }
+        // Release any acknowledgement the departed view was holding back.
+        flushAckLocked(channel)
       }
       return
     }
@@ -581,14 +632,6 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     handleCloseLocked(ws: ws, code: authRejected ? 1008 : 1006, authRejected: authRejected)
   }
 
-  private func broadcastStatusLocked(_ channel: SharedChannel, status: String, reason: String?) {
-    channel.status = status
-    channel.statusReason = reason
-    for listener in channel.listeners where !listener.closed {
-      listener.callbacks.onStatus(status, reason)
-    }
-  }
-
   private func handleCloseLocked(ws: URLSessionWebSocketTask, code: Int, authRejected: Bool) {
     guard task === ws else { return }
     pingTimer?.cancel()
@@ -600,26 +643,18 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     channelsByStream.removeAll()
 
     if code == MediaWireConstants.updateRequiredCloseCode {
-      updateRequired = true
-      for channel in channelsByTarget.values where !channel.closed {
-        channel.stream = nil
-        broadcastStatusLocked(
-          channel,
-          status: "update-required",
-          reason: "Update Opensteer to view this browser tab."
-        )
-      }
+      requireUpdateLocked()
       return
     }
 
     let isAuthExpired = authRejected || code == 1008
     let hasFreshToken = isAuthExpired && !authHeader.isEmpty && authHeader != openedAuthHeader
     for channel in channelsByTarget.values where !channel.closed {
-      channel.stream = nil
+      endHostSubscriptionLocked(channel)
       if isAuthExpired && !hasFreshToken {
-        broadcastStatusLocked(channel, status: "auth-expired", reason: "Media authorization expired")
-      } else if channel.status != "asleep" {
-        broadcastStatusLocked(channel, status: "connecting", reason: nil)
+        setPhaseLocked(channel, .failed, reason: "auth-expired")
+      } else {
+        setPhaseLocked(channel, .connecting)
       }
     }
 
@@ -630,6 +665,16 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
       } else {
         scheduleReconnectLocked(minDelayMs: isAuthExpired ? 4_000 : nil)
       }
+    }
+  }
+
+  private func requireUpdateLocked() {
+    updateRequired = true
+    for channel in channelsByTarget.values where !channel.closed {
+      channel.resubscribeWork?.cancel()
+      channel.resubscribeWork = nil
+      endHostSubscriptionLocked(channel)
+      setPhaseLocked(channel, .failed, reason: Self.updateRequiredReason)
     }
   }
 
@@ -646,7 +691,7 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
       }
     }
     reconnectWork = item
-    queue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: item)
+    schedule(delayMs, item)
   }
 
   private func closeSocketLocked(code: URLSessionWebSocketTask.CloseCode, reason: String) {
@@ -669,23 +714,28 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     let item = DispatchWorkItem { [weak self, weak channel] in
       guard let self, let channel, !channel.closed, !self.updateRequired else { return }
       channel.resubscribeWork = nil
-      if self.channelsByRequest[channel.requestId] === channel {
-        self.channelsByRequest.removeValue(forKey: channel.requestId)
-      }
-      channel.requestId = "ios_sub_\(self.nextRequestId)"
-      self.nextRequestId += 1
-      self.channelsByRequest[channel.requestId] = channel
       if self.socketOpen {
-        self.sendSubscribeLocked(channel)
+        self.resubscribeInPlaceLocked(channel)
       } else {
         self.ensureConnectedLocked()
       }
     }
     channel.resubscribeWork = item
-    queue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: item)
+    schedule(delayMs, item)
   }
 
-  private func resubscribeInPlaceLocked(_ channel: SharedChannel, includeHave: Bool) {
+  /// Asks the Host again for a subscription it reported failed.
+  private func retryLocked(_ channel: SharedChannel) {
+    for listener in channel.listeners { listener.noPicture = false }
+    setPhaseLocked(channel, .connecting)
+    if socketOpen {
+      resubscribeInPlaceLocked(channel)
+    } else {
+      ensureConnectedLocked()
+    }
+  }
+
+  private func resubscribeInPlaceLocked(_ channel: SharedChannel) {
     channel.resubscribeWork?.cancel()
     channel.resubscribeWork = nil
     if channelsByRequest[channel.requestId] === channel {
@@ -694,17 +744,17 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     channel.requestId = "ios_sub_\(nextRequestId)"
     nextRequestId += 1
     channelsByRequest[channel.requestId] = channel
-    sendSubscribeLocked(channel, includeHave: includeHave)
+    sendSubscribeLocked(channel)
   }
 
-  private func sendSubscribeLocked(_ channel: SharedChannel, includeHave: Bool = true) {
+  private func sendSubscribeLocked(_ channel: SharedChannel) {
     let body = MediaSubscribeBody(
       requestId: channel.requestId,
       sessionId: channel.sessionId,
       surfaceId: channel.surfaceId,
       mode: channel.mode,
-      have: includeHave ? channel.have : nil,
-      maxLongSide: channel.maxLongSide
+      maxLongSide: maxDecodableLongSide,
+      viewLongSide: channel.viewLongSide
     )
     if let data = try? MediaWire.encodeControl(type: .subscribe, stream: 0, body: body) {
       sendBinaryLocked(data)
@@ -721,21 +771,91 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     task.send(.data(data)) { _ in }
   }
 
+  /// The channel's Host subscription ended: it subscribes again before it shows anything new.
+  private func endHostSubscriptionLocked(_ channel: SharedChannel) {
+    if let stream = channel.stream, channelsByStream[stream] === channel {
+      channelsByStream.removeValue(forKey: stream)
+    }
+    channel.stream = nil
+    markStaleLocked(channel)
+  }
+
+  /// A Host subscription began or ended: every view is stale until it decodes one of its frames.
+  private func markStaleLocked(_ channel: SharedChannel) {
+    for listener in channel.listeners where !listener.closed {
+      listener.firstFrame = nil
+      listener.lastAck = nil
+      if !listener.stale {
+        listener.stale = true
+        syncWatchdogLocked(listener)
+        publishLocked(listener)
+      }
+    }
+  }
+
+  private func setPhaseLocked(_ channel: SharedChannel, _ phase: MediaViewPhase, reason: String? = nil) {
+    let recovered = channel.phase == .failed && phase != .failed
+    channel.phase = phase
+    channel.reason = phase == .failed ? reason : nil
+    for listener in channel.listeners where !listener.closed {
+      // Once the Host has spoken again after a failure, the 6 s watchdog starts afresh.
+      if recovered { listener.noPicture = false }
+      syncWatchdogLocked(listener)
+      publishLocked(listener)
+    }
+  }
+
+  private func publishLocked(_ handle: ListenerHandle) {
+    guard !handle.closed, let channel = handle.channel else { return }
+    let next: MediaViewState
+    if channel.phase == .failed {
+      next = MediaViewState(phase: .failed, reason: channel.reason ?? "failed", stale: handle.stale)
+    } else if handle.noPicture {
+      next = MediaViewState(phase: .failed, reason: "no-picture", stale: handle.stale)
+    } else {
+      next = MediaViewState(phase: channel.phase, reason: nil, stale: handle.stale)
+    }
+    guard next != handle.emitted else { return }
+    handle.emitted = next
+    handle.callbacks.onState(next)
+  }
+
+  /// Runs the first-picture watchdog only while a view is stale and the Host has not said it failed.
+  private func syncWatchdogLocked(_ handle: ListenerHandle) {
+    let wanted =
+      !handle.closed && handle.stale && !handle.noPicture && handle.channel?.phase != .failed
+    guard wanted else {
+      disarmWatchdogLocked(handle)
+      return
+    }
+    guard handle.watchdog.isEmpty else { return }
+    let keyframe = DispatchWorkItem { [weak self, weak handle] in
+      guard let self, let channel = handle?.channel else { return }
+      self.sendKeyRequestLocked(channel)
+    }
+    let fail = DispatchWorkItem { [weak self, weak handle] in
+      guard let self, let handle else { return }
+      handle.watchdog = []
+      handle.noPicture = true
+      self.publishLocked(handle)
+    }
+    handle.watchdog = [keyframe, fail]
+    schedule(Self.keyframeAfterMs, keyframe)
+    schedule(Self.noPictureAfterMs, fail)
+  }
+
+  private func disarmWatchdogLocked(_ handle: ListenerHandle) {
+    for item in handle.watchdog { item.cancel() }
+    handle.watchdog = []
+  }
+
   func handleRecordLocked(_ data: Data) {
     let record: MediaWireRecord
     do {
       record = try MediaWire.decode(data)
     } catch MediaWireError.unsupportedVersion {
-      updateRequired = true
       closeSocketLocked(code: .policyViolation, reason: "Unsupported media wire version")
-      for channel in channelsByTarget.values where !channel.closed {
-        channel.stream = nil
-        broadcastStatusLocked(
-          channel,
-          status: "update-required",
-          reason: "Update Opensteer to view this browser tab."
-        )
-      }
+      requireUpdateLocked()
       return
     } catch {
       return
@@ -744,12 +864,14 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     switch record {
     case .frame(let header, let payload):
       guard let channel = channelsByStream[header.stream], !channel.closed else { return }
-      channel.have = MediaHaveCursor(
-        epoch: header.epoch,
-        sequence: header.sequence,
-        instanceId: channel.instanceId
-      )
       for listener in channel.listeners where !listener.closed {
+        if listener.firstFrame == nil {
+          listener.firstFrame = FramePosition(
+            stream: header.stream,
+            epoch: header.epoch,
+            sequence: header.sequence
+          )
+        }
         listener.callbacks.onFrame(header, payload)
       }
 
@@ -766,23 +888,11 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
       if let prev = channel.stream, prev != stream, channelsByStream[prev] === channel {
         channelsByStream.removeValue(forKey: prev)
       }
-      let instanceChanged =
-        body.instanceId != nil
-        && channel.instanceId != nil
-        && body.instanceId != channel.instanceId
-      if instanceChanged {
-        channel.have = nil
-        channel.lastConfig = nil
-      }
-      channel.instanceId = body.instanceId
+      // Everything after OPEN belongs to this Host subscription; nothing before it counts.
+      markStaleLocked(channel)
       channel.stream = stream
       channel.resubscribeAttempts = 0
       channelsByStream[stream] = channel
-      if instanceChanged {
-        for listener in channel.listeners where !listener.closed {
-          listener.callbacks.onStreamReset?()
-        }
-      }
 
     case .config(let stream, let body):
       guard let channel = channelsByStream[stream], !channel.closed else { return }
@@ -793,46 +903,29 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
 
     case .state(let stream, let body):
       guard let channel = channelsByStream[stream], !channel.closed else { return }
-      let mapped = body.state == "stopped" || body.state == "failed" ? "unavailable" : body.state
-      broadcastStatusLocked(channel, status: mapped, reason: body.reason)
-      if mapped == "live" && body.caughtUp == true {
-        for listener in channel.listeners where !listener.closed {
-          listener.callbacks.onCaughtUp?(body.epoch)
-        }
-      }
-
-    case .replayThrough(let stream, let body):
-      guard let channel = channelsByStream[stream], !channel.closed else { return }
-      for listener in channel.listeners where !listener.closed {
-        listener.callbacks.onReplayThrough(body)
+      switch body.state {
+      case "starting": setPhaseLocked(channel, .connecting)
+      case "live": setPhaseLocked(channel, .live)
+      default: setPhaseLocked(channel, .failed, reason: body.reason ?? body.state)
       }
 
     case .close(let stream, let body):
       let channel: SharedChannel?
       if stream > 0 {
-        channel = channelsByStream.removeValue(forKey: stream)
+        channel = channelsByStream[stream]
       } else if let reqId = body.requestId {
         channel = channelsByRequest[reqId]
       } else {
         channel = nil
       }
       guard let channel, !channel.closed else { return }
-      channel.stream = nil
-      channel.have = nil
-      channel.instanceId = nil
+      endHostSubscriptionLocked(channel)
       channel.lastConfig = nil
-      for listener in channel.listeners where !listener.closed {
-        listener.callbacks.onStreamReset?()
-      }
-      let retryable =
-        body.tryAgain == true
-        || body.code == 1013
-        || (body.reason.map { Self.retryableCloseReasons.contains($0) } ?? false)
-      if retryable && !updateRequired {
-        broadcastStatusLocked(channel, status: "connecting", reason: body.reason)
+      if body.tryAgain == true && !updateRequired {
+        setPhaseLocked(channel, .connecting)
         scheduleResubscribeLocked(channel)
       } else {
-        broadcastStatusLocked(channel, status: "unavailable", reason: body.reason)
+        setPhaseLocked(channel, .failed, reason: body.reason ?? "closed")
       }
 
     case .ack, .keyReq, .rate, .subscribe, .unsubscribe:

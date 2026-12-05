@@ -7,7 +7,6 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { inspect } from "node:util";
 import { expect, it, vi } from "vitest";
 import {
   nextJson,
@@ -15,7 +14,6 @@ import {
 } from "../apps/host/src/browser/browser-runtime.test-support.js";
 import { WebSocket } from "../apps/host/src/browser/browser-watch-e2e.test-support.js";
 import { injectRpcRequest } from "../apps/host/src/server/test-host-api-request.js";
-import { type LaunchedBrowser } from "../packages/browser-runtime-core/src/index.js";
 
 import {
   HttpHostClient,
@@ -46,8 +44,6 @@ import {
   sizeReportingSite,
   startPersonBrowser,
   waitForBrowserClosing,
-  waitForBrowserFrame,
-  waitForBrowserFrameAt,
   writeViewReport,
   type ViewerEntry,
 } from "./browser-sessions.test-support.js";
@@ -381,7 +377,7 @@ run("Browser Sessions through a whole deployment", () => {
     );
   }, 90_000);
 
-  it("recovers the ninth Chromium target and refuses an old two-tab close decision", async () => {
+  it("watches nine tabs past a failing reader and refuses an old two-tab close decision", async () => {
     const browser = await startBrowser();
     addCleanup("local Browser Runtime", () => browser.close());
     const stack = await deployment(browser);
@@ -419,22 +415,22 @@ run("Browser Sessions through a whole deployment", () => {
     });
     await client.load();
     const targets = catalog.tabs.map((tab) => tab.id);
-    for (const tabId of targets.slice(0, 8))
-      await client.activateTab(BrowserSurfaceIdSchema.parse(tabId));
-    const release = targets
-      .slice(0, 8)
-      .map((surfaceId) => client.retainBrowserWatch(sessionId, surfaceId));
+    for (const tabId of targets) await client.activateTab(BrowserSurfaceIdSchema.parse(tabId));
+    // Every tab is watched at once: a Watch is admitted to its tab, and its pictures (over the
+    // media link) set no limit on how many.
+    const release = targets.map((surfaceId) => client.retainBrowserWatch(sessionId, surfaceId));
+    addCleanup("browser watch leases", async () => {
+      for (const drop of release) drop();
+    });
     await waitFor(
-      async () =>
-        targets
-          .slice(0, 8)
-          .every((id) => client.browserWatchState(sessionId, id).status === "live"),
+      async () => targets.every((id) => client.browserWatchState(sessionId, id).status === "live"),
       25_000,
-      "The first eight browser watches did not become live",
+      "The nine browser watches did not become live",
     );
     const owner = await stack.host.store.firstUser();
     if (!owner) throw new Error("Missing browser owner");
-    let failOutcome = false;
+    // A reader whose write fails is closed on its own; every other viewer keeps watching.
+    let failSurface = true;
     let writerFailures = 0;
     let failedReaderClosed = false;
     const brittle = await stack.host.browser.attach(
@@ -447,10 +443,10 @@ run("Browser Sessions through a whole deployment", () => {
           failedReaderClosed = true;
         },
         send: async (data, binary) => {
-          if (!binary && JSON.parse(String(data)).type === "browser.stream.state" && failOutcome) {
-            failOutcome = false;
+          if (!binary && JSON.parse(String(data)).type === "browser.surface" && failSurface) {
+            failSurface = false;
             writerFailures++;
-            throw new Error("The reader disconnected while its capture outcome was sent.");
+            throw new Error("The reader disconnected while its tab's surface was sent.");
           }
         },
       },
@@ -461,46 +457,13 @@ run("Browser Sessions through a whole deployment", () => {
       Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: targets[8]! })),
       false,
     );
-    failOutcome = true;
-    await client.activateTab(BrowserSurfaceIdSchema.parse(targets[8]!));
-    release.push(client.retainBrowserWatch(sessionId, targets[8]!));
-    addCleanup("browser watch leases", async () => {
-      for (const drop of release) drop();
-    });
-    await waitFor(
-      async () =>
-        targets
-          .slice(0, 8)
-          .every((id) => client.browserWatchState(sessionId, id).status === "live") &&
-        client.browserWatchState(sessionId, targets[8]!).error !== null,
-      25_000,
-      "The ninth browser watch did not report capture saturation",
-    );
-    const saturated = targets.map((id) => ({
-      id,
-      ...client.browserWatchState(sessionId, id),
-      frame: undefined,
-    }));
-    expect(client.browserWatchState(sessionId, targets[8]!)).toMatchObject({
-      status: "unavailable",
-      error: { code: "rejected", reason: "browser-capture-limit" },
-    });
-    release[0]!();
-    await waitFor(
-      async () => client.browserWatchState(sessionId, targets[8]!).status === "live",
-      20_000,
-      "The ninth browser watch did not recover after a capture slot was released",
-    );
-    expect(
-      targets.slice(1).every((id) => client.browserWatchState(sessionId, id).status === "live"),
-    ).toBe(true);
+    await waitFor(async () => failedReaderClosed, 10_000, "The failing reader was not closed");
     expect(writerFailures).toBe(1);
-    expect(failedReaderClosed).toBe(true);
-    const recovered = targets.slice(1).map((id) => ({
+    const watched = targets.map((id) => ({
       id,
       status: client.browserWatchState(sessionId, id).status,
-      frameId: client.browserWatchFrame(sessionId, id)?.header.frameId,
     }));
+    expect(watched.every(({ status }) => status === "live")).toBe(true);
     for (const drop of release) drop();
     let current = catalog;
     for (const surfaceId of targets.slice(2)) {
@@ -546,8 +509,7 @@ run("Browser Sessions through a whole deployment", () => {
     expect(secondDecision).toMatchObject({ ok: true, data: { outcome: "session-closed" } });
     await writeViewReport("capacity-and-confirmation", {
       sessionId,
-      saturated,
-      recovered,
+      watched,
       displayed,
       removedElsewhere,
       firstDecision,
@@ -811,18 +773,29 @@ run("Browser Sessions through a whole deployment", () => {
     const control = await openBrowserView(stack, sessionId, "control");
     addCleanup("control viewer", async () => control.socket.terminate());
     const surfaceId = control.activeSurfaceId;
-    const firstFrame = waitForBrowserFrame(control.socket, true);
+    const viewer = recordBrowserView(control.socket);
+    /** The latest facts the control viewer was sent about the page it follows. */
+    const shown = () =>
+      viewer.entries
+        .flatMap((entry) =>
+          entry.kind === "message" &&
+          entry.message.type === "browser.surface" &&
+          entry.message.surfaceId === surfaceId &&
+          entry.message.surface
+            ? [entry.message.surface]
+            : [],
+        )
+        .at(-1);
     control.socket.send(JSON.stringify({ type: "stream.subscribe", surfaceId }));
-    const startFrame = (await firstFrame).header;
-    expect(startFrame).toMatchObject({ viewportHeight: 777, viewportWidth: 1_111 });
+    await waitFor(async () => shown() !== undefined, 20_000);
+    const startSurface = shown()!;
     const reflowsBeforeFollow = site.seen.filter((entry) => entry.at === "resize");
     expect(reflowsBeforeFollow).toEqual([]);
 
-    // A browser that follows the view takes the person's size.
+    // A browser that follows the view takes the person's size, and its viewer is told of the
+    // page's new geometry.
     const followed = { height: 700, width: 1_000 };
-    const followedFrame = waitForBrowserFrameAt(control.socket, followed);
     control.socket.send(JSON.stringify({ ...followed, surfaceId, type: "viewport.follow" }));
-    const followedHeader = (await followedFrame).header;
     await waitFor(
       async () =>
         site.seen.some(
@@ -833,6 +806,11 @@ run("Browser Sessions through a whole deployment", () => {
         ),
       10_000,
     );
+    await waitFor(
+      async () => (shown()?.geometryRevision ?? -1) > startSurface.geometryRevision,
+      10_000,
+    );
+    const followedSurface = shown()!;
 
     // A watch is refused like any other command and sizes nothing.
     const watch = await openBrowserView(stack, sessionId, "watch");
@@ -842,22 +820,17 @@ run("Browser Sessions through a whole deployment", () => {
       JSON.stringify({ height: 650, surfaceId, type: "viewport.follow", width: 900 }),
     );
     const watchRefusal = await watchClosed;
-    expect(watchRefusal).toEqual({
-      code: 4002,
-      reason: "Watch can only manage its picture subscription and receipts.",
-    });
+    expect(watchRefusal).toEqual({ code: 4002, reason: "Watch can only follow a page." });
     await new Promise((resolve) => setTimeout(resolve, 750));
     const watchResizes = site.seen.filter(
       (entry) => entry.at === "resize" && entry.width === 900 && entry.height === 650,
     );
     expect(watchResizes).toEqual([]);
-    const afterWatch = waitForBrowserFrame(control.socket, true);
     control.socket.send(JSON.stringify({ type: "navigation.reload", surfaceId }));
-    const afterWatchHeader = (await afterWatch).header;
-    expect(afterWatchHeader).toMatchObject({ viewportHeight: 700, viewportWidth: 1_000 });
     await waitFor(async () => site.seen.filter((entry) => entry.at === "load").length >= 2, 10_000);
     const reload = site.seen.filter((entry) => entry.at === "load").at(-1);
     expect(reload).toMatchObject(followed);
+    expect(viewer.entries.filter((entry) => entry.kind === "binary")).toEqual([]);
 
     // A tab opened into the running browser starts at its own view's size, not
     // the size the browser last followed: an unfocused view never corrects it.
@@ -879,446 +852,57 @@ run("Browser Sessions through a whole deployment", () => {
     await writeViewReport("relayed-chromium", {
       startView,
       firstLoad,
-      startFrame,
+      startSurface,
       reflowsBeforeFollow,
-      followed: { requested: followed, frame: followedHeader },
+      followed: { requested: followed, surface: followedSurface },
       watchRefusal,
       watchResizes,
-      afterWatch: { frame: afterWatchHeader, reload },
+      afterWatch: { reload },
       openedTab: { requested: tabView, load: tabLoad },
       pageSizeLog: site.seen,
     });
   }, 120_000);
 
-  it.each([
-    "natural",
-    "renderer handoff",
-    "stopped navigation",
-    "stopped before rejection",
-    "startup failure",
-  ] as const)(
-    "keeps the session when a popup asks before it draws, and pictures a tab whose dialog waits (%s)",
-    async (mode) => {
-      let openingAsking = false;
-      let handoffInjected = false;
-      const handoff = Promise.withResolvers<void>();
-      const stoppedResponse = Promise.withResolvers<void>();
-      const loadingStopped = Promise.withResolvers<void>();
-      const cdpTrace: Record<string, unknown>[] = [];
-      const browser = await startBrowser({
-        onLaunch: (launched) => {
-          const observe = (page: ReturnType<LaunchedBrowser["context"]["pages"]>[number]) => {
-            const cdp = page.cdp.bind(page);
-            const injectHandoff = openingAsking && mode !== "natural";
-            const loading = Promise.withResolvers<void>();
-            let observed = false;
-            vi.spyOn(page, "cdp").mockImplementation(async () => {
-              const session = await cdp();
-              if (!observed) {
-                observed = true;
-                session.on("Page.frameStartedLoading", () => loading.resolve());
-                if (injectHandoff)
-                  session.on("Page.frameStoppedLoading", () => loadingStopped.resolve());
-                const send = session.send.bind(session);
-                vi.spyOn(session, "send").mockImplementation(
-                  async <Result>(
-                    method: string,
-                    parameters?: Record<string, unknown>,
-                  ): Promise<Result> => {
-                    const at = performance.now();
-                    try {
-                      // Hold the fixture response until Chromium's observed renderer-handoff
-                      // rejection has reached the real Runtime subscription path.
-                      if (injectHandoff && !handoffInjected && method === "Page.startScreencast") {
-                        if (mode !== "startup failure") await loading.promise;
-                        handoffInjected = true;
-                        handoff.resolve();
-                        if (mode === "stopped before rejection") {
-                          await send("Page.stopLoading");
-                          await loadingStopped.promise;
-                        }
-                        throw new Error(
-                          mode === "startup failure"
-                            ? "Unrelated cast startup failure"
-                            : "Protocol error (Page.startScreencast): Not attached to an active page",
-                        );
-                      }
-                      const result = await send<Result>(method, parameters);
-                      if (/Screencast|DeviceMetrics|navigate/.test(method))
-                        cdpTrace.push({
-                          at,
-                          completed: performance.now(),
-                          url: page.url(),
-                          method,
-                          parameters,
-                        });
-                      if (
-                        process.env.OPENSTEER_BROWSER_DIAGNOSTICS === "1" &&
-                        /Screencast|DeviceMetrics|navigate/.test(method)
-                      )
-                        console.info(
-                          JSON.stringify({
-                            popupCdp: true,
-                            at,
-                            completed: performance.now(),
-                            url: page.url(),
-                            method,
-                            parameters,
-                          }),
-                        );
-                      return result;
-                    } catch (error) {
-                      cdpTrace.push({
-                        at,
-                        rejected: performance.now(),
-                        url: page.url(),
-                        method,
-                        parameters,
-                        error: inspect(error, { depth: 8 }),
-                      });
-                      console.info(
-                        JSON.stringify({
-                          popupCdp: true,
-                          at,
-                          rejected: performance.now(),
-                          url: page.url(),
-                          method,
-                          parameters,
-                          error: inspect(error, { depth: 8 }),
-                        }),
-                      );
-                      throw error;
-                    }
-                  },
-                );
-              }
-              return session;
-            });
-          };
-          launched.context.pages().forEach(observe);
-          launched.context.onPage(observe);
-        },
-      });
-      addCleanup("local Browser Runtime", () => browser.close());
-      const stack = await deployment(browser);
-      const site = await popupDialogSite(
-        mode === "stopped navigation" || mode === "stopped before rejection"
-          ? stoppedResponse.promise
-          : mode === "renderer handoff"
-            ? handoff.promise
-            : undefined,
-      );
-      addCleanup("test site", () => site.close());
-      await browserAvailable(stack);
-      const view = { height: 700, width: 1_000 };
-      const sessionId = await startPersonBrowser(stack, {
-        initialUrl: `${site.origin}/opener`,
-        viewport: view,
-      });
-      const control = await openBrowserView(stack, sessionId, "control");
-      addCleanup("control viewer", async () => control.socket.terminate());
-      const opener = control.activeSurfaceId;
-      const viewer = recordBrowserView(control.socket);
-      control.socket.send(JSON.stringify({ type: "stream.subscribe", surfaceId: opener }));
-      await waitFor(async () => site.seen.includes("opener-load"), 20_000);
-      const frameOf = (surfaceId: string) => (entry: ViewerEntry) =>
-        entry.kind === "frame" &&
-        entry.header.surfaceId === surfaceId &&
-        entry.header.viewportWidth === view.width &&
-        entry.header.viewportHeight === view.height;
-      const directory =
-        process.env.OPENSTEER_BROWSER_FOLLOW_E2E_ARTIFACT_DIR ??
-        path.join(tmpdir(), "opensteer-browser-follow-e2e");
-      await mkdir(directory, { recursive: true });
-      const journeys = [];
-      for (const kind of ["confirm", "alert"] as const) {
-        await waitFor(async () => viewer.entries.some(frameOf(opener)), 10_000);
-        // The person clicks the page's button in its picture; it opens a popup
-        // whose first script asks before the popup draws anything.
-        const from = viewer.entries.length;
-        for (const action of ["down", "up"] as const) {
-          control.socket.send(
-            JSON.stringify({
-              action,
-              button: "left",
-              clickCount: 1,
-              surfaceId: opener,
-              type: "input.pointer",
-              viewportHeight: view.height,
-              viewportWidth: view.width,
-              x: 0.5,
-              y: 0.5,
-            }),
-          );
-        }
-        let openedPopup: string | undefined;
-        await waitFor(async () => {
-          openedPopup = (await browserInventory(stack, sessionId)).tabs.find(
-            (surface) => surface.openerId != null && surface.id !== opener,
-          )?.id;
-          return openedPopup !== undefined;
-        }, 10_000);
-        expect(control.activeSurfaceId).toBe(opener);
-        control.socket.send(JSON.stringify({ type: "stream.subscribe", surfaceId: openedPopup }));
-        const since = () => viewer.entries.slice(from);
-        const shownAt = () =>
-          since().findIndex(
-            (entry) =>
-              entry.kind === "message" &&
-              entry.message.type === "browser.dialog.changed" &&
-              entry.message.dialog !== null &&
-              entry.message.dialog.surfaceId !== opener,
-          );
-        await waitFor(async () => shownAt() !== -1, 10_000);
-        const shown = since()[shownAt()];
-        const dialog =
-          shown?.kind === "message" && shown.message.type === "browser.dialog.changed"
-            ? shown.message.dialog
-            : null;
-        if (!dialog) throw new Error("The popup's dialog was not shown.");
-        const popup = dialog.surfaceId;
-        const namedAt = since().findIndex(
-          (entry) =>
-            entry.kind === "message" &&
-            entry.message.type === "browser.surface" &&
-            entry.message.surface?.id === popup,
-        );
-        const order = since()
-          .slice(0, shownAt() + 1)
-          .map((entry) => describeViewerEntry(entry, { [opener]: "opener", [popup]: "popup" }));
-
-        // They answer the dialog they see, by its id; the popup then draws.
-        const answeredFrom = viewer.entries.length;
-        control.socket.send(
-          JSON.stringify({
-            accept: true,
-            dialogId: dialog.id,
-            surfaceId: popup,
-            type: "dialog.respond",
-          }),
-        );
-        await waitFor(
-          async () => site.seen.some((at) => at.startsWith(`popup-answered:${kind}`)),
-          10_000,
-        );
-        await waitFor(
-          async () => viewer.entries.slice(answeredFrom).some(frameOf(popup)),
-          10_000,
-        ).catch(async (error: unknown) => {
-          await writeFile(
-            path.join(directory, "popup-frame-failure.json"),
-            JSON.stringify(
-              {
-                kind,
-                popup,
-                opener,
-                seen: site.seen,
-                entries: viewer.entries.map((entry) =>
-                  entry.kind === "frame" ? { kind: entry.kind, header: entry.header } : entry,
-                ),
-              },
-              null,
-              2,
-            ),
-          );
-          throw error;
-        });
-        const popupFrame = viewer.entries.slice(answeredFrom).find(frameOf(popup));
-        if (popupFrame?.kind !== "frame") throw new Error("The popup was never pictured.");
-        await writeFile(path.join(directory, `deployment-popup-${kind}.jpeg`), popupFrame.jpeg);
-        const cleared = viewer.entries
-          .slice(answeredFrom)
-          .some(
-            (entry) =>
-              entry.kind === "message" &&
-              entry.message.type === "browser.dialog.changed" &&
-              entry.message.dialog === null,
-          );
-
-        // Closing the popup returns them to the opener, which is as it was.
-        const closedFrom = viewer.entries.length;
-        const closed = await runtimeBrowserCommand(stack, {
-          type: "browser.tab.close",
-          sessionId,
-          surfaceId: popup,
-          inventoryRevision: (await browserInventory(stack, sessionId)).inventoryRevision,
-          idempotencyKey: randomUUID(),
-        });
-        expect(closed, JSON.stringify(closed)).toMatchObject({ ok: true });
-        control.socket.send(JSON.stringify({ surfaceId: opener, type: "stream.subscribe" }));
-        await waitFor(async () => viewer.entries.slice(closedFrom).some(frameOf(opener)), 10_000);
-        const surfacesAfterClose = (await browserInventory(stack, sessionId)).tabs.map(
-          (surface) => ({ id: surface.id }),
-        );
-        journeys.push({
-          kind,
-          dialog,
-          order,
-          namedBeforeShown: namedAt !== -1 && namedAt < shownAt(),
-          answeredInPage: site.seen.filter((at) => at.startsWith(`popup-answered:${kind}`)),
-          dialogCleared: cleared,
-          popupFrame: { header: popupFrame.header, decoded: popupFrame.decoded },
-          openerAfterClose: surfacesAfterClose,
-        });
-      }
-
-      // A tab whose dialog waits cannot draw. Turning back to it shows its last
-      // picture beneath the dialog, after the list that makes it the tab shown.
-      const isDialogOn = (surfaceId: string) => (entry: ViewerEntry) =>
-        entry.kind === "message" &&
-        entry.message.type === "browser.dialog.changed" &&
-        entry.message.dialog?.surfaceId === surfaceId;
-      const shownTab = (from: number) =>
-        viewer.entries
-          .slice(from)
-          .flatMap((entry) =>
-            entry.kind === "message" &&
-            entry.message.type === "browser.surface" &&
-            entry.message.surface
-              ? [entry.message.surface.id]
-              : [],
-          )
-          .at(-1);
-      const openedFrom = viewer.entries.length;
-      openingAsking = true;
-      if (mode === "startup failure") {
-        const stoppedFrom = cdpTrace.length;
-        control.socket.send(JSON.stringify({ type: "stream.unsubscribe" }));
-        await waitFor(
-          async () =>
-            cdpTrace.slice(stoppedFrom).some((entry) => entry.method === "Page.stopScreencast"),
-          10_000,
-        );
-      }
-      const existingTabs = new Set(
-        (await browserInventory(stack, sessionId)).tabs.map((tab) => tab.id),
-      );
-      control.socket.send(
-        JSON.stringify({ type: "surface.open", url: `${site.origin}/asks`, viewport: view }),
-      );
-      let askingId: string | undefined;
-      await waitFor(async () => {
-        askingId = (await browserInventory(stack, sessionId)).tabs.find(
-          (tab) => !existingTabs.has(tab.id),
-        )?.id;
-        return askingId !== undefined;
-      }, 10_000);
-      if (mode === "startup failure") {
-        await loadingStopped.promise;
-        await waitFor(
-          async () =>
-            (await browserInventory(stack, sessionId)).tabs.some(
-              (surface) => surface.id === askingId && !surface.loading,
-            ),
-          10_000,
-        );
-      }
-      control.socket.send(JSON.stringify({ type: "stream.subscribe", surfaceId: askingId }));
-      if (
-        mode === "stopped navigation" ||
-        mode === "stopped before rejection" ||
-        mode === "startup failure"
-      ) {
-        await handoff.promise;
-        await waitFor(
-          async () => shownTab(openedFrom) !== undefined && shownTab(openedFrom) !== opener,
-          10_000,
-        );
-        const asking = shownTab(openedFrom)!;
-        const errors = () =>
-          viewer.entries.filter(
-            (entry) => entry.kind === "message" && entry.message.type === "browser.error",
-          );
-        const report = () =>
-          writeViewReport(`popup-first-script-dialog-${mode.replaceAll(" ", "-")}`, {
-            mode,
-            asking,
-            handoffInjected,
-            cdpTrace,
-            seen: site.seen,
-            entries: viewer.entries.map((entry) =>
-              entry.kind === "frame" ? { kind: entry.kind, header: entry.header } : entry,
-            ),
-          });
-        if (mode === "startup failure") {
-          try {
-            await waitFor(async () => errors().length > 0, 10_000);
-          } finally {
-            await report();
-          }
-          expect(errors()).toHaveLength(1);
-        } else {
-          if (mode === "stopped before rejection") await loadingStopped.promise;
-          else control.socket.send(JSON.stringify({ type: "navigation.stop", surfaceId: asking }));
-          try {
-            await waitFor(
-              async () => viewer.entries.slice(openedFrom).some(frameOf(asking)),
-              10_000,
-            );
-          } finally {
-            await report();
-          }
-          expect(site.seen).not.toContain("asks-load");
-          expect(errors()).toEqual([]);
-        }
-        expect(handoffInjected).toBe(true);
-        return;
-      }
-      await waitFor(
-        async () =>
-          shownTab(openedFrom) !== undefined &&
-          shownTab(openedFrom) !== opener &&
-          site.seen.includes("asks-load"),
-        10_000,
-      ).catch(async (error: unknown) => {
-        await writeFile(
-          path.join(directory, "surface-open-failure.json"),
-          JSON.stringify(
-            {
-              closed: viewer.closed(),
-              seen: site.seen,
-              entries: viewer.entries.map((entry) =>
-                entry.kind === "frame" ? { kind: entry.kind, header: entry.header } : entry,
-              ),
-              tabs: (await browserInventory(stack)).tabs,
-            },
-            null,
-            2,
-          ),
-        );
-        throw error;
-      });
-      const asking = shownTab(openedFrom)!;
-      await waitFor(
-        async () => viewer.entries.slice(openedFrom).some(frameOf(asking)),
-        10_000,
-      ).catch(async (error: unknown) => {
-        await writeFile(
-          path.join(directory, "surface-frame-failure.json"),
-          JSON.stringify(
-            {
-              closed: viewer.closed(),
-              seen: site.seen,
-              asking,
-              cdpTrace,
-              entries: viewer.entries.map((entry) =>
-                entry.kind === "frame" ? { kind: entry.kind, header: entry.header } : entry,
-              ),
-            },
-            null,
-            2,
-          ),
-        );
-        throw error;
-      });
-      const askFrom = viewer.entries.length;
+  it("keeps the session when a popup asks before it draws, and shows a waiting tab's dialog again", async () => {
+    const browser = await startBrowser();
+    addCleanup("local Browser Runtime", () => browser.close());
+    const stack = await deployment(browser);
+    const site = await popupDialogSite();
+    addCleanup("test site", () => site.close());
+    await browserAvailable(stack);
+    const view = { height: 700, width: 1_000 };
+    const sessionId = await startPersonBrowser(stack, {
+      initialUrl: `${site.origin}/opener`,
+      viewport: view,
+    });
+    const control = await openBrowserView(stack, sessionId, "control");
+    addCleanup("control viewer", async () => control.socket.terminate());
+    const opener = control.activeSurfaceId;
+    const viewer = recordBrowserView(control.socket);
+    control.socket.send(JSON.stringify({ type: "stream.subscribe", surfaceId: opener }));
+    await waitFor(async () => site.seen.includes("opener-load"), 20_000);
+    /** The facts that make this page the one the viewer follows. */
+    const surfaceOf = (surfaceId: string) => (entry: ViewerEntry) =>
+      entry.kind === "message" &&
+      entry.message.type === "browser.surface" &&
+      entry.message.surface?.id === surfaceId;
+    const isCleared = (entry: ViewerEntry) =>
+      entry.kind === "message" &&
+      entry.message.type === "browser.dialog.changed" &&
+      entry.message.dialog === null;
+    const journeys = [];
+    for (const kind of ["confirm", "alert"] as const) {
+      await waitFor(async () => viewer.entries.some(surfaceOf(opener)), 10_000);
+      // The person clicks the page's button; it opens a popup whose first script asks before
+      // the popup draws anything.
+      const from = viewer.entries.length;
       for (const action of ["down", "up"] as const) {
         control.socket.send(
           JSON.stringify({
             action,
             button: "left",
             clickCount: 1,
-            surfaceId: asking,
+            surfaceId: opener,
             type: "input.pointer",
             viewportHeight: view.height,
             viewportWidth: view.width,
@@ -1327,137 +911,243 @@ run("Browser Sessions through a whole deployment", () => {
           }),
         );
       }
-      await waitFor(async () => viewer.entries.slice(askFrom).some(isDialogOn(asking)), 10_000);
-      const askedEntry = viewer.entries.slice(askFrom).find(isDialogOn(asking));
-      const waitingDialog =
-        askedEntry?.kind === "message" && askedEntry.message.type === "browser.dialog.changed"
-          ? askedEntry.message.dialog
+      let openedPopup: string | undefined;
+      await waitFor(async () => {
+        openedPopup = (await browserInventory(stack, sessionId)).tabs.find(
+          (surface) => surface.openerId != null && surface.id !== opener,
+        )?.id;
+        return openedPopup !== undefined;
+      }, 10_000);
+      expect(control.activeSurfaceId).toBe(opener);
+      control.socket.send(JSON.stringify({ type: "stream.subscribe", surfaceId: openedPopup }));
+      const since = () => viewer.entries.slice(from);
+      const shownAt = () =>
+        since().findIndex(
+          (entry) =>
+            entry.kind === "message" &&
+            entry.message.type === "browser.dialog.changed" &&
+            entry.message.dialog !== null &&
+            entry.message.dialog.surfaceId !== opener,
+        );
+      await waitFor(async () => shownAt() !== -1, 10_000);
+      const shown = since()[shownAt()];
+      const dialog =
+        shown?.kind === "message" && shown.message.type === "browser.dialog.changed"
+          ? shown.message.dialog
           : null;
-      if (!waitingDialog) throw new Error("The tab's dialog was not shown.");
-      const awayFrom = viewer.entries.length;
-      control.socket.send(JSON.stringify({ surfaceId: opener, type: "stream.subscribe" }));
-      await waitFor(async () => viewer.entries.slice(awayFrom).some(frameOf(opener)), 10_000);
-      const returnFrom = viewer.entries.length;
-      const returnedAt = performance.now();
-      control.socket.send(JSON.stringify({ surfaceId: asking, type: "stream.subscribe" }));
-      await vi.waitFor(
-        () =>
-          expect(
-            viewer.entries.slice(returnFrom).some(frameOf(asking)),
-            "The held tab did not return its picture while the dialog waited.",
-          ).toBe(true),
-        { timeout: 10_000 },
-      );
-      const back = viewer.entries.slice(returnFrom);
-      const listAt = back.findIndex(
-        (entry) =>
-          entry.kind === "message" &&
-          entry.message.type === "browser.surface" &&
-          entry.message.surface?.id === asking,
-      );
-      const pictureAt = back.findIndex(frameOf(asking));
-      const retained = back[pictureAt];
-      const reshown = back.find(isDialogOn(asking));
-      const pageAnsweredBeforePicture = site.seen.some((at) => at.startsWith("asked:"));
-      if (retained?.kind === "frame") {
-        await writeFile(path.join(directory, "deployment-waiting-tab-return.jpeg"), retained.jpeg);
-      }
-      const answerFrom = viewer.entries.length;
+      if (!dialog) throw new Error("The popup's dialog was not shown.");
+      const popup = dialog.surfaceId;
+      const namedAt = since().findIndex(surfaceOf(popup));
+      const order = since()
+        .slice(0, shownAt() + 1)
+        .map((entry) => describeViewerEntry(entry, { [opener]: "opener", [popup]: "popup" }));
+
+      // They answer the dialog they see, by its id; the popup then draws.
+      const answeredFrom = viewer.entries.length;
       control.socket.send(
         JSON.stringify({
           accept: true,
-          dialogId: waitingDialog.id,
-          surfaceId: asking,
+          dialogId: dialog.id,
+          surfaceId: popup,
           type: "dialog.respond",
         }),
       );
-      await waitFor(async () => site.seen.includes("asked:true"), 10_000);
-      await waitFor(async () => viewer.entries.slice(answerFrom).some(frameOf(asking)), 10_000);
-      const live = viewer.entries.slice(answerFrom).find(frameOf(asking));
-      const waitingTab = {
-        dialog: waitingDialog,
-        order: back
-          .slice(0, Math.max(pictureAt, listAt) + 1)
-          .map((entry) =>
-            describeViewerEntry(entry, { [opener]: "opener", [asking]: "waiting tab" }),
-          ),
-        listBeforePicture: listAt !== -1 && pictureAt > listAt,
-        pictureAfterMs: retained ? Math.round(retained.at - returnedAt) : null,
-        picture:
-          retained?.kind === "frame"
-            ? { header: retained.header, decoded: retained.decoded }
-            : null,
-        reshownDialog:
-          reshown?.kind === "message" && reshown.message.type === "browser.dialog.changed"
-            ? reshown.message.dialog
-            : null,
-        pageAnsweredBeforePicture,
-        liveAfterAnswer: live?.kind === "frame" ? live.header : null,
-      };
-      const owner = await browserFixtureOwner(stack);
-      const sessionState = (
-        await stack.host.store.getBrowserSessionForOwner(
-          BrowserSessionIdSchema.parse(sessionId),
-          owner.id,
+      await waitFor(
+        async () => site.seen.some((at) => at.startsWith(`popup-answered:${kind}`)),
+        10_000,
+      );
+      await waitFor(async () => viewer.entries.slice(answeredFrom).some(isCleared), 10_000);
+
+      // Closing the popup returns them to the opener, which is as it was.
+      const closedFrom = viewer.entries.length;
+      const closed = await runtimeBrowserCommand(stack, {
+        type: "browser.tab.close",
+        sessionId,
+        surfaceId: popup,
+        inventoryRevision: (await browserInventory(stack, sessionId)).inventoryRevision,
+        idempotencyKey: randomUUID(),
+      });
+      expect(closed, JSON.stringify(closed)).toMatchObject({ ok: true });
+      control.socket.send(JSON.stringify({ surfaceId: opener, type: "stream.subscribe" }));
+      await waitFor(async () => viewer.entries.slice(closedFrom).some(surfaceOf(opener)), 10_000);
+      const surfacesAfterClose = (await browserInventory(stack, sessionId)).tabs.map((surface) => ({
+        id: surface.id,
+      }));
+      journeys.push({
+        kind,
+        dialog,
+        order,
+        namedBeforeShown: namedAt !== -1 && namedAt < shownAt(),
+        answeredInPage: site.seen.filter((at) => at.startsWith(`popup-answered:${kind}`)),
+        openerAfterClose: surfacesAfterClose,
+      });
+    }
+
+    // A tab whose dialog waits cannot draw. Turning back to it shows its dialog again, with the
+    // facts that make it the tab shown.
+    const isDialogOn = (surfaceId: string) => (entry: ViewerEntry) =>
+      entry.kind === "message" &&
+      entry.message.type === "browser.dialog.changed" &&
+      entry.message.dialog?.surfaceId === surfaceId;
+    const shownTab = (from: number) =>
+      viewer.entries
+        .slice(from)
+        .flatMap((entry) =>
+          entry.kind === "message" &&
+          entry.message.type === "browser.surface" &&
+          entry.message.surface
+            ? [entry.message.surface.id]
+            : [],
         )
-      )?.state;
-      const outcome = {
-        mode,
-        handoffInjected,
-        cdpTrace,
-        view,
-        journeys,
-        waitingTab,
-        viewerClosed: viewer.closed(),
-        sessionState,
-        pageLog: site.seen,
-      };
-      await writeViewReport(`popup-first-script-dialog-${mode.replaceAll(" ", "-")}`, outcome);
-      expect(handoffInjected).toBe(mode === "renderer handoff");
-      expect(
-        viewer.entries.filter(
-          (entry) => entry.kind === "message" && entry.message.type === "browser.error",
+        .at(-1);
+    const openedFrom = viewer.entries.length;
+    const existingTabs = new Set(
+      (await browserInventory(stack, sessionId)).tabs.map((tab) => tab.id),
+    );
+    control.socket.send(
+      JSON.stringify({ type: "surface.open", url: `${site.origin}/asks`, viewport: view }),
+    );
+    let askingId: string | undefined;
+    await waitFor(async () => {
+      askingId = (await browserInventory(stack, sessionId)).tabs.find(
+        (tab) => !existingTabs.has(tab.id),
+      )?.id;
+      return askingId !== undefined;
+    }, 10_000);
+    control.socket.send(JSON.stringify({ type: "stream.subscribe", surfaceId: askingId }));
+    await waitFor(
+      async () =>
+        shownTab(openedFrom) !== undefined &&
+        shownTab(openedFrom) !== opener &&
+        site.seen.includes("asks-load"),
+      10_000,
+    ).catch(async (error: unknown) => {
+      const directory =
+        process.env.OPENSTEER_BROWSER_FOLLOW_E2E_ARTIFACT_DIR ??
+        path.join(tmpdir(), "opensteer-browser-follow-e2e");
+      await mkdir(directory, { recursive: true });
+      await writeFile(
+        path.join(directory, "surface-open-failure.json"),
+        JSON.stringify(
+          {
+            closed: viewer.closed(),
+            seen: site.seen,
+            entries: viewer.entries,
+            tabs: (await browserInventory(stack)).tabs,
+          },
+          null,
+          2,
         ),
-      ).toEqual([]);
-      for (const journey of journeys) {
-        expect(journey.dialog, journey.kind).toMatchObject({
-          message: "Immediate popup",
-          type: journey.kind,
-        });
-        expect(journey.namedBeforeShown, JSON.stringify(journey.order)).toBe(true);
-        expect(journey.answeredInPage).toEqual([
-          `popup-answered:${journey.kind}:${journey.kind === "confirm" ? "true" : "undefined"}`,
-        ]);
-        expect(journey.dialogCleared).toBe(true);
-        expect(journey.popupFrame.header).toMatchObject({
+      );
+      throw error;
+    });
+    const asking = shownTab(openedFrom)!;
+    const askFrom = viewer.entries.length;
+    for (const action of ["down", "up"] as const) {
+      control.socket.send(
+        JSON.stringify({
+          action,
+          button: "left",
+          clickCount: 1,
+          surfaceId: asking,
+          type: "input.pointer",
           viewportHeight: view.height,
           viewportWidth: view.width,
-        });
-        expect(journey.popupFrame.decoded).toEqual({
-          height: journey.popupFrame.header.rasterHeight,
-          width: journey.popupFrame.header.rasterWidth,
-        });
-        expect(journey.openerAfterClose).toEqual([{ id: opener }]);
-      }
-      expect(waitingTab.listBeforePicture, JSON.stringify(waitingTab.order)).toBe(true);
-      expect(waitingTab.pictureAfterMs).not.toBeNull();
-      expect(waitingTab.picture?.header).toMatchObject({
+          x: 0.5,
+          y: 0.5,
+        }),
+      );
+    }
+    await waitFor(async () => viewer.entries.slice(askFrom).some(isDialogOn(asking)), 10_000);
+    const askedEntry = viewer.entries.slice(askFrom).find(isDialogOn(asking));
+    const waitingDialog =
+      askedEntry?.kind === "message" && askedEntry.message.type === "browser.dialog.changed"
+        ? askedEntry.message.dialog
+        : null;
+    if (!waitingDialog) throw new Error("The tab's dialog was not shown.");
+    const awayFrom = viewer.entries.length;
+    control.socket.send(JSON.stringify({ surfaceId: opener, type: "stream.subscribe" }));
+    await waitFor(async () => viewer.entries.slice(awayFrom).some(surfaceOf(opener)), 10_000);
+    const returnFrom = viewer.entries.length;
+    control.socket.send(JSON.stringify({ surfaceId: asking, type: "stream.subscribe" }));
+    await vi.waitFor(
+      () =>
+        expect(
+          viewer.entries.slice(returnFrom).some(isDialogOn(asking)),
+          "The held tab did not show its dialog again while it waited.",
+        ).toBe(true),
+      { timeout: 10_000 },
+    );
+    const back = viewer.entries.slice(returnFrom);
+    const listAt = back.findIndex(surfaceOf(asking));
+    const reshownAt = back.findIndex(isDialogOn(asking));
+    const reshown = back[reshownAt];
+    const pageAnsweredBeforeReturn = site.seen.some((at) => at.startsWith("asked:"));
+    const answerFrom = viewer.entries.length;
+    control.socket.send(
+      JSON.stringify({
+        accept: true,
+        dialogId: waitingDialog.id,
         surfaceId: asking,
-        viewportHeight: view.height,
-        viewportWidth: view.width,
+        type: "dialog.respond",
+      }),
+    );
+    await waitFor(async () => site.seen.includes("asked:true"), 10_000);
+    await waitFor(async () => viewer.entries.slice(answerFrom).some(isCleared), 10_000);
+    const waitingTab = {
+      dialog: waitingDialog,
+      order: back
+        .slice(0, Math.max(reshownAt, listAt) + 1)
+        .map((entry) =>
+          describeViewerEntry(entry, { [opener]: "opener", [asking]: "waiting tab" }),
+        ),
+      named: listAt !== -1,
+      reshownDialog:
+        reshown?.kind === "message" && reshown.message.type === "browser.dialog.changed"
+          ? reshown.message.dialog
+          : null,
+      pageAnsweredBeforeReturn,
+    };
+    const owner = await browserFixtureOwner(stack);
+    const sessionState = (
+      await stack.host.store.getBrowserSessionForOwner(
+        BrowserSessionIdSchema.parse(sessionId),
+        owner.id,
+      )
+    )?.state;
+    const outcome = {
+      view,
+      journeys,
+      waitingTab,
+      viewerClosed: viewer.closed(),
+      sessionState,
+      pageLog: site.seen,
+    };
+    await writeViewReport("popup-first-script-dialog", outcome);
+    expect(
+      viewer.entries.filter(
+        (entry) =>
+          entry.kind === "binary" ||
+          (entry.kind === "message" && entry.message.type === "browser.error"),
+      ),
+    ).toEqual([]);
+    for (const journey of journeys) {
+      expect(journey.dialog, journey.kind).toMatchObject({
+        message: "Immediate popup",
+        type: journey.kind,
       });
-      expect(waitingTab.picture?.decoded).toEqual({
-        height: waitingTab.picture?.header.rasterHeight,
-        width: waitingTab.picture?.header.rasterWidth,
-      });
-      expect(waitingTab.reshownDialog).toEqual(waitingDialog);
-      expect(waitingTab.pageAnsweredBeforePicture).toBe(false);
-      expect(waitingTab.liveAfterAnswer).not.toBeNull();
-      expect(outcome.viewerClosed).toBeNull();
-      expect(outcome.sessionState).toBe("ready");
-    },
-    120_000,
-  );
+      expect(journey.namedBeforeShown, JSON.stringify(journey.order)).toBe(true);
+      expect(journey.answeredInPage).toEqual([
+        `popup-answered:${journey.kind}:${journey.kind === "confirm" ? "true" : "undefined"}`,
+      ]);
+      expect(journey.openerAfterClose).toEqual([{ id: opener }]);
+    }
+    expect(waitingTab.named, JSON.stringify(waitingTab.order)).toBe(true);
+    expect(waitingTab.reshownDialog).toEqual(waitingDialog);
+    expect(waitingTab.pageAnsweredBeforeReturn).toBe(false);
+    expect(outcome.viewerClosed).toBeNull();
+    expect(outcome.sessionState).toBe("ready");
+  }, 120_000);
 
   it("keeps current browser computers connected while forwarding viewer commands", async () => {
     const startView = { height: 777, width: 1_111 };
@@ -1479,7 +1169,15 @@ run("Browser Sessions through a whole deployment", () => {
         for (;;) {
           const command = await runtime.nextCommand();
           if (command.type !== "cdp.command") {
-            forwarded.push(command);
+            // What is forwarded, without the identity, sequence and generation the Host stamps on
+            // every viewer command.
+            const {
+              producerId: _producerId,
+              inputGeneration: _inputGeneration,
+              inputSequence: _inputSequence,
+              ...viewerCommand
+            } = command;
+            forwarded.push(viewerCommand);
             continue;
           }
           const method = (command.command as { method?: string } | undefined)?.method;

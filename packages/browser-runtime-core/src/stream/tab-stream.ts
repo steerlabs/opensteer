@@ -11,6 +11,8 @@
  *   dimension bumps and sequence resets across restarts.
  * - Single recovery path on error or stall: close current capture and restart
  *   with a strictly higher `#sessionGen` after bounded backoff.
+ * - The one place that decides how to get a picture that is owed
+ *   (`pictureLadder`, docs/browser-streaming.md).
  * - Supports both:
  *   1. Native Electron `PageMediaPort` (direct Worker -> MessagePort -> Runner
  *      MediaUplink; runtime never touches frame bytes).
@@ -58,6 +60,12 @@ export interface TabStreamOptions {
   readonly readBinding: () => SurfaceBinding | null;
   readonly readViewport: () => { readonly width: number; readonly height: number } | null;
   readonly subscribeLedger: (listener: () => void) => () => void;
+  /**
+   * Whether a JavaScript dialog is open on the page. Chromium holds the page's geometry under
+   * one, so no picture can be made to order: the escalation waits for the answer, which viewers
+   * give on the control socket, and starts again once the dialog closes.
+   */
+  readonly dialogOpen?: () => boolean;
   readonly sink?: TabStreamSink;
   readonly onPageScale?: (scale: number) => void;
   readonly onClosed?: () => void;
@@ -70,6 +78,16 @@ export interface TabStreamOptions {
 const defaultRetryBaseMs = 250;
 const defaultRetryMaxMs = 5_000;
 const cdpAckTimeoutMs = 1_000;
+
+/** What a stream does while a picture is owed, by milliseconds since it became owed. */
+const pictureLadder: readonly (readonly [atMs: number, step: "nudge" | "still" | "give-up"])[] = [
+  [0, "nudge"],
+  [150, "nudge"],
+  [400, "still"],
+  [1_000, "still"],
+  [2_000, "still"],
+  [3_000, "give-up"],
+];
 
 export function readPageMediaConfig(
   binding: SurfaceBinding,
@@ -119,6 +137,7 @@ export class TabStream {
 
   readonly #readBinding: () => SurfaceBinding | null;
   readonly #readViewport: () => { readonly width: number; readonly height: number } | null;
+  readonly #dialogOpen: () => boolean;
   readonly #subscribeLedger: (listener: () => void) => () => void;
   readonly #sink: TabStreamSink | undefined;
   readonly #onPageScale: ((scale: number) => void) | undefined;
@@ -146,12 +165,19 @@ export class TabStream {
   #lastConfig: PageMediaConfig | null = null;
   #nativeSession: PageMediaSession | null = null;
   #cdpDriver: CdpJpegMediaDriver | null = null;
+  /** The producer's last report; a session starts owing its first picture. */
+  #pictureOwed = false;
+  /** Aborted once the owed picture arrives or the producer ends; null while none is owed. */
+  #owed: AbortController | null = null;
+  #ladderTimer: ReturnType<typeof setTimeout> | null = null;
+  #stillInFlight = false;
 
   constructor(options: TabStreamOptions) {
     this.stream = options.stream;
     this.surfaceId = options.surfaceId;
     this.#readBinding = options.readBinding;
     this.#readViewport = options.readViewport;
+    this.#dialogOpen = options.dialogOpen ?? (() => false);
     this.#subscribeLedger = options.subscribeLedger;
     this.#sink = options.sink;
     this.#onPageScale = options.onPageScale;
@@ -185,7 +211,11 @@ export class TabStream {
     if (this.#closed) return;
     this.#budget = budget;
     if (!this.#unsubLedger) {
-      this.#unsubLedger = this.#subscribeLedger(() => this.reconcile());
+      this.#unsubLedger = this.#subscribeLedger(() => {
+        // A dialog that opened holds the escalation; one that closed starts it afresh.
+        this.#syncPicture();
+        this.reconcile();
+      });
     }
     this.reconcile();
   }
@@ -197,51 +227,6 @@ export class TabStream {
       maxFps: budget.maxFps ?? this.#budget.maxFps,
     };
     this.#cdpDriver?.updateBudget(this.#budget);
-  }
-
-  /**
-   * Resolves normalized image-local pointer coordinates against the live surface
-   * geometry and capture revision — zero dependence on legacy `ScreencastController`.
-   */
-  resolvePoint(
-    surfaceId: BrowserSurfaceId,
-    x: number,
-    y: number,
-    viewportWidth: number,
-    viewportHeight: number,
-    captureRevision?: number,
-    geometryRevision?: number,
-  ): { readonly x: number; readonly y: number } | null {
-    if (this.#closed || surfaceId !== this.surfaceId) return null;
-    const binding = this.#readBinding();
-    const geometry = this.#readViewport();
-    if (!binding || !geometry) return null;
-    if (geometry.width !== viewportWidth || geometry.height !== viewportHeight) {
-      return null;
-    }
-    if (geometryRevision !== undefined && geometryRevision !== binding.surface.geometryRevision) {
-      return null;
-    }
-    const port = binding.page.capture;
-    const capture = port?.read();
-    if (port) {
-      if (!capture) return null;
-      if (captureRevision !== undefined && captureRevision !== capture.revision) {
-        return null;
-      }
-      if (
-        captureRevision === undefined &&
-        (capture.width !== geometry.width || capture.height !== geometry.height)
-      ) {
-        return null;
-      }
-    }
-    const rawScale = binding.page.media?.readPageScale?.() ?? this.#pageScale;
-    const pageScale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
-    return {
-      x: (x * (capture?.width ?? geometry.width)) / pageScale,
-      y: (y * (capture?.height ?? geometry.height)) / pageScale,
-    };
   }
 
   /** Level-triggered reconciliation: compares desired capture against active driver. */
@@ -277,6 +262,11 @@ export class TabStream {
     this.#unsubControl = null;
     await this.#stopActiveDriver();
     this.#state = "idle";
+  }
+
+  #readPageScale(binding: SurfaceBinding): number {
+    const scale = binding.page.media?.readPageScale?.() ?? this.#pageScale;
+    return Number.isFinite(scale) && scale > 0 ? scale : 1;
   }
 
   async #reconcileLoop(): Promise<void> {
@@ -332,18 +322,19 @@ export class TabStream {
     const startGen = this.#sessionGen;
     this.#lastConfig = config;
 
+    this.#pictureOwed = true;
+    const onPicture = (owed: boolean) => {
+      if (this.#closed || this.#sessionGen !== startGen) return;
+      this.#pictureOwed = owed;
+      // Backoff grows until a session delivers, so one that never can is not restarted at full rate.
+      if (!owed) this.#attempts = 0;
+      this.#syncPicture();
+    };
+
     try {
       if (binding.page.media) {
         let endedEarlyReason: string | null = null;
         let resolvedSession: PageMediaSession | null = null;
-        const handleSessionEnded = (reason: string) => {
-          if (this.#closed) return;
-          if (reason === "uplink-closed" || reason === "unknown-stream") {
-            void this.close();
-            return;
-          }
-          this.#scheduleRetry(reason);
-        };
         const session = await binding.page.media.start({
           stream: this.stream,
           epoch: startGen,
@@ -357,11 +348,9 @@ export class TabStream {
               endedEarlyReason ??= reason;
               return;
             }
-            if (this.#nativeSession !== resolvedSession) return;
-            this.#nativeSession = null;
-            void resolvedSession.close().catch(() => undefined);
-            handleSessionEnded(reason);
+            if (this.#nativeSession === resolvedSession) this.#endProducer(reason);
           },
+          onPicture,
         });
         resolvedSession = session;
         if (this.#closed || this.#boundPage !== binding.page) {
@@ -370,12 +359,12 @@ export class TabStream {
         }
         if (endedEarlyReason !== null) {
           await session.close().catch(() => undefined);
-          handleSessionEnded(endedEarlyReason);
+          this.#failed(endedEarlyReason);
           return;
         }
         this.#nativeSession = session;
-        this.#attempts = 0;
         this.#state = "live";
+        this.#syncPicture();
         // Re-check in case geometry shifted while `start()` was resolving,
         // skipping transient navigation/layout fences where capture is null.
         const latest = this.#readBinding();
@@ -401,7 +390,6 @@ export class TabStream {
       }
       let cdpEndedEarlyReason: string | null = null;
       let cdpInstalled = false;
-      let controlUnsub: (() => void) | null = null;
       const disposeCdpDriver = (target: CdpJpegMediaDriver, unsub: (() => void) | null) => {
         if (this.#unsubControl === unsub) {
           this.#unsubControl = null;
@@ -426,18 +414,12 @@ export class TabStream {
             cdpEndedEarlyReason ??= reason;
             return;
           }
-          if (this.#cdpDriver !== driver) return;
-          this.#cdpDriver = null;
-          void disposeCdpDriver(driver, controlUnsub);
-          if (reason === "uplink-closed" || reason === "unknown-stream") {
-            void this.close();
-            return;
-          }
-          this.#scheduleRetry(reason);
+          if (this.#cdpDriver === driver) this.#endProducer(reason);
         },
+        onPicture,
       });
       this.#unsubControl?.();
-      controlUnsub =
+      const controlUnsub =
         this.#sink.registerControl?.(this.stream, (raw) => driver.onHostControl(raw)) ?? null;
       this.#unsubControl = controlUnsub;
       try {
@@ -452,17 +434,13 @@ export class TabStream {
       }
       if (cdpEndedEarlyReason !== null) {
         await disposeCdpDriver(driver, controlUnsub);
-        if (cdpEndedEarlyReason === "uplink-closed" || cdpEndedEarlyReason === "unknown-stream") {
-          void this.close();
-          return;
-        }
-        this.#scheduleRetry(cdpEndedEarlyReason);
+        this.#failed(cdpEndedEarlyReason);
         return;
       }
       cdpInstalled = true;
       this.#cdpDriver = driver;
-      this.#attempts = 0;
       this.#state = "live";
+      this.#syncPicture();
     } catch (error) {
       if (this.#closed) return;
       this.#scheduleRetry(error instanceof Error ? error.message : String(error));
@@ -471,15 +449,99 @@ export class TabStream {
 
   async #stopActiveDriver(): Promise<void> {
     const native = this.#nativeSession;
-    this.#nativeSession = null;
-    if (native) await native.close().catch(() => undefined);
     const cdp = this.#cdpDriver;
+    this.#nativeSession = null;
     this.#cdpDriver = null;
+    this.#syncPicture();
+    if (native) await native.close().catch(() => undefined);
     if (cdp) {
       this.#unsubControl?.();
       this.#unsubControl = null;
       await cdp.close().catch(() => undefined);
     }
+  }
+
+  #endProducer(reason: string): void {
+    void this.#stopActiveDriver();
+    this.#failed(reason);
+  }
+
+  #failed(reason: string): void {
+    if (reason === "uplink-closed" || reason === "unknown-stream") void this.close();
+    else this.#scheduleRetry(reason);
+  }
+
+  /**
+   * Escalates while the active producer owes a picture, and stops once it does not. It holds
+   * while a dialog is open on the page, and starts from the beginning once the dialog closes: a
+   * page under a dialog is not a page that has no picture.
+   */
+  #syncPicture(): void {
+    const owed =
+      this.#pictureOwed && (this.#nativeSession ?? this.#cdpDriver) !== null && !this.#dialogOpen();
+    if (owed === (this.#owed !== null)) return;
+    if (this.#ladderTimer !== null) clearTimeout(this.#ladderTimer);
+    this.#ladderTimer = null;
+    this.#owed?.abort();
+    this.#owed = owed ? new AbortController() : null;
+    if (this.#owed) this.#escalate(this.#owed, 0);
+  }
+
+  #escalate(owed: AbortController, step: number): void {
+    const producer = this.#nativeSession ?? this.#cdpDriver;
+    if (this.#owed !== owed || !producer) return;
+    if (this.#dialogOpen()) {
+      this.#syncPicture();
+      return;
+    }
+    const [at, action] = pictureLadder[step]!;
+    if (action === "give-up") {
+      this.#endProducer("no-picture");
+      return;
+    }
+    // Input maps onto a picture through the page's capture geometry: a page without one yet is
+    // asked again to settle it, never given a still nobody could point at.
+    if (action === "nudge" || this.#boundPage?.capture?.read() === null) producer.nudge();
+    else void this.#pushStill(producer, owed.signal);
+    const next = pictureLadder[step + 1]![0];
+    this.#ladderTimer = setTimeout(() => this.#escalate(owed, step + 1), next - at);
+    this.#ladderTimer.unref?.();
+  }
+
+  async #pushStill(producer: PageMediaSession, owed: AbortSignal): Promise<void> {
+    const binding = this.#readBinding();
+    const layout = this.#readViewport();
+    if (this.#stillInFlight || !binding || !layout) return;
+    // The producer stamps a still with the config it holds, so the still must show the page at
+    // exactly that config: taken while it is current, and pushed only if nothing moved meanwhile.
+    const configSeq = this.#configSeq;
+    if (!this.#showsProducerConfig(binding)) return;
+    this.#stillInFlight = true;
+    try {
+      const { data } = await binding.page.captureViewport(
+        { format: "jpeg", quality: 80, layout, pageScale: this.#readPageScale(binding) },
+        owed,
+      );
+      const now = this.#readBinding();
+      if (
+        !owed.aborted &&
+        (this.#nativeSession ?? this.#cdpDriver) === producer &&
+        this.#configSeq === configSeq &&
+        now?.page === binding.page &&
+        this.#showsProducerConfig(now)
+      )
+        producer.pushStill(Buffer.from(data, "base64"));
+    } catch {
+      // The next step takes another.
+    } finally {
+      this.#stillInFlight = false;
+    }
+  }
+
+  /** The page is laid out and captured as the config the producer last took says. */
+  #showsProducerConfig(binding: SurfaceBinding): boolean {
+    if (binding.page.capture && binding.page.capture.read() === null) return false;
+    return sameMediaConfig(this.#lastConfig, readPageMediaConfig(binding, this.#readViewport()));
   }
 
   #scheduleRetry(_reason: string): void {
@@ -495,18 +557,35 @@ export class TabStream {
   }
 }
 
+interface JpegPicture {
+  readonly payload: Uint8Array;
+  readonly width: number;
+  readonly height: number;
+}
+
+function sameRaster(a: PageMediaConfig, b: PageMediaConfig): boolean {
+  return (
+    Math.round(a.viewportWidth * a.deviceScaleFactor) ===
+      Math.round(b.viewportWidth * b.deviceScaleFactor) &&
+    Math.round(a.viewportHeight * a.deviceScaleFactor) ===
+      Math.round(b.viewportHeight * b.deviceScaleFactor)
+  );
+}
+
 /**
  * Thin Linux Playwright CDP JPEG producer emitting 40-byte `media-wire` records.
  * Uses Host `ACK`s (with a 1 s fallback timeout) to gate `Page.screencastFrameAck`
- * so a lost ACK or transient pipe drop can never stall the screencast.
+ * so a lost ACK or transient pipe drop can never stall the screencast. Keeps the
+ * last JPEG it sent, so a keyframe request is answered at once on a static page.
  */
-class CdpJpegMediaDriver {
+class CdpJpegMediaDriver implements PageMediaSession {
   readonly #stream: number;
   readonly #sessionGen: number;
   readonly #cdp: CdpSession;
   readonly #sink: TabStreamSink;
   readonly #onPageScale: ((scale: number) => void) | undefined;
   readonly #onEnded: (reason: string) => void;
+  readonly #onPicture: (owed: boolean) => void;
 
   #localEpoch = 1;
   #hostConfigSeq = 0;
@@ -523,6 +602,9 @@ class CdpJpegMediaDriver {
   #pendingFrameSequence: number | null = null;
   #ackTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
   #releaseRender: (() => void) | null = null;
+  /** The last picture sent; it shows the page as it is now unless one is `#owed`. */
+  #last: JpegPicture | null = null;
+  #owed = true;
   readonly #onFrame: (params: unknown) => void;
 
   constructor(options: {
@@ -534,6 +616,7 @@ class CdpJpegMediaDriver {
     readonly sink: TabStreamSink;
     readonly onPageScale?: (scale: number) => void;
     readonly onEnded: (reason: string) => void;
+    readonly onPicture: (owed: boolean) => void;
   }) {
     this.#stream = options.stream;
     this.#sessionGen = Math.max(1, options.sessionGen) & 0xffff;
@@ -543,6 +626,7 @@ class CdpJpegMediaDriver {
     this.#sink = options.sink;
     this.#onPageScale = options.onPageScale;
     this.#onEnded = options.onEnded;
+    this.#onPicture = options.onPicture;
     this.#onFrame = (params) => this.#handleScreencastFrame(params);
   }
 
@@ -598,23 +682,19 @@ class CdpJpegMediaDriver {
     if (this.#closed) return;
     const { maxWidth, maxHeight } = this.#desiredScreencastBounds();
     if (maxWidth === this.#lastMaxWidth && maxHeight === this.#lastMaxHeight) return;
-    this.#lastMaxWidth = maxWidth;
-    this.#lastMaxHeight = maxHeight;
-    void this.#cdp
-      .send("Page.startScreencast", {
-        format: "jpeg",
-        quality: 80,
-        maxWidth,
-        maxHeight,
-      })
-      .catch(() => {
-        if (!this.#closed) this.#onEnded("cdp-restart-failed");
-      });
+    this.#startScreencast().catch(() => {
+      if (!this.#closed) this.#onEnded("cdp-restart-failed");
+    });
   }
 
   updateConfig(configSeq: number, config: PageMediaConfig): void {
     if (this.#closed || configSeq <= this.#hostConfigSeq) return;
     this.#hostConfigSeq = configSeq;
+    // A new geometry revision (a navigation, a scale change) outdates the kept picture even at the
+    // same size: re-sending it would show the previous document as the current one.
+    const outdated =
+      !sameRaster(this.#config, config) ||
+      this.#config.geometryRevision !== config.geometryRevision;
     this.#config = config;
     if (this.#localEpoch < 0xffff) {
       this.#localEpoch += 1;
@@ -622,11 +702,23 @@ class CdpJpegMediaDriver {
     }
     this.#restartScreencastIfSizeChanged();
     this.#flushPendingCdpAck();
+    if (outdated) this.#owe();
+    this.#keyframe();
   }
 
   updateBudget(budget: TabStreamBudget): void {
     this.#budget = budget;
     this.#restartScreencastIfSizeChanged();
+  }
+
+  /** CDP has no paint request; starting the cast again makes Chromium send the surface it has. */
+  nudge(): void {
+    if (!this.#closed) this.#startScreencast().catch(() => undefined);
+  }
+
+  pushStill(jpeg: Uint8Array): void {
+    if (this.#closed) return;
+    this.#send(this.#keep(Buffer.from(jpeg.buffer, jpeg.byteOffset, jpeg.byteLength)));
   }
 
   onHostControl(raw: Uint8Array): void {
@@ -654,6 +746,7 @@ class CdpJpegMediaDriver {
           );
         }
         this.#flushPendingCdpAck();
+        this.#keyframe();
       } else if (rec.type === MediaRecordType.RATE) {
         this.#budget = {
           maxLongSide: rec.maxLongSide || this.#budget.maxLongSide,
@@ -699,6 +792,18 @@ class CdpJpegMediaDriver {
     });
   }
 
+  /** Sends the kept picture again as a keyframe, or reports one owed when it has none current. */
+  #keyframe(): void {
+    if (this.#owed || !this.#last) this.#owe();
+    else this.#send(this.#last);
+  }
+
+  #owe(): void {
+    if (this.#owed) return;
+    this.#owed = true;
+    this.#onPicture(true);
+  }
+
   #handleScreencastFrame(rawParams: unknown): void {
     if (this.#closed || typeof rawParams !== "object" || rawParams === null) return;
     const p = rawParams as {
@@ -715,42 +820,51 @@ class CdpJpegMediaDriver {
       this.#onPageScale?.(p.metadata.pageScaleFactor);
     }
     const buffer = Buffer.from(p.data, "base64");
-    const payload = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-    if (payload.byteLength === 0) {
+    if (buffer.byteLength === 0) {
       void this.#cdp
         .send("Page.screencastFrameAck", { sessionId: p.sessionId })
         .catch(() => undefined);
       return;
     }
 
-    // Use the actual encoded JPEG SOF raster dimensions (after `maxWidth`/`maxHeight`
-    // downscaling) so native decoders never reject a downscaled frame for size mismatch.
-    const encodedSize = readImageDimensions(buffer, "jpeg");
-    const width = Math.min(
-      MEDIA_MAX_DIMENSION,
-      Math.max(
-        1,
-        Math.round(
-          encodedSize?.width ??
-            (typeof p.metadata?.deviceWidth === "number" && p.metadata.deviceWidth > 0
-              ? p.metadata.deviceWidth
-              : this.#config.viewportWidth),
-        ),
-      ),
-    );
-    const height = Math.min(
-      MEDIA_MAX_DIMENSION,
-      Math.max(
-        1,
-        Math.round(
-          encodedSize?.height ??
-            (typeof p.metadata?.deviceHeight === "number" && p.metadata.deviceHeight > 0
-              ? p.metadata.deviceHeight
-              : this.#config.viewportHeight),
-        ),
-      ),
-    );
+    const sequence = this.#send(this.#keep(buffer, p.metadata));
+    this.#pendingAckSessionId = p.sessionId;
+    this.#pendingFrameSequence = sequence;
+    this.#clearAckTimer();
+    this.#ackTimeoutTimer = setTimeout(() => {
+      this.#ackTimeoutTimer = null;
+      if (!this.#closed) this.#flushPendingCdpAck();
+    }, cdpAckTimeoutMs);
+    this.#ackTimeoutTimer.unref?.();
+  }
 
+  /**
+   * Keeps a JPEG as the last picture, sized by its own SOF raster (after `maxWidth`/`maxHeight`
+   * downscaling) so native decoders never reject a downscaled frame for size mismatch.
+   */
+  #keep(
+    jpeg: Buffer,
+    reported?: { readonly deviceWidth?: unknown; readonly deviceHeight?: unknown },
+  ): JpegPicture {
+    const encoded = readImageDimensions(jpeg, "jpeg");
+    const side = (actual: number | undefined, device: unknown, viewport: number) =>
+      Math.min(
+        MEDIA_MAX_DIMENSION,
+        Math.max(
+          1,
+          Math.round(actual ?? (typeof device === "number" && device > 0 ? device : viewport)),
+        ),
+      );
+    this.#last = {
+      payload: new Uint8Array(jpeg.buffer, jpeg.byteOffset, jpeg.byteLength),
+      width: side(encoded?.width, reported?.deviceWidth, this.#config.viewportWidth),
+      height: side(encoded?.height, reported?.deviceHeight, this.#config.viewportHeight),
+    };
+    return this.#last;
+  }
+
+  /** Sends a picture as a keyframe, preceded by CONFIG when its epoch has none yet. */
+  #send({ payload, width, height }: JpegPicture): number {
     if (
       this.#lastCaptureWidth !== 0 &&
       (this.#lastCaptureWidth !== width || this.#lastCaptureHeight !== height) &&
@@ -787,16 +901,7 @@ class CdpJpegMediaDriver {
       );
     }
 
-    const seq = ++this.#sequence;
-    this.#pendingAckSessionId = p.sessionId;
-    this.#pendingFrameSequence = seq;
-    this.#clearAckTimer();
-    this.#ackTimeoutTimer = setTimeout(() => {
-      this.#ackTimeoutTimer = null;
-      if (!this.#closed) this.#flushPendingCdpAck();
-    }, cdpAckTimeoutMs);
-    this.#ackTimeoutTimer.unref?.();
-
+    const sequence = ++this.#sequence;
     this.#sink.sendRecord(
       encodeFrameRecord(
         {
@@ -804,8 +909,8 @@ class CdpJpegMediaDriver {
           codec: MediaCodec.JPEG,
           stream: this.#stream,
           epoch,
-          sequence: seq,
-          keySequence: seq,
+          sequence,
+          keySequence: sequence,
           ptsMicros: Math.round(performance.now() * 1_000),
           width,
           height,
@@ -813,5 +918,10 @@ class CdpJpegMediaDriver {
         payload,
       ),
     );
+    if (this.#owed) {
+      this.#owed = false;
+      this.#onPicture(false);
+    }
+    return sequence;
   }
 }

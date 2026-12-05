@@ -3,21 +3,20 @@ import WebKit
 import ImageIO
 import UniformTypeIdentifiers
 
-public struct PhoneBrowserFrame {
+/// An agent's `page.capture`, on its way to the channel that asked.
+public struct PhoneBrowserAgentCapture {
   public let epoch: Int
   public let sessionId: String
   public let generation: Int
   public let captureRevision: Int
-  public let channelId: String?
-  public let requestId: String?
-  public let attachmentId: String?
+  public let channelId: String
+  public let requestId: String
+  public let attachmentId: String
   public let artifactId: String
   public let tabId: String
   public let documentId: String
   public let geometryRevision: Int
   public let geometry: [String: Any]
-  public let channelIds: [String]
-  public let token: String
   public let width: Int
   public let height: Int
   public let mimeType: String
@@ -25,18 +24,18 @@ public struct PhoneBrowserFrame {
   public let clip: [String: Double]?
 }
 
-@MainActor public protocol PhoneBrowserFrameSink: AnyObject {
-  func receive(_ frame: PhoneBrowserFrame) -> Bool
-  func receiveAction(_ frame: PhoneBrowserFrame) async -> Bool
+@MainActor public protocol PhoneBrowserCaptureSink: AnyObject {
+  func receiveAction(_ capture: PhoneBrowserAgentCapture) async -> Bool
 }
 
+/// Pictures of a tab's WebView, one at a time: the local picture views, an agent's one-off
+/// capture, and the media producer's JPEGs (PhoneBrowserMedia).
 @available(iOS 17, *)
 @MainActor final class BrowserCapture {
-  weak var sink: (any PhoneBrowserFrameSink)?
+  weak var sink: (any PhoneBrowserCaptureSink)?
   private unowned let pool: PhoneBrowserPool
   private var timer: Timer?
   private var outstanding = false
-  private var outstandingTab: String?
   private var captureGeneration = UUID()
   private var lastTab: String?
   let pictures = NSHashTable<PhoneBrowserPictureView>.weakObjects()
@@ -44,9 +43,11 @@ public struct PhoneBrowserFrame {
 
   init(pool: PhoneBrowserPool) { self.pool = pool }
 
+  var idle: Bool { !outstanding }
+
+  /// Keeps the local picture views of live tabs current while any is on screen.
   func refresh() {
-    let needed = pool.foreground && (pool.tabs.values.contains { pool.state.tabs[$0.id] == .live && !$0.capture.channels.isEmpty } ||
-      pictures.allObjects.contains { $0.window != nil && !$0.tabId.isEmpty })
+    let needed = pool.foreground && pictures.allObjects.contains { $0.window != nil && !$0.tabId.isEmpty }
     if needed, timer == nil {
       timer = Timer.scheduledTimer(withTimeInterval: 0.125, repeats: true) { [weak self] _ in
         MainActor.assumeIsolated { self?.tick() }
@@ -65,49 +66,98 @@ public struct PhoneBrowserFrame {
     let candidates = ordered.filter { $0.id != lastTab } + ordered.filter { $0.id == lastTab }
     for tab in candidates {
       let local = pictures.allObjects.filter { $0.window != nil && $0.tabId == tab.id && $0.bounds.width > 0 }
-      guard pool.state.tabs[tab.id] == .live, let view = tab.webView, view.window != nil,
-        tab.pendingDialog == nil, (try? tab.readiness.require(frame: "main")) != nil else { continue }
-      let localWidth = local.map { $0.bounds.width * ($0.window?.screen.scale ?? 1) }.max() ?? 0
-      let density = sink == nil ? nil : tab.capture.density
-      guard density != nil || localWidth > 0 else { continue }
-      guard tab.capture.begin(now: CACurrentMediaTime(), foreground: true, picture: localWidth > 0) else { continue }
-      let width = max(localWidth, density.map { view.bounds.width * $0 } ?? 0)
+      guard !local.isEmpty, capturable(tab) else { continue }
+      let width = local.map { $0.bounds.width * ($0.window?.screen.scale ?? 1) }.max() ?? 0
       lastTab = tab.id
       Task { @MainActor in
-        do { _ = try await self.take(tab, width: width, format: "jpeg", quality: 0.7, clip: nil, streamed: true) }
-        catch { tab.capture.cancel() }
+        guard let image = try? await self.snapshot(tab, width: width, clip: nil, maxPixels: 4 * 1024 * 1024),
+          self.pool.tabs[tab.id] === tab, self.pool.state.tabs[tab.id] == .live else { return }
+        let picture = UIImage(cgImage: image)
+        tab.latestPicture = picture
+        for view in self.pictures.allObjects where view.tabId == tab.id { view.draw(picture) }
+        self.trimCache(except: tab.id)
       }
       return
     }
     refresh()
   }
 
+  /// A live tab whose page can be drawn now.
+  private func capturable(_ tab: PhoneBrowserTab) -> Bool {
+    pool.state.tabs[tab.id] == .live && tab.webView?.window != nil && tab.pendingDialog == nil &&
+      (try? tab.readiness.require(frame: "main")) != nil
+  }
+
+  /// The media producer's picture of a live tab: the WebView no larger than `longSide`, as JPEG.
+  /// Nil when it cannot be taken now or no longer shows the tab's document and geometry.
+  func media(_ tab: PhoneBrowserTab, longSide: Int) async -> MediaProducerPicture? {
+    guard !outstanding, pool.foreground, capturable(tab), let view = tab.webView else { return nil }
+    let scale = view.window?.screen.scale ?? 1
+    let size = view.bounds.size
+    guard size.width >= 1, size.height >= 1 else { return nil }
+    let viewport = pool.geometry(tab)["nativeViewport"] as? [String: Double]
+    let document = tab.documentId
+    let revision = tab.geometryRevision
+    let shrink = min(1, Double(longSide) / (max(size.width, size.height) * scale))
+    let limit = MediaProducer.maxDimension * MediaProducer.maxDimension
+    guard let image = try? await snapshot(tab, width: (size.width * scale * shrink).rounded(), clip: nil, maxPixels: limit),
+      let jpeg = try? await encode(image, format: "jpeg", quality: 0.75), jpeg.count <= MediaProducer.maxJpegBytes,
+      pool.foreground, pool.tabs[tab.id] === tab, pool.state.tabs[tab.id] == .live,
+      tab.documentId == document, tab.geometryRevision == revision else { return nil }
+    return MediaProducerPicture(jpeg: jpeg, geometry: MediaProducerGeometry(
+      viewportWidth: Int((viewport?["width"] ?? size.width).rounded()), viewportHeight: Int((viewport?["height"] ?? size.height).rounded()),
+      captureWidth: image.width, captureHeight: image.height, deviceScaleFactor: Double(scale), geometryRevision: revision))
+  }
+
   func once(_ input: BrowserCaptureInput) async throws -> [String: Any] {
     try pool.gate.check(input.epoch)
     let tab = try pool.tab(input.tabId)
     guard tab.documentId == input.documentId else { throw BrowserRefusal.staleDocument }
-    guard sink != nil else { throw BrowserRefusal.notActionable }
+    guard let sink else { throw BrowserRefusal.notActionable }
     guard ["jpeg", "png"].contains(input.format), input.quality.isFinite, (0...1).contains(input.quality),
-      let view = tab.webView else { throw BrowserRefusal.invalidArgument }
-    return try await take(tab, width: view.bounds.width * (view.window?.screen.scale ?? 1), format: input.format,
-      quality: input.quality, clip: input.clip, streamed: false, epoch: input.epoch, route: input)
+      let view = tab.webView, view.window != nil, pool.foreground else { throw BrowserRefusal.invalidArgument }
+    let issued = input.epoch
+    let document = tab.documentId
+    let geometry = tab.geometryRevision
+    let image = try await snapshot(tab, width: view.bounds.width * (view.window?.screen.scale ?? 1), clip: input.clip,
+      maxPixels: 4 * 1024 * 1024, epoch: issued)
+    let encoded = try await encode(image, format: input.format, quality: input.quality)
+    let capture: PhoneBrowserAgentCapture = try pool.gate.perform(issued) {
+      guard pool.foreground, pool.tabs[tab.id] === tab, pool.state.tabs[tab.id] == .live,
+        tab.documentId == document, tab.geometryRevision == geometry else { throw BrowserRefusal.staleDocument }
+      if ((encoded.count + 2) / 3) * 4 + 2048 > 432 * 1024 { throw BrowserRefusal.tooLarge }
+      let picture = UIImage(cgImage: image)
+      tab.latestPicture = picture
+      for local in pictures.allObjects where local.tabId == tab.id { local.draw(picture) }
+      tab.captureRevision += 1
+      trimCache(except: tab.id)
+      pool.changed(tab)
+      return PhoneBrowserAgentCapture(epoch: issued, sessionId: tab.sessionId, generation: tab.generation,
+        captureRevision: tab.captureRevision, channelId: input.channelId, requestId: input.requestId,
+        attachmentId: input.attachmentId, artifactId: UUID().uuidString, tabId: tab.id, documentId: document,
+        geometryRevision: geometry, geometry: pool.geometry(tab), width: image.width, height: image.height,
+        mimeType: input.format == "png" ? "image/png" : "image/jpeg", bytes: encoded,
+        clip: input.clip.map { ["x": $0.x, "y": $0.y, "width": $0.width, "height": $0.height] })
+    }
+    guard await sink.receiveAction(capture) else { throw BrowserRefusal.outcomeUnknown }
+    try pool.gate.check(issued)
+    guard tab.documentId == document, tab.geometryRevision == geometry else { throw BrowserRefusal.outcomeUnknown }
+    return ["artifactId": capture.artifactId, "width": capture.width, "height": capture.height, "mimeType": capture.mimeType,
+      "documentId": document, "geometryRevision": geometry]
   }
 
-  private func take(_ tab: PhoneBrowserTab, width: Double, format: String, quality: Double,
-    clip: BrowserClip?, streamed: Bool, epoch: Int? = nil, route: BrowserCaptureInput? = nil) async throws -> [String: Any] {
+  /// The WebView drawn `width` pixels wide (its `clip` only, when given), one snapshot at a time.
+  private func snapshot(_ tab: PhoneBrowserTab, width: Double, clip: BrowserClip?, maxPixels: Int,
+    epoch: Int? = nil) async throws -> CGImage {
     guard !outstanding, let view = tab.webView, view.window != nil, pool.foreground else { throw BrowserRefusal.notActionable }
-    let issued = epoch ?? pool.gate.current
-    try pool.gate.check(issued)
+    try pool.gate.check(epoch ?? pool.gate.current)
     outstanding = true
-    outstandingTab = tab.id
     let generation = UUID()
     captureGeneration = generation
     var snapshotPending = false
-    defer { if !snapshotPending, captureGeneration == generation { outstanding = false; outstandingTab = nil } }
-    let document = tab.documentId
-    let geometry = tab.geometryRevision
+    defer { if !snapshotPending, captureGeneration == generation { outstanding = false } }
     let configuration = WKSnapshotConfiguration()
-    guard width.isFinite, width >= 1, width <= 4096 else { throw BrowserRefusal.tooLarge }
+    guard width.isFinite, width >= 1, width <= Double(MediaProducer.maxDimension) else { throw BrowserRefusal.tooLarge }
     let targetWidth = width.rounded(.up)
     configuration.snapshotWidth = NSNumber(value: targetWidth / (view.window?.screen.scale ?? 1))
     if let clip {
@@ -118,15 +168,15 @@ public struct PhoneBrowserFrame {
     }
     let snapshotSize = clip.map { CGSize(width: $0.width, height: $0.height) } ?? view.bounds.size
     let targetHeight = (snapshotSize.height * targetWidth / snapshotSize.width).rounded(.up)
-    guard targetHeight.isFinite, targetHeight >= 1, targetHeight <= 8192,
-      targetWidth * targetHeight <= 4 * 1024 * 1024 else { throw BrowserRefusal.tooLarge }
+    guard targetHeight.isFinite, targetHeight >= 1, targetHeight <= Double(MediaProducer.maxDimension),
+      targetWidth * targetHeight <= Double(maxPixels) else { throw BrowserRefusal.tooLarge }
     let image: UIImage = try await withCheckedThrowingContinuation { continuation in
       var finished = false
       snapshotPending = true
       view.takeSnapshot(with: configuration) { image, _ in
         snapshotPending = false
         guard !finished else {
-          if self.captureGeneration == generation { self.outstanding = false; self.outstandingTab = nil }
+          if self.captureGeneration == generation { self.outstanding = false }
           return
         }
         finished = true
@@ -139,10 +189,10 @@ public struct PhoneBrowserFrame {
       }
     }
     guard let source = image.cgImage else { throw BrowserRefusal.notActionable }
-    let encoded: (Data, CGImage) = try await withCheckedThrowingContinuation { continuation in
+    return try await withCheckedThrowingContinuation { continuation in
       encoder.async {
         let height = max(1, Int(Double(source.height) * targetWidth / Double(source.width)))
-        guard height <= 8192, Int(targetWidth) * height <= 4 * 1024 * 1024,
+        guard height <= MediaProducer.maxDimension, Int(targetWidth) * height <= maxPixels,
           let context = CGContext(data: nil, width: Int(targetWidth), height: height,
           bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
@@ -150,53 +200,25 @@ public struct PhoneBrowserFrame {
         }
         context.draw(source, in: CGRect(x: 0, y: 0, width: Int(targetWidth), height: height))
         guard let resized = context.makeImage() else { continuation.resume(throwing: BrowserRefusal.notActionable); return }
+        continuation.resume(returning: resized)
+      }
+    }
+  }
+
+  private func encode(_ image: CGImage, format: String, quality: Double) async throws -> Data {
+    try await withCheckedThrowingContinuation { continuation in
+      encoder.async {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, (format == "png" ? UTType.png.identifier : UTType.jpeg.identifier) as CFString, 1, nil) else {
           continuation.resume(throwing: BrowserRefusal.notActionable); return
         }
-        CGImageDestinationAddImage(destination, resized, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         guard CGImageDestinationFinalize(destination), data.length <= 8 * 1024 * 1024 else {
           continuation.resume(throwing: BrowserRefusal.tooLarge); return
         }
-        continuation.resume(returning: (data as Data, resized))
+        continuation.resume(returning: data as Data)
       }
     }
-    let delivery: ([String: Any], PhoneBrowserFrame?) = try pool.gate.perform(issued) {
-      guard pool.foreground, pool.tabs[tab.id] === tab, pool.state.tabs[tab.id] == .live,
-        tab.documentId == document, tab.geometryRevision == geometry else { throw BrowserRefusal.staleDocument }
-      if !streamed, ((encoded.0.count + 2) / 3) * 4 + 2048 > 432 * 1024 { throw BrowserRefusal.tooLarge }
-      let picture = UIImage(cgImage: encoded.1)
-      tab.latestPicture = picture
-      for local in pictures.allObjects where local.tabId == tab.id { local.draw(picture) }
-      let token = UUID().uuidString
-      let channels = streamed ? tab.capture.recipients : []
-      let artifact = UUID().uuidString
-      var actionFrame: PhoneBrowserFrame?
-      if !channels.isEmpty || !streamed {
-        let nextRevision = tab.captureRevision + 1
-        let frame = PhoneBrowserFrame(epoch: issued, sessionId: tab.sessionId, generation: tab.generation,
-          captureRevision: nextRevision, channelId: route?.channelId, requestId: route?.requestId,
-          attachmentId: route?.attachmentId, artifactId: artifact, tabId: tab.id, documentId: document,
-          geometryRevision: geometry, geometry: pool.geometry(tab), channelIds: channels, token: token, width: encoded.1.width,
-          height: encoded.1.height, mimeType: format == "png" ? "image/png" : "image/jpeg", bytes: encoded.0,
-          clip: clip.map { ["x": $0.x, "y": $0.y, "width": $0.width, "height": $0.height] })
-        if streamed {
-          guard sink?.receive(frame) == true else { throw BrowserRefusal.notActionable }
-        } else { actionFrame = frame }
-        tab.captureRevision = nextRevision
-        if streamed { tab.capture.complete(token: token) }
-      } else { tab.capture.cancel() }
-      trimCache(except: tab.id)
-      if !channels.isEmpty || !streamed { pool.changed(tab) }
-      return (["artifactId": artifact, "token": token, "width": encoded.1.width, "height": encoded.1.height,
-        "mimeType": format == "png" ? "image/png" : "image/jpeg", "documentId": document, "geometryRevision": geometry], actionFrame)
-    }
-    if let frame = delivery.1 {
-      guard await sink?.receiveAction(frame) == true else { throw BrowserRefusal.outcomeUnknown }
-      try pool.gate.check(issued)
-      guard tab.documentId == document, tab.geometryRevision == geometry else { throw BrowserRefusal.outcomeUnknown }
-    }
-    return delivery.0
   }
 
   private func trimCache(except tabId: String) {
@@ -209,7 +231,7 @@ public struct PhoneBrowserFrame {
 
 @available(iOS 17, *)
 @MainActor public enum PhoneBrowserNative {
-  public static func setFrameSink(_ sink: (any PhoneBrowserFrameSink)?, epoch: Int) throws {
+  public static func setCaptureSink(_ sink: (any PhoneBrowserCaptureSink)?, epoch: Int) throws {
     let pool = PhoneBrowserPool.shared
     try pool.gate.perform(epoch) { pool.capture.sink = sink; pool.capture.refresh() }
   }

@@ -206,7 +206,7 @@ try {
       break;
     }
     case "browser":
-      assert(local("electron-follow-view.json"));
+      assert(log.includes('"electron-browser-smoke.passed"'), "browser smoke missing passed event");
       break;
     case "media-plane":
       assert(log.includes('"media-plane-smoke.passed"'), "media-plane smoke missing passed event");

@@ -299,7 +299,6 @@ integration("Linux tab sleep through Home BrowserService", () => {
                   placementKey: "linux-stop",
                   cdpBoundary: true,
                   sharedControl: true,
-                  targetControl: true,
                   surfaceState: 1,
                   tabRestoreVersion: true,
                   actorClaim: true,

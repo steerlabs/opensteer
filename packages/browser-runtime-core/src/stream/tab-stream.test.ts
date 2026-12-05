@@ -1,10 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MediaCodec,
+  MediaFrameFlags,
   MediaRecordType,
   decodeMediaRecord,
   encodeAckRecord,
   encodeControlRecord,
+  encodeKeyReqRecord,
+  type MediaRecord,
 } from "@opensteer/media";
 import type { BrowserSurfaceId } from "@opensteer/protocol/browser";
 import type {
@@ -15,6 +18,32 @@ import type {
 } from "../browser/backend.js";
 import type { SurfaceBinding } from "../browser/surface-ledger.js";
 import { TabStream } from "./tab-stream.js";
+
+/** A producer that asks nothing of the page, as one that already delivered its picture. */
+const quiet = { nudge: () => undefined, pushStill: () => undefined };
+
+/** The smallest JPEG whose SOF0 says its raster size. */
+function jpegOf(width: number, height: number): Buffer {
+  return Buffer.from([
+    0xff,
+    0xd8, // SOI
+    0xff,
+    0xc0, // SOF0
+    0x00,
+    0x0b, // length = 11
+    0x08, // precision
+    (height >> 8) & 0xff,
+    height & 0xff,
+    (width >> 8) & 0xff,
+    width & 0xff,
+    0x01,
+    0x01,
+    0x11,
+    0x00,
+    0xff,
+    0xd9, // EOI
+  ]);
+}
 
 describe("TabStream", () => {
   it("starts native PageMediaPort, pushes synchronous geometry updates, and auto-recovers with bumped epoch", async () => {
@@ -35,7 +64,9 @@ describe("TabStream", () => {
       media: {
         start: async (req: PageMediaStartRequest) => {
           starts.push(req);
+          req.onPicture(false);
           return {
+            ...quiet,
             updateConfig: (epoch: number, config: PageMediaConfig) => {
               updates.push({ epoch, config });
             },
@@ -85,13 +116,6 @@ describe("TabStream", () => {
     expect(updates[0]!.config.geometryRevision).toBe(2);
     expect(updates[0]!.config.captureRevision).toBe(2);
 
-    // resolvePoint fences accurately against live viewport + captureRevision without ScreencastController.
-    expect(stream.resolvePoint("tab_1" as BrowserSurfaceId, 0.5, 0.5, 1280, 800, 2, 2)).toEqual({
-      x: 720,
-      y: 400,
-    });
-    expect(stream.resolvePoint("tab_1" as BrowserSurfaceId, 0.5, 0.5, 1280, 800, 1, 2)).toBeNull();
-
     // Underlying capture crash auto-restarts with sessionGen=2
     starts[0]!.onEnded("encoder-crashed");
     expect(stream.state).toBe("failed");
@@ -114,7 +138,7 @@ describe("TabStream", () => {
         media: {
           start: async (req: PageMediaStartRequest) => {
             starts.push(req);
-            return { updateConfig: () => undefined, close: async () => undefined };
+            return { ...quiet, updateConfig: () => undefined, close: async () => undefined };
           },
         },
       } as unknown as BrowserPage,
@@ -227,7 +251,7 @@ describe("TabStream", () => {
     expect(cdpCalls.some((c) => c.method === "Page.stopScreencast")).toBe(true);
   });
 
-  it("P0-1, P1-3 & P1-7: holds last CONFIG while capture is null, applies live readPageScale, and terminates on unknown-stream", async () => {
+  it("P0-1 & P1-7: holds last CONFIG while capture is null and terminates on unknown-stream", async () => {
     const surfaceId = "srf_p01" as BrowserSurfaceId;
     const captureListeners = new Set<() => void>();
     let captureState: {
@@ -236,7 +260,6 @@ describe("TabStream", () => {
       rasterScale: number;
       revision: number;
     } | null = { width: 800, height: 600, rasterScale: 2, revision: 1 };
-    let pageScale = 2;
     const configUpdates: Array<{ epoch: number; captureRevision?: number }> = [];
     let endCallback: ((reason: string) => void) | null = null;
 
@@ -252,10 +275,11 @@ describe("TabStream", () => {
           },
         },
         media: {
-          readPageScale: () => pageScale,
           start: async (req: PageMediaStartRequest) => {
             endCallback = req.onEnded;
+            req.onPicture(false);
             return {
+              ...quiet,
               updateConfig: (epoch: number, cfg: PageMediaConfig) => {
                 configUpdates.push({
                   epoch,
@@ -281,17 +305,11 @@ describe("TabStream", () => {
     stream.start({ maxLongSide: 1920, maxBitrateBps: 2_500_000, maxFps: 60 });
     await vi.waitFor(() => expect(stream.state).toBe("live"));
 
-    // P1-3: resolvePoint divides by live pageScale (2x pinch-zoom).
-    expect(stream.resolvePoint(surfaceId, 0.5, 0.5, 800, 600, 1, 1)).toEqual({ x: 200, y: 150 });
-    pageScale = 1;
-    expect(stream.resolvePoint(surfaceId, 0.5, 0.5, 800, 600, 1, 1)).toEqual({ x: 400, y: 300 });
-
-    // P0-1: Transient capture === null during navigation holds last CONFIG and blocks input.
+    // P0-1: Transient capture === null during navigation holds last CONFIG.
     captureState = null;
     for (const l of captureListeners) l();
     await Promise.resolve();
     expect(configUpdates).toHaveLength(0);
-    expect(stream.resolvePoint(surfaceId, 0.5, 0.5, 800, 600, 1, 1)).toBeNull();
 
     // Settled capture emits one clean CONFIG update with the new revision.
     captureState = { width: 800, height: 600, rasterScale: 2, revision: 2 };
@@ -331,6 +349,7 @@ describe("TabStream", () => {
               // Fires onEnded synchronously before start() resolves!
               req.onEnded("encoder-crashed-early");
               return {
+                ...quiet,
                 updateConfig: () => undefined,
                 close: async () => {
                   closedEarlySession += 1;
@@ -339,7 +358,9 @@ describe("TabStream", () => {
             }
             // During attempt 2 start(), capture becomes null (transient navigation fence).
             captureState = null;
+            req.onPicture(false);
             return {
+              ...quiet,
               updateConfig: (_epoch: number, cfg: PageMediaConfig) => {
                 updates.push(cfg);
               },
@@ -374,26 +395,6 @@ describe("TabStream", () => {
   it("uses actual JPEG SOF dimensions instead of CSS/device dimensions when screencast downscales", async () => {
     const sent: Uint8Array[] = [];
     let frameHandler: ((p: unknown) => void) | undefined;
-    const makeJpegWithSof0 = (width: number, height: number): Buffer =>
-      Buffer.from([
-        0xff,
-        0xd8, // SOI
-        0xff,
-        0xc0, // SOF0
-        0x00,
-        0x0b, // length = 11
-        0x08, // precision
-        (height >> 8) & 0xff,
-        height & 0xff,
-        (width >> 8) & 0xff,
-        width & 0xff,
-        0x01,
-        0x01,
-        0x11,
-        0x00,
-        0xff,
-        0xd9, // EOI
-      ]);
 
     const cdp = {
       on: (event: string, fn: (p: unknown) => void) => {
@@ -423,7 +424,7 @@ describe("TabStream", () => {
 
     // Chromium sends a 640x400 JPEG while metadata still reports full 1280x800 page dimensions.
     frameHandler?.({
-      data: makeJpegWithSof0(640, 400).toString("base64"),
+      data: jpegOf(640, 400).toString("base64"),
       sessionId: 1,
       metadata: { deviceWidth: 1280, deviceHeight: 800 },
     });
@@ -439,7 +440,7 @@ describe("TabStream", () => {
     // Subsequent downscale to 320x200 bumps epoch and re-emits CONFIG with the new raster size.
     const countBefore = sent.length;
     frameHandler?.({
-      data: makeJpegWithSof0(320, 200).toString("base64"),
+      data: jpegOf(320, 200).toString("base64"),
       sessionId: 2,
       metadata: { deviceWidth: 1280, deviceHeight: 800 },
     });
@@ -462,12 +463,14 @@ describe("TabStream", () => {
     const frameListeners = new Set<(p: unknown) => void>();
     const controlListeners = new Set<(raw: Uint8Array) => void>();
     let activeRenderHolds = 0;
+    let driverStarts = 0;
     let startAttempts = 0;
     let stopScreencastCalls = 0;
     let failNextAck = false;
 
     const cdp = {
       retainRendering: () => {
+        driverStarts += 1;
         activeRenderHolds += 1;
         let released = false;
         return () => {
@@ -526,7 +529,7 @@ describe("TabStream", () => {
     stream.start({ maxLongSide: 1280, maxBitrateBps: 2_000_000, maxFps: 30 });
     // Attempt 1 rejects startScreencast -> must clean up listener + render hold before attempt 2 goes live!
     await vi.waitFor(() => expect(stream.state).toBe("live"));
-    expect(startAttempts).toBe(2);
+    expect(driverStarts).toBe(2);
     expect(frameListeners.size).toBe(1);
     expect(controlListeners.size).toBe(1);
     expect(activeRenderHolds).toBe(1);
@@ -542,7 +545,7 @@ describe("TabStream", () => {
     const controlBefore = [...controlListeners][0]!;
     controlBefore(encodeAckRecord(16, (2 << 16) | 1, 1));
 
-    await vi.waitFor(() => expect(startAttempts).toBe(3));
+    await vi.waitFor(() => expect(driverStarts).toBe(3));
     await vi.waitFor(() => expect(stream.state).toBe("live"));
     expect(frameListeners.has(listenerBefore)).toBe(false);
     expect(frameListeners.size).toBe(1);
@@ -563,5 +566,463 @@ describe("TabStream", () => {
     expect(frameListeners.size).toBe(0);
     expect(controlListeners.size).toBe(0);
     expect(activeRenderHolds).toBe(0);
+  });
+});
+
+describe("TabStream picture ladder", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const surfaceId = "tab_ladder" as BrowserSurfaceId;
+  const still = jpegOf(800, 600);
+
+  /** A native producer that delivers nothing until the test says so. */
+  function native(options: { capture?: () => unknown } = {}) {
+    let viewport = { width: 1200, height: 900 };
+    let dialog = false;
+    const ledgerListeners = new Set<() => void>();
+    const starts: PageMediaStartRequest[] = [];
+    const sessions: Array<{
+      nudge: ReturnType<typeof vi.fn>;
+      pushStill: ReturnType<typeof vi.fn>;
+      updateConfig: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+    const captureViewport = vi.fn(async (_request: unknown, _signal?: AbortSignal) => ({
+      data: still.toString("base64"),
+    }));
+    const page = {
+      ...(options.capture ? { capture: { read: options.capture, subscribe: () => () => {} } } : {}),
+      captureViewport,
+      media: {
+        readPageScale: () => 1.5,
+        start: async (request: PageMediaStartRequest) => {
+          starts.push(request);
+          const session = {
+            nudge: vi.fn(),
+            pushStill: vi.fn(),
+            updateConfig: vi.fn(),
+            close: vi.fn(async () => undefined),
+          };
+          sessions.push(session);
+          return session;
+        },
+      },
+    } as unknown as BrowserPage;
+    const binding = {
+      page,
+      surface: { id: surfaceId, geometryRevision: 1 },
+    } as unknown as SurfaceBinding;
+    const stream = new TabStream({
+      stream: 3,
+      surfaceId,
+      readBinding: () => binding,
+      readViewport: () => viewport,
+      subscribeLedger: (listener) => {
+        ledgerListeners.add(listener);
+        return () => ledgerListeners.delete(listener);
+      },
+      dialogOpen: () => dialog,
+      retryBaseMs: 100,
+      retryMaxMs: 100,
+    });
+    const resize = (width: number, height: number) => {
+      viewport = { width, height };
+      for (const listener of ledgerListeners) listener();
+    };
+    const setDialog = (open: boolean) => {
+      dialog = open;
+      for (const listener of ledgerListeners) listener();
+    };
+    return { stream, starts, sessions, captureViewport, resize, setDialog };
+  }
+
+  it("owes a picture at start and escalates: paint at 0 and 150 ms, stills from 400 ms, restart at 3 s", async () => {
+    vi.useFakeTimers();
+    const { stream, starts, sessions, captureViewport } = native();
+    stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stream.state).toBe("live");
+    const session = sessions[0]!;
+    expect(session.nudge).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(149);
+    expect(session.nudge).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(session.nudge).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(249);
+    expect(captureViewport).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    // The still is taken with the page's own layout and page scale, which never changes the page.
+    expect(captureViewport).toHaveBeenCalledWith(
+      { format: "jpeg", quality: 80, layout: { width: 1200, height: 900 }, pageScale: 1.5 },
+      expect.any(AbortSignal),
+    );
+    expect(session.pushStill).toHaveBeenCalledTimes(1);
+    expect(Buffer.from(session.pushStill.mock.calls[0]![0] as Uint8Array)).toEqual(still);
+
+    await vi.advanceTimersByTimeAsync(600);
+    expect(session.pushStill).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(session.pushStill).toHaveBeenCalledTimes(3);
+    expect(session.close).not.toHaveBeenCalled();
+
+    // 3 s: no picture. The session ends and the stream starts another after its backoff.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(session.close).toHaveBeenCalledTimes(1);
+    expect(stream.state).toBe("failed");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(starts).toHaveLength(2);
+    expect(starts[1]!.epoch).toBeGreaterThan(starts[0]!.epoch);
+    expect(sessions[1]!.nudge).toHaveBeenCalledTimes(1);
+    await stream.close();
+  });
+
+  it("stops escalating once a picture is delivered, and starts again when one is owed", async () => {
+    vi.useFakeTimers();
+    const { stream, starts, sessions, captureViewport } = native();
+    stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(100);
+    const session = sessions[0]!;
+    starts[0]!.onPicture(false);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(session.nudge).toHaveBeenCalledTimes(1);
+    expect(captureViewport).not.toHaveBeenCalled();
+    expect(session.close).not.toHaveBeenCalled();
+
+    // A geometry change outdated the kept picture, or a keyframe was asked for without one.
+    starts[0]!.onPicture(true);
+    expect(session.nudge).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(session.nudge).toHaveBeenCalledTimes(3);
+    expect(session.pushStill).toHaveBeenCalledTimes(1);
+    starts[0]!.onPicture(false);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(session.pushStill).toHaveBeenCalledTimes(1);
+    expect(starts).toHaveLength(1);
+    await stream.close();
+  });
+
+  it("keeps its escalation when the picture is reported owed again while it is owed", async () => {
+    vi.useFakeTimers();
+    const { stream, starts, sessions, captureViewport } = native();
+    stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sessions[0]!.nudge).toHaveBeenCalledTimes(2);
+    // A keyframe request on a runner reconnect or a viewer's join, with nothing usable kept.
+    starts[0]!.onPicture(true);
+    expect(sessions[0]!.nudge).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(captureViewport).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_599);
+    expect(sessions[0]!.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sessions[0]!.close).toHaveBeenCalledTimes(1);
+    await stream.close();
+  });
+
+  it("takes a still again after one fails, and never pushes one that arrives after the picture", async () => {
+    vi.useFakeTimers();
+    const { stream, starts, sessions, captureViewport } = native();
+    captureViewport.mockRejectedValueOnce(new Error("The page has no picture yet."));
+    stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(captureViewport).toHaveBeenCalledTimes(1);
+    expect(sessions[0]!.pushStill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(captureViewport).toHaveBeenCalledTimes(2);
+    expect(sessions[0]!.pushStill).toHaveBeenCalledTimes(1);
+
+    // A still that is still being taken when the picture arrives is dropped.
+    const slow = Promise.withResolvers<{ data: string }>();
+    captureViewport.mockReturnValueOnce(slow.promise);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(captureViewport).toHaveBeenCalledTimes(3);
+    const signal = captureViewport.mock.calls[2]![1] as AbortSignal;
+    starts[0]!.onPicture(false);
+    expect(signal.aborted).toBe(true);
+    slow.resolve({ data: still.toString("base64") });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sessions[0]!.pushStill).toHaveBeenCalledTimes(1);
+    await stream.close();
+  });
+
+  it("never pushes a still taken across a resize, which the producer would stamp with the new size", async () => {
+    vi.useFakeTimers();
+    const { stream, sessions, captureViewport, resize } = native();
+    stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    const slow = Promise.withResolvers<{ data: string }>();
+    captureViewport.mockReturnValueOnce(slow.promise);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(captureViewport).toHaveBeenCalledTimes(1);
+    const session = sessions[0]!;
+    // The window resizes while the still is taken: the producer takes the new config.
+    resize(1000, 700);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.updateConfig).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ viewportWidth: 1000, viewportHeight: 700 }),
+    );
+    slow.resolve({ data: still.toString("base64") });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.pushStill).not.toHaveBeenCalled();
+    // The next step takes a still of the page as it is now.
+    await vi.advanceTimersByTimeAsync(600);
+    expect(captureViewport).toHaveBeenCalledTimes(2);
+    expect(captureViewport.mock.calls[1]![0]).toMatchObject({
+      layout: { width: 1000, height: 700 },
+    });
+    expect(session.pushStill).toHaveBeenCalledTimes(1);
+    await stream.close();
+  });
+
+  it("holds its escalation while a dialog is open on the page, and starts it afresh once it closes", async () => {
+    vi.useFakeTimers();
+    // Under a dialog Chromium holds the page's geometry, so it has no capture region to show.
+    const { stream, starts, sessions, setDialog } = native({ capture: () => null });
+    stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(100);
+    const session = sessions[0]!;
+    expect(session.nudge).toHaveBeenCalledTimes(1);
+    setDialog(true);
+    // Never ended for no picture, nor restarted, however long the person takes to answer.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(session.close).not.toHaveBeenCalled();
+    expect(starts).toHaveLength(1);
+    expect(session.nudge).toHaveBeenCalledTimes(1);
+
+    // Answered: the picture is owed again from the start, with its full deadline.
+    setDialog(false);
+    expect(session.nudge).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(session.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(session.close).toHaveBeenCalledTimes(1);
+    await stream.close();
+  });
+
+  it("asks a page without capture geometry to settle it instead of pushing a still", async () => {
+    vi.useFakeTimers();
+    const { stream, sessions, captureViewport } = native({ capture: () => null });
+    stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(captureViewport).not.toHaveBeenCalled();
+    // 0, 150, then each still step: 400, 1 000 and 2 000 ms.
+    expect(sessions[0]!.nudge).toHaveBeenCalledTimes(5);
+    await stream.close();
+  });
+
+  it("ignores picture reports from a session it has replaced", async () => {
+    vi.useFakeTimers();
+    const { stream, starts, sessions } = native();
+    stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(starts).toHaveLength(2);
+    starts[0]!.onPicture(false);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(sessions[1]!.nudge).toHaveBeenCalledTimes(2);
+    await stream.close();
+  });
+});
+
+describe("TabStream CDP JPEG producer", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function cdpHarness() {
+    const records: MediaRecord[] = [];
+    const commands: string[] = [];
+    let onFrame: ((p: unknown) => void) | undefined;
+    let control: ((raw: Uint8Array) => void) | undefined;
+    let ledger: (() => void) | undefined;
+    let viewport = { width: 800, height: 600 };
+    const captureViewport = vi.fn(async (_request: unknown, _signal?: AbortSignal) => ({
+      data: jpegOf(800, 600).toString("base64"),
+    }));
+    const cdp = {
+      on: (event: string, listener: (p: unknown) => void) => {
+        if (event === "Page.screencastFrame") onFrame = listener;
+      },
+      off: () => undefined,
+      send: async (method: string) => {
+        commands.push(method);
+        return {};
+      },
+    } as unknown as CdpSession;
+    const binding = {
+      cdp,
+      page: { captureViewport } as unknown as BrowserPage,
+      surface: { id: "tab_cdp" as BrowserSurfaceId, geometryRevision: 1 },
+    } as unknown as SurfaceBinding;
+    const stream = new TabStream({
+      stream: 21,
+      surfaceId: "tab_cdp" as BrowserSurfaceId,
+      readBinding: () => binding,
+      readViewport: () => viewport,
+      subscribeLedger: (listener) => {
+        ledger = listener;
+        return () => undefined;
+      },
+      sink: {
+        sendRecord: (raw) => records.push(decodeMediaRecord(raw)),
+        registerControl: (_stream, listener) => {
+          control = listener;
+          return () => undefined;
+        },
+      },
+    });
+    return {
+      stream,
+      records,
+      commands,
+      captureViewport,
+      frame: (jpeg: Buffer, sessionId = 1) =>
+        onFrame?.({ data: jpeg.toString("base64"), sessionId, metadata: {} }),
+      keyRequest: (epoch = 0x1_0001) => control?.(encodeKeyReqRecord(21, epoch)),
+      resize: (width: number, height: number) => {
+        viewport = { width, height };
+        ledger?.();
+      },
+      /** A navigation at the same size: only the geometry revision moves. */
+      navigate: () => {
+        (binding.surface as { geometryRevision: number }).geometryRevision += 1;
+        ledger?.();
+      },
+    };
+  }
+
+  const frames = (records: MediaRecord[]) =>
+    records.flatMap((record) => (record.type === MediaRecordType.FRAME ? [record] : []));
+
+  it("re-sends its last JPEG at once as a keyframe when one is asked for", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness();
+    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cdp.stream.state).toBe("live");
+    cdp.frame(jpegOf(800, 600));
+    expect(frames(cdp.records)).toHaveLength(1);
+
+    cdp.keyRequest();
+    const sent = frames(cdp.records);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.header.flags & MediaFrameFlags.KEY).toBe(MediaFrameFlags.KEY);
+    expect(sent[1]!.header.epoch).toBe(sent[0]!.header.epoch);
+    expect(sent[1]!.header.sequence).toBe(2);
+    expect(Buffer.from(sent[1]!.payload)).toEqual(jpegOf(800, 600));
+    // Delivered: nothing is owed, so nothing more is asked of the page or taken from it.
+    const asked = cdp.commands.length;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(cdp.commands.slice(asked).filter((c) => c === "Page.startScreencast")).toEqual([]);
+    expect(cdp.captureViewport).not.toHaveBeenCalled();
+    await cdp.stream.close();
+  });
+
+  it("owes a picture after a resize, re-sends nothing stale, and sends the still as a JPEG keyframe", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness();
+    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    cdp.frame(jpegOf(800, 600));
+    const before = cdp.commands.filter((c) => c === "Page.startScreencast").length;
+
+    cdp.resize(1000, 700);
+    await vi.advanceTimersByTimeAsync(0);
+    // The new size restarts the cast, and the ladder asks the page to paint.
+    expect(cdp.commands.filter((c) => c === "Page.startScreencast").length).toBeGreaterThan(before);
+    cdp.keyRequest();
+    expect(frames(cdp.records)).toHaveLength(1);
+
+    cdp.captureViewport.mockResolvedValue({ data: jpegOf(1000, 700).toString("base64") });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(cdp.captureViewport).toHaveBeenCalledTimes(1);
+    const sent = frames(cdp.records);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.header.flags & MediaFrameFlags.KEY).toBe(MediaFrameFlags.KEY);
+    expect(sent[1]!.header.codec).toBe(MediaCodec.JPEG);
+    expect(sent[1]!.header.width).toBe(1000);
+    const config = cdp.records.findLast((record) => record.type === MediaRecordType.CONFIG);
+    expect(config?.type === MediaRecordType.CONFIG && config.body.viewportWidth).toBe(1000);
+    expect(config?.type === MediaRecordType.CONFIG && config.body.epoch).toBe(
+      sent[1]!.header.epoch,
+    );
+
+    // The still is now the kept picture: a keyframe request re-sends it.
+    cdp.keyRequest();
+    expect(frames(cdp.records)).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(cdp.captureViewport).toHaveBeenCalledTimes(1);
+    await cdp.stream.close();
+  });
+
+  it("never re-sends the previous document's picture after a same-size navigation", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness();
+    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    cdp.frame(jpegOf(800, 600));
+    expect(frames(cdp.records)).toHaveLength(1);
+
+    cdp.navigate();
+    await vi.advanceTimersByTimeAsync(0);
+    // The kept picture is the previous document's: neither the new config nor a keyframe
+    // request sends it under the new geometry revision.
+    cdp.keyRequest();
+    expect(frames(cdp.records)).toHaveLength(1);
+
+    // The new document's first frame is the picture owed.
+    cdp.frame(jpegOf(800, 600));
+    const sent = frames(cdp.records);
+    expect(sent).toHaveLength(2);
+    const config = cdp.records.findLast((record) => record.type === MediaRecordType.CONFIG);
+    expect(config?.type === MediaRecordType.CONFIG && config.body.geometryRevision).toBe(2);
+    expect(config?.type === MediaRecordType.CONFIG && config.body.epoch).toBe(
+      sent[1]!.header.epoch,
+    );
+    await cdp.stream.close();
+  });
+
+  it("keeps its escalation for keyframe requests while a picture is owed", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness();
+    const casts = () => cdp.commands.filter((c) => c === "Page.startScreencast").length;
+    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(300);
+    const before = casts();
+    // The runner's uplink reconnects while the first picture is still owed.
+    cdp.keyRequest(0);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(casts()).toBe(before);
+    expect(cdp.captureViewport).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(cdp.captureViewport).toHaveBeenCalledTimes(1);
+    // A viewer joins later: the still sent at 400 ms is kept and re-sent at once.
+    cdp.keyRequest();
+    expect(frames(cdp.records)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(cdp.captureViewport).toHaveBeenCalledTimes(1);
+    await cdp.stream.close();
+  });
+
+  it("owes the first picture until the cast sends one, and asks for a still when it does not", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness();
+    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    // Nothing kept yet: a keyframe request sends nothing.
+    cdp.keyRequest();
+    expect(frames(cdp.records)).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(frames(cdp.records)).toHaveLength(1);
+    expect(cdp.records.map((record) => record.type)).toEqual([
+      MediaRecordType.OPEN,
+      MediaRecordType.CONFIG,
+      MediaRecordType.FRAME,
+    ]);
+    await cdp.stream.close();
   });
 });

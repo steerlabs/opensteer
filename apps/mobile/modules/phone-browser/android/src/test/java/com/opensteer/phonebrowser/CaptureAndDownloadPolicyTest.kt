@@ -4,10 +4,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CaptureAndDownloadPolicyTest {
-  @Test fun densityUsesCssGeometryInsteadOfMultiplyingThePhonesPixelRatioAgain() {
-    assertEquals(300 to 600,CaptureRaster.size(1080.0,2160.0,400.0,800.0,0.75,true))
-    assertEquals(1080 to 2160,CaptureRaster.size(1080.0,2160.0,400.0,800.0,1.0,false))
-    assertThrows(BrowserFailure::class.java) { CaptureRaster.size(1080.0,2160.0,7680.0,4320.0,2.0,true) }
+  @Test fun agentCapturesKeepTheWebViewsPixelsWithinBounds() {
+    assertEquals(1080 to 2160,CaptureRaster.size(1080.0,2160.0))
+    assertThrows(BrowserFailure::class.java) { CaptureRaster.size(15360.0,8640.0) }
+    assertThrows(BrowserFailure::class.java) { CaptureRaster.size(Double.NaN,8.0) }
   }
   @Test fun downloadRefetchesCannotAddProfileCookiesToAnotherOrigin() {
     assertTrue(DownloadCookies.maySend("https://bank.example/page","https://bank.example/file"))

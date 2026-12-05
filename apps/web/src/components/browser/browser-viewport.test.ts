@@ -90,10 +90,8 @@ describe("explicit browser Fit geometry", () => {
 
 describe("normalizedBrowserFramePoint", () => {
   const frame: BrowserFrameView = {
-    data: new ArrayBuffer(0),
     header: {
-      encoding: "jpeg",
-      frameId: 4,
+      geometryRevision: 4,
       rasterHeight: 720,
       rasterWidth: 1_280,
       surfaceId: "surface-1" as BrowserFrameView["header"]["surfaceId"],
@@ -112,6 +110,7 @@ describe("normalizedBrowserFramePoint", () => {
         false,
       ),
     ).toEqual({
+      geometryRevision: 4,
       surfaceId: "surface-1",
       viewportHeight: 900,
       viewportWidth: 1_600,
@@ -134,10 +133,8 @@ describe("normalizedBrowserFramePoint", () => {
 describe("remote caret through the presented frame", () => {
   it("maps viewport coordinates through the actual crop and rejects off-crop carets", () => {
     const picture: BrowserFrameView = {
-      data: new ArrayBuffer(0),
       header: {
-        encoding: "jpeg",
-        frameId: 1,
+        geometryRevision: 1,
         surfaceId:
           "srf_00000000-0000-4000-8000-000000000001" as BrowserFrameView["header"]["surfaceId"],
         rasterWidth: 400,
@@ -165,10 +162,8 @@ describe("remote caret through the presented frame", () => {
 
   it("places a field's box in a letterboxed picture", () => {
     const picture: BrowserFrameView = {
-      data: new ArrayBuffer(0),
       header: {
-        encoding: "jpeg",
-        frameId: 1,
+        geometryRevision: 1,
         surfaceId:
           "srf_00000000-0000-4000-8000-000000000001" as BrowserFrameView["header"]["surfaceId"],
         rasterWidth: 400,

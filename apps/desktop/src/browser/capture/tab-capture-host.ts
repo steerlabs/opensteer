@@ -10,8 +10,9 @@
  *   and the `MediaPortAttachSink` (direct to Runner `utilityProcess` on Team
  *   deployments, or to the token-authenticated loopback `/v1/media` bridge into
  *   the contained Node Runner on Personal deployments).
- * - Unconditionally invalidates target `WebContents` on start + 120 ms fallback
- *   nudge so static resting tabs reliably produce frame 1.
+ * - Relays the worker's picture reports to the `TabStream`, and its nudges
+ *   (`webContents.invalidate()`) and stills back, which is how a static or
+ *   hidden tab still gets a picture.
  */
 
 import {
@@ -45,7 +46,6 @@ const eventChannel = "opensteer-media-encoder:event";
 
 const encoderReadyTimeoutMs = 10_000;
 const acquireTimeoutMs = 5_000;
-const staticNudgeDelayMs = 120;
 
 const encoderHtml = `<!doctype html>
 <html>
@@ -71,8 +71,8 @@ interface LiveCaptureSession {
   readonly stream: number;
   readonly webContents: WebContents;
   readonly onEnded: (reason: string) => void;
+  readonly onPicture: (owed: boolean) => void;
   readonly releaseRender: () => void;
-  nudgeTimer: ReturnType<typeof setTimeout> | null;
   closed: boolean;
 }
 
@@ -156,8 +156,8 @@ export class TabCaptureHost {
         stream: request.stream,
         webContents,
         onEnded: request.onEnded,
+        onPicture: request.onPicture,
         releaseRender: releaseOnce,
-        nudgeTimer: null,
         closed: false,
       };
       this.#live.set(request.stream, live);
@@ -191,24 +191,6 @@ export class TabCaptureHost {
         throw new Error("Capture closed during startup.");
       }
 
-      // Unconditionally invalidate so already-painted static resting tabs emit frame 1 immediately!
-      try {
-        webContents.invalidate();
-      } catch {
-        // Ignore if destroyed concurrently.
-      }
-      live.nudgeTimer = setTimeout(() => {
-        live.nudgeTimer = null;
-        if (!live.closed && !webContents.isDestroyed()) {
-          try {
-            webContents.invalidate();
-          } catch {
-            // Ignore.
-          }
-        }
-      }, staticNudgeDelayMs);
-      live.nudgeTimer.unref();
-
       return {
         updateConfig: (epoch: number, config: PageMediaConfig) => {
           if (live.closed || !this.#window || this.#window.isDestroyed()) return;
@@ -218,14 +200,17 @@ export class TabCaptureHost {
             epoch,
             config,
           });
-          // Nudge Chromium's compositor so resized pages deliver a post-resize frame immediately.
-          if (!webContents.isDestroyed()) {
-            try {
-              webContents.invalidate();
-            } catch {
-              // Ignore.
-            }
-          }
+        },
+        nudge: () => {
+          if (!live.closed && !webContents.isDestroyed()) webContents.invalidate();
+        },
+        pushStill: (jpeg: Uint8Array) => {
+          if (live.closed || !this.#window || this.#window.isDestroyed()) return;
+          this.#window.webContents.send(commandChannel, {
+            type: "still",
+            stream: request.stream,
+            jpeg,
+          });
         },
         close: async () => {
           this.#stopLive(request.stream, false, "stopped", attemptId);
@@ -329,10 +314,6 @@ export class TabCaptureHost {
     if (expectedAttemptId !== undefined && live.attemptId !== expectedAttemptId) return;
     live.closed = true;
     this.#live.delete(stream);
-    if (live.nudgeTimer !== null) {
-      clearTimeout(live.nudgeTimer);
-      live.nudgeTimer = null;
-    }
     if (this.#window && !this.#window.isDestroyed()) {
       this.#window.webContents.send(commandChannel, {
         type: "stop",
@@ -543,12 +524,10 @@ export class TabCaptureHost {
       }
       return;
     }
-    if (type === "first-frame") {
+    if (type === "picture") {
       const live = this.#live.get(stream);
-      if (live && (attemptId === -1 || live.attemptId === attemptId) && live.nudgeTimer !== null) {
-        clearTimeout(live.nudgeTimer);
-        live.nudgeTimer = null;
-      }
+      if (live && !live.closed && live.attemptId === attemptId)
+        live.onPicture(payload.owed === true);
       return;
     }
     if (type === "fatal") {

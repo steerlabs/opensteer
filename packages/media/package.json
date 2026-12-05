@@ -9,7 +9,6 @@
     "./wire": "./src/wire.ts",
     "./credit": "./src/credit.ts",
     "./rate": "./src/rate.ts",
-    "./ring": "./src/ring.ts",
     "./pacing": "./src/pacing.ts"
   },
   "scripts": {

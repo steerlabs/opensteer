@@ -56,7 +56,6 @@ import type {
 import type {
   OwnerProfileView,
   ApprovedComputerApp,
-  BrowserRasterDensity,
   BrowserSessionOpener,
   BrowserTabStillResult,
   ComputerView,
@@ -76,7 +75,7 @@ import type {
   ThreadMessageWindow,
 } from "@opensteer/protocol";
 import type {
-  BrowserBinaryFrameHeader,
+  BrowserCaptureDescriptor,
   BrowserClientMessage,
   BrowserDialog,
   BrowserSurfaceId,
@@ -680,9 +679,24 @@ export interface BrowserTabSummary {
   url: string;
 }
 
+/**
+ * The geometry of the picture a view shows: what pointer input, the caret, menus and autofill
+ * boxes map onto. Pictures travel only over the media link and are drawn by the media viewer;
+ * this is what a view knows of the one it drew.
+ */
+export interface BrowserPictureGeometry {
+  readonly surfaceId: BrowserSurfaceId;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly rasterWidth: number;
+  readonly rasterHeight: number;
+  readonly geometryRevision: number;
+  /** The top-left region of the page the picture shows, when it is not the whole viewport. */
+  readonly capture?: BrowserCaptureDescriptor | undefined;
+}
+
 export interface BrowserFrameView {
-  data: ArrayBuffer | Uint8Array<ArrayBuffer>;
-  header: BrowserBinaryFrameHeader;
+  readonly header: BrowserPictureGeometry;
 }
 
 export interface BrowserProfileDeletionSummary {
@@ -719,46 +733,20 @@ export interface BrowserPlacementSummary {
 export type BrowserStartIdentity =
   { readonly kind: "fresh" } | { readonly kind: "profile"; readonly profileId: string };
 
-/** A presenter's hold on the raster density it needs; see `BrowserFrameStore.rasterDemand`. */
-export interface BrowserRasterDemand {
-  update: (density: BrowserRasterDensity) => void;
-  release: () => void;
-}
-
+/**
+ * A tab's control (or Watch) sockets as views read them: their state, cursor hints and editing.
+ * Pictures are not here; they come over the media link.
+ */
 export interface BrowserFrameStore {
   readonly cursor?: import("./browser-cursor.js").BrowserCursorStore;
-  /** Identifies Control vs Watch store so shared presenters can keep a single H.264 decoder owner. */
+  /** Identifies the Control or Watch store. */
   readonly mode?: "control" | "watch";
-  /** Changes only when previously displayed pixels lose authorization. */
+  /** Changes only when what a view showed of this tab loses authorization. */
   readonly invalidationKey?: (sessionId: string, surfaceId: string) => string | number;
   readonly editing?: BrowserEditingStore;
-  /** Application/auth scope shared by Control and Watch picture presenters. */
+  /** Application/auth scope shared by Control and Watch presenters. */
   readonly scope?: object;
-  /** Hold this delivery until accept; unclaimed replacements can be discarded by the store. */
-  claim?: (sessionId: string, surfaceId: string, token: string) => void;
-  accept?: (sessionId: string, surfaceId: string, token: string) => void;
-  get: (sessionId: string, surfaceId: string) => BrowserFrameView | null;
   subscribe: (sessionId: string, listener: () => void, surfaceId: string) => () => void;
-  /**
-   * Ordered delivery callback for H.264 video access units. Invoked synchronously
-   * with the frame's `watchToken` already claimed so store state updates never
-   * auto-ack undecoded chunks.
-   */
-  subscribeVideo?: (
-    sessionId: string,
-    surfaceId: string,
-    listener: (frame: BrowserFrameView) => void,
-  ) => () => void;
-  /** Requests a coalesced H.264 IDR keyframe from the Host for this target. */
-  requestKeyframe?: (sessionId: string, surfaceId: string) => void;
-  /** Permanently falls back to JPEG for this target's current session after fatal decode failure. */
-  fallbackVideoToJpeg?: (sessionId: string, surfaceId: string) => void;
-  /**
-   * Leases the raster density one presenter of an exact target needs. Holders
-   * retained with `rasterDemand` share their leases' maximum; until measured a
-   * lease asks for 2.
-   */
-  rasterDemand?: (sessionId: string, surfaceId: string) => BrowserRasterDemand;
 }
 
 /**
@@ -814,7 +802,6 @@ export interface BrowserSessionSummary {
   /** W15: Stop never got its replaced browser's confirmation; kept closing honestly. */
   closeUnconfirmed?: true | undefined;
   navigationVersion?: 1 | undefined;
-  mediaPlaneVersion?: 1 | undefined;
   opener?: BrowserSessionOpener;
   access: "read" | "read-write";
   /**
@@ -1035,8 +1022,6 @@ export interface HostSnapshot {
   browserProfileManageAvailable?: boolean;
   /** The Host serves `programmable-apps-v1`: static bundles, API bridge grants, rollback, and UI surfaces. */
   programmableAppsAvailable?: boolean;
-  /** The Host serves `browser-media-v1`: dedicated `/v1/media` binary browser streaming plane. */
-  browserMediaAvailable?: boolean;
   searchSuggestionsAvailable?: boolean;
   iphoneAppsAvailable: boolean;
   /** The Host serves `devices-v1`: device setup choices, session binding and the Browser and Apps switches. */
@@ -1461,33 +1446,18 @@ export interface HostClient extends TabsClient {
     sessionId: string,
     surfaceId: string,
     options?: {
-      readonly picture?: boolean;
       // Only a holder whose own browser holds the tab may set this; other engines refuse to observe sleeping tabs.
       readonly asleep?: boolean;
-      readonly captureRegion?: boolean;
-      readonly frameWindow?: boolean;
-      readonly rasterDemand?: boolean;
-      /** Opt into H.264 video streaming when both Host/Runtime and presenter support it. */
-      readonly video?: boolean;
       /** True when the person selected this tab interactively (marks personUsed on Control admission). */
       readonly selected?: boolean;
-      /** False: keep the tab and its last picture without a socket: no viewer to the Home. */
+      /** False: keep the tab without a socket: no viewer to the Home. */
       readonly connect?: boolean;
     },
   ) => () => void;
   /** Reads the verified Host descriptor's optional target-control capability. */
   readonly automaticModelsAvailable?: () => boolean;
   readonly browserTargetControlAvailable?: () => Promise<boolean | null>;
-  readonly retainBrowserWatch: (
-    sessionId: string,
-    surfaceId: string,
-    options?: {
-      readonly captureRegion?: boolean;
-      readonly frameWindow?: boolean;
-      readonly rasterDemand?: boolean;
-      readonly video?: boolean;
-    },
-  ) => () => void;
+  readonly retainBrowserWatch: (sessionId: string, surfaceId: string) => () => void;
   /** Authenticated WebSocket URL for the dedicated binary `/v1/media` plane. */
   readonly mediaWebSocketUrl?: () => string;
   /**
@@ -1516,7 +1486,6 @@ export interface HostClient extends TabsClient {
   readBrowserContextCandidate(sessionId: string, tabId: string): Promise<BrowserContextCandidate>;
   browserPresentationDeadline?(sessionId: string, tabId: string): number | null;
   markBrowserPagePresented?(sessionId: string, tabId: string): void;
-  browserWatchFrame(sessionId: string, surfaceId: string): BrowserFrameView | null;
   browserWatchState(sessionId: string, surfaceId: string): BrowserWatchState;
   /**
    * The interactive view of one exact tab, as `retainBrowserViewer(sessionId, surfaceId)`
@@ -1538,11 +1507,6 @@ export interface HostClient extends TabsClient {
    * starts no stream and never wakes the tab.
    */
   readBrowserTabStill(tabId: string, have?: string): Promise<BrowserTabStillResult>;
-  /**
-   * The view is done with this Control or Watch picture — drawn, or dropped because it
-   * could not be — so the next may come. A late or repeated token is ignored.
-   */
-  acceptBrowserWatchFrame(sessionId: string, token: string, surfaceId: string): void;
   /**
    * Only a person's explicit Retry may reopen a terminal realtime refusal.
    * When `resources` is named, reads each kind fresh from the Host and resolves

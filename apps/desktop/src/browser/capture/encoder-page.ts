@@ -37,6 +37,7 @@ type CommandPayload =
       readonly epoch: number;
       readonly config: Record<string, unknown>;
     }
+  | { readonly type: "still"; readonly stream: number; readonly jpeg: Uint8Array }
   | { readonly type: "stop"; readonly stream: number; readonly attemptId?: number };
 
 interface ActiveSession {
@@ -117,6 +118,18 @@ function stopSession(stream: number, maxAttemptId?: number): void {
   stopMediaTracks(session.mediaStream);
 }
 
+/**
+ * Capture full native WebContents dimensions without an artificial pixel ceiling so 5K/6K Retina
+ * windows never fail or get cropped; `encoder-worker.ts` scales cleanly down to the viewer's
+ * `maxLongSide`. Capture never makes more frames than the stream may send.
+ */
+function captureConstraints(maxFps: number): MediaTrackConstraints {
+  return {
+    frameRate: { max: maxFps > 0 ? maxFps : 60 },
+    resizeMode: "none",
+  } as MediaTrackConstraints;
+}
+
 function handleStart(payload: StartPayload, uplinkPort: MessagePort): void {
   const { stream, attemptId } = payload;
   if (attemptId <= (stoppedThroughAttemptByStream.get(stream) ?? 0)) {
@@ -139,15 +152,9 @@ function handleStart(payload: StartPayload, uplinkPort: MessagePort): void {
   void (async () => {
     let mediaStream: MediaStream | null = null;
     try {
-      // Capture full native WebContents dimensions without an artificial pixel ceiling
-      // so 5K/6K Retina windows never fail or get cropped; `encoder-worker.ts` scales
-      // cleanly down to the viewer's `maxLongSide`.
       mediaStream = await navigator.mediaDevices.getDisplayMedia({
         audio: false,
-        video: {
-          frameRate: { max: 60 },
-          resizeMode: "none",
-        } as MediaTrackConstraints,
+        video: captureConstraints(payload.maxFps),
       });
 
       // If `stop` or a newer `start` arrived while `getDisplayMedia` was pending, cancel cleanly.
@@ -189,9 +196,17 @@ function handleStart(payload: StartPayload, uplinkPort: MessagePort): void {
 
       worker.onmessage = (event) => {
         if (session.stopped) return;
-        const msg = event.data as { type?: unknown; reason?: unknown };
-        if (msg?.type === "first-frame") {
-          bridge.sendEvent({ type: "first-frame", attemptId, stream });
+        const msg = event.data as {
+          type?: unknown;
+          reason?: unknown;
+          owed?: unknown;
+          maxFps?: unknown;
+        };
+        if (msg?.type === "picture") {
+          bridge.sendEvent({ type: "picture", attemptId, stream, owed: msg.owed === true });
+        } else if (msg?.type === "capture-rate" && typeof msg.maxFps === "number") {
+          // Constraints replace the track's whole set, so they are given whole.
+          track.applyConstraints(captureConstraints(msg.maxFps)).catch(() => undefined);
         } else if (msg?.type === "fatal") {
           stopSession(stream, attemptId);
           bridge.sendEvent({
@@ -264,6 +279,11 @@ bridge.onCommand((command) => {
         epoch: command.epoch,
         config: command.config,
       });
+    }
+  } else if (command.type === "still") {
+    const session = sessions.get(command.stream);
+    if (session && !session.stopped) {
+      session.worker.postMessage({ type: "still", jpeg: command.jpeg });
     }
   } else if (command.type === "stop") {
     stopSession(command.stream, command.attemptId);

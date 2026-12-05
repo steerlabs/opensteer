@@ -250,7 +250,10 @@ in-memory clipboard behind a helper context; Electron shares the machine clipboa
 publishes plain text to the controlling viewer, paste inserts the copy's plain text without
 touching that clipboard, and page-initiated sanitized clipboard writes (such as website Copy
 buttons) are observed read-only for the controlling viewer without clearing or leaking pre-existing
-machine clipboard data.
+machine clipboard data. A person's click, Enter or Space reads nothing: a trusted `copy` event is
+observed in the page's isolated world, its own data as the page made it, and only a page's own
+`navigator.clipboard` write, asked within Chromium's activation window, reads the machine clipboard
+around its grant.
 Sensitive fields never publish. Clipboard data goes only to the consumer the Host assigns, never to
 Watch, and any agent command ends a person's page-write attribution. Diagnostics never hold text or
 clipboard bytes. Client adapters, the native proxies and their evidence follow the
@@ -283,14 +286,14 @@ emulation, it resizes the view for the capture and a person watches the page shr
 copies its surface through `captureViewport` for native harness screenshots. See
 [managed browser CDP connections](#managed-browser-cdp-connections) for full-page capture.
 
-Watch is passive: it may manage picture subscriptions and raster demand, but never navigate, select,
+Watch is passive: it may follow a tab and subscribe to its pictures, but never navigate, select,
 resize, input, touch the clipboard or CDP, or move state. Profile owners can always view their
 sessions, whatever the grants; Guest follows personal owner authority.
 
 A tab's still (`browser.tabStill.get`, `apps/host/src/browser/tab-stills.ts`) is for a grid of the
 person's own tabs, where a stream per card would cost too much. It is the last picture the Home
-already carried of that tab's document, a viewer's frame or the whole viewport an agent looked at,
-kept in memory only and downscaled when asked for. Nothing is captured for it, and reading it
+already carried of that tab's document, its media stream's poster or the whole viewport an agent
+looked at, kept in memory only and downscaled when asked for. Nothing is captured for it, and reading it
 reaches no runtime, never wakes a tab or marks it used. A tab nobody has watched and no agent has
 looked at has none; one that navigates loses its still until it is seen again. It is the person's
 own read, never a connected agent's tool, and a tab that is not theirs reads as one with no still.

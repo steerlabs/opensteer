@@ -74,11 +74,67 @@ class MediaWireTest {
     assertEquals(2.0, config.body.deviceScaleFactor, 0.0)
     assertEquals(1, config.body.geometryRevision)
 
-    val replayBytes = fromHex(v["replayThroughHex"] as String)
-    val replay = MediaWire.decode(replayBytes) as MediaWireRecord.ReplayThrough
-    assertEquals(0x01020304L, replay.stream)
-    assertEquals(3L, replay.body.epoch)
-    assertEquals(14L, replay.body.sequence)
+    val subscribeBytes = fromHex(v["subscribeHex"] as String)
+    val subscribe = MediaWire.decode(subscribeBytes) as MediaWireRecord.Subscribe
+    val expectedSubscribe = MediaSubscribeBody(
+      requestId = "r1",
+      sessionId = "bsn_1",
+      surfaceId = "tab_1",
+      mode = "control",
+      maxLongSide = 1920,
+      viewLongSide = 1280,
+    )
+    assertEquals(MediaWireRecord.Subscribe(0L, expectedSubscribe), subscribe)
+    assertArrayEquals(subscribeBytes, MediaWire.encodeSubscribe(expectedSubscribe))
+
+    val stateBytes = fromHex(v["stateHex"] as String)
+    assertEquals(
+      MediaWireRecord.State(0x01020304L, MediaStateBody("failed", 3L, "no-picture")),
+      MediaWire.decode(stateBytes),
+    )
+  }
+
+  /** What a phone's JPEG producer sends, byte for byte as `@opensteer/media` writes it. */
+  @Test
+  fun producerRecordsMatchCanonicalVectors() {
+    val v = loadVectors()
+    val stream = 0x01020304L
+    val epoch = 0x0002_0001L
+
+    val open = fromHex(v["openHex"] as String)
+    assertArrayEquals(open, MediaWire.encodeOpen(stream, MediaCodecId.JPEG))
+    assertEquals(MediaWireRecord.Open(stream, MediaOpenBody(codec = MediaCodecId.JPEG)), MediaWire.decode(open))
+
+    val config = MediaConfigBody(epoch = epoch, codec = MediaCodecId.JPEG, viewportWidth = 412.0, viewportHeight = 892.0,
+      captureWidth = 1082.0, captureHeight = 2342.0, deviceScaleFactor = 2.625, geometryRevision = 4)
+    val configBytes = fromHex(v["jpegConfigHex"] as String)
+    assertArrayEquals(configBytes, MediaWire.encodeConfig(stream, config))
+    assertEquals(MediaWireRecord.Config(stream, config), MediaWire.decode(configBytes))
+
+    val frameBytes = fromHex(v["jpegFrameHex"] as String)
+    val jpeg = byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xd9.toByte())
+    val header = MediaFrameHeader(flags = MediaFrameFlags.KEY, codec = MediaCodecId.JPEG, stream = stream, epoch = epoch,
+      sequence = 7L, keySequence = 7L, payloadLength = 4, ptsMicros = 0x0000_0001_0002_0003L, width = 1082, height = 2342)
+    assertArrayEquals(frameBytes, MediaWire.encodeFrame(header, jpeg))
+    val frame = MediaWire.decode(frameBytes) as MediaWireRecord.Frame
+    assertEquals(header, frame.header)
+    assertArrayEquals(jpeg, frame.payload)
+
+    val close = fromHex(v["closeHex"] as String)
+    assertArrayEquals(close, MediaWire.encodeClose(stream, "tab-closed"))
+    assertEquals(MediaWireRecord.Close(stream, MediaCloseBody(reason = "tab-closed")), MediaWire.decode(close))
+  }
+
+  @Test
+  fun controlJsonWritesNumbersAndStringsAsJavaScriptDoes() {
+    assertEquals("3", MediaWire.jsonNumber(3.0))
+    assertEquals("2.625", MediaWire.jsonNumber(2.625))
+    assertEquals("0", MediaWire.jsonNumber(-0.0))
+    try {
+      MediaWire.jsonNumber(Double.NaN)
+      fail("Expected a refused number")
+    } catch (_: MediaWireFormatException) {}
+    assertEquals("a\\\"b\\\\c\\n\\u0001", MediaWire.escapeJson("a\"b\\c\n\u0001"))
   }
 
   @Test
@@ -93,12 +149,19 @@ class MediaWireTest {
     }
   }
 
-  @Test
-  fun joiningControlViewOmitsHaveDowngradingResubscribesWatchAndCaughtUpFires() {
-    val scheduler = object : MediaLinkScheduler {
+  /** A link client with an open socket, captured sends and a clock driven by hand. */
+  private class LinkHarness {
+    val sent = ArrayList<MediaWireRecord>()
+    private val timers = ArrayList<Pair<Long, Runnable>>()
+    private var nowMs = 0L
+    private val scheduler = object : MediaLinkScheduler {
       override fun post(runnable: Runnable) = runnable.run()
-      override fun postDelayed(runnable: Runnable, delayMs: Long) = Unit
-      override fun removeCallbacks(runnable: Runnable) = Unit
+      override fun postDelayed(runnable: Runnable, delayMs: Long) {
+        timers.add(Pair(nowMs + delayMs, runnable))
+      }
+      override fun removeCallbacks(runnable: Runnable) {
+        timers.removeAll { it.second === runnable }
+      }
     }
     val client = NativeMediaLinkClient(
       httpClient = null,
@@ -106,130 +169,244 @@ class MediaWireTest {
       endpointUrl = "",
       initialAuthHeader = "",
       apiVersion = "1",
+      maxLongSide = 4096,
       onEmpty = {},
     )
-    val sent = ArrayList<MediaWireRecord>()
-    client.socketOpen = true
-    client.sendOverrideForTesting = { raw ->
-      sent.add(MediaWire.decode(raw))
+
+    init {
+      client.socketOpen = true
+      client.sendOverrideForTesting = { raw -> sent.add(MediaWire.decode(raw)) }
     }
 
-    val watchCaughtUp = ArrayList<Long>()
-    val watchToken = client.subscribeLocked(
-      sessionId = "bsn_demand",
-      surfaceId = "tab_demand",
-      mode = "watch",
-      maxLongSide = 480,
-      callbacks = object : MediaSubscriptionCallbacks {
-        override fun onStatus(status: String, reason: String?) = Unit
-        override fun onCaughtUp(epoch: Long) {
-          watchCaughtUp.add(epoch)
-        }
-        override fun onConfig(config: MediaConfigBody) = Unit
-        override fun onReplayThrough(replay: MediaReplayThroughBody) = Unit
-        override fun onFrame(header: MediaFrameHeader, payload: ByteArray) = Unit
-        override fun onPoster(header: MediaPosterHeader, payload: ByteArray) = Unit
-      },
-    )
-
-    val initialSub = sent.last() as MediaWireRecord.Subscribe
-    assertEquals("watch", initialSub.body.mode)
-    assertEquals(480, initialSub.body.maxLongSide)
-    assertEquals(null, initialSub.body.have)
-
-    // Helper to build control records in wire format for feeding handleRecordLocked.
-    fun encodeControl(type: Int, stream: Long, json: String): ByteArray {
-      val jsonBytes = json.toByteArray(Charsets.UTF_8)
-      val buf = java.nio.ByteBuffer.allocate(12 + jsonBytes.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-      buf.put(0, MediaWireConstants.VERSION.toByte())
-      buf.put(1, type.toByte())
-      buf.putShort(2, 0)
-      buf.putInt(4, stream.toInt())
-      buf.putInt(8, jsonBytes.size)
-      System.arraycopy(jsonBytes, 0, buf.array(), 12, jsonBytes.size)
-      return buf.array()
+    fun advance(ms: Long) {
+      nowMs += ms
+      val due = timers.filter { it.first <= nowMs }
+      timers.removeAll { it.first <= nowMs }
+      for (timer in due) timer.second.run()
     }
 
-    client.handleRecordLocked(
-      encodeControl(
-        MediaRecordType.OPEN,
-        5L,
-        """{"sessionId":"bsn_demand","surfaceId":"tab_demand","codec":1,"requestId":"${initialSub.body.requestId}","instanceId":"inst-demand"}""",
-      ),
-    )
-    client.handleRecordLocked(
-      encodeControl(
-        MediaRecordType.CONFIG,
-        5L,
-        """{"epoch":7,"codec":1,"viewportWidth":1280,"viewportHeight":800,"captureWidth":1280,"captureHeight":800,"deviceScaleFactor":1,"geometryRevision":1}""",
-      ),
-    )
-    client.handleRecordLocked(encodeControl(MediaRecordType.STATE, 5L, """{"state":"live","epoch":7}"""))
-    assertEquals(emptyList<Long>(), watchCaughtUp)
+    fun subscribe(
+      mode: String = "control",
+      viewLongSide: Int = 1280,
+      states: MutableList<MediaViewState> = ArrayList(),
+      frames: MutableList<MediaFrameHeader> = ArrayList(),
+    ): MediaSubscriptionToken =
+      client.subscribeLocked(
+        "bsn_1",
+        "tab_1",
+        mode,
+        viewLongSide,
+        object : MediaSubscriptionCallbacks {
+          override fun onState(state: MediaViewState) {
+            states.add(state)
+          }
+          override fun onConfig(config: MediaConfigBody) = Unit
+          override fun onFrame(header: MediaFrameHeader, payload: ByteArray) {
+            frames.add(header)
+          }
+          override fun onPoster(header: MediaPosterHeader, payload: ByteArray) = Unit
+        },
+      )
 
-    val frameHeader = MediaFrameHeader(
-      flags = MediaFrameFlags.KEY,
-      codec = MediaCodecId.H264_ANNEX_B,
-      stream = 5L,
-      epoch = 7L,
-      sequence = 12L,
-      keySequence = 12L,
-      payloadLength = 4,
-      ptsMicros = 1_000L,
-      width = 1280,
-      height = 800,
-    )
-    client.handleRecordLocked(MediaWire.encodeFrame(frameHeader, byteArrayOf(0, 0, 0, 1)))
+    val subscribes get() = sent.filterIsInstance<MediaWireRecord.Subscribe>().map { it.body }
+    val acks get() = sent.filterIsInstance<MediaWireRecord.Ack>().map { it.sequence }
+    val keyRequests get() = sent.filterIsInstance<MediaWireRecord.KeyReq>().size
 
-    // STATE(live, caughtUp=true) invokes onCaughtUp(7L).
-    client.handleRecordLocked(
-      encodeControl(MediaRecordType.STATE, 5L, """{"state":"live","epoch":7,"caughtUp":true}"""),
-    )
-    assertEquals(listOf(7L), watchCaughtUp)
+    private fun control(type: Int, stream: Long, json: String): ByteArray {
+      val body = json.toByteArray()
+      val out = java.nio.ByteBuffer.allocate(12 + body.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+      out.put(0, 1.toByte())
+      out.put(1, type.toByte())
+      out.putInt(4, stream.toInt())
+      out.putInt(8, body.size)
+      System.arraycopy(body, 0, out.array(), 12, body.size)
+      return out.array()
+    }
 
-    // Joining control view receives cached config AND sends SUBSCRIBE(mode="control") WITHOUT have!
-    val controlConfigs = ArrayList<MediaConfigBody>()
-    val controlToken = client.subscribeLocked(
-      sessionId = "bsn_demand",
-      surfaceId = "tab_demand",
-      mode = "control",
-      maxLongSide = 1920,
-      callbacks = object : MediaSubscriptionCallbacks {
-        override fun onStatus(status: String, reason: String?) = Unit
-        override fun onConfig(config: MediaConfigBody) {
-          controlConfigs.add(config)
+    fun open(stream: Long) =
+      client.handleRecordLocked(control(MediaRecordType.OPEN, stream, "{\"requestId\":\"${subscribes.last().requestId}\"}"))
+
+    fun state(stream: Long, value: String, reason: String? = null) =
+      client.handleRecordLocked(
+        control(
+          MediaRecordType.STATE,
+          stream,
+          "{\"state\":\"$value\",\"epoch\":1" + (reason?.let { ",\"reason\":\"$it\"" } ?: "") + "}",
+        ),
+      )
+
+    fun config(stream: Long) =
+      client.handleRecordLocked(
+        control(
+          MediaRecordType.CONFIG,
+          stream,
+          "{\"epoch\":1,\"codec\":1,\"viewportWidth\":1280,\"viewportHeight\":800,\"captureWidth\":1280," +
+            "\"captureHeight\":800,\"deviceScaleFactor\":1,\"geometryRevision\":1}",
+        ),
+      )
+
+    fun poster(stream: Long) {
+      val out = java.nio.ByteBuffer.allocate(24).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+      out.put(0, 1.toByte())
+      out.put(1, MediaRecordType.POSTER.toByte())
+      out.put(2, MediaPosterMime.JPEG.toByte())
+      out.putInt(4, stream.toInt())
+      out.putInt(8, 1)
+      out.putShort(12, 64)
+      out.putShort(14, 40)
+      out.putInt(16, 4)
+      out.put(20, 0xff.toByte())
+      out.put(21, 0xd8.toByte())
+      out.put(22, 0xff.toByte())
+      out.put(23, 0xd9.toByte())
+      client.handleRecordLocked(out.array())
+    }
+
+    fun frame(stream: Long, sequence: Long, key: Boolean) =
+      client.handleRecordLocked(
+        MediaWire.encodeFrame(
+          MediaFrameHeader(
+            flags = if (key) MediaFrameFlags.KEY else 0,
+            codec = MediaCodecId.H264_ANNEX_B,
+            stream = stream,
+            epoch = 1L,
+            sequence = sequence,
+            keySequence = if (key) sequence else 1L,
+            payloadLength = 5,
+            ptsMicros = sequence * 1_000,
+            width = 1280,
+            height = 800,
+          ),
+          byteArrayOf(0, 0, 0, 1, if (key) 0x65 else 0x41),
+        ),
+      )
+  }
+
+  private fun <T> permutations(items: List<T>): List<List<T>> =
+    if (items.size <= 1) {
+      listOf(items)
+    } else {
+      items.indices.flatMap { index ->
+        permutations(items.filterIndexed { i, _ -> i != index }).map { listOf(items[index]) + it }
+      }
+    }
+
+  private fun live(stale: Boolean) = MediaViewState(MediaViewPhase.LIVE, null, stale)
+  private fun connecting(stale: Boolean) = MediaViewState(MediaViewPhase.CONNECTING, null, stale)
+
+  @Test
+  fun staleUntilAFrameOfThisSubscriptionIsDecodedWhateverOrderConfigStateAndPosterTake() {
+    for (order in permutations(listOf("config", "state", "poster", "keyframe"))) {
+      val h = LinkHarness()
+      val states = ArrayList<MediaViewState>()
+      val frames = ArrayList<MediaFrameHeader>()
+      val token = h.subscribe(states = states, frames = frames)
+      h.open(3L)
+      for (name in order) {
+        when (name) {
+          "config" -> h.config(3L)
+          "state" -> h.state(3L, "live")
+          "poster" -> h.poster(3L)
+          else -> h.frame(3L, 7L, key = true)
         }
-        override fun onReplayThrough(replay: MediaReplayThroughBody) = Unit
-        override fun onFrame(header: MediaFrameHeader, payload: ByteArray) = Unit
-        override fun onPoster(header: MediaPosterHeader, payload: ByteArray) = Unit
-      },
-    )
-    assertEquals(1, controlConfigs.size)
-    assertEquals(7L, controlConfigs[0].epoch)
-    val upgradeSub = sent.last() as MediaWireRecord.Subscribe
-    assertEquals("control", upgradeSub.body.mode)
-    assertEquals(1920, upgradeSub.body.maxLongSide)
-    assertEquals(null, upgradeSub.body.have)
+        assertEquals("$order after $name", true, states.last().stale)
+      }
+      assertEquals("$order", emptyList<Long>(), h.acks)
+      token.decoded(frames[0])
+      assertEquals("$order", live(stale = false), states.last())
+      assertEquals("$order", listOf(7L), h.acks)
+      // Nothing after the decoded frame makes this subscription stale again.
+      h.state(3L, "starting")
+      h.config(3L)
+      h.poster(3L)
+      assertEquals("$order", connecting(stale = false), states.last())
+    }
+  }
 
-    // Host replays frame 12 so `have` is populated again.
-    client.handleRecordLocked(
-      encodeControl(
-        MediaRecordType.OPEN,
-        5L,
-        """{"sessionId":"bsn_demand","surfaceId":"tab_demand","codec":1,"requestId":"${upgradeSub.body.requestId}","instanceId":"inst-demand"}""",
-      ),
-    )
-    client.handleRecordLocked(MediaWire.encodeFrame(frameHeader, byteArrayOf(0, 0, 0, 1)))
+  @Test
+  fun aFrameOfAnEarlierSubscriptionNeverClearsStalenessOrAcknowledges() {
+    val h = LinkHarness()
+    val states = ArrayList<MediaViewState>()
+    val frames = ArrayList<MediaFrameHeader>()
+    val watch = h.subscribe(mode = "watch", states = states, frames = frames)
+    h.open(3L)
+    h.frame(3L, 10L, key = true)
+    h.frame(3L, 11L, key = false)
+    watch.decoded(frames[0])
+    assertEquals(false, states.last().stale)
 
-    // Last control leaves while watch stays -> re-sends SUBSCRIBE(mode="watch", maxLongSide=480) WITH have!
-    client.unsubscribeTokenLocked(controlToken)
-    val downgradeSub = sent.last() as MediaWireRecord.Subscribe
-    assertEquals("watch", downgradeSub.body.mode)
-    assertEquals(480, downgradeSub.body.maxLongSide)
-    assertEquals(MediaHaveCursor(7L, 12L, "inst-demand"), downgradeSub.body.have)
+    // A controlling view joins and the channel subscribes again in place on the same stream.
+    h.subscribe(mode = "control", viewLongSide = 1920)
+    assertEquals("control", h.subscribes.last().mode)
+    h.open(3L)
+    assertEquals(connecting(stale = true), states.last())
+    val acks = h.acks
+    watch.decoded(frames[1])
+    assertEquals(true, states.last().stale)
+    assertEquals(acks, h.acks)
 
-    // Last watch leaves -> sends UNSUBSCRIBE.
-    client.unsubscribeTokenLocked(watchToken)
-    assertTrue(sent.last() is MediaWireRecord.Unsubscribe)
+    h.frame(3L, 12L, key = true)
+    watch.decoded(frames[2])
+    assertEquals(false, states.last().stale)
+    assertEquals(12L, h.acks.last())
+  }
+
+  @Test
+  fun watchdogAsksForAKeyframeAt1sAndFailsWithNoPictureAt6sOnlyBeforeTheFirstFrame() {
+    val h = LinkHarness()
+    val states = ArrayList<MediaViewState>()
+    val frames = ArrayList<MediaFrameHeader>()
+    val token = h.subscribe(states = states, frames = frames)
+    assertEquals(4096, h.subscribes.first().maxLongSide)
+    assertEquals(1280, h.subscribes.first().viewLongSide)
+    h.open(5L)
+    h.advance(999)
+    assertEquals(0, h.keyRequests)
+    h.advance(1)
+    assertEquals(1, h.keyRequests)
+    h.advance(4_999)
+    assertEquals(connecting(stale = true), states.last())
+    h.advance(1)
+    assertEquals(MediaViewState(MediaViewPhase.FAILED, "no-picture", true), states.last())
+
+    h.frame(5L, 1L, key = true)
+    token.decoded(frames[0])
+    assertEquals(connecting(stale = false), states.last())
+    h.advance(60_000)
+    assertEquals(MediaViewPhase.CONNECTING, states.last().phase)
+    assertEquals(1, h.keyRequests)
+  }
+
+  @Test
+  fun theHostsFailureIsReportedAtOnceAndAViewJoiningItRetries() {
+    val h = LinkHarness()
+    val states = ArrayList<MediaViewState>()
+    h.subscribe(states = states)
+    h.open(5L)
+    h.state(5L, "failed", reason = "no-picture")
+    assertEquals(MediaViewState(MediaViewPhase.FAILED, "no-picture", true), states.last())
+    h.advance(10_000)
+    assertEquals(0, h.keyRequests)
+
+    h.state(5L, "asleep")
+    assertEquals(MediaViewState(MediaViewPhase.FAILED, "asleep", true), states.last())
+    h.subscribe()
+    assertEquals(2, h.subscribes.size)
+    assertEquals(connecting(stale = true), states.last())
+  }
+
+  @Test
+  fun joiningControlViewUpgradesAndLeavingDowngradesTheSubscription() {
+    val h = LinkHarness()
+    val watch = h.subscribe(mode = "watch", viewLongSide = 480)
+    h.open(5L)
+    val control = h.subscribe(mode = "control", viewLongSide = 1920)
+    assertEquals("control", h.subscribes.last().mode)
+    assertEquals(1920, h.subscribes.last().viewLongSide)
+    h.client.unsubscribeTokenLocked(control)
+    assertEquals("watch", h.subscribes.last().mode)
+    assertEquals(480, h.subscribes.last().viewLongSide)
+    h.client.unsubscribeTokenLocked(watch)
+    assertTrue(h.sent.last() is MediaWireRecord.Unsubscribe)
   }
 }

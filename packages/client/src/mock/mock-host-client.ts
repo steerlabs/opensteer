@@ -4341,10 +4341,6 @@ export class MockHostClient implements HostClient {
   readonly #ownerViews: MockComputerViews;
   readonly #browserPresentationScope = {};
   readonly #browserCursor = new BrowserCursorStore();
-  readonly #cursorPoints = new Map<
-    string,
-    Extract<import("@opensteer/protocol/browser").BrowserServerMessage, { type: "browser.cursor" }>
-  >();
   readonly browserFrames: BrowserFrameStore;
   readonly browserWatchFrames: BrowserFrameStore;
   readonly assetUrls: AssetUrlStore;
@@ -4455,8 +4451,6 @@ export class MockHostClient implements HostClient {
         const snapshot = this.#state.getSnapshot();
         return JSON.stringify([snapshot.deploymentId, snapshot.user?.id, snapshot.session]);
       },
-      accept: (sessionId, surfaceId, token) => this.#places.accept(sessionId, surfaceId, token),
-      get: (sessionId, surfaceId) => this.#places.watchFrame(sessionId, surfaceId),
       subscribe: (sessionId, listener, surfaceId) =>
         this.#places.subscribeWatch(sessionId, surfaceId, listener),
     };
@@ -4902,8 +4896,12 @@ export class MockHostClient implements HostClient {
   };
   readonly readBrowserContextCandidate = (sessionId: string, tabId: string) =>
     this.#places.candidate(sessionId, tabId);
-  readonly browserWatchFrame = (sessionId: string, surfaceId: string) =>
-    this.#places.watchFrame(sessionId, surfaceId);
+  /**
+   * For the app's mock mode: what the mock media link draws for a watched page. The app draws it
+   * through the same media viewer interface a real Home's pictures take.
+   */
+  readonly mockBrowserPicture = (sessionId: string, surfaceId: string) =>
+    this.#places.picture(sessionId, surfaceId);
   readonly browserWatchState = (sessionId: string, surfaceId: string) =>
     this.#places.watchState(sessionId, surfaceId);
   readonly #viewerStatuses = new Map<string, ReturnType<MockHostClient["browserWatchState"]>>();
@@ -4914,9 +4912,8 @@ export class MockHostClient implements HostClient {
     if (before?.status === next.status && before.error === next.error) return before;
     if (this.#viewerStatuses.size >= 16)
       this.#viewerStatuses.delete(this.#viewerStatuses.keys().next().value!);
-    const state = { ...next, frame: null };
-    this.#viewerStatuses.set(key, state);
-    return state;
+    this.#viewerStatuses.set(key, next);
+    return next;
   };
   readonly subscribeBrowserWatch = (sessionId: string, surfaceId: string, listener: () => void) =>
     this.#places.subscribeWatch(sessionId, surfaceId, listener);
@@ -4993,9 +4990,6 @@ export class MockHostClient implements HostClient {
     return socket;
   }
 
-  acceptBrowserWatchFrame(sessionId: string, token: string, surfaceId: string): void {
-    this.#places.accept(sessionId, surfaceId, token);
-  }
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#places.start();
     return this.#state.subscribe(listener);
@@ -6127,20 +6121,8 @@ export class MockHostClient implements HostClient {
   }
 
   sendBrowserCommand(sessionId: string, command: BrowserCommand): void {
-    if (command.type === "cursor.reset" || command.type === "input.cancel") {
-      if (command.surfaceId)
-        this.#cursorPoints.delete(JSON.stringify([sessionId, command.surfaceId]));
-      if (command.type === "cursor.reset") return;
-    }
-    if (command.type === "cursor.query") {
-      const point = this.#cursorPoints.get(JSON.stringify([sessionId, command.surfaceId]));
-      if (point && point.cursorSequence === command.pointSequence)
-        this.#browserCursor.receive(sessionId, {
-          ...point,
-          cursorSequence: command.cursorSequence,
-        });
-      return;
-    }
+    if (command.type === "cursor.reset") return;
+    // As a real page does, each move is answered with its cursor once: pushed, never polled.
     if (command.type === "input.pointer" && command.cursorSequence !== undefined) {
       const hint = {
         type: "browser.cursor" as const,
@@ -6156,7 +6138,6 @@ export class MockHostClient implements HostClient {
         captureRevision: command.captureRevision ?? 0,
         cursor: "default" as const,
       };
-      this.#cursorPoints.set(JSON.stringify([sessionId, command.surfaceId]), hint);
       this.#browserCursor.receive(sessionId, hint);
     }
 

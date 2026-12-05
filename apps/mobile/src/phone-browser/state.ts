@@ -42,7 +42,10 @@ export interface PhoneChannel {
   readonly session: PhoneSession;
   readonly epoch: number;
   readonly claims: BrowserAttachTicketClaims;
-  readonly subscriptions: Map<string, { density: number; frames: boolean; frameWindow?: 1 }>;
+  /** The tabs this channel's viewer follows; pictures of them travel only over the media link. */
+  readonly subscriptions: Set<string>;
+  /** The Host's media streams started on this channel; their producers end with it. */
+  readonly media: Set<number>;
   /** What native reported before this channel's snapshot went out; null once it has. */
   held: BrowserRuntimeServerMessage[] | null;
 }

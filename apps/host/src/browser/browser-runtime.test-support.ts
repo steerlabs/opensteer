@@ -14,9 +14,7 @@ import {
   type RunnerDescriptor,
 } from "@opensteer/protocol";
 import {
-  BrowserRelayFrameHeaderSchema,
   HostToBrowserRelayMessageSchema,
-  encodeBrowserRelayFrame,
   type BrowserCapabilityReference,
   type HostToBrowserRelayMessage,
 } from "@opensteer/protocol/browser-relay";
@@ -35,8 +33,8 @@ import {
  * It connects to the Host, asks its primary connection for an auxiliary
  * ticket, opens the browser stream with it, and then plays the relay: it
  * accepts the capability grant, verifies each attach ticket against the Host's
- * published key, and carries snapshots, commands and frames on the channel the
- * Host names. Every frame it sends repeats the stream fence.
+ * published key, and carries snapshots and commands on the channel the Host
+ * names. Every message it sends repeats the stream fence.
  */
 export async function startBrowserRuntime(
   hostPort: number,
@@ -87,7 +85,6 @@ export async function startBrowserRuntime(
   streamOpen(): boolean;
   lastClaims(): ReturnType<typeof BrowserAttachTicketClaimsSchema.parse> | undefined;
   nextCommand(): Promise<Record<string, unknown>>;
-  sendFrame(frame: Buffer): void;
   sendServer(message: Record<string, unknown>, sessionId?: string): void;
   publishTabs(
     input: {
@@ -115,10 +112,10 @@ export async function startBrowserRuntime(
               },
             }
           : {}),
-        ...(options.agentActions ? { agentActions: 1, sharedControl: 1, targetControl: 1 } : {}),
+        ...(options.agentActions ? { agentActions: 1, sharedControl: 1 } : {}),
         ...(options.basicInput ? { basicInput: 1 } : {}),
         ...(options.surfaceState ? { surfaceState: 1 } : {}),
-        ...(options.editing ? { editing: 1, targetControl: 1 } : {}),
+        ...(options.editing ? { editing: 1 } : {}),
         ...(options.navigation ? { navigationVersion: 1 } : {}),
         ...(options.navigationAttribution ? { navigationAttributionVersion: 1 } : {}),
         runtimeId: "browser-runtime-integration",
@@ -205,7 +202,6 @@ export async function startBrowserRuntime(
   let channelId: HostToBrowserRelayMessage extends never ? never : string | undefined;
   let connectionCount = 0;
   let latestClaims: ReturnType<typeof BrowserAttachTicketClaimsSchema.parse> | undefined;
-  let sequence = 0;
   const commands: Array<Record<string, unknown>> = [];
   const receivedCommands: Array<Record<string, unknown>> = [];
   const protocolErrors: string[] = [];
@@ -400,41 +396,23 @@ export async function startBrowserRuntime(
             headers: { authorization: `Bearer ${message.attachTicket}` },
           });
           engineSockets.set(message.channelId, engine);
-          engine.on("message", (raw, binary) => {
-            if (binary) {
-              sequence++;
-              const bytes = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
-              auxiliary.send(
-                encodeBrowserRelayFrame(
-                  BrowserRelayFrameHeaderSchema.parse({
-                    ...fence,
-                    capability: message.capability,
-                    channelId: message.channelId,
-                    sequence,
-                    type: "browser.frame",
-                  }),
-                  bytes,
-                ),
-                { binary: true },
-              );
-            } else {
-              const event = JSON.parse(raw.toString()) as Record<string, unknown>;
-              if (event.type === "browser.attached")
-                send({
-                  capability: message.capability,
-                  channelId: message.channelId,
-                  requestId: message.requestId,
-                  type: "browser.attached",
-                  ...(event.initialPage ? { initialPage: event.initialPage } : {}),
-                });
-              else
-                send({
-                  capability: message.capability,
-                  channelId: message.channelId,
-                  type: "browser.server-message",
-                  message: event,
-                });
-            }
+          engine.on("message", (raw) => {
+            const event = JSON.parse(raw.toString()) as Record<string, unknown>;
+            if (event.type === "browser.attached")
+              send({
+                capability: message.capability,
+                channelId: message.channelId,
+                requestId: message.requestId,
+                type: "browser.attached",
+                ...(event.initialPage ? { initialPage: event.initialPage } : {}),
+              });
+            else
+              send({
+                capability: message.capability,
+                channelId: message.channelId,
+                type: "browser.server-message",
+                message: event,
+              });
           });
           engine.on("error", (error) => protocolErrors.push(String(error)));
           return;
@@ -464,9 +442,7 @@ export async function startBrowserRuntime(
             ...(latestClaims.navigationAttributionVersion === 1
               ? { navigationAttributionVersion: 1 }
               : {}),
-            ...(latestClaims.basicInput
-              ? { basicInput: latestClaims.basicInput, inputLanesVersion: 1 }
-              : {}),
+            ...(latestClaims.basicInput ? { basicInput: latestClaims.basicInput } : {}),
             ...(latestClaims.surfaceState ? { surfaceState: latestClaims.surfaceState } : {}),
             ...(options.targetedStreaming !== false ? { targetedStreamingVersion: 1 } : {}),
             access: latestClaims.access,
@@ -631,23 +607,6 @@ export async function startBrowserRuntime(
       return command
         ? Promise.resolve(command)
         : new Promise<Record<string, unknown>>((resolve) => waiters.push(resolve));
-    },
-    sendFrame: (frame) => {
-      if (!capability || !channelId) throw new Error("No browser channel is attached.");
-      sequence += 1;
-      auxiliary.send(
-        encodeBrowserRelayFrame(
-          BrowserRelayFrameHeaderSchema.parse({
-            ...fence,
-            capability,
-            channelId,
-            sequence,
-            type: "browser.frame",
-          }),
-          frame,
-        ),
-        { binary: true },
-      );
     },
     publishTabs,
     sendServer: (message, sessionId) => {

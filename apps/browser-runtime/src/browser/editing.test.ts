@@ -15,7 +15,6 @@ import {
   BrowserClientMessageSchema,
   type BrowserRuntimeServerMessage,
   BrowserRuntimeServerMessageSchema,
-  decodeBrowserFrameEnvelope,
   editingClipboardPartMaxBytes,
 } from "@opensteer/protocol";
 import { randomUUID } from "node:crypto";
@@ -49,7 +48,8 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
     let holdEditing: ((message: BrowserRuntimeServerMessage) => boolean) | undefined;
     let releaseEditing: (() => void) | undefined;
     let releaseEditingTurn: ReturnType<typeof setImmediate> | undefined;
-    let frameCount = 0;
+    // Pictures travel over the media link: this socket carries only JSON.
+    let binaryMessages = 0;
     try {
       const executablePath = findChromium();
       expect(executablePath, "Chromium is required for this journey").toBeTruthy();
@@ -150,10 +150,7 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
         if (!binary) {
           const message = BrowserRuntimeServerMessageSchema.parse(JSON.parse(raw.toString()));
           if (!holdEditing?.(message)) messages.push(message);
-        } else {
-          decodeBrowserFrameEnvelope(Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer));
-          frameCount++;
-        }
+        } else binaryMessages += 1;
       });
       await waitForBrowserState(() => messages.some((m) => m.type === "browser.snapshot"));
       const snapshot = messages.find((m) => m.type === "browser.snapshot");
@@ -673,7 +670,6 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
         await waitForBrowserState(() => read<boolean>("rich.textContent === 'replacement'"));
         checks.push("cross-node contenteditable replacement");
         send({ type: "stream.subscribe", surfaceId });
-        await waitForBrowserState(() => frameCount > 0);
         await read("rich.scrollIntoView()");
         await read(
           "window.spoofLink=document.createElement('a');spoofLink.href='https://spoof.test/evil';document.body.append(spoofLink);window.spoofMenu=()=>{spoofLink.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:1,clientY:1}))};rich.addEventListener('mousedown',spoofMenu,{once:true});",
@@ -1274,12 +1270,12 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
         const [acceptedKeys, value] = z
           .tuple([z.number().int().nonnegative(), z.string()])
           .parse(JSON.parse(await read<string>("JSON.stringify([pressureKeys, t.value])")));
-        expect(overloads().length).toBeGreaterThan(0);
-        expect(acceptedKeys).toBeGreaterThan(0);
-        expect(acceptedKeys + overloads().length).toBe(sentKeys);
-        expect(value).toBe("p" + "x".repeat(acceptedKeys));
+        // Keys queued behind a waiting paste, past the command bound, are delayed, never refused.
+        expect(overloads()).toEqual([]);
+        expect(acceptedKeys).toBe(sentKeys);
+        expect(value).toBe("p" + "x".repeat(sentKeys));
         checks.push(
-          "lane pressure refuses whole keystrokes; each admitted key and its text apply exactly once",
+          "lane pressure delays whole keystrokes; each key and its text apply exactly once, in order",
         );
       }
       if (mode === "editing" || mode === "editing-v2") {
@@ -1396,6 +1392,7 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
           "editor models and key events: CodeMirror, ProseMirror, both Monaco modes, Lexical, Draft, controlled React, xterm and keypress canvas; custom bindings exactly once",
         );
       }
+      expect(binaryMessages).toBe(0);
     } catch (error) {
       failure = String(error);
       throw error;

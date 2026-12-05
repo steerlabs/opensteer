@@ -109,7 +109,6 @@ test("every phone relay variant crosses the native boundary without converting n
         ...snapshot,
         dialog: { id: uuid, message: "Fixture", surfaceId: "tab", type: "confirm" },
         targetedStreamingVersion: 1,
-        inputLanesVersion: 1,
         navigationAttributionVersion: 1,
         basicInput: 1,
         surfaceState: 1,
@@ -143,8 +142,8 @@ test("every phone relay variant crosses the native boundary without converting n
     expect(sent.epoch).toBe(7);
     expect(JSON.parse(sent.message as string)).toStrictEqual(JSON.parse(JSON.stringify(message)));
   }
-  // A phone never advertises lease recovery or the desktop media uplink, so it is never asked to
-  // reconcile or issue media uplink tickets and never sends either message.
+  // A phone never advertises lease recovery, so it is never asked to reconcile; its native
+  // connection asks for media uplink tickets itself, never through JavaScript.
   const neverFromAPhone = new Set<string>([
     "browser.media.uplink.request",
     "browser.standard-cdp.reconciled",

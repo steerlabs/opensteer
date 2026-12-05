@@ -90,7 +90,11 @@ export class ElectronPageBridge {
   readonly #onClipboardCopyCallback:
     | ((
         webContentsId: number,
-        payload: { readonly defaultPrevented: boolean; readonly text?: string },
+        payload: {
+          readonly defaultPrevented: boolean;
+          readonly text?: string;
+          readonly html?: string;
+        },
       ) => void)
     | undefined;
   readonly #slots = new Map<number, PageBridgeSlot>();
@@ -235,15 +239,19 @@ export class ElectronPageBridge {
 
   readonly #onClipboardCopy = (
     event: IpcMainEvent,
-    payload: { readonly defaultPrevented?: unknown; readonly text?: unknown } | undefined,
+    payload:
+      | { readonly defaultPrevented?: unknown; readonly text?: unknown; readonly html?: unknown }
+      | undefined,
   ): void => {
     const id = event.sender.id;
     if (!this.#slots.has(id)) return;
     if (typeof payload?.defaultPrevented !== "boolean") return;
     if (payload.text !== undefined && typeof payload.text !== "string") return;
+    if (payload.html !== undefined && typeof payload.html !== "string") return;
     this.#onClipboardCopyCallback?.(id, {
       defaultPrevented: payload.defaultPrevented,
       ...(payload.text !== undefined ? { text: payload.text } : {}),
+      ...(payload.html !== undefined ? { html: payload.html } : {}),
     });
   };
 
@@ -252,7 +260,11 @@ export class ElectronPageBridge {
     options?: {
       readonly onClipboardCopy?: (
         webContentsId: number,
-        payload: { readonly defaultPrevented: boolean; readonly text?: string },
+        payload: {
+          readonly defaultPrevented: boolean;
+          readonly text?: string;
+          readonly html?: string;
+        },
       ) => void;
     },
   ) {

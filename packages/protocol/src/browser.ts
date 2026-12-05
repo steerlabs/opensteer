@@ -97,16 +97,6 @@ import {
   personFillMaxAccounts,
 } from "./person-fill.js";
 export * from "./browser-profile-storage.js";
-export const BrowserRasterDensitySchema = z.union([
-  z.literal(0.75),
-  z.literal(1),
-  z.literal(1.25),
-  z.literal(1.5),
-  z.literal(2),
-]);
-export type BrowserRasterDensity = z.infer<typeof BrowserRasterDensitySchema>;
-export const BrowserVideoCodecSchema = z.literal("h264");
-export type BrowserVideoCodec = z.infer<typeof BrowserVideoCodecSchema>;
 
 export {
   BrowserSessionIdSchema,
@@ -483,48 +473,18 @@ const BaselineBrowserClientMessageSchema = z
     BrowserAgentActionSchema.extend(browserBase),
     z.strictObject({
       ...browserBase,
-      type: z.literal("cursor.query"),
-      surfaceId: BrowserSurfaceIdSchema,
-      cursorSequence,
-      pointSequence: cursorSequence,
-    }),
-    z.strictObject({
-      ...browserBase,
       type: z.literal("cursor.reset"),
       surfaceId: BrowserSurfaceIdSchema,
     }),
     PasskeyResultSchema,
-    z.strictObject({
-      ...browserBase,
-      type: z.literal("stream.demand"),
-      surfaceId: BrowserSurfaceIdSchema,
-      density: BrowserRasterDensitySchema,
-      /** Host → runtime video encoder target bitrate in bits per second. */
-      maxBitrateBps: z.number().int().min(100_000).max(20_000_000).optional(),
-      /** Host → runtime video encoder frame-rate cap. */
-      maxFps: z.number().int().min(1).max(60).optional(),
-    }),
     PasskeyClaimSchema,
     PasskeyRespondSchema,
+    /**
+     * Follows a page for this viewer: its dialogs, editing, cursor and surface facts. Pictures
+     * never travel here; they come over the media link.
+     */
     z.strictObject({
       ...browserBase,
-      /**
-       * `false` follows the target without pictures: its dialogs and changes
-       * still arrive, and no screencast starts for this consumer.
-       */
-      frames: z.literal(false).optional(),
-      frameWindow: z.literal(1).optional(),
-      captureRegion: z.literal(true).optional(),
-      /**
-       * Opt-in allowing H.264 Annex-B video frames alongside JPEG stills on
-       * this subscription. Present only when the peer advertised `video`.
-       */
-      video: BrowserVideoCodecSchema.optional(),
-      /**
-       * Host-only opt-in enabling cumulative `stream.consumed` screencast flow
-       * control (`maxFramesInFlight: 1, sendLastFrame: true`) on the runtime.
-       */
-      backpressure: z.literal(1).optional(),
       /** Marks this tab as selected by the person on Control admission (person-used parity with activateTab). */
       selected: z.literal(true).optional(),
       surfaceId: BrowserSurfaceIdSchema.optional(),
@@ -534,26 +494,6 @@ const BaselineBrowserClientMessageSchema = z
       ...browserBase,
       surfaceId: BrowserSurfaceIdSchema.optional(),
       type: z.literal("stream.unsubscribe"),
-    }),
-    /** Requests an immediate H.264 IDR keyframe for this surface (coalesced by Host). */
-    z.strictObject({
-      ...browserBase,
-      surfaceId: BrowserSurfaceIdSchema,
-      type: z.literal("stream.keyframe"),
-    }),
-    /** Host-only cumulative consumption watermark for runtime screencast flow control. */
-    z.strictObject({
-      ...browserBase,
-      frameId: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-      surfaceId: BrowserSurfaceIdSchema,
-      type: z.literal("stream.consumed"),
-    }),
-    /** Watch-only credit for the exact frame delivered on this subscription. */
-    z.strictObject({
-      ...browserBase,
-      surfaceId: BrowserSurfaceIdSchema.optional(),
-      type: z.literal("stream.ack"),
-      token: z.uuid(),
     }),
     /**
      * The person fits one page (tab) to their view: it takes this size and
@@ -955,7 +895,6 @@ export const BrowserViewerSnapshotSchema = z
     /** Host → viewer only: its own token, for a client whose input never crosses this socket. */
     consumerToken: z.uuid().optional(),
     targetedStreamingVersion: z.literal(1).optional(),
-    inputLanesVersion: z.literal(1).optional(),
     /** Runtime → Host only; permits Host-issued navigationId on navigation commands. */
     navigationAttributionVersion: z.literal(1).optional(),
     /** Present only when the attach ticket claimed it, and projected only to viewers that opted in. */
@@ -967,8 +906,6 @@ export const BrowserViewerSnapshotSchema = z
     /** Present only when the attach ticket claimed it, and projected only to viewers that opted in. */
     personFillVersion: PersonFillVersionSchema.optional(),
     inventoryRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-    /** Host → viewer only: video codecs available on this socket when the viewer opted in. */
-    video: z.array(BrowserVideoCodecSchema).min(1).max(4).optional(),
     surfaces: BrowserSurfacesSchema,
     type: z.literal("browser.snapshot"),
   })
@@ -996,7 +933,6 @@ export const BrowserViewerSnapshotSchema = z
 const {
   surfaces: _viewerSurfaces,
   inventoryRevision: _viewerInventoryRevision,
-  video: _viewerVideo,
   ...runtimeSnapshotShape
 } = BrowserViewerSnapshotSchema.shape;
 export const BrowserRuntimeSnapshotSchema = z
@@ -1191,12 +1127,6 @@ const BaselineBrowserServerMessageSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...browserBase,
-    type: z.literal("browser.stream.state"),
-    surfaceId: BrowserSurfaceIdSchema,
-    state: z.enum(["admitted", "capacity"]),
-  }),
-  z.strictObject({
-    ...browserBase,
     type: z.literal("browser.error"),
     error: ProtocolErrorSchema,
     operationId: z.uuid().optional(),
@@ -1290,70 +1220,6 @@ export const BrowserCaptureDescriptorSchema = z.strictObject({
 });
 export type BrowserCaptureDescriptor = z.infer<typeof BrowserCaptureDescriptorSchema>;
 
-export const BrowserBinaryFrameHeaderSchema = z
-  .strictObject({
-    capture: BrowserCaptureDescriptorSchema.optional(),
-    /** RFC 6381 codec string for H.264 video chunks (for example `avc1.640033`). */
-    codec: z.string().min(4).max(32).optional(),
-    encoding: z.enum(["jpeg", "png", "webp", "h264"]),
-    frameId: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-    /** Monotonic video encoder epoch; every new generation starts with `key: true, seq: 1`. */
-    generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
-    geometryRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-    /** True when this H.264 Annex-B access unit is an IDR keyframe carrying SPS/PPS. */
-    key: z.boolean().optional(),
-    /** Monotonic presentation timestamp in microseconds for H.264 video chunks. */
-    pts: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-    rasterHeight: z.number().int().positive().max(browserFrameLimits.maxHeight),
-    rasterWidth: z.number().int().positive().max(browserFrameLimits.maxWidth),
-    /** Contiguous 1-based sequence within `generation` for H.264 video chunks. */
-    seq: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
-    subscriptionRevision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
-    surfaceId: BrowserSurfaceIdSchema,
-    viewportHeight: BrowserViewportDimensionSchema,
-    viewportWidth: BrowserViewportDimensionSchema,
-    /**
-     * Present only on Watch frames. The viewer echoes it in `stream.ack` once it
-     * is done with the picture, shown or dropped; that is the credit for the next.
-     */
-    watchToken: z.uuid().optional(),
-  })
-  .superRefine((header, context) => {
-    if (
-      header.capture &&
-      (header.capture.width > header.viewportWidth ||
-        header.capture.height > header.viewportHeight ||
-        header.geometryRevision === undefined)
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ["capture"],
-        message: "The browser capture region must fit its layout and name its geometry revision.",
-      });
-    }
-    const isH264 = header.encoding === "h264";
-    const hasCodec = header.codec !== undefined;
-    const hasKey = header.key !== undefined;
-    const hasGeneration = header.generation !== undefined;
-    const hasSeq = header.seq !== undefined;
-    const hasPts = header.pts !== undefined;
-    if (isH264) {
-      if (!hasCodec || !hasKey || !hasGeneration || !hasSeq || !hasPts) {
-        context.addIssue({
-          code: "custom",
-          path: ["encoding"],
-          message: "H.264 browser frames require codec, key, generation, seq and pts.",
-        });
-      }
-    } else if (hasCodec || hasKey || hasGeneration || hasSeq || hasPts) {
-      context.addIssue({
-        code: "custom",
-        path: ["encoding"],
-        message: "Only H.264 browser frames may carry codec, key, generation, seq or pts.",
-      });
-    }
-  });
-export type BrowserBinaryFrameHeader = z.infer<typeof BrowserBinaryFrameHeaderSchema>;
 /**
  * How the Host ends a browser viewer socket. A viewer reconnects after any
  * close except the two final ones: a message the protocol does not allow, and
@@ -1482,7 +1348,6 @@ export const ThreadBrowserUsageSchema = z.object({
 
 export type BrowserPagePresence = z.infer<typeof BrowserPagePresenceSchema>;
 
-export const browserCaptureMaxTargets = 8;
 export const BrowserContextEligibilitySchema = z.enum(["eligible", "blocked", "unknown"]);
 export const BrowserTabIconInputSchema = z.union([
   z.strictObject({ tabId: BrowserSurfaceIdSchema, iconRef: BrowserTabIconRefSchema }),
@@ -1590,7 +1455,6 @@ export const TargetedBrowserClientMessageSchema = BrowserClientMessageSchema.sup
       [
         "stream.subscribe",
         "stream.unsubscribe",
-        "stream.ack",
         "navigation.go",
         "navigation.back",
         "navigation.forward",
@@ -1638,6 +1502,10 @@ export function projectBrowserSessionOpener(
 export const HostedBrowserSessionSchema = z.object({
   navigationVersion: z.literal(1).optional(),
   tabRestoreVersion: z.literal(1).optional(),
+  /**
+   * Always 1: every browser streams over `/v1/media`. Kept on the wire because apps inside the
+   * personal window read it and would otherwise stay on a picture path that no longer exists.
+   */
   mediaPlaneVersion: z.literal(1).optional(),
   opener: BrowserSessionOpenerSchema.optional(),
   access: BrowserProfileAccessSchema,
@@ -1815,106 +1683,6 @@ export const StartHostedBrowserResponseSchema = z.object({
   session: HostedBrowserSessionSchema,
   wasExisting: z.boolean(),
 });
-
-interface DecodedBrowserFrameEnvelope {
-  readonly data: Uint8Array;
-  readonly header: BrowserBinaryFrameHeader;
-}
-
-const browserFrameHeaderLimit = 16_384;
-
-/**
- * Decodes the binary envelope shared by Browser Runtime, Host, and clients.
- * The returned image bytes are a zero-copy view of the input.
- */
-export function readBrowserFrameHeader(envelope: Uint8Array): BrowserBinaryFrameHeader {
-  if (
-    envelope.byteLength < 5 ||
-    envelope.byteLength > 16 * 1024 * 1024 + browserFrameHeaderLimit + 4
-  )
-    throw new Error("Invalid frame size.");
-  const headerLength = new DataView(
-    envelope.buffer,
-    envelope.byteOffset,
-    envelope.byteLength,
-  ).getUint32(0, false);
-  if (
-    headerLength < 2 ||
-    headerLength > browserFrameHeaderLimit ||
-    4 + headerLength >= envelope.byteLength
-  )
-    throw new Error("Invalid frame header size.");
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(
-      new TextDecoder("utf-8", { fatal: true }).decode(envelope.subarray(4, 4 + headerLength)),
-    );
-  } catch (error) {
-    throw new Error("The binary browser frame header is invalid JSON.", { cause: error });
-  }
-  return BrowserBinaryFrameHeaderSchema.parse(decoded);
-}
-
-export function decodeBrowserFrameEnvelope(
-  envelope: Uint8Array,
-  maximumImageBytes = 16 * 1_024 * 1_024,
-): DecodedBrowserFrameEnvelope {
-  if (
-    envelope.byteLength < 5 ||
-    envelope.byteLength > maximumImageBytes + browserFrameHeaderLimit + 4
-  ) {
-    throw new Error("The binary browser frame has an invalid size.");
-  }
-  const view = new DataView(envelope.buffer, envelope.byteOffset, envelope.byteLength);
-  const headerLength = view.getUint32(0, false);
-  if (
-    headerLength < 2 ||
-    headerLength > browserFrameHeaderLimit ||
-    4 + headerLength >= envelope.byteLength
-  ) {
-    throw new Error("The binary browser frame header has an invalid size.");
-  }
-  const header = readBrowserFrameHeader(envelope);
-  const data = envelope.subarray(4 + headerLength);
-  if (
-    data.byteLength < 1 ||
-    data.byteLength > maximumImageBytes ||
-    !matchesImageEncoding(data, header.encoding)
-  ) {
-    throw new Error("The binary browser frame image does not match its encoding.");
-  }
-  return { data, header };
-}
-
-function matchesImageEncoding(
-  data: Uint8Array,
-  encoding: BrowserBinaryFrameHeader["encoding"],
-): boolean {
-  if (encoding === "h264") {
-    return (
-      (data.byteLength >= 4 && data[0] === 0 && data[1] === 0 && data[2] === 1) ||
-      (data.byteLength >= 5 && data[0] === 0 && data[1] === 0 && data[2] === 0 && data[3] === 1)
-    );
-  }
-  if (encoding === "jpeg") return data.byteLength >= 2 && data[0] === 0xff && data[1] === 0xd8;
-  if (encoding === "png") {
-    const signature = [137, 80, 78, 71, 13, 10, 26, 10] as const;
-    return (
-      data.byteLength >= signature.length && signature.every((byte, index) => data[index] === byte)
-    );
-  }
-  return (
-    data.byteLength >= 12 &&
-    data[0] === 0x52 &&
-    data[1] === 0x49 &&
-    data[2] === 0x46 &&
-    data[3] === 0x46 &&
-    data[8] === 0x57 &&
-    data[9] === 0x45 &&
-    data[10] === 0x42 &&
-    data[11] === 0x50
-  );
-}
 
 export const BrowserContextCandidateInputSchema = z.strictObject({
   sessionId: BrowserSessionIdSchema,

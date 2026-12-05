@@ -1,6 +1,7 @@
 import { BrowserInputLane as PortableInputLane } from "@opensteer/browser-core/input-lane";
 import type { BrowserClientMessage } from "@opensteer/protocol/browser";
 export type { InputLaneDiagnostic } from "@opensteer/browser-core/input-lane";
+export { inputLaneCapacity } from "@opensteer/browser-core/input-lane";
 export class BrowserInputLane extends PortableInputLane {
   constructor(
     limit: number,

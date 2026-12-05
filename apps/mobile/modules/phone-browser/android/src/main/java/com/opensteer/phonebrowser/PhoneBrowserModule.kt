@@ -55,8 +55,8 @@ class PhoneBrowserModule : Module() {
     AsyncFunction("detachAgent") { input: DetachAgentRecord, promise: Promise -> priority(input, promise) { detachAgent(input) } }
     AsyncFunction("performAction") { _: Map<String, Any?>, promise: Promise -> promise.reject("unsupported-operation", "Android uses the qualified CDP backend.", null) }
     AsyncFunction("applyViewerInput") { input: ViewerRecord, promise: Promise -> work(promise) { requireReady(input.epoch); this.input.apply(input) } }
-    AsyncFunction("setCaptureDemand") { input: DemandRecord, promise: Promise -> priority(input, promise) { requireReady(input.epoch); capture.demand(input) } }
-    AsyncFunction("ackFrame") { input: AckRecord, promise: Promise -> priority(input, promise) { capture.ack(input) } }
+    AsyncFunction("startMedia") { input: MediaStartRecord, promise: Promise -> priority(input, promise) { requireReady(input.epoch); media.start(input) } }
+    AsyncFunction("stopMedia") { input: MediaStopRecord, promise: Promise -> priority(input, promise) { media.stop(input) } }
     AsyncFunction("captureOnce") { input: CaptureRecord, promise: Promise -> work(promise) { requireReady(input.epoch); capture.once(input) } }
     AsyncFunction("authorizeCdp") { input: AuthorizeRecord, promise: Promise -> work(promise) { requireReady(input.epoch); cdp.authorize(input, files) } }
     AsyncFunction("openCdpPipe") { input: OpenPipeRecord, promise: Promise -> work(promise) { requireReady(input.epoch); cdp.open(input) } }

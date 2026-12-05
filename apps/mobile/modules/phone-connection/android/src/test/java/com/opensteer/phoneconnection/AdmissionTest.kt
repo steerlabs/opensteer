@@ -31,17 +31,6 @@ class AdmissionTest {
         now += 500
         refused { admission.requireCurrent(admission.epoch, fence) }
     }
-    @Test fun `frame credit is single outstanding and cannot be refunded by another channel token`() {
-        val credit = FrameCredit()
-        assertTrue(credit.reserve("one"))
-        assertFalse(credit.reserve("two"))
-        credit.ack("wrong")
-        assertFalse(credit.reserve("two"))
-        credit.ack("one")
-        assertTrue(credit.reserve("two"))
-        credit.close()
-        assertFalse(credit.reserve("three"))
-    }
     @Test fun `an expired primary lease refuses an otherwise live auxiliary fence`() {
         val now = vector().number("now")
         var primary = true

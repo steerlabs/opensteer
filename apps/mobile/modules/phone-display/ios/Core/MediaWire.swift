@@ -27,7 +27,6 @@ public enum MediaRecordType: UInt8 {
   case state = 12
   case subscribe = 13
   case unsubscribe = 14
-  case replayThrough = 15
   case close = 16
 }
 
@@ -71,6 +70,20 @@ public struct MediaFrameHeader: Equatable {
   public let width: UInt16
   public let height: UInt16
 
+  public init(flags: MediaFrameFlags, codec: MediaCodec, stream: UInt32, epoch: UInt32, sequence: UInt32,
+    keySequence: UInt32, payloadLength: UInt32, ptsMicros: UInt64, width: UInt16, height: UInt16) {
+    self.flags = flags
+    self.codec = codec
+    self.stream = stream
+    self.epoch = epoch
+    self.sequence = sequence
+    self.keySequence = keySequence
+    self.payloadLength = payloadLength
+    self.ptsMicros = ptsMicros
+    self.width = width
+    self.height = height
+  }
+
   public var isKey: Bool { flags.contains(.key) }
 }
 
@@ -95,7 +108,6 @@ public struct MediaOpenBody: Codable, Equatable {
   public let surfaceId: String?
   public let codec: UInt8?
   public let requestId: String?
-  public let instanceId: String?
 }
 
 public struct MediaConfigBody: Codable, Equatable {
@@ -109,25 +121,33 @@ public struct MediaConfigBody: Codable, Equatable {
   public let geometryRevision: Int
   public let captureRevision: Int?
   public let crop: MediaCropRect?
+
+  public init(epoch: UInt32, codec: UInt8, viewportWidth: Double, viewportHeight: Double, captureWidth: Double,
+    captureHeight: Double, deviceScaleFactor: Double, geometryRevision: Int, captureRevision: Int? = nil,
+    crop: MediaCropRect? = nil) {
+    self.epoch = epoch
+    self.codec = codec
+    self.viewportWidth = viewportWidth
+    self.viewportHeight = viewportHeight
+    self.captureWidth = captureWidth
+    self.captureHeight = captureHeight
+    self.deviceScaleFactor = deviceScaleFactor
+    self.geometryRevision = geometryRevision
+    self.captureRevision = captureRevision
+    self.crop = crop
+  }
 }
 
 public struct MediaStateBody: Codable, Equatable {
   public let state: String
   public let epoch: UInt32
   public let reason: String?
-  public let caughtUp: Bool?
 
-  public init(state: String, epoch: UInt32, reason: String? = nil, caughtUp: Bool? = nil) {
+  public init(state: String, epoch: UInt32, reason: String? = nil) {
     self.state = state
     self.epoch = epoch
     self.reason = reason
-    self.caughtUp = caughtUp
   }
-}
-
-public struct MediaReplayThroughBody: Codable, Equatable {
-  public let epoch: UInt32
-  public let sequence: UInt32
 }
 
 public struct MediaCloseBody: Codable, Equatable {
@@ -137,25 +157,15 @@ public struct MediaCloseBody: Codable, Equatable {
   public let tryAgain: Bool?
 }
 
-public struct MediaHaveCursor: Codable, Equatable {
-  public let epoch: UInt32
-  public let sequence: UInt32
-  public let instanceId: String?
-
-  public init(epoch: UInt32, sequence: UInt32, instanceId: String? = nil) {
-    self.epoch = epoch
-    self.sequence = sequence
-    self.instanceId = instanceId
-  }
-}
-
 public struct MediaSubscribeBody: Codable, Equatable {
   public let requestId: String
   public let sessionId: String
   public let surfaceId: String
   public let mode: String
-  public let have: MediaHaveCursor?
-  public let maxLongSide: Int?
+  /// The largest picture this device decodes; the stream never exceeds its viewers' smallest.
+  public let maxLongSide: Int
+  /// The long side the view shows now; later changes travel as viewer `RATE.maxLongSide`.
+  public let viewLongSide: Int
 }
 
 public struct MediaUnsubscribeBody: Codable, Equatable {
@@ -174,7 +184,6 @@ public enum MediaWireRecord: Equatable {
   case state(stream: UInt32, body: MediaStateBody)
   case subscribe(stream: UInt32, body: MediaSubscribeBody)
   case unsubscribe(stream: UInt32, body: MediaUnsubscribeBody)
-  case replayThrough(stream: UInt32, body: MediaReplayThroughBody)
   case close(stream: UInt32, body: MediaCloseBody)
 }
 
@@ -301,6 +310,73 @@ public enum MediaWire {
     return out
   }
 
+  /// A producer's OPEN, naming the codec it sends. Byte-exact with `@opensteer/media`.
+  public static func encodeOpen(stream: UInt32, codec: MediaCodec) throws -> Data {
+    try encodeControlJson(type: .open, stream: stream, json: "{\"codec\":\(codec.rawValue)}")
+  }
+
+  /// A producer's CONFIG, keys in the order `@opensteer/media` writes them so the bytes match.
+  public static func encodeConfig(stream: UInt32, body: MediaConfigBody) throws -> Data {
+    var json = "{\"epoch\":\(body.epoch),\"codec\":\(body.codec)"
+    json += ",\"viewportWidth\":\(try jsonNumber(body.viewportWidth))"
+    json += ",\"viewportHeight\":\(try jsonNumber(body.viewportHeight))"
+    json += ",\"captureWidth\":\(try jsonNumber(body.captureWidth))"
+    json += ",\"captureHeight\":\(try jsonNumber(body.captureHeight))"
+    json += ",\"deviceScaleFactor\":\(try jsonNumber(body.deviceScaleFactor))"
+    json += ",\"geometryRevision\":\(body.geometryRevision)"
+    if let captureRevision = body.captureRevision { json += ",\"captureRevision\":\(captureRevision)" }
+    if let crop = body.crop {
+      json += ",\"crop\":{\"x\":\(try jsonNumber(crop.x)),\"y\":\(try jsonNumber(crop.y))"
+      json += ",\"width\":\(try jsonNumber(crop.width)),\"height\":\(try jsonNumber(crop.height))}"
+    }
+    return try encodeControlJson(type: .config, stream: stream, json: json + "}")
+  }
+
+  /// A producer's CLOSE: it ended on its own, for `reason`.
+  public static func encodeClose(stream: UInt32, reason: String) throws -> Data {
+    try encodeControlJson(type: .close, stream: stream, json: "{\"reason\":\(jsonString(reason))}")
+  }
+
+  private static func encodeControlJson(type: MediaRecordType, stream: UInt32, json: String) throws -> Data {
+    let body = Data(json.utf8)
+    guard body.count <= MediaWireConstants.maxControlJsonBytes else { throw MediaWireError.payloadOutOfBounds }
+    var out = Data()
+    out.reserveCapacity(MediaWireConstants.controlHeaderBytes + body.count)
+    out.append(MediaWireConstants.version)
+    out.append(type.rawValue)
+    appendU16(&out, 0)
+    appendU32(&out, stream)
+    appendU32(&out, UInt32(body.count))
+    out.append(body)
+    return out
+  }
+
+  /// A finite number as JavaScript's `JSON.stringify` writes it: integers bare, others shortest.
+  static func jsonNumber(_ value: Double) throws -> String {
+    guard value.isFinite else { throw MediaWireError.invalidControlJson }
+    if value.rounded() == value, abs(value) < 1e15 { return String(Int64(value)) }
+    return "\(value)"
+  }
+
+  /// A string as JavaScript's `JSON.stringify` writes it.
+  static func jsonString(_ value: String) -> String {
+    var out = "\""
+    for scalar in value.unicodeScalars {
+      switch scalar {
+      case "\"": out += "\\\""
+      case "\\": out += "\\\\"
+      case "\u{08}": out += "\\b"
+      case "\u{0C}": out += "\\f"
+      case "\n": out += "\\n"
+      case "\r": out += "\\r"
+      case "\t": out += "\\t"
+      case _ where scalar.value < 0x20: out += String(format: "\\u%04x", scalar.value)
+      default: out.unicodeScalars.append(scalar)
+      }
+    }
+    return out + "\""
+  }
+
   public static func decode(_ data: Data) throws -> MediaWireRecord {
     guard data.count >= 8 else { throw MediaWireError.truncated }
     let version = data[data.startIndex]
@@ -393,7 +469,7 @@ public enum MediaWire {
       let payload = data.subdata(in: (data.startIndex + MediaWireConstants.posterHeaderBytes)..<data.endIndex)
       return .poster(header, payload)
 
-    case .open, .config, .state, .subscribe, .unsubscribe, .replayThrough, .close:
+    case .open, .config, .state, .subscribe, .unsubscribe, .close:
       guard data.count >= MediaWireConstants.controlHeaderBytes else { throw MediaWireError.truncated }
       let jsonLen = Int(readU32(data, at: 8))
       guard jsonLen <= MediaWireConstants.maxControlJsonBytes,
@@ -415,8 +491,6 @@ public enum MediaWire {
           return .subscribe(stream: stream, body: try decoder.decode(MediaSubscribeBody.self, from: json))
         case .unsubscribe:
           return .unsubscribe(stream: stream, body: try decoder.decode(MediaUnsubscribeBody.self, from: json))
-        case .replayThrough:
-          return .replayThrough(stream: stream, body: try decoder.decode(MediaReplayThroughBody.self, from: json))
         case .close:
           return .close(stream: stream, body: try decoder.decode(MediaCloseBody.self, from: json))
         default:

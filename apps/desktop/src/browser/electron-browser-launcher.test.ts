@@ -1,9 +1,5 @@
 import { cdpProfileRefusal } from "@opensteer/browser-core";
-import {
-  SurfaceLedger,
-  screencastEndedEvent,
-  type BrowserLaunchRequest,
-} from "@opensteer/browser-runtime-core";
+import { SurfaceLedger, type BrowserLaunchRequest } from "@opensteer/browser-runtime-core";
 import { createId } from "@opensteer/core";
 import type { LocalProfileBinding } from "@opensteer/protocol";
 import { BrowserSessionIdSchema } from "@opensteer/protocol";
@@ -30,6 +26,7 @@ type MockViewWebContents = {
   >;
   getURL: ReturnType<typeof vi.fn<() => string>>;
   isDestroyed: ReturnType<typeof vi.fn<() => boolean>>;
+  isBeingCaptured: ReturnType<typeof vi.fn<() => boolean>>;
   beginFrameSubscription: ReturnType<typeof vi.fn>;
   endFrameSubscription: ReturnType<typeof vi.fn>;
   focus: ReturnType<typeof vi.fn>;
@@ -2480,25 +2477,6 @@ describe("Electron debugger teardown", () => {
       await hub.browser.close();
     });
 
-    // Re-check 10, finding 3 (S4): the owner of that cast is told it ended, as a crash's are.
-    it("tells the owner of a cast whose private session Chromium detached that it ended", async () => {
-      const hub = await hubPage("83b");
-      ownSessions(hub);
-      const person = await hub.page.cdp();
-      const agent = await hub.page.agentCdp();
-      let personTold = 0;
-      let agentTold = 0;
-      person.on(screencastEndedEvent, () => (personTold += 1));
-      agent.on(screencastEndedEvent, () => (agentTold += 1));
-      await agent.send("Page.startScreencast", view);
-      // The person's cast is of another size: it runs in a private session of its own.
-      await person.send("Page.startScreencast", small);
-      hub.deliver("Target.detachedFromTarget", { sessionId: "cast-1", targetId: "target-1" });
-      expect(personTold).toBe(1);
-      expect(agentTold).toBe(0);
-      await hub.browser.close();
-    });
-
     // Re-check 11, finding 2 (U2): when Chromium detaches a private cast session while an agent's
     // ownership command holds the queue, any stop or start queued behind it for that cast's owner
     // fails before it can take effect, and the agent's command and cast stay untouched.
@@ -2508,8 +2486,6 @@ describe("Electron debugger teardown", () => {
       const person = await hub.page.cdp();
       const agent = await hub.page.agentCdp();
       const agentSaw = seen(agent);
-      let personTold = 0;
-      person.on(screencastEndedEvent, () => (personTold += 1));
       await agent.send("Page.startScreencast", view);
       // The person's cast runs in a private session ("cast-1").
       await person.send("Page.startScreencast", small);
@@ -2524,7 +2500,6 @@ describe("Electron debugger teardown", () => {
       const queuedStart = person.send("Page.startScreencast", { ...small, maxWidth: 400 });
       // Chromium detaches the follow view's private session while the agent's command still runs.
       hub.deliver("Target.detachedFromTarget", { sessionId: "cast-1", targetId: "target-1" });
-      expect(personTold).toBe(1);
       await expect(queuedStop).rejects.toThrow(/detached|ended/u);
       await expect(queuedStart).rejects.toThrow(/detached|ended/u);
       // The agent's command completes untouched, and the person's queued start never runs.
@@ -2551,8 +2526,6 @@ describe("Electron debugger teardown", () => {
       const helper = await hub.page.agentCdp();
       const bystander = await hub.page.agentCdp();
       const bystanderSaw = seen(bystander);
-      let personTold = 0;
-      person.on(screencastEndedEvent, () => (personTold += 1));
 
       // Helper holds the page's own session so person & peer open a shared cast on private session
       // "cast-1" and bystander opens "cast-2"; then helper stops so the page's own session is free.
@@ -2571,7 +2544,6 @@ describe("Electron debugger teardown", () => {
 
       // While person's new start is in flight on the page's own session, Chromium detaches cast-1.
       hub.deliver("Target.detachedFromTarget", { sessionId: "cast-1", targetId: "target-1" });
-      expect(personTold).toBe(1);
       await expect(newStart).rejects.toThrow(/detached|ended/u);
 
       // Now Chromium answers the in-flight start on the page's own session.
@@ -3061,831 +3033,6 @@ describe("Electron debugger teardown", () => {
     });
   });
 
-  // F32, the re-check of 963f808d0..fb245664c: a tab the person opens with an address is
-  // announced at about:blank, so the follow view starts its cast there, and navigates at once.
-  // Its commit bumps the surface's geometry revision though its size did not change (a stop and a
-  // start), and Electron's did-navigate lets the page's capture go and restores it (another).
-  // Chromium's picture needs neither: one start reaches it, and no stop.
-  it("starts one cast for a tab opened with an address, whatever the follow view restarts", async () => {
-    const { ScreencastController } =
-      await import("../../../../packages/browser-runtime-core/src/browser/screencast-controller.js");
-    const { LatestFrameStream } =
-      await import("../../../../packages/browser-runtime-core/src/stream/latest-frame-stream.js");
-    const { jpeg } =
-      await import("../../../../packages/browser-runtime-core/src/test-support/fakes.js");
-    const hub = await hubPage("66");
-    const channel = await hub.page.cdp();
-    const shown = { height: 900, width: 1_400 };
-    const frame = (id: number) => ({
-      data: jpeg(shown.width, shown.height).toString("base64"),
-      metadata: {
-        deviceHeight: shown.height,
-        deviceWidth: shown.width,
-        offsetTop: 0,
-        pageScaleFactor: 1,
-        scrollOffsetX: 0,
-        scrollOffsetY: 0,
-      },
-      sessionId: id,
-    });
-    const surface = {
-      active: true,
-      documentId: "about-blank",
-      geometryRevision: 1,
-      id: "surface-1",
-      loading: true,
-    };
-    let capture: { height: number; rasterScale: number; revision: number; width: number } | null = {
-      height: shown.height,
-      rasterScale: 1,
-      revision: 1,
-      width: shown.width,
-    };
-    const captureListeners = new Set<() => void>();
-    const binding = {
-      cdp: channel,
-      page: {
-        applyGeometry: async () => undefined,
-        capture: {
-          read: () => capture,
-          subscribe: (listener: () => void) => {
-            captureListeners.add(listener);
-            return () => captureListeners.delete(listener);
-          },
-        },
-        invalidateSurface: async () => undefined,
-        settleRendering: async () => undefined,
-      },
-      surface,
-    };
-    const ledgerListeners = new Set<(event: unknown) => void>();
-    const ledger = {
-      active: () => binding,
-      binding: () => binding,
-      dialogOf: () => null,
-      dialogOpen: () => false,
-      recordPageScale: () => undefined,
-      subscribe: (listener: (event: unknown) => void) => {
-        ledgerListeners.add(listener);
-        return () => ledgerListeners.delete(listener);
-      },
-      use: <T>(_id: string, operation: () => Promise<T>) => operation(),
-      viewportOf: () => shown,
-      withGeometry: <T>(_id: string, operation: () => Promise<T>) => operation(),
-    };
-    const changed = () => {
-      for (const listener of ledgerListeners)
-        listener({ change: "updated", surface: { ...surface }, type: "changed" });
-    };
-    const delivered: unknown[] = [];
-    const follow = new ScreencastController({
-      frames: new LatestFrameStream({ sendFrame: async (sent) => void delivered.push(sent) }),
-      ledger: ledger as never,
-      onDialogChanged: () => undefined,
-    });
-    // The first start is unanswered while the page navigates.
-    const start = hub.hold("Page.startScreencast");
-    await follow.start();
-    const streaming = follow.setStreaming(true);
-    await vi.waitFor(() => expect(start.replies).toHaveLength(1));
-    // Page.frameNavigated: a new document, its geometry revision bumped, its size the same.
-    Object.assign(surface, { documentId: "follow", geometryRevision: 2 });
-    changed();
-    // Electron's did-navigate: the page lets its capture go, and its reconcile restores it.
-    for (const [name, listener] of hub.contents.on.mock.calls)
-      if (name === "did-navigate") (listener as (...a: unknown[]) => void)({});
-    capture = null;
-    for (const listener of captureListeners) listener();
-    capture = { height: shown.height, rasterScale: 1, revision: 1, width: shown.width };
-    for (const listener of captureListeners) listener();
-    start.release();
-    start.replies[0]!.resolve({});
-    await streaming;
-    // The page finishes loading, and draws.
-    Object.assign(surface, { loading: false });
-    changed();
-    // The follow view has dealt with both: restarted its cast for each, or kept it.
-    await vi.waitFor(() =>
-      expect(
-        follow.diagnostics.filter(({ stage }) => stage === "cast-start" || stage === "cast-kept")
-          .length,
-      ).toBeGreaterThan(1),
-    );
-    // Chromium numbers each start's frames: the latest it answered.
-    hub.deliver("Page.screencastFrame", frame(hub.sent("Page.startScreencast").length));
-    await vi.waitFor(() => expect(delivered.length).toBeGreaterThan(0));
-    expect({
-      starts: hub.sent("Page.startScreencast").length,
-      stops: hub.sent("Page.stopScreencast").length,
-    }).toEqual({ starts: 1, stops: 0 });
-    await follow.close();
-    await hub.browser.close();
-  });
-
-  // F32, widened after the walker's runs on 963f808d0 and fb245664c: one ordering passing proves
-  // nothing. Every order of the events around a tab's first start, for a tab opened with an
-  // address: the start's answer, a frame that beats it, the commit bumping the geometry revision,
-  // Electron's did-navigate letting the capture go and restoring it, and a second channel asking
-  // for the same picture. In each, one start reaches Chromium, no stop, and the follow view is
-  // handed a frame.
-  it("starts one cast for a tab opened with an address, in every order of what happens around it", async () => {
-    const { ScreencastController } =
-      await import("../../../../packages/browser-runtime-core/src/browser/screencast-controller.js");
-    const { LatestFrameStream } =
-      await import("../../../../packages/browser-runtime-core/src/stream/latest-frame-stream.js");
-    const { jpeg } =
-      await import("../../../../packages/browser-runtime-core/src/test-support/fakes.js");
-    const shown = { height: 900, width: 1_400 };
-    const settings = {
-      everyNthFrame: 1,
-      format: "jpeg",
-      maxHeight: shown.height,
-      maxWidth: shown.width,
-      quality: 72,
-    };
-    const frameOf = (id: number) => ({
-      data: jpeg(shown.width, shown.height).toString("base64"),
-      metadata: {
-        deviceHeight: shown.height,
-        deviceWidth: shown.width,
-        offsetTop: 0,
-        pageScaleFactor: 1,
-        scrollOffsetX: 0,
-        scrollOffsetY: 0,
-      },
-      sessionId: id,
-    });
-    const events = ["answer", "early frame", "commit", "did-navigate", "second channel"] as const;
-    type Event = (typeof events)[number];
-    // Every order of the first four, then orders of all five drawn from a fixed seed.
-    const orders: Event[][] = [];
-    const permute = (rest: readonly Event[], made: Event[]) => {
-      if (rest.length === 0) orders.push(made);
-      for (const [index, event] of rest.entries())
-        permute([...rest.slice(0, index), ...rest.slice(index + 1)], [...made, event]);
-    };
-    permute(events.slice(0, 4), []);
-    let seed = 0x5eed;
-    const random = () => {
-      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
-      return seed / 2_147_483_648;
-    };
-    for (let drawn = 0; drawn < 24; drawn += 1) {
-      const order = [...events];
-      for (let index = order.length - 1; index > 0; index -= 1) {
-        const other = Math.floor(random() * (index + 1));
-        [order[index], order[other]] = [order[other]!, order[index]!];
-      }
-      orders.push(order);
-    }
-    const failures: string[] = [];
-    for (const [index, order] of orders.entries()) {
-      const hub = await hubPage(String(700 + index));
-      const channel = await hub.page.cdp();
-      const surface = {
-        active: true,
-        documentId: "about-blank",
-        geometryRevision: 1,
-        id: "surface-1",
-        loading: true,
-      };
-      let capture: { height: number; rasterScale: number; revision: number; width: number } | null =
-        { height: shown.height, rasterScale: 1, revision: 1, width: shown.width };
-      const captureListeners = new Set<() => void>();
-      const binding = {
-        cdp: channel,
-        page: {
-          applyGeometry: async () => undefined,
-          capture: {
-            read: () => capture,
-            subscribe: (listener: () => void) => {
-              captureListeners.add(listener);
-              return () => captureListeners.delete(listener);
-            },
-          },
-          invalidateSurface: async () => undefined,
-          settleRendering: async () => undefined,
-        },
-        surface,
-      };
-      const ledgerListeners = new Set<(event: unknown) => void>();
-      const ledger = {
-        active: () => binding,
-        binding: () => binding,
-        dialogOf: () => null,
-        dialogOpen: () => false,
-        recordPageScale: () => undefined,
-        subscribe: (listener: (event: unknown) => void) => {
-          ledgerListeners.add(listener);
-          return () => ledgerListeners.delete(listener);
-        },
-        use: <T>(_id: string, operation: () => Promise<T>) => operation(),
-        viewportOf: () => shown,
-        withGeometry: <T>(_id: string, operation: () => Promise<T>) => operation(),
-      };
-      const delivered: unknown[] = [];
-      const follow = new ScreencastController({
-        frames: new LatestFrameStream({ sendFrame: async (sent) => void delivered.push(sent) }),
-        ledger: ledger as never,
-        onDialogChanged: () => undefined,
-      });
-      const start = hub.hold("Page.startScreencast");
-      await follow.start();
-      const streaming = follow.setStreaming(true).catch(() => undefined);
-      await vi.waitFor(() => expect(start.replies).toHaveLength(1));
-      const other = await hub.page.agentCdp();
-      let otherAsked: Promise<unknown> = Promise.resolve();
-      for (const event of order) {
-        if (event === "answer") {
-          start.release();
-          for (const reply of start.replies) reply.resolve({});
-        } else if (event === "early frame") hub.deliver("Page.screencastFrame", frameOf(1));
-        else if (event === "commit") {
-          Object.assign(surface, { documentId: "follow", geometryRevision: 2 });
-          for (const listener of ledgerListeners)
-            listener({ change: "updated", surface: { ...surface }, type: "changed" });
-        } else if (event === "did-navigate") {
-          for (const [name, listener] of hub.contents.on.mock.calls)
-            if (name === "did-navigate") (listener as (...a: unknown[]) => void)({});
-          capture = null;
-          for (const listener of captureListeners) listener();
-          capture = { height: shown.height, rasterScale: 1, revision: 1, width: shown.width };
-          for (const listener of captureListeners) listener();
-        } else otherAsked = other.send("Page.startScreencast", settings).catch(() => undefined);
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-      await streaming;
-      await otherAsked;
-      // The page draws: Chromium's frames carry the latest start it answered.
-      await vi.waitFor(() => {
-        hub.deliver("Page.screencastFrame", frameOf(hub.sent("Page.startScreencast").length));
-        expect(delivered.length).toBeGreaterThan(0);
-      });
-      const reached = {
-        starts: hub.sent("Page.startScreencast").length,
-        stops: hub.sent("Page.stopScreencast").length,
-      };
-      if (reached.starts !== 1 || reached.stops !== 0)
-        failures.push(`${order.join(" → ")}: ${JSON.stringify(reached)}`);
-      await follow.close();
-      await hub.browser.close();
-    }
-    expect(failures).toEqual([]);
-    expect(orders).toHaveLength(48);
-  });
-
-  // F32 (b), from the walker's run on fb245664c: after a dialog on the shown tab is answered,
-  // its cast runs again at once: a start is sent and a frame handed to the follow view. Every
-  // order of what happens around the answer, on the hub with the real follow view: the dialog's
-  // close, the frame Chromium sends after it, a second channel asking for the same picture, and
-  // the follow view's start being answered.
-  it("pictures a tab again once its dialog is answered, in every order of what happens around it", async () => {
-    const { ScreencastController } =
-      await import("../../../../packages/browser-runtime-core/src/browser/screencast-controller.js");
-    const { LatestFrameStream } =
-      await import("../../../../packages/browser-runtime-core/src/stream/latest-frame-stream.js");
-    const { jpeg } =
-      await import("../../../../packages/browser-runtime-core/src/test-support/fakes.js");
-    const shown = { height: 900, width: 1_400 };
-    const settings = {
-      everyNthFrame: 1,
-      format: "jpeg",
-      maxHeight: shown.height,
-      maxWidth: shown.width,
-      quality: 72,
-    };
-    const frameOf = (id: number) => ({
-      data: jpeg(shown.width, shown.height).toString("base64"),
-      metadata: {
-        deviceHeight: shown.height,
-        deviceWidth: shown.width,
-        offsetTop: 0,
-        pageScaleFactor: 1,
-        scrollOffsetX: 0,
-        scrollOffsetY: 0,
-      },
-      sessionId: id,
-    });
-    const events = ["closed", "frame", "second channel", "answer"] as const;
-    type Event = (typeof events)[number];
-    const orders: Event[][] = [];
-    const permute = (rest: readonly Event[], made: Event[]) => {
-      if (rest.length === 0) orders.push(made);
-      for (const [index, event] of rest.entries())
-        permute([...rest.slice(0, index), ...rest.slice(index + 1)], [...made, event]);
-    };
-    permute(events, []);
-    const failures: string[] = [];
-    for (const [index, order] of orders.entries()) {
-      const hub = await hubPage(String(800 + index));
-      const channel = await hub.page.cdp();
-      let dialogOpen = false;
-      const surface = {
-        active: true,
-        documentId: "b",
-        geometryRevision: 1,
-        id: "tab-b",
-        loading: false,
-      };
-      const capture = { height: shown.height, rasterScale: 1, revision: 1, width: shown.width };
-      const binding = {
-        cdp: channel,
-        page: {
-          applyGeometry: async () => undefined,
-          capture: { read: () => capture, subscribe: () => () => undefined },
-          invalidateSurface: async () => undefined,
-          settleRendering: async () => undefined,
-        },
-        surface,
-      };
-      const ledgerListeners = new Set<(event: unknown) => void>();
-      const ledger = {
-        active: () => binding,
-        binding: () => binding,
-        dialogOf: () => (dialogOpen ? { id: "dialog-b", surfaceId: "tab-b" } : null),
-        dialogOpen: () => dialogOpen,
-        recordPageScale: () => undefined,
-        subscribe: (listener: (event: unknown) => void) => {
-          ledgerListeners.add(listener);
-          return () => ledgerListeners.delete(listener);
-        },
-        use: <T>(_id: string, operation: () => Promise<T>) => operation(),
-        viewportOf: () => shown,
-        withGeometry: <T>(_id: string, operation: () => Promise<T>) => operation(),
-      };
-      const delivered: unknown[] = [];
-      const follow = new ScreencastController({
-        frames: new LatestFrameStream({ sendFrame: async (sent) => void delivered.push(sent) }),
-        ledger: ledger as never,
-        onDialogChanged: () => undefined,
-      });
-      // The tab was pictured, then the person turned away, before its dialog opened.
-      await follow.start();
-      await follow.setStreaming(true);
-      await vi.waitFor(() => expect(hub.sent("Page.startScreencast")).toHaveLength(1));
-      hub.deliver("Page.screencastFrame", frameOf(1));
-      await vi.waitFor(() => expect(delivered).toHaveLength(1));
-      await follow.setStreaming(false);
-      dialogOpen = true;
-      hub.deliver("Page.javascriptDialogOpening", {
-        defaultPrompt: "",
-        frameId: "target-1",
-        hasBrowserHandler: false,
-        message: "Allow destructive action B?",
-        type: "confirm",
-        url: "https://example.test/follow?dialog-b",
-      });
-      for (const listener of ledgerListeners)
-        listener({ dialog: { id: "dialog-b" }, surfaceId: "tab-b", type: "dialog" });
-      // The person turns back while it is open: the last picture, and no cast until the answer.
-      delivered.length = 0;
-      const start = hub.hold("Page.startScreencast");
-      await follow.setStreaming(true);
-      const other = await hub.page.agentCdp();
-      let otherAsked: Promise<unknown> = Promise.resolve();
-      let answered = false;
-      for (const event of order) {
-        if (event === "closed") {
-          dialogOpen = false;
-          hub.deliver("Page.javascriptDialogClosed", {
-            frameId: "target-1",
-            result: false,
-            userInput: "",
-          });
-          for (const listener of ledgerListeners)
-            listener({ dialog: null, surfaceId: "tab-b", type: "dialog" });
-        } else if (event === "frame")
-          // A late frame of the cast before the dialog: Chromium's id for that cast.
-          hub.deliver("Page.screencastFrame", frameOf(1));
-        else if (event === "second channel")
-          otherAsked = other.send("Page.startScreencast", settings).catch(() => undefined);
-        else {
-          answered = true;
-          start.release();
-          for (const reply of start.replies) reply.resolve({});
-        }
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-      if (!answered) start.release();
-      start.release();
-      for (const reply of start.replies) reply.resolve({});
-      await otherAsked;
-      try {
-        await vi.waitFor(() => {
-          hub.deliver("Page.screencastFrame", frameOf(hub.sent("Page.startScreencast").length));
-          expect(delivered.length).toBeGreaterThan(0);
-        });
-      } catch {
-        failures.push(
-          `${order.join(" → ")}: no picture, ${hub.sent("Page.startScreencast").length} starts`,
-        );
-      }
-      await follow.close();
-      await hub.browser.close();
-    }
-    expect(failures).toEqual([]);
-    expect(orders).toHaveLength(24);
-  });
-
-  // The walker's run 3 on e67033f5f, follow-agent-screencast-alongside: the person returned to a
-  // still tab within the second the hub kept a stopped cast for, and was pictured again only ten
-  // seconds later. A still page sends a frame when a cast starts and none after; the person's
-  // return must be that start.
-  it("pictures a still tab again when the person returns to it at once", async () => {
-    const { ScreencastController } =
-      await import("../../../../packages/browser-runtime-core/src/browser/screencast-controller.js");
-    const { LatestFrameStream } =
-      await import("../../../../packages/browser-runtime-core/src/stream/latest-frame-stream.js");
-    const { jpeg } =
-      await import("../../../../packages/browser-runtime-core/src/test-support/fakes.js");
-    const hub = await hubPage("84");
-    const channel = await hub.page.cdp();
-    const shown = { height: 900, width: 1_400 };
-    const frameOf = (id: number) => ({
-      data: jpeg(shown.width, shown.height).toString("base64"),
-      metadata: {
-        deviceHeight: shown.height,
-        deviceWidth: shown.width,
-        offsetTop: 0,
-        pageScaleFactor: 1,
-        scrollOffsetX: 0,
-        scrollOffsetY: 0,
-      },
-      sessionId: id,
-    });
-    // A still page: Chromium sends one frame when a start is answered, and no other.
-    const answer = hub.contents.debugger.sendCommand.getMockImplementation()!;
-    let starts = 0;
-    hub.contents.debugger.sendCommand.mockImplementation(
-      (method: string, parameters?: Record<string, unknown>, session?: string) => {
-        const answered = answer(method, parameters, session);
-        if (method !== "Page.startScreencast") return answered;
-        const id = (starts += 1);
-        return Promise.resolve(answered).then((result) => {
-          setTimeout(() => hub.deliver("Page.screencastFrame", frameOf(id)), 1);
-          return result;
-        });
-      },
-    );
-    const surface = {
-      active: true,
-      documentId: "a",
-      geometryRevision: 1,
-      id: "tab-a",
-      loading: false,
-    };
-    const capture = { ...shown, rasterScale: 1, revision: 1 };
-    const binding = {
-      cdp: channel,
-      page: {
-        applyGeometry: async () => undefined,
-        capture: { read: () => capture, subscribe: () => () => undefined },
-        invalidateSurface: async () => undefined,
-        settleRendering: async () => undefined,
-      },
-      surface,
-    };
-    const ledger = {
-      active: () => binding,
-      binding: () => binding,
-      dialogOf: () => null,
-      dialogOpen: () => false,
-      recordPageScale: () => undefined,
-      subscribe: () => () => undefined,
-      use: <T>(_id: string, operation: () => Promise<T>) => operation(),
-      viewportOf: () => shown,
-      withGeometry: <T>(_id: string, operation: () => Promise<T>) => operation(),
-    };
-    const delivered: unknown[] = [];
-    const follow = new ScreencastController({
-      frames: new LatestFrameStream({ sendFrame: async (sent) => void delivered.push(sent) }),
-      ledger: ledger as never,
-      onDialogChanged: () => undefined,
-    });
-    await follow.start();
-    await follow.setStreaming(true);
-    await vi.waitFor(() => expect(delivered).toHaveLength(1));
-    // The person turns away, and back straight after.
-    await follow.setStreaming(false);
-    await follow.setStreaming(true);
-    await vi.waitFor(() => expect(delivered).toHaveLength(2));
-    await follow.close();
-    await hub.browser.close();
-  });
-
-  // The walker's run 3 on 4ecf539ae, stale-dialog-answers: tab B, a still page, was never pictured
-  // again. Its start was answered while its capture moved, which left the follow view counting no
-  // cast while Chromium cast; its next start joined that cast at the hub, which hands the one frame
-  // it holds before it answers, and the follow view dropped every frame that came while its start
-  // was in flight. The real hub and the real follow view; Chromium is a still page.
-  // Re-check 9, finding 3 (R5): a renderer that crashed took the hub's casts with it on the same
-  // channel, and the follow view, still counting its cast running, waited for ever on the
-  // reloaded page's first frame. The real hub and the real follow view; Chromium is a still page.
-  it("pictures a still tab again after its renderer crashed and it reloaded at the same size", async () => {
-    const { ScreencastController } =
-      await import("../../../../packages/browser-runtime-core/src/browser/screencast-controller.js");
-    const { LatestFrameStream } =
-      await import("../../../../packages/browser-runtime-core/src/stream/latest-frame-stream.js");
-    const { jpeg } =
-      await import("../../../../packages/browser-runtime-core/src/test-support/fakes.js");
-    const hub = await hubPage("86");
-    const channel = await hub.page.cdp();
-    const shown = { height: 600, width: 800 };
-    let frames = 0;
-    const answer = hub.contents.debugger.sendCommand.getMockImplementation()!;
-    hub.contents.debugger.sendCommand.mockImplementation(
-      (method: string, parameters?: Record<string, unknown>, session?: string) => {
-        const answered = answer(method, parameters, session);
-        if (method !== "Page.startScreencast") return answered;
-        // A still page: its one frame for each start, before the answer is handled.
-        hub.deliver("Page.screencastFrame", {
-          data: jpeg(shown.width, shown.height).toString("base64"),
-          metadata: {
-            deviceHeight: shown.height,
-            deviceWidth: shown.width,
-            offsetTop: 0,
-            pageScaleFactor: 1,
-            scrollOffsetX: 0,
-            scrollOffsetY: 0,
-          },
-          sessionId: ++frames,
-        });
-        return answered;
-      },
-    );
-    const surface = {
-      active: true,
-      documentId: "d1",
-      geometryRevision: 1,
-      id: "tab-a",
-      loading: false,
-    };
-    const listeners = new Set<(event: unknown) => void>();
-    const binding = {
-      cdp: channel,
-      page: {
-        applyGeometry: async () => undefined,
-        capture: {
-          read: () => ({ ...shown, rasterScale: 1, revision: 1 }),
-          subscribe: () => () => undefined,
-        },
-        invalidateSurface: async () => undefined,
-        settleRendering: async () => undefined,
-      },
-      surface,
-    };
-    const ledger = {
-      active: () => binding,
-      binding: () => binding,
-      dialogOf: () => null,
-      dialogOpen: () => false,
-      recordPageScale: () => undefined,
-      subscribe: (listener: (event: unknown) => void) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-      use: <T>(_id: string, operation: () => Promise<T>) => operation(),
-      viewportOf: () => shown,
-      withGeometry: <T>(_id: string, operation: () => Promise<T>) => operation(),
-    };
-    const delivered: unknown[] = [];
-    const follow = new ScreencastController({
-      frames: new LatestFrameStream({ sendFrame: async (sent) => void delivered.push(sent) }),
-      ledger: ledger as never,
-      onDialogChanged: () => undefined,
-    });
-    const settled = async () => {
-      for (let turn = 0; turn < 8; turn += 1) await new Promise((resolve) => setImmediate(resolve));
-    };
-    await follow.start();
-    await follow.setStreaming(true);
-    await vi.waitFor(() => expect(delivered).toHaveLength(1));
-    // The renderer crashes: the hub ends its casts, on this channel too.
-    for (const [name, listener] of [...hub.contents.on.mock.calls, ...hub.contents.once.mock.calls])
-      if (name === "render-process-gone")
-        (listener as (...a: unknown[]) => void)({}, { reason: "crashed" });
-    await settled();
-    // The person reloads it at the same size: a new document, the same capture.
-    for (const [name, listener] of hub.contents.on.mock.calls)
-      if (name === "did-navigate")
-        (listener as (...a: unknown[]) => void)({}, "https://site.test/");
-    surface.documentId = "d2";
-    surface.geometryRevision = 2;
-    for (const listener of listeners)
-      listener({ change: "updated", surface: { ...surface }, type: "changed" });
-    await vi.waitFor(() => expect(delivered).toHaveLength(2), { timeout: 1_000 });
-    expect(follow.diagnostics.some(({ stage }) => stage === "cast-ended")).toBe(true);
-    await follow.close();
-    await hub.browser.close();
-  });
-
-  it("pictures a still tab whose capture moved while its start was answered", async () => {
-    const { ScreencastController } =
-      await import("../../../../packages/browser-runtime-core/src/browser/screencast-controller.js");
-    const { LatestFrameStream } =
-      await import("../../../../packages/browser-runtime-core/src/stream/latest-frame-stream.js");
-    const { jpeg } =
-      await import("../../../../packages/browser-runtime-core/src/test-support/fakes.js");
-    const hub = await hubPage("85");
-    const channel = await hub.page.cdp();
-    const shown = { height: 900, width: 1_400 };
-    const frameOf = (id: number) => ({
-      data: jpeg(shown.width, shown.height).toString("base64"),
-      metadata: {
-        deviceHeight: shown.height,
-        deviceWidth: shown.width,
-        offsetTop: 0,
-        pageScaleFactor: 1,
-        scrollOffsetX: 0,
-        scrollOffsetY: 0,
-      },
-      sessionId: id,
-    });
-    let capture = { ...shown, rasterScale: 1, revision: 1 };
-    const captureListeners = new Set<() => void>();
-    const answer = hub.contents.debugger.sendCommand.getMockImplementation()!;
-    let starts = 0;
-    hub.contents.debugger.sendCommand.mockImplementation(
-      (method: string, parameters?: Record<string, unknown>, session?: string) => {
-        const answered = answer(method, parameters, session);
-        if (method !== "Page.startScreencast") return answered;
-        const id = (starts += 1);
-        // A still page: its one frame comes before the answer is handled, and the page's capture
-        // is admitted anew meanwhile.
-        hub.deliver("Page.screencastFrame", frameOf(id));
-        if (id === 1) {
-          capture = { ...capture, revision: 2 };
-          for (const listener of captureListeners) listener();
-        }
-        return answered;
-      },
-    );
-    const surface = {
-      active: true,
-      documentId: "a",
-      geometryRevision: 1,
-      id: "tab-a",
-      loading: false,
-    };
-    const binding = {
-      cdp: channel,
-      page: {
-        applyGeometry: async () => undefined,
-        capture: {
-          read: () => capture,
-          subscribe: (listener: () => void) => {
-            captureListeners.add(listener);
-            return () => captureListeners.delete(listener);
-          },
-        },
-        invalidateSurface: async () => undefined,
-        settleRendering: async () => undefined,
-      },
-      surface,
-    };
-    const ledger = {
-      active: () => binding,
-      binding: () => binding,
-      dialogOf: () => null,
-      dialogOpen: () => false,
-      recordPageScale: () => undefined,
-      subscribe: () => () => undefined,
-      use: <T>(_id: string, operation: () => Promise<T>) => operation(),
-      viewportOf: () => shown,
-      withGeometry: <T>(_id: string, operation: () => Promise<T>) => operation(),
-    };
-    const delivered: unknown[] = [];
-    const follow = new ScreencastController({
-      frames: new LatestFrameStream({ sendFrame: async (sent) => void delivered.push(sent) }),
-      ledger: ledger as never,
-      onDialogChanged: () => undefined,
-    });
-    await follow.start();
-    await follow.setStreaming(true);
-    await vi.waitFor(() => expect(delivered.length).toBeGreaterThan(0), { timeout: 1_000 });
-    // Each start Chromium answered is running, or was stopped.
-    expect(hub.sent("Page.startScreencast").length).toBeLessThanOrEqual(
-      hub.sent("Page.stopScreencast").length + 1,
-    );
-    await follow.close();
-    await hub.browser.close();
-  });
-
-  // F30, the first half of the hypothesis for follow-never-shown-tab's four starts: a tab never
-  // shown sends, before its start's answer is handled, a first frame at the size it last drew,
-  // which 6a0311f0b made the hub hand on; the real follow view, sized as the Electron page sizes
-  // it, sees that frame. If it restarted the cast for every such frame, one show would send
-  // several starts. Here it is the follow view of browser-runtime-core, its resizeView included,
-  // on the hub's own channel; only the ledger around it is the least the follow view reads.
-  it("sends one start when a never-shown tab's first frame, of its old size, beats the answer", async () => {
-    const { ScreencastController } =
-      await import("../../../../packages/browser-runtime-core/src/browser/screencast-controller.js");
-    const { LatestFrameStream } =
-      await import("../../../../packages/browser-runtime-core/src/stream/latest-frame-stream.js");
-    const { jpeg } =
-      await import("../../../../packages/browser-runtime-core/src/test-support/fakes.js");
-    const hub = await hubPage("65");
-    const channel = await hub.page.cdp();
-    const shown = { height: 900, width: 1_400 };
-    // The size the tab drew at before it was shown: its resting host's.
-    const resting = { height: 600, width: 800 };
-    const answer = hub.contents.debugger.sendCommand.getMockImplementation()!;
-    let starts = 0;
-    const frame = (size: { height: number; width: number }, id: number) => ({
-      data: jpeg(size.width, size.height).toString("base64"),
-      metadata: {
-        deviceHeight: size.height,
-        deviceWidth: size.width,
-        offsetTop: 0,
-        pageScaleFactor: 1,
-        scrollOffsetX: 0,
-        scrollOffsetY: 0,
-      },
-      sessionId: id,
-    });
-    hub.contents.debugger.sendCommand.mockImplementation(
-      (method: string, parameters?: Record<string, unknown>, session?: string) => {
-        const answered = answer(method, parameters, session);
-        if (method !== "Page.startScreencast") return answered;
-        const id = (starts += 1);
-        // Chromium answers, and sends the picture it last drew before the hub hears the
-        // answer; the picture at the shown size follows.
-        return Promise.resolve(answered).then((result) => {
-          hub.deliver("Page.screencastFrame", frame(resting, id));
-          setTimeout(() => hub.deliver("Page.screencastFrame", frame(shown, id)), 5);
-          return result;
-        });
-      },
-    );
-    const surface = {
-      documentId: "document-1",
-      geometryRevision: 1,
-      id: "surface-1",
-      loading: false,
-    };
-    const capture = { height: shown.height, rasterScale: 1, revision: 1, width: shown.width };
-    const binding = {
-      cdp: channel,
-      page: {
-        applyGeometry: async () => undefined,
-        capture: { read: () => capture, subscribe: () => () => undefined },
-        invalidateSurface: async () => undefined,
-        settleRendering: async () => undefined,
-      },
-      surface,
-    };
-    const ledger = {
-      active: () => binding,
-      binding: () => binding,
-      dialogOf: () => null,
-      dialogOpen: () => false,
-      recordPageScale: () => undefined,
-      subscribe: () => () => undefined,
-      use: <T>(_id: string, operation: () => Promise<T>) => operation(),
-      viewportOf: () => shown,
-      withGeometry: <T>(_id: string, operation: () => Promise<T>) => operation(),
-    };
-    const delivered: unknown[] = [];
-    const follow = new ScreencastController({
-      frames: new LatestFrameStream({ sendFrame: async (sent) => void delivered.push(sent) }),
-      ledger: ledger as never,
-      onDialogChanged: () => undefined,
-    });
-    // What the follow view asks of the hub, beside what reaches Chromium (`starts`).
-    const asked: string[] = [];
-    const ask = channel.send.bind(channel);
-    channel.send = ((method: string, parameters?: Record<string, unknown>) => {
-      if (method === "Page.startScreencast" || method === "Page.stopScreencast") asked.push(method);
-      return ask(method, parameters);
-    }) as typeof channel.send;
-    const handed: number[] = [];
-    channel.onEvent((method, parameters) => {
-      if (method === "Page.screencastFrame")
-        handed.push((parameters as { metadata: { deviceWidth: number } }).metadata.deviceWidth);
-    });
-    await follow.start();
-    await follow.setStreaming(true);
-    const admitted = () =>
-      follow.diagnostics.filter(({ stage }) => stage === "capture-admit").length;
-    // Drawn: the frame at the shown size, which comes after any restart the first one caused.
-    await vi.waitFor(() => expect(admitted()).toBe(1));
-    await new Promise((resolve) => setImmediate(resolve));
-    const discarded = () =>
-      follow.diagnostics.filter(({ stage }) => stage === "capture-discard").length;
-    // The hub handed it the old-size frame with the start, and it took the frame for none of its
-    // own: its cast had not started when the frame came, so it neither drew it nor restarted.
-    expect(handed).toEqual([resting.width, shown.width]);
-    expect({ discarded: discarded(), starts }).toEqual({ discarded: 0, starts: 1 });
-    // The same frame once its cast runs is one it restarts for, once: what the test would see.
-    hub.deliver("Page.screencastFrame", frame(resting, starts));
-    await vi.waitFor(() => expect(admitted()).toBe(2));
-    await new Promise((resolve) => setImmediate(resolve));
-    expect({ discarded: discarded(), starts }).toEqual({ discarded: 1, starts: 2 });
-    expect(asked).toEqual(["Page.startScreencast", "Page.stopScreencast", "Page.startScreencast"]);
-    await follow.close();
-    await hub.browser.close();
-  });
-
   // Finding 8: a page runs a few casts at most, and equal settings are one cast.
   describe("how many casts a page runs", () => {
     // Run on 963f808d0, follow-never-shown-tab: a tab the person opened recorded four starts in
@@ -4263,132 +3410,6 @@ describe("Electron geometry lifecycle", () => {
       serialize,
     };
   }
-
-  // F32 (b), from the walker's run on fb245664c: after dialog B was answered no command reached
-  // the tab for five seconds. The real Electron page, placed and unplaced as the desktop does,
-  // with the real follow view on it: the tab pictured, left, its dialog opening, the person
-  // turning back to it under the dialog, the dialog answered. The cast starts again at once.
-  it("starts the cast again at once when a dialog on a tab turned back to is answered", async () => {
-    const { ScreencastController } =
-      await import("../../../../packages/browser-runtime-core/src/browser/screencast-controller.js");
-    const { LatestFrameStream } =
-      await import("../../../../packages/browser-runtime-core/src/stream/latest-frame-stream.js");
-    const { jpeg } =
-      await import("../../../../packages/browser-runtime-core/src/test-support/fakes.js");
-    const { browser, page, native, view, host, drain, serialize } = await launch();
-    const debug = view.webContents.debugger;
-    const deliver = (method: string, parameters: unknown) => {
-      for (const [event, listener] of debug.on.mock.calls)
-        if (event === "message") (listener as (...a: unknown[]) => void)({}, method, parameters);
-    };
-    const starts = () =>
-      debug.sendCommand.mock.calls.filter(([method]) => method === "Page.startScreencast").length;
-    const stage = { x: 10, y: 20, width: 800, height: 600 };
-    try {
-      native.mount(host as unknown as BaseWindow, stage, vi.fn());
-      await drain();
-      const shown = { height: 600, width: 800 };
-      let dialogOpen = false;
-      const surface = {
-        active: true,
-        documentId: "b",
-        geometryRevision: 1,
-        id: "tab-b",
-        loading: false,
-      };
-      const channel = await page.cdp();
-      const asks: { at: number; method: string }[] = [];
-      const ask = channel.send.bind(channel);
-      channel.send = ((method: string, parameters?: Record<string, unknown>) => {
-        if (method === "Page.startScreencast" || method === "Page.stopScreencast")
-          asks.push({ at: performance.now(), method });
-        return ask(method, parameters);
-      }) as typeof channel.send;
-      const binding = { cdp: channel, page, surface };
-      const ledgerListeners = new Set<(event: unknown) => void>();
-      const ledger = {
-        active: () => binding,
-        binding: () => binding,
-        dialogOf: () => (dialogOpen ? { id: "dialog-b", surfaceId: "tab-b" } : null),
-        dialogOpen: () => dialogOpen,
-        recordPageScale: () => undefined,
-        subscribe: (listener: (event: unknown) => void) => {
-          ledgerListeners.add(listener);
-          return () => ledgerListeners.delete(listener);
-        },
-        use: <T>(_id: string, operation: () => Promise<T>) => operation(),
-        viewportOf: () => shown,
-        withGeometry: <T>(_id: string, operation: () => Promise<T>) =>
-          new Promise<T>((resolve, reject) => {
-            void serialize(async () => {
-              await operation().then(resolve, reject);
-            });
-          }),
-      };
-      const delivered: unknown[] = [];
-      const follow = new ScreencastController({
-        frames: new LatestFrameStream({ sendFrame: async (sent) => void delivered.push(sent) }),
-        ledger: ledger as never,
-        onDialogChanged: () => undefined,
-      });
-      const frameOf = (id: number) => ({
-        data: jpeg(shown.width, shown.height).toString("base64"),
-        metadata: {
-          deviceHeight: shown.height,
-          deviceWidth: shown.width,
-          offsetTop: 0,
-          pageScaleFactor: 1,
-          scrollOffsetX: 0,
-          scrollOffsetY: 0,
-        },
-        sessionId: id,
-      });
-      await follow.start();
-      await follow.setStreaming(true);
-      await vi.waitFor(() => expect(starts()).toBe(1));
-      deliver("Page.screencastFrame", frameOf(1));
-      await vi.waitFor(() => expect(delivered.length).toBeGreaterThan(0));
-      // The person turns to another tab: this one is unplaced and its picture paused.
-      await follow.setStreaming(false);
-      native.unmount();
-      await drain();
-      // Its dialog opens; the person turns back to it under the dialog.
-      dialogOpen = true;
-      deliver("Page.javascriptDialogOpening", {
-        defaultPrompt: "",
-        frameId: "target-1",
-        hasBrowserHandler: false,
-        message: "Allow destructive action B?",
-        type: "confirm",
-        url: "https://example.test/follow?dialog-b",
-      });
-      for (const listener of ledgerListeners)
-        listener({ dialog: { id: "dialog-b" }, surfaceId: "tab-b", type: "dialog" });
-      native.mount(host as unknown as BaseWindow, stage, vi.fn());
-      await follow.setStreaming(true);
-      const before = starts();
-      delivered.length = 0;
-      // The person answers it.
-      const answeredAt = performance.now();
-      dialogOpen = false;
-      deliver("Page.javascriptDialogClosed", { frameId: "target-1", result: false, userInput: "" });
-      for (const listener of ledgerListeners)
-        listener({ dialog: null, surfaceId: "tab-b", type: "dialog" });
-      // The follow view asks again at once, and the frame Chromium sends next reaches it.
-      const asked = asks.length;
-      await vi.waitFor(() => expect(asks.length).toBeGreaterThan(asked));
-      expect(asks.slice(asked).map(({ method }) => method)).toEqual(["Page.startScreencast"]);
-      expect(asks[asked]!.at - answeredAt).toBeLessThan(100);
-      await vi.waitFor(() => {
-        deliver("Page.screencastFrame", frameOf(starts()));
-        expect(delivered.length).toBeGreaterThan(0);
-      });
-      expect(starts() - before).toBeLessThanOrEqual(1);
-      await follow.close();
-    } finally {
-      await browser.close();
-    }
-  });
 
   it("keeps provider TLS domains in the existing hub ownership until the page releases", async () => {
     const { browser, page, view } = await launch(false, true);
@@ -5154,6 +4175,45 @@ describe("Electron geometry lifecycle", () => {
     }
   });
 
+  // Seen in a VM: a navigation's fence ran against the frame mid-swap and rejected ("Frame
+  // navigated."); the pass was dropped and the capture stayed null until a viewer resized the page.
+  it("tries a rejected placement pass again at dom-ready and on a backoff, never leaving capture null", async () => {
+    const { browser, operations, page, view, unbind } = await launch();
+    const contents = view.webContents;
+    const emit = (name: string) => {
+      for (const [event, listener] of contents.on.mock.calls)
+        if (event === name) listener({}, "https://example.test/next");
+    };
+    const settle = async () => {
+      for (let index = 0; index < operations.length; index++)
+        await operations[index]!.catch(() => undefined);
+    };
+    try {
+      const settled = page.capture?.read();
+      expect(settled).not.toBeNull();
+      contents.executeJavaScriptInIsolatedWorld.mockRejectedValueOnce(
+        new Error("Frame navigated."),
+      );
+      emit("did-navigate");
+      await settle();
+      expect(page.capture?.read()).toBeNull();
+      emit("dom-ready");
+      await settle();
+      expect(page.capture?.read()).toEqual(settled);
+
+      contents.executeJavaScriptInIsolatedWorld.mockRejectedValueOnce(
+        new Error("Frame navigated."),
+      );
+      emit("did-navigate");
+      await settle();
+      expect(page.capture?.read()).toBeNull();
+      await vi.waitFor(() => expect(page.capture?.read()).toEqual(settled));
+    } finally {
+      unbind();
+      await browser.close();
+    }
+  });
+
   it("defers Page.disable across screencast and open CDP dialog and flushes once both end", async () => {
     const { browser, page, view, unbind } = await launch();
     const platform = await page.cdp();
@@ -5319,6 +4379,47 @@ describe("Electron geometry lifecycle", () => {
       await failure;
       expect(contents.endFrameSubscription).toHaveBeenCalledTimes(1);
       expect(contents.backgroundThrottling).toBe(true);
+    } finally {
+      unbind();
+      await browser.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts a captured page's frame at the capture's larger scale as its paint", async () => {
+    const { browser, native, page, view, serialize, releaseInput } = await launch(false);
+    const contents = view.webContents;
+    // The media plane's tab capture renders the page at 1.25x its own scale.
+    contents.isBeingCaptured.mockReturnValue(true);
+    contents.beginFrameSubscription.mockImplementation((callback) => {
+      setImmediate(() => callback({ getSize: () => ({ width: 1_000, height: 750 }) }));
+    });
+    const unbind = page.bindGeometry!(serialize, releaseInput);
+    try {
+      await page.applyGeometry!({ person: { width: 800, height: 600 }, agent: null });
+      await expect(native.waitForPaint()).resolves.toBeUndefined();
+    } finally {
+      unbind();
+      await browser.close();
+    }
+  });
+
+  it("never counts a captured frame of another shape as the page's paint", async () => {
+    const { browser, native, page, view, serialize, releaseInput } = await launch(false);
+    const contents = view.webContents;
+    contents.isBeingCaptured.mockReturnValue(true);
+    // The size before a resize, scaled up: not this geometry's picture.
+    contents.beginFrameSubscription.mockImplementation((callback) => {
+      callback({ getSize: () => ({ width: 1_125, height: 750 }) });
+    });
+    const unbind = page.bindGeometry!(serialize, releaseInput);
+    vi.useFakeTimers();
+    try {
+      await page.applyGeometry!({ person: { width: 800, height: 600 }, agent: null });
+      const waiting = native.waitForPaint();
+      const failure = expect(waiting).rejects.toThrow("paint wait timed out");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await failure;
     } finally {
       unbind();
       await browser.close();

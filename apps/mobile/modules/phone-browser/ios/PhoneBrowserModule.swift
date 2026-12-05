@@ -215,31 +215,16 @@ public final class PhoneBrowserModule: Module {
       guard #available(iOS 17, *) else { throw BrowserRefusal.unsupportedOperation }
       try await PhoneBrowserPool.shared.wireViewer(input)
     }
-    browserAsyncFunction("setCaptureDemand") { (input: BrowserCaptureDemand) async throws in
+    browserAsyncFunction("startMedia") { (input: BrowserMediaStartInput) async throws in
       guard #available(iOS 17, *) else { throw BrowserRefusal.unsupportedOperation }
       try await MainActor.run {
         let pool = PhoneBrowserPool.shared
-        try pool.gate.perform(input.epoch) {
-          let tab = try pool.checked(input, live: false)
-          guard input.maxFps == 8, let admission = pool.admission else { throw BrowserRefusal.forbidden }
-          try admission.viewer(channelId: input.channelId, sessionId: input.sessionId, epoch: input.epoch, control: false)
-          try tab.capture.set(channel: input.channelId, density: input.density, frames: input.frames, window: input.frameWindow)
-          tab.captureEpoch = input.epoch
-          pool.capture.refresh()
-        }
+        try pool.gate.perform(input.epoch) { try pool.media.start(input) }
       }
     }
-    browserAsyncFunction("ackFrame") { (input: BrowserAckInput) async throws in
+    browserAsyncFunction("stopMedia") { (input: BrowserMediaStopInput) async throws in
       guard #available(iOS 17, *) else { throw BrowserRefusal.unsupportedOperation }
-      try await MainActor.run {
-        let pool = PhoneBrowserPool.shared
-        try pool.gate.perform(input.epoch) {
-          let tab = try pool.checked(input, live: false)
-          guard let admission = pool.admission else { throw BrowserRefusal.forbidden }
-          try admission.viewer(channelId: input.channelId, sessionId: input.sessionId, epoch: input.epoch, control: false)
-          tab.capture.ack(channel: input.channelId, token: input.token)
-        }
-      }
+      try await MainActor.run { try PhoneBrowserPool.shared.media.stop(input) }
     }
     browserAsyncFunction("captureOnce") { (input: BrowserCaptureInput) async throws -> String in
       guard #available(iOS 17, *) else { throw BrowserRefusal.unsupportedOperation }

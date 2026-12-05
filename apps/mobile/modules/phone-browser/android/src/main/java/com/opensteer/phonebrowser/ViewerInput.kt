@@ -34,7 +34,6 @@ internal class ViewerInput(private val pool: PhoneBrowserPool, private val emit:
       if (message.has("surfaceId") && message.getString("surfaceId") != tab.id) throw BrowserFailure("forbidden")
       if (coordinates) {
         if (message.optLong("geometryRevision", -1) != tab.geometryRevision) throw BrowserFailure("stale-geometry")
-        if (message.has("captureRevision") && tab.frameRevisions[input.channelId]?.contains(message.getLong("captureRevision")) != true) throw BrowserFailure("stale-geometry")
       }
       tab.inputSequences.accept(input.channelId, input.message)
       channels.getOrPut(tab.id) { mutableSetOf() }.add(input.channelId)
