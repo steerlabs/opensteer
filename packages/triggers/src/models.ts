@@ -311,7 +311,7 @@ export const TriggerSourceInputSchema = z
     timezone: z.string().trim().min(1).max(255).optional(),
   })
   .describe(
-    "schedule: at (ISO-8601) or cron + IANA timezone, optional payload; webhook/watch: kind only.",
+    "schedule: exactly one of at (one-shot UTC ISO-8601) or cron (needs IANA timezone), optional payload; webhook and watch: kind only.",
   );
 export type TriggerSourceInput = z.infer<typeof TriggerSourceInputSchema>;
 

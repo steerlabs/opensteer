@@ -20,10 +20,16 @@ import {
 } from "@opensteer/protocol";
 /** A connected agent's direct call: which of its tasks it belongs to, and why it is made. */
 export const directInput = {
-  operationId: AgentOperationIdSchema.optional(),
-  operationKey: z.string().trim().min(1).max(200).optional(),
-  taskId: ThreadIdSchema.optional(),
-  reason: z.string().trim().min(1).max(2_000).optional(),
+  operationId: AgentOperationIdSchema.optional().describe("Connected agents only."),
+  operationKey: z.string().trim().min(1).max(200).optional().describe("Connected agents only."),
+  taskId: ThreadIdSchema.optional().describe("Connected agents only."),
+  reason: z
+    .string()
+    .trim()
+    .min(1)
+    .max(2_000)
+    .optional()
+    .describe("Connected agents only; shown if approval is asked."),
 };
 /** What a connected agent's direct call reports beside the tool's own result. */
 export const directOutput = {
@@ -43,7 +49,7 @@ export const tab_list = defineAgentTool({
   name: "tab_list",
   title: "List tabs",
   description:
-    "List page, window, phone and app tabs (including asleep/unavailable), 50 per page in workspace order. query matches title, URL, group, profile, app or computer. Groups grant no access.",
+    "Find the person's page, window, phone and app tabs, including asleep and unavailable ones, 50 per page in workspace order (keep query and kind with nextCursor). query matches title, URL, group, profile, app or computer name. Groups grant no access.",
   input: TabListInputSchema.extend(directInput),
   output: TabListResultSchema.partial().extend({
     ...directOutput,
@@ -57,7 +63,7 @@ export const tab_open = defineAgentTool({
   name: "tab_open",
   title: "Open a tab",
   description:
-    "Open a page, desktop window, phone screen, or published app in the shared tab list without moving the person's view. Profiles open only on their home computer; Guest defaults to Home. Phone and app targets reuse their singleton tab. Publishing an app does not open a tab.",
+    "Open a website, exact desktop window, phone screen or published app in the person's tab list without moving their view. A profile stays on its home computer; Guest defaults to the Home computer. bundleId opens or launches that approved app and binds its chosen window. Phone and app targets reuse their one tab.",
   input: TabOpenInputSchema.extend(directInput),
   output: TabOpenResultSchema.partial().extend({ ...directOutput, tab: AgentTabSchema.optional() }),
   access: "write",
@@ -68,7 +74,7 @@ export const tab_close = defineAgentTool({
   name: "tab_close",
   title: "Close tabs",
   description:
-    "Remove entries from the tab list without quitting apps, stopping phones, stopping agent work, or stopping app servers (use app_stop for servers).",
+    "Remove entries from the person's tab list. Nothing they show quits or stops: not a desktop app, a phone, agent work or an app server (app_stop stops a server). failed lists per-tab errors.",
   input: TabCloseInputSchema.extend(directInput),
   output: TabCloseResultSchema.partial().extend(directOutput),
   access: "write",
@@ -79,7 +85,7 @@ export const tab_organize = defineAgentTool({
   name: "tab_organize",
   title: "Organize tabs",
   description:
-    "Move tabs into an existing group, new group, or no group (null); kinds can mix. tabIds sets order; beforeTabId inserts before that tab (omit to append). Pass all of a group's tabIds with its groupId to move the group.",
+    "Move tabs into an existing group, a new named group or no group (null); kinds can mix. tabIds gives their order; beforeTabId inserts before that tab (omit to append). Passing all of a group's tabIds with its groupId moves the whole group. A stale destination fails without moving anything.",
   input: TabOrganizeInputSchema,
   output: TabOrganizeResultSchema,
   access: "write",

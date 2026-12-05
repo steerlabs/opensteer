@@ -52,7 +52,7 @@ export const TabOrganizeInputSchema = z.strictObject({
     z.null(),
   ]),
   beforeTabId: TabIdSchema.optional().describe(
-    "Anchor tab (a group's first member anchors its boundary; whole-group moves use an outside anchor).",
+    "Inside a group, inserts before that member; at root, a group's first member anchors its boundary. Whole-group moves use an outside anchor. Empty groups cannot be anchors.",
   ),
 });
 export type TabOrganizeInput = z.infer<typeof TabOrganizeInputSchema>;

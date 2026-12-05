@@ -14,7 +14,7 @@ Every delivered message has Host-authored identity separate from its content, ev
 - `queue`: asks the task to act; starts it if idle, else waits for a new turn.
 - `steer`: directs a Run now. Fails when no Run can be steered; use `queue` if it can wait.
 
-`freshContext: true` is queue-only: it waits for its own Run and starts a fresh model session while preserving the task transcript. For repeated checks, include criteria, asking-task or email destination and `automations/<automation-id>/` state path in every wake. Check in code first and start child checks from the monitor task. Briefly say what happened; send real finds to the asking task with queue or email through a connected integration.
+`freshContext: true` is queue-only: it waits for its own Run and starts a fresh model session while preserving the task transcript, so the message has to carry everything the wake needs (for monitors, see opensteer:automations).
 
 An ordinary `queue` or `steer` to a task in progress joins it, so its final reply reflects the change, and `delegationId` names that delegation. When it is null no delegation was in progress and nothing returns on its own; use `opensteer_task_delegate` with `taskId` to give a finished task more work.
 
@@ -26,7 +26,6 @@ Make each message stand alone, since the recipient may have moved on: what it an
 
 Use `opensteer_task_delegate` for independent work needing durable history or continuation across Runs or restarts.
 
-- Keep reminders in the asking task. Give ongoing monitors a linked task with `opensteer_automation_create` `ownTask: true`; for a new listed task each run, have the program use `opensteer_task_create`.
 - A task works on one delegation at a time. Reuse a suitable task when its history helps.
 - Title a new task in two to five plain words naming the outcome, as the person would find it in their list, such as "Hyatt Seoul booking".
 - Send the concrete outcome and expected answer, not its standing role: a delegated task receives Agent home's AGENTS.md wherever it runs, and Agent home's skills only on the Home computer; on another computer it reads them in Agent home over `ssh`.

@@ -100,7 +100,9 @@ export const DeviceTabTargetSchema = z.union([
         height: z.number().int().min(1).max(8192),
       })
       .optional(),
-    profileId: BrowserProfileIdSchema,
+    profileId: BrowserProfileIdSchema.describe(
+      "From browser_profile_list; opens on its home computer.",
+    ),
   }),
   z.strictObject({
     kind: z.literal("page"),
@@ -112,17 +114,23 @@ export const DeviceTabTargetSchema = z.union([
       })
       .optional(),
     guest: z.literal(true),
-    computerId: DeviceIdSchema.optional(),
+    computerId: DeviceIdSchema.optional().describe("Omit for the Home computer."),
   }),
   z.strictObject({
     kind: z.literal("window"),
     computerId: DeviceIdSchema,
-    windowId: WindowIdSchema.describe("Exact handle from computer_use app.windows()."),
+    windowId: WindowIdSchema.describe(
+      "From computer_use app.windows(); valid on this computer only.",
+    ),
   }),
   z.strictObject({
     kind: z.literal("window"),
     computerId: DeviceIdSchema,
-    bundleId: z.string().min(1).max(255).describe("Approved app bundleId from computer_use apps()."),
+    bundleId: z
+      .string()
+      .min(1)
+      .max(255)
+      .describe("Approved app from computer_use apps(); opens it and binds one window."),
   }),
   z.strictObject({
     kind: z.literal("phone"),

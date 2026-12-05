@@ -22,4 +22,9 @@ export const BrowserAccessSuggestionInputSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ kind: z.literal("user_choice") }),
 ]);
-export const OperationKeySchema = z.string().trim().min(1).max(128);
+export const OperationKeySchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .describe("Retry key; usually omit.");

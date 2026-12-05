@@ -24,7 +24,7 @@ export const send_to_person = defineAgentTool({
   name: "send_to_person",
   title: "Send to the person",
   description:
-    "Notify the requester mid-work while continuing (expects no answer; use ask_person for answers). Refused on delegations. On background wakes, use only for news worth interrupting for (send task-requested finds via opensteer_task_send queue; otherwise brief final reply). Do not duplicate your final reply.",
+    "Message this Run's requester in this task now, while work continues; it may notify their devices and expects no answer (ask_person gets one). Refused on a delegation. The completed answer belongs in your final reply, not a duplicate message.",
   input: z.strictObject({ message: PersonMessageSchema }),
   output: PersonMessageOutputSchema,
   access: "write",
@@ -35,7 +35,7 @@ export const show_to_person = defineAgentTool({
   name: "show_to_person",
   title: "Show a tab or task",
   description:
-    "Bring a tab or task into view on devices viewing this task (may wake asleep tabs; never substitutes closed/unavailable targets). Refused on delegations. sent-unconfirmed means delivered, not seen.",
+    "Ask devices viewing this task to bring a tab or task into view. An asleep tab may wake; a closed or unavailable target is not replaced. Refused on a delegation. sent-unconfirmed means delivered, not seen.",
   input: z.strictObject({
     target: z.union([
       z.strictObject({ tabId: TabIdSchema }),
@@ -53,14 +53,24 @@ export const askPersonQuestionLimit = 4;
 export const askPersonOptionLimit = 6;
 
 const AskPersonOptionSchema = z.strictObject({
-  label: z.string().trim().min(1).max(requestLabelMaxLength),
+  label: z
+    .string()
+    .trim()
+    .min(1)
+    .max(requestLabelMaxLength)
+    .describe("The answer the person taps, in a few words."),
   description: z.string().trim().min(1).max(requestChoiceTextMaxLength).optional(),
 });
 
 const AskPersonQuestionSchema = z
   .strictObject({
     question: z.string().trim().min(1).max(requestTextMaxLength),
-    options: z.array(AskPersonOptionSchema).min(2).max(askPersonOptionLimit).optional(),
+    options: z
+      .array(AskPersonOptionSchema)
+      .min(2)
+      .max(askPersonOptionLimit)
+      .optional()
+      .describe("Omit for an open question."),
     multiSelect: z.boolean().optional(),
     custom: z.boolean().optional(),
   })
@@ -87,9 +97,14 @@ export const ask_person = defineAgentTool({
   opensRequest: true,
   title: "Ask the person",
   description:
-    "Ask the person for a decision in Needs you; prepare the work first in detail. Allows custom answers unless custom: false. Waits if watching, else returns pending and resumes on answer. Dismissed = no; do not re-ask unchanged. Never ask for passwords, codes or access. Refused on delegations.",
+    "Ask the person for a decision or answer only they can give, in Needs you and on their devices. detail carries the prepared work (the exact draft or plan) so one answer settles it. They can type their own answer unless custom is false. While they watch, the call waits; otherwise it returns pending and their answer continues this task later, even days later. A dismissed question means no until something changes. Passwords, codes and access go through Request tools, never here. Refused on a delegation.",
   input: z.strictObject({
-    title: z.string().trim().min(1).max(requestTitleMaxLength).describe("One-line decision."),
+    title: z
+      .string()
+      .trim()
+      .min(1)
+      .max(requestTitleMaxLength)
+      .describe("The decision in one short line, as Needs you and the notification show it."),
     detail: z
       .string()
       .trim()
@@ -97,7 +112,7 @@ export const ask_person = defineAgentTool({
       .max(requestTextMaxLength)
       .optional()
       .describe(
-        "Markdown above questions: put text the person would send first in a draft fence, then <=2 short sentences; no IDs/timestamps.",
+        "Markdown above the questions. The work comes first: words the person would send go in a draft fence exactly as they would go out, then at most two short sentences the decision needs. IDs, timestamps and how the work got here add nothing.",
       ),
     questions: z.array(AskPersonQuestionSchema).min(1).max(askPersonQuestionLimit),
     taskId: ThreadIdSchema.optional(),

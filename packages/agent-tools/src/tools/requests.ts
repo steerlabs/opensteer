@@ -7,7 +7,7 @@ export const opensteer_request_list = defineAgentTool({
   name: "opensteer_request_list",
   title: "List Requests",
   description:
-    "List Requests across reachable tasks newest first (includes non-secret question details/outcomes; pending != permission).",
+    "List Requests across reachable tasks, newest first. Non-secret question Requests include their details and outcome. A pending Request is not permission.",
   input: z.strictObject({
     cursor: CursorSchema.optional(),
     limit: z.number().int().min(1).max(100).default(50),
@@ -31,7 +31,7 @@ export const opensteer_request_answer = defineAgentTool({
   name: "opensteer_request_answer",
   title: "Answer a Request",
   description:
-    "Answer a non-permission question using expectedRevision from read (requires write access to asking task; never approves permission Requests).",
+    "Answer an ordinary question with its response shape and the expectedRevision you read; this needs write access to the asking task. Permission Requests are the person's to approve.",
   input: z.strictObject({
     requestId: RequestIdSchema,
     response: RequestResponseSchema,
@@ -44,7 +44,8 @@ export const opensteer_request_answer = defineAgentTool({
 export const opensteer_request_withdraw = defineAgentTool({
   name: "opensteer_request_withdraw",
   title: "Withdraw a Request",
-  description: "Withdraw this task's own pending Request.",
+  description:
+    "Withdraw a pending Request this task originated and no longer needs; finished Requests and other tasks' Requests are refused.",
   input: z.strictObject({ requestId: RequestIdSchema }),
   output: RequestWithdrawOutputSchema,
   access: "write",

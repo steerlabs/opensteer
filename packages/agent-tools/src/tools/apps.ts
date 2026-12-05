@@ -12,7 +12,7 @@ export const app_publish = defineAgentTool({
   name: "app_publish",
   title: "Publish an app",
   description:
-    "Publish an HTML file, static bundle (static: true with index.html), or server folder from Agent home (appId updates it). With start (full access), starts and verifies on 127.0.0.1:$PORT (port stays fixed; HTML/static stops its server). Adds a chat card, not a tab.",
+    "Publish a UTF-8 HTML file, a static bundle folder (static: true, with index.html) or a server folder from Agent home; appId from app_list updates an app. With start, a full-access Run starts and verifies the server, listening on 127.0.0.1 at PORT, before publishing; its port stays fixed, and publishing HTML or a static bundle there stops its server. Publishing adds a chat card, not a tab (tab_open with kind app opens one).",
   input: AppPublishInputSchema,
   output: AppPublishOutputSchema,
   access: "write",
@@ -23,7 +23,7 @@ export const app_list = defineAgentTool({
   name: "app_list",
   title: "List apps",
   description:
-    "List published apps (including after origin chat deletion). Call server localUrl on Home; check the app's README for its API.",
+    "List the person's published apps, including ones whose origin chat was deleted. A server app's localUrl is on the Home computer (call it there with curl or fetch; its README documents the API). app_start and app_stop control a server; tab_close only removes a tab.",
   input: z.strictObject({ query: z.string().trim().min(1).max(200).optional() }),
   output: AppListOutputSchema,
   access: "read",
@@ -34,7 +34,7 @@ export const app_start = defineAgentTool({
   name: "app_start",
   title: "Start an app server",
   description:
-    "Start a server app on its saved computer and fixed port (full access); persists across Runs and reconnects. Viewing a stopped app does not start it.",
+    "Start a server app on its saved computer and fixed port (full-access Runs only). It keeps running after this Run and restarts when that computer reconnects. Opening or viewing a stopped app does not start it.",
   input: z.strictObject({ appId: appIdField }),
   output: AppLifecycleOutputSchema,
   access: "write",
@@ -45,7 +45,7 @@ export const app_stop = defineAgentTool({
   name: "app_stop",
   title: "Stop an app server",
   description:
-    "Stop a server app across reconnects without deleting its folder or tabs (offline computer records stopped intent).",
+    "Stop a server app and keep it stopped across reconnects; its folder and tabs remain. On an offline computer the stop takes effect on reconnect.",
   input: z.strictObject({ appId: appIdField }),
   output: AppLifecycleOutputSchema,
   access: "write",

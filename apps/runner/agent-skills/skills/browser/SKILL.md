@@ -23,4 +23,4 @@ JS
 - Handles have full CDP access via `cdp(method, params)` (cookies/storage/frames/workers); keep credentials and cookies out of replies, files, memory and commits.
 - The person may share the page; look before repeating input with an unknown outcome.
 
-References: [page API](references/page-api.md), [identity](references/identity.md), [sign-in](references/sign-in.md), [cards](references/cards.md), [extensions](references/extensions.md).
+Read [page API](references/page-api.md) before writing Harness code, [identity](references/identity.md) before choosing or requesting a profile, [sign-in](references/sign-in.md) when a site needs authentication, [cards](references/cards.md) before using a saved card, and [extensions](references/extensions.md) before building or loading a Chrome extension.

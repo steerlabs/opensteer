@@ -80,23 +80,14 @@ If a worker is still stopping, make at most three further pairs of `opensteer_ta
 this Run. Keep the files while either is running or waiting. If both stop, finish deletion now;
 otherwise arrange the continuation below before ending this Run.
 
-If they still have not stopped, read the existing `opensteer:automations` reminders reference
-(`references/reminders.md`), then call `opensteer_automation_create` for a one-shot reminder
-named `Reminder: finish deleting memory`,
-on this task, a few minutes later using the person's context time zone and an ISO-8601 instant
-with its date's offset, using `interpreter: ["bash"]` and the script:
-
-```sh
-opensteer tool opensteer_task_send '{"delivery":"queue","message":"Finish deleting memory","taskId":"<this-task-id>"}'
-```
-
-Confirm `nextFireAt` with `opensteer_automation_read`, then tell the person deletion is pending and
-this task will recheck and finish then. That continuation repeats the pause and Done steps, then rechecks both workers before deleting; if still busy,
-arrange another one-shot follow-up. Never claim erasure before deletion. If this task lacks full access
-to create the reminder (or creation fails), keep the pending line and files, explain that automatic
-follow-up could not be arranged, and tell the person to say "finish deleting memory". If the context
-time zone is unknown, ask for it as the reminders reference requires; do not promise a scheduled
-follow-up until creation succeeds.
+If they still have not stopped, create a one-shot reminder on this task a few minutes later, named
+`Reminder: finish deleting memory`, that queues `Finish deleting memory` to this task (see
+`opensteer:automations` `references/reminders.md`). Confirm `nextFireAt`, then tell the person
+deletion is pending and this task will finish it then; that continuation repeats the pause and Done
+steps and rechecks before deleting, arranging another follow-up if still busy. Never claim erasure
+before deletion. If the reminder cannot be created (no full access, failure, or unknown time zone
+the person has not given), keep the pending line and files, say automatic follow-up could not be
+arranged, and tell the person to say "finish deleting memory".
 
 ## Turn back on
 

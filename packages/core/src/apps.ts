@@ -187,11 +187,24 @@ export function appFolderSegments(folder: string): string[] {
 export const AppNameSchema = z.string().trim().min(1).max(160);
 export type AppId = z.infer<typeof AppIdSchema>;
 export const AppPublishInputSchema = z.strictObject({
-  path: z.string().min(1).max(4096).describe("Relative to Agent home."),
+  path: z
+    .string()
+    .min(1)
+    .max(4096)
+    .describe("HTML file, static bundle folder or server folder, relative to Agent home."),
   name: AppNameSchema,
   appId: AppIdSchema.optional(),
-  static: z.boolean().optional().describe("True for a static bundle folder with index.html."),
-  start: z.string().trim().min(1).max(16384).optional().describe("Server start command; reads PORT."),
+  static: z
+    .boolean()
+    .optional()
+    .describe("A static folder with index.html; no server, not combinable with start."),
+  start: z
+    .string()
+    .trim()
+    .min(1)
+    .max(16384)
+    .optional()
+    .describe("Shell command on the hosting computer; the server reads PORT from its environment."),
 });
 export type AppPublishInput = z.infer<typeof AppPublishInputSchema>;
 /** One entry of an app's access list. */

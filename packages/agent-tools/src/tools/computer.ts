@@ -31,7 +31,7 @@ export const computer_list = defineAgentTool({
   name: "computer_list",
   title: "List computers",
   description:
-    "List visible computers and phones: online state, canRunTasks, live memory/tasks/power, access switches, and phoneDisplay (screen control, buttons, actions, setup). Listing grants no access.",
+    "List the computers and phones you can see: online state, whether each can run tasks, live memory, running tasks, power and access switches. A phone with screen control has phoneDisplay (availability, navigation buttons, actions, setup); an iPhone names its driving Mac only if you can see that Mac. Listing grants no access.",
   input: z.strictObject({
     cursor: CursorSchema.optional(),
   }),
@@ -71,11 +71,17 @@ export const computer_use = defineAgentTool({
   name: "computer_use",
   title: "Operate Mac apps and phones",
   description:
-    "Run JavaScript against approved Mac windows and phone screens (Android Agent Phones, Mac-driven iPhones); state lasts for this Run attempt (100s deadline). Bind via tab(tabId), app(query), or phone(query); list via apps()/phones(). Await calls and print() results; read opensteer:computer-use for the API. Observe before using coordinates/indices and after outcome-unknown.",
+    "Run JavaScript to operate approved Mac windows and phone screens (Android Agent Phones and Mac-driven iPhones); read opensteer:computer-use for the API. Variables and handles last for this Run attempt; each call has a 100-second deadline. tab(tabId) binds that exact window or phone; apps() and phones() list targets with access or blocked {code,message,next}, and app(query) and phone(query) bind one or throw that blocked error. Await calls and print() results. Observe before using coordinates or element indices, and after an outcome-unknown action. readOnly: true observes without approval.",
   input: z.strictObject({
     code: z.string().min(1).max(65536),
-    computerId: DeviceIdSchema.optional(),
-    app: z.string().trim().min(1).max(240).optional(),
+    computerId: DeviceIdSchema.optional().describe("Connected agents only."),
+    app: z
+      .string()
+      .trim()
+      .min(1)
+      .max(240)
+      .optional()
+      .describe("Connected agents only: a Mac app's name or bundleId; omit for a phone screen."),
     readOnly: z.boolean().optional(),
     ...directInput,
   }),
@@ -92,7 +98,7 @@ export const computer_access_request = defineAgentTool({
   opensRequest: true,
   title: "Request computer access",
   description:
-    "Ask the person to enable browser, apps, files, or macOS full_disk_access on an online computer/phone when shown off. Never ask for an offline device or re-ask after Not now in this task.",
+    "Ask the person to turn on a computer's browser, apps or files switch when a refusal or computer_list shows it off, or macOS Full Disk Access when authorized SSH work needs protected files. An offline computer cannot be fixed this way, and Not now holds for the rest of this task. Access granted later resumes in a new Run; app, profile and system permissions still apply.",
   input: z.strictObject({
     computerId: DeviceIdSchema,
     access: z.enum(["browser", "apps", "files", "full_disk_access"]),
@@ -105,7 +111,9 @@ export const computer_access_request = defineAgentTool({
 });
 
 export const ComputerAppsInputSchema = z.strictObject({
-  computerId: DeviceIdSchema.optional().describe("Omit to list Macs and phone screens."),
+  computerId: DeviceIdSchema.optional().describe(
+    "Lists that computer's installed apps; omit to list Macs and phone screens.",
+  ),
   query: z.string().trim().max(240).default(""),
   limit: z.number().int().min(1).max(50).default(20),
   cursor: z
@@ -119,7 +127,7 @@ export const computer_apps = defineAgentTool({
   name: "computer_apps",
   title: "List Mac apps and phones",
   description:
-    "List Macs and phone screens (Android Agent Phones, Mac-driven iPhones) with access or blocked {code,message,next}. Pass computerId to list its installed apps (phone apps include opaque appId for launch). Listing grants no access.",
+    "List Macs set up for computer use and phone screens (Android Agent Phones and Mac-driven iPhones), each with access (read/read-write) or blocked {code,message,next}. With computerId, list that device's installed apps; phone apps include the opaque appId that launch takes. Listing grants no access.",
   input: ComputerAppsInputSchema,
   output: ComputerAppsOutputSchema,
   access: "read",
@@ -133,7 +141,7 @@ export const computer_apps = defineAgentTool({
 export const AppAccessRequestInputSchema = z
   .strictObject({
     computerId: DeviceIdSchema.optional().describe(
-      "Omit for local Mac app or server; pass phone computerId alone for a phone screen.",
+      "Omit for a Mac app on this task's computer or for server. For a dataApp with no connection yet, the person chooses its computer.",
     ),
     app: z.string().trim().min(1).max(255).optional().describe("Mac app name/path/bundleId."),
     dataApp: z
@@ -143,9 +151,9 @@ export const AppAccessRequestInputSchema = z
       .max(64)
       .optional()
       .describe(
-        "Mac: calendar/contacts/reminders/messages; iPhone: calendar/contacts/reminders/photos/location.",
+        "A data app whose tools appear in plugin_search: calendar, contacts, reminders or messages on a Mac; calendar, contacts, reminders, photos or location on an iPhone.",
       ),
-    server: z.string().trim().min(1).max(64).optional().describe("Local server name."),
+    server: z.string().trim().min(1).max(64).optional().describe("A name from local_server_list."),
     access: IntegrationAccessSchema,
     reason: z.string().trim().min(1).max(requestReasonMaxLength),
     operationKey: OperationKeySchema.optional(),
@@ -170,7 +178,7 @@ export const app_access_request = defineAgentTool({
   opensRequest: true,
   title: "Request an app, phone or local server",
   description:
-    "Request access to a device dataApp, local server, Mac app (app + optional computerId), or whole phone screen (computerId only; iPhone screen needs its own approval). read observes; read-write also acts. Pending grants nothing; never repeat a pending or declined ask.",
+    "Ask the person for a device data app (dataApp), a local server (server), a Mac app for computer_use (app, plus computerId unless it is on this task's computer) or a whole phone screen (computerId only; a Mac-driven iPhone needs its own approval). Only a running task can ask for computer_use access; a Trigger occurrence can ask for the others and gets pending without a continuation. read observes; read-write also acts. Pending grants nothing, and a pending or declined ask is not repeated.",
   input: AppAccessRequestInputSchema,
   output: AppAccessRequestOutputSchema,
   access: "write",

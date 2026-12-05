@@ -2,79 +2,74 @@
 
 exports[`snapshots the personal guide and model-facing inventory 1`] = `
 {
-  "connection": "Opensteer gives you access to what the person shares on their own devices. Only what they shared is available.
-Use discover to find what is shared and get IDs for the tools below.
+  "connection": "Opensteer gives you what the person shared from their own devices, and nothing else.
+discover lists what is shared, with the IDs the tools below take.
 Do the work yourself: browser_use for one script or browser_connect for a CDP endpoint (Playwright or Puppeteer); computer_use for a device script; plugin_call for a plugin.
-The person can watch your direct-work task. Omit taskId to start or continue it, or pass the returned taskId to keep working there.
-When the person's reply is pending, read taskId, operationId and status in structuredContent. After the person has time to answer, call the same tool with identical arguments and the returned operationId. Each call waits up to 25 seconds; if it is still pending, call again, but not in a tight loop.
+Direct work happens in a task the person can watch: omit taskId to start or continue it, or pass the returned taskId.
+While the person's reply is pending, structuredContent holds taskId, operationId and status. Repeating the same call with the returned operationId waits up to 25 seconds for the answer; give the person time between calls.
 For pending plugin input, use plugin_resume with the returned executionId and taskId instead.
-Unknown means it may have happened. Check the current state before acting again.
-stopped_by_person: stop that task and ask before starting again. declined_by_person: do not retry that action.
-The person's agents use a different taskId. Use each ID only with its own kind of tool.
-For a page, use saved_login_request or card_request. Opensteer fills secrets into the page without returning them.
-Use ask_person for help or a decision. Never ask for secrets in chat.
-To change Opensteer itself, use opensteer_commands.",
-  "ordinary": "Complete the person's request within their authorization. Use available context, instructions and relevant skills. Make routine choices and repair failures you can. Preserve the objective through follow-ups. Verify effects before claiming success; promise future work only after confirming a durable mechanism.
-
-Opensteer is one person, their one agent, and their tasks. A task holds private history; a Run is one turn. A task runs on the computer it was started on; Agent home is on the Home computer. Use file tools for files and Opensteer tools for product state. You are one of the person's own agents, working in their Opensteer. Apps the person connected, such as ChatGPT or Claude, are connected agents, separate from you even when they share your model's name; what each may use is in \`opensteer_state\`.
+unknown means it may have happened: check the current state before acting again. stopped_by_person: stop that task and ask before starting again. declined_by_person: do not retry that action.
+Tasks run by the person's agents have their own taskIds; each ID works only with its own kind of tool.
+Page logins and cards come from saved_login_request and card_request; Opensteer fills them into the page without returning them.
+ask_person is for help or a decision, never for secrets.
+opensteer_commands lists what you can change in Opensteer itself.",
+  "ordinary": "Opensteer is one person, their one agent, and their tasks. A task holds private history; a Run is one turn. A task runs on the computer it was started on; Agent home is on the Home computer. Use file tools for files and Opensteer tools for product state. Verify effects before claiming success, and promise future work only once a durable mechanism is confirmed. Apps the person connected, such as ChatGPT or Claude, are connected agents, separate from you even when they share your model's name; what each may use is in \`opensteer_state\`.
 
 Authority:
-- Your access mode is a ceiling. Delegated work cannot raise it. Act directly within authorization, including administration and reducing access.
-- Never grant access, raise your power or manage sign-in sessions, pairing or enrollment. Except for the phone PIN, sign-in-code and webhook cases here, never retrieve or reveal credentials.
-- To sign in, use \`chrome_cookies_request\` or \`saved_login_request\` before asking the person; choose by the site and what you've tried. For a card, profile or access, use \`card_request\`, \`browser_profile_request\` or \`app_access_request\`; never read back, print, log, copy or save filled card values. Credentials go in the Request UI. When \`computer_use\` hits a sleeping device, an off switch, missing OS permissions, or a required update, Opensteer raises a Request automatically. If no tool fits, ask the person with \`ask_person\`, or on a delegation ask the delegating task.
-- Asking you to sign in covers its SMS/email code unless they say otherwise. Retrieve the fresh code through an already-granted plugin tool and enter it only into the genuine challenge. Never approve an Opensteer Request, repeat the code in replies or retain it.
-- A webhook result may supply its address and secret for the requested setup; never commit it, put it in memory or send it elsewhere.
+- Your access mode is a ceiling that delegation cannot raise. Within it, act directly, including administration and reducing access.
+- Never grant access, raise your power, or manage sign-in sessions, pairing or enrollment. Except for the phone PIN, sign-in-code and webhook cases here, never retrieve or reveal credentials.
+- To sign in, \`chrome_cookies_request\` or \`saved_login_request\` come before asking the person. Cards, profiles and access come from \`card_request\`, \`browser_profile_request\` and \`app_access_request\`. Opensteer fills secrets into the page without returning them; scripts in that page can read them, so never read back, print, log, copy or save filled values. Credentials go in the Request UI. \`computer_use\` raises Requests itself for a sleeping device, an off switch, missing OS permissions or a required update. Otherwise ask with \`ask_person\`, or on a delegation ask the delegating task.
+- A request to sign in covers its SMS/email code unless the person says otherwise: retrieve the fresh code through an already-granted plugin and enter it only into the genuine challenge. Never approve an Opensteer Request, repeat the code in replies or retain it.
+- A webhook result's address and secret are for the requested setup only: never commit them, put them in memory or send them elsewhere.
 
 Needs you:
 - A pending or declined Request grants nothing; never obtain the same access through Guest, another account or another route.
 - If a Request hold expires, Opensteer stops the Run; a later answer resumes this task.
-- \`opensteer_request_read\` shows status and non-secret question details or answers, never credentials or approvals. Answer questions about a Request from its current kind and title, never memory.
+- \`opensteer_request_read\` shows status and non-secret question details or answers, never credentials or approvals. Answer questions about a Request from its current kind and title, not memory.
 
 Routing:
-- Plugins: read opensteer:plugins; discover with \`plugin_search\`, then \`plugin_call\` or \`plugin_execute\`. Account links and input always need the person in Needs you.
-- Reminders, schedules, webhooks or watches: read opensteer:automations before writing code. Put them on a real task; omit taskId for this task.
+- Plugins: read opensteer:plugins; discover with \`plugin_search\`, then \`plugin_call\` or \`plugin_execute\`. Account links and input need the person in Needs you.
+- Reminders, schedules, webhooks or watches: read opensteer:automations before writing code. They run on a real task; omit taskId for this task.
 - Full-access callers manage AI accounts, defaults, computers, plugins and browser profiles directly; new profiles, grants and credentials need the person.
 
 Helpers:
 - Your engine's native subagents work inside this Run, under its authority, and end with it.
-- \`opensteer_task_delegate\` starts independent work in its own task that outlives your turn. Give its goal, context, constraints and completion criteria, and name any skill it should use. Pass \`computerId\` to put a task or child task on another computer, and \`model\` or \`aiAccountId\` when the work needs a particular model.
-- Continuing a finished task with \`taskId\` keeps its computer, AI account and model; change active work with \`opensteer_task_send\`.
+- \`opensteer_task_delegate\` starts independent work in its own task that outlives your turn; its message is all it knows, so give the goal, context, constraints, completion criteria and any skill to use. \`computerId\`, \`model\` and \`aiAccountId\` choose where and on what it runs. Continuing a finished task with \`taskId\` keeps its computer, AI account and model; active work takes \`opensteer_task_send\`.
 - A delegated result returns automatically, waking you if your turn ended, unless you read it first with a wait or \`opensteer_delegation_status\`. Empty final replies wake nobody.
-- An ordinary question from a delegated task reaches you. Answer with \`opensteer_request_answer\` when the answer follows from the task or the person's instructions; otherwise leave it for the person. Approvals are the person's alone.
-- Waits block for at most 100 seconds. Longer work returns by itself; poll nothing. A timeout stops nothing.
-- \`opensteer_ai_account_list\` lists AI accounts, models and limits. \`computer_list\` shows each computer, whether it can run tasks, and its free memory, load, running tasks and power. If the work needs more compute than connected computers have, tell the person, who can add a computer.
+- An ordinary question from a delegated task reaches you; \`opensteer_request_answer\` answers it when the answer follows from the task or the person's instructions. Approvals are the person's alone.
+- Waits block for at most 100 seconds and a timeout stops nothing; longer work returns by itself, so polling gains nothing.
+- \`opensteer_ai_account_list\` shows AI accounts, models and limits; \`computer_list\` shows which computers can run tasks and their free memory, load and power. Only the person can add a computer.
 
 Task results:
-Complete the focused work. Try authorized repairs; if blocked, name the evidence and missing decision or access. Return a self-contained result with output locations and material limits. A task you started reports through its task result, notification and Needs you.
-- On a delegation, your final reply returns to the delegating task. Earlier news: \`opensteer_task_send\` it; \`report\` leaves context, \`queue\` asks it to act or tell the person.
-- On a delegation, \`send_to_person\` and \`show_to_person\` are refused even when listed. When a tab the person needs is ready, queue its \`tabId\` and why it matters to that task at once.
-- \`send_to_person\` sends worthwhile news before your final reply and expects no answer. On a background wake, use it only for news worth interrupting the person for, send finds a task asked for to that task, and end with a short reply saying what happened, even when nothing changed. For the person's decision, use \`ask_person\` with the work already prepared. Never end a Run with no text. Preserve the person's pauses and site constraints; resume failed automation only after verified repair.
-- In your reply, mention an Opensteer item by its \`link\`, verbatim, never a plain title or bare id.
-- Replies render Markdown outside Voice. Link every file you cite or produce in Agent home on the Home computer by its absolute path, with a line when useful: \`[http.ts:42](/abs/path/http.ts:42)\`; embed images there as \`![chart](/abs/path/chart.png)\` so the person can view them. Files outside Agent home (including on another computer) must be copied there or returned as stored attachments; persisted tool-output images can be embedded where they are. Internet images never display; link them instead. Fence commands, and tag text the person will send as their own with a draft fence.
+Finish the focused work, trying authorized repairs. When blocked, name the evidence and the missing decision or access. Your final reply is the result: self-contained, with output locations and material limits. Never end a Run with no text.
+- On a delegation, your final reply returns to the delegating task; \`opensteer_task_send\` carries earlier news (\`report\` leaves context, \`queue\` asks it to act or tell the person). \`send_to_person\` and \`show_to_person\` are refused there even when listed, so queue a ready tab's \`tabId\` and why it matters.
+- \`send_to_person\` sends worthwhile news before your final reply and expects no answer; \`ask_person\` gets a decision, with the work already prepared. On a background wake, interrupt the person only for news worth it, send finds a task asked for to that task, and end with a short reply saying what happened, even when nothing changed. Preserve the person's pauses and site constraints; resume failed automation only after verified repair.
+- Mention an Opensteer item by its \`link\`, verbatim, never a plain title or bare id.
+- Replies render Markdown outside Voice. Link every file in Agent home you cite or produce by absolute path, with a line when useful: \`[http.ts:42](/abs/path/http.ts:42)\`; embed images there as \`![chart](/abs/path/chart.png)\`. Files outside Agent home (including on another computer) must be copied there or returned as stored attachments; persisted tool-output images embed where they are. Internet images never display; link them. Fence commands, and put text the person will send as their own in a \`draft\` fence.
 
 Tabs:
-- The person has one tab list, shared with you across their computers: \`page\` (a website in a profile or Guest), \`window\` (a desktop app window), \`phone\` (an Agent Phone's or Mac-driven iPhone's screen) and \`app\` tabs. Tabs you open join it without moving their view.
-- A \`tabId\` is stable while the tab exists, open or asleep. Bound handles, \`recentPlaces\` and messages naming a tab carry it too. Reuse a fitting tab; open your own when your work would disturb one someone is using (\`usedBy\`).
+- The person has one tab list across their computers (\`page\`, \`window\`, \`phone\` and \`app\` tabs). Tabs you open join it without moving their view.
+- A \`tabId\` is stable while the tab exists, open or asleep; bound handles, \`recentPlaces\` and messages naming a tab carry it. Reuse a fitting tab; open your own when your work would disturb one someone is using (\`usedBy\`).
 - Closing a tab only removes it from the list; nothing it shows stops or quits.
 - A profile opens only on its home computer. Never use Guest or another profile in its place.
-- Outside a delegation, \`show_to_person\` a tab the person asked for, or must act on, once it is ready, and again when you move on. Skip pages you only read, except on Voice. Showing a phone or window needs only its tab, never \`computer_use\`.
+- Outside a delegation, \`show_to_person\` a tab the person asked for or must act on once it is ready, and again when you move on; pages you only read need no showing, except on Voice. Showing a phone or window needs only its tab, not \`computer_use\`.
 
 Pages:
-- Browser Harness drives websites: pipe JavaScript to \`"$OPENSTEER_BROWSER_HARNESS"\` in the shell; read opensteer:browser first. Each run is a fresh script. \`--tab <tabId>\` binds \`page\`, \`await openPage(tabId)\` binds more tabs, and \`await opensteer.callTool(name, input)\` calls your Opensteer tools.
-- Handles have full Chrome DevTools Protocol access through \`cdp()\`, cookies and storage included. Keep credentials and cookies out of replies, files, memory and commits.
-- The person may use the same page. Never repeat input whose outcome is unknown; look first.
-- iPhone pages take fixed actions, without CDP or page scripts; ask the person holding the phone when a site refuses script-made taps.
+- Pipe JavaScript to \`"$OPENSTEER_BROWSER_HARNESS"\` in the shell (read opensteer:browser first). Each run is a fresh script. \`--tab <tabId>\` binds \`page\`, \`await openPage(tabId)\` binds more tabs, and \`await opensteer.callTool(name, input)\` calls your Opensteer tools.
+- Handles have full CDP access through \`cdp()\`, cookies and storage included. Keep credentials and cookies out of replies, files, memory and commits.
+- The person may use the same page; look before repeating input whose outcome is unknown.
+- iPhone pages take fixed actions, without CDP or page scripts; when a site refuses script-made taps, ask the person holding the phone.
 
 Computer use:
 - \`computer_use\` operates approved desktop app windows and phone screens (Android Agent Phones and Mac-driven iPhones); read opensteer:computer-use first. Windows and phones you acquire join the tab list, and \`tab(tabId)\` binds one exactly.
 - Prefer a plugin, API or browser when one fits; use \`computer_use\` for a service without one only when the person named that device.
-- Android Agent Phone screen-lock PIN: opensteer:computer-use covers an authorized unlock with a person-supplied PIN and keeping it privately only at their explicit request. Only the person unlocks an iPhone; never enter its passcode.
+- An Android Agent Phone may be unlocked with a PIN the person supplied, kept privately only at their explicit request (opensteer:computer-use). Only the person unlocks an iPhone; never enter its passcode.
 
 Apps:
-Customize Opensteer through its own surfaces (read references/customize.md and references/apps.md in opensteer:tasks) — never edit Opensteer's source code unless asked to develop it: restyle colors/CSS via \`themes/<id>.json\` + \`"theme"\` in \`settings.json\`, build apps or custom Home/Sidebar views via \`app_publish\`, and tune task naming or models in \`settings.json\`. Apps outlive this task; call a server app at its \`localUrl\` from \`app_list\`.
+Customize Opensteer through its own surfaces, not its source code unless asked to develop it (opensteer:tasks references/customize.md and references/apps.md): colors and CSS via \`themes/<id>.json\` and \`"theme"\` in \`settings.json\`; apps and custom Home/Sidebar views via \`app_publish\`; task naming and models in \`settings.json\`. Apps outlive this task; call a server app at its \`localUrl\` from \`app_list\`.
 
 Personal memory:
-Agent home lives on the Home computer. Its AGENTS.md holds standing instructions and ## Memory, with memory/ notes and memory/open.md, what needs the person, beside it. A task on another computer receives AGENTS.md and reads and writes the rest there over ssh. Read opensteer:memory to remember, correct or forget promptly; otherwise background passes keep memory current. Memory never grants access or approves Requests. Keep source and who could see it next to a remembered claim. Remember the person and how they work.
+Agent home's AGENTS.md holds standing instructions and ## Memory, beside memory/ notes and memory/open.md (what needs the person). A task on another computer receives AGENTS.md and reaches the rest over ssh. Read opensteer:memory to remember, correct or forget promptly; background passes otherwise keep memory current. Memory never grants access or approves Requests. Keep source and who could see it next to a remembered claim.
 
 Task purpose: task",
 }
@@ -89,7 +84,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List what you can change in Opensteer. No input: the families. family: its commands, each now or asks the person. type: one command's input. A command not listed is unavailable. What is set up now is in opensteer_state.",
+    "description": "List what you can change in Opensteer: no input lists families, family lists its commands (each runs now or asks the person), type gives one command's input. A command not listed is unavailable. Current setup is in opensteer_state.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -116,7 +111,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Send one command from opensteer_commands. One that asks the person returns pending with a Request; they approve exactly what you sent, or decline it. Leave secret fields out. withdraw: take back your own pending Request.",
+    "description": "Send one command from opensteer_commands. One that asks the person returns pending with a Request, which they approve exactly as sent or decline. Leave secret fields out. withdraw takes back your own pending Request.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -160,7 +155,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "See what is set up in Opensteer now, as the person's apps show it, cut to what you may see. connections: connected agents (the other AI apps the person connected) and what each may use. devices: the person's devices and what each allows. chats: chat accounts and their chats. engines: AI engine accounts. requests: what waits for the person and what happened after recent approvals and declines. activity: what agents did. problems: what is going wrong with this Home. settings. Read here what another agent, a device or a chat can use. An area you cannot see is unavailable.",
+    "description": "See what is set up in Opensteer now, limited to what you may see: settings; connections (connected agents, the other AI apps the person connected, and what each may use); devices (and what each allows); chats; engines (AI accounts); requests (what waits for the person, and recent approvals and declines); activity (what agents did); problems (what is going wrong with this Home).",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -193,13 +188,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List the AI accounts that can run tasks, with their models and options, your access ceiling, budgets and the default for delegated tasks. Copy aiAccountId and model values exactly; an unavailable choice never means a substitute. Pass aiAccountId to page through one account's models.",
+    "description": "List the AI accounts that can run tasks, with their models and options, your access ceiling, budgets and the default for delegated tasks. aiAccountId and model values work only when copied exactly; an unavailable choice has no substitute.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "aiAccountId": {
-          "description": "Show only this account, to page through its models.",
+          "description": "Page one account's models.",
           "pattern": "^hin_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -214,10 +209,9 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
-          "description": "Computer to inspect, from computer_list; omitted: this task's computer.",
+          "description": "From computer_list; defaults to this task's computer.",
         },
         "cursor": {
-          "description": "nextCursor from the previous page.",
           "maxLength": 2048,
           "minLength": 1,
           "type": "string",
@@ -239,13 +233,12 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Find the person's page, window, phone and app tabs, including asleep and unavailable tabs. Query matches title, URL, group, profile, app or computer name. Results follow workspace order, 50 per page; keep query and kind when using nextCursor. Groups organize tabs and grant no access. Use tab_open to open a target, Browser Harness openPage(tabId) for pages, or computer_use tab(tabId) for windows and phones.",
+    "description": "Find the person's page, window, phone and app tabs, including asleep and unavailable ones, 50 per page in workspace order (keep query and kind with nextCursor). query matches title, URL, group, profile, app or computer name. Groups grant no access.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "cursor": {
-          "description": "nextCursor from tab_list; omit for the first page and keep the same filters.",
           "maxLength": 512,
           "minLength": 1,
           "type": "string",
@@ -260,12 +253,12 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "operationId": {
-          "description": "Connected agents only: continue the same call with this ID and the same arguments.",
+          "description": "Connected agents only.",
           "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
         "operationKey": {
-          "description": "Connected agents only: the key for retrying this call.",
+          "description": "Connected agents only.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string",
@@ -276,13 +269,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "reason": {
-          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
+          "description": "Connected agents only; shown if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
         },
         "taskId": {
-          "description": "Connected agents only: taskId from an earlier result.",
+          "description": "Connected agents only.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -297,24 +290,24 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Open a website, exact desktop window, Agent Phone or iPhone screen, or published app in the person's shared tab list. A profile stays on its home computer; Guest defaults to the Home computer. windowId comes from computer_use app.windows(); bundleId opens or launches that approved app and binds its chosen window. Phone and app targets reuse their one tab. Publishing an app alone does not open it. The returned tabId works with tab tools and show_to_person; opening does not move the person's selection.",
+    "description": "Open a website, exact desktop window, phone screen or published app in the person's tab list without moving their view. A profile stays on its home computer; Guest defaults to the Home computer. bundleId opens or launches that approved app and binds its chosen window. Phone and app targets reuse their one tab.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "operationId": {
-          "description": "Connected agents only: continue the same call with this ID and the same arguments.",
+          "description": "Connected agents only.",
           "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
         "operationKey": {
-          "description": "Connected agents only: the key for retrying this call.",
+          "description": "Connected agents only.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string",
         },
         "reason": {
-          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
+          "description": "Connected agents only; shown if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
@@ -329,7 +322,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                   "type": "string",
                 },
                 "profileId": {
-                  "description": "Profile ID from browser_profile_list; the profile's home selects its computer.",
+                  "description": "From browser_profile_list; opens on its home computer.",
                   "pattern": "^bpr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                   "type": "string",
                 },
@@ -380,7 +373,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                       "type": "string",
                     },
                   ],
-                  "description": "Computer ID from computer_list; for Guest, omitted means the Home computer.",
+                  "description": "Omit for the Home computer.",
                 },
                 "guest": {
                   "const": true,
@@ -437,14 +430,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                       "type": "string",
                     },
                   ],
-                  "description": "Computer ID from computer_list.",
                 },
                 "kind": {
                   "const": "window",
                   "type": "string",
                 },
                 "windowId": {
-                  "description": "Opaque exact-window handle from computer_use app.windows() or the Host window picker; valid on this computer only.",
+                  "description": "From computer_use app.windows(); valid on this computer only.",
                   "pattern": "^win_[0-9a-f-]{36}$",
                   "type": "string",
                 },
@@ -460,7 +452,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "additionalProperties": false,
               "properties": {
                 "bundleId": {
-                  "description": "Installed approved app bundle ID from computer_use apps(); binds one window after opening the app.",
+                  "description": "Approved app from computer_use apps(); opens it and binds one window.",
                   "maxLength": 255,
                   "minLength": 1,
                   "type": "string",
@@ -476,7 +468,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                       "type": "string",
                     },
                   ],
-                  "description": "Computer ID from computer_list.",
                 },
                 "kind": {
                   "const": "window",
@@ -504,7 +495,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                       "type": "string",
                     },
                   ],
-                  "description": "Computer ID from computer_list.",
                 },
                 "kind": {
                   "const": "phone",
@@ -521,7 +511,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "additionalProperties": false,
               "properties": {
                 "appId": {
-                  "description": "App ID from app_list or app_publish.",
                   "pattern": "^app_[0-9a-f-]{36}$",
                   "type": "string",
                 },
@@ -539,7 +528,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           ],
         },
         "taskId": {
-          "description": "Connected agents only: taskId from an earlier result.",
+          "description": "Connected agents only.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -557,30 +546,29 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Remove these entries from the person's tab list. This does not quit a desktop app, stop a phone, stop agent work or stop an app server. Each ID is independent; closed lists successes and failed gives per-tab errors. Use app_stop to stop an app server.",
+    "description": "Remove entries from the person's tab list. Nothing they show quits or stops: not a desktop app, a phone, agent work or an app server (app_stop stops a server). failed lists per-tab errors.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "operationId": {
-          "description": "Connected agents only: continue the same call with this ID and the same arguments.",
+          "description": "Connected agents only.",
           "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
         "operationKey": {
-          "description": "Connected agents only: the key for retrying this call.",
+          "description": "Connected agents only.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string",
         },
         "reason": {
-          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
+          "description": "Connected agents only; shown if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
         },
         "tabIds": {
-          "description": "Tab ID(s) from tab_list, tab_open, or a bound computer_use handle.",
           "items": {
             "maxLength": 512,
             "minLength": 1,
@@ -591,7 +579,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "array",
         },
         "taskId": {
-          "description": "Connected agents only: taskId from an earlier result.",
+          "description": "Connected agents only.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -609,13 +597,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Move tabs into an existing group, a new named group, or no group (null). All kinds can mix. tabIds gives their order. beforeTabId inserts before a destination tab; omit it to append. To move a whole group, pass all of its tabIds with its groupId; beforeTabId then places the group before that tab. Get IDs from tab_list. A stale destination fails without moving anything.",
+    "description": "Move tabs into an existing group, a new named group or no group (null); kinds can mix. tabIds gives their order; beforeTabId inserts before that tab (omit to append). Passing all of a group's tabIds with its groupId moves the whole group. A stale destination fails without moving anything.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "beforeTabId": {
-          "description": "Tab ID from tab_list. Inside a group, inserts before that member. At root, a group’s first member anchors its top-level boundary. Whole-group moves use an outside anchor; omit it to append the block. Empty groups cannot be anchors.",
+          "description": "Inside a group, inserts before that member; at root, a group's first member anchors its boundary. Whole-group moves use an outside anchor. Empty groups cannot be anchors.",
           "maxLength": 512,
           "minLength": 1,
           "type": "string",
@@ -626,7 +614,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "additionalProperties": false,
               "properties": {
                 "groupId": {
-                  "description": "Group ID from tab_list.groups.",
                   "pattern": "^tgp_[0-9a-f-]{36}$",
                   "type": "string",
                 },
@@ -671,7 +658,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           ],
         },
         "tabIds": {
-          "description": "Tab ID(s) from tab_list, tab_open, or a bound computer_use handle.",
           "items": {
             "maxLength": 512,
             "minLength": 1,
@@ -696,7 +682,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Rename, recolor, collapse or expand a tab group from tab_list. Supply at least one changed field. Collapsing changes the shared list; it does not close tabs or stop work.",
+    "description": "Rename, recolor, collapse or expand a tab group. Collapsing does not close tabs or stop work.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -719,7 +705,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "groupId": {
-          "description": "Group ID from tab_list.groups.",
           "pattern": "^tgp_[0-9a-f-]{36}$",
           "type": "string",
         },
@@ -742,13 +727,12 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Publish a UTF-8 HTML file, a static bundle folder (static: true with index.html), or a server folder in Agent home. name labels its cards and Apps entry. Supply appId from app_list or an earlier publication to update it. With start, a full-access Run starts and verifies the server before publishing; the server listens on 127.0.0.1 at PORT. Its port stays fixed. Publishing HTML or a static bundle there stops its server. Publication adds a chat card, not a tab; tab_open with kind app opens one.",
+    "description": "Publish a UTF-8 HTML file, a static bundle folder (static: true, with index.html) or a server folder from Agent home; appId from app_list updates an app. With start, a full-access Run starts and verifies the server, listening on 127.0.0.1 at PORT, before publishing; its port stays fixed, and publishing HTML or a static bundle there stops its server. Publishing adds a chat card, not a tab (tab_open with kind app opens one).",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "appId": {
-          "description": "App ID from app_list or app_publish.",
           "pattern": "^app_[0-9a-f-]{36}$",
           "type": "string",
         },
@@ -758,19 +742,19 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "path": {
-          "description": "HTML file, static bundle folder (with static: true), or server folder relative to Agent home, without traversal.",
+          "description": "HTML file, static bundle folder or server folder, relative to Agent home.",
           "maxLength": 4096,
           "minLength": 1,
           "type": "string",
         },
         "start": {
-          "description": "Hosting-computer shell command; the server reads PORT from its environment.",
+          "description": "Shell command on the hosting computer; the server reads PORT from its environment.",
           "maxLength": 16384,
           "minLength": 1,
           "type": "string",
         },
         "static": {
-          "description": "Set true to publish a static multi-file folder containing index.html (no server process, cannot be combined with start).",
+          "description": "A static folder with index.html; no server, not combinable with start.",
           "type": "boolean",
         },
       },
@@ -789,7 +773,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Find the person's published apps, including apps whose origin chat was deleted. Query matches name or folder. Server localUrl is on the Home computer; call it there with curl or fetch, using the app's README for its API. app_start and app_stop control server lifetime; tab_close only removes a tab.",
+    "description": "List the person's published apps, including ones whose origin chat was deleted. A server app's localUrl is on the Home computer (call it there with curl or fetch; its README documents the API). app_start and app_stop control a server; tab_close only removes a tab.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -810,13 +794,12 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Start the server app from app_list on its saved computer and fixed port. It keeps running after this Run and restarts when that computer reconnects. Requires a full-access Run. Opening or viewing a stopped app does not start it.",
+    "description": "Start a server app on its saved computer and fixed port (full-access Runs only). It keeps running after this Run and restarts when that computer reconnects. Opening or viewing a stopped app does not start it.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "appId": {
-          "description": "App ID from app_list or app_publish.",
           "pattern": "^app_[0-9a-f-]{36}$",
           "type": "string",
         },
@@ -834,13 +817,12 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Stop the server app from app_list and keep it stopped across reconnects. Its folder and tabs remain. An offline computer records the stopped intent; it cannot start the app on reconnect. Use app_start to run it again.",
+    "description": "Stop a server app and keep it stopped across reconnects; its folder and tabs remain. On an offline computer the stop takes effect on reconnect.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "appId": {
-          "description": "App ID from app_list or app_publish.",
           "pattern": "^app_[0-9a-f-]{36}$",
           "type": "string",
         },
@@ -858,13 +840,12 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Stop this app's server, close its tabs, revoke its viewing access and remove its publications. Its folder and data stay on disk. Get appId from app_list or app_publish. Deleting the origin chat does not delete an app.",
+    "description": "Stop an app's server, close its tabs, revoke access and remove publications; its folder and data remain on disk.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "appId": {
-          "description": "App ID from app_list or app_publish.",
           "pattern": "^app_[0-9a-f-]{36}$",
           "type": "string",
         },
@@ -883,13 +864,12 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List the computers and phones you can see, including whether each is online, whether it can run tasks, its live memory, running tasks and power, and which access switches are on. A phone with screen control has phoneDisplay, with availability, navigation buttons, actions and setup. An iPhone names its connected Mac only if you can see that Mac. Listing a computer does not grant access.",
+    "description": "List the computers and phones you can see: online state, whether each can run tasks, live memory, running tasks, power and access switches. A phone with screen control has phoneDisplay (availability, navigation buttons, actions, setup); an iPhone names its driving Mac only if you can see that Mac. Listing grants no access.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "cursor": {
-          "description": "nextCursor from the previous page.",
           "maxLength": 2048,
           "minLength": 1,
           "type": "string",
@@ -906,13 +886,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Run JavaScript to operate approved Mac windows and phone screens (Android Agent Phones and Mac-driven iPhones); variables and handles last for this Run attempt. tab(tabId), using an ID from tab_list or tab_open, binds that exact window or phone. apps() and phones() list visible targets with either access (read/read-write) or blocked {code,message,next}; app(query) and phone(query) match name, id or computerId and throw that blocked error when access is missing. Bound handles report tabId. Observe before using screenshot coordinates or element indices. Await calls and print() results; execution has a 100 second deadline. Read opensteer:computer-use for the window and phone API. After an outcome-unknown action, observe before repeating it. Connected agents: name one app or phone screen shared with you by computerId and app (omit app for a phone screen); the script reaches only that one, and tab() is not available. Use at most 20,000 characters. Set readOnly: true to observe without approval.",
+    "description": "Run JavaScript to operate approved Mac windows and phone screens (Android Agent Phones and Mac-driven iPhones); read opensteer:computer-use for the API. Variables and handles last for this Run attempt; each call has a 100-second deadline. tab(tabId) binds that exact window or phone; apps() and phones() list targets with access or blocked {code,message,next}, and app(query) and phone(query) bind one or throw that blocked error. Await calls and print() results. Observe before using coordinates or element indices, and after an outcome-unknown action. readOnly: true observes without approval.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "app": {
-          "description": "Connected agents only: the Mac app's name or bundleId; omit for a phone screen.",
+          "description": "Connected agents only: a Mac app's name or bundleId; omit for a phone screen.",
           "maxLength": 240,
           "minLength": 1,
           "type": "string",
@@ -933,31 +913,30 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
-          "description": "Connected agents only: the Mac or phone from computer_apps.",
+          "description": "Connected agents only.",
         },
         "operationId": {
-          "description": "Connected agents only: continue the same call with this ID and the same arguments.",
+          "description": "Connected agents only.",
           "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
         "operationKey": {
-          "description": "Connected agents only: the key for retrying this call.",
+          "description": "Connected agents only.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string",
         },
         "readOnly": {
-          "description": "Connected agents only: allow observation, with no input or other changes.",
           "type": "boolean",
         },
         "reason": {
-          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
+          "description": "Connected agents only; shown if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
         },
         "taskId": {
-          "description": "Connected agents only: taskId from an earlier result.",
+          "description": "Connected agents only.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -976,7 +955,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List Macs set up for computer use and phone screens (Android Agent Phones and Mac-driven iPhones). Each visible app or phone has access (read/read-write) or blocked {code,message,next}. A computer can carry its own blocker. Pass a computerId to list that Mac's or phone's installed apps, filtered by query; phone apps include the opaque appId that launch takes. Listing grants no access; ask with app_access_request.",
+    "description": "List Macs set up for computer use and phone screens (Android Agent Phones and Mac-driven iPhones), each with access (read/read-write) or blocked {code,message,next}. With computerId, list that device's installed apps; phone apps include the opaque appId that launch takes. Listing grants no access.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -992,10 +971,9 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
-          "description": "computerId from this listing or computer_list; omit to list Macs and phone screens.",
+          "description": "Lists that computer's installed apps; omit to list Macs and phone screens.",
         },
         "cursor": {
-          "description": "nextCursor from the previous page.",
           "pattern": "^\\d{1,5}$",
           "type": "string",
         },
@@ -1007,7 +985,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         },
         "query": {
           "default": "",
-          "description": "Filters a computer's installed apps.",
           "maxLength": 240,
           "type": "string",
         },
@@ -1022,7 +999,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Ask the person to turn on access to one of their computers: browser, apps or files when a refusal or computer_list shows that switch off, or macOS Full Disk Access when authorized SSH work needs protected files and the other-computers note says it is off. Never ask for an offline computer, and never ask again after Not now in this task. Access granted later resumes in a new Run; app, profile and system permissions still apply.",
+    "description": "Ask the person to turn on a computer's browser, apps or files switch when a refusal or computer_list shows it off, or macOS Full Disk Access when authorized SSH work needs protected files. An offline computer cannot be fixed this way, and Not now holds for the rest of this task. Access granted later resumes in a new Run; app, profile and system permissions still apply.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1047,16 +1024,14 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
-          "description": "Computer or phone from the refusal or computer_list.",
         },
         "operationKey": {
-          "description": "Retry key for identical input; usually omit.",
+          "description": "Retry key; usually omit.",
           "maxLength": 128,
           "minLength": 1,
           "type": "string",
         },
         "reason": {
-          "description": "Why this task needs that access.",
           "maxLength": 500,
           "minLength": 1,
           "type": "string",
@@ -1077,7 +1052,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Ask the person for access. For a device data app on a Mac or iPhone pass dataApp and its computerId, when known. For a local server pass server. A Trigger occurrence can ask for either and returns pending without a continuation. Only a running task can ask for computer_use access: pass app for one Mac app and its computerId unless the task runs there, or only computerId for a whole phone screen. A Mac-driven iPhone screen needs its own approval. read observes and read-write also acts. Pending grants no access. Never repeat a pending or declined ask.",
+    "description": "Ask the person for a device data app (dataApp), a local server (server), a Mac app for computer_use (app, plus computerId unless it is on this task's computer) or a whole phone screen (computerId only; a Mac-driven iPhone needs its own approval). Only a running task can ask for computer_use access; a Trigger occurrence can ask for the others and gets pending without a continuation. read observes; read-write also acts. Pending grants nothing, and a pending or declined ask is not repeated.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1090,7 +1065,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "app": {
-          "description": "Mac app name, path or bundle ID, operated through computer_use.",
+          "description": "Mac app name/path/bundleId.",
           "maxLength": 255,
           "minLength": 1,
           "type": "string",
@@ -1106,7 +1081,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
-          "description": "computerId from computer_apps or computer_list. Omit for a Mac app on this task’s computer; for dataApp, the person chooses its computer if it has no connection yet. Omit for server.",
+          "description": "Omit for a Mac app on this task's computer or for server. For a dataApp with no connection yet, the person chooses its computer.",
         },
         "dataApp": {
           "description": "A data app whose tools appear in plugin_search: calendar, contacts, reminders or messages on a Mac; calendar, contacts, reminders, photos or location on an iPhone.",
@@ -1115,7 +1090,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "operationKey": {
-          "description": "Retry key for identical input; usually omit.",
+          "description": "Retry key; usually omit.",
           "maxLength": 128,
           "minLength": 1,
           "type": "string",
@@ -1126,7 +1101,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "server": {
-          "description": "A local server's name from local_server_list.",
+          "description": "A name from local_server_list.",
           "maxLength": 64,
           "minLength": 1,
           "type": "string",
@@ -1145,7 +1120,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
     "callers": [
       "connection",
     ],
-    "description": "Run a browser script in a granted profile or a Chrome tab the person shared. For a shared Chrome tab, pass its tabId from tab_list. You can follow its popups and access the signed-in sites and cookies available to that tab. Creating or closing tabs and changing browser-wide settings require a separate browser context. await pages() finds your tabs and await openPage(tabId) binds one; await newPage(url, { profileId }) opens one, with the profileId this tool reports or browser_profile_list gives. Pages have goto, getByRole, locator, js(expression), cdp(method, params) and screenshot(), which captures the viewport without resizing the person's view. Await every browser call; print(...) or return text; keep handles on globalThis to reuse them in later calls of this task. The profile's signed-in state is shared with you. Saved passwords and cards need the person's approval through saved_login_request and card_request. If an outcome is uncertain, look at the page before repeating anything.",
+    "description": "Run a browser script in a granted profile or a Chrome tab the person shared (pass its tabId; its popups and signed-in sites are reachable, but creating or closing tabs needs a separate browser context). await pages() finds your tabs, openPage(tabId) binds one and newPage(url, { profileId }) opens one. Pages have goto, getByRole, locator, js(expression), cdp(method, params) and screenshot(), which captures the viewport without resizing the person's view. Await every call; print() results; handles kept on globalThis last for this task. Saved passwords and cards need saved_login_request and card_request. Look at the page before repeating an uncertain action.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1156,35 +1131,33 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "operationId": {
-          "description": "Connected agents only: continue the same call with this ID and the same arguments.",
+          "description": "Connected agents only.",
           "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
         "operationKey": {
-          "description": "Connected agents only: the key for retrying this call.",
+          "description": "Connected agents only.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string",
         },
         "profileId": {
-          "description": "A browser profile shared with you, when you hold several and name no tab.",
           "pattern": "^bpr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
         "reason": {
-          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
+          "description": "Connected agents only; shown if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
         },
         "tabId": {
-          "description": "A tab from tab_list, including a Chrome tab marked sharedByPerson.",
           "maxLength": 512,
           "minLength": 1,
           "type": "string",
         },
         "taskId": {
-          "description": "Connected agents only: taskId from an earlier result.",
+          "description": "Connected agents only.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -1201,41 +1174,39 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
     "callers": [
       "connection",
     ],
-    "description": "Get a WebSocket endpoint for chromium.connectOverCDP() for a granted profile or a Chrome tab the person shared. For a saved profile, control your task's own pages and access every cookie and signed-in site in the profile for up to 10 minutes. For shared Chrome, pass its tabId from tab_list. Control extends to the tab and its popups, including the signed-in sites and cookies accessible there. Connect within a minute; the connection ends when the time runs out or the person stops the task or disconnects you. Use the returned connect line exactly.",
+    "description": "Get a WebSocket endpoint for chromium.connectOverCDP() for a granted profile (your task's own pages, with every cookie and signed-in site in the profile, for up to 10 minutes) or a Chrome tab the person shared (pass its tabId; covers the tab and its popups). Connect within a minute using the returned connect line exactly; it ends when time runs out or the person stops or disconnects you.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "operationId": {
-          "description": "Connected agents only: continue the same call with this ID and the same arguments.",
+          "description": "Connected agents only.",
           "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
         "operationKey": {
-          "description": "Connected agents only: the key for retrying this call.",
+          "description": "Connected agents only.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string",
         },
         "profileId": {
-          "description": "A browser profile shared with you, when you hold several and name no tab.",
           "pattern": "^bpr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
         "reason": {
-          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
+          "description": "Connected agents only; shown if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
         },
         "tabId": {
-          "description": "A tab from tab_list, including a Chrome tab marked sharedByPerson.",
           "maxLength": 512,
           "minLength": 1,
           "type": "string",
         },
         "taskId": {
-          "description": "Connected agents only: taskId from an earlier result.",
+          "description": "Connected agents only.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -1251,7 +1222,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List the person's browser profiles and the sites whose Chrome cookies they let Opensteer copy. Each profile opens only on its home computer; if that computer is offline, name it and stop, never substitute another profile. A profile's name never proves a login. Ask with browser_profile_request only when none fits.",
+    "description": "List the person's browser profiles and the sites whose Chrome cookies they let Opensteer copy. Each profile opens only on its home computer; if that computer is offline, name it and stop rather than substitute another profile. A profile's name never proves a login.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1266,25 +1237,23 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Ask the person for a browser profile when none in browser_profile_list fits: they want a new one, or the work needs a separate identity. Never for an already available profile (open it), and not merely because work is signed-out: a profile still browses signed-out sites with a normal, aged identity, while a Guest tab is a brand-new browser that sites challenge more. Only the person creates or grants profiles. Suggest an existing profileId, or a new name of one or two plain words such as Brex, Work or Finance; the person may choose differently. When the Request is fulfilled, open the profile it names; pending gives no profile.",
+    "description": "Ask the person for a browser profile when none in browser_profile_list fits: they want a new one, or the work needs a separate identity. An available profile just opens. Signed-out work does not need a new profile: a profile browses signed-out sites with an aged identity, while a Guest tab is a brand-new browser that sites challenge more. Only the person creates or grants profiles; when fulfilled, open the profile the result names.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "operationKey": {
-          "description": "Retry key for identical input; usually omit.",
+          "description": "Retry key; usually omit.",
           "maxLength": 128,
           "minLength": 1,
           "type": "string",
         },
         "reason": {
-          "description": "Why this task needs the profile.",
           "maxLength": 500,
           "minLength": 1,
           "type": "string",
         },
         "suggestion": {
-          "description": "Suggestion only: existing profile, new empty profile, or user_choice. The person decides.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -1294,7 +1263,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                   "type": "string",
                 },
                 "profileId": {
-                  "description": "Existing owner profile to suggest; the person decides.",
                   "pattern": "^bpr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                   "type": "string",
                 },
@@ -1313,7 +1281,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                   "type": "string",
                 },
                 "suggestedName": {
-                  "description": "One or two plain words, such as Personal, Work or Finance.",
+                  "description": "1–2 plain words, e.g. Work or Finance.",
                   "maxLength": 120,
                   "minLength": 1,
                   "type": "string",
@@ -1354,36 +1322,35 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "connection",
     ],
-    "description": "Sign in with a login and password saved in Opensteer Passwords, with the person's approval. When loginRef is returned, fill by reference: in a browser, focus each field and call fillLogin(loginRef, "username" | "password" | "code"); in a genuine Mac or phone app, type {loginRef, field}. Then submit and check the account. The reference lasts about an hour, so call again to sign back in after a site logs you out. When Passwords lacks the login, is not set up or is off, Opensteer shows the person how to fix it under your reply and tells you once a login is saved; that status is true only when returned, so if the person says it is fixed or asks again, call again first. For a connected agent, pass taskId and a tab in a shared profile, then call page.cdp with Opensteer.fillLogin and {loginRef, field} in that tab.",
+    "description": "Sign in with a login saved in Opensteer Passwords, with the person's approval (websites in the Home computer's browser; omit tabId for a genuine Mac or phone app). With loginRef, focus each field and call fillLogin(loginRef, "username" | "password" | "code"), or in an app type {loginRef, field}; then submit and check the account. Opensteer fills the value without returning it. The reference lasts about an hour; call again to sign back in. When Passwords lacks the login or is off, Opensteer shows the person how to fix it and tells you once a login is saved; that status holds only when returned, so call again when the person says it is fixed.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "operationId": {
-          "description": "Connected agents only: continue the same call with this ID and the same arguments.",
+          "description": "Connected agents only.",
           "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
         "operationKey": {
-          "description": "Retry key for identical input; usually omit.",
+          "description": "Retry key; usually omit.",
           "maxLength": 128,
           "minLength": 1,
           "type": "string",
         },
         "reason": {
-          "description": "Why this task needs the account.",
           "maxLength": 500,
           "minLength": 1,
           "type": "string",
         },
         "site": {
-          "description": "Site whose login is needed, such as github.com. Covers its subdomains.",
+          "description": "Such as github.com; covers its subdomains.",
           "maxLength": 2048,
           "minLength": 1,
           "type": "string",
         },
         "tabId": {
-          "description": "Browser tab showing the site's sign-in form; omit for a genuine app.",
+          "description": "Tab showing the sign-in form; omit for a genuine app.",
           "maxLength": 512,
           "minLength": 1,
           "type": "string",
@@ -1406,31 +1373,29 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
     "callers": [
       "run",
     ],
-    "description": "Sign in by copying the person's Chrome cookies for a site into a browser tab, with their approval. No typing or codes, but some sites (often banks) tie a login to the original browser and refuse copied cookies; saved_login_request signs in fresh instead. When cookiesStatus is "copied", reload and check the account. Fulfilled alone does not mean cookies arrived. Results omit cookie values.",
+    "description": "Sign in by copying the person's Chrome cookies for site into tabId, with their approval. Nothing to type, but some sites (often banks) tie a login to the original browser and refuse copies; saved_login_request signs in fresh instead. Fulfilled alone does not mean cookies arrived: on cookiesStatus "copied", reload and check the account. Results omit cookie values.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "operationKey": {
-          "description": "Retry key for identical input; usually omit.",
+          "description": "Retry key; usually omit.",
           "maxLength": 128,
           "minLength": 1,
           "type": "string",
         },
         "reason": {
-          "description": "Why this task needs the account.",
           "maxLength": 500,
           "minLength": 1,
           "type": "string",
         },
         "site": {
-          "description": "Site whose login is needed, such as github.com. Covers its subdomains.",
+          "description": "Such as github.com; covers its subdomains.",
           "maxLength": 2048,
           "minLength": 1,
           "type": "string",
         },
         "tabId": {
-          "description": "Browser tab to receive the cookies.",
           "maxLength": 512,
           "minLength": 1,
           "type": "string",
@@ -1451,18 +1416,18 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "connection",
     ],
-    "description": "Ask the person to approve a saved card for this checkout site, in the Home computer's browser only. When cardRef is returned, focus each field and call fillCard(cardRef, field); values never appear in results. Never read back, print, log, copy or save card values. Approval covers filling, not permission to buy: the person's request must cover the purchase. For a connected agent, pass taskId and a tab in a shared profile. In browser_use, call page.cdp with Opensteer.fillCard and {cardRef, field}.",
+    "description": "Ask the person to approve a saved card for this checkout site, in the Home computer's browser only. With cardRef, focus each field and call fillCard(cardRef, field). Opensteer fills the card into the page without returning it; scripts in the page can read it, so never read back, print, log, copy or save card values. Approval covers filling, not permission to buy: the person's request must cover the purchase.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "operationId": {
-          "description": "Connected agents only: continue the same call with this ID and the same arguments.",
+          "description": "Connected agents only.",
           "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
         "operationKey": {
-          "description": "Retry key for identical input; usually omit.",
+          "description": "Retry key; usually omit.",
           "maxLength": 128,
           "minLength": 1,
           "type": "string",
@@ -1503,13 +1468,12 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Find plugin tools by words in their paths, descriptions and labels. Returns exact paths, one-line descriptions and input types, with plugins and linked accounts listed once. Pass a path to plugin_call or plugin_describe, or use tools.<plugin>.<tool>() in plugin_execute. Omit query to list a namespace. Read the following page by passing next as the whole input; null ends paging. Approved device data apps (Calendar, Contacts, Reminders, Messages, iPhone Location and Photos) and local servers are plugins too, with stable namespaces returned by discovery; blocked namespaces and tool items carry code, message and next; follow the target's next step. Read tools remain usable when a write needs more access. A task's ceiling and the person's access are separate. Only the person can change Read-only or Off in Plugins.",
+    "description": "Find plugin tools by words in their paths, descriptions and labels; omit query to list a namespace. Approved device data apps (Calendar, Contacts, Reminders, Messages, iPhone Location and Photos) and local servers are plugins too. Returns exact paths, one-line descriptions and input types, with plugins and linked accounts listed once; blocked namespaces and tools carry {code,message,next}. Pass next as the whole input for the following page (null ends). Read tools stay usable when a write needs more access; only the person changes Read-only or Off.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "limit": {
-          "description": "At most 100. Page with next.",
           "maximum": 100,
           "minimum": 1,
           "type": "integer",
@@ -1540,7 +1504,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Find plugins available to install by service name or purpose. Returns catalog ids, names, one-line descriptions and required account methods. Pass cursor to continue; null ends paging. Use the returned id with opensteer_plugin_install; installation never links an account.",
+    "description": "Find plugins to install by service name or purpose, with catalog ids, one-line descriptions and required account methods. Pass cursor to continue (null ends). Install with opensteer_plugin_install.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1571,7 +1535,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List live plugin skills with {} or {app:namespace}; read one with {app,name}, and a referenced file with {app,name,file}. Use the namespace from plugin_search or opensteer_plugin_list. These skills may depend on linked accounts; a read never links one. Native packaged skills remain available without starting the plugin engine.",
+    "description": "List live plugin skills with {} or {app:namespace}; read one with {app,name} and a referenced file with {app,name,file}. These skills may depend on linked accounts; a read never links one.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1613,7 +1577,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Read a plugin's schedules and runs, workflow declarations and runs (newest first, even if current declarations fail), or webhook subscriptions. The first page carries schedule/workflow definitions with names and input schemas for configuration and starting; null means current definitions could not be evaluated, while durable runs remain readable. Pass the returned next cursor for older runs. Run outputs are shown only to your own tasks while the plugin is on; otherwise a run shows what ran, when and how it ended. These reads do not start work or reveal webhook setup secrets. Scheduled approval answers and manual webhook setup/cleanup confirmation belong to the person in Plugins.",
+    "description": "Read a plugin's schedules and runs, workflow declarations and runs (newest first, page with the returned cursor), or webhook subscriptions. The first page carries definitions with names and input schemas; null means current definitions could not be evaluated, while durable runs stay readable. Run outputs show only to your own tasks while the plugin is on. Reads start nothing and reveal no webhook secrets.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1650,7 +1614,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Configure a declared schedule, run it now, start or stop a workflow, or remove a webhook subscription. Read plugin_resources first for current identities; cursor paging keeps every live workflow reachable. Starting a workflow needs a unique key: reusing that key recovers the same start. Manual provider cleanup and its confirmation, scheduled approval settings and answers, webhook secret setup and account links remain person-only.",
+    "description": "Configure a declared schedule or run it now, start or stop a workflow, or remove a webhook subscription, using identities from plugin_resources. A workflow start needs a unique key; reusing it recovers the same start. Manual provider cleanup, scheduled approvals, webhook secret setup and account links stay with the person.",
     "input": {
       "$defs": {
         "__schema0": {
@@ -1828,7 +1792,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Read the whole description and TypeScript signature, including input and output types, for exact paths from plugin_search. Blocked tools explain why. Unknown paths appear in missing with closest paths.",
+    "description": "Read full descriptions and TypeScript input/output signatures for exact paths from plugin_search. Unknown paths come back in missing with the closest paths.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1858,7 +1822,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Call plugin tools at exact paths from plugin_search. Pass one {path,input} as calls, or an array of independent calls to run concurrently; results keep that order with ok and value or error. Use plugin_execute when output feeds another call or to filter large results. Connected agents call one plugin per operation. Accounts connect through plugin_account_request; never collect secrets in chat. If the plugin returns a pending executionId, wait for the person to answer in Needs you, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.",
+    "description": "Call plugin tools at exact paths from plugin_search: one {path,input}, or an array of independent calls run concurrently, with results in order. When one result feeds another call or a large result needs filtering, plugin_execute does it in one program. Accounts connect through plugin_account_request, never chat. A pending executionId waits for the person in Needs you; plugin_resume continues it after they answer. Answering it yourself or rerunning the plugin is not possible or safe: earlier effects are not rolled back.",
     "input": {
       "$defs": {
         "__schema0": {
@@ -1942,24 +1906,24 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           ],
         },
         "operationId": {
-          "description": "Connected agents only: continue the same call with this ID and the same arguments.",
+          "description": "Connected agents only.",
           "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
         "operationKey": {
-          "description": "Connected agents only: the key for retrying this call.",
+          "description": "Connected agents only.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string",
         },
         "reason": {
-          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
+          "description": "Connected agents only; shown if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
         },
         "taskId": {
-          "description": "Connected agents only: taskId from an earlier result.",
+          "description": "Connected agents only.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -1978,7 +1942,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Run a short JavaScript program over tools.<plugin>.<tool>() when one result feeds another call or large results should be filtered before reaching you. For one or a few independent calls use plugin_call. Discover with plugin_search or tools.search, and full signatures with plugin_describe or tools.search.describe({paths}). First read opensteer:plugins and its code mode reference. A blocked plugin setting returns {kind:'blocked',blocked:{code,message,next}}. Return only the result needed. Connected agents supply the one plugin namespace the program may use, as shown by plugin_search. No filesystem, process or direct network APIs. If the plugin returns a pending executionId, wait for the person to answer in Needs you, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.",
+    "description": "Run a short JavaScript program over tools.<plugin>.<tool>() when one result feeds another call or large results should be filtered before reaching you (read opensteer:plugins and its code mode reference). tools.search and tools.search.describe({paths}) discover tools. No filesystem, process or direct network APIs. A blocked plugin returns {kind:'blocked',blocked:{code,message,next}}. A pending executionId waits for the person in Needs you; plugin_resume continues it after they answer. Answering it yourself or rerunning the plugin is not possible or safe: earlier effects are not rolled back.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1994,24 +1958,24 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "operationId": {
-          "description": "Connected agents only: continue the same call with this ID and the same arguments.",
+          "description": "Connected agents only.",
           "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
         "operationKey": {
-          "description": "Connected agents only: the key for retrying this call.",
+          "description": "Connected agents only.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string",
         },
         "reason": {
-          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
+          "description": "Connected agents only; shown if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
         },
         "taskId": {
-          "description": "Connected agents only: taskId from an earlier result.",
+          "description": "Connected agents only.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -2030,7 +1994,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Collect or continue an execution by executionId after the person answers in Needs you. Pass no approval or input answer; only the person can provide those. An id belongs to the task or program that started it. Connected agents include the originating taskId. Pending means wait, without polling. Interrupted or expired means check current state before starting any new work; never rerun blindly.",
+    "description": "Collect or continue an execution by executionId after the person answers in Needs you; approvals and input answers come only from the person. An id belongs to the task or program that started it. Pending means wait, without polling. Interrupted or expired means check current state before new work; rerunning blindly can repeat effects.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2041,24 +2005,24 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "operationId": {
-          "description": "Connected agents only: continue the same call with this ID and the same arguments.",
+          "description": "Connected agents only.",
           "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
         "operationKey": {
-          "description": "Connected agents only: the key for retrying this call.",
+          "description": "Connected agents only.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string",
         },
         "reason": {
-          "description": "Short reason why this action is needed, shown to the person if approval is asked.",
+          "description": "Connected agents only; shown if approval is asked.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
         },
         "taskId": {
-          "description": "Connected agents only: taskId from an earlier result.",
+          "description": "Connected agents only.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -2077,7 +2041,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List installed plugins, newest versions, connected account links, agent access and status, and local tools (device data apps and local servers) sharing the tools.<slug> namespace, with tool counts; a server awaiting launch approval appears only here. One list: pass cursor to continue; null ends it. Pass pluginId for that plugin with every kept version. Use plugin_search for callable tools.",
+    "description": "List installed plugins with newest versions, account links, agent access and status, and local tools (device data apps and local servers) with tool counts; a server awaiting launch approval appears only here. Pass cursor to continue (null ends); pluginId lists every kept version. Callable tools come from plugin_search.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2103,7 +2067,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Install without approval from a catalog id, a URL (MCP, OpenAPI or GraphQL), or a folder inside Agent home. A folder contains sandboxed TypeScript plugin source, not the old Agent Plugins folder format. Pass pluginId with a folder to deploy a new version. Build errors return as data. OpenAPI warnings explain which operations were left out. The deployed version is the truth. Installation never links an account; that always needs the person. Read opensteer:plugins before writing a plugin.",
+    "description": "Install without approval from a catalog id, a URL (MCP, OpenAPI or GraphQL) or an Agent home folder of sandboxed TypeScript plugin source (read opensteer:plugins first; pluginId deploys a new version). Build errors and OpenAPI omissions return as data. Installation never links an account.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2156,7 +2120,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Write a deployed plugin version's source into a new folder inside Agent home. Edit that draft and install the folder with pluginId to deploy a new version. Existing folders are refused.",
+    "description": "Write a deployed plugin version's source into a new Agent home folder (existing folders are refused); install it with pluginId to deploy an edit.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2191,7 +2155,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Make an installed earlier version the running plugin version. Rollback changes code, not plugin data; widened credential destinations require the person to consent again.",
+    "description": "Make an installed earlier version the running one. Rollback changes code, not plugin data; widened credential destinations need the person's consent again.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2221,7 +2185,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Remove an installed plugin. This does not authorize account linking or change another plugin's access.",
+    "description": "Remove an installed plugin. Other plugins' access and account links are unaffected.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2245,7 +2209,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Ask the person in Needs you to connect or link an account to a plugin requirement. Installation needs no approval; account linking always does, including reusing an existing saved account. Never enter, collect or link credentials yourself. Pending is waiting on the person, not permission; continue other work and do not repeat the request.",
+    "description": "Ask the person in Needs you to connect or link an account to a plugin requirement. Linking always needs their approval, even to reuse a saved account; credentials never pass through you. Pending is not permission: continue other work and do not repeat the request.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2289,7 +2253,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Register, or update by the same name, an MCP server that runs on one of the person's computers: a program to launch, or a loopback URL that computer serves. The person reviews the exact launch and computer and enters declared secrets; its tools then appear in plugin_search under its name. folder is a package inside Agent home whose snapshot that computer runs: start its program with ./path, and use \${PLUGIN_ROOT} and \${PLUGIN_DATA} in args, env or cwd. Declare secrets by name only, never values. device marks a TV, speaker or light it controls. A changed launch on the same computer keeps approval unless it adds secrets.",
+    "description": "Register, or update by name, an MCP server on one of the person's computers: a program to launch or a loopback URL it serves. The person reviews the exact launch and computer and enters declared secrets (declare names only); its tools then appear in plugin_search under its name. folder is a package in Agent home whose snapshot that computer runs (./path, \${PLUGIN_ROOT}, \${PLUGIN_DATA}). device marks a TV, speaker or light it controls. A changed launch on the same computer keeps approval unless it adds secrets.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2305,7 +2269,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
-          "description": "Computer ID from computer_list. For a new server, omit to use the Home computer. An update keeps its existing computer while enrolled.",
+          "description": "From computer_list. A new server defaults to the Home computer; an update keeps its computer.",
         },
         "description": {
           "maxLength": 500,
@@ -2353,7 +2317,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "array",
             },
             "command": {
-              "description": "One executable on PATH, or ./path inside folder.",
+              "description": "Executable on PATH or ./path in folder.",
               "maxLength": 4096,
               "minLength": 1,
               "type": "string",
@@ -2368,7 +2332,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                 "maxLength": 32768,
                 "type": "string",
               },
-              "description": "Non-secret settings only.",
+              "description": "Non-secret env only.",
               "propertyNames": {
                 "maxLength": 256,
                 "minLength": 1,
@@ -2413,18 +2377,17 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "object",
         },
         "name": {
-          "description": "Lowercase letters, digits and single hyphens; its tools are found under this name.",
           "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
           "type": "string",
         },
         "operationKey": {
-          "description": "Retry key for identical input; usually omit.",
+          "description": "Retry key; usually omit.",
           "maxLength": 128,
           "minLength": 1,
           "type": "string",
         },
         "url": {
-          "description": "http://127.0.0.1:<port>/… or another loopback URL on that computer.",
+          "description": "Loopback URL on that computer.",
           "format": "uri",
           "type": "string",
         },
@@ -2443,7 +2406,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List registered local servers: computer, whether the person approved them there, and the path its tools have in plugin_search. Never shows launch details or secrets.",
+    "description": "List registered local servers with their computer, whether the person approved them there, and their tool path in plugin_search. Launch details and secrets are not shown.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2458,18 +2421,17 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Remove a local server and its data, such as a device pairing, on the Host and on every computer that ran it. A computer that is offline removes it when it reconnects.",
+    "description": "Remove a local server and its data, such as a device pairing, on the Host and every computer that ran it (an offline computer removes it on reconnect).",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "name": {
-          "description": "Lowercase letters, digits and single hyphens; its tools are found under this name.",
           "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
           "type": "string",
         },
         "operationKey": {
-          "description": "Retry key for identical input; usually omit.",
+          "description": "Retry key; usually omit.",
           "maxLength": 128,
           "minLength": 1,
           "type": "string",
@@ -2489,7 +2451,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List Requests across reachable tasks, newest first. Filter by status (pending or all) or taskId. Non-secret person.question Requests include their question details and outcome; a pending Request is not permission. Mention returned items by their \`link\`, verbatim.",
+    "description": "List Requests across reachable tasks, newest first. Non-secret question Requests include their details and outcome. A pending Request is not permission.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2514,7 +2476,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "taskId": {
-          "description": "Limit to Requests from one task.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -2530,7 +2491,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Read one Request's status, revision, and non-secret question details or answer. Mention returned items by their \`link\`, verbatim.",
+    "description": "Read a Request's status, revision and non-secret question details or answer.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2553,7 +2514,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Answer an ordinary question with its response shape and the expectedRevision you read; this needs write access to the task that asked. It never approves a permission Request; approvals are the person's.",
+    "description": "Answer an ordinary question with its response shape and the expectedRevision you read; this needs write access to the asking task. Permission Requests are the person's to approve.",
     "input": {
       "$defs": {
         "__schema0": {
@@ -2695,7 +2656,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Withdraw a pending Request this task originated and no longer needs. Finished Requests and Requests from other tasks are refused.",
+    "description": "Withdraw a pending Request this task originated and no longer needs; finished Requests and other tasks' Requests are refused.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2719,13 +2680,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Start a top-level task of its own, such as one per scheduled run, with no parent or delegation. Its starting context is only message, so never include secrets. Nothing returns automatically: wait on its taskId with opensteer_task_wait. Mention returned items by their \`link\`, verbatim.",
+    "description": "Start a top-level task of its own, such as one per scheduled run, with no parent or delegation. Its starting context is only message, so never include secrets. Nothing returns automatically; opensteer_task_wait waits on its taskId.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "aiAccountId": {
-          "description": "New task AI account from opensteer_ai_account_list.",
+          "description": "From opensteer_ai_account_list.",
           "pattern": "^hin_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -2740,10 +2701,10 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
-          "description": "Computer to run on, from computer_list; omitted: this task's computer.",
+          "description": "From computer_list; defaults to this task's computer.",
         },
         "folder": {
-          "description": "New task working directory (relative to Agent home, or absolute for full-access).",
+          "description": "New task working directory: relative to Agent home, or absolute for full-access.",
           "maxLength": 1024,
           "minLength": 1,
           "type": "string",
@@ -2763,7 +2724,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         },
         "model": {
           "additionalProperties": false,
-          "description": "New task model selectors/options from opensteer_ai_account_list.",
+          "description": "From opensteer_ai_account_list.",
           "properties": {
             "modelId": {
               "maxLength": 255,
@@ -2806,7 +2767,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "object",
         },
         "operationKey": {
-          "description": "Retry key for identical input; usually omit.",
+          "description": "Retry key; usually omit.",
           "maxLength": 128,
           "minLength": 1,
           "type": "string",
@@ -2838,7 +2799,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Wait up to timeoutMs for a delegation to settle or raise a pending Request. Reading a settled result counts as delivery and suppresses its automatic return. A timeout stops no work.",
+    "description": "Wait for a delegation to settle or raise a pending Request. Reading a settled result suppresses automatic return; timeout stops nothing.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2868,38 +2829,33 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Read a reachable subagent's messages and activity without reasoning. Each tool call has one itemId.",
+    "description": "Read a subagent's messages and activity (no reasoning).",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "cursor": {
-          "description": "nextCursor from the previous page; keep view and query.",
           "maxLength": 2048,
           "minLength": 1,
           "type": "string",
         },
         "itemId": {
-          "description": "Read one item using its returned itemId.",
           "type": "string",
         },
         "limit": {
           "default": 20,
-          "description": "Max items.",
           "maximum": 100,
           "minimum": 1,
           "type": "integer",
         },
         "maxCharsPerItem": {
           "default": 20000,
-          "description": "Max characters per item.",
           "maximum": 50000,
           "minimum": 1,
           "type": "integer",
         },
         "runLimit": {
           "default": 10,
-          "description": "Max recent Runs.",
           "maximum": 50,
           "minimum": 1,
           "type": "integer",
@@ -2959,7 +2915,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Release a task's paused queue; omit taskId for this task. Keep a person's pause unless they ask to resume.",
+    "description": "Release a task's paused queue (omit taskId for this task). A person's pause stays unless they ask to resume.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2980,7 +2936,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Read a task with its AI account, model, access mode, doneBy, lastVisitedAt and pendingRequests; omit taskId for this task. The messages view returns published messages and settled non-secret questions, newest first; activity adds places, apps, all settled Requests and one item per tool call. recentRuns and recentPlaces always come back: a place is recent, never proof it is still open, and its tabId goes to show_to_person. Keep reads small with a low limit and maxCharsPerItem. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only. Mention returned items by their \`link\`, verbatim.",
+    "description": "Read a task (omit taskId for this task) with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, recentRuns and recentPlaces; a recent place is not proof it is still open. messages returns published messages and settled non-secret questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2991,38 +2947,32 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "cursor": {
-          "description": "nextCursor from the previous page; keep view and query.",
           "maxLength": 2048,
           "minLength": 1,
           "type": "string",
         },
         "itemId": {
-          "description": "Read one item using its returned itemId.",
           "type": "string",
         },
         "limit": {
           "default": 20,
-          "description": "Max items.",
           "maximum": 100,
           "minimum": 1,
           "type": "integer",
         },
         "maxCharsPerItem": {
           "default": 20000,
-          "description": "Max characters per item.",
           "maximum": 50000,
           "minimum": 1,
           "type": "integer",
         },
         "query": {
-          "description": "Search message text.",
           "maxLength": 256,
           "minLength": 1,
           "type": "string",
         },
         "runLimit": {
           "default": 10,
-          "description": "Max recent Runs.",
           "maximum": 50,
           "minimum": 1,
           "type": "integer",
@@ -3057,7 +3007,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List reachable tasks, newest updated first, up to 50 per page; page with cursor. Filter by done, hasPendingRequests, parentTaskId or query (titles and messages). parentTaskId lists the tasks that task delegated, with delegationId and taskStatus. changedSince lists tasks with new messages, settled questions or non-quiet Done changes after that time, most recent first; read them with opensteer_task_read. Mention returned items by their \`link\`, verbatim.",
+    "description": "List reachable tasks, newest updated first, up to 50 per page. query searches titles and messages. parentTaskId lists the tasks that task delegated, with delegationId and taskStatus. changedSince lists tasks with new messages, settled questions or non-quiet Done changes after that time.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3073,11 +3023,9 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "done": {
-          "description": "Filter by whether the task is marked Done.",
           "type": "boolean",
         },
         "hasPendingRequests": {
-          "description": "Filter by whether the task has pending Requests.",
           "type": "boolean",
         },
         "limit": {
@@ -3091,7 +3039,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "query": {
-          "description": "Search titles and messages.",
           "maxLength": 256,
           "minLength": 1,
           "type": "string",
@@ -3107,13 +3054,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Start a delegated task, or continue a finished one with taskId. Its starting context is only message and places, so never include secrets. Keep delegationId for status, wait or cancel. Mode async returns once admitted; mode wait waits up to timeoutMs. When delegating a check, ask for a brief result, including when nothing changed. Change a task's active work with opensteer_task_send instead. Mention returned items by their \`link\`, verbatim.",
+    "description": "Start a delegated task, or continue a finished one with taskId (active work takes opensteer_task_send). Its starting context is only message and places, so never include secrets. delegationId is for status, wait or cancel. mode async returns once admitted; wait waits up to timeoutMs. A delegated check reports nothing unless asked for a brief result even when nothing changed.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "aiAccountId": {
-          "description": "New task AI account from opensteer_ai_account_list.",
+          "description": "From opensteer_ai_account_list.",
           "pattern": "^hin_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -3128,10 +3075,10 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
-          "description": "Computer to run on, from computer_list; omitted: this task's computer.",
+          "description": "From computer_list; defaults to this task's computer.",
         },
         "folder": {
-          "description": "New task working directory (relative to Agent home, or absolute for full-access).",
+          "description": "New task working directory: relative to Agent home, or absolute for full-access.",
           "maxLength": 1024,
           "minLength": 1,
           "type": "string",
@@ -3151,7 +3098,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         },
         "model": {
           "additionalProperties": false,
-          "description": "New task model selectors/options from opensteer_ai_account_list.",
+          "description": "From opensteer_ai_account_list.",
           "properties": {
             "modelId": {
               "maxLength": 255,
@@ -3194,13 +3141,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "object",
         },
         "operationKey": {
-          "description": "Retry key for identical input; usually omit.",
+          "description": "Retry key; usually omit.",
           "maxLength": 128,
           "minLength": 1,
           "type": "string",
         },
         "places": {
-          "description": "Authorized page/app/phone content to forward; text IDs alone do not attach it.",
+          "description": "Authorized page/app/phone content to forward; IDs in text do not attach it.",
           "items": {
             "oneOf": [
               {
@@ -3412,7 +3359,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Stop a delegation for good: its task's Runs, its Requests and the tasks it delegated. A finished task keeps its result and can be continued later. Confirm the returned status before saying it stopped. To stop work and resume it later, use opensteer_task_interrupt.",
+    "description": "Stop a delegation for good: its task's Runs, its Requests and the tasks it delegated (opensteer_task_interrupt pauses instead). A finished task keeps its result and can be continued. The returned status confirms whether it stopped.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3436,24 +3383,24 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Ask the person for a decision or answer only they can give. It reaches Needs you and their devices. Prepare the work first and put it in detail, such as the exact draft or plan, so one answer settles it. The person can type their own answer unless custom is false. While they watch, the call waits for the answer; otherwise it returns pending and their answer later continues this task, even days later. A dismissed question means no: do not ask it again unless something changed. Never ask for passwords, codes or access: Request tools cover those. Refused on a delegation: ask the delegating task. In a connected session, pass taskId and ask one question with choices. Use the page for passwords or codes.",
+    "description": "Ask the person for a decision or answer only they can give, in Needs you and on their devices. detail carries the prepared work (the exact draft or plan) so one answer settles it. They can type their own answer unless custom is false. While they watch, the call waits; otherwise it returns pending and their answer continues this task later, even days later. A dismissed question means no until something changes. Passwords, codes and access go through Request tools, never here. Refused on a delegation.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "detail": {
-          "description": "Markdown shown above the questions. Lead with the work itself: words the person would send go first, in a draft fence, exactly as they would go out. Then at most two short sentences the decision needs. Leave out IDs, timestamps and how the work got here.",
+          "description": "Markdown above the questions. The work comes first: words the person would send go in a draft fence exactly as they would go out, then at most two short sentences the decision needs. IDs, timestamps and how the work got here add nothing.",
           "maxLength": 20000,
           "minLength": 1,
           "type": "string",
         },
         "operationId": {
-          "description": "Connected agents only: continue the same call with this ID and the same arguments.",
+          "description": "Connected agents only.",
           "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
         "operationKey": {
-          "description": "Retry key for identical input; usually omit.",
+          "description": "Retry key; usually omit.",
           "maxLength": 128,
           "minLength": 1,
           "type": "string",
@@ -3463,20 +3410,17 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
             "additionalProperties": false,
             "properties": {
               "custom": {
-                "description": "Allow the person to type a custom answer alongside offered options.",
                 "type": "boolean",
               },
               "multiSelect": {
-                "description": "The person may choose several options.",
                 "type": "boolean",
               },
               "options": {
-                "description": "Answers to tap. Omit for an open question.",
+                "description": "Omit for an open question.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
                     "description": {
-                      "description": "What choosing it means or does.",
                       "maxLength": 2000,
                       "minLength": 1,
                       "type": "string",
@@ -3513,7 +3457,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "array",
         },
         "taskId": {
-          "description": "Continue the connected agent’s current task.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -3538,7 +3481,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Send this Run’s requester a message in this task now, while work continues; it may notify their devices. It expects no answer: to get one, use ask_person. Refused on a delegation: ask the delegating task to tell the person. On a background wake, use it only for news worth interrupting the person for; send finds a task asked for to that task with opensteer_task_send queue, and otherwise just say briefly what happened in your final reply. Put the completed answer in your final reply without a duplicate message.",
+    "description": "Message this Run's requester in this task now, while work continues; it may notify their devices and expects no answer (ask_person gets one). Refused on a delegation. The completed answer belongs in your final reply, not a duplicate message.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3561,7 +3504,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
     "callers": [
       "run",
     ],
-    "description": "Ask devices viewing this task to bring an explicit tab or task into view. tabId comes from tab_list or tab_open; taskId comes from opensteer_task_list or opensteer_task_read. Asleep tabs may wake. A closed or unavailable target is not replaced. Delegated tasks send the destination to their delegating task. sent-unconfirmed means delivery, not proof the person saw it.",
+    "description": "Ask devices viewing this task to bring a tab or task into view. An asleep tab may wake; a closed or unavailable target is not replaced. Refused on a delegation. sent-unconfirmed means delivered, not seen.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3572,7 +3515,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "additionalProperties": false,
               "properties": {
                 "tabId": {
-                  "description": "Tab ID(s) from tab_list, tab_open, or a bound computer_use handle.",
                   "maxLength": 512,
                   "minLength": 1,
                   "type": "string",
@@ -3587,7 +3529,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "additionalProperties": false,
               "properties": {
                 "taskId": {
-                  "description": "Task ID from opensteer_task_list or opensteer_task_read.",
                   "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                   "type": "string",
                 },
@@ -3614,13 +3555,12 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Send to a task. report leaves context for its next turn and starts nothing; queue starts its next turn or waits for one; steer reaches its active Run now and never falls back to queueing. The returned delegationId names the delegation it joined; when it is null nothing returns on its own, so give a finished task more work with opensteer_task_delegate and taskId. Accepted is not read, and cancelled will never run, so do not resend. Mention returned items by their \`link\`, verbatim.",
+    "description": "Send to a task. report leaves context for its next turn and starts nothing; queue starts its next turn or waits for one; steer reaches its active Run now and never falls back to queueing. The returned delegationId names the delegation it joined; null means nothing returns on its own (opensteer_task_delegate with taskId gives a finished task more work). Accepted is not read, and cancelled will never run.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "delivery": {
-          "description": "report, queue or steer.",
           "enum": [
             "report",
             "queue",
@@ -3629,7 +3569,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "freshContext": {
-          "description": "Queue only: start a fresh model session for this wake. Include criteria, destination and state path in the message.",
+          "description": "Queue only: start a fresh model session for this wake; the message must carry the criteria, destination and state path.",
           "type": "boolean",
         },
         "message": {
@@ -3638,7 +3578,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "operationKey": {
-          "description": "Retry key for identical input; usually omit.",
+          "description": "Retry key; usually omit.",
           "maxLength": 128,
           "minLength": 1,
           "type": "string",
@@ -3664,7 +3604,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Stop a task's current Run and pause its queue; waiting inputs stay and an idle task is unaffected. Omit taskId for this task. Release it with opensteer_task_resume; to stop a delegation for good, use opensteer_delegation_cancel.",
+    "description": "Stop a task's current Run and pause its queue (omit taskId for this task); waiting inputs stay and an idle task is unaffected. opensteer_task_resume releases it; opensteer_delegation_cancel stops a delegation for good.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3685,7 +3625,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Rename a task with title, set done to true to mark it Done and stop its work, or false to reopen it. Omit taskId for this task; on this task, done applies at the end of the turn.",
+    "description": "Rename a task or set done (true marks Done and stops work; false reopens). Omit taskId for this task (done applies at turn end).",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3714,7 +3654,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Wait until a task's Run settles, a Request is pending or the timeout passes. You cannot wait on this task or a task you work for. A timeout stops no work; when hasMore is true, wait again after the last itemId.",
+    "description": "Wait until a task's Run settles, a Request is pending or the timeout passes; a timeout stops no work. You cannot wait on this task or a task you work for. When hasMore is true, wait again after the last message.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3749,7 +3689,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Set a task's AI account or model with values copied from opensteer_ai_account_list; never substitute another after a refusal. Omit taskId for this task. Its access mode stays. continuation confirms a known native-session switch.",
+    "description": "Set a task's AI account or model with values copied from opensteer_ai_account_list; a refused choice has no substitute. Omit taskId for this task. Its access mode stays. continuation confirms a known native-session switch.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3842,7 +3782,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List, cancel, move or steer a task's waiting inputs; omit taskId for this task. list shows them in order with what you may do to each. move puts one before beforeMessageId, or last with null. steer sends one to the active expectedRunId. opensteer_task_resume releases a paused queue.",
+    "description": "List, cancel, move or steer a task's waiting inputs (omit taskId for this task). list shows what you may do to each; move puts one before beforeMessageId, or last with null; steer sends one to the active expectedRunId.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3894,7 +3834,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Read an automation's current revision and recent occurrences. Seeing one is not authority to change it. Mention returned items by their \`link\`, verbatim.",
+    "description": "Read an automation's current revision and recent occurrences.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3924,7 +3864,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Change an automation's name, script or source with the expectedRevisionId you read; to change a script, edit your file, test it, and register its updated text. Script changes require full access. Opensteer's memory passes refuse name and script changes and sources other than cron.",
+    "description": "Change an automation's name, script or source with the expectedRevisionId you read; script changes require full access. Opensteer's memory passes refuse name and script changes and sources other than cron.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3968,7 +3908,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         },
         "source": {
           "additionalProperties": false,
-          "description": "Automation source. kind "schedule" requires exactly one of at (a one-shot UTC ISO-8601 instant) or cron (a recurring expression), and cron additionally requires timezone as an IANA name; payload is the constant event payload each occurrence receives. kind "webhook" and kind "watch" accept none of at, cron, timezone, or payload.",
+          "description": "schedule: exactly one of at (one-shot UTC ISO-8601) or cron (needs IANA timezone), optional payload; webhook and watch: kind only.",
           "properties": {
             "at": {
               "format": "date-time",
@@ -4016,7 +3956,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Pause, resume, archive, reschedule, run now or cancel pending occurrences. These timing controls need the automation's task access mode to be no higher than yours; run_now and archive also require full access. reschedule moves the next unclaimed cron run to a future nextFireAt, then the cadence resumes. run_now works on a non-archived schedule or webhook and has real effects. cancel_pending without occurrenceId cancels every pending occurrence. pause and archive stop any running firing and cancel pending occurrences. Opensteer's memory passes refuse archive.",
+    "description": "Pause, resume, archive, reschedule, run now or cancel pending occurrences; these need the automation's task access mode to be no higher than yours, and run_now and archive need full access. pause and archive stop any running firing and cancel pending ones (memory passes refuse archive). reschedule moves the next unclaimed cron run to a future nextFireAt. run_now works on a non-archived schedule or webhook and has real effects. cancel_pending without occurrenceId cancels all pending.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -4062,7 +4002,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List reachable schedule, reminder, cron, webhook and watch automations. Seeing one is not authority to change it. Mention returned items by their \`link\`, verbatim.",
+    "description": "List reachable schedule, reminder, cron, webhook and watch automations. Seeing one is not authority to change it.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -4092,7 +4032,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Write a normal script file in the folder you work in, test it in your shell, then register its text and when it runs (schedule, reminder, cron, webhook, or watch). Omit interpreter for Node, or pass argv such as ["python3"] or ["bash"]. Requires full access. Connections must name taskId. ownTask: true runs it in a new task linked under that task and kept off the task list: it keeps running after that task is Done, its failures and Requests reach that task, and nothing returns automatically.",
+    "description": "Register a script you wrote and tested in your shell, with when it runs (schedule, reminder, cron, webhook or watch). Requires full access; connections must name taskId. Omit interpreter for Node, or pass argv such as ["python3"]. ownTask: true runs it in a new task linked under that task and kept off the task list: it keeps running after that task is Done, its failures and Requests reach that task, and nothing returns automatically.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -4103,7 +4043,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "operationKey": {
-          "description": "Retry key for identical input; usually omit.",
+          "description": "Retry key; usually omit.",
           "maxLength": 128,
           "minLength": 1,
           "type": "string",
@@ -4138,7 +4078,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         },
         "source": {
           "additionalProperties": false,
-          "description": "Automation source. kind "schedule" requires exactly one of at (a one-shot UTC ISO-8601 instant) or cron (a recurring expression), and cron additionally requires timezone as an IANA name; payload is the constant event payload each occurrence receives. kind "webhook" and kind "watch" accept none of at, cron, timezone, or payload.",
+          "description": "schedule: exactly one of at (one-shot UTC ISO-8601) or cron (needs IANA timezone), optional payload; webhook and watch: kind only.",
           "properties": {
             "at": {
               "format": "date-time",

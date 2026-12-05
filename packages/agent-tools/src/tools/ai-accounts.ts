@@ -5,13 +5,16 @@ import { CursorSchema } from "./inputs.js";
 import { AiAccountListOutputSchema } from "./outputs.js";
 
 export const AiAccountListInputSchema = z.strictObject({
-  computerId: DeviceIdSchema.optional().describe("Default: this task's computer."),
+  computerId: DeviceIdSchema.optional().describe(
+    "From computer_list; defaults to this task's computer.",
+  ),
   query: z
     .string()
     .trim()
     .max(256)
     .transform((query) => query || undefined)
-    .optional(),
+    .optional()
+    .describe("Words that must all match a model, provider or account name."),
   aiAccountId: HarnessInstanceIdSchema.optional().describe("Page one account's models."),
   cursor: CursorSchema.optional(),
 });
@@ -21,7 +24,7 @@ export const opensteer_ai_account_list = defineAgentTool({
   name: "opensteer_ai_account_list",
   title: "List AI accounts",
   description:
-    "List task-capable AI accounts, models/options, access ceiling, budgets and delegation default. Copy exact aiAccountId/model values; never substitute an unavailable choice.",
+    "List the AI accounts that can run tasks, with their models and options, your access ceiling, budgets and the default for delegated tasks. aiAccountId and model values work only when copied exactly; an unavailable choice has no substitute.",
   input: AiAccountListInputSchema,
   output: AiAccountListOutputSchema,
   access: "read",

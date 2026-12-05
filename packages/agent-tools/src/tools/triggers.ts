@@ -17,7 +17,8 @@ import { TriggerOutputSchema, TriggerWriteOutputSchema } from "./outputs.js";
 export const opensteer_automation_list = defineAgentTool({
   name: "opensteer_automation_list",
   title: "List automations",
-  description: "List reachable schedule, reminder, cron, webhook and watch automations.",
+  description:
+    "List reachable schedule, reminder, cron, webhook and watch automations. Seeing one is not authority to change it.",
   input: z.strictObject({
     systemRole: TriggerSystemRoleSchema.optional(),
     limit: z.number().int().min(1).max(100).default(50),
@@ -42,7 +43,7 @@ export const opensteer_automation_create = defineAgentTool({
   name: "opensteer_automation_create",
   title: "Create an automation",
   description:
-    'Register a tested script and schedule/webhook/watch source (full access). Omit interpreter for Node, or pass argv e.g. ["python3"]. ownTask: true creates a linked unlisted task that outlives the parent being Done (failures/Requests reach parent; no automatic return).',
+    'Register a script you wrote and tested in your shell, with when it runs (schedule, reminder, cron, webhook or watch). Requires full access; connections must name taskId. Omit interpreter for Node, or pass argv such as ["python3"]. ownTask: true runs it in a new task linked under that task and kept off the task list: it keeps running after that task is Done, its failures and Requests reach that task, and nothing returns automatically.',
   targetFields: ["taskId"],
   input: z.strictObject({
     taskId: ThreadIdSchema.optional(),
@@ -60,7 +61,7 @@ export const opensteer_automation_update = defineAgentTool({
   name: "opensteer_automation_update",
   title: "Update an automation",
   description:
-    "Update name, script (full access) or source with expectedRevisionId from read. Memory passes refuse name/script changes and non-cron sources.",
+    "Change an automation's name, script or source with the expectedRevisionId you read; script changes require full access. Opensteer's memory passes refuse name and script changes and sources other than cron.",
   input: z
     .strictObject({
       automationId: TriggerIdSchema,
@@ -81,7 +82,7 @@ export const opensteer_automation_control = defineAgentTool({
   name: "opensteer_automation_control",
   title: "Control an automation",
   description:
-    "pause/archive stop running firings and cancel pending (memory passes refuse archive); resume; reschedule moves next unclaimed cron run to future nextFireAt; run_now runs a non-archived schedule/webhook with real effects (run_now/archive need full access); cancel_pending omits occurrenceId to cancel all.",
+    "Pause, resume, archive, reschedule, run now or cancel pending occurrences; these need the automation's task access mode to be no higher than yours, and run_now and archive need full access. pause and archive stop any running firing and cancel pending ones (memory passes refuse archive). reschedule moves the next unclaimed cron run to a future nextFireAt. run_now works on a non-archived schedule or webhook and has real effects. cancel_pending without occurrenceId cancels all pending.",
   input: z
     .strictObject({
       automationId: TriggerIdSchema,

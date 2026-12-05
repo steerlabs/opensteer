@@ -1,6 +1,6 @@
 # Browser Harness page API
 
-Use the pinned `OPENSTEER_BROWSER_HARNESS` binary (never substitute another browser/harness, change endpoint, or read local browser profiles). Report missing binary/config as a runtime config error.
+Use the pinned `OPENSTEER_BROWSER_HARNESS` binary (never substitute another browser/harness, change endpoint, or read local browser profiles). Report missing binary/config as a runtime config error. Each run is one JavaScript program; only its effects on tabs and pages survive it.
 
 POSIX: `"$OPENSTEER_BROWSER_HARNESS" --tab "$TAB_ID" <<'JS' ... JS`
 PowerShell: `@' ... '@ | & $env:OPENSTEER_BROWSER_HARNESS --tab $TabId`
@@ -9,13 +9,15 @@ PowerShell: `@' ... '@ | & $env:OPENSTEER_BROWSER_HARNESS --tab $TabId`
 
 - `await openPage(tabId)` binds that exact tab (wakes asleep tabs, which may reload — observe before acting); handles never switch tabs. `--tab <tabId>` pre-binds `page`; without it, `page` and top-level helpers throw.
 - Top-level helpers (and handle methods): `pageInfo`, `currentTab`, `ensureRealTab`, `gotoUrl`, `js`, `cdp`, `clickAt`, `typeText`, `fillInput`, `fillLogin`, `fillCard`, `pressKey`, `scroll`, `waitForElement`, `waitForLoad`, `waitForNetworkIdle`, `captureScreenshot`, `setInputFiles`, `stageFiles`, `drainEvents`, `respondDialog`.
-- `await opensteer.callTool(name, input)` calls this Run's MCP tools; failures resolve to `{ error: { code, message, next } }` instead of throwing.
+- `await opensteer.callTool(name, input)` calls this Run's MCP tools (such as `tab_list` and `tab_open`, then `openPage` the returned `tabId`); failures resolve to `{ error: { code, message, next } }` instead of throwing. A tab the person closed or whose computer is offline fails plainly; report it rather than substituting another page.
 - Supported Playwright subset (anything else throws):
   - Locators: `getByRole`, `getByLabel`, `getByText`, `locator`, `.first()`, `.last()`, `.nth(i)`, `.filter({ hasText, hasNotText, visible: true })`; actions: `click`, `dblclick`, `fill`, `clear`, `press`, `check`, `uncheck`, `setChecked`, `selectOption`, `count`, `textContent`, `innerText`, `allInnerTexts`, `inputValue`, `getAttribute`, `isVisible`, `isChecked`, `isEnabled`, `waitFor({ state })`, `evaluate`, `ariaSnapshot`. Default action timeout is 10s (`{ timeout }`). Searches open shadow roots; does not enter frames.
   - Page: `goto(url)` (waits for `load`, returns `null`), `url()`, `title()`, `waitForURL`, `waitForFunction`, `waitForTimeout`, `evaluate`, `screenshot({ path })`, `keyboard.press`/`type`/`insertText`, `mouse.click(x, y)`.
   - Playwright key names (e.g. `Enter`, `Shift+Tab`, `ControlOrMeta+A`; unknown names like `ENTER` throw).
 - `ariaSnapshot()` uses Chromium's accessibility tree (`includeHidden: true` for hidden elements). Scope snapshots on large pages; any CDP result/event over **432 KiB** fails (or drops silently for events).
-- Harness never repeats a click once pressed; an error after dispatch means `outcome-unknown` — inspect the page before acting again. Never store coordinates in recurring scripts.
+- A finished action means the element passed its checks when input was sent, not that the site accepted it; check the page's result (`isChecked()`, `inputValue()`, an expected element) with `waitFor`/`waitForURL`/`waitForFunction` rather than a fixed delay.
+- Harness never repeats a click once pressed; an error after dispatch means `outcome-unknown` — inspect the page before acting again.
+- Coordinates hold only for the layout they were measured in; scrolls, re-renders and resizes make them stale. Recurring scripts (such as automation scripts) should use locators, not stored coordinates.
 
 ## CDP, uploads, downloads, dialogs
 
@@ -28,9 +30,9 @@ PowerShell: `@' ... '@ | & $env:OPENSTEER_BROWSER_HARNESS --tab $TabId`
 ## Person interleaving, resizing & screenshots
 
 - Human and agent actions interleave without pausing. Closing a tab removes workspace membership while keeping an attached script alive until the window/page closes (re-binding fails).
-- `pageInfo()`/`currentTab()` report `userActivity` (`{ kind, at, sinceLastAgentCommand }`, never typed text) and `pageResize` (`{ width, height, at, sinceLastAgentCommand, agentSizeRemoved }`). New person actions/resizes print a one-line notice to stderr on attach/`pageInfo`/`currentTab`; inspect before continuing and do not undo their action. Desktop scrolling is not reported.
+- `pageInfo()`/`currentTab()` report `userActivity` (`{ kind, at, sinceLastAgentCommand }`, never typed text) and `pageResize` (`{ width, height, at, sinceLastAgentCommand, agentSizeRemoved }`). New person actions/resizes print a one-line notice to stderr on attach/`pageInfo`/`currentTab`; inspect before continuing and do not undo their action. On the desktop app the person's scrolling is not reported, so missing activity never proves they did nothing.
 - `Emulation.setDeviceMetricsOverride` persists across runs/navigations (`0` width/height follows person's view; `0` scale keeps scale; `dontSetVisibleSize` unsupported); cleared by `Emulation.clearDeviceMetricsOverride` or person fitting to view. Layout viewport `w`/`h` in `pageInfo()` can differ under `mobile: true`.
-- `captureScreenshot()` / `Page.captureScreenshot` captures the viewport only in input coordinates (`captureBeyondViewport: true` and `fromSurface: false` are refused). If larger than the person's view, returns visible crop with `cropped: { page, visible }`. Over 432 KiB fails — use `format: "jpeg"` or `clip`. Desktop `Page.startScreencast` shares the viewer's JPEG stream (large frames may drop).
+- `captureScreenshot()` / `Page.captureScreenshot` captures the viewport only in input coordinates (`captureBeyondViewport: true` and `fromSurface: false` are refused). There is no full-page capture (it would resize a page the person may be watching): scroll and capture parts, or read the page as text. A `clip` uses document coordinates and must lie in what the page shows now. If larger than the person's view, returns visible crop with `cropped: { page, visible }`. Over 432 KiB fails — use `format: "jpeg"` or `clip`. Desktop `Page.startScreencast` shares the viewer's JPEG stream (large frames may drop).
 - Saved cards: see [cards](cards.md); `fillCard(cardRef, field)` supports `number`, `expiry`, `expiry-month`, `expiry-year`, `cvc`, `name`, `billing-postal-code`.
 
 ## iPhone pages
