@@ -137,3 +137,25 @@ test("a change only to the lint-ignored plugin example is format-checked and not
   assert.ok(p.commands.some((c) => c.includes("prettier") && c.includes(file)));
   assert.ok(!p.commands.some((c) => c.includes("oxlint")));
 });
+
+test("runs the unit tests CI selects for a change, keeping slow lanes to direct edits", () => {
+  const sources = new Map([
+    ["packages/a/package.json", '{"name":"a"}\n'],
+    ["packages/a/leaf.ts", "export const x = 1;\n"],
+    ["packages/a/consumer.test.ts", 'import { x } from "./leaf.js";\n'],
+    ["packages/a/slow.integration.test.ts", 'import { x } from "./leaf.js";\n'],
+    ["packages/b/other.test.ts", "export {};\n"],
+  ]);
+  const present = [...sources.keys()];
+  const repo = { tracked: present, read: (file) => sources.get(file), readBase: () => undefined };
+  const graph = [
+    { name: "a", dir: "packages/a", deps: [], coverage: ["tests", "integration"] },
+    { name: "b", dir: "packages/b", deps: [], coverage: ["tests"] },
+  ];
+  const plan = localPlan(["packages/a/leaf.ts"], graph, present, graph, "linux", repo);
+  assert.deepEqual(plan.tests, ["packages/a/consumer.test.ts"]);
+  assert.ok(plan.commands.some((c) => c.includes("vitest") && c.includes(plan.tests[0])));
+  assert.ok(!plan.commands.some((c) => c[0] === "test:integration"));
+  // Without the repository's contents, only directly edited tests run, as before.
+  assert.deepEqual(localPlan(["packages/a/leaf.ts"], graph, present, graph, "linux").tests, []);
+});

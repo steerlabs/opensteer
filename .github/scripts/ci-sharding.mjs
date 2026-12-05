@@ -8,6 +8,67 @@ export const integrationContention = {
   maxCompanionDuration: 30_000,
 };
 
+/**
+ * Integration files whose tight timing bounds starve beside three other busy workers on a
+ * 4-vCPU runner (#788, #789). Their shard starts them after its other files, as its workers
+ * drain. A run-last file's whole duration is its shard's tail, so each is a short slice
+ * split from its suite.
+ */
+export const integrationRunLast = [
+  "tests/browser-pool-direct-work-bounds.integration.test.ts",
+  "tests/connection-shown-sweep.integration.test.ts",
+];
+
+/** The order a shard starts its files in (scripts/ci-sequencer.ts): run-last files after the rest, slowest first. */
+export function shardOrder(files, durations, unknownDuration, runLast = []) {
+  const last = new Set(runLast);
+  const weight = (file) => durations[file] ?? unknownDuration;
+  return [...files].sort(
+    (a, b) =>
+      Number(last.has(a)) - Number(last.has(b)) ||
+      weight(b) - weight(a) ||
+      a.localeCompare(b, "en"),
+  );
+}
+
+/** A shard's predicted wall time: each of `workers` takes the next file in `shardOrder` when free. */
+export function shardWallMs(files, durations, workers, unknownDuration, runLast = []) {
+  const busy = Array(workers).fill(0);
+  for (const file of shardOrder(files, durations, unknownDuration, runLast)) {
+    const index = busy.indexOf(Math.min(...busy));
+    busy[index] += durations[file] ?? unknownDuration;
+  }
+  return Math.max(...busy);
+}
+
+/**
+ * How long `pnpm test:integration` lets Vitest run (scripts/test-integration.ts) before it stops
+ * the process group and names the files still running: the planned files' predicted wall time,
+ * half again in CI, where these durations were recorded, three times on a developer's machine,
+ * and two minutes for Vitest's startup, global setup and teardown.
+ * @param {{ shard?: { index: number, count: number }, ci?: boolean }} [options]
+ */
+export function integrationBudgetMs(files, durations, options = {}) {
+  const { shard, ci = false } = options;
+  const planned = shard
+    ? assignShards(
+        files,
+        durations,
+        shard.count,
+        unknownDuration.integration,
+        integrationContention,
+      )[shard.index - 1]
+    : files;
+  const predicted = shardWallMs(
+    planned,
+    durations,
+    4,
+    unknownDuration.integration,
+    integrationRunLast,
+  );
+  return Math.round(predicted * (ci ? 1.5 : 3)) + 120_000;
+}
+
 /** Longest-processing-time first; stable ties make independently computed shards agree. */
 export function assignShards(files, durations, count, unknownDuration, contention) {
   if (!Number.isInteger(count) || count < 1 || new Set(files).size !== files.length)

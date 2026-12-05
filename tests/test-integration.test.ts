@@ -1,15 +1,19 @@
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { runBounded } from "../scripts/command-runner.js";
+import { formatFailureSummary, localReproCommand } from "../scripts/ci-inventory-reporter.js";
+import { CommandTimeoutError, runBounded } from "../scripts/command-runner.js";
 import {
   integrationPrerequisites,
+  integrationSuiteBudgetMs,
   integrationTestArguments,
   runIntegrationTests,
   assertDockerBindSource,
 } from "../scripts/test-integration.js";
+import { integrationBudgetMs } from "../.github/scripts/ci-sharding.mjs";
 
 const ownedRoots: string[] = [];
 afterAll(() => Promise.all(ownedRoots.map((root) => rm(root, { recursive: true, force: true }))));
@@ -220,5 +224,106 @@ describe("integration-test launcher", () => {
       expect(script, `the launcher must build ${name}`).toBeDefined();
       expect(scripts[script!]).toMatch(/^tsup /u);
     }
+  });
+
+  it("bounds the integration suite by its planned files' recorded durations", () => {
+    const root = resolve(import.meta.dirname, "..");
+    const durations = (
+      JSON.parse(readFileSync(join(root, ".github/scripts/ci-durations.json"), "utf8")) as {
+        integration: Record<string, number>;
+      }
+    ).integration;
+    const file = "tests/browser-pool-direct-work-bounds.integration.test.ts";
+    // Three times the file's recorded time locally, plus two minutes.
+    expect(integrationSuiteBudgetMs({ vitestArguments: [`./${file}`] }, {}, root)).toBe(
+      3 * durations[file]! + 120_000,
+    );
+    // In CI, the shard `--shard` names out of every recorded file, half again.
+    expect(
+      integrationSuiteBudgetMs({ vitestArguments: ["--shard=2/6"] }, { CI: "true" }, root),
+    ).toBe(
+      integrationBudgetMs(Object.keys(durations), durations, {
+        shard: { index: 2, count: 6 },
+        ci: true,
+      }),
+    );
+    // A --config suite keeps its own per-test bounds; the soak runs for a day.
+    expect(integrationSuiteBudgetMs({ config: "vitest.soak.config.ts" }, {}, root)).toBe(
+      2_147_483_647,
+    );
+    expect(integrationSuiteBudgetMs({}, { OPENSTEER_INTEGRATION_TIMEOUT_MS: "42000" }, root)).toBe(
+      42_000,
+    );
+  });
+
+  it("names the files still running and how to rerun them when the suite passes its bound", async () => {
+    const work = await mkdtemp(join(tmpdir(), "opensteer-integration-bound-"));
+    ownedRoots.push(work);
+    const summaryPath = join(work, "summary.md");
+    const directory = join(work, "record");
+    await expect(
+      runIntegrationTests({
+        environment: {
+          OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL: "postgres://cp.example/test",
+          OPENSTEER_TEST_DATABASE_URL: "postgres://host.example/test",
+          OPENSTEER_INTEGRATION_TIMEOUT_MS: "5000",
+          GITHUB_STEP_SUMMARY: summaryPath,
+        },
+        packageManager: "/test/pnpm.cjs",
+        repositoryRoot: resolve(import.meta.dirname, ".."),
+        record: {
+          directory,
+          contract: {
+            identity: { sourceRevision: "a".repeat(40) },
+            suite: "integration",
+            recipe: ["pnpm test:integration"],
+            inputs: { "lock-order": "enforce" },
+          },
+          filtered: true,
+        },
+        runCommand: async (_command, _arguments, options) => {
+          expect(options?.timeoutMs).toBe(5_000);
+          await writeFile(
+            join(directory, "running.jsonl"),
+            [
+              { event: "start", file: "tests/finished.integration.test.ts", at: 1 },
+              { event: "start", file: "tests/hung.integration.test.ts", at: 2 },
+              { event: "end", file: "tests/finished.integration.test.ts", at: 3 },
+            ]
+              .map((entry) => JSON.stringify(entry))
+              .join("\n") + '\n{"event":"sta',
+          );
+          throw new CommandTimeoutError("vitest exceeded its deadline (5000 ms)");
+        },
+      }),
+    ).rejects.toThrow(/5 s bound.*Still running: tests\/hung\.integration\.test\.ts\./u);
+    const summary = await readFile(summaryPath, "utf8");
+    expect(summary).toContain(
+      "OPENSTEER_LOCK_ORDER_MODE=enforce pnpm test:integration -- tests/hung.integration.test.ts",
+    );
+    expect(summary).not.toContain("finished");
+  });
+
+  it("formats exact local repro commands for every CI test lane", () => {
+    expect(localReproCommand("tests", ["packages/a/foo.test.ts"])).toBe(
+      "pnpm exec vitest run packages/a/foo.test.ts",
+    );
+    expect(localReproCommand("integration", ["tests/a.integration.test.ts"])).toBe(
+      "OPENSTEER_LOCK_ORDER_MODE=enforce pnpm test:integration -- tests/a.integration.test.ts",
+    );
+    expect(localReproCommand("browser", ["tests/browser-repl.test.ts"])).toBe(
+      "pnpm test:browser tests/browser-repl.test.ts",
+    );
+    expect(localReproCommand("windows", ["tests/win.windows.test.ts"])).toBe(
+      "pnpm exec vitest run --config vitest.windows.config.ts tests/win.windows.test.ts",
+    );
+    const md = formatFailureSummary({
+      lane: "tests",
+      shard: 2,
+      total: 4,
+      failedFiles: ["b.test.ts", "a.test.ts", "a.test.ts"],
+    });
+    expect(md).toContain("### Failed tests files (shard 2/4)");
+    expect(md).toContain("pnpm exec vitest run a.test.ts b.test.ts");
   });
 });

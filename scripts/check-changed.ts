@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { lstatSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -34,7 +34,31 @@ export function changedPlan(base: string) {
     root,
     parseDiff(git("ls-files", "--cached", "--others", "--exclude-standard", "-z")),
   );
-  return localPlan(files, readGraph(root), present, readGraph(root, ancestor));
+  const repo = {
+    tracked: present,
+    read: (file: string) => {
+      try {
+        return readFileSync(resolve(root, file), "utf8");
+      } catch {
+        return undefined;
+      }
+    },
+    readBase: (file: string) => {
+      try {
+        return git("show", `${ancestor}:${file}`);
+      } catch {
+        return undefined;
+      }
+    },
+  };
+  return localPlan(
+    files,
+    readGraph(root),
+    present,
+    readGraph(root, ancestor),
+    process.platform,
+    repo,
+  );
 }
 const usage = `Usage: pnpm check:changed [--base REF] [--dry-run] [--integration-runner PATH] [--help]
 
