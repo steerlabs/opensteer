@@ -963,6 +963,55 @@ importers:
         specifier: 'catalog:'
         version: 4.1.12(@types/node@26.2.0)(esbuild@0.28.2)(happy-dom@21.0.4)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.11)(yaml@2.9.1)
 
+  apps/hosted-apps:
+    dependencies:
+      '@opensteer/control-plane-protocol':
+        specifier: workspace:*
+        version: link:../../packages/control-plane-protocol
+      '@opensteer/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@opensteer/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      fastify:
+        specifier: 'catalog:'
+        version: 5.12.6
+      jose:
+        specifier: 'catalog:'
+        version: 6.2.8
+      kysely:
+        specifier: 'catalog:'
+        version: 0.29.4
+      pg:
+        specifier: 'catalog:'
+        version: 8.23.0
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@opensteer/database':
+        specifier: workspace:*
+        version: link:../../packages/database
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.2.0
+      '@types/pg':
+        specifier: 'catalog:'
+        version: 8.21.0
+      tsup:
+        specifier: 'catalog:'
+        version: 8.5.1(jiti@2.7.0)(postcss@8.5.26)(tsx@4.23.11)(typescript@7.0.2)(yaml@2.9.1)
+      tsx:
+        specifier: 'catalog:'
+        version: 4.23.11
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.12(@types/node@26.2.0)(esbuild@0.28.2)(happy-dom@21.0.4)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.11)(yaml@2.9.1)
+
   apps/marketing:
     dependencies:
       '@fontsource-variable/fraunces':

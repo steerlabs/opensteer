@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto";
+import { sql, type Kysely } from "kysely";
 import { expect, it } from "vitest";
 import { AppStore } from "./app-store.js";
+import { appUnifiedHostedPublishingMigrationName } from "./app-unified-hosted-migration.js";
 import { createDatabase } from "./connection.js";
+import { migrateToLatest, migrationProvider } from "./migrations.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
-import { admitAppVisitor } from "./resource-access.js";
-import type { Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { cloneTestDatabase } from "./test-database.test-support.js";
 
-/** A Home with one publisher and the store's sharing, for one test; dropped after. */
+/** A Home with one publisher and the store's unified cloud sharing, for one test; dropped after. */
 async function sharing(test: (fixture: Awaited<ReturnType<typeof setUp>>) => Promise<void>) {
   const clone = await cloneTestDatabase("host");
   const seed = createDatabase<DatabaseSchema>({ connectionString: clone.url });
@@ -29,6 +30,7 @@ async function sharing(test: (fixture: Awaited<ReturnType<typeof setUp>>) => Pro
     await clone.drop();
   }
 }
+
 async function setUp(seed: Kysely<DatabaseSchema>, database: Kysely<DatabaseSchema>) {
   const p = await seedPrivatePublisher(seed);
   const store = new AppStore(database);
@@ -48,12 +50,35 @@ async function setUp(seed: Kysely<DatabaseSchema>, database: Kysely<DatabaseSche
         html: { sha256: "a".repeat(64), sizeBytes: 10 },
       })
     ).appId;
-  const grant = (appId: string, key: string, expiresAt: Date | null = null) =>
+  const markHosted = async (appId: string, kind: "static" | "server" = "static") => {
+    await store.upsertHostedDeployment(p.userId, appId as never, {
+      deploymentId: `had_${randomUUID()}` as never,
+      url: `https://app${appId.slice(-8)}.opensteerapp.test`,
+      kind,
+      status: "live",
+      live: { sourceVersion: 1, deployedAt: new Date() },
+      operation: null,
+      failure: null,
+      persistentData: false,
+      envKeys: [],
+      unsharedAt: null,
+      cleanupAt: null,
+      archivedAt: null,
+      updatedAt: new Date(),
+    });
+  };
+  const grant = (
+    appId: string,
+    key: string,
+    expiresAt: Date | null = null,
+    externalLink: string | null = `https://app.opensteerapp.test/?opensteer-share=${key}`,
+  ) =>
     store.grantAccess({
       ownerId: p.userId,
       appId,
       kind: "link",
       expiresAt,
+      externalLink,
       identity: {
         requestedBy: p.userId,
         idempotencyKey: key,
@@ -62,78 +87,93 @@ async function setUp(seed: Kysely<DatabaseSchema>, database: Kysely<DatabaseSche
         authoritySource: { kind: "user-session", userId: p.userId },
       },
     });
-  const used = async (id: string) =>
-    (
-      await database
-        .selectFrom("appAccess")
-        .select("lastUsedAt")
-        .where("id", "=", id)
-        .executeTakeFirstOrThrow()
-    ).lastUsedAt;
-  const decided = {
-    ownerId: p.userId,
-    version: { version: 1, sha256: "a".repeat(64), sizeBytes: 10 },
-  };
-  return { p, store, scope, page, grant, used, decided, database };
+  return { p, store, scope, page, markHosted, grant, database };
 }
 
-it("opens an app to an entry of its access list only while every term of the one decision holds", () =>
-  sharing(async ({ p, store, page, grant, used, decided, database }) => {
+it("keeps hosted releases and cloud links when retiring local Home links at upgrade", async () => {
+  const clone = await cloneTestDatabase("host");
+  const database = createDatabase<DatabaseSchema>({ connectionString: clone.url });
+  try {
+    await sql`drop schema public cascade; create schema public`.execute(database);
+    await migrateToLatest(database, {
+      async getMigrations() {
+        const migrations = await migrationProvider().getMigrations();
+        return Object.fromEntries(
+          Object.entries(migrations).filter(
+            ([name]) => name < appUnifiedHostedPublishingMigrationName,
+          ),
+        );
+      },
+    });
+
+    const owner = await seedPrivatePublisher(database);
+    const appId = `app_${randomUUID()}`;
+    const hostedId = `had_${randomUUID()}`;
+    const localId = randomUUID();
+    const cloudId = randomUUID();
+    const origin = "https://appnotes.opensteerapp.test";
+    const cloudLink = `${origin}/?opensteer-share=fixture`;
+    await sql`insert into apps (id, owner_id, computer_id, thread_id, run_id, name, latest_version)
+      values (${appId}, ${owner.userId}, ${owner.runnerId}, ${owner.threadId}, ${owner.runId}, 'Notes', 3)`.execute(
+      database,
+    );
+    await sql`insert into app_hosted_deployments
+      (app_id, deployment_id, url, persistent_data, live_version, deployed_at)
+      values (${appId}, ${hostedId}, ${origin}, true, 2, now())`.execute(database);
+    await sql`insert into app_access (id, app_id, kind, granted_by, created_at, external_link)
+      values (${localId}::uuid, ${appId}, 'link', '{}', now(), null),
+             (${cloudId}::uuid, ${appId}, 'link', '{}', now(), ${cloudLink})`.execute(database);
+
+    await migrateToLatest(database);
+
+    expect(
+      await database.selectFrom("appHostedDeployments").selectAll().executeTakeFirst(),
+    ).toMatchObject({
+      deploymentId: hostedId,
+      url: origin,
+      kind: "server",
+      status: "live",
+      liveVersion: 2,
+      persistentData: true,
+    });
+    const entries = await database.selectFrom("appAccess").selectAll().execute();
+    expect(entries.find(({ id }) => id === localId)).toMatchObject({ revokedAt: expect.any(Date) });
+    expect(entries.find(({ id }) => id === cloudId)).toMatchObject({
+      revokedAt: null,
+      externalLink: cloudLink,
+    });
+  } finally {
+    await database.destroy();
+    await clone.drop();
+  }
+});
+
+it("requires cloud publication before granting share links, respects expiry, and reports shared in list", () =>
+  sharing(async ({ p, store, page, markHosted, grant }) => {
     const appId = await page("first");
     const other = await page("other");
-    const { accessId } = await grant(appId, "grant-1");
 
-    // A live entry of a page app opens it as its owner's, at the page version decided: from a
-    // link (recording its use) and from a cookie (recording nothing).
-    expect(await admitAppVisitor(database, { appId, accessId, use: true })).toEqual(decided);
-    const firstUse = await used(accessId);
-    expect(firstUse).toBeInstanceOf(Date);
-    expect(await admitAppVisitor(database, { appId, accessId })).toEqual(decided);
-    expect(await used(accessId)).toEqual(firstUse);
+    // Before cloud publishing, both missing externalLink and missing appHostedDeployments are refused.
+    await expect(grant(appId, "grant-unhosted")).rejects.toMatchObject({
+      reason: "app-share-not-published",
+    });
+    await markHosted(appId, "static");
+    await expect(grant(appId, "grant-no-link", null, null)).rejects.toMatchObject({
+      reason: "app-share-not-published",
+    });
 
-    // Each reason for no, by itself.
-    // Not this app's entry, or no entry at all.
-    expect(await admitAppVisitor(database, { appId: other, accessId })).toBeNull();
-    expect(await admitAppVisitor(database, { appId, accessId: randomUUID() })).toBeNull();
-    expect(await admitAppVisitor(database, { appId, accessId: "not-an-id" })).toBeNull();
-    // A second entry neither ends nor changes the first: each is its own row.
+    const first = await grant(appId, "grant-1");
     const second = await grant(appId, "grant-2");
-    expect(await admitAppVisitor(database, { appId, accessId })).toEqual(decided);
-    expect(await admitAppVisitor(database, { appId, accessId: second.accessId })).toEqual(decided);
-
-    // Expiry, at the boundary: open before it, closed at it and after.
     const expiresAt = new Date(Date.now() + 60_000);
     const expiring = await grant(appId, "grant-expiring", expiresAt);
-    const at = (ms: number) => new Date(expiresAt.getTime() + ms);
-    expect(
-      await admitAppVisitor(database, { appId, accessId: expiring.accessId, at: at(-1) }),
-    ).toEqual(decided);
-    expect(
-      await admitAppVisitor(database, { appId, accessId: expiring.accessId, at: at(0) }),
-    ).toBeNull();
-    expect(
-      await admitAppVisitor(database, { appId, accessId: expiring.accessId, at: at(1) }),
-    ).toBeNull();
-    // An expired link's redemption records no use.
-    await admitAppVisitor(database, { appId, accessId: expiring.accessId, use: true, at: at(0) });
-    expect(await used(expiring.accessId)).toBeNull();
 
-    // Its owner disabled: closed, and no use recorded (the review's probe admitted it here).
-    await database
-      .updateTable("users")
-      .set({ disabledAt: new Date() })
-      .where("id", "=", p.userId)
-      .execute();
-    expect(
-      await admitAppVisitor(database, { appId, accessId: second.accessId, use: true }),
-    ).toBeNull();
-    expect(await used(second.accessId)).toBeNull();
-    await database
-      .updateTable("users")
-      .set({ disabledAt: null })
-      .where("id", "=", p.userId)
-      .execute();
-    expect(await admitAppVisitor(database, { appId, accessId: second.accessId })).toEqual(decided);
+    // At current time all 3 links are live; at/after expiresAt only 2 remain live.
+    expect((await store.access(p.userId, [appId])).map((row) => row.id).sort()).toEqual(
+      [first.accessId, second.accessId, expiring.accessId].sort(),
+    );
+    expect((await store.access(p.userId, [appId], expiresAt)).map((row) => row.id).sort()).toEqual(
+      [first.accessId, second.accessId].sort(),
+    );
 
     // The list says which apps are shared, in the statement that reads them.
     const listed = async () =>
@@ -141,14 +181,17 @@ it("opens an app to an entry of its access list only while every term of the one
     expect(await listed()).toEqual({ [appId]: true, [other]: false });
   }));
 
-it("ends entries one by one or all at once, makes an app private when a server is published, and goes with its app", () =>
-  sharing(async ({ p, store, scope, page, grant, decided, database }) => {
+it("ends entries one by one or all at once, preserves cloud links across local republish, and removes with the app", () =>
+  sharing(async ({ p, store, scope, page, markHosted, grant, database }) => {
     const appId = await page("first");
     const other = await page("other");
+    await markHosted(appId, "static");
+    await markHosted(other, "static");
+
     const { accessId } = await grant(appId, "grant-1");
     const second = await grant(appId, "grant-2");
     const expiring = await grant(appId, "grant-expiring", new Date(Date.now() + 60_000));
-    // Revoked: one entry ends only that entry; every entry makes the app private.
+
     const owner = { kind: "user-session", userId: p.userId };
     const revoke = (key: string, entry?: string) =>
       store.revokeAccess({
@@ -164,21 +207,18 @@ it("ends entries one by one or all at once, makes an app private when a server i
         },
       });
     expect(await revoke("revoke-1", second.accessId)).toEqual({ revoked: [second.accessId] });
-    expect(await admitAppVisitor(database, { appId, accessId: second.accessId })).toBeNull();
-    expect(await admitAppVisitor(database, { appId, accessId })).toEqual(decided);
     // A repeat of the same key answers what the first did and changes nothing.
     expect(await revoke("revoke-1", second.accessId)).toEqual({ revoked: [second.accessId] });
     expect(await revoke("revoke-all")).toEqual({
       revoked: [accessId, expiring.accessId].sort(),
     });
-    expect(await admitAppVisitor(database, { appId, accessId })).toBeNull();
     expect(await store.access(p.userId, [appId])).toEqual([]);
     expect(
       Object.fromEntries((await store.list(p.userId)).map((app) => [app.id, app.shared])),
     ).toEqual({ [appId]: false, [other]: false });
 
-    // A shared page republished as a server: its publish makes it private, as "make private"
-    // does, so nothing is shared again if it becomes a page later.
+    // Local edits (even switching between static and server locally) never silently break the
+    // existing cloud-shared links; removing the app deletes them together.
     const later = await grant(appId, "grant-later");
     const kept = await grant(other, "grant-other");
     const server = await store.prepareServer({
@@ -194,29 +234,15 @@ it("ends entries one by one or all at once, makes an app private when a server i
       server: { folder: { ...p.agentHome, path: `${p.agentHome.path}/app` }, command: "node s" },
       serverGeneration: server.generation,
     });
-    expect(published.revokedAccess).toEqual([later.accessId]);
-    expect(await admitAppVisitor(database, { appId, accessId: later.accessId })).toBeNull();
-    // And a server app takes no new entry.
-    await expect(grant(appId, "grant-server")).rejects.toMatchObject({
-      reason: "app-share-server",
-    });
-    // A page again: still private. The other app's entry was never touched.
-    await page("page-again", appId);
-    expect(await admitAppVisitor(database, { appId, accessId: later.accessId })).toBeNull();
-    expect(await store.access(p.userId, [appId])).toEqual([]);
-    expect(
-      await admitAppVisitor(database, { appId: other, accessId: kept.accessId }),
-    ).not.toBeNull();
+    expect(published.revokedAccess).toEqual([]);
+    expect((await store.access(p.userId, [appId])).map((row) => row.id)).toEqual([later.accessId]);
+    expect((await store.access(p.userId, [other])).map((row) => row.id)).toEqual([kept.accessId]);
 
-    // A page again, shared again: being deleted closes it, and the list goes with its app.
-    const last = await grant(appId, "grant-last");
-    expect(await admitAppVisitor(database, { appId, accessId: last.accessId })).not.toBeNull();
     await database
       .updateTable("apps")
       .set({ deleting: true })
       .where("id", "=", appId as never)
       .execute();
-    expect(await admitAppVisitor(database, { appId, accessId: last.accessId })).toBeNull();
     await store.remove(appId as never, async () => []);
     expect(
       await database
@@ -245,12 +271,29 @@ it("records who granted an entry as the command ledger records a sender, and sho
       publishKey: "first",
       html: { sha256: "a".repeat(64), sizeBytes: 10 },
     });
+    await store.upsertHostedDeployment(p.userId, appId, {
+      deploymentId: `had_${randomUUID()}` as never,
+      url: "https://appnotes.opensteerapp.test",
+      kind: "static",
+      status: "live",
+      live: { sourceVersion: 1, deployedAt: new Date() },
+      operation: null,
+      failure: null,
+      persistentData: false,
+      envKeys: [],
+      unsharedAt: null,
+      cleanupAt: null,
+      archivedAt: null,
+      updatedAt: new Date(),
+    });
     const agent = { kind: "mcp", callerKind: "run", callerKey: `run:${p.runId}` };
+    const externalLink = "https://appnotes.opensteerapp.test/?opensteer-share=secret_token";
     const granted = await store.grantAccess({
       ownerId: p.userId,
       appId,
       kind: "link",
       expiresAt: null,
+      externalLink,
       identity: {
         requestedBy: p.userId,
         idempotencyKey: "agent-grant",
@@ -266,6 +309,7 @@ it("records who granted an entry as the command ledger records a sender, and sho
         appId,
         kind: "link",
         expiresAt: null,
+        externalLink,
         identity: {
           requestedBy: p.userId,
           idempotencyKey: "agent-grant",
@@ -282,6 +326,7 @@ it("records who granted an entry as the command ledger records a sender, and sho
       appId,
       kind: "link",
       grantedBy: agent,
+      externalLink,
       expiresAt: null,
       lastUsedAt: null,
     });
@@ -300,6 +345,7 @@ it("records who granted an entry as the command ledger records a sender, and sho
         appId,
         kind: "link",
         expiresAt: null,
+        externalLink,
         identity: {
           requestedBy: p.userId,
           idempotencyKey: "stranger",

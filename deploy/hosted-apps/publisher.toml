@@ -1,0 +1,22 @@
+app = "opensteer-apps-publisher"
+primary_region = "iad"
+
+[env]
+  NODE_ENV = "production"
+  HOSTED_APPS_ROLE = "publisher"
+  HOSTED_APPS_DOMAIN = "opensteerapp.com"
+  HOSTED_APPS_PUBLISH_HOST = "publish.opensteerapp.com"
+  HOSTED_APPS_FLY_EDGE_NETWORK = "opensteer-edge"
+  HOSTED_APPS_BUILDKIT_HOST = "tcp://opensteer-apps-buildkit.flycast:1234"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_start_machines = true
+  auto_stop_machines = "off"
+
+[[http_service.checks]]
+  method = "GET"
+  path = "/healthz"
+  interval = "15s"
+  timeout = "2s"

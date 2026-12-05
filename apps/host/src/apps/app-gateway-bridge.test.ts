@@ -12,7 +12,6 @@ import {
 } from "@opensteer/shared/appSdk";
 import { closeHttpServerNow } from "@opensteer/shared/httpServer";
 import { AppGateway } from "./app-gateway.js";
-import { appShareLinks } from "./app-share.js";
 import { testHostApiContext } from "../server/test-host-api-context.js";
 
 const appId = "app_11111111-1111-4111-8111-111111111111" as AppId;
@@ -71,9 +70,6 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
     : "http://localhost:1234";
   const hostHeader = suffix ? `${key}.${suffix}` : authority;
   const expectedOrigin = suffix ? `https://${key}.${suffix}` : origin;
-  const accessId = crypto.randomUUID();
-  const shareUrl = suffix ? appShareLinks(signingKey, suffix).link(appId, accessId) : null;
-  const shareToken = shareUrl ? new URL(shareUrl).searchParams.get(appOriginShareParameter) : null;
 
   const gateway = new AppGateway({
     apps: {
@@ -93,21 +89,6 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
         };
       }),
     },
-    ...(suffix
-      ? {
-          visitors: {
-            admitVisitor: vi.fn(async () => ({
-              ownerId: session.user.id,
-              version: { version: 1, sha256: "a".repeat(64), sizeBytes: 10 },
-            })),
-            visitorResponse: vi.fn(async () => ({
-              status: 200,
-              headers: { "content-type": "text/html; charset=utf-8" },
-              body: Readable.from(["<!doctype html><h1>shared</h1>"]),
-            })),
-          },
-        }
-      : {}),
     bridge: {
       info: bridgeInfo as never,
       rpc: bridgeRpc,
@@ -162,7 +143,6 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
     ownerCookie,
     bridgeToken,
     mintedTokens,
-    shareToken,
     upstreamCalls,
     bridgeInfo,
     bridgeRpc,
@@ -410,30 +390,15 @@ describe("AppGateway bridge & Service Worker security", () => {
     }
   });
 
-  it("hides /__opensteer/* completely (404) from share-link visitors", async () => {
+  it("keeps the Home gateway strictly owner-only and refuses unauthenticated share-link attempts (403)", async () => {
     const f = await createBridgeGatewayFixture({ networked: true });
     try {
       const shareEntry = await f.app.inject({
         method: "GET",
-        url: `/?${appOriginShareParameter}=${f.shareToken}`,
+        url: `/?${appOriginShareParameter}=fake-share-token`,
         headers: { host: f.hostHeader },
       });
-      expect(shareEntry.statusCode).toBe(303);
-      const visitorCookie = cookieOf(shareEntry);
-
-      for (const path of ["/__opensteer/sdk.js", "/__opensteer/api/info"]) {
-        const res = await f.app.inject({
-          method: "GET",
-          url: path,
-          headers: {
-            host: f.hostHeader,
-            cookie: visitorCookie,
-            "sec-fetch-site": "same-origin",
-            "sec-fetch-dest": "empty",
-          },
-        });
-        expect(res.statusCode).toBe(404);
-      }
+      expect(shareEntry.statusCode).toBe(403);
       expect(f.bridgeInfo).not.toHaveBeenCalled();
     } finally {
       await f.close();

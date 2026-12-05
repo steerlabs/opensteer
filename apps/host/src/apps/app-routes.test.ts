@@ -20,7 +20,7 @@ it("reads apps only as the signed-in person", async () => {
   await handlers["apps.get"]({ appId }, context);
   await handlers["apps.list"]({ query: "notes" }, context);
   await handlers["apps.view"]({ appId, theme: "dark" }, context);
-  expect(read).toHaveBeenCalledWith(userId, appId);
+  expect(read).toHaveBeenCalledWith(userId, appId, { refreshCloud: true });
   expect(list).toHaveBeenCalledWith({ kind: "person", ownerId: userId }, "notes");
   expect(view).toHaveBeenCalledWith(userId, appId, "dark");
   await expect(

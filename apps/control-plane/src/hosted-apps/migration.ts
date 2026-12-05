@@ -127,3 +127,22 @@ export const hostedAppOperationsMigration: Migration = {
     `.execute(database);
   },
 };
+
+/**
+ * Hosted apps moved out of the GKE Account pod into the standalone `apps/hosted-apps`
+ * service (Fly.io + R2 + its own Postgres). Drops the retired Account-side tables cleanly.
+ */
+export const dropHostedAppsMigration: Migration = {
+  async up(database) {
+    await sql`
+      do $$
+      begin
+        if exists (select 1 from public.hosted_apps as app where to_jsonb(app)->>'publishing_migrated_at' is null) then
+          raise exception 'Hosted apps must be migrated to the publishing service before dropping the Account tables';
+        end if;
+      end $$;
+      drop table if exists public.hosted_app_access;
+      drop table if exists public.hosted_apps;
+    `.execute(database);
+  },
+};

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -541,21 +542,8 @@ func TestOpenSSHSFTPRootListsOnlyShareBranches(t *testing.T) {
 		"/" + strings.SplitN(strings.TrimPrefix(shared, "/"), "/", 2)[0]:          {},
 		"/" + strings.SplitN(strings.TrimPrefix(account.HomeDir, "/"), "/", 2)[0]: {},
 	}
-	listed := map[string]struct{}{}
-	for _, line := range strings.Split(string(output), "\n") {
-		entry := strings.TrimSpace(line)
-		if entry == "" || strings.HasPrefix(entry, "sftp>") {
-			continue
-		}
-		listed[entry] = struct{}{}
-	}
-	if len(listed) != len(expected) {
+	if listed := sftpListingEntries(output); !maps.Equal(listed, expected) {
 		t.Fatalf("root listing = %v, want %v\n%s", listed, expected, output)
-	}
-	for name := range expected {
-		if _, ok := listed[name]; !ok {
-			t.Fatalf("root listing = %v, want %v\n%s", listed, expected, output)
-		}
 	}
 }
 
@@ -620,9 +608,14 @@ func TestOpenSSHSFTPShareBoundaryRules(t *testing.T) {
 	assertSFTPFailure(t, readOnly, fmt.Sprintf("put %q %q\n", filepath.ToSlash(upload), filepath.ToSlash(filepath.Join(first, "write.txt"))), "read-only")
 
 	ancestor := filepath.ToSlash(filepath.Dir(first))
-	output, err = fixture.sftpBatch(fmt.Sprintf("ls %q\n", ancestor)).CombinedOutput()
-	if err != nil || !strings.Contains(string(output), filepath.Base(first)) || strings.Contains(string(output), filepath.Base(prefixSibling)) {
-		t.Fatalf("synthetic ancestor leaked or omitted branches: %v\n%s", err, output)
+	output, err = fixture.sftpBatch(fmt.Sprintf("ls -1 %q\n", ancestor)).CombinedOutput()
+	expected := map[string]struct{}{
+		filepath.ToSlash(first):                 {},
+		filepath.ToSlash(second):                {},
+		filepath.ToSlash(filepath.Dir(missing)): {},
+	}
+	if listed := sftpListingEntries(output); err != nil || !maps.Equal(listed, expected) {
+		t.Fatalf("ancestor listing = %v, want %v: %v\n%s", listed, expected, err, output)
 	}
 
 	symlinkTarget := t.TempDir()
@@ -639,6 +632,18 @@ func TestOpenSSHSFTPShareBoundaryRules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("symlinked share root failed: %v\n%s", err, output)
 	}
+}
+
+// The -1 form prints one path per line after the echoed batch command.
+func sftpListingEntries(output []byte) map[string]struct{} {
+	listed := map[string]struct{}{}
+	for _, line := range strings.Split(string(output), "\n") {
+		entry := strings.TrimSpace(line)
+		if entry != "" && !strings.HasPrefix(entry, "sftp>") {
+			listed[entry] = struct{}{}
+		}
+	}
+	return listed
 }
 
 func TestShellSFTPRefusesSpecialFilesAndDirectorySizeWithoutBlocking(t *testing.T) {

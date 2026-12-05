@@ -91,6 +91,7 @@ const adoptionResultLifetimeMilliseconds = 24 * 60 * 60 * 1_000;
 
 export interface HostAuthority {
   readonly deploymentId: DeploymentId;
+  readonly ownerAccountId?: ControlPlaneAccountId;
   readonly credentialHash: string;
   readonly hostInstanceId: ReturnType<typeof HostInstanceIdSchema.parse>;
 }
@@ -1065,6 +1066,24 @@ export class ControlPlaneStore {
     return hostAuthorityFromCredentialRow(row);
   }
 
+  async authenticateHostPublishCredential(
+    authorization: string | undefined,
+  ): Promise<HostAuthority> {
+    const authority = await this.authenticateHostCredential(authorization);
+    if (!authority.ownerAccountId)
+      throw new ControlPlaneError("unauthorized", "An Opensteer Account is required");
+    const account = await this.#database
+      .selectFrom("users")
+      .select("id")
+      .where("id", "=", authority.ownerAccountId)
+      .where((eb) =>
+        eb.or([eb("deletionFencedUntil", "is", null), eb("deletionFencedUntil", "<=", new Date())]),
+      )
+      .executeTakeFirst();
+    if (!account) throw new ControlPlaneError("unauthorized", "Account publishing is unavailable");
+    return authority;
+  }
+
   async #hostCredentialRow(authorization: string | undefined) {
     if (!authorization?.startsWith("Bearer osc_")) {
       throw new ControlPlaneError("unauthorized", "A Host credential is required");
@@ -1078,6 +1097,7 @@ export class ControlPlaneStore {
       .innerJoin("deployments", "deployments.id", "deploymentCredentials.deploymentId")
       .select([
         "deployments.id as deploymentId",
+        "deployments.ownerAccountId as ownerAccountId",
         "deployments.activeHostInstanceId as hostInstanceId",
         "deployments.accountLink as accountLink",
         "deployments.canonicalOrigin as canonicalOrigin",
@@ -1670,11 +1690,13 @@ export class ControlPlaneStore {
 function hostAuthorityFromCredentialRow(row: {
   readonly credentialHash: string;
   readonly deploymentId: string;
+  readonly ownerAccountId: string;
   readonly hostInstanceId: string;
 }): HostAuthority {
   return {
     credentialHash: row.credentialHash,
     deploymentId: DeploymentIdSchema.parse(row.deploymentId),
+    ownerAccountId: ControlPlaneAccountIdSchema.parse(row.ownerAccountId),
     hostInstanceId: HostInstanceIdSchema.parse(row.hostInstanceId),
   };
 }
