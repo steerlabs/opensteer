@@ -8005,7 +8005,16 @@ integration.sequential("Computer use for a connected agent, through its session"
               ...(route ? { route } : {}),
             }),
             sendDisplay: async () => true,
-            resolveDisplay: async () => ({ kind: "mac-window", bindingId: randomUUID() }),
+          },
+          nativeCaptures: {
+            resolve: async ({ runnerId }) => ({
+              targetKey: "watched-window",
+              runnerId,
+              fence: { ...mac.stream.fence, module: "integrations" },
+              target: { kind: "mac-window", bindingId: randomUUID() },
+            }),
+            capture: () => null,
+            subscribe: () => () => undefined,
           },
           computerUse: s.world.computerUse,
           computerViews: s.world.computerViews,

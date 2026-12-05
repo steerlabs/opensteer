@@ -2000,10 +2000,10 @@ describe("display sessions on an Android phone", () => {
           endDisplaySource: () => undefined,
         },
         computerApps: {
-          resolveDisplay: vi.fn(),
           displayStream,
           sendDisplay: vi.fn(async () => false),
         },
+        nativeCaptures: { resolve: vi.fn(), capture: () => null, subscribe: () => () => undefined },
         authenticator: { issueDisplayDataTicket: vi.fn(), verifyDisplayDataTicket: vi.fn() },
       });
       try {
