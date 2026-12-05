@@ -421,6 +421,8 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
         DesktopCloudComputerActInputSchema.parse(input),
       ),
     ),
+  openStandardUi: (path?: string) =>
+    invoke<void>(desktopBridgeChannels.openStandardUi, path === undefined ? {} : { path }),
   webLinkDelivery: async (input: import("@opensteer/protocol/desktop").DesktopWebLinkDelivery) => {
     const result = await invoke(
       desktopBridgeChannels.webLinkDelivery,

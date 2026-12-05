@@ -171,4 +171,5 @@ export const desktopBridgeChannels = {
   setUpDevice: "opensteer.desktop.device.set-up",
   unlinkPersonal: "opensteer.desktop.access.unlink-personal",
   usbDeviceChoice: "opensteer.desktop.usb.device-choice",
+  openStandardUi: "opensteer.desktop.ui.open-standard",
 } as const;
