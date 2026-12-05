@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createId } from "@opensteer/core";
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -265,6 +266,24 @@ describe("NativeMediaProvider", () => {
     f.disconnect();
     f.provider.onProducerFailure(stream, "sharing-stopped");
     expect(f.endDisplaySource).not.toHaveBeenCalled();
+  });
+
+  it("refuses an excess owner source without disturbing the live capture", async () => {
+    const f = setup();
+    const tab = f.makeTab(windowId());
+    f.current(tab.windowId);
+    const first = await f.authorize(f.owner);
+    if (!first.allowed) throw new Error("Missing owner view authorization");
+    await f.attach(first, 1);
+    for (let index = 1; index < 8; index++) {
+      const source = { kind: "owner-view", viewId: `cvw_${randomUUID()}`, generation: 1 } as const;
+      await f.attach(await f.authorize(source), 1, { start: false });
+    }
+    const extra = { kind: "owner-view", viewId: `cvw_${randomUUID()}`, generation: 1 } as const;
+    const rejected = await f.attach(await f.authorize(extra), 1, { start: false });
+    expect(rejected.close).toHaveBeenCalledExactlyOnceWith("capacity", 1013);
+    expect(f.endDisplaySource).toHaveBeenCalledExactlyOnceWith(extra, f.computerId, "capacity");
+    expect(f.provider.capture(first.targetKey)?.sources).toHaveLength(8);
   });
 
   it("releases a capture reported stopped before Home requested its stop", async () => {

@@ -446,6 +446,12 @@ export class NativeMediaProvider
     const sources = this.#sources([...group.members, member].map(({ witness }) => witness));
     if (!DisplayDemandSchema.safeParse(sources).success) {
       request.close("capacity", mediaCloseCodes.tryAgain);
+      if (witness.source.kind === "owner-view")
+        this.#options.computerViews.endDisplaySource(
+          witness.source,
+          witness.window.runnerId,
+          "capacity",
+        );
       return;
     }
     group.members.add(member);
