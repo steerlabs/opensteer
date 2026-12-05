@@ -9,7 +9,6 @@ const exec = promisify(execFile);
 const exclusions = {
   ".github/scripts/ci-access-trace.mjs": "Node preload for recording native CI file accesses",
   ".github/scripts/run-as-standard-user.ps1": "Windows CI task scheduler adapter",
-  "scripts/bench-mobile-network-settings.ts": "Requires migration from createSettingsRead",
   "scripts/verify-home-deployment.mjs": "Requires migration off the retired browser frame protocol",
 };
 
