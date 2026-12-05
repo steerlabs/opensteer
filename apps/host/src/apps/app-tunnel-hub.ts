@@ -59,11 +59,16 @@ interface Ticket {
 
 export class AppTunnelHub {
   readonly #runners: AppRunners;
+  readonly #packageSource: (spec: AppRuntimeSpec) => AppRuntimeSpec["packageSource"];
   readonly #tickets = new Map<string, Ticket>();
   readonly #streams = new Map<string, Set<Duplex>>();
   readonly #counts = new Map<string, number>();
-  constructor(runners: AppRunners) {
+  constructor(
+    runners: AppRunners,
+    packageSource: (spec: AppRuntimeSpec) => AppRuntimeSpec["packageSource"] = () => undefined,
+  ) {
     this.#runners = runners;
+    this.#packageSource = packageSource;
   }
 
   connection(computerId: RunnerId): AppRunnerConnection | undefined {
@@ -77,13 +82,13 @@ export class AppTunnelHub {
   ): Promise<number> {
     const result = check(
       await this.#runners.requestApp(
-        spec.folder.computerId,
+        spec.targetRunnerId ?? spec.folder.computerId,
         connection.connectionId,
-        { type: "host.app.start", requestId: randomUUID(), spec },
+        { type: "host.app.start", requestId: randomUUID(), spec: this.#withPackageSource(spec) },
         AbortSignal.any([signal, connection.signal]),
       ),
     );
-    if (result.port !== spec.port) throw new AppTunnelError("App server answered on another port");
+    if (result.port !== spec.port) throw new Error("App server answered on another port");
     return spec.port;
   }
 
@@ -112,9 +117,22 @@ export class AppTunnelHub {
     return this.#runners.syncApps(
       computerId,
       connection.connectionId,
-      { type: "host.apps.sync", requestId: randomUUID(), apps },
+      {
+        type: "host.apps.sync",
+        requestId: randomUUID(),
+        apps: apps.map((app) =>
+          app.desiredState === "running"
+            ? { ...app, spec: this.#withPackageSource(app.spec) }
+            : app,
+        ),
+      },
       AbortSignal.any([AbortSignal.timeout(60_000), connection.signal]),
     );
+  }
+
+  #withPackageSource(spec: AppRuntimeSpec): AppRuntimeSpec {
+    const packageSource = this.#packageSource(spec);
+    return packageSource ? { ...spec, packageSource } : spec;
   }
 
   /** Ends every open tunnel to this app; Stop and Delete withdraw them at once. */
@@ -140,7 +158,7 @@ export class AppTunnelHub {
   ): Promise<{ stream: Duplex; port: number }> {
     const count = this.#counts.get(spec.appId) ?? 0;
     if (count >= 64) throw new AppTunnelError("Too many requests to this app");
-    const computerId = spec.folder.computerId;
+    const computerId = spec.targetRunnerId ?? spec.folder.computerId;
     const connection = this.#runners.appConnection(computerId);
     if (!connection) throw new AppTunnelError("The app's computer is not connected");
     this.#counts.set(spec.appId, count + 1);

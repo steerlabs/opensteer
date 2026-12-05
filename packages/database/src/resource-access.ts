@@ -35,11 +35,13 @@ import {
   type AgentGrantTarget,
   type DeviceId,
   type ResourceAccessLevel,
+  type RunnerId,
   type RunId,
   type ThreadAccessMode,
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
+import { deviceAccess } from "@opensteer/protocol";
 import {
   commandFace,
   commandFaceStep,
@@ -137,6 +139,13 @@ export function grantCoverage(
       from jsonb_array_elements(case when ${grant}->>'scope' = 'selected'
         then ${grant}->'resources' else '[]'::jsonb end) r
       where r->>'kind' in ('device', 'device-apps', 'guest-browser')
+    ), named_server_aliases as (
+      select mapping.legacy_id, named.entry->>'access' as access
+      from jsonb_array_elements(case when ${grant}->>'scope' = 'selected'
+        then ${grant}->'resources' else '[]'::jsonb end) named(entry)
+      join plugin_registry_ids mapping on mapping.kind = 'local-server'
+        and mapping.plugin_id = named.entry->'target'->>'pluginId'
+      where named.entry->>'kind' = 'plugin' and named.entry->'target'->>'kind' = 'installed'
     ), live as (
       select covering.kind, devices.id, devices.kind as device_kind
       from covering join devices on devices.id = covering.device_id
@@ -164,9 +173,15 @@ export function grantCoverage(
           and profiles.purpose = 'person'
         union all
         select jsonb_build_object('kind', 'plugin', 'access', 'read-write', 'target',
-          jsonb_build_object('kind', 'local-server', 'serverId', servers.id))
-        from held join integration_servers servers
-          on servers.transport->>'type' = 'runner' and servers.transport->>'runnerId' = held.runner_id
+          jsonb_build_object('kind', 'local-server', 'serverId', mapping.legacy_id))
+        from held join plugin_servers placement on placement.computer_id = held.runner_id
+        join plugin_registry_plugins plugin on plugin.id = placement.plugin_id
+          and plugin.owner_id = ${ownerUserId} and not plugin.deleting
+        join plugin_registry_ids mapping on mapping.kind = 'local-server' and mapping.plugin_id = plugin.id
+        union all
+        select jsonb_build_object('kind', 'plugin', 'access', alias.access, 'target',
+          jsonb_build_object('kind', 'local-server', 'serverId', alias.legacy_id))
+        from named_server_aliases alias
         union all
         select case when approvals.integration_definition_id = any(${phoneScreens})
           then jsonb_build_object('kind', 'computer-app', 'approvalId', lower(approvals.id),
@@ -1209,6 +1224,54 @@ export async function admitExecutionComputer(
   return rows[0]?.admitted === true;
 }
 
+/** Managed server code needs the same computer authority as a shell. */
+export async function admitServerPlacement(
+  database: Kysely<DatabaseSchema>,
+  execution: Pick<ExecutionAuthority, "actor" | "ownerUserId" | "agentConnection" | "mode">,
+  runnerId: RunnerId,
+  { readsFiles = false }: { readonly readsFiles?: boolean } = {},
+): Promise<CommandRuleAnswer> {
+  const target = await database
+    .selectFrom("deviceDrivers")
+    .innerJoin("devices", "devices.id", "deviceDrivers.deviceId")
+    .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+    .select(["devices.id", "devices.kind", "devices.accessPolicy"])
+    .where("deviceDrivers.runnerId", "=", runnerId)
+    .where("deviceDrivers.role", "=", "self")
+    .where("deviceDrivers.detachedAt", "is", null)
+    .where("devices.removedAt", "is", null)
+    .where("runners.revokedAt", "is", null)
+    .where("devices.kind", "not in", ["phone", "agent-phone"])
+    .where((eb) =>
+      eb.or([
+        eb("devices.ownerKind", "=", "deployment"),
+        eb("devices.ownerUserId", "=", execution.ownerUserId),
+      ]),
+    )
+    .executeTakeFirst();
+  if (!target || (readsFiles && !deviceAccess(target.accessPolicy).files))
+    return { answer: "not_found" };
+  if (execution.actor === "person") return { answer: "now" };
+  const grant = execution.agentConnection?.grant;
+  if (
+    grant?.scope === "selected" &&
+    (target.kind === "home" || !agentGrantAccess(grant, { kind: "shell", deviceId: target.id }))
+  )
+    return { answer: "not_found" };
+  return execution.mode === "full-access" ? { answer: "now" } : { answer: "ask", reason: "mode" };
+}
+
+async function findPlacementRunner(database: Kysely<DatabaseSchema>, deviceId: DeviceId) {
+  const row = await database
+    .selectFrom("deviceDrivers")
+    .select("runnerId")
+    .where("deviceId", "=", deviceId)
+    .where("role", "=", "self")
+    .where("detachedAt", "is", null)
+    .executeTakeFirst();
+  return row?.runnerId;
+}
+
 /**
  * Of these environments, the ones on which work may start for the person's own execution (no
  * grant) or a connection's lineage holding this effective grant: `admitExecutionComputer` for
@@ -1905,6 +1968,23 @@ export async function admitCommand(
       (row.governs as (command: Command) => CommandResource)(input.command),
       input.command,
     );
+    if (input.command.type === "app.start") {
+      const placement = await transaction
+        .selectFrom("pluginServers as placement")
+        .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "placement.pluginId")
+        .select("placement.computerId")
+        .where("plugin.id", "=", input.command.appId)
+        .where("plugin.ownerId", "=", execution.ownerUserId)
+        .where("plugin.deleting", "=", false)
+        .whereRef("plugin.activeVersion", "=", "placement.version")
+        .executeTakeFirst();
+      if (
+        !placement ||
+        (await admitServerPlacement(transaction, execution, placement.computerId)).answer ===
+          "not_found"
+      )
+        return { execution, reach: outOfReach };
+    }
     // A connected agent's lineage starts work on a computer other than the Home's own only where
     // it holds what a shell there needs (`lineageHoldsComputer`): a new task there, or anything
     // that starts or steers work in a task or automation there. A command that only takes
@@ -1927,6 +2007,11 @@ export async function admitCommand(
       ? await admit(database)
       : await withDatabaseTransaction(database, admit);
   const connection = execution.agentConnection;
+  if (
+    (input.command.type === "app.start" || input.command.type === "plugins.publish") &&
+    !reach.reach
+  )
+    return { answer: "not_found", face: undefined, execution };
   // Connected agents (and Runs in a connected agent's lineage) never open non-HTTP(S) pages as tabs.
   if (
     connection &&
@@ -2073,6 +2158,8 @@ export function commandHolds(type: CommandType, holder: CommandHolder): boolean 
     return false;
   const grant = holder.grant;
   if (holder.scope !== "selected" || grant?.scope !== "selected") return true;
+  if (type === "plugins.server.start" || type === "plugins.server.place")
+    return grant.resources.some((entry) => entry.kind === "device");
   // A new thing has nothing to be outside of: admission reaches it, and a selected grant asks.
   if (row.scope === "new") return true;
   // Otherwise what it governs must be a kind this grant reaches some thing of.
@@ -2228,6 +2315,63 @@ async function commandReach(
   const owner = execution.ownerUserId;
   /** The task this caller works in: what it opens is its own work, and only that. */
   const ownTask = execution.threadId;
+  if (command.type === "plugins.publish" && command.parts.server) {
+    const part = command.parts.server;
+    const runnerId = await findPlacementRunner(database, part.targetDeviceId);
+    if (
+      !runnerId ||
+      (
+        await admitServerPlacement(database, execution, runnerId, {
+          readsFiles: part.kind === "start" && !!part.sourceOnTarget,
+        })
+      ).answer === "not_found"
+    )
+      return outOfReach;
+  }
+  if (
+    command.type === "plugins.server.start" ||
+    command.type === "plugins.server.stop" ||
+    command.type === "plugins.server.place"
+  ) {
+    const placement = await database
+      .selectFrom("pluginServers as placement")
+      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "placement.pluginId")
+      .leftJoin("pluginRegistryIds as mapping", "mapping.pluginId", "plugin.id")
+      .select([
+        "placement.computerId",
+        "plugin.originConnectionId",
+        "mapping.legacyId",
+        "mapping.kind",
+      ])
+      .where("plugin.id", "=", command.pluginId)
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.deleting", "=", false)
+      .whereRef("plugin.activeVersion", "=", "placement.version")
+      .executeTakeFirst();
+    if (!placement) return outOfReach;
+    if (command.type !== "plugins.server.stop") {
+      const target =
+        command.type === "plugins.server.place"
+          ? await findPlacementRunner(database, command.targetDeviceId)
+          : placement.computerId;
+      if (!target) return outOfReach;
+      const admission = await admitServerPlacement(database, execution, target);
+      if (admission.answer === "not_found") return outOfReach;
+    } else if (
+      authorizeTarget(execution, {
+        kind: "plugin",
+        target:
+          placement.kind === "local-server" && placement.legacyId
+            ? { kind: "local-server", serverId: placement.legacyId }
+            : { kind: "installed", pluginId: command.pluginId },
+      }) !== "read-write"
+    )
+      return outOfReach;
+    return {
+      ...inReach,
+      ownLineage: placement.originConnectionId === (connection?.agentConnectionId ?? null),
+    };
+  }
   const own = (mode: ThreadAccessMode) => threadAccessModeAtMost(mode, execution.mode);
   // What the caller may see, as the task reader has it (T3): work in a memory pass's own task tree
   // sees only what ran with personal context; anything else reads exactly like nothing (rule 5).

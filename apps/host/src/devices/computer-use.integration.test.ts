@@ -142,6 +142,7 @@ integration.sequential("Host computer-use approval transactions", () => {
         requireDeviceAgentAccess: async () => {},
         requireAgentAccess: async () => {},
         removePluginData: async () => {},
+        stopMcpServer: async () => {},
         compatibilityReason: () => null,
         reportsApp: () => "reported",
         appStatus: () => ({

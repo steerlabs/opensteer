@@ -3,9 +3,8 @@ import { assertPluginDataId, removePluginData } from "@opensteer/shared/privateF
 import { mergeEnvironment, selectEnvironment } from "@opensteer/shared/userEnvironment";
 import { mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
-import { launchPluginPackage } from "../skills/plugin-cache.js";
+import { launchPluginPackage, readComputerPluginPackage } from "../skills/plugin-cache.js";
 import { packageRegisteredServer, type LocalServerPackageServer } from "@opensteer/agent-plugins";
-import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { spawnSupervised, type SupervisedProcess } from "@opensteer/harness";
 import { getDefaultEnvironment } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -60,19 +59,25 @@ interface Session {
   unsent: number;
 }
 
+interface Opening {
+  readonly pluginId: string | undefined;
+  cancelled: boolean;
+  done: Promise<void>;
+}
+
 /**
  * The MCP servers this computer runs for its Deployment.
  *
  * The Host is each server's MCP client; this carries the JSON-RPC messages of
  * one session to and from the program it started — or the server on its own
- * loopback — without reading them. The authenticated Host admits the exact
- * launch against its stored owner decision before opening a session. This
- * executor never accepts a decision from the desktop bridge.
+ * loopback — without reading them. The authenticated Host admits the launch.
+ * The executor checks that a packaged launch matches the package it runs.
  */
 export class LocalMcpServers {
   readonly #stateDirectory: string | undefined;
   readonly #sessions = new Map<string, Session>();
-  readonly #closing = new Map<Session, Promise<void>>();
+  readonly #opening = new Map<string, Opening>();
+  readonly #closing = new Map<string, { session: Session; done: Promise<void> }>();
   /** Bumped by every attach and detach; work begun under another one stops. */
   #generation = 0;
   #send: ((frame: LocalMcpFrame) => Promise<void>) | undefined;
@@ -92,17 +97,35 @@ export class LocalMcpServers {
     for (const [sessionId, session] of this.#sessions) {
       this.#sessions.delete(sessionId);
       session.closing = true;
-      void this.#closeSession(session).catch(() => undefined);
+      void this.#closeSession(sessionId, session).catch(() => undefined);
     }
   }
 
   async open(frame: HostIntegrationsMcpOpen): Promise<void> {
-    const generation = this.#generation;
-    if (this.#sessions.has(frame.sessionId)) return;
-    if (this.#sessions.size >= computerMcpMaxSessions) {
-      await this.#closed(frame.sessionId, "failed", capacitySentence);
+    const { sessionId } = frame;
+    if (
+      this.#sessions.has(sessionId) ||
+      this.#opening.has(sessionId) ||
+      this.#closing.has(sessionId)
+    )
+      return;
+    if (this.#sessions.size + this.#opening.size + this.#closing.size >= computerMcpMaxSessions) {
+      await this.#closed(sessionId, "failed", capacitySentence);
       return;
     }
+    const opening = { pluginId: frame.launch.pluginId, cancelled: false, done: Promise.resolve() };
+    this.#opening.set(sessionId, opening);
+    opening.done = this.#open(frame, opening);
+    try {
+      await opening.done;
+    } finally {
+      this.#opening.delete(sessionId);
+    }
+  }
+
+  async #open(frame: HostIntegrationsMcpOpen, opening: Opening) {
+    const generation = this.#generation;
+    const cancelled = () => opening.cancelled || generation !== this.#generation;
     let releasePackage: (() => Promise<void>) | undefined;
     let launch = frame.launch;
     if (launch.packageDigest) {
@@ -112,25 +135,13 @@ export class LocalMcpServers {
         const copy = await launchPluginPackage({
           stateDirectory: this.#stateDirectory,
           digest: launch.packageDigest,
-          fetchSnapshot: async () => {
-            if (!frame.packageSource) throw new Error("Package source is unavailable");
-            const response = await fetch(frame.packageSource.url, {
-              headers: { authorization: `Bearer ${frame.packageSource.token}` },
-              redirect: "error",
-              signal: AbortSignal.timeout(30_000),
-            });
-            if (!response.ok) throw new Error(`Plugin package fetch failed: ${response.status}`);
-            return JSON.parse(
-              Buffer.from(
-                await readBoundedResponse(response, {
-                  maximumBytes: 96 * 1024 * 1024,
-                  sizeError: () => new Error("Package too large"),
-                }),
-              ).toString("utf8"),
-            ) as unknown;
-          },
+          fetchSnapshot: () => readComputerPluginPackage(frame.packageSource),
         });
         releasePackage = copy.remove;
+        if (cancelled()) {
+          await releasePackage();
+          return;
+        }
         const data = path.join(this.#stateDirectory, "plugin-data", launch.pluginId);
         await mkdir(data, { recursive: true, mode: 0o700 });
         const root = await realpath(copy.root);
@@ -139,6 +150,7 @@ export class LocalMcpServers {
         requireRegisteredLaunch(launch, await packageRegisteredServer(root, data));
       } catch (error) {
         await releasePackage?.();
+        if (cancelled()) return;
         await this.#closed(
           frame.sessionId,
           "failed",
@@ -147,7 +159,7 @@ export class LocalMcpServers {
         return;
       }
     }
-    if (generation !== this.#generation) {
+    if (cancelled()) {
       await releasePackage?.();
       return;
     }
@@ -167,7 +179,9 @@ export class LocalMcpServers {
       session.error ??= error;
       // Framing and transport failures end the session. Merely remembering
       // them leaves the Host awaiting an answer from a broken, live process.
-      void this.#end(frame.sessionId, session, "failed", stoppedSentence(session));
+      void this.#end(frame.sessionId, session, "failed", stoppedSentence(session)).catch(
+        () => undefined,
+      );
     };
     transport.onclose = () => {
       if (this.#sessions.get(frame.sessionId) !== session) return;
@@ -175,8 +189,13 @@ export class LocalMcpServers {
       if (session.closing) return;
       // The program exited on its own; anything it started goes with it.
       session.closing = true;
-      void this.#closeSession(session).catch(() => undefined);
-      void this.#closed(frame.sessionId, "failed", stoppedSentence(session));
+      void this.#closeSession(frame.sessionId, session)
+        .then(() =>
+          generation === this.#generation
+            ? this.#closed(frame.sessionId, "failed", stoppedSentence(session))
+            : undefined,
+        )
+        .catch(() => undefined);
     };
     try {
       await transport.start();
@@ -202,7 +221,7 @@ export class LocalMcpServers {
     if (!session) return;
     const bytes = Buffer.byteLength(JSON.stringify(frame.message));
     if (session.unsent + bytes > maxBufferedBytes) {
-      void this.#end(frame.sessionId, session, "failed", notReadingSentence);
+      void this.#end(frame.sessionId, session, "failed", notReadingSentence).catch(() => undefined);
       return;
     }
     session.unsent += bytes;
@@ -212,29 +231,34 @@ export class LocalMcpServers {
       },
       (error: unknown) => {
         session.error ??= error instanceof Error ? error : new Error(String(error));
-        void this.#end(frame.sessionId, session, "failed", stoppedSentence(session));
+        void this.#end(frame.sessionId, session, "failed", stoppedSentence(session)).catch(
+          () => undefined,
+        );
       },
     );
   }
 
   async close(frame: Pick<HostIntegrationsMcpClose, "sessionId">): Promise<void> {
+    const opening = this.#opening.get(frame.sessionId);
+    if (opening) opening.cancelled = true;
     const session = this.#sessions.get(frame.sessionId);
-    if (!session) return;
+    if (!session) return this.#closing.get(frame.sessionId)?.done ?? opening?.done;
     this.#sessions.delete(frame.sessionId);
     session.closing = true;
-    await this.#closeSession(session);
+    await this.#closeSession(frame.sessionId, session);
   }
 
   async removePluginData(pluginId: string): Promise<void> {
     if (!this.#stateDirectory) throw new Error("Plugin data is unavailable");
     assertPluginDataId(pluginId);
-    for (const [sessionId, session] of this.#sessions) {
+    const open = new Map<string, Opening | Session>([...this.#opening, ...this.#sessions]);
+    for (const [sessionId, session] of open) {
       if (session.pluginId === pluginId) await this.close({ sessionId });
     }
     await Promise.all(
-      [...this.#closing]
-        .filter(([session]) => session.pluginId === pluginId)
-        .map(([, closing]) => closing),
+      [...this.#closing.values()]
+        .filter(({ session }) => session.pluginId === pluginId)
+        .map(({ done }) => done),
     );
     let stateDirectory: string | undefined;
     try {
@@ -246,18 +270,19 @@ export class LocalMcpServers {
     await this.#emit({ type: "runner.integrations.plugin-data.removed", pluginId });
   }
 
-  #closeSession(session: Session): Promise<void> {
-    const pending = this.#closing.get(session);
-    if (pending) return pending;
+  #closeSession(sessionId: string, session: Session): Promise<void> {
+    const pending = this.#closing.get(sessionId);
+    if (pending) return pending.done;
     const closing = (async () => {
       try {
-        await session.transport.close().catch(() => undefined);
+        await session.transport.close();
         await session.releasePackage?.();
-      } finally {
-        this.#closing.delete(session);
+        this.#closing.delete(sessionId);
+      } catch (error) {
+        throw new Error("The MCP session did not confirm it closed.", { cause: error });
       }
     })();
-    this.#closing.set(session, closing);
+    this.#closing.set(sessionId, { session, done: closing });
     return closing;
   }
 
@@ -272,7 +297,7 @@ export class LocalMcpServers {
     };
     // The fence the stream adds is a few hundred bytes; this leaves room for it.
     if (!computerAppFrameFits({ ...frame, fence: "x".repeat(1_024) })) {
-      void this.#end(sessionId, session, "too-large", tooLargeSentence);
+      void this.#end(sessionId, session, "too-large", tooLargeSentence).catch(() => undefined);
       return;
     }
     void this.#emit(frame);
@@ -288,7 +313,7 @@ export class LocalMcpServers {
     this.#sessions.delete(sessionId);
     session.closing = true;
     const generation = this.#generation;
-    await this.#closeSession(session);
+    await this.#closeSession(sessionId, session);
     if (generation === this.#generation) await this.#closed(sessionId, code, message);
   }
 
@@ -445,7 +470,7 @@ class ProgramTransport implements Transport {
         reported(this.#readStderr(supervised.stderr)),
       ]).then(() => {
         this.#running = false;
-        void this.close();
+        void this.close().catch(() => undefined);
         this.onclose?.();
       });
       child.stdin.on("error", (error) => this.onerror?.(error));

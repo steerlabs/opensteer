@@ -342,7 +342,10 @@ export class ComputerAppModuleHandler {
           ?.abort.abort(new Error("Computer app call cancelled"));
         return;
       case "host.integrations.mcp.open":
-        if (this.#localMcp) await this.#localMcp.open(message);
+        if (this.#localMcp)
+          void this.#localMcp.open(message).catch(() => {
+            this.#logger.error("An MCP session could not finish opening.");
+          });
         else await this.#refuseMcp(message.sessionId);
         return;
       case "host.integrations.mcp.message":
@@ -351,9 +354,23 @@ export class ComputerAppModuleHandler {
       case "host.integrations.plugin-data.remove":
         await this.#localMcp?.removePluginData(message.pluginId);
         return;
-      case "host.integrations.mcp.close":
-        await this.#localMcp?.close(message);
+      case "host.integrations.mcp.close": {
+        const stream = this.#stream;
+        const error = await this.#localMcp?.close(message).then(
+          () => null,
+          () => ({
+            code: "failed" as const,
+            message: "The MCP session did not confirm it closed.",
+          }),
+        );
+        if (stream)
+          await this.#send(stream, {
+            type: "runner.integrations.mcp.closed",
+            sessionId: message.sessionId,
+            error: error ?? null,
+          });
         return;
+      }
       case "host.auxiliary.challenge":
       case "host.auxiliary.welcome":
       case "host.auxiliary.rejected":
@@ -1466,6 +1483,7 @@ function isPersonFrame(message: HostToIntegrationsModuleMessage): boolean {
     case "host.integrations.display.stop":
     case "host.integrations.password-sign-in":
     case "host.integrations.cancel":
+    case "host.integrations.mcp.close":
       return true;
     default:
       return false;

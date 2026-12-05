@@ -9,6 +9,7 @@ import {
   agentGrantAccess,
   AgentOperationIdSchema,
   agentOperationHoldMs,
+  agentOperationGrantTarget,
   OpensteerError,
   type ThreadAccessMode,
   type ThreadId,
@@ -441,8 +442,10 @@ export class PluginToolHandlers {
         .where("sessionId", "=", row.agentSessionId)
         .where("state", "=", "completed")
         .executeTakeFirst();
-      if (!receipt?.targetGeneration || receipt.target.grant.kind !== "plugin") throw unavailable();
-      const originTarget = canonicalJson(receipt.target.grant.target);
+      if (!receipt?.targetGeneration) throw unavailable();
+      const receiptTarget = agentOperationGrantTarget(receipt.target);
+      if (receiptTarget.kind !== "plugin") throw unavailable();
+      const originTarget = canonicalJson(receiptTarget.target);
       const provider = (await providers()).find(
         (item) => canonicalJson(pluginGrantTarget(item.id)) === originTarget,
       );

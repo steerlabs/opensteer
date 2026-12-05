@@ -1,7 +1,8 @@
 import { staticBundleFiles } from "./static-bundle-files.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, utimes } from "node:fs/promises";
-import { join, posix, win32 } from "node:path";
+import { basename, join, posix, win32 } from "node:path";
+import { storePluginSnapshot } from "@opensteer/agent-plugins";
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -35,6 +36,9 @@ import {
 import {
   admitAppVisitor,
   admitCommand,
+  admitServerPlacement,
+  commandNotFoundMessage,
+  PluginRegistryStore,
   OpensteerStore,
   TriggerStore,
   resolveResourceAccess,
@@ -45,6 +49,7 @@ import {
   type AppKvEntry,
   type AppHostedRecord,
   type AppRecord,
+  type AppRunScope,
   type AppStore,
   type AppVisitorAdmission,
   type CommandIdentity,
@@ -80,7 +85,7 @@ import {
 import { AppTunnelError, type AppRunnerConnection, type AppTunnelHub } from "./app-tunnel-hub.js";
 import type { AppVisitorRequest } from "./app-gateway.js";
 import type { AppShareLinks } from "./app-share.js";
-import { snapshotAppFolder } from "./app-snapshot.js";
+import { collectAppSources, snapshotAppFolder } from "./app-snapshot.js";
 import type { HostedAppsClientPort } from "./hosted-apps-client.js";
 import type { HostedAppSummary } from "@opensteer/control-plane-protocol";
 
@@ -102,10 +107,13 @@ type AccessCommand<
   K extends "app.access.grant" | "app.access.revoke" | "app.host.deploy" | "app.host.remove",
 > = Extract<Command, { readonly type: K }>;
 type AppPublishActor =
+  | { readonly kind: "person"; readonly ownerId: UserId }
   | { readonly kind: "run"; readonly claims: RunToolScope }
   | { readonly kind: "program"; readonly caller: ProgramCaller };
 
 export interface AppCallLifetime {
+  readonly targetRunnerId?: RunnerId;
+  readonly sourceOnTarget?: true;
   readonly signal?: AbortSignal;
   readonly checkLive?: () => Promise<void>;
 }
@@ -264,7 +272,7 @@ export class AppService {
 
   /** Publishes HTML, a static bundle folder, or starts and verifies a server on its fixed port. */
   async publish(
-    scopeOrActor: RunToolScope | { readonly kind: "program"; readonly caller: ProgramCaller },
+    scopeOrActor: RunToolScope | Exclude<AppPublishActor, { kind: "run" }>,
     operationKey: string,
     input: AppPublishInput,
     lifetime: AppCallLifetime = {},
@@ -278,16 +286,34 @@ export class AppService {
       });
     const actor: AppPublishActor =
       "kind" in scopeOrActor ? scopeOrActor : { kind: "run", claims: scopeOrActor };
-    const scope = actor.kind === "run" ? runScope(actor.claims) : programScope(actor.caller);
-    const publishKey = actor.kind === "run" ? operationKey : `${actor.caller.key}:${operationKey}`;
-    const lockKey =
-      input.appId ??
-      `${actor.kind === "run" ? actor.claims.runId : actor.caller.key}:${operationKey}`;
+    const scope: AppRunScope =
+      actor.kind === "run"
+        ? runScope(actor.claims)
+        : actor.kind === "program"
+          ? programScope(actor.caller)
+          : {
+              threadId: null,
+              runId: null,
+              userId: actor.ownerId,
+              callerKey: `person:${actor.ownerId}`,
+            };
+    const publisher = scope.runId ?? scope.callerKey;
+    const publishKey = actor.kind === "run" ? operationKey : `${publisher}:${operationKey}`;
+    const lockKey = input.appId ?? `${publisher}:${operationKey}`;
     return this.#locks.run(lockKey, async () => {
-      await this.#admit(actor, lifetime, input.start !== undefined);
+      const placement =
+        input.start === undefined
+          ? undefined
+          : { runnerId: lifetime.targetRunnerId ?? (await this.#options.agentHome()).computerId };
+      await this.#admit(actor, lifetime, placement);
       const replay = await this.#options.apps.publication(scope.runId, publishKey);
       if (replay) return { appId: AppIdSchema.parse(replay.appId), version: replay.version };
-      const { agentHome } = await this.#options.apps.authorizeRun(scope, input.start !== undefined);
+      const { agentHome } = await this.#options.apps.authorizeRun(scope);
+      if (
+        input.appId &&
+        !(await new PluginRegistryStore(this.#options.apps.database).get(scope.userId, input.appId))
+      )
+        throw missing();
       const previous = input.appId
         ? await this.#options.apps.get(scope.userId, input.appId)
         : undefined;
@@ -317,7 +343,7 @@ export class AppService {
 
   async #publishServer(
     actor: AppPublishActor,
-    run: ReturnType<typeof runScope> | ReturnType<typeof programScope>,
+    run: AppRunScope,
     publishKey: string,
     input: AppPublishInput,
     start: string,
@@ -325,41 +351,76 @@ export class AppService {
     previous: PublishedApp | undefined,
     lifetime: AppCallLifetime,
   ) {
-    let segments: string[];
-    try {
-      segments = appFolderSegments(input.path);
-    } catch {
-      throw new OpensteerError({
-        code: "bad_request",
-        message: "Use an app folder inside Agent home, without traversal",
-      });
-    }
-    const server: AppServerSpec = {
-      folder: {
+    const runnerId = lifetime.targetRunnerId ?? agentHome.computerId;
+    let folder: ComputerFolder;
+    if (lifetime.sourceOnTarget) {
+      if (
+        (!posix.isAbsolute(input.path) && !win32.isAbsolute(input.path)) ||
+        input.path.includes("\0")
+      )
+        throw new OpensteerError({
+          code: "bad_request",
+          message: "Use an absolute folder path on the target computer.",
+        });
+      folder = { computerId: runnerId, path: input.path };
+    } else {
+      let segments: string[];
+      try {
+        segments = appFolderSegments(input.path);
+      } catch {
+        throw new OpensteerError({
+          code: "bad_request",
+          message: "Use an app folder inside Agent home, without traversal",
+        });
+      }
+      folder = {
         computerId: agentHome.computerId,
         path: joinComputerPath(agentHome.path, segments),
-      },
+      };
+    }
+    let server: AppServerSpec = {
+      folder,
       command: start,
+      ...(lifetime.sourceOnTarget ? { sourceOnTarget: true } : {}),
     };
-    await this.#ready(agentHome.computerId, lifetime.signal);
-    await this.#admit(actor, lifetime, true);
+    const placement = { runnerId, readsFiles: Boolean(lifetime.sourceOnTarget) };
+    await this.#admit(actor, lifetime, placement);
+    await this.#ready(runnerId, lifetime.signal);
+    if (!lifetime.sourceOnTarget && runnerId !== agentHome.computerId) {
+      const files = await collectAppSources({
+        files: this.#options.files,
+        agentHome,
+        folder: server.folder,
+        portable: true,
+        ...(lifetime.signal ? { signal: lifetime.signal } : {}),
+      });
+      const path = await storePluginSnapshot(
+        join(this.#options.dataDirectory, "plugins", "data", "packages"),
+        files.map(({ path, content, mode }) => ({
+          path,
+          mode: mode ?? 0o644,
+          bytes: Buffer.from(content),
+        })),
+      );
+      server = { ...server, snapshotDigest: basename(path) };
+    }
     const reservation = previous
       ? await this.#options.apps.prepareServer(
           {
             scope: run,
             appId: previous.id,
-            computerId: agentHome.computerId,
+            computerId: runnerId,
           },
-          this.#authorize(actor, lifetime),
+          this.#authorize(actor, lifetime, "read-write", placement),
         )
       : await this.#options.apps.reserve(
           {
             scope: run,
             creationKey: `${run.runId ?? run.callerKey ?? "program"}:${publishKey}`,
             name: input.name,
-            computerId: agentHome.computerId,
+            computerId: runnerId,
           },
-          this.#authorize(actor, lifetime),
+          this.#authorize(actor, lifetime, "read-write", placement),
         );
     if (previous) this.#options.changed(run.userId, [previous.id], appRuntimeChange);
     const spec: AppRuntimeSpec = {
@@ -368,15 +429,16 @@ export class AppService {
       generation: reservation.generation,
       port: reservation.port,
       folder: server.folder,
-      agentHome,
+      ...(server.snapshotDigest
+        ? { snapshotDigest: server.snapshotDigest, targetRunnerId: runnerId }
+        : {}),
+      agentHome: server.sourceOnTarget ? server.folder : agentHome,
       command: server.command,
     };
     const abandon = async () => {
       if (reservation.published) {
         await this.#options.apps.cancelStart(spec.appId, spec.generation);
-        await this.#halt(spec.folder.computerId, spec.appId, spec.generation).catch(
-          () => undefined,
-        );
+        await this.#halt(runnerId, spec.appId, spec.generation).catch(() => undefined);
         this.#options.changed(run.userId, [spec.appId], appRuntimeChange);
       } else {
         const record = await this.#options.apps.markDeleting(
@@ -396,11 +458,12 @@ export class AppService {
       await this.#launch(run.userId, spec, actor, lifetime);
     } catch (error) {
       await abandon();
+      if (isUnknownStart(error)) throw error;
       lifetime.signal?.throwIfAborted();
       throw startFailure(error);
     }
     try {
-      await this.#admit(actor, lifetime, true);
+      await this.#admit(actor, lifetime, placement);
       return await this.#options.apps.commit(
         {
           scope: run,
@@ -411,7 +474,7 @@ export class AppService {
           server,
           serverGeneration: spec.generation,
         },
-        this.#authorize(actor, lifetime),
+        this.#authorize(actor, lifetime, "read-write", placement),
       );
     } catch (error) {
       await abandon();
@@ -421,7 +484,7 @@ export class AppService {
 
   async #publishHtml(
     actor: AppPublishActor,
-    scope: ReturnType<typeof runScope> | ReturnType<typeof programScope>,
+    scope: AppRunScope,
     publishKey: string,
     input: AppPublishInput,
     previous: PublishedApp | undefined,
@@ -511,14 +574,14 @@ export class AppService {
     } catch {
       throw new OpensteerError({ code: "bad_request", message: "App HTML must be UTF-8" });
     }
-    await this.#admit(actor, lifetime, false);
+    await this.#admit(actor, lifetime);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     // A digest names complete immutable bytes; interrupted writes cannot replace another version.
     await createPrivateFileAtomically(
       join(this.#directory, sha256),
       Buffer.from(bytes).toString("utf8"),
     );
-    await this.#admit(actor, lifetime, false);
+    await this.#admit(actor, lifetime);
     const result = await this.#options.apps.commit(
       {
         scope,
@@ -544,7 +607,7 @@ export class AppService {
 
   async #publishBundle(
     actor: AppPublishActor,
-    scope: ReturnType<typeof runScope> | ReturnType<typeof programScope>,
+    scope: AppRunScope,
     publishKey: string,
     input: AppPublishInput,
     previous: PublishedApp | undefined,
@@ -641,7 +704,7 @@ export class AppService {
       };
     }
 
-    await this.#admit(actor, lifetime, false);
+    await this.#admit(actor, lifetime);
     const result = await this.#options.apps.commit(
       {
         scope,
@@ -727,7 +790,7 @@ export class AppService {
    * capability, and the person copies it from the app's Share control.
    */
   async list(actor: AppReader, query?: string, lifetime: AppCallLifetime = {}): Promise<App[]> {
-    await this.#admit(actor, lifetime, false, "read");
+    await this.#admit(actor, lifetime, undefined, "read");
     const apps = (
       await this.#options.apps.list(ownerOf(actor), query, this.#authorize(actor, lifetime, "read"))
     ).map((app) => this.#view(app));
@@ -1579,16 +1642,16 @@ export class AppService {
     const ownerId = ownerOf(actor);
     const command = { type: "app.start", appId: id, idempotencyKey: "app.start" } as Command;
     return this.#locks.run(id, async () => {
-      await this.#admit(actor, lifetime, true, "read-write", command);
+      await this.#admit(actor, lifetime, { command });
       const app = await this.#options.apps.get(ownerId, id);
       if (this.#computers.has(app.computerId)) await this.#ready(app.computerId, lifetime.signal);
       else if (actor.kind !== "person") throw startFailure(new ComputerOfflineError());
-      await this.#admit(actor, lifetime, true, "read-write", command);
+      await this.#admit(actor, lifetime, { command });
       const record = await this.#options.apps.setDesiredState(
         ownerId,
         id,
         "running",
-        this.#authorize(actor, lifetime, "read-write", true, command),
+        this.#authorize(actor, lifetime, "read-write", { command }),
       );
       this.#options.changed(ownerId, [id], appRuntimeChange);
       if (actor.kind === "person" && !this.#computers.has(record.computerId))
@@ -1596,10 +1659,18 @@ export class AppService {
       let dispatched = false;
       try {
         const spec = await this.#spec(record);
-        await this.#launch(ownerId, spec, actor, lifetime, () => {
-          dispatched = true;
-        });
+        await this.#launch(
+          ownerId,
+          spec,
+          actor,
+          lifetime,
+          () => {
+            dispatched = true;
+          },
+          command,
+        );
       } catch (error) {
+        if (isUnknownStart(error)) throw error;
         if (!dispatched || lifetime.signal?.aborted) {
           await this.#options.apps.cancelStart(id, record.server.generation);
           await this.#halt(record.computerId, id, record.server.generation).catch(() => undefined);
@@ -1737,11 +1808,12 @@ export class AppService {
   ): Promise<void> {
     const appId = parseAppId(report.appId);
     if (!this.#observe(computerId, connectionId, appId, report.generation, report.state)) return;
-    await this.#options.apps.setLastError(
-      appId,
-      report.generation,
-      report.state === "failed" ? (report.error ?? "App server failed") : null,
-    );
+    if (report.state !== "stopped")
+      await this.#options.apps.setLastError(
+        appId,
+        report.generation,
+        report.state === "failed" ? (report.error ?? "App server failed") : null,
+      );
     const record = await this.#options.apps.record(appId);
     if (record) this.#options.changed(record.ownerId, [appId], appRuntimeChange);
   }
@@ -1972,7 +2044,12 @@ export class AppService {
       generation: app.server.generation,
       port: app.server.port,
       folder: app.version.server.folder,
-      agentHome: await this.#options.agentHome(),
+      ...(app.version.server.snapshotDigest
+        ? { snapshotDigest: app.version.server.snapshotDigest, targetRunnerId: app.computerId }
+        : {}),
+      agentHome: app.version.server.sourceOnTarget
+        ? app.version.server.folder
+        : await this.#options.agentHome(),
       command: app.version.server.command,
     };
   }
@@ -1981,9 +2058,9 @@ export class AppService {
     actor: AppReader,
     lifetime: AppCallLifetime,
     required: "read" | "read-write" = "read-write",
-    fullAccess = false,
-    /** The door's command this is, where the door's own answer decides it (B8). */
-    command?: Command,
+    placement?:
+      | { readonly command: Command }
+      | { readonly runnerId: RunnerId; readonly readsFiles?: boolean },
   ): AppAuthorization {
     return async (database) => {
       lifetime.signal?.throwIfAborted();
@@ -2015,22 +2092,19 @@ export class AppService {
         !lineageAllowsPersonalContext(execution.agentConnection)
       )
         throw missing();
-      // A server started under a connection outlives that connection's Disconnect: the door's
-      // own rule asks the person (app.start's lineage face), and so does this tool (B8).
-      if (
-        command &&
-        execution.agentConnection &&
-        (actor.kind === "run" || actor.kind === "program")
-      ) {
-        const admission = await admitCommand(database, {
-          ownerUserId: ownerOf(actor),
-          subject: {
-            kind: "binding",
-            bindingId: actor.kind === "run" ? `run:${actor.claims.runId}` : actor.caller.key,
-          },
-          command,
-        });
-        if (admission.answer !== "now")
+      if (placement && (actor.kind !== "person" || "runnerId" in placement)) {
+        const admission =
+          "runnerId" in placement
+            ? await admitServerPlacement(database, execution, placement.runnerId, placement)
+            : await admitCommand(database, {
+                ownerUserId: ownerOf(actor),
+                subject: execution.subject,
+                command: placement.command,
+                execution,
+              });
+        if (admission.answer === "not_found")
+          throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+        if (admission.answer === "ask" || ("runnerId" in placement && execution.agentConnection))
           throw new OpensteerError({
             code: "conflict",
             reason: "asks-person",
@@ -2038,9 +2112,9 @@ export class AppService {
           });
       }
       if (actor.kind === "run")
-        await this.#options.apps.authorizeRun(runScope(actor.claims), fullAccess, database);
+        await this.#options.apps.authorizeRun(runScope(actor.claims), database);
       if (actor.kind === "program")
-        await this.#options.apps.authorizeRun(programScope(actor.caller), fullAccess, database);
+        await this.#options.apps.authorizeRun(programScope(actor.caller), database);
       if (!access || (required === "read-write" && access !== "read-write"))
         throw new OpensteerError({
           code: "forbidden",
@@ -2053,22 +2127,17 @@ export class AppService {
   async #admit(
     actor: AppReader,
     lifetime: AppCallLifetime,
-    fullAccess: boolean,
+    placement?:
+      | { readonly command: Command }
+      | { readonly runnerId: RunnerId; readonly readsFiles?: boolean },
     required: "read" | "read-write" = "read-write",
-    command?: Command,
   ): Promise<void> {
     lifetime.signal?.throwIfAborted();
     await lifetime.checkLive?.();
     if (actor.kind === "run") {
       await this.#options.tokens.reauthorize(actor.claims);
     }
-    await this.#authorize(
-      actor,
-      lifetime,
-      required,
-      fullAccess,
-      command,
-    )(this.#options.apps.database);
+    await this.#authorize(actor, lifetime, required, placement)(this.#options.apps.database);
     lifetime.signal?.throwIfAborted();
   }
 
@@ -2097,16 +2166,30 @@ export class AppService {
     actor: AppActor,
     lifetime: AppCallLifetime,
     onDispatch?: () => void,
+    command?: Command,
   ): Promise<void> {
-    const computer = await this.#ready(spec.folder.computerId, lifetime.signal);
+    const runnerId = spec.targetRunnerId ?? spec.folder.computerId;
+    const computer = await this.#ready(runnerId, lifetime.signal);
     const record = await this.#options.apps.record(spec.appId);
     if (!record || record.deleting || record.server?.generation !== spec.generation)
       throw new OpensteerError({
         code: "conflict",
         message: "The app changed before its server could start. Check app_list before retrying.",
       });
-    await this.#admit(actor, lifetime, true);
+    await this.#admit(actor, lifetime, command ? { command } : { runnerId });
     const { connection } = computer;
+    if (
+      !(await this.#options.apps.beginServerLaunch(
+        spec.appId,
+        spec.generation,
+        spec.snapshotDigest,
+        this.#authorize(actor, lifetime, "read-write", command ? { command } : { runnerId }),
+      ))
+    )
+      throw new OpensteerError({
+        code: "conflict",
+        message: "The app changed before its server could start.",
+      });
     try {
       onDispatch?.();
       await this.#options.tunnels.start(
@@ -2117,26 +2200,13 @@ export class AppService {
           ...(lifetime.signal ? [lifetime.signal] : []),
         ]),
       );
-      lifetime.signal?.throwIfAborted();
-      const observed = this.#observe(
-        spec.folder.computerId,
-        connection.connectionId,
-        spec.appId,
-        spec.generation,
-        "running",
-      );
-      const clearedError = await this.#options.apps.setLastError(spec.appId, spec.generation, null);
-      if (observed || clearedError) this.#options.changed(ownerId, [spec.appId], appRuntimeChange);
     } catch (error) {
-      if (connection.signal.aborted) throw new ComputerOfflineError();
-      this.#observe(
-        spec.folder.computerId,
-        connection.connectionId,
-        spec.appId,
-        spec.generation,
-        "failed",
-      );
-      await this.#options.apps.setLastError(
+      if (connection.signal.aborted || !(error instanceof AppTunnelError))
+        throw outcomeUnknown(
+          "The computer did not confirm the server start. Check the app before starting it again.",
+        );
+      this.#observe(runnerId, connection.connectionId, spec.appId, spec.generation, "failed");
+      await this.#options.apps.confirmServerLaunch(
         spec.appId,
         spec.generation,
         error instanceof Error ? error.message : "App server failed to start",
@@ -2144,6 +2214,19 @@ export class AppService {
       this.#options.changed(ownerId, [spec.appId], appRuntimeChange);
       throw error;
     }
+    if (connection.signal.aborted)
+      throw outcomeUnknown(
+        "The computer did not confirm the server start. Check the app before starting it again.",
+      );
+    const confirmed = await this.#options.apps.confirmServerLaunch(
+      spec.appId,
+      spec.generation,
+      null,
+    );
+    lifetime.signal?.throwIfAborted();
+    if (!confirmed) return;
+    this.#observe(runnerId, connection.connectionId, spec.appId, spec.generation, "running");
+    this.#options.changed(ownerId, [spec.appId], appRuntimeChange);
   }
 
   /** Only an acknowledged Stop proves the exact generation's process tree is gone. */
@@ -2157,13 +2240,17 @@ export class AppService {
 
   async #reconcile(computerId: RunnerId, connection: AppRunnerConnection): Promise<boolean> {
     try {
+      await this.#options.apps.fenceUnconfirmedServerLaunches(computerId);
       const deleting = await this.#options.apps.deleting(computerId);
       const apps = await this.#options.apps.runtimeSet(computerId);
       const specs = await Promise.all(apps.map((app) => this.#spec(app)));
       const result = await this.#options.tunnels.sync(
         computerId,
         connection,
-        apps.map((app, index) => ({ spec: specs[index]!, desiredState: app.server.desiredState })),
+        apps.map((app, index) => ({
+          spec: specs[index]!,
+          desiredState: app.server.lastError ? "stopped" : app.server.desiredState,
+        })),
       );
       if (!result.ok) return false;
       // The complete set omitted them, so the Runner has stopped whatever they left.
@@ -2528,6 +2615,10 @@ function outcomeUnknown(message: string): OpensteerError {
     message,
     next: "Check app_list before acting again.",
   });
+}
+
+function isUnknownStart(error: unknown): boolean {
+  return error instanceof OpensteerError && error.reason === "outcome_unknown";
 }
 
 function parseAppId(appId: string): AppId {

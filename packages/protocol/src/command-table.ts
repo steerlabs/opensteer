@@ -1063,6 +1063,14 @@ export const commandTable: CommandTable = {
   },
 
   // Plugins
+  "plugins.publish": {
+    family: "plugins",
+    scope: "home",
+    step: "B",
+    faces: one("widen-self", { lineage: true }),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
   "plugins.install": {
     family: "plugins",
     scope: "new",
@@ -1090,6 +1098,30 @@ export const commandTable: CommandTable = {
     step: "A",
     faces: one("destroy"),
     governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.server.start": {
+    family: "plugins",
+    scope: "nameable",
+    step: "B",
+    faces: one("widen-self", { fullAccess: true, lineage: true }),
+    governsKinds: ["device"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.server.place": {
+    family: "plugins",
+    scope: "nameable",
+    step: "B",
+    faces: one("widen-self", { fullAccess: true, lineage: true }),
+    governsKinds: ["device"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.server.stop": {
+    family: "plugins",
+    scope: "nameable",
+    step: "B",
+    faces: one("narrow"),
+    governsKinds: ["plugin", "local-server"],
     governs: (c) => resource("plugin", c.pluginId),
   },
   "plugins.access.set": {

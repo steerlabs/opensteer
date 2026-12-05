@@ -1,12 +1,12 @@
 import { readdir, realpath } from "node:fs/promises";
 import { basename } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { randomUUID } from "node:crypto";
 import type { AesGcmSecretVault } from "@opensteer/access/host";
 import { createCredentialResponseRedactor } from "@opensteer/access/host";
 import {
   pluginPackageFormat,
   readPluginSnapshot,
-  readVerifiedPluginSnapshot,
   storePluginSnapshot,
   type LocalServerPackageServer,
 } from "@opensteer/agent-plugins";
@@ -56,7 +56,6 @@ import {
 } from "./mcp-clients.js";
 import { deviceAccessBlocked } from "../devices/target-blocked.js";
 import { ServerInput, serverInputTimeoutMs } from "./server-input.js";
-import { launchReview } from "./launch-review.js";
 
 /** A server a plugin declares, as the Host stores it before anything has started it. */
 export interface PendingLocalServer extends DiscoveredIntegrationServer {
@@ -66,24 +65,21 @@ export interface PendingLocalServer extends DiscoveredIntegrationServer {
 type LocalServerRow = Awaited<ReturnType<IntegrationPlatformStore["localMcp"]["list"]>>[number];
 
 export function localServerStatus(server: LocalServerRow) {
-  const state: "approved" | "waiting" | "declined" | "unavailable" = server.declined
+  const state: "approved" | "declined" | "unavailable" = server.declined
     ? "declined"
     : server.status === "disabled" || server.deviceId === null
       ? "unavailable"
-      : server.approvedLaunchDigest === server.launchDigest
+      : server.runtimeRequested
         ? "approved"
-        : "waiting";
+        : "unavailable";
   const detail = server.statusDetail ?? undefined;
   const blocked: Blocked | undefined =
     state === "approved"
       ? undefined
       : {
-          code: state === "waiting" ? "setup_required" : "unavailable",
+          code: "unavailable",
           message: detail ?? `${server.installationTitle} is unavailable.`,
-          next:
-            state === "waiting"
-              ? "Wait for the person to review it on the computer that runs it."
-              : "Continue without it and tell the person what the message says.",
+          next: "Continue without it and tell the person what the message says.",
         };
   return { state, detail, blocked };
 }
@@ -91,20 +87,20 @@ export function localServerStatus(server: LocalServerRow) {
 /**
  * The MCP servers computers run for their owners: a program a computer
  * starts, or a server on its own loopback. The Host is their MCP client
- * through the computer's `integrations` stream; each runs only as its
- * computer's owner approved it, with the secrets they entered.
+ * through the computer's `integrations` stream using the secrets its owner entered.
  */
 export class LocalServerService {
   /**
    * The servers a computer runs whose tools are being listed, one listing per
    * server at a time, each listed once more when asked again meanwhile.
    */
-  readonly #discoveries = new Map<IntegrationServerId, { again: boolean }>();
+  readonly #discoveries = new Map<IntegrationServerId, { again: boolean; done: Promise<void> }>();
   readonly #computerApps: Pick<
     ComputerAppHub,
     | "attached"
     | "openMcpSession"
     | "removePluginData"
+    | "stopMcpServer"
     | "requireAgentAccess"
     | "withDeviceAdmission"
     | "withRunnerAdmission"
@@ -129,6 +125,7 @@ export class LocalServerService {
       | "attached"
       | "openMcpSession"
       | "removePluginData"
+      | "stopMcpServer"
       | "requireAgentAccess"
       | "withDeviceAdmission"
       | "withRunnerAdmission"
@@ -181,23 +178,34 @@ export class LocalServerService {
     );
   }
 
-  /**
-   * Asks each computer about the servers pinned to it that it has not
-   * approved as they now launch, and sends each one its approvals again.
-   */
-  /** Answers how many local server approvals it requested or changed. */
-  async requestLocalServerApprovals(): Promise<number> {
-    const changed = await this.#store.localMcp.requestApprovals();
-    if (changed.length > 0) this.#onConnectionsChanged();
-    return changed.length;
+  async requestState(owner: UserId, serverId: IntegrationServerId, running: boolean) {
+    const server = await this.#store.localMcp.get(serverId);
+    if (!server?.runnerId) throw refused("not_found", "That item is unavailable.");
+    const runnerId = server.runnerId;
+    await this.#computerApps.withRunnerAdmission(runnerId, async () => {
+      await this.#store.localMcp.requestState(owner, serverId, running);
+      try {
+        await this.#computerApps.stopMcpServer(runnerId, serverId);
+      } finally {
+        this.clients.dropServer(serverId);
+      }
+    });
+    this.#onConnectionsChanged();
+    await this.#onSettingsChanged({ installationId: server.installationId });
+    if (running) await this.discoverServer(serverId);
+  }
+
+  async place(owner: UserId, serverId: IntegrationServerId, version: number, runnerId: RunnerId) {
+    await this.pluginComputer(runnerId);
+    await this.requestState(owner, serverId, false);
+    await this.#store.localMcp.place(owner, serverId, version, runnerId);
+    await this.discoverServer(serverId);
   }
 
   /**
    * A package stored before its plugin version recorded the format of its digest is named by a
    * digest no reader accepts now. Each is stored again, once, under the digest its files make
-   * today, as a new version of its plugin that its servers' launches name. Their approvals were
-   * for the earlier launch, so each computer's owner is asked again (see launchReview), and runs
-   * read the plugin's skills by the new digest.
+   * today, as a new version of its plugin that its servers' launches and skills name.
    */
   async upgradePackages(): Promise<void> {
     const packages = `${await realpath(this.#dataDirectory)}/plugins/data/packages`;
@@ -227,6 +235,7 @@ export class LocalServerService {
   }
 
   async recoverPluginData(): Promise<void> {
+    await this.#store.localMcp.fenceUnconfirmedStarts();
     const directory = `${await realpath(this.#dataDirectory)}/plugins/data`;
     const plugins = await this.#store.plugins.list();
     const retained = new Set(plugins.map((plugin) => plugin.id));
@@ -265,19 +274,20 @@ export class LocalServerService {
     void this.deliverPluginDataRemovals(runnerId).catch((error: unknown) =>
       console.warn("Plugin data removal could not be delivered", error),
     );
-    this.startApprovedServers((server) => server.runnerId === runnerId);
+    void this.#store.localMcp
+      .fenceUnconfirmedStarts(runnerId)
+      .then(() => this.startRequestedServers((server) => server.runnerId === runnerId))
+      .catch((error: unknown) => console.warn("Could not reconcile server starts", error));
   }
 
-  /** Lists every approved server `which` names that is not listed yet. */
-  startApprovedServers(which: (server: LocalServerRow) => boolean): void {
+  /** Reconciles requested starts on a newly attached computer. */
+  startRequestedServers(which: (server: LocalServerRow) => boolean): void {
     void (async () => {
       for (const server of await this.#store.localMcp.list()) {
-        if (
-          which(server) &&
-          server.status === "needs-attention" &&
-          server.approvedLaunchDigest === server.launchDigest
-        ) {
-          await this.discoverServer(server.id);
+        if (which(server) && server.status === "needs-attention" && server.running) {
+          await this.discoverServer(server.id).catch((error: unknown) =>
+            console.warn("An MCP server could not start on its computer", error),
+          );
         }
       }
     })().catch((error: unknown) =>
@@ -286,30 +296,34 @@ export class LocalServerService {
   }
 
   /**
-   * Starts a server its computer approved, once, to learn its tools. A
-   * computer that is offline starts it when it is back. Asked again while it
-   * runs, it lists once more after, from what is on record then.
+   * Opens a requested server to record its tools. A computer that is offline opens it on
+   * reconnect. A concurrent request schedules another pass over the latest stored state.
    */
   async discoverServer(serverId: IntegrationServerId): Promise<void> {
     if (this.clients.closed) return;
     const running = this.#discoveries.get(serverId);
     if (running) {
       running.again = true;
-      return;
+      return running.done;
     }
-    const discovery = { again: true };
+    const discovery = { again: false, done: Promise.resolve() };
     this.#discoveries.set(serverId, discovery);
+    discovery.done = this.#discoverRequested(serverId, discovery);
+    return discovery.done;
+  }
+
+  async #discoverRequested(serverId: IntegrationServerId, discovery: { again: boolean }) {
     try {
-      while (discovery.again && !this.clients.closed) {
+      do {
         discovery.again = false;
         await this.#discoverOnce(serverId);
-      }
+      } while (discovery.again && !this.clients.closed);
     } finally {
       this.#discoveries.delete(serverId);
+      this.#onConnectionsChanged();
+      const server = await this.#store.localMcp.get(serverId);
+      if (server) await this.#onSettingsChanged({ installationId: server.installationId });
     }
-    this.#onConnectionsChanged();
-    const server = await this.#store.localMcp.get(serverId);
-    if (server) await this.#onSettingsChanged({ installationId: server.installationId });
   }
 
   async #discoverOnce(serverId: IntegrationServerId): Promise<void> {
@@ -318,7 +332,8 @@ export class LocalServerService {
     if (
       !server?.runnerId ||
       server.status === "disabled" ||
-      server.approvedLaunchDigest !== server.launchDigest
+      !server.running ||
+      server.runtimeStartKey
     ) {
       return;
     }
@@ -326,10 +341,16 @@ export class LocalServerService {
     // Held with the calls' clients, so whatever lets the server go ends its
     // listing too.
     const key = `${serverId}:listing`;
+    const startKey = randomUUID();
+    let handedOff = false;
     const listing = this.clients.open(key, server.installationId, async (signal) => ({
       client: await this.#connect(
         { id: serverId, transport: { launch: server.launch, runnerId, type: "runner" } },
         signal,
+        async () => {
+          await this.#store.localMcp.beginDiscovery(server, startKey);
+          handedOff = true;
+        },
       ),
       computer: null,
       fingerprint: launchDigest,
@@ -338,18 +359,29 @@ export class LocalServerService {
     try {
       const tools = await listTools((await listing.client).client);
       if (signal.aborted) return;
-      await this.#store.localMcp.recordTools({ launchDigest, serverId, tools });
+      await this.#store.localMcp.recordTools({ launchDigest, serverId, tools, startKey });
     } catch (error) {
       if (signal.aborted) return;
 
+      const unknown =
+        handedOff &&
+        (!(error instanceof ComputerMcpSessionError) || error.code === "outcome-unknown");
       await this.#store.localMcp.recordFailure({
-        detail:
-          error instanceof ComputerMcpSessionError && error.code === "offline"
+        detail: unknown
+          ? "The previous server start is unconfirmed."
+          : error instanceof ComputerMcpSessionError && error.code === "offline"
             ? `${server.runnerName ?? "Its computer"} is offline; the server starts when it is back.`
             : safeMessage(error, safeMessageOptions),
         launchDigest,
         serverId,
+        ...(handedOff ? { startKey, unknown } : {}),
       });
+      if (unknown)
+        throw new OpensteerError({
+          code: "conflict",
+          reason: "outcome_unknown",
+          message: "The computer did not confirm the plugin server started.",
+        });
     } finally {
       this.clients.letGo(key, listing);
     }
@@ -542,6 +574,7 @@ export class LocalServerService {
           this.#isRunnerConnected(server.runnerId),
         );
       case "unapproved":
+      case "outcome-unknown":
       case "failed":
       case "too-large":
         return `${title} did not start on ${server.runnerName}: ${error.message}`;
@@ -587,7 +620,7 @@ export class LocalServerService {
       current.deviceId === null ||
       (deviceId !== undefined && current.deviceId !== deviceId) ||
       current.launchDigest !== localMcpLaunchDigest(transport.launch) ||
-      current.approvedLaunchDigest !== current.launchDigest
+      !current.running
     ) {
       throw refused("conflict", "It was removed or changed as this started; find its tools again.");
     }
@@ -601,6 +634,7 @@ export class LocalServerService {
   async #connect(
     server: Pick<IntegrationServer, "id" | "transport">,
     signal?: AbortSignal,
+    beforeOpen?: () => Promise<void>,
   ): Promise<Client> {
     const { transport } = server;
     const client = new Client(
@@ -641,6 +675,7 @@ export class LocalServerService {
           },
           deviceId,
         );
+        await beforeOpen?.();
       },
       deviceId,
       launch: transport.launch,
@@ -715,25 +750,6 @@ export class LocalServerService {
       : null;
   }
 
-  /** What its owner allows by allowing this server's launch, and what changed since they last did. */
-  async launchReview(serverId: IntegrationServerId, launch: LocalMcpLaunch): Promise<string> {
-    const [server, plugins] = await Promise.all([
-      this.#store.localMcp.get(serverId),
-      this.#store.plugins.list(),
-    ]);
-    const packages = `${await realpath(this.#dataDirectory)}/plugins/data/packages`;
-    return launchReview({
-      launch,
-      approvedLaunchDigest: server?.approvedLaunchDigest ?? null,
-      versions:
-        plugins
-          .find(({ id }) => id === launch.pluginId)
-          ?.versions.map(({ digest, packageFormat }) => ({ digest, format: packageFormat })) ?? [],
-      files: (digest) =>
-        readVerifiedPluginSnapshot(`${packages}/${digest}`, digest).catch(() => null),
-    });
-  }
-
   endRun(runId: RunId, generation?: number): void {
     this.inputRequests.endRun(runId, generation);
   }
@@ -787,7 +803,7 @@ export function pendingLocalServer(
     id: createIntegrationId("server"),
     name: server.name,
     status: "needs-attention",
-    statusDetail: "Waiting for approval on the computer that runs it.",
+    statusDetail: "Waiting to start on the computer that runs it.",
     transport: IntegrationServerTransportSchema.parse({
       launch: { ...portableComputerLaunch(server), packageDigest, pluginId },
       runnerId,

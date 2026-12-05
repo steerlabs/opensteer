@@ -2533,7 +2533,6 @@ export async function createHostRuntime(
       requestId: "startup:ensure-built-in-integrations",
     });
     await localServers.upgradePackages();
-    await localServers.requestLocalServerApprovals();
     await store.recoverThreadWorkQueues();
     await store.restartExecutionLeases(new Date(executionNow() + config.executionLeaseMs));
     finishLoop.start();
@@ -3804,14 +3803,15 @@ export async function createHostRuntime(
         return { issuer, hostCredential: row.hostCredential };
       },
     });
+    const appStore = new AppStore(database);
     apps = new AppService({
       ...(config.appHostSuffix
         ? { shareLinks: appShareLinks(appOriginSigningKey, config.appHostSuffix) }
         : {}),
       hostedApps: hostedAppsClient,
-      tunnels: new AppTunnelHub(runners),
+      tunnels: new AppTunnelHub(runners, (spec) => pluginPackages?.appSource(spec)),
       dataDirectory,
-      apps: new AppStore(database),
+      apps: appStore,
       tabs: { removeTabs: (tx, id) => tabStore.removeTabs(tx, id) },
       changed: (owner, ids, effect) =>
         dispatchAppChange(
@@ -3832,6 +3832,7 @@ export async function createHostRuntime(
     // Deploys run on in the cloud while the Host is away; follow the ones it left.
     await apps.resumeHostedOperations().catch(() => undefined);
     const plugins = new PluginPackageService({
+      apps: appStore,
       stillGranted: packageStillGranted({
         store,
         installed: (owner) => integrationPlatformStore.plugins.current(owner),
@@ -3961,9 +3962,17 @@ export async function createHostRuntime(
         await exportPluginSource(files, directory, source.files, authorize, signal);
       },
     });
+    const pluginRegistry = new PluginRegistryStore(database);
     const pluginOwnerApi = new PluginOwnerApi({
       service: pluginService,
-      registry: new PluginRegistryStore(database),
+      registry: pluginRegistry,
+      published: {
+        registry: pluginRegistry,
+        apps,
+        servers: localServers,
+        packages: localServerRegistry,
+        deviceRunner: (deviceId) => integrationPlatformStore.getDeviceSelfRunnerId(deviceId),
+      },
       folder: (directory) =>
         withFolderPluginPackage({ directory, files, install: pluginSourceFiles }),
       pages: pluginPages,
@@ -4637,7 +4646,6 @@ export async function createHostRuntime(
           () => store.requests.expirePasswordSignIns(now),
           async () => (await store.expireThreadInputLeases()).settled,
           () => devices.computerAppApprovals.expireComputerAppSetupRequests(),
-          () => localServers.requestLocalServerApprovals(),
         ]),
       onError: reportMutationFailure,
     });

@@ -1769,6 +1769,8 @@ export interface IntegrationServerTable {
   toolGeneration: number;
   /** For a server a computer runs, the launch its owner approved on it; null until then. */
   approvedLaunchDigest: Generated<string | null>;
+  runtimeRequested: Generated<boolean>;
+  runtimeStartKey: Generated<string | null>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -1890,6 +1892,8 @@ interface ComputerUseStopTable {
 }
 
 interface ComputerAppSetupRequestTable {
+  withdrawnAt: Generated<Date | null>;
+  withdrawalReason: Generated<string | null>;
   kind: "app" | "policy" | "server";
   policyAppApproval: "automatic" | null;
   threadId: ThreadId | null;
@@ -2322,7 +2326,7 @@ export interface DatabaseSchema {
     digest: string;
     manifest: Readonly<Record<string, unknown>>;
   };
-  pluginServers: Omit<AppServerTable, "appId" | "port"> & {
+  pluginServers: Omit<AppServerTable, "appId" | "port" | "launchPending" | "launchDigest"> & {
     pluginId: string;
     version: number | null;
     port: number | null;
@@ -2777,6 +2781,8 @@ export interface AppServerTable {
   port: number;
   desiredState: "running" | "stopped";
   generation: Generated<number>;
+  launchPending: Generated<boolean>;
+  launchDigest: Generated<string | null>;
   lastError: string | null;
 }
 

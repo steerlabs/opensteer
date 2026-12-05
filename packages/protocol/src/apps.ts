@@ -1,5 +1,5 @@
 import { TaskRuntimeFenceSchema } from "./runner-identity.js";
-import { AppIdSchema } from "@opensteer/core";
+import { AppIdSchema, RunnerIdSchema } from "@opensteer/core";
 import { z } from "zod";
 import { ComputerFolderSchema } from "@opensteer/core";
 
@@ -9,6 +9,12 @@ export const AppRuntimeSpecSchema = z.strictObject({
   /** The server's folder, which the Runner refuses unless it resolves inside `agentHome`. */
   folder: ComputerFolderSchema,
   agentHome: ComputerFolderSchema,
+  targetRunnerId: RunnerIdSchema.optional(),
+  snapshotDigest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/u)
+    .optional(),
+  packageSource: z.strictObject({ url: z.url(), token: z.string().min(1).max(8192) }).optional(),
 
   command: z.string().min(1).max(16_384),
   generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),

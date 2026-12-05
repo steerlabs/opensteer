@@ -30,6 +30,7 @@ import {
 import {
   AgentConnectionStore,
   AppStore,
+  personalComputerGrant,
   TabStore,
   ChannelStore,
   withPersonalTransaction,
@@ -42,7 +43,7 @@ import {
   type RunnerConnectionId,
 } from "@opensteer/protocol";
 import { expect, vi } from "vitest";
-import { describeStore } from "@opensteer/database/test-support/store";
+import { describeStore, enrollTestRunner } from "@opensteer/database/test-support/store";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import { startPersonalQueuedRunFixture } from "@opensteer/database/test-support/personal-run";
 import { AppService } from "./app-service.js";
@@ -162,6 +163,98 @@ function serviceFor(
 }
 
 describeStore("published app HTML", (it) => {
+  it("pins Home source for a remote computer and runs a device source in place", async ({
+    storeFixture: f,
+  }) => {
+    const fixture = await f.startRunFixture("remote-app-snapshot");
+    const runnerId = createId("runner");
+    await f.enablePersonalRemoteAccess();
+    await enrollTestRunner(f.store, {
+      createdBy: fixture.userId,
+      runnerId,
+      name: "Secondary computer",
+      allowedModules: personalComputerGrant,
+      runnerKind: "local",
+      tokenSuffix: "remote-app-snapshot",
+      environmentId: createId("environment"),
+    });
+    const dataDirectory = await mkdtemp(join(tmpdir(), "app-server-snapshot-"));
+    let service: AppService;
+    const remote = fakeRunner(runnerId, () => service);
+    const files = htmlFiles(() => Buffer.from(html));
+    const result = serviceFor(f.database, fixture.agentHome, {
+      dataDirectory,
+      files,
+      tunnels: new AppTunnelHub(remote.runners),
+    });
+    service = result.service;
+    await remote.connect();
+    try {
+      const published = await service.publish(
+        { kind: "person", ownerId: fixture.userId },
+        "snapshot",
+        {
+          name: "Remote",
+          path: ".",
+          start: "node server.js",
+        },
+        { targetRunnerId: runnerId },
+      );
+      const [spec] = remote.starts;
+      expect(spec).toMatchObject({
+        appId: published.appId,
+        targetRunnerId: runnerId,
+        folder: fixture.agentHome,
+        snapshotDigest: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      });
+      expect(
+        await result.store.canFetchServerSnapshot(
+          published.appId,
+          runnerId,
+          spec!.generation,
+          spec!.snapshotDigest!,
+        ),
+      ).toBe(true);
+      expect(
+        await result.store.canFetchServerSnapshot(
+          published.appId,
+          fixture.runnerId,
+          spec!.generation,
+          spec!.snapshotDigest!,
+        ),
+      ).toBe(false);
+      const actor = { kind: "person", ownerId: fixture.userId } as const;
+      await service.stop(actor, published.appId);
+      expect(
+        await result.store.canFetchServerSnapshot(
+          published.appId,
+          runnerId,
+          spec!.generation,
+          spec!.snapshotDigest!,
+        ),
+      ).toBe(false);
+      expect(files.download).toHaveBeenCalledOnce();
+
+      const deviceSource = await service.publish(
+        actor,
+        "device-folder",
+        { name: "Device folder", path: "/srv/device-app", start: "node server.js" },
+        { targetRunnerId: runnerId, sourceOnTarget: true },
+      );
+      const inPlace = remote.starts.at(-1)!;
+      expect(inPlace).toMatchObject({
+        appId: deviceSource.appId,
+        folder: { computerId: runnerId, path: "/srv/device-app" },
+      });
+      expect(inPlace.snapshotDigest).toBeUndefined();
+      expect(files.download).toHaveBeenCalledOnce();
+      await service.stop(actor, deviceSource.appId);
+    } finally {
+      await remote.disconnect();
+      await rm(dataDirectory, { recursive: true, force: true });
+    }
+  });
+
   it("fences app cookies and live responses on session expiry, owner state and personal route rotation", async ({
     storeFixture,
   }) => {
@@ -691,8 +784,8 @@ describeStore("published app HTML", (it) => {
       .where("id", "=", f.run.id)
       .execute();
     await expect(publish({ path: "server", start: "node server.js" })).rejects.toMatchObject({
-      code: "forbidden",
-      message: expect.stringContaining("full-access"),
+      code: "conflict",
+      reason: "asks-person",
     });
     expect(await appCards(database, f.run.id)).toEqual([]);
     expect(await database.selectFrom("apps").selectAll().execute()).toEqual([]);

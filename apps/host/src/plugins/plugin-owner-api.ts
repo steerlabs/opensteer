@@ -35,6 +35,7 @@ import {
   type PluginVersionView,
 } from "@opensteer/protocol";
 import type { PluginAgentStore, PluginRegistryStore } from "@opensteer/database";
+import { IntegrationServerIdSchema } from "@opensteer/integration-core/ids";
 import { requireSession } from "../server/rpc-context.js";
 import {
   PluginServiceError,
@@ -81,6 +82,22 @@ type Service = Pick<
 export interface PluginOwnerApiOptions {
   readonly service: Service;
   readonly registry?: Pick<PluginRegistryStore, "enginePage">;
+  readonly published?: {
+    readonly registry: Pick<PluginRegistryStore, "backend" | "engineVersion" | "packageServer">;
+    readonly apps: Pick<
+      import("../apps/app-service.js").AppService,
+      "start" | "stop" | "delete" | "rollback" | "publish"
+    >;
+    readonly servers: Pick<
+      import("../local-servers/local-server-service.js").LocalServerService,
+      "requestState" | "place"
+    >;
+    readonly packages: Pick<
+      import("../local-servers/local-server-registry.js").LocalServerRegistry,
+      "add" | "removePlugin" | "removePublishedServer"
+    >;
+    readonly deviceRunner: import("@opensteer/database").IntegrationPlatformStore["getDeviceSelfRunnerId"];
+  };
   /**
    * Reads plugin source from a folder inside Agent home, as today's install tool does: an install
    * your own agent proposed from its folder runs it once the person approves.
@@ -1067,6 +1084,62 @@ export class PluginOwnerApi {
         ),
       );
     switch (command.type) {
+      case "plugins.publish": {
+        const runtime = this.#options.published;
+        if (!runtime)
+          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+        const { server, pages } = command.parts;
+        if (server?.kind === "launch" || server?.kind === "attach") {
+          if (command.pluginId)
+            throw new OpensteerError({
+              code: "bad_request",
+              message: "Publish this server by its registered name.",
+            });
+          const registration = await runtime.packages.add(
+            { userId },
+            {
+              name: command.name,
+              computerId: server.targetDeviceId,
+              ...(server.kind === "launch"
+                ? { launch: server.launch, folder: server.source }
+                : { url: server.url }),
+            },
+            command.idempotencyKey,
+          );
+          const plugin = await runtime.registry.packageServer(userId, registration.server.pluginId);
+          if (!plugin?.activeVersion)
+            throw new OpensteerError({
+              code: "conflict",
+              message: "The published server version is unavailable.",
+            });
+          changed();
+          return { type: command.type, pluginId: plugin.id, version: plugin.activeVersion };
+        }
+        if (!pages && !server)
+          throw new OpensteerError({ code: "bad_request", message: "Choose a part to publish." });
+        const target = server && (await runtime.deviceRunner(server.targetDeviceId));
+        if (server && !target)
+          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+        const result = await runtime.apps.publish(
+          { kind: "person", ownerId: userId },
+          command.idempotencyKey,
+          {
+            appId: command.pluginId,
+            name: command.name,
+            ...(server
+              ? { path: server.source, start: server.start }
+              : { path: pages!.path, static: pages!.bundle }),
+          },
+          target
+            ? {
+                targetRunnerId: target,
+                ...(server?.sourceOnTarget ? { sourceOnTarget: true } : {}),
+              }
+            : {},
+        );
+        changed();
+        return { type: command.type, pluginId: result.appId, version: result.version };
+      }
       case "plugins.install": {
         const source = command.source;
         const result = await this.#call(
@@ -1119,18 +1192,103 @@ export class PluginOwnerApi {
           },
         };
       }
-      case "plugins.version.activate":
-        await this.#call(
-          service.activate({ plugin: command.pluginId, version: command.versionId }, owner),
-        );
+      case "plugins.version.activate": {
+        const runtime = this.#options.published;
+        let versionId = command.versionId;
+        if (command.version !== undefined && runtime) {
+          const backend = await runtime.registry.backend(userId, command.pluginId);
+          if (backend?.kind === "app") {
+            await runtime.apps.rollback(userId, backend.legacyId, command.version);
+            return { type: command.type };
+          }
+          versionId = await runtime.registry.engineVersion(
+            userId,
+            command.pluginId,
+            command.version,
+          );
+        }
+        if (!versionId)
+          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+        await this.#call(service.activate({ plugin: command.pluginId, version: versionId }, owner));
         changed();
         return { type: command.type };
+      }
       case "plugins.remove":
+        if (this.#options.published) {
+          const { registry, apps, packages } = this.#options.published;
+          const backend = await registry.backend(userId, command.pluginId);
+          if (backend?.kind === "app") {
+            await apps.delete({ kind: "person", ownerId: userId }, backend.legacyId);
+            return { type: command.type };
+          }
+          if (backend?.kind === "local-server") {
+            await packages.removePublishedServer(
+              { userId },
+              {
+                packageId: backend.packageId,
+                serverId: IntegrationServerIdSchema.parse(backend.legacyId),
+              },
+              creationKey,
+            );
+            changed();
+            return { type: command.type };
+          }
+          if (backend?.packageId) {
+            await packages.removePlugin({ userId }, backend.packageId, creationKey);
+            changed();
+            return { type: command.type };
+          }
+        }
         await this.#call(service.remove({ plugin: command.pluginId }, owner));
         await this.#options.cancelPlugin?.(userId, command.pluginId);
         this.pages?.forget(command.pluginId);
         changed();
         return { type: command.type };
+      case "plugins.server.start":
+      case "plugins.server.stop": {
+        const runtime = this.#options.published;
+        const backend = await runtime?.registry.backend(userId, command.pluginId);
+        const starting = command.type === "plugins.server.start";
+        if (runtime && backend?.kind === "app") {
+          await runtime.apps[starting ? "start" : "stop"](
+            { kind: "person", ownerId: userId },
+            backend.legacyId,
+          );
+        } else if (runtime && backend?.kind === "local-server") {
+          await runtime.servers.requestState(
+            userId,
+            IntegrationServerIdSchema.parse(backend.legacyId),
+            starting,
+          );
+        } else {
+          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+        }
+        changed();
+        return { type: command.type };
+      }
+      case "plugins.server.place": {
+        const runtime = this.#options.published;
+        const backend = await runtime?.registry.backend(userId, command.pluginId);
+        const runnerId = runtime && (await runtime.deviceRunner(command.targetDeviceId));
+        if (!runtime || !runnerId || backend?.kind !== "local-server")
+          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+        if (backend.activeVersion !== command.version)
+          throw new OpensteerError({ code: "conflict", message: "The server's version changed." });
+        await runtime.servers.place(
+          userId,
+          IntegrationServerIdSchema.parse(backend.legacyId),
+          command.version,
+          runnerId,
+        );
+        const moved = await runtime.registry.backend(userId, command.pluginId);
+        if (!moved?.activeVersion)
+          throw new OpensteerError({
+            code: "conflict",
+            message: "The new placement is unavailable.",
+          });
+        changed();
+        return { type: command.type, version: moved.activeVersion };
+      }
       case "plugins.access.set":
         await settings.setAccess(userId, command.pluginId, command.access);
         if (command.access === "off") await this.#options.cancelPlugin?.(userId, command.pluginId);

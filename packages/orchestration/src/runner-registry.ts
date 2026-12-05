@@ -1942,7 +1942,10 @@ export class RunnerRegistry {
         : "generation" in request
           ? request.generation
           : 1;
-    if ("spec" in request && request.spec.folder.computerId !== computerId)
+    if (
+      "spec" in request &&
+      (request.spec.targetRunnerId ?? request.spec.folder.computerId) !== computerId
+    )
       throw new OpensteerError({
         code: "bad_request",
         message: "App folder belongs to another computer.",

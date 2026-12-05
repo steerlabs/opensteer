@@ -125,10 +125,14 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `connection.remove` | a revoked or expired entry in the list, a chat included | preference | now | ask | nf | nf | B |  |
 | `connection.uncertain.acknowledge` | "Check its last action" | person-view | nf | nf | nf | nf | — | the person's acknowledgement of evidence; an agent must not clear it |
 
-## Plugins (21)
+## Plugins (25)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Step | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `plugins.publish` | a plugin ← its proposed parts | widen-self | now | ask | now | nf | B | The owner command delegates to the registered backend. |
+| `plugins.server.start` | a server ← `pluginId` and its placement | widen-self | now | ask | now | now | B | The owner command delegates to the registered backend. |
+| `plugins.server.place` | a local server ← `pluginId`, `version`, `targetDeviceId` | widen-self | now | ask | now | now | B | Moves a retained local server launch to a named computer. |
+| `plugins.server.stop` | a server ← `pluginId` | narrow | now | ask | now | now | B | The owner command delegates to the registered backend. |
 | `plugins.install` | a plugin ← `source` | widen-self | now | ask | now | ask | A | `pauth:390`; (d): a new plugin is outside the grant, ask for more; X11: its code runs wherever the plugin is used, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: a grant holding nothing has no tool server today; a new plugin is outside the grant and the door asks for more (the table's (d)) |
 | `plugins.version.activate` | a plugin version ← `pluginId`,`versionId` | widen-self | now | ask | now | now | A | (d): a new version is a changed target (architecture: "A granted thing that changed is not granted"); X11: what the plugin's schedules and workflows run from now on, so a connection asks unless that lineage is its own; G2: it names a plugin that exists, so a selected grant holding it reaches it as admission does (no longer a new thing) |
 | `plugins.remove` | a plugin ← `pluginId` | destroy | now | ask | now | ask | A | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |

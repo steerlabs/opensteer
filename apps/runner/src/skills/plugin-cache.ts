@@ -38,6 +38,28 @@ const pending = new Map<string, Promise<string>>();
 const verified = new Set<string>();
 const retentionMs = 30 * 24 * 60 * 60 * 1000;
 
+export async function readComputerPluginPackage(
+  source: { readonly url: string; readonly token: string } | undefined,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  if (!source) throw new Error("Package source is unavailable");
+  const response = await fetch(source.url, {
+    headers: { authorization: `Bearer ${source.token}` },
+    redirect: "error",
+    signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
+  });
+  if (!response.ok) throw new Error(`Plugin package fetch failed: ${response.status}`);
+  return JSON.parse(
+    Buffer.from(
+      await readBoundedResponse(response, {
+        maximumBytes: 96 * 1024 * 1024,
+        sizeError: () => new Error("Package too large"),
+        ...(signal ? { signal } : {}),
+      }),
+    ).toString("utf8"),
+  ) as unknown;
+}
+
 export interface CachedRunPlugins {
   readonly cleanup: () => Promise<void>;
   readonly digest: string;

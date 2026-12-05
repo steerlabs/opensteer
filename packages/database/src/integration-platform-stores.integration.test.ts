@@ -2743,7 +2743,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
     });
   }
 
-  it("changes a server's secrets only for its computer's owner, while it runs as approved", async ({
+  it("changes a server's secrets only for its computer's owner, for the exact launch", async ({
     storeFixture,
   }) => {
     const { database, guiFixture, platform, store } = storeFixture;
@@ -2823,15 +2823,14 @@ integration.sequential("PostgreSQL computer app connections", () => {
       Buffer.from("sealed+"),
     );
 
-    // Launched differently, it waits for approval, which takes its secrets.
+    // A stale launch witness is refused, but the owner can enter secrets for the new version.
     await setLaunch({ EDITION: "2" });
     const relaunched = await platform.localMcp.get(server.id);
-    await expect(change(setup.ownerUserId, relaunched?.launchDigest)).rejects.toMatchObject({
-      code: "conflict",
-      message: "It's waiting for approval. Enter its secrets when you approve it.",
-    });
+    expect(relaunched?.launchDigest).not.toBe(server.launchDigest);
+    await expect(change(setup.ownerUserId)).rejects.toMatchObject({ code: "conflict" });
+    await change(setup.ownerUserId, relaunched?.launchDigest);
     expect(await platform.localMcp.secrets(server.id, setup.runnerId)).toEqual(
-      Buffer.from("sealed+"),
+      Buffer.from("sealed++"),
     );
   });
 

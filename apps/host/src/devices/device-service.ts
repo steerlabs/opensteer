@@ -422,10 +422,7 @@ export class DeviceService {
      */
     readonly mcpImageContent?: (context: EngineCapabilityQuery) => Promise<boolean>;
     readonly definitions: readonly IntegrationDefinition[];
-    readonly localServers: Pick<
-      LocalServerService,
-      "availability" | "clients" | "discoverServer" | "endRun" | "launchReview" | "secrets"
-    >;
+    readonly localServers: Pick<LocalServerService, "availability" | "clients" | "endRun">;
     readonly onConnectionsChanged: () => void;
     readonly onSettingsChanged?: (input: {
       installationId?: string;
@@ -469,7 +466,6 @@ export class DeviceService {
         throw refused("conflict", "Computer code requires an authenticated execution.");
       },
     });
-    const localServers = options.localServers;
     this.computerAppApprovals = new ComputerAppApprovalService({
       computerApps: this.#deviceApps,
       computerUse: this.#computerUse,
@@ -477,8 +473,6 @@ export class DeviceService {
       installCatalogDefinition: (input) => this.installDefinition(input),
       listCallableTools: (scope) => this.listCallableTools(scope),
       listConnections: this.#listConnections,
-      localMcpSecrets: localServers.secrets,
-      localServerReview: (serverId, launch) => localServers.launchReview(serverId, launch),
       onConnectionsChanged: options.onConnectionsChanged,
       onInputAccessWithdrawn:
         options.onDeviceInputAccessWithdrawn ??
@@ -486,13 +480,6 @@ export class DeviceService {
           const runner = await options.store.getDeviceSelfRunnerId(id);
           if (runner) options.onInputAccessWithdrawn?.(runner);
         }),
-      onLocalServerApproved: (approved) => {
-        void localServers
-          .discoverServer(approved.serverId)
-          .catch((error: unknown) =>
-            console.warn("An approved MCP server could not be started", error),
-          );
-      },
       store: this.#store,
     });
   }

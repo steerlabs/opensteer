@@ -99,7 +99,7 @@
   },
   "app.start": {
     "own-full": "refused:computer_offline",
-    "own-supervised": "refused:access_denied",
+    "own-supervised": "refused:conflict",
     "everything": "refused:not_offered",
     "selected-covering": "refused:not_offered",
     "selected-not": "not_found"

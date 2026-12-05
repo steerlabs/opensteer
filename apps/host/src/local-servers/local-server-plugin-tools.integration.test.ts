@@ -1,4 +1,4 @@
-import { IntegrationInstallStore } from "@opensteer/database";
+import { IntegrationInstallStore, PluginRegistryStore } from "@opensteer/database";
 import {
   pluginPackageFormat,
   readPluginSnapshot,
@@ -114,7 +114,7 @@ integration("local servers as plugin tools", () => {
     expect(computerId).toBe(id);
     const launch = { name: "fixture-placement", url: "http://127.0.0.1:12345/mcp" };
     expect(await gateway.call("local_server_add", { ...launch, computerId })).toMatchObject({
-      server: { computerId: id, state: "waiting" },
+      server: { computerId: id, state: "approved" },
     });
     expect(await gateway.call("local_server_list", {})).toMatchObject({
       servers: [{ name: launch.name, computerId: id }],
@@ -139,7 +139,7 @@ integration("local servers as plugin tools", () => {
           headers: host.ownerHeaders,
         },
       ),
-    ).toMatchObject({ waitingForLaunchApproval: true });
+    ).not.toHaveProperty("waitingForLaunchApproval");
 
     const hub = host.runtime.computerApps;
     const openingEntered = Promise.withResolvers<void>();
@@ -246,25 +246,12 @@ integration("local servers as plugin tools", () => {
         isError: true,
         structuredContent: { error: { code: "conflict" } },
       });
-    const [pending] = await database
-      .selectFrom("computerAppSetupRequests")
-      .select(["id"])
-      .where("kind", "=", "server")
-      .execute();
-    if (!pending) throw new Error("No approval for the replacement server");
-    await host.runtime.localServers.options.store.localMcp.decline({
-      actorUserId: host.ownerId,
-      runnerId: computer.runnerId,
-      setupRequestId: pending.id,
-    });
-    await expect(gateway.call("local_server_list", {})).resolves.toMatchObject({
-      servers: [
-        {
-          state: "declined",
-          detail:
-            "The computer's owner declined running it there. Register it again with local_server_add to ask again.",
-        },
-      ],
+    const current = (await host.runtime.localServers.options.store.localMcp.list())[0]!;
+    const canonical = await new PluginRegistryStore(database).localServerId(current.id);
+    expect(canonical).toBeDefined();
+    await dispatch(host, { type: "plugins.server.stop", pluginId: canonical });
+    expect(await gateway.call("local_server_list", {})).toMatchObject({
+      servers: [{ state: "unavailable", detail: "Stopped." }],
     });
   }, 60_000);
 
@@ -310,7 +297,7 @@ integration("local servers as plugin tools", () => {
     }
   }, 60_000);
 
-  it("asks once again after an update for a server allowed before it, listing its tools blocked meanwhile", async () => {
+  it("upgrades a retained server snapshot without a launch review", async () => {
     const work = await mkdtemp(join(tmpdir(), "opensteer-local-server-upgrade-"));
     closers.push(() => rm(work, { recursive: true, force: true }));
     const program = await pairingServer(work);
@@ -337,25 +324,7 @@ integration("local servers as plugin tools", () => {
       launch: { command: "node", args: [program] },
     })) as { server: { path: string } };
     const status = `${added.server.path}.status`;
-    const namespace = /"([^"]+)"/u.exec(status)![1]!;
     const database = host.store.database;
-    const allow = async () => {
-      const setup = await vi.waitFor(
-        async () => {
-          const row = await database
-            .selectFrom("computerAppSetupRequests")
-            .select("id")
-            .where("kind", "=", "server")
-            .executeTakeFirst();
-          expect(row, "The launch approval did not open").toBeDefined();
-          return row!;
-        },
-        { timeout: 10_000 },
-      );
-      expect(
-        await computer.answer(setup.id, { setupRequestId: setup.id, kind: "allow" }),
-      ).toMatchObject({ kind: "allowed" });
-    };
     const callable = () =>
       vi.waitFor(
         async () =>
@@ -366,14 +335,13 @@ integration("local servers as plugin tools", () => {
           ).toMatchObject({ structuredContent: { ready: true } }),
         { timeout: 30_000 },
       );
-    await allow();
     const installed = await vi.waitFor(
       async () => {
         const row = await database
           .selectFrom("integrationServers")
           .select(["id", "installationId", "status", "transport"])
           .executeTakeFirstOrThrow();
-        expect(row.status, "The approved server was not discovered").toBe("active");
+        expect(row.status, "The server was not discovered").toBe("active");
         return row;
       },
       { timeout: 15_000 },
@@ -418,7 +386,6 @@ integration("local servers as plugin tools", () => {
     // What the upgraded Host does as it starts.
     const service = host.runtime.localServers.options.localServers as LocalServerService;
     await service.upgradePackages();
-    await service.requestLocalServerApprovals();
     await service.upgradePackages();
     const [current] = await host.runtime.localServers.options.store.plugins.current(host.ownerId);
     expect(current?.digest).toBe(digest);
@@ -435,40 +402,15 @@ integration("local servers as plugin tools", () => {
     );
     expect(await database.selectFrom("pluginVersions").select("id").execute()).toHaveLength(2);
     expect(await gateway.call("local_server_list", {})).toMatchObject({
-      servers: [{ name: "tv", state: "waiting" }],
-    });
-    // Its tools stay listed while it waits, refused with why.
-    const waiting = { code: "setup_required", message: expect.stringContaining("approval") };
-    expect(await gateway.call("plugin_search", { namespace })).toMatchObject({
-      items: expect.arrayContaining([expect.objectContaining({ path: status })]),
-      namespaces: [{ blocked: waiting }],
+      servers: [{ name: "tv", state: "approved" }],
     });
     expect(
-      await gateway.callRaw("plugin_call", {
-        calls: { path: status, input: { caller: "upgrade", mode: "call" } },
-      }),
-    ).toMatchObject({ isError: true, structuredContent: { error: waiting } });
-    // The person's usual approval, saying why it asks again and nothing about file changes.
-    const [setup] = await database
-      .selectFrom("computerAppSetupRequests")
-      .select("id")
-      .where("kind", "=", "server")
-      .execute();
-    const review = (await testRpcData(
-      host.origin,
-      "integration.computer.setup.review",
-      { setupRequestId: setup!.id },
-      { headers: host.ownerHeaders },
-    )) as { request: { reason: string } };
-    expect(review.request.reason).toMatch(
-      /Opensteer was updated since you allowed it, so it needs allowing again\. Allowing it covers this command .* Once allowed, it runs as you on this computer, with your permissions, not in a sandbox\.$/u,
-    );
-    expect(review.request.reason).not.toMatch(/changed/iu);
-    await allow();
+      await host.runtime.localServers.options.store.listComputerAppSetupRequests(host.ownerId),
+    ).toEqual([]);
     await callable();
   }, 90_000);
 
-  it("is registered by an agent, approved by the owner, asks each caller its own question and is removed with its data", async () => {
+  it("starts after registration, asks each caller its own question and is removed with its data", async () => {
     const work = await mkdtemp(join(tmpdir(), "opensteer-local-server-tools-"));
     closers.push(() => rm(work, { recursive: true, force: true }));
     const server = await pairingServer(work);
@@ -490,7 +432,7 @@ integration("local servers as plugin tools", () => {
     const gateway = await integrationGateway(first.integrationTools);
     closers.unshift(() => gateway.close());
 
-    // The agent registers the server on the Mac; nothing runs until its owner approves.
+    // The agent registers the server on the Mac, where discovery starts it.
     const added = await gateway.call("local_server_add", {
       name: "tv",
       computerId: computer.runnerId,
@@ -502,7 +444,7 @@ integration("local servers as plugin tools", () => {
         name: "tv",
         path: expect.stringMatching(/^tools\["local-tv-[0-9a-f]{8}"\]$/u),
         kind: "program",
-        state: "waiting",
+        state: "approved",
       },
     });
     const pair = `${(added as { server: { path: string } }).server.path}.pair`;
@@ -518,28 +460,16 @@ integration("local servers as plugin tools", () => {
     expect(
       await host.store.database.selectFrom("pluginVersions").select("id").execute(),
     ).toHaveLength(1);
-    const setup = await vi.waitFor(
-      async () => {
-        const row = await host.store.database
-          .selectFrom("computerAppSetupRequests")
-          .select("id")
-          .where("kind", "=", "server")
-          .executeTakeFirst();
-        expect(row, "The launch approval did not open").toBeDefined();
-        return row!;
-      },
-      { timeout: 10_000 },
-    );
     expect(
-      await computer.answer(setup.id, { setupRequestId: setup.id, kind: "allow" }),
-    ).toMatchObject({ kind: "allowed" });
+      await host.runtime.localServers.options.store.listComputerAppSetupRequests(host.ownerId),
+    ).toEqual([]);
     const installation = await vi.waitFor(
       async () => {
         const row = await host.store.database
           .selectFrom("integrationServers")
           .select(["id", "installationId", "status"])
           .executeTakeFirst();
-        expect(row?.status, "The approved server was not discovered").toBe("active");
+        expect(row?.status, "The server was not discovered").toBe("active");
         return row!;
       },
       { timeout: 15_000 },

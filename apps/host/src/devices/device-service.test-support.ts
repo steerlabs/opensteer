@@ -151,6 +151,7 @@ export function platform(input: {
         return enter(0);
       },
       removePluginData: async () => {},
+      stopMcpServer: async () => {},
       reportsApp: () => "offline",
       compatibilityReason: () => null,
       machinesFor: () => [],

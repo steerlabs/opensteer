@@ -21,6 +21,7 @@ import {
 import { replaceServerToolsInTransaction } from "./integration-platform-stores.js";
 import { machineOwnershipIn } from "./machine-ownership.js";
 import type { DatabaseSchema } from "./schema.js";
+import { jsonValue } from "./store-primitives.js";
 
 /** An installed MCP server that one computer runs, as the Host tracks it. */
 export interface LocalMcpServerRecord {
@@ -31,6 +32,10 @@ export interface LocalMcpServerRecord {
   readonly installationTitle: string;
   readonly launch: LocalMcpLaunch;
   readonly launchDigest: string;
+  readonly runtimeRequested: boolean;
+  readonly runtimeStartKey: string | null;
+  readonly toolGeneration: number;
+  readonly running: boolean;
   readonly name: string;
   /**
    * The registered plugin's name: what the person and agents call this server by, unique per
@@ -108,6 +113,152 @@ export class LocalMcpServerStore {
 
   async get(serverId: IntegrationServerId): Promise<LocalMcpServerRecord | null> {
     return (await records(this.#database, await serverRows(this.#database, serverId)))[0] ?? null;
+  }
+
+  async requestState(owner: UserId, serverId: IntegrationServerId, running: boolean) {
+    const named = await this.get(serverId);
+    if (!named?.runnerId)
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    const runnerId = named.runnerId;
+    await commitPersonalMutation(this.#database, async (tx) => {
+      await lockComputer(tx, runnerId);
+      await lockServer(tx, serverId);
+      const current = (await records(tx, await serverRows(tx, serverId)))[0];
+      if (
+        current?.runnerId !== runnerId ||
+        (await machineOwnershipIn(tx, runnerId))?.effectiveOwner !== owner
+      )
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      await tx
+        .updateTable("integrationServers")
+        .set((eb) => ({
+          runtimeRequested: running,
+          runtimeStartKey: null,
+          status: "needs-attention",
+          statusDetail: running ? "Waiting to start on the computer that runs it." : "Stopped.",
+          toolGeneration: eb("toolGeneration", "+", 1),
+        }))
+        .where("id", "=", serverId)
+        .execute();
+    });
+  }
+
+  async place(owner: UserId, serverId: IntegrationServerId, version: number, runnerId: RunnerId) {
+    const named = await this.get(serverId);
+    if (!named?.runnerId)
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    const computers = [...new Set([named.runnerId, runnerId])].sort();
+    await commitPersonalMutation(this.#database, async (tx) => {
+      for (const computer of computers) await lockComputer(tx, computer);
+      await lockServer(tx, serverId);
+      const current = (await records(tx, await serverRows(tx, serverId)))[0];
+      const placement = await tx
+        .selectFrom("pluginRegistryIds as mapping")
+        .innerJoin("pluginServers as placement", "placement.pluginId", "mapping.pluginId")
+        .select("placement.version")
+        .where("mapping.kind", "=", "local-server")
+        .where("mapping.legacyId", "=", serverId)
+        .executeTakeFirst();
+      if (
+        current?.runnerId !== named.runnerId ||
+        current.runtimeRequested ||
+        placement?.version !== version
+      )
+        throw new OpensteerError({
+          code: "conflict",
+          message: "The server placement changed. Read its current version before moving it.",
+        });
+      if ((await machineOwnershipIn(tx, runnerId))?.effectiveOwner !== owner)
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      await tx
+        .updateTable("integrationServers")
+        .set((eb) => ({
+          transport: jsonValue({ type: "runner", runnerId, launch: current.launch }),
+          status: "needs-attention",
+          statusDetail: "Waiting to start on the computer that runs it.",
+          runtimeRequested: true,
+          toolGeneration: eb("toolGeneration", "+", 1),
+        }))
+        .where("id", "=", serverId)
+        .execute();
+    });
+  }
+
+  async removeStoppedServer(owner: UserId, serverId: IntegrationServerId) {
+    const named = await this.get(serverId);
+    if (!named?.runnerId)
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    const runnerId = named.runnerId;
+    await commitPersonalMutation(this.#database, async (tx) => {
+      await lockComputer(tx, runnerId);
+      await lockServer(tx, serverId);
+      const current = (await records(tx, await serverRows(tx, serverId)))[0];
+      if (
+        current?.runnerId !== runnerId ||
+        (await machineOwnershipIn(tx, runnerId))?.effectiveOwner !== owner
+      )
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      if (current.runtimeRequested)
+        throw new OpensteerError({
+          code: "conflict",
+          message: "The server was started while removal was pending.",
+        });
+      await tx.deleteFrom("integrationServers").where("id", "=", serverId).execute();
+    });
+  }
+
+  async beginDiscovery(server: LocalMcpServerRecord, key: string) {
+    return commitPersonalMutation(this.#database, async (tx) => {
+      const current = await lockedRunning(tx, server.id, server.launchDigest);
+      if (!current || current.toolGeneration !== server.toolGeneration)
+        throw new OpensteerError({
+          code: "conflict",
+          message: "The server placement changed before opening.",
+        });
+      const result = await tx
+        .updateTable("integrationServers")
+        .set({ runtimeStartKey: key })
+        .where("id", "=", server.id)
+        .where("runtimeStartKey", "is", null)
+        .executeTakeFirst();
+      if (result.numUpdatedRows === 0n)
+        throw new OpensteerError({
+          code: "conflict",
+          reason: "outcome_unknown",
+          message: "The previous server start is unconfirmed.",
+        });
+    });
+  }
+
+  async fenceUnconfirmedStarts(runnerId?: RunnerId) {
+    await commitPersonalMutation(this.#database, async (tx) => {
+      const pending = await tx
+        .selectFrom("integrationServers")
+        .select("id")
+        .where("runtimeStartKey", "is not", null)
+        .$if(runnerId !== undefined, (qb) =>
+          qb.where((eb) => eb.ref("transport", "->>").key("runnerId"), "=", runnerId!),
+        )
+        .orderBy("id")
+        // FOR NO KEY UPDATE: settle abandoned starts in server ID order.
+        .forNoKeyUpdate()
+        .execute();
+      if (!pending.length) return;
+      await tx
+        .updateTable("integrationServers")
+        .set({
+          runtimeStartKey: null,
+          runtimeRequested: false,
+          status: "needs-attention",
+          statusDetail: "The previous server start is unconfirmed.",
+        })
+        .where(
+          "id",
+          "in",
+          pending.map(({ id }) => id),
+        )
+        .execute();
+    });
   }
 
   /**
@@ -277,12 +428,6 @@ export class LocalMcpServerStore {
           message: "Only the owner of the computer that runs it can change its secrets.",
         });
       }
-      if (server.approvedLaunchDigest !== server.launchDigest) {
-        throw new OpensteerError({
-          code: "conflict",
-          message: "It's waiting for approval. Enter its secrets when you approve it.",
-        });
-      }
       if (server.launchDigest !== input.launchDigest) {
         throw new OpensteerError({
           code: "conflict",
@@ -301,7 +446,6 @@ export class LocalMcpServerStore {
       if (
         server.runnerId === null ||
         server.status === "disabled" ||
-        server.approvedLaunchDigest !== server.launchDigest ||
         localMcpLaunchSecrets(server.launch).length === 0
       )
         continue;
@@ -350,12 +494,14 @@ export class LocalMcpServerStore {
     readonly launchDigest: string;
     readonly now?: Date;
     readonly serverId: IntegrationServerId;
+    readonly startKey?: string;
     readonly tools: readonly IntegrationToolMaterial[];
   }): Promise<boolean> {
     const now = input.now ?? new Date();
     return commitPersonalMutation(this.#database, async (transaction) => {
-      const server = await lockedApproved(transaction, input.serverId, input.launchDigest);
-      if (!server) return false;
+      const server = await lockedRunning(transaction, input.serverId, input.launchDigest);
+      if (!server || (input.startKey !== undefined && server.runtimeStartKey !== input.startKey))
+        return false;
       await replaceServerToolsInTransaction(transaction, {
         now,
         serverId: input.serverId,
@@ -368,6 +514,7 @@ export class LocalMcpServerStore {
           statusDetail: null,
           toolGeneration: server.toolGeneration + 1,
           updatedAt: now,
+          runtimeStartKey: null,
         })
         .where("id", "=", input.serverId)
         .execute();
@@ -381,16 +528,24 @@ export class LocalMcpServerStore {
     readonly launchDigest: string;
     readonly now?: Date;
     readonly serverId: IntegrationServerId;
+    readonly startKey?: string;
+    readonly unknown?: boolean;
   }): Promise<void> {
     await commitPersonalMutation(this.#database, async (transaction) => {
-      if (!(await lockedApproved(transaction, input.serverId, input.launchDigest))) return;
-      await setStatus(
-        transaction,
-        input.serverId,
-        "needs-attention",
-        input.detail.slice(0, 1_000),
-        input.now ?? new Date(),
-      );
+      const server = await lockedRunning(transaction, input.serverId, input.launchDigest);
+      if (!server || (input.startKey !== undefined && server.runtimeStartKey !== input.startKey))
+        return;
+      await transaction
+        .updateTable("integrationServers")
+        .set({
+          status: "needs-attention",
+          statusDetail: input.detail.slice(0, 1_000),
+          updatedAt: input.now ?? new Date(),
+          runtimeStartKey: null,
+          ...(input.unknown ? { runtimeRequested: false } : {}),
+        })
+        .where("id", "=", input.serverId)
+        .execute();
     });
   }
 }
@@ -410,6 +565,12 @@ async function serverRows(
       "integrationServers.installationId",
     )
     .leftJoin("plugins", "plugins.id", "integrationInstallations.pluginId")
+    .leftJoin("pluginRegistryIds as mapping", (join) =>
+      join
+        .on("mapping.kind", "=", "local-server")
+        .onRef("mapping.legacyId", "=", "integrationServers.id"),
+    )
+    .leftJoin("pluginServers as placement", "placement.pluginId", "mapping.pluginId")
     .select([
       "integrationInstallations.title as installationTitle",
       "plugins.name as pluginName",
@@ -420,7 +581,12 @@ async function serverRows(
       "integrationServers.status",
       "integrationServers.statusDetail",
       "integrationServers.toolGeneration",
+      "integrationServers.runtimeRequested",
+      "integrationServers.runtimeStartKey",
       "integrationServers.transport",
+      "placement.desiredState",
+      "placement.computerId as placementRunnerId",
+      "placement.generation as placementGeneration",
     ])
     .where(({ ref }) => ref("integrationServers.transport", "->>").key("type"), "=", "runner")
     .orderBy("integrationServers.id", "asc");
@@ -467,6 +633,13 @@ async function records(
     installationTitle: row.installationTitle,
     launch: transport.launch,
     launchDigest: localMcpLaunchDigest(transport.launch),
+    runtimeRequested: row.runtimeRequested,
+    runtimeStartKey: row.runtimeStartKey,
+    toolGeneration: row.toolGeneration,
+    running:
+      row.desiredState === "running" &&
+      row.placementRunnerId === transport.runnerId &&
+      Number(row.placementGeneration) === row.toolGeneration,
     name: row.name,
     pluginName: row.pluginName,
     runnerId: transport.runnerId,
@@ -494,6 +667,7 @@ async function answeredRequest(
     .select("definitionId")
     .where("id", "=", input.setupRequestId)
     .where("kind", "=", "server")
+    .where("withdrawnAt", "is", null)
     .executeTakeFirst();
   if (!named) {
     throw new OpensteerError({ code: "conflict", message: "This approval is no longer waiting." });
@@ -508,6 +682,7 @@ async function answeredRequest(
     .where("id", "=", input.setupRequestId)
     .where("runnerId", "=", await requireSelfDeviceId(transaction, input.runnerId))
     .where("kind", "=", "server")
+    .where("withdrawnAt", "is", null)
     // FOR UPDATE: Approval and denial delete this server setup request.
     .forUpdate()
     .executeTakeFirst();
@@ -574,18 +749,18 @@ async function lockServer(
  * says and approved so; null once a reinstall, a decline or a new approval
  * moved on from what its computer ran.
  */
-async function lockedApproved(
+async function lockedRunning(
   transaction: Transaction<DatabaseSchema>,
   serverId: IntegrationServerId,
   launchDigest: string,
-): Promise<{ readonly toolGeneration: number } | null> {
+): Promise<{ readonly toolGeneration: number; readonly runtimeStartKey: string | null } | null> {
   const server = await transaction
     .selectFrom("integrationServers")
-    .select(["approvedLaunchDigest", "status", "toolGeneration", "transport"])
+    .select(["status", "toolGeneration", "transport", "runtimeRequested", "runtimeStartKey"])
     .where("id", "=", serverId)
     .forNoKeyUpdate()
     .executeTakeFirst();
-  if (!server || server.status === "disabled" || server.approvedLaunchDigest !== launchDigest) {
+  if (!server || server.status === "disabled" || !server.runtimeRequested) {
     return null;
   }
   const transport = IntegrationServerTransportSchema.parse(server.transport);

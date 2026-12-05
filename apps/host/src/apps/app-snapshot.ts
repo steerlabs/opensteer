@@ -65,6 +65,24 @@ export async function snapshotAppFolder(input: {
   readonly folder: ComputerFolder;
   readonly signal?: AbortSignal;
 }): Promise<CreatedAppArchive> {
+  const entries = await collectAppSources(input);
+  try {
+    return createAppArchive(entries);
+  } catch (error) {
+    if (error instanceof AppArchiveError) {
+      throw new OpensteerError({ code: "bad_request", message: error.message });
+    }
+    throw error;
+  }
+}
+
+export async function collectAppSources(input: {
+  readonly files: AppSnapshotFiles;
+  readonly agentHome: ComputerFolder;
+  readonly folder: ComputerFolder;
+  readonly signal?: AbortSignal;
+  readonly portable?: true;
+}): Promise<AppArchiveEntry[]> {
   const signal = AbortSignal.any([
     AbortSignal.timeout(snapshotTimeoutMs),
     ...(input.signal ? [input.signal] : []),
@@ -136,12 +154,18 @@ export async function snapshotAppFolder(input: {
       for (const entry of page.entries) {
         const relPath = current.prefix ? `${current.prefix}/${entry.name}` : entry.name;
         if (shouldExcludeHostedAppPath(relPath)) continue;
+        if (input.portable && (relPath === "data" || relPath.startsWith("data/"))) continue;
 
         if (entry.kind === "directory") {
           queue.push({ key: entry.key, prefix: relPath });
           continue;
         }
         if (entry.kind !== "file") {
+          if (input.portable)
+            throw new OpensteerError({
+              code: "bad_request",
+              message: `Cannot transfer ${relPath}: use a regular file or folder.`,
+            });
           continue;
         }
         if (collected.length + 1 > hostedAppMaxFileCount) {
@@ -198,12 +222,5 @@ export async function snapshotAppFolder(input: {
     });
   }
 
-  try {
-    return createAppArchive(collected);
-  } catch (error) {
-    if (error instanceof AppArchiveError) {
-      throw new OpensteerError({ code: "bad_request", message: error.message });
-    }
-    throw error;
-  }
+  return collected;
 }

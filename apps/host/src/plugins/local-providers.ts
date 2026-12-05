@@ -586,9 +586,6 @@ export class LocalProviders {
               transport: "runner",
               requestName: serverName,
               title: entry.installation.title,
-              ...(launchStatus?.state === "waiting"
-                ? { waitingForLaunchApproval: true as const }
-                : {}),
               ...(launchStatus?.blocked ? { launchBlocked: launchStatus.blocked } : {}),
               blocked:
                 launchStatus?.blocked ??

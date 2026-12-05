@@ -88,6 +88,8 @@ function sampleOf(schema: Schema, root: Schema, every = false, depth = 0): unkno
 
 /** Small fixes where a schema's refinements need more than its JSON Schema says. */
 const overrides: Partial<Record<CommandType, Record<string, unknown>>> = {
+  "plugins.publish": { parts: { pages: { path: "index.html" } } },
+  "plugins.version.activate": { versionId: "deployment" },
   "tab.open": { target: { kind: "page", url: "about:blank", guest: true } },
   "browser.session.start": { input: { fresh: true } },
   "execution.preferences.remember": { accessMode: "approval-required" },

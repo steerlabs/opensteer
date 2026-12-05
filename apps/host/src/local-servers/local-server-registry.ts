@@ -13,12 +13,22 @@ import {
 } from "@opensteer/core";
 import { local_server_add } from "@opensteer/agent-tools/tools";
 import { fingerprint } from "../mcp/operations.js";
-import type { AdministrationCommandIdentity, IntegrationPlatformStore } from "@opensteer/database";
+import {
+  admitExecution,
+  admitServerPlacement,
+  commandNotFoundMessage,
+  type AdministrationCommandIdentity,
+  type AuthoritySubject,
+  type DatabaseSchema,
+  type IntegrationPlatformStore,
+} from "@opensteer/database";
+import type { Kysely } from "kysely";
 import {
   createIntegrationId,
   pluginDeviceFromManifest,
   type IntegrationInstallation,
   type IntegrationInstallationId,
+  type IntegrationServerId,
 } from "@opensteer/integration-core";
 import type { DeviceService } from "../devices/device-service.js";
 import type { AgentHomeFiles } from "../threads/agent-home-files.js";
@@ -53,8 +63,7 @@ export interface LocalServerRegistration {
 /**
  * Local servers registered directly by a name, a computer and a launch or loopback URL. A
  * registration is stored as the plugin record local servers already use (one server, an optional
- * package snapshot by digest), so the owner's launch approval, secret entry and data removal are
- * the existing ones.
+ * package snapshot by digest). Secrets and data stay with the installation.
  */
 export class LocalServerRegistry {
   readonly #options: {
@@ -66,9 +75,9 @@ export class LocalServerRegistry {
       | "clients"
       | "pluginComputer"
       | "removePluginData"
-      | "requestLocalServerApprovals"
+      | "requestState"
       | "retainedServer"
-      | "startApprovedServers"
+      | "startRequestedServers"
       | "updateComputer"
     >;
     readonly files: () => Promise<Pick<AgentHomeFiles, "list" | "download">>;
@@ -84,7 +93,11 @@ export class LocalServerRegistry {
   }
 
   async add(
-    actor: { readonly userId: UserId; readonly threadId: ThreadId },
+    actor: {
+      readonly userId: UserId;
+      readonly threadId?: ThreadId;
+      readonly subject?: AuthoritySubject;
+    },
     input: LocalServerRegistration,
     requestId: string,
     authorize?: () => Promise<void>,
@@ -112,6 +125,7 @@ export class LocalServerRegistry {
         directory,
         registration: input,
         threadId: actor.threadId,
+        subject: actor.subject,
         requestId,
         runnerId,
       });
@@ -236,6 +250,31 @@ export class LocalServerRegistry {
     await this.#options.localServers.removePluginData(pluginId);
   }
 
+  async removePublishedServer(
+    actor: { readonly userId: UserId },
+    backend: {
+      readonly packageId: string | null;
+      readonly serverId: IntegrationServerId;
+    },
+    requestId: string,
+  ) {
+    const { store, localServers } = this.#options;
+    const server = await store.localMcp.get(backend.serverId);
+    if (!server) throw refused("not_found", commandNotFoundMessage);
+    if (
+      backend.packageId &&
+      (await store.localMcp.list(server.installationId)).every(({ id }) => id === server.id)
+    ) {
+      await this.removePlugin(actor, backend.packageId, requestId);
+      return;
+    }
+    await localServers.requestState(actor.userId, server.id, false);
+    await store.localMcp.removeStoppedServer(actor.userId, server.id);
+    await this.#options.onProviderRemoved?.(actor.userId, `app_server_${server.id}`);
+    this.#options.onConnectionsChanged();
+    await this.#options.onSettingsChanged({ installationId: server.installationId });
+  }
+
   /**
    * Installs, or updates by name for the same person, the registered package: its
    * servers wait for that computer's approval of their exact launch.
@@ -247,6 +286,7 @@ export class LocalServerRegistry {
     readonly directory: string;
     readonly registration: LocalServerRegistration;
     readonly threadId?: ThreadId | undefined;
+    readonly subject?: AuthoritySubject | undefined;
     readonly requestId: string;
     readonly runnerId: RunnerId | undefined;
   }): Promise<{
@@ -285,13 +325,28 @@ export class LocalServerRegistry {
             await localServers.updateComputer(input, previousServers),
           )
         : null;
+    const admitPlacement = async (transaction: Kysely<DatabaseSchema>) => {
+      if (runnerId === null) return;
+      const execution = await admitExecution(transaction, {
+        ownerUserId: input.actorUserId,
+        subject: input.subject ?? { kind: "person" },
+      });
+      const admission = await admitServerPlacement(transaction, execution, runnerId);
+      if (admission.answer === "not_found") throw refused("not_found", commandNotFoundMessage);
+      if (admission.answer === "ask" || execution.agentConnection)
+        throw new OpensteerError({
+          code: "conflict",
+          reason: "asks-person",
+          message: "This needs the person in Opensteer.",
+        });
+    };
     const unchanged =
       previous &&
       currentPlugin?.versions.find((v) => v.id === currentPlugin.currentVersionId)?.digest ===
         basename(plugin.root) &&
       previousServers
         .filter((s) => plugin.servers.some((next) => next.name === s.name))
-        .every((s) => s.runnerId === runnerId && s.status !== "disabled")
+        .every((s) => s.runnerId === runnerId && s.running)
         ? previous
         : undefined;
     const servers =
@@ -325,6 +380,7 @@ export class LocalServerRegistry {
         : await scoped.install({
             beforeInstall: async (transaction) => {
               await input.authorize?.();
+              await admitPlacement(transaction);
               if (updating)
                 await scoped.plugins.update(
                   { pluginId, source: { directory: input.directory }, ...version },
@@ -342,6 +398,7 @@ export class LocalServerRegistry {
                   transaction,
                 );
             },
+            startRunnerServers: true,
             retainedServer: (existing, discovered) =>
               localServers.retainedServer(existing, discovered),
             actorUserId: input.actorUserId,
@@ -379,9 +436,8 @@ export class LocalServerRegistry {
         localServers.clients.invalidateInstallation(mutation.installation.id);
       }
       if (runnerId !== null) {
-        await localServers.requestLocalServerApprovals();
         if (!unchanged)
-          localServers.startApprovedServers(
+          localServers.startRequestedServers(
             (server) => server.installationId === mutation.installation.id,
           );
       }
@@ -420,7 +476,7 @@ export class LocalServerRegistry {
       next:
         server.state === "approved"
           ? `Use plugin_search for ${server.path}.`
-          : "The person reviews it on that computer in Needs you. Its tools appear in plugin_search once approved; do not register it again meanwhile.",
+          : "Its tools appear in plugin_search when the server starts.",
     };
   }
 

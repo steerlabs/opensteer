@@ -6,8 +6,14 @@ import {
   type AgentGrant,
   type HarnessInstanceId,
   type RunnerId,
+  type ThreadAccessMode,
 } from "@opensteer/core";
-import { AgentConnectionStore, OpensteerStore, personalComputerGrant } from "@opensteer/database";
+import {
+  admitServerPlacement,
+  AgentConnectionStore,
+  OpensteerStore,
+  personalComputerGrant,
+} from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { startPersonalQueuedRunFixture } from "@opensteer/database/test-support/personal-run";
 import {
@@ -147,6 +153,49 @@ async function seedComputer(
 }
 
 describeStore("computerId placement and live facts", (it) => {
+  it("requires shell authority for server placement, including the Home exception", async ({
+    storeFixture,
+  }) => {
+    const home = await storeFixture.startRunFixture("server-placement");
+    const { store, database } = storeFixture;
+    const laptop = await seedComputer(store, { name: "Server laptop", ownerId: home.userId });
+    const homeDevice = await store.requireSelfDeviceId(home.runnerId);
+    const admit = (runnerId: RunnerId, grant: AgentGrant, mode: ThreadAccessMode = "full-access") =>
+      admitServerPlacement(
+        database,
+        {
+          actor: "agent",
+          ownerUserId: home.userId,
+          mode,
+          agentConnection: {
+            agentConnectionId: "server-placement",
+            grant,
+            grantRevision: 1,
+            consentVersion: 1,
+            accessMode: mode,
+          },
+        },
+        runnerId,
+      );
+    const devices: AgentGrant = {
+      scope: "selected",
+      tasks: false,
+      resources: [homeDevice, laptop.deviceId].map((deviceId) => ({ kind: "device", deviceId })),
+    };
+    expect(await admit(laptop.runnerId, devices)).toEqual({ answer: "now" });
+    expect(await admit(laptop.runnerId, devices, "approval-required")).toEqual({
+      answer: "ask",
+      reason: "mode",
+    });
+    expect(await admit(home.runnerId, devices)).toEqual({ answer: "not_found" });
+    expect(await admit(home.runnerId, { scope: "everything" })).toEqual({ answer: "now" });
+    expect(await admit(laptop.runnerId, { scope: "selected", tasks: true, resources: [] })).toEqual(
+      {
+        answer: "not_found",
+      },
+    );
+  });
+
   it("delegates and creates tasks on a named computerId, defaults to caller's computer, and refuses foreign accounts", async ({
     storeFixture,
   }) => {

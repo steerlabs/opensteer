@@ -63,9 +63,10 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
  * too is one number, and CI admits it as its own cutover.
  *
  * 68 replaces configurable themes with published interface builds.
+ * 69 projects server tool receipts by canonical plugin ID with their server selector.
  */
-export const hostApiVersion = 68;
-export const minimumHostApiVersion = 68;
+export const hostApiVersion = 69;
+export const minimumHostApiVersion = 69;
 /**
  * A personal caller states its minimum here: a Host from before the window
  * compares it for equality, which admits exactly the Hosts this tree still

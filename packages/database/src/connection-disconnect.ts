@@ -7,6 +7,7 @@ import {
   ThreadAccessModeSchema,
   agentGrantAccess,
   type AgentOperationId,
+  agentOperationGrantTarget,
   type AgentOperationTarget,
   type AgentSessionId,
   type BrowserSessionId,
@@ -147,8 +148,7 @@ export async function connectionAttempts(
       readonly recovery: StandardCdpAttemptReconciliation | null;
       readonly grant: unknown;
       readonly coverage: unknown;
-      readonly sessionTargets:
-        readonly { grant: AgentOperationTarget["grant"]; effect: string }[] | null;
+      readonly sessionTargets: readonly { target: AgentOperationTarget; effect: string }[] | null;
       readonly shellFence: RunnerAuxiliaryFrameFence | null;
     }
   >`
@@ -373,7 +373,7 @@ export async function connectionAttempts(
       case when kind = 'session' and not floor.disconnected
         then ${grantCoverage(sql`floor."grant"`, sql`floor.user_id`)} end as coverage,
       case when kind = 'session' and not floor.disconnected then (
-        select jsonb_agg(distinct jsonb_build_object('grant', o.target->'grant', 'effect', o.effect))
+        select jsonb_agg(distinct jsonb_build_object('target', o.target, 'effect', o.effect))
         from agent_operations o where o.session_id = attempts.id and o.state <> 'refused'
       ) end as session_targets,
       case when kind = 'shell' then (
@@ -399,7 +399,8 @@ export async function connectionAttempts(
       if (attempt.kind !== "session" || disconnected) return [attempt];
       // As the Home holds it now: a profile a device still covers was not withdrawn.
       const currentGrant = grantAsHeld(AgentGrantSchema.parse(grant), coverage);
-      const withdrawn = sessionTargets?.some(({ grant: target, effect }) => {
+      const withdrawn = sessionTargets?.some(({ target: operationTarget, effect }) => {
+        const target = agentOperationGrantTarget(operationTarget);
         if (target.kind === "device") return false;
         const access = agentGrantAccess(currentGrant, target);
         return !access || (effect === "write" && access !== "read-write");

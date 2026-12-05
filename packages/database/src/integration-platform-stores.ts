@@ -330,6 +330,7 @@ export abstract class IntegrationPlatformStoreBase {
 
 export interface InstallIntegrationInput {
   readonly administration?: AdministrationCommandIdentity | undefined;
+  readonly startRunnerServers?: true;
   /**
    * For each server an install keeps on a computer: the secrets it keeps for
    * the new launch. Approval never carries: it names one launch, by digest.
@@ -1061,6 +1062,8 @@ export async function installIntegrationInTransaction(
   const retainedServerIds: IntegrationServerId[] = [];
   for (const discovered of input.servers) {
     const existing = serverByName.get(discovered.name);
+    const runtimeRequested =
+      discovered.transport.type === "runner" && input.startRunnerServers === true;
     const previousRunner = existing ? runnerOf(existing.transport) : null;
     if (
       installation.pluginId &&
@@ -1080,6 +1083,8 @@ export async function installIntegrationInTransaction(
             status: discovered.status,
             statusDetail: discovered.statusDetail,
             toolGeneration: existing.toolGeneration + 1,
+            runtimeRequested,
+            runtimeStartKey: null,
             transport: jsonValue(discovered.transport),
             updatedAt: now,
             // Consent belongs to the computer that gave it; another one is asked.
@@ -1103,6 +1108,7 @@ export async function installIntegrationInTransaction(
             status: discovered.status,
             statusDetail: discovered.statusDetail,
             toolGeneration: 1,
+            runtimeRequested,
             transport: jsonValue(discovered.transport),
             updatedAt: now,
           })

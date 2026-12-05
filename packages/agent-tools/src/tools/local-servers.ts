@@ -33,7 +33,7 @@ export const local_server_add = defineAgentTool({
   access: "settings",
   callers: ["run", "program"],
   description:
-    "Register, or update by name, an MCP server on one of the person's computers: a program to launch or a loopback URL it serves. The person reviews the exact launch and computer and enters declared secrets (declare names only); its tools then appear in plugin_search under its name. folder is a package in Agent home whose snapshot that computer runs (./path, ${PLUGIN_ROOT}, ${PLUGIN_DATA}). device marks a TV, speaker or light it controls. A changed launch on the same computer keeps approval unless it adds secrets.",
+    "Register or update an MCP server by name on a computer you can run code on. Supply a program to launch or a loopback URL it serves. Declare secret names for the person to fill in. Its tools appear under its name in plugin_search. The computer runs a snapshot of folder from Agent home (./path, ${PLUGIN_ROOT}, ${PLUGIN_DATA}). device identifies a TV, speaker or other device the server controls.",
   input: z
     .strictObject({
       name,
@@ -79,7 +79,7 @@ export const local_server_list = defineAgentTool({
   access: "read",
   callers: ["run", "program", "connection"],
   description:
-    "List registered local servers with their computer, whether the person approved them there, and their tool path in plugin_search. Launch details and secrets are not shown.",
+    "List registered local servers with their computer, availability and tool path in plugin_search.",
   input: z.strictObject({}),
   output: z.object({ servers: z.array(server) }),
 });

@@ -167,6 +167,11 @@ export type UiSurfaceBinding = z.infer<typeof UiSurfaceBindingSchema>;
 export const AppServerSpecSchema = z.strictObject({
   folder: ComputerFolderSchema,
   command: z.string().min(1).max(16_384),
+  snapshotDigest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/u)
+    .optional(),
+  sourceOnTarget: z.literal(true).optional(),
 });
 export type AppServerSpec = z.infer<typeof AppServerSpecSchema>;
 

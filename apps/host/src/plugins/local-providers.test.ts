@@ -447,7 +447,7 @@ it.each([
   },
 );
 
-it("lists a server awaiting its approved launch as blocked, and refuses its calls so", async () => {
+it("lists a stopped server as unavailable and refuses its calls", async () => {
   const definition = deviceDefinitions.find(({ id }) => id === "apple-calendar")!;
   const base = computerCallable("read", definition);
   const server = { ...base.server, transport: { type: "runner", runnerId: "run_mac" } };
@@ -477,13 +477,12 @@ it("lists a server awaiting its approved launch as blocked, and refuses its call
         localServers: async () => [
           {
             id: server.id,
-            approvedLaunchDigest: "approved",
-            launchDigest: "changed",
+            runtimeRequested: false,
             declined: false,
             status: "needs-attention",
             deviceId: "dev_mac",
             runnerName: "Studio Mac",
-            statusDetail: "Waiting for approval on the computer that runs it.",
+            statusDetail: "Stopped.",
             installationTitle: "Living Room TV",
             pluginName: "living-room-tv",
           },
@@ -498,9 +497,9 @@ it("lists a server awaiting its approved launch as blocked, and refuses its call
   const context = { caller: "test", mode: "automatic" as const };
   const [provider] = await providers.providers(context);
   const waiting = {
-    code: "setup_required",
-    message: "Waiting for approval on the computer that runs it.",
-    next: "Wait for the person to review it on the computer that runs it.",
+    code: "unavailable",
+    message: "Stopped.",
+    next: "Continue without it and tell the person what the message says.",
   };
   expect(provider).toMatchObject({ blocked: waiting, tools: [{ name: tool.name }] });
   expect(

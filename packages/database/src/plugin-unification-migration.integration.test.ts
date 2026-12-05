@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { AppIdSchema, createId, type AgentGrant, type AppBundleManifest } from "@opensteer/core";
+import {
+  AgentGrantSchema,
+  AppIdSchema,
+  createId,
+  type AgentGrant,
+  type AppBundleManifest,
+} from "@opensteer/core";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { sql, type Kysely } from "kysely";
@@ -8,7 +14,13 @@ import { AgentConnectionStore } from "./agent-connection-store.js";
 import { AppStore } from "./app-store.js";
 import { createDatabase } from "./connection.js";
 import { getSelfDeviceId } from "./device-inventory-store.js";
-import { migrateToLatest, migrationProvider, pluginRegistryMigrationName } from "./migrations.js";
+import { LocalMcpServerStore } from "./local-mcp-server-store.js";
+import {
+  migrateToLatest,
+  migrationProvider,
+  pluginRegistryMigrationName,
+  pluginServerCutoverMigrationName,
+} from "./migrations.js";
 import { PluginRegistryStore } from "./plugin-registry-store.js";
 import { PluginStore } from "./plugin-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
@@ -48,6 +60,15 @@ beforeEach(async (context) => {
   });
   home = await seedPrivatePublisher(database);
 });
+
+function registryVersions(pluginId: string) {
+  return database
+    .selectFrom("pluginRegistryVersions")
+    .selectAll()
+    .where("pluginId", "=", pluginId)
+    .orderBy("version", "desc")
+    .execute();
+}
 
 async function legacyApp(
   id: ReturnType<typeof appId>,
@@ -142,7 +163,7 @@ async function legacyPackage(name: string) {
   return { id, currentVersionId, archivedVersionId, manifest };
 }
 
-async function legacyInstallation(packageId: string) {
+async function legacyInstallation(packageId: string | null) {
   const id = createIntegrationId("installation");
   await database
     .insertInto("integrationInstallations")
@@ -170,7 +191,7 @@ async function legacyInstallation(packageId: string) {
 
 async function legacyServer(
   installationId: Awaited<ReturnType<typeof legacyInstallation>>,
-  packageId: string,
+  packageId: string | undefined,
   state: "approved" | "waiting" | "stale",
 ) {
   const id = createIntegrationId("server");
@@ -183,15 +204,13 @@ async function legacyServer(
           cwd: "${PLUGIN_ROOT}",
           env: { PLUGIN_DATA: "${PLUGIN_DATA}", UNICODE: "é", "𐀀": "astral", "\uE000": "bmp" },
           secrets: [{ name: "TOKEN", title: "Token" }],
-          pluginId: packageId,
-          packageDigest: sha,
+          ...(packageId ? { pluginId: packageId, packageDigest: sha } : {}),
         }
       : {
           type: "streamable-http",
           url: "http://127.0.0.1:4100/mcp",
           headers: {},
-          pluginId: packageId,
-          packageDigest: sha,
+          ...(packageId ? { pluginId: packageId, packageDigest: sha } : {}),
         };
   await database
     .insertInto("integrationServers")
@@ -319,6 +338,20 @@ it("preserves app, engine and runner estates and their backend identities across
   await sql`insert into integration_tool_definitions (server_id, definitions)
     values (${approved.id}, '{"fixture":{"type":"string"}}')`.execute(database);
   const encrypted = Buffer.from("sealed-fixture");
+  const reviewId = randomUUID();
+  const deployment = await database
+    .selectFrom("deployments")
+    .select("id")
+    .executeTakeFirstOrThrow();
+  await sql`insert into computer_app_setup_requests
+    (id, kind, deployment_id, owner_user_id, runner_id, definition_id, definition_digest, access, server, created_at, expires_at)
+    values (${reviewId}, 'server', ${deployment.id}, ${home.userId}, ${deviceId},
+      ${waiting.id}, ${localMcpLaunchDigest(waiting.launch)}, 'read-write', ${jsonValue({
+        installationTitle: "Machine tools",
+        launch: waiting.launch,
+        name: "waiting",
+        serverId: waiting.id,
+      })}::jsonb, ${publishedAt}, now() + interval '1 day')`.execute(database);
   await sql`insert into integration_server_secrets (server_id, runner_id, encrypted_payload) values
     (${approved.id}, ${home.runnerId}, ${encrypted})`.execute(database);
   await sql`insert into plugin_owner_settings values
@@ -344,18 +377,33 @@ it("preserves app, engine and runner estates and their backend identities across
     connectionId,
     label: "Registry fixture",
     accessMode: "approval-required",
-    grant,
+    grant: { scope: "selected", tasks: true, resources: [] },
     tokenHash: sha,
   });
   await database
     .updateTable("agentConnections")
-    .set({ revokedAt: publishedAt, grantRevision: 4 })
+    .set({ revokedAt: publishedAt, grantRevision: 4, grant: jsonValue(grant) })
     .where("id", "=", connectionId)
     .execute();
 
+  const registryUpgrade = await migrateToLatest(database, {
+    async getMigrations() {
+      return Object.fromEntries(
+        Object.entries(await migrationProvider().getMigrations()).filter(
+          ([name]) => name <= pluginRegistryMigrationName,
+        ),
+      );
+    },
+  });
+  expect(registryUpgrade.results).toEqual([
+    { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
+  ]);
+  await sql`update plugin_servers set desired_state = 'running'
+    from plugin_registry_ids mapping where plugin_servers.plugin_id = mapping.plugin_id
+    and mapping.kind = 'local-server' and mapping.legacy_id = ${waiting.id}`.execute(database);
   const result = await migrateToLatest(database);
   expect(result.results).toEqual([
-    { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
   ]);
   const registry = new PluginRegistryStore(database);
   const all = database.selectFrom("pluginRegistryPlugins").selectAll().orderBy("id");
@@ -376,15 +424,15 @@ it("preserves app, engine and runner estates and their backend identities across
     activeVersion: null,
     latestVersion: 0,
   });
-  expect(await registry.versions(home.userId, html)).toMatchObject([
+  expect(await registryVersions(html)).toMatchObject([
     { version: 3, pageSource: "pages", pages: { sha256: otherSha, sizeBytes: 40 } },
     { version: 2, publishKey: "html-two", prunedAt: publishedAt, pages: null, pageSource: null },
     { version: 1, pageSource: "pages", pages: { sha256: sha, sizeBytes: 20 } },
   ]);
-  expect(await registry.versions(home.userId, bundle)).toMatchObject([
+  expect(await registryVersions(bundle)).toMatchObject([
     { pages: { bundle: assets, sizeBytes: 20 } },
   ]);
-  expect(await registry.versions(home.userId, server)).toMatchObject([
+  expect(await registryVersions(server)).toMatchObject([
     { pageSource: "server", server: { kind: "http", source: "in-place", spec } },
   ]);
   expect(await new AppStore(database).get(home.userId, html)).toMatchObject({
@@ -447,7 +495,7 @@ it("preserves app, engine and runner estates and their backend identities across
     latestVersion: 2,
     source: { kind: "catalog" },
   });
-  expect(await registry.versions(home.userId, engine)).toMatchObject([
+  expect(await registryVersions(engine)).toMatchObject([
     {
       version: 2,
       sandbox: { deploymentId: "dpl_second", sourceRef: "deployments/dpl_second/source.json" },
@@ -473,7 +521,7 @@ it("preserves app, engine and runner estates and their backend identities across
   expect(new Set(mappings.map((mapping) => mapping.pluginId)).size).toBe(mappings.length);
   const approvedPlugin = canonical(approved.id);
   const waitingPlugin = canonical(waiting.id);
-  expect(await registry.versions(home.userId, approvedPlugin)).toMatchObject([
+  expect(await registryVersions(approvedPlugin)).toMatchObject([
     {
       version: 2,
       packageDigest: sha,
@@ -489,7 +537,7 @@ it("preserves app, engine and runner estates and their backend identities across
     },
     { version: 1, packageDigest: otherSha, packageFormat: null, server: null },
   ]);
-  expect(await registry.versions(home.userId, waitingPlugin)).toMatchObject([
+  expect(await registryVersions(waitingPlugin)).toMatchObject([
     {
       version: 2,
       packageDigest: sha,
@@ -497,7 +545,7 @@ it("preserves app, engine and runner estates and their backend identities across
     },
     { version: 1, packageDigest: otherSha, server: null },
   ]);
-  expect(await registry.versions(home.userId, canonical(skills.id))).toMatchObject([
+  expect(await registryVersions(canonical(skills.id))).toMatchObject([
     { version: 2, packageManifest: skills.manifest, sandbox: null, pages: null, server: null },
     { version: 1, packageDigest: otherSha, server: null },
   ]);
@@ -574,7 +622,7 @@ it("preserves app, engine and runner estates and their backend identities across
     grantRevision: 4,
     revokedAt: publishedAt,
   });
-  expect(await registry.canonicalGrant(grant)).toEqual({
+  const canonicalGrant = AgentGrantSchema.parse({
     ...grant,
     resources: [
       { kind: "plugin", access: "read", target: { kind: "installed", pluginId: approvedPlugin } },
@@ -590,7 +638,25 @@ it("preserves app, engine and runner estates and their backend identities across
       },
     ],
   });
+  expect(await registry.canonicalGrant(grant)).toEqual(canonicalGrant);
+  expect(
+    await database
+      .selectFrom("agentConnections")
+      .select("grant")
+      .where("id", "=", connectionId)
+      .executeTakeFirst(),
+  ).toEqual({ grant: canonicalGrant });
   expect(await registry.get(home.userId, canonical(missing))).toBeUndefined();
+  expect(
+    await database
+      .selectFrom("computerAppSetupRequests")
+      .select(["withdrawnAt", "withdrawalReason"])
+      .where("id", "=", reviewId)
+      .executeTakeFirst(),
+  ).toMatchObject({
+    withdrawnAt: expect.any(Date),
+    withdrawalReason: expect.stringContaining("retired"),
+  });
   expect((await new PluginStore(database).current(home.userId)).map(({ id }) => id).sort()).toEqual(
     [multi.id, single.id].sort(),
   );
@@ -646,6 +712,95 @@ it("preserves app, engine and runner estates and their backend identities across
       definitions: { fixture: { type: "string" } },
     },
   ]);
+
+  const before = (
+    await sql`select xmin::text as revision from plugin_registry_plugins where id = ${approvedPlugin}`.execute(
+      database,
+    )
+  ).rows;
+  await sql`select registry_local_package(${multi.id})`.execute(database);
+  expect(
+    (
+      await sql`select xmin::text as revision from plugin_registry_plugins where id = ${approvedPlugin}`.execute(
+        database,
+      )
+    ).rows,
+  ).toEqual(before);
+  await database.deleteFrom("integrationServers").where("id", "=", waiting.id).execute();
+  expect(await registry.get(home.userId, waitingPlugin)).toBeUndefined();
+  expect(await registry.get(home.userId, approvedPlugin)).toBeDefined();
+  expect(await registry.localServerId(waiting.id)).toBe(waitingPlugin);
+});
+
+it("reprojects direct servers on install, stop, rename and device removal", async () => {
+  const installationId = await legacyInstallation(null);
+  const server = await legacyServer(installationId, undefined, "approved");
+  await migrateToLatest(database);
+  const registry = new PluginRegistryStore(database);
+  const local = new LocalMcpServerStore(database);
+  const pluginId = (await registry.localServerId(server.id))!;
+  expect(await local.get(server.id)).toMatchObject({ running: true });
+  expect(
+    await local.recordTools({
+      serverId: server.id,
+      launchDigest: localMcpLaunchDigest(server.launch),
+      tools: [],
+    }),
+  ).toBe(true);
+  expect(await registry.get(home.userId, pluginId)).toMatchObject({ name: "Machine tools" });
+  await local.requestState(home.userId, server.id, false);
+  expect(await local.get(server.id)).toMatchObject({ running: false });
+  await local.setSecrets({
+    actorUserId: home.userId,
+    serverId: server.id,
+    launchDigest: localMcpLaunchDigest(server.launch),
+    secrets: async () => Buffer.from("ciphertext"),
+  });
+  expect(
+    await database
+      .selectFrom("pluginServerSecrets")
+      .select("encryptedPayload")
+      .where("pluginId", "=", pluginId)
+      .executeTakeFirst(),
+  ).toEqual({ encryptedPayload: Buffer.from("ciphertext") });
+  await local.setSecrets({
+    actorUserId: home.userId,
+    serverId: server.id,
+    launchDigest: localMcpLaunchDigest(server.launch),
+    secrets: async () => null,
+  });
+  expect(
+    await database
+      .selectFrom("pluginServerSecrets")
+      .select("pluginId")
+      .where("pluginId", "=", pluginId)
+      .execute(),
+  ).toEqual([]);
+  await local.requestState(home.userId, server.id, true);
+  await database
+    .updateTable("integrationInstallations")
+    .set({ title: "Renamed" })
+    .where("id", "=", installationId)
+    .execute();
+  expect(await registry.get(home.userId, pluginId)).toMatchObject({ name: "Renamed" });
+  await database
+    .updateTable("integrationInstallations")
+    .set({ status: "disabled" })
+    .where("id", "=", installationId)
+    .execute();
+  expect(await local.get(server.id)).toMatchObject({ running: false });
+  await database
+    .updateTable("integrationInstallations")
+    .set({ status: "active" })
+    .where("id", "=", installationId)
+    .execute();
+  const deviceId = (await getSelfDeviceId(database, home.runnerId))!;
+  await database
+    .updateTable("devices")
+    .set({ removedAt: publishedAt })
+    .where("id", "=", deviceId)
+    .execute();
+  expect(await local.get(server.id)).toMatchObject({ running: false, runtimeRequested: false });
 });
 
 it("rolls back the migration when a published app's active version is absent", async () => {

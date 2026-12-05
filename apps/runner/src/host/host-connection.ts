@@ -2592,7 +2592,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
       }
       if (
         (request.type === "host.app.start" || request.type === "host.app.connect") &&
-        request.spec.folder.computerId !== request.fence.runnerId
+        (request.spec.targetRunnerId ?? request.spec.folder.computerId) !== request.fence.runnerId
       )
         throw new Error("App folder belongs to another computer");
       if (this.#appRequests.has(request.requestId)) throw new Error("Duplicate app request");
@@ -2660,7 +2660,12 @@ export class AgentsWorkSession implements RunnerWorkSession {
     };
     try {
       this.#assertAppFence(request.fence);
-      if (request.apps.some((app) => app.spec.folder.computerId !== request.fence.runnerId))
+      if (
+        request.apps.some(
+          (app) =>
+            (app.spec.targetRunnerId ?? app.spec.folder.computerId) !== request.fence.runnerId,
+        )
+      )
         throw new Error("App folder belongs to another computer");
       await this.#options.agents.runtime.appServers.sync(request.apps, this.#signal);
       await this.#sendAppReport({ ...echo, ok: true });

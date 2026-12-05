@@ -2062,7 +2062,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List installed plugins, newest versions, connected account links, agent access and status, and local tools (device data apps and local servers) sharing the tools.<slug> namespace, with tool counts; a server awaiting launch approval appears only here. One list: pass cursor to continue; null ends it. Pass pluginId for that plugin with every kept version. Use plugin_search for callable tools.",
+    "description": "List installed plugins, versions, connected accounts, agent access and status. Includes device data apps and local servers with tool counts. Pass cursor to continue until it is null. Pass pluginId for a single plugin with every kept version. Use plugin_search for callable tools.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2274,7 +2274,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Register, or update by name, an MCP server on one of the person's computers: a program to launch or a loopback URL it serves. The person reviews the exact launch and computer and enters declared secrets (declare names only); its tools then appear in plugin_search under its name. folder is a package in Agent home whose snapshot that computer runs (./path, \${PLUGIN_ROOT}, \${PLUGIN_DATA}). device marks a TV, speaker or light it controls. A changed launch on the same computer keeps approval unless it adds secrets.",
+    "description": "Register or update an MCP server by name on a computer you can run code on. Supply a program to launch or a loopback URL it serves. Declare secret names for the person to fill in. Its tools appear under its name in plugin_search. The computer runs a snapshot of folder from Agent home (./path, \${PLUGIN_ROOT}, \${PLUGIN_DATA}). device identifies a TV, speaker or other device the server controls.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2427,7 +2427,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List registered local servers with their computer, whether the person approved them there, and their tool path in plugin_search. Launch details and secrets are not shown.",
+    "description": "List registered local servers with their computer, availability and tool path in plugin_search.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

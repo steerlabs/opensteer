@@ -8,6 +8,7 @@ import {
   agentOperationEndingSentence,
   agentOperationEndingWords,
   agentOperationHoldMs,
+  agentOperationGrantTarget,
   agentSessionIdleMs,
   refused,
   requestOperationCallsMaxLength,
@@ -31,6 +32,7 @@ import {
 } from "@opensteer/core";
 import {
   admitAgentOperation,
+  PluginRegistryStore,
   admitExecution,
   askForAgentOperation,
   beginAgentSession,
@@ -512,6 +514,24 @@ export class AgentSessionService {
       );
     if (!operation.target && operation.effect !== "read")
       throw new Error("An effect needs a concrete target");
+    const originalTarget = operation.target;
+    if (
+      originalTarget?.grant.kind === "plugin" &&
+      originalTarget.grant.target.kind === "local-server"
+    ) {
+      const { serverId } = originalTarget.grant.target;
+      const pluginId = await new PluginRegistryStore(this.#store.database).localServerId(serverId);
+      if (!pluginId)
+        throw new OpensteerError({ code: "not_found", message: "Operation is unavailable." });
+      operation = {
+        ...operation,
+        target: {
+          ...originalTarget,
+          serverId,
+          grant: { kind: "plugin", target: { kind: "installed", pluginId } },
+        },
+      };
+    }
     const argumentDigest = operationArgumentDigest(operation.tool, operation.input);
     const existing = await findAgentOperation(this.#store.database, {
       userId: operation.ownerUserId,
@@ -522,7 +542,7 @@ export class AgentSessionService {
       // Authorize the stored operation's target before comparing arguments or returning any
       // receipt (completed, failed, unknown, or refused); an unreachable stored target reads
       // exactly as an unknown operation and never reuses the key to run a new effect.
-      const storedTarget = existing.target.grant;
+      const storedTarget = agentOperationGrantTarget(existing.target);
       const execution = await this.#admitStoredTarget(operation, storedTarget);
       assertOperationArguments(existing, argumentDigest, operation.taskId);
       if (
@@ -564,7 +584,7 @@ export class AgentSessionService {
       agentConnectionId: operation.agentConnectionId,
       taskId: operation.taskId,
       purpose: operation.purpose,
-      grantTarget: operation.target?.grant,
+      grantTarget: agentOperationGrantTarget(operation.target),
     });
     if (created && this.#sweeping) this.#sweeper.wake();
     const bindingId = `session:${session.id}` as const;
@@ -582,7 +602,7 @@ export class AgentSessionService {
       tool: operation.tool,
       argumentDigest,
       target,
-      grantTarget: operation.target?.grant,
+      grantTarget: agentOperationGrantTarget(operation.target),
       targetGeneration: operation.targetGeneration ?? null,
       grantRevision: execution.agentConnection!.grantRevision,
       mode: execution.mode,
@@ -892,7 +912,7 @@ export class AgentSessionService {
     return admitExecution(this.#store.database, {
       ownerUserId: operation.ownerUserId,
       subject: { kind: "binding", bindingId },
-      grantTarget: operation.target?.grant,
+      grantTarget: agentOperationGrantTarget(operation.target),
       writeTargetName: operation.effect === "write" ? operation.target?.name : undefined,
     });
   }
@@ -993,7 +1013,7 @@ export class AgentSessionService {
     return askForAgentOperation(this.#store.database, this.#store.requests, {
       operation: row,
       threadId: taskId,
-      grantTarget: operation.target?.grant,
+      grantTarget: agentOperationGrantTarget(operation.target),
       ...(operation.question ? { presentation: await operation.question(taskId) } : {}),
       copy: (agent) => directOperationCopy(row.tool, row.target, agent),
     });
@@ -1046,7 +1066,8 @@ export class AgentSessionService {
       execution.agentConnection!.grantRevision !== row.grantRevision ||
       execution.mode !== row.mode ||
       targetGeneration !== row.targetGeneration ||
-      canonicalJson(target.grant) !== canonicalJson(row.target.grant)
+      canonicalJson(agentOperationGrantTarget(target)) !==
+        canonicalJson(agentOperationGrantTarget(row.target))
     ) {
       const reopened = await reopenAgentOperation(this.#store.database, row, {
         grantRevision: execution.agentConnection!.grantRevision,
@@ -1089,7 +1110,7 @@ export class AgentSessionService {
       userId: operation.ownerUserId,
       agentConnectionId: operation.agentConnectionId,
       reviewed: row,
-      grantTarget: operation.target?.grant,
+      grantTarget: agentOperationGrantTarget(operation.target),
     });
     if (!handed)
       return this.#advance(
@@ -1203,7 +1224,7 @@ export class AgentSessionService {
         userId: operation.ownerUserId,
         agentConnectionId: operation.agentConnectionId,
         reviewed: row,
-        grantTarget: operation.target?.grant,
+        grantTarget: agentOperationGrantTarget(operation.target),
         pool: { target: identity, signal: held },
       });
       if (!handed) throw refused("forbidden", "The connected agent's access changed or ended.");

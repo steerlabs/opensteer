@@ -11,6 +11,7 @@ import {
   type MacWindowTarget,
 } from "@opensteer/protocol";
 import { randomUUID } from "node:crypto";
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import {
   DeviceIdSchema,
   iphoneScreenDefinitionId,
@@ -100,9 +101,9 @@ function isScreenSettledReachableStatus(
 
 /** Why a session with a computer's MCP server could not open, or ended. */
 export class ComputerMcpSessionError extends Error {
-  readonly code: McpSessionCloseCode | "offline";
+  readonly code: McpSessionCloseCode | "offline" | "outcome-unknown";
 
-  constructor(code: McpSessionCloseCode | "offline", message: string) {
+  constructor(code: McpSessionCloseCode | "offline" | "outcome-unknown", message: string) {
     super(message);
     this.code = code;
     this.name = "ComputerMcpSessionError";
@@ -130,10 +131,12 @@ export interface ComputerMcpSession {
 }
 
 interface McpSessionEntry {
+  readonly serverId: IntegrationServerId;
   readonly onclose: (error: ComputerMcpSessionError | null) => void;
   readonly onmessage: (message: unknown) => void;
   /** Settles the open while the computer has not answered it. */
   opening: { resolve(): void; reject(error: ComputerMcpSessionError): void } | null;
+  closing?: PromiseWithResolvers<void>;
 }
 
 /** The value a computer app returns, as the result frame carries it. */
@@ -1822,6 +1825,7 @@ export class ComputerAppHub {
     if (input.signal.aborted) throw abandonedMcpSession();
     const sessionId = randomUUID();
     const session: McpSessionEntry = {
+      serverId: input.serverId,
       onclose: input.onclose,
       onmessage: input.onmessage,
       opening: null,
@@ -1849,14 +1853,17 @@ export class ComputerAppHub {
       if (submission !== "sent") {
         entry.mcpSessions.delete(sessionId);
         if (submission === "timed-out") this.#dropForSubmissionTimeout(entry, null);
-        throw new ComputerMcpSessionError("offline", "That computer's connection dropped.");
+        throw new ComputerMcpSessionError(
+          "outcome-unknown",
+          "The computer did not confirm the server start.",
+        );
       }
       const late = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(
           () =>
             reject(
               new ComputerMcpSessionError(
-                "failed",
+                "outcome-unknown",
                 "That computer did not start the MCP server in time.",
               ),
             ),
@@ -1867,9 +1874,14 @@ export class ComputerAppHub {
       try {
         await Promise.race([opened, late]);
       } catch (error) {
-        if (entry.mcpSessions.delete(sessionId)) {
-          void this.#submit(entry, { ...fence, sessionId, type: "host.integrations.mcp.close" });
+        if (entry.mcpSessions.has(sessionId)) {
+          void this.#closeMcpSession(entry, sessionId, session).catch(() => undefined);
         }
+        if (error instanceof ComputerMcpSessionError && error.code === "offline")
+          throw new ComputerMcpSessionError(
+            "outcome-unknown",
+            "The computer did not confirm the server start.",
+          );
         throw error;
       }
     } finally {
@@ -1877,12 +1889,9 @@ export class ComputerAppHub {
       if (timer) clearTimeout(timer);
     }
     return {
-      close: async () => {
-        if (!entry.mcpSessions.delete(sessionId)) return;
-        await this.#submit(entry, { ...fence, sessionId, type: "host.integrations.mcp.close" });
-      },
+      close: () => this.#closeMcpSession(entry, sessionId, session),
       send: async (message) => {
-        if (!entry.mcpSessions.has(sessionId)) {
+        if (session.closing || !entry.mcpSessions.has(sessionId)) {
           throw new ComputerMcpSessionError("offline", "That MCP session has ended.");
         }
         const sent = await this.#submit(entry, {
@@ -1897,6 +1906,43 @@ export class ComputerAppHub {
         }
       },
     };
+  }
+
+  async stopMcpServer(runnerId: RunnerId, serverId: IntegrationServerId): Promise<void> {
+    const entry = this.#byRunner.get(runnerId);
+    if (!entry) return;
+    await Promise.all(
+      [...entry.mcpSessions].flatMap(([sessionId, session]) =>
+        session.serverId === serverId ? [this.#closeMcpSession(entry, sessionId, session)] : [],
+      ),
+    );
+  }
+
+  async #closeMcpSession(entry: AttachedIntegrations, sessionId: string, session: McpSessionEntry) {
+    if (session.closing) return session.closing.promise;
+    if (entry.mcpSessions.get(sessionId) !== session) return;
+    const closing = Promise.withResolvers<void>();
+    session.closing = closing;
+    void closing.promise.catch(() => undefined);
+    try {
+      const sent = await this.#submit(entry, {
+        ...entry.stream.fence,
+        module: "integrations",
+        sessionId,
+        type: "host.integrations.mcp.close",
+      });
+      if (sent !== "sent") throw new Error("The computer's connection dropped.");
+      await withTimeout(closing.promise, computerMcpOpenTimeoutMs, {
+        timeoutError: () => new Error("The computer did not acknowledge closing the session."),
+      });
+    } catch (error) {
+      closing.reject(error);
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "outcome_unknown",
+        message: "The computer did not confirm the plugin server stopped.",
+      });
+    }
   }
 
   #mcpFrame(
@@ -1914,6 +1960,7 @@ export class ComputerAppHub {
     const session = entry.mcpSessions.get(message.sessionId);
     // A frame for a session the Host already closed races that close.
     if (!session) return;
+    if (session.closing && message.type !== "runner.integrations.mcp.closed") return;
     if (message.type === "runner.integrations.mcp.opened") {
       session.opening?.resolve();
       session.opening = null;
@@ -1927,6 +1974,8 @@ export class ComputerAppHub {
     const error = message.error
       ? new ComputerMcpSessionError(message.error.code, message.error.message)
       : null;
+    if (error) session.closing?.reject(error);
+    else session.closing?.resolve();
     if (session.opening) {
       session.opening.reject(
         error ?? new ComputerMcpSessionError("failed", "The MCP server did not start."),
@@ -2897,6 +2946,7 @@ export class ComputerAppHub {
     for (const [sessionId, session] of entry.mcpSessions) {
       entry.mcpSessions.delete(sessionId);
       const error = new ComputerMcpSessionError("offline", message);
+      session.closing?.reject(error);
       if (session.opening) session.opening.reject(error);
       else session.onclose(error);
       void this.#sendControl(entry, {
@@ -3033,6 +3083,7 @@ export class ComputerAppHub {
     entry.mcpSessions.clear();
     for (const session of sessions) {
       const lost = new ComputerMcpSessionError("offline", message);
+      session.closing?.reject(lost);
       if (session.opening) session.opening.reject(lost);
       else session.onclose(lost);
     }

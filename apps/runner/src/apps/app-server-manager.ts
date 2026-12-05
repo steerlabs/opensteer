@@ -21,6 +21,7 @@ interface Server {
   readonly finishCleanup: () => void;
   readonly abort: AbortController;
   readonly launchDirectory: string;
+  readonly releaseRoot: (() => Promise<void>) | undefined;
   log: Buffer;
   dead: boolean;
 }
@@ -41,7 +42,10 @@ export class AppServerError extends Error {
   }
 }
 interface Options {
-  readonly resolveRoot: (spec: AppRuntimeSpec) => Promise<string>;
+  readonly resolveRoot: (
+    spec: AppRuntimeSpec,
+    signal: AbortSignal,
+  ) => Promise<string | { readonly root: string; readonly remove: () => Promise<void> }>;
   readonly planLaunch: (
     executionId: string,
     launch: Parameters<ProgramLaunchPlanner>[0],
@@ -52,6 +56,7 @@ interface Options {
   ) => Promise<TerminationProof>;
   readonly readyTimeoutMs?: number;
   readonly privateDirectory?: string;
+  readonly pluginDataDirectory?: string;
 }
 
 /**
@@ -230,12 +235,15 @@ export class AppServerManager {
     previous: Server | undefined,
   ): Promise<number> {
     // Resolve and check the identity-bound root even when replacing a live server.
-    const folder = await this.#options.resolveRoot(spec);
-    if (previous) await this.#stop(previous);
-    if (this.#slots.size >= 32) throw new Error("This Runner already has 32 app servers");
-    this.#slots.add(spec.appId);
+    const source = await this.#options.resolveRoot(spec, signal);
+    const folder = typeof source === "string" ? source : source.root;
+    const releaseRoot = typeof source === "string" ? undefined : source.remove;
+    let launched = false;
     let launchDirectory: string | undefined;
     try {
+      if (previous) await this.#stop(previous);
+      if (this.#slots.size >= 32) throw new Error("This Runner already has 32 app servers");
+      this.#slots.add(spec.appId);
       // Never treat a foreign listener as this app, and never kill it.
       if (await portInUse(spec.port, signal))
         throw new AppServerError(
@@ -245,6 +253,12 @@ export class AppServerManager {
         );
       const environment = programEnvironment();
       environment.PORT = String(spec.port);
+      environment.PLUGIN_ROOT = folder;
+      if (this.#options.pluginDataDirectory) {
+        const data = join(this.#options.pluginDataDirectory, spec.appId);
+        await mkdir(data, { recursive: true, mode: 0o700 });
+        environment.PLUGIN_DATA = data;
+      }
       const executionId = `app:${spec.appId}:${spec.generation}`;
       const privateRoot =
         this.#options.privateDirectory ?? join(tmpdir(), "opensteer-app-launches");
@@ -278,6 +292,7 @@ export class AppServerManager {
         executionId,
         child,
         launchDirectory,
+        releaseRoot,
         abort: new AbortController(),
         log: Buffer.alloc(0),
         closed: new Promise((resolve) => {
@@ -288,6 +303,7 @@ export class AppServerManager {
         dead: false,
       };
       this.#servers.set(spec.appId, server);
+      launched = true;
       const append = (chunk: Buffer) => {
         server.log = Buffer.from(Buffer.concat([server.log, chunk]).subarray(-16 * 1_024));
       };
@@ -348,6 +364,7 @@ export class AppServerManager {
         );
       }
     } finally {
+      if (!launched) await releaseRoot?.();
       if (launchDirectory && this.#servers.get(spec.appId)?.launchDirectory !== launchDirectory)
         await rm(launchDirectory, { recursive: true, force: true });
       if (!this.#servers.has(spec.appId)) this.#slots.delete(spec.appId);
@@ -377,6 +394,7 @@ export class AppServerManager {
       timeoutError: () => new Error("App server did not stop"),
     });
     await rm(server.launchDirectory, { recursive: true, force: true });
+    await server.releaseRoot?.();
     if (this.#servers.get(server.spec.appId) === server) {
       if (retainLog && server.log.length)
         this.#logs.set(server.spec.appId, server.log.toString("utf8"));
@@ -399,6 +417,8 @@ function sameRuntime(left: AppRuntimeSpec, right: AppRuntimeSpec): boolean {
     left.version === right.version &&
     left.port === right.port &&
     left.command === right.command &&
+    left.snapshotDigest === right.snapshotDigest &&
+    left.targetRunnerId === right.targetRunnerId &&
     left.folder.computerId === right.folder.computerId &&
     left.folder.path === right.folder.path &&
     left.agentHome.path === right.agentHome.path

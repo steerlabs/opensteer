@@ -20,6 +20,7 @@ function fixture(app: PublishedApp) {
     record: async () => current,
     setLastError: async () => false,
     runtimeSet: async () => [],
+    fenceUnconfirmedServerLaunches: async () => {},
     deleting: async () => [],
     // No one else may open it: its access list is empty.
     access: async () => [],

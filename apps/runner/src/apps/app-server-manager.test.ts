@@ -1,5 +1,5 @@
 import { createId } from "@opensteer/core";
-import { mkdtemp, writeFile, rm, readdir } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -135,6 +135,58 @@ it("refuses a port another program holds without touching that program", async (
   } finally {
     await manager.stopAll();
     await new Promise<void>((resolve) => foreign.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("runs in place with existing dependencies and data and retains PLUGIN_DATA across starts", async () => {
+  const root = await mkdtemp(join(tmpdir(), "opensteer-app-data-"));
+  const privateData = join(root, "private-data");
+  const manager = new AppServerManager({
+    resolveRoot: async () => root,
+    privateDirectory: join(root, "private"),
+    pluginDataDirectory: privateData,
+    planLaunch: async () => (launch) => launch,
+    terminate: async (_id, stopEngine) => {
+      await stopEngine();
+      return "proven";
+    },
+  });
+  const spec = await specFor(root, `${process.execPath} server.cjs`);
+  const scripts = join(root, "node_modules", "fixture");
+  await mkdir(scripts, { recursive: true });
+  await mkdir(join(root, "data"));
+  await writeFile(join(scripts, "index.js"), "module.exports = 'dependency';");
+  await writeFile(join(root, "data", "state.txt"), "legacy data");
+  await writeFile(
+    join(root, "server.cjs"),
+    String.raw`
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const state = path.join(process.env.PLUGIN_DATA, 'state.txt');
+    fs.appendFileSync(state, 'started\n');
+    const legacy = fs.readFileSync('./data/state.txt', 'utf8');
+    const dependency = require('fixture');
+    require('node:http').createServer((_q, response) => response.end(JSON.stringify({
+      root: process.env.PLUGIN_ROOT, legacy, dependency,
+    }))).listen(process.env.PORT, '127.0.0.1');
+  `,
+  );
+  try {
+    await manager.start(spec);
+    const response = await fetch(`http://127.0.0.1:${spec.port}/`);
+    expect(await response.json()).toEqual({
+      root,
+      legacy: "legacy data",
+      dependency: "dependency",
+    });
+    await manager.stop(spec.appId, spec.generation);
+    await manager.start({ ...spec, generation: spec.generation + 1 });
+    expect(await readFile(join(privateData, spec.appId, "state.txt"), "utf8")).toBe(
+      "started\nstarted\n",
+    );
+  } finally {
+    await manager.stopAll();
     await rm(root, { recursive: true, force: true });
   }
 });

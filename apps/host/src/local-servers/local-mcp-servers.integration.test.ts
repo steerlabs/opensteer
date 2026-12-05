@@ -8,10 +8,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { IntegrationPlatformStore } from "@opensteer/database";
-import type { ComputerAppSetupRequest } from "@opensteer/integration-core/computer-app-setup";
 import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
-import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 
 import { LocalMcpServers, prepareIntegrationsModule, type LocalMcpFrame } from "@opensteer/runner";
 import { testRpcData } from "../server/test-host-api-request.js";
@@ -55,7 +52,7 @@ integration("MCP servers on a computer", () => {
     closeCurrent = undefined;
   }, 60_000);
 
-  it("runs a plugin's server on the Mac its owner approved it on, and nowhere else", async () => {
+  it("runs a plugin's server on the Mac where it was placed, and nowhere else", async () => {
     const artifactDirectory =
       process.env.OPENSTEER_LOCAL_MCP_E2E_ARTIFACT_DIR ??
       (await mkdtemp(join(tmpdir(), "opensteer-local-mcp-e2e-")));
@@ -104,7 +101,7 @@ integration("MCP servers on a computer", () => {
       });
       closers.unshift(() => computer.close());
 
-      // 1. Installed, pinned to the Mac, and nothing started anywhere yet.
+      // Install pins the launch to this Mac and starts discovery there.
       await host.runtime.localServers.installPackage({
         actorUserId: host.ownerId,
         directory: fixture.plugin,
@@ -115,52 +112,20 @@ integration("MCP servers on a computer", () => {
       const server = await serverRow(host);
       const namespace = localNamespace("notes-fixture", `app_server_${server.id}`);
       expect(server.transport).toMatchObject({ runnerId: computer.runnerId, type: "runner" });
-      expect(server.status).toBe("needs-attention");
       const launch = (server.transport as { readonly launch: LocalMcpLaunch }).launch;
       expect(launch).toMatchObject({ command: "sh", type: "stdio" });
-      expect(await readPid(fixture.pidFile)).toBeNull();
-      record("installed and waiting", { launch, server: server.id });
-
-      // Review is owner-only; summaries never carry launch secrets.
-      const asked = await waitingRequest(host, server.id);
-      expect(asked.server?.launch).toEqual(launch);
-      expect(asked.definitionDigest).toBe(localMcpLaunchDigest(launch));
-      const persistedTarget = await host.store.database
-        .selectFrom("computerAppSetupRequests")
-        .select("runnerId as deviceId")
-        .where("id", "=", asked.id)
-        .executeTakeFirstOrThrow();
-      expect(persistedTarget.deviceId).toBe(
-        await host.store.requireSelfDeviceId(computer.runnerId),
-      );
-
-      const summaries = await testRpcData(
-        host.origin,
-        "integration.computer.setup.list",
-        {},
-        { headers: host.ownerHeaders },
-      );
-      expect(summaries.requests.find(({ id }) => id === asked.id)?.server).not.toHaveProperty(
-        "launch",
-      );
-      const reviewed = await testRpcData(
-        host.origin,
-        "integration.computer.setup.review",
-        { setupRequestId: asked.id },
-        { headers: host.ownerHeaders },
-      );
-      expect(reviewed.request.server?.launch).toEqual(launch);
-      // It says what allowing covers: the command, and the files of its folder it runs.
-      expect(reviewed.request.reason).toMatch(
-        /^Allowing it covers this command and the 1 file in its folder \(\d+\.\d KB\); a program it starts from elsewhere on this computer is covered by its command only\. Once allowed, it runs as you on this computer, with your permissions, not in a sandbox\.$/u,
-      );
-
-      // 3. Approved on the Mac: started there once, and its tools listed.
-      const approved = await computer.answer(asked.id, {
-        setupRequestId: asked.id,
-        kind: "allow",
-      });
-      expect(approved.kind).toBe("allowed");
+      const expectNoLaunchReview = async () => {
+        const { requests } = await testRpcData(
+          host.origin,
+          "integration.computer.setup.list",
+          {},
+          {
+            headers: host.ownerHeaders,
+          },
+        );
+        expect(requests.filter(({ kind }) => kind === "server")).toEqual([]);
+      };
+      await expectNoLaunchReview();
       await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
       const tools = await host.store.database
         .selectFrom("integrationTools")
@@ -180,7 +145,7 @@ integration("MCP servers on a computer", () => {
         "unframed",
       ]);
       expect(await readPid(fixture.pidFile)).not.toBeNull();
-      record("approved and discovered", tools);
+      record("started and discovered", tools);
 
       const fence = {
         auxiliaryStreamId: "rax_00000000-0000-4000-8000-000000000000",
@@ -376,49 +341,11 @@ integration("MCP servers on a computer", () => {
       expect(reasked).toEqual([]);
       record("installed again", { reasked });
 
-      // 11. Registered again with a changed launch: the previous version stops, nothing runs
-      // until the Mac's owner allows the new one, and the Request says how it changed.
-      const allowAgain = async (expected: RegExp) => {
-        const asked = await waitingRequest(host, server.id);
-        const changed = (await serverRow(host)).transport as { readonly launch: LocalMcpLaunch };
-        expect(asked.definitionDigest).toBe(localMcpLaunchDigest(changed.launch));
-        const review = await testRpcData(
-          host.origin,
-          "integration.computer.setup.review",
-          { setupRequestId: asked.id },
-          { headers: host.ownerHeaders },
-        );
-        expect(review.request.reason).toMatch(expected);
-        // The tools its approved launch listed stay listed, and the path an agent holds is
-        // refused with why it waits, not as unknown.
-        const waiting = {
-          code: "setup_required",
-          message: "Waiting for approval on the computer that runs it.",
-          next: "Wait for the person to review it on the computer that runs it.",
-        };
-        const echo = `tools[${JSON.stringify(namespace)}].echo`;
-        const listed = await gateway.call("plugin_search", { namespace });
-        expect(listed).toMatchObject({
-          items: expect.arrayContaining([expect.objectContaining({ path: echo })]),
-          namespaces: [expect.objectContaining({ blocked: waiting })],
-        });
-        // Named and described only, without its saved input type, until it may be called.
-        for (const item of listed.items as Record<string, unknown>[])
-          expect(Object.keys(item).sort()).toEqual(["description", "path"]);
-        expect(await gateway.call("plugin_describe", { paths: [echo] })).toMatchObject({
-          items: [{ path: echo, description: expect.any(String) }],
-          namespaces: [expect.objectContaining({ blocked: waiting })],
-        });
-        expect(
-          (await gateway.call("plugin_describe", { paths: [echo] })).items as object[],
-        ).toEqual([expect.not.objectContaining({ signature: expect.anything() })]);
-        const refused = await pluginCall(gateway, echo, { text: "unapproved" });
-        expect(refused.raw).toMatchObject({ isError: true, structuredContent: { error: waiting } });
-        expect(
-          (await computer.answer(asked.id, { setupRequestId: asked.id, kind: "allow" })).kind,
-        ).toBe("allowed");
+      // Replacing the launch or its files ends the old process and starts the new version.
+      const discoveredLaunch = async () => {
         await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
-        return { launch: changed.launch, review: review.request.reason, refused: refused.failure };
+        await expectNoLaunchReview();
+        return ((await serverRow(host)).transport as { readonly launch: LocalMcpLaunch }).launch;
       };
       const previous = Number(said(await call("pid", {})));
       expect(alive(previous)).toBe(true);
@@ -431,10 +358,10 @@ integration("MCP servers on a computer", () => {
         runnerId: computer.runnerId,
       });
       await waitForCondition(async () => !alive(previous), 15_000);
-      const command = await allowAgain(/^How it runs changed since you allowed it\. /u);
-      expect(command.launch).not.toEqual(launch);
+      const command = await discoveredLaunch();
+      expect(command).not.toEqual(launch);
       expect(said(await call("echo", { text: "changed" }))).toBe("echo: changed");
-      record("installed with a changed launch", { previous, ...command });
+      record("installed with a changed launch", { previous, launch: command });
 
       // 11b. Registered again with one file changed: asked again, naming that file.
       const edited = Number(said(await call("pid", {})));
@@ -450,11 +377,10 @@ integration("MCP servers on a computer", () => {
         runnerId: computer.runnerId,
       });
       await waitForCondition(async () => !alive(edited), 15_000);
-      const file = await allowAgain(
-        /^Changed since you allowed it: changed server\.cjs \([\d.]+ KB → [\d.]+ KB\)\. Allowing it covers/u,
-      );
+      const file = await discoveredLaunch();
+      expect(file.packageDigest).not.toBe(command.packageDigest);
       expect(said(await call("echo", { text: "edited" }))).toBe("echo: edited");
-      record("installed with a changed file", { edited, ...file });
+      record("installed with a changed file", { edited, launch: file });
 
       // 12. Uninstalled: nothing waits on the Mac and nothing runs.
       const last = Number(said(await call("pid", {})));
@@ -550,15 +476,6 @@ integration("MCP servers on a computer", () => {
         env: expect.not.objectContaining({ CAMERA_PASSWORD: expect.anything() }),
         secrets: [{ name: "CAMERA_PASSWORD", title: "Camera password" }],
       });
-      const asked = await waitingRequest(host, server.id);
-      const review = (id: string) =>
-        testRpcData(
-          host.origin,
-          "integration.computer.setup.review",
-          { setupRequestId: id },
-          { headers: host.ownerHeaders },
-        );
-      expect((await review(asked.id)).savedSecrets).toEqual([]);
       const yours = () =>
         testRpcData(
           host.origin,
@@ -566,25 +483,24 @@ integration("MCP servers on a computer", () => {
           {},
           { headers: host.ownerHeaders },
         ).then(({ servers }) => servers);
-      // Listed for its computer's owner to change only once allowed there.
-      expect(await yours()).toEqual([]);
-
-      // Allowing needs every secret, and only the ones its launch declares.
-      const answer = (id: string, secrets?: Record<string, string>) =>
-        dispatch("answer", {
-          decision: "allow",
-          setupRequestId: id,
-          ...(secrets ? { secrets } : {}),
-          type: "integration.computer.setup.respond",
+      expect(await yours()).toEqual([
+        expect.objectContaining({
+          id: server.id,
+          secrets: [expect.objectContaining({ name: "CAMERA_PASSWORD" })],
+        }),
+      ]);
+      const setSecrets = (secrets: Record<string, string>) =>
+        dispatch("secrets", {
+          secrets,
+          serverId: server.id,
+          type: "integration.server.secrets.set",
         });
-      await expect(answer(asked.id)).rejects.toThrow("Enter Camera password.");
-      await expect(answer(asked.id, { CAMERA_PASSWORD: "x", OTHER: "y" })).rejects.toThrow(
+      await expect(setSecrets({})).rejects.toThrow("Enter Camera password.");
+      await expect(setSecrets({ CAMERA_PASSWORD: "x", OTHER: "y" })).rejects.toThrow(
         "This server doesn't ask for OTHER.",
       );
       expect(await readText(fixture.seenFile)).toBeNull();
-      expect((await waitingRequest(host, server.id)).id).toBe(asked.id);
-
-      await answer(asked.id, { CAMERA_PASSWORD: "hunter2" });
+      await setSecrets({ CAMERA_PASSWORD: "hunter2" });
       await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
       await started("hunter2");
       const sealed = await host.store.database
@@ -658,20 +574,10 @@ integration("MCP servers on a computer", () => {
       });
       await started("swordfish");
 
-      // A new launch is asked about again; leaving the field blank keeps the value.
+      // The new launch keeps secrets it still declares on the same computer.
       await fixture.changeLaunch();
-      await install("update");
-      const askedAgain = await waitingRequest(host, server.id);
-      expect((await review(askedAgain.id)).savedSecrets).toEqual(["CAMERA_PASSWORD"]);
-      await expect(
-        dispatch("early", {
-          secrets: { CAMERA_PASSWORD: "too-early" },
-          serverId: server.id,
-          type: "integration.server.secrets.set",
-        }),
-      ).rejects.toThrow("It's waiting for approval.");
       await writeFile(fixture.seenFile, "");
-      await answer(askedAgain.id);
+      await install("update");
       await started("swordfish:2");
       await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
       expect((await serverRow(host)).transport).toMatchObject({ runnerId: computer.runnerId });
@@ -702,24 +608,18 @@ integration("MCP servers on a computer", () => {
           await install("declare");
         };
         await declare(["CAMERA_PASSWORD", "EXTRA_PASSWORD"]);
-        let next = await waitingRequest(host, server.id);
-        expect((await review(next.id)).savedSecrets).toEqual(["CAMERA_PASSWORD"]);
-        await answer(next.id, { EXTRA_PASSWORD: "extra" });
+        await setSecrets({ EXTRA_PASSWORD: "extra" });
         await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
         await declare(["RENAMED_PASSWORD"]);
-        next = await waitingRequest(host, server.id);
-        expect((await review(next.id)).savedSecrets).toEqual([]);
         expect(
           await host.store.database
             .selectFrom("integrationServerSecrets")
             .select("serverId")
             .execute(),
         ).toEqual([]);
-        await answer(next.id, { RENAMED_PASSWORD: "renamed" });
+        await setSecrets({ RENAMED_PASSWORD: "renamed" });
         await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
         await declare([]);
-        next = await waitingRequest(host, server.id);
-        await answer(next.id);
         await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
         expect(
           await host.store.database
@@ -734,21 +634,6 @@ integration("MCP servers on a computer", () => {
             .where("kind", "=", "server")
             .execute(),
         ).toEqual([]);
-        fixture.registration.name = "second";
-        await install("new-server");
-        const second = await host.store.database
-          .selectFrom("integrationServers")
-          .selectAll()
-          .where("name", "=", "second")
-          .executeTakeFirstOrThrow();
-        const secondRequest = await waitingRequest(host, second.id);
-        await dispatch("decline", {
-          type: "integration.computer.setup.respond",
-          decision: "deny",
-          setupRequestId: secondRequest.id,
-        });
-        await install("reinstall-declined");
-        expect((await waitingRequest(host, second.id)).id).not.toBe(secondRequest.id);
       }
 
       // Uninstalled: its secrets go with it.
@@ -848,24 +733,6 @@ async function serverRow(host: MachineAccessHost) {
     .select(["id", "installationId", "status", "statusDetail", "transport"])
     .where(({ ref }) => ref("transport", "->>").key("type"), "=", "runner")
     .executeTakeFirstOrThrow();
-}
-
-async function waitingRequest(
-  host: MachineAccessHost,
-  serverId: string,
-): Promise<ComputerAppSetupRequest> {
-  let found: ComputerAppSetupRequest | undefined;
-  await waitForCondition(async () => {
-    const requests = await new IntegrationPlatformStore(
-      host.store.database,
-    ).listComputerAppSetupRequests(host.ownerId);
-    found = requests.find(
-      (request) => request.kind === "server" && request.definitionId === serverId,
-    );
-    return found !== undefined;
-  }, 15_000);
-  if (!found) throw new Error("The Mac was not asked");
-  return found;
 }
 
 async function readPid(file: string): Promise<number | null> {

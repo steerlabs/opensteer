@@ -71,7 +71,13 @@ export function computerAppSetupRequestFromRow(
 ): DeviceComputerAppSetupRequest {
   // `appKey` is the index's copy of the identity, not part of the approval a
   // desktop signs, so it never reaches the signed transcript.
-  const { appKey: _appKey, runnerId: deviceId, ...rest } = row;
+  const {
+    appKey: _appKey,
+    withdrawnAt: _withdrawnAt,
+    withdrawalReason: _withdrawalReason,
+    runnerId: deviceId,
+    ...rest
+  } = row;
   return DeviceComputerAppSetupRequestSchema.parse({
     ...rest,
     deviceId,
