@@ -7,4 +7,5 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldfl
 
 FROM scratch
 COPY --from=build /opensteer-app-proxy /opensteer-app-proxy
-ENTRYPOINT ["/opensteer-app-proxy"]
+COPY --from=build /opensteer-app-proxy /usr/local/bin/opensteer-app-proxy
+ENTRYPOINT ["/usr/local/bin/opensteer-app-proxy"]

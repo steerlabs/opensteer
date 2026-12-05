@@ -689,6 +689,7 @@ export class HttpHostClient {
   readonly bindUiSurface = this.#tabsClient.bindUiSurface!;
   readonly resetUiSurface = this.#tabsClient.resetUiSurface!;
   readonly deployHostedApp = this.#tabsClient.deployHostedApp;
+  readonly cancelHostedApp = this.#tabsClient.cancelHostedApp;
   readonly removeHostedApp = this.#tabsClient.removeHostedApp;
   readonly getHostedAppLogs = this.#tabsClient.getHostedAppLogs;
   /** A person's own view of a window or phone, opened by activating its tab. */

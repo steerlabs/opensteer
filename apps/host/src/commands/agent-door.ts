@@ -36,12 +36,18 @@ export const agentAppTypes: ReadonlySet<CommandType> = new Set([
   "app.access.grant",
   "app.access.revoke",
   "app.host.deploy",
+  "app.host.cancel",
   "app.host.remove",
 ]);
 type AppDoorCommand = Extract<
   HostApiCommand,
   {
-    readonly type: "app.access.grant" | "app.access.revoke" | "app.host.deploy" | "app.host.remove";
+    readonly type:
+      | "app.access.grant"
+      | "app.access.revoke"
+      | "app.host.deploy"
+      | "app.host.cancel"
+      | "app.host.remove";
   }
 >;
 
@@ -61,7 +67,10 @@ export interface AgentAutomationExecutor {
 export function agentCommandRegistry(
   administration: AdministrationService,
   automations?: AgentAutomationExecutor,
-  apps?: Pick<AppService, "grantAccess" | "revokeAccess" | "deployHosted" | "removeHosted">,
+  apps?: Pick<
+    AppService,
+    "grantAccess" | "revokeAccess" | "deployHosted" | "cancelHosted" | "removeHosted"
+  >,
 ): CommandRegistry {
   const personOnly = {
     accepts: "person" as const,
@@ -114,6 +123,8 @@ export function agentCommandRegistry(
                     return apps.revokeAccess(agentActor, appCmd);
                   case "app.host.deploy":
                     return { type: appCmd.type, app: await apps.deployHosted(agentActor, appCmd) };
+                  case "app.host.cancel":
+                    return { type: appCmd.type, app: await apps.cancelHosted(agentActor, appCmd) };
                   case "app.host.remove":
                     return { type: appCmd.type, app: await apps.removeHosted(agentActor, appCmd) };
                 }

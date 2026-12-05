@@ -90,6 +90,7 @@ COPY apps/desktop/package.json ./apps/desktop/package.json
 COPY apps/home-provisioner/package.json ./apps/home-provisioner/package.json
 COPY apps/pool-agent/package.json ./apps/pool-agent/package.json
 COPY apps/host/package.json ./apps/host/package.json
+COPY apps/hosted-apps/package.json ./apps/hosted-apps/package.json
 COPY apps/marketing/package.json ./apps/marketing/package.json
 COPY apps/mobile/package.json ./apps/mobile/package.json
 COPY apps/runner/package.json ./apps/runner/package.json
@@ -179,6 +180,12 @@ RUN pnpm --filter @opensteer/control-plane build && \
     node scripts/verify-deployed-package.cjs apps/control-plane/package.json /output/control-plane/package.json
 
 
+FROM sources AS hosted-apps-build
+COPY apps/hosted-apps ./apps/hosted-apps
+RUN pnpm --filter @opensteer/hosted-apps build && \
+    pnpm --filter @opensteer/hosted-apps deploy --legacy --prod /output/hosted-apps && \
+    node scripts/verify-deployed-package.cjs apps/hosted-apps/package.json /output/hosted-apps/package.json
+
 FROM sources AS home-provisioner-build
 COPY apps/home-provisioner ./apps/home-provisioner
 RUN pnpm --filter @opensteer/home-provisioner build && \
@@ -247,6 +254,7 @@ COPY apps/desktop/package.json ./apps/desktop/package.json
 COPY apps/home-provisioner/package.json ./apps/home-provisioner/package.json
 COPY apps/pool-agent/package.json ./apps/pool-agent/package.json
 COPY apps/host/package.json ./apps/host/package.json
+COPY apps/hosted-apps/package.json ./apps/hosted-apps/package.json
 COPY apps/marketing/package.json ./apps/marketing/package.json
 COPY apps/mobile/package.json ./apps/mobile/package.json
 COPY apps/runner/package.json ./apps/runner/package.json
@@ -455,8 +463,6 @@ RUN case "$TARGETARCH" in \
 
 FROM node-runtime AS control-plane
 WORKDIR /app
-COPY --from=hosted-app-build-tools --chmod=0555 /output/railpack /usr/local/bin/railpack
-COPY --from=hosted-app-build-tools --chmod=0555 /output/buildctl /usr/local/bin/buildctl
 COPY --from=control-plane-build --chown=10001:10001 /output/control-plane ./
 COPY --from=package-stamps --chown=10001:10001 /output/control-plane/package.json ./package.json
 ARG OPENSTEER_RELEASE_VERSION
@@ -467,6 +473,17 @@ COPY --from=opensteer-release-record --chmod=0444 /release/release.json /usr/loc
 USER 10001:10001
 EXPOSE 4142
 CMD ["node", "dist/main.js"]
+
+FROM node-runtime AS hosted-apps
+WORKDIR /app
+COPY --from=hosted-apps-build --chown=10001:10001 /output/hosted-apps ./
+USER 10001:10001
+EXPOSE 8080
+CMD ["node", "dist/main.js"]
+
+FROM hosted-apps AS hosted-apps-worker
+COPY --from=hosted-app-build-tools --chmod=0555 /output/railpack /usr/local/bin/railpack
+COPY --from=hosted-app-build-tools --chmod=0555 /output/buildctl /usr/local/bin/buildctl
 
 FROM node-runtime AS home-provisioner
 WORKDIR /app

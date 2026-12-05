@@ -20,7 +20,11 @@ import {
 } from "../cloud-computers/pool-migration.js";
 import { CONTROL_PLANE_BASELINE_SCHEMA_SQL } from "./baseline-schema.js";
 import type { ControlPlaneDatabaseSchema } from "./schema.js";
-import { hostedAppOperationsMigration, hostedAppsMigration } from "../hosted-apps/migration.js";
+import {
+  dropHostedAppsMigration,
+  hostedAppOperationsMigration,
+  hostedAppsMigration,
+} from "../hosted-apps/migration.js";
 
 const baselineMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
@@ -546,6 +550,7 @@ const migrationProvider = {
       "0042_hosted_apps": hostedAppsMigration,
       "0043_hosted_app_operations": hostedAppOperationsMigration,
       "0044_connect_legacy_domains": connectLegacyDomainsMigration,
+      "0045_drop_hosted_apps": dropHostedAppsMigration,
     };
   },
 };

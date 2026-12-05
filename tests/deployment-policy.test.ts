@@ -38,6 +38,15 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     reason:
       "The app content kind (a page or a server) that every client's app list asks through appIsServer, not Deployment policy.",
   },
+  "apps/hosted-apps/src/database/store.ts": {
+    counts: { "row.kind": 2, "app.kind": 1 },
+    reason: "The published content type selects static files or a server runtime and its recovery.",
+  },
+  "apps/web/src/components/apps/app-share.tsx": {
+    counts: { "share.kind": 2 },
+    reason:
+      "The hosted content type determines whether its Share panel shows server settings and logs.",
+  },
   "apps/web/src/components/apps/app-access-controls.tsx": {
     counts: { "item.kind": 1 },
     reason:
@@ -187,9 +196,10 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
   },
   "packages/client/src/mock/mock-host-client.ts": {
     counts: {
+      kind: 2,
       "request.kind": 1,
     },
-    reason: "The comparison reads a resource's own kind, not Deployment policy.",
+    reason: "The mock uses the app content kind and distinguishes server approval requests.",
   },
   "packages/client/src/react/use-thread-server-approvals.ts": {
     counts: {

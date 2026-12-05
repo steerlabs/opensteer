@@ -275,7 +275,6 @@
     "apps/host/src/apps/app-proxy.ts",
     "apps/host/src/apps/app-routes.ts",
     "apps/host/src/apps/app-service.ts",
-    "apps/host/src/apps/app-share.ts",
     "apps/host/src/apps/app-snapshot.ts",
     "apps/host/src/apps/app-tunnel-hub.ts",
     "apps/host/src/apps/hosted-apps-client.ts",

@@ -40,6 +40,11 @@ import {
   temporaryComputersMigrationName,
 } from "./temporary-computers-migration.js";
 export { temporaryComputersMigrationName } from "./temporary-computers-migration.js";
+import {
+  APP_UNIFIED_HOSTED_PUBLISHING_SQL,
+  appUnifiedHostedPublishingMigrationName,
+} from "./app-unified-hosted-migration.js";
+export { appUnifiedHostedPublishingMigrationName } from "./app-unified-hosted-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1306,6 +1311,11 @@ export function migrationProvider(options?: {
               [temporaryComputersMigrationName]: {
                 async up(database) {
                   await sql.raw(TEMPORARY_COMPUTERS_SQL).execute(database);
+                },
+              },
+              [appUnifiedHostedPublishingMigrationName]: {
+                async up(database) {
+                  await sql.raw(APP_UNIFIED_HOSTED_PUBLISHING_SQL).execute(database);
                 },
               },
             }

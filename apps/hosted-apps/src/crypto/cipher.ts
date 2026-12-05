@@ -3,21 +3,23 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:cr
 const sealedPattern = /^has1\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{22})$/u;
 
 /**
- * AES-256-GCM cipher for hosted-app secrets at rest (edge-auth secret, share
- * link HMAC secret, and user runtime environment variables). Each sealed value
- * is authenticated against its exact context (row ID + field name).
+ * AES-256-GCM cipher for hosted-app secrets at rest.
+ *
+ * Security boundary: `edge` holds ONLY the edge/share cipher key (for verifying
+ * share links and injecting `X-Opensteer-Edge-Auth`). User runtime environment
+ * variables (`sealed_env`) are sealed under a SEPARATE `env` cipher key held
+ * exclusively by `control` + `worker` — a compromised `edge` replica can never
+ * decrypt user environment secrets.
  */
 export class HostedAppSecretCipher {
   readonly #key: Buffer;
 
-  constructor(encodedKey: string) {
+  constructor(encodedKey: string, purpose = "opensteer-hosted-app-secret-v1") {
     const key = Buffer.from(encodedKey, "base64url");
     if (key.byteLength !== 32 || key.toString("base64url") !== encodedKey) {
       throw new TypeError("The secret key must be canonical base64url for 32 bytes");
     }
-    this.#key = Buffer.from(
-      hkdfSync("sha256", key, Buffer.alloc(0), "opensteer-hosted-app-secret-v1", 32),
-    );
+    this.#key = Buffer.from(hkdfSync("sha256", key, Buffer.alloc(0), purpose, 32));
   }
 
   seal(context: string, value: string): string {
