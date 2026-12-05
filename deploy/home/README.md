@@ -2,7 +2,7 @@
 
 Self-host Opensteer Home on Linux (Ubuntu 24.04 LTS with systemd is the supported base). Point a public DNS record at the host and expose TCP 80 and 443 for automatic HTTPS certificates.
 
-Run `bash deploy/home/install.sh --help`, `bash deploy/home/opensteer-home --help`, `bash deploy/home/build-images.sh --help`, and `bash deploy/home/package-installer.sh --help` for full CLI flags.
+Run `bash deploy/home/opensteer-home --help`, `bash deploy/home/build-images.sh --help`, and `bash deploy/home/package-installer.sh --help` for full CLI flags.
 
 ## Prerequisites (Ubuntu 24.04)
 
