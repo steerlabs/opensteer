@@ -34,7 +34,12 @@ export const card_request = defineAgentTool({
   description:
     "Ask the person to approve a saved card for this checkout site, in the Home computer's browser only. With cardRef, focus each field and call fillCard(cardRef, field). Opensteer fills the card into the page without returning it; scripts in the page can read it, so never read back, print, log, copy or save card values. Approval covers filling, not permission to buy: the person's request must cover the purchase.",
   input: z.strictObject({
-    site: z.string().trim().min(1).max(2048),
+    site: z
+      .string()
+      .trim()
+      .min(1)
+      .max(2048)
+      .describe("The checkout page's origin, with its https:// scheme."),
     reason: z.string().trim().min(1).max(500),
     tabId: BrowserSurfaceIdSchema,
     taskId: ThreadIdSchema.optional(),
