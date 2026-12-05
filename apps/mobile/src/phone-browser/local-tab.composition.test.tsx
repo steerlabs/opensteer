@@ -160,7 +160,7 @@ test.each([false, true])(
         throughSequence,
       };
       const snapshot = {
-        ...seed.scopedShell(undefined, throughSequence),
+        ...seed.scopedShell(throughSequence),
         deploymentId: DeploymentIdSchema.parse(f.deploymentId),
       };
       if (sequence === 1) {

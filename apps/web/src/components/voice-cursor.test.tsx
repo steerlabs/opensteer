@@ -179,12 +179,15 @@ it("clears the cursor when a fade ends with no new glide", async () => {
 });
 
 it("keeps Voice's color on the tasks it started, and only those", () => {
+  // What Voice starts is a parentless top-level task: only its delegation ties it to Voice.
   const tasks = {
-    activeTasks: [],
-    tasks: null,
+    assignments: {
+      del_started: { parentThreadId: "thr_voice", workerThread: { id: "thr_started" } },
+      del_other: { parentThreadId: "thr_task", workerThread: { id: "thr_other" } },
+    },
     threads: [
-      { id: "thr_started", parentThreadId: "thr_voice" },
-      { id: "thr_other", parentThreadId: "thr_task" },
+      { id: "thr_started", parentThreadId: null, listed: true },
+      { id: "thr_other", parentThreadId: null, listed: true },
     ],
     voiceThreadId: "thr_voice",
   } as unknown as HostSnapshot;

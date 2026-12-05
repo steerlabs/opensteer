@@ -40,6 +40,8 @@ import {
   temporaryComputersMigrationName,
 } from "./temporary-computers-migration.js";
 export { temporaryComputersMigrationName } from "./temporary-computers-migration.js";
+import { SIDEBAR_TASK_SQL, sidebarTaskMigrationName } from "./sidebar-task-migration.js";
+export { sidebarTaskMigrationName } from "./sidebar-task-migration.js";
 import {
   APP_UNIFIED_HOSTED_PUBLISHING_SQL,
   appUnifiedHostedPublishingMigrationName,
@@ -1311,6 +1313,11 @@ export function migrationProvider(options?: {
               [temporaryComputersMigrationName]: {
                 async up(database) {
                   await sql.raw(TEMPORARY_COMPUTERS_SQL).execute(database);
+                },
+              },
+              [sidebarTaskMigrationName]: {
+                async up(database) {
+                  await sql.raw(SIDEBAR_TASK_SQL).execute(database);
                 },
               },
               [appUnifiedHostedPublishingMigrationName]: {

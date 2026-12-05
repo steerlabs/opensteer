@@ -552,11 +552,11 @@ integration.sequential("thread input queue promotion", () => {
     expect(
       await database
         .selectFrom("threads")
-        .select(["threads.status", "threads.purpose", "threads.listed"])
+        .select(["threads.status", "threads.purpose", "threads.parentThreadId"])
         .where("threads.id", "=", call.threadId)
         .executeTakeFirstOrThrow(),
     ).toMatchObject({
-      listed: false,
+      parentThreadId: null,
       purpose: "voice",
     });
     expect(
@@ -968,12 +968,14 @@ integration.sequential("thread input queue promotion", () => {
     expect(
       await database
         .selectFrom("threads")
-        .select("listed")
+        .select(["parentThreadId", "purpose"])
         .where("id", "=", delegated.thread.id)
         .executeTakeFirstOrThrow(),
     ).toEqual({
-      listed: true,
+      parentThreadId: null,
+      purpose: "task",
     });
+    expect(delegated.thread.listed).toBe(true);
     await database
       .updateTable("providerSessions")
       .set({

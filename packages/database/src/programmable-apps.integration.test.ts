@@ -592,7 +592,7 @@ it("enforces requireAccessMode and requireListed atomically inside the thread wr
     });
     await database
       .updateTable("threads")
-      .set({ listed: false })
+      .set({ purpose: "background-job" })
       .where("id", "=", unlistedApprovalThread.thread.id)
       .execute();
     await expect(

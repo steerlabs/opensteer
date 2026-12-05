@@ -51,6 +51,9 @@ export function useTaskDirectory(
       snapshot.doneTasks,
       snapshot.quietTasksAvailable,
       snapshot.taskMarksAvailable,
+      // Which tasks Voice started (`ownCursor`) is read from its delegations.
+      snapshot.voiceThreadId,
+      Object.keys(snapshot.assignments),
     ]);
     if (previous.current?.key === key) return previous.current.value;
     previous.current = { key, value };

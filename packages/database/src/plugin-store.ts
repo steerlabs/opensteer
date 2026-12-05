@@ -11,7 +11,7 @@ import type { Kysely, Transaction } from "kysely";
 import { OpensteerError, type UserId, type RunnerId, type ThreadId } from "@opensteer/core";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
-import { nearestListedThread } from "./thread-lineage.js";
+import { topLevelThread } from "./thread-lineage.js";
 
 /** Keep a manifest's display label clean without changing its package or server keys. */
 export function cleanPluginDeviceName(manifest: Readonly<Record<string, unknown>>) {
@@ -49,7 +49,7 @@ export class PluginStore {
   }
 
   async setupThread(threadId: ThreadId): Promise<ThreadId | null> {
-    return (await nearestListedThread(this.database, threadId))?.threadId ?? null;
+    return (await topLevelThread(this.database, threadId))?.threadId ?? null;
   }
   async recordSetupThread(pluginId: string, setupThreadId: ThreadId | null) {
     await this.database

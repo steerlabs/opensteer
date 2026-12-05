@@ -163,6 +163,12 @@ export const opensteer_task_delegate = defineAgentTool({
       taskId: ThreadIdSchema.optional().describe(
         "Finished task to continue; omit new-task selectors.",
       ),
+      topLevel: z
+        .boolean()
+        .optional()
+        .describe(
+          "Put the task in the person's task list instead of inside this task; its result still returns here.",
+        ),
     })
     .superRefine((input, context) => {
       if (input.taskId && (input.aiAccountId || input.model || input.computerId || input.folder)) {
@@ -343,7 +349,7 @@ export const opensteer_task_create = defineAgentTool({
     "Start a top-level task of its own, such as one per scheduled run, with no parent or delegation. Its starting context is only message, so never include secrets. Nothing returns automatically: wait on its taskId with opensteer_task_wait. Mention returned items by their `link`, verbatim.",
   input: z
     .strictObject(opensteer_task_delegate.input.shape)
-    .omit({ taskId: true, places: true })
+    .omit({ taskId: true, places: true, topLevel: true })
     .safeExtend({ operationKey: OperationKeySchema.optional() }),
   output: opensteer_task_delegate.output,
   access: "write",

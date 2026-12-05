@@ -573,6 +573,7 @@ export async function createNextPersonalTranscriptOrderIndex(
   return name;
 }
 
+// As released: 0146 (sidebar-task-migration.ts) moves the three task windows' indexes off `listed`.
 const currentStateIndexes = `
   alter table delegations add column cancellation_root_id text
     check (cancellation_root_id is null or status = 'cancelled');

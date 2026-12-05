@@ -349,7 +349,6 @@ it("owns independent memory jobs that see ordinary tasks as changed", async () =
     expect(worker).toMatchObject({
       parentThreadId: null,
       purpose: "background-job",
-      listed: false,
     });
   }
   const changed = await agentThreadPageForOwner(f.database, {

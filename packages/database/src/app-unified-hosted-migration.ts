@@ -1,4 +1,4 @@
-export const appUnifiedHostedPublishingMigrationName = "0146_app_unified_hosted_publishing";
+export const appUnifiedHostedPublishingMigrationName = "0147_app_unified_hosted_publishing";
 
 /**
  * Unifies static (HTML/bundle) and server cloud publishing onto one projection in

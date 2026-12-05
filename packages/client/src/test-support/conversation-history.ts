@@ -62,7 +62,7 @@ export function conversationHistoryHost(source: MockHostClient) {
         socket.deliver({
           ...address,
           type: "host.snapshot",
-          snapshot: source.scopedShell(message.selected?.scope.threadId, throughSequence),
+          snapshot: source.scopedShell(throughSequence),
         });
         socket.deliver({ ...address, type: "host.synchronized" });
         if (message.selected) sendDetail(message.selected);

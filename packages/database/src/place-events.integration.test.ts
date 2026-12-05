@@ -122,11 +122,11 @@ describeStore("durable Run place entries", (it) => {
         threadId: f.thread.id,
       },
     ]);
-    // Unlisted non-call workers without an Assignment stay unrepresented.
+    // Workers that are not sidebar tasks, without an Assignment, stay unrepresented.
     await database
       .updateTable("threads")
       .set({
-        listed: false,
+        purpose: "background-job",
       })
       .where("id", "=", f.thread.id)
       .execute();
@@ -139,7 +139,7 @@ describeStore("durable Run place entries", (it) => {
     await database
       .updateTable("threads")
       .set({
-        listed: true,
+        purpose: "task",
       })
       .where("id", "=", f.thread.id)
       .execute();

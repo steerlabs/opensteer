@@ -10,7 +10,7 @@ import { TriggerScriptEventSchema, TriggerSourceSchema } from "@opensteer/trigge
 import { sql, type Kysely, type Transaction } from "kysely";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import type { DatabaseSchema } from "./schema.js";
-import { nearestListedThread } from "./thread-lineage.js";
+import { topLevelThread } from "./thread-lineage.js";
 
 export type AutomationFailureReason =
   | "final-occurrence-failed"
@@ -80,7 +80,7 @@ export function isFinalScheduledOccurrence(input: {
 export interface PendingAutomationFailure {
   readonly anchorThreadId: ThreadId;
   readonly anchorThreadTitle: string;
-  /** The anchor, or the nearest listed task above an automation that runs in its own task. */
+  /** The anchor, or the task at the top above an automation that runs in its own task. */
   readonly destinationThreadId: ThreadId;
   readonly attempts: number;
   readonly createdBy: UserId;
@@ -144,7 +144,7 @@ export class AutomationFailureStore {
     // The Inbox checks this destination again when it admits the notice.
     const destinations = await Promise.all(
       rows.map(async (row) => {
-        const found = await nearestListedThread(this.#database, row.anchorThreadId);
+        const found = await topLevelThread(this.#database, row.anchorThreadId);
         return found?.threadId ?? row.anchorThreadId;
       }),
     );
