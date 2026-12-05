@@ -12,6 +12,7 @@ const mocks = await vi.hoisted(async () => {
     updater: Object.assign(new EventEmitter(), {
       checkForUpdates: vi.fn(),
       downloadUpdate: vi.fn(),
+      quitAndInstall: vi.fn(),
       logger: null,
     }),
     native: new EventEmitter(),
@@ -29,6 +30,7 @@ import {
   DesktopUpdater,
   desktopUpdateCheckIntervalMs,
   desktopUpdateFirstCheckMs,
+  handOffDesktopUpdate,
 } from "./desktop-updater.js";
 
 const insider = { owner: "steerlabs", repo: "opensteer" } as const;
@@ -44,6 +46,7 @@ afterEach(() => {
   vi.useRealTimers();
   mocks.updater.checkForUpdates.mockReset();
   mocks.updater.downloadUpdate.mockReset();
+  mocks.updater.quitAndInstall.mockReset();
   mocks.updater.removeAllListeners();
   mocks.native.removeAllListeners();
   mocks.power.removeAllListeners();
@@ -714,4 +717,84 @@ it("finishes a remote channel selection without staging when the selected track 
   } finally {
     executor.stop();
   }
+});
+
+it("wires nativeUpdater update-downloaded and error events through handOffDesktopUpdate and DesktopShutdown", async () => {
+  vi.useFakeTimers();
+  const { EventEmitter } = await import("node:events");
+  const { DesktopShutdown, desktopUpdateHandoffTimeoutMs } = await import("./desktop-shutdown.js");
+
+  // Refuses immediately when update is not ready, without touching windows or quitAndInstall.
+  const destroyUnused = vi.fn();
+  await expect(
+    handOffDesktopUpdate({
+      isReady: () => false,
+      destroyWindows: destroyUnused,
+      controls: { markArmed: vi.fn() },
+    }),
+  ).rejects.toThrow("no longer ready");
+  expect(destroyUnused).not.toHaveBeenCalled();
+  expect(mocks.updater.quitAndInstall).not.toHaveBeenCalled();
+
+  // Native error before update-downloaded rejects handoff, cleans listeners, and relaunches cleanly.
+  const app1 = Object.assign(new EventEmitter(), { exit: vi.fn() });
+  const recover1 = vi.fn();
+  const shutdown1 = new DesktopShutdown({
+    application: app1 as unknown as Pick<import("electron").App, "on" | "exit">,
+    power: new EventEmitter() as unknown as Pick<import("electron").PowerMonitor, "on">,
+    log: vi.fn(),
+  });
+  shutdown1.setUpdateRecovery(recover1);
+  const destroy1 = vi.fn();
+  const req1 = shutdown1.requestUpdate((controls) =>
+    handOffDesktopUpdate({ isReady: () => true, destroyWindows: destroy1, controls }),
+  );
+  const rej1 = expect(req1).rejects.toThrow("handoff failed");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(destroy1).toHaveBeenCalledOnce();
+  expect(mocks.updater.quitAndInstall).toHaveBeenCalledTimes(1);
+  mocks.native.emit("error", new Error("SQRLCodeSignatureErrorDomain"));
+  await rej1;
+  expect(recover1).toHaveBeenCalledOnce();
+  expect(app1.exit).toHaveBeenCalledExactlyOnceWith(1);
+  expect(mocks.native.listenerCount("update-downloaded")).toBe(0);
+  expect(mocks.native.listenerCount("error")).toBe(0);
+
+  // Native update-downloaded marks Squirrel armed before timeout, preventing relaunch.
+  const app2 = Object.assign(new EventEmitter(), { exit: vi.fn() });
+  const recover2 = vi.fn();
+  const shutdown2 = new DesktopShutdown({
+    application: app2 as unknown as Pick<import("electron").App, "on" | "exit">,
+    power: new EventEmitter() as unknown as Pick<import("electron").PowerMonitor, "on">,
+    log: vi.fn(),
+  });
+  shutdown2.setUpdateRecovery(recover2);
+  const req2 = shutdown2.requestUpdate((controls) =>
+    handOffDesktopUpdate({ isReady: () => true, destroyWindows: vi.fn(), controls }),
+  );
+  const rej2 = expect(req2).rejects.toThrow("handoff failed");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mocks.updater.quitAndInstall).toHaveBeenCalledTimes(2);
+  mocks.native.emit("update-downloaded");
+  expect(mocks.native.listenerCount("error")).toBe(0);
+  expect(mocks.native.listenerCount("update-downloaded")).toBe(0);
+  await vi.advanceTimersByTimeAsync(desktopUpdateHandoffTimeoutMs);
+  await rej2;
+  expect(recover2).not.toHaveBeenCalled();
+  expect(app2.exit).toHaveBeenCalledExactlyOnceWith(1);
+
+  // Synchronous throw from quitAndInstall cleans up both native listeners.
+  mocks.updater.quitAndInstall.mockImplementationOnce(() => {
+    throw new Error("sync failure");
+  });
+  await expect(
+    handOffDesktopUpdate({
+      isReady: () => true,
+      destroyWindows: vi.fn(),
+      controls: { markArmed: vi.fn() },
+    }),
+  ).rejects.toThrow("sync failure");
+  expect(mocks.native.listenerCount("error")).toBe(0);
+  expect(mocks.native.listenerCount("update-downloaded")).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
 });

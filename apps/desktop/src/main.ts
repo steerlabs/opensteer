@@ -23,11 +23,10 @@ import { DesktopIntegrationAuthorizations } from "./app/integration-authorizatio
 import { desktopBridgeChannels } from "./bridge/desktop-bridge-channels.js";
 import { McpAuthorizationLinks } from "./app/mcp-authorization-links.js";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
-import { autoUpdater } from "electron-updater";
 import { loadDesktopUpdatePreference } from "./app/desktop-update-preference.js";
 import { existsSync } from "node:fs";
 import { HostTelemetryPayloadSchema } from "@opensteer/control-plane-protocol/telemetry";
-import { DesktopUpdater } from "./app/desktop-updater.js";
+import { DesktopUpdater, handOffDesktopUpdate } from "./app/desktop-updater.js";
 import { consumeCrashMarker, writeCrashMarkerSync } from "./telemetry/crash-marker.js";
 import { DesktopTelemetryService } from "./telemetry/desktop-telemetry.js";
 import {
@@ -59,7 +58,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   app,
-  autoUpdater as nativeUpdater,
   BaseWindow,
   BrowserWindow,
   dialog,
@@ -1859,31 +1857,13 @@ async function runDesktop(
     quit: () => quitRouting.actions.hide(),
   });
   let updateReady = false;
-  const installUpdate = ({ markArmed }: { readonly markArmed: () => void }) =>
-    new Promise<void>((_resolve, reject) => {
-      if (!updateReady) {
-        reject(new Error("The desktop update is no longer ready."));
-        return;
-      }
-      for (const window of BaseWindow.getAllWindows()) window.destroy();
-      const onError = (error: unknown) => {
-        nativeUpdater.off("update-downloaded", onArmed);
-        reject(error instanceof Error ? error : new Error("Native update handoff failed."));
-      };
-      const onArmed = () => {
-        nativeUpdater.off("error", onError);
-        markArmed();
-      };
-      // Register before quitAndInstall() so markArmed() runs before MacUpdater hands off to ShipIt.
-      nativeUpdater.once("error", onError);
-      nativeUpdater.once("update-downloaded", onArmed);
-      try {
-        autoUpdater.quitAndInstall();
-      } catch (error) {
-        nativeUpdater.off("error", onError);
-        nativeUpdater.off("update-downloaded", onArmed);
-        reject(error);
-      }
+  const installUpdate = (controls: { readonly markArmed: () => void }) =>
+    handOffDesktopUpdate({
+      isReady: () => updateReady,
+      destroyWindows: () => {
+        for (const window of BaseWindow.getAllWindows()) window.destroy();
+      },
+      controls,
     });
   shutdown.setUpdateRecovery(() => {
     app.relaunch();

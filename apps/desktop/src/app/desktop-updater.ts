@@ -1,4 +1,4 @@
-import { app, powerMonitor } from "electron";
+import { app, autoUpdater as nativeUpdater, powerMonitor } from "electron";
 import { autoUpdater } from "electron-updater";
 import {
   DesktopUpdateChannelSchema,
@@ -6,8 +6,44 @@ import {
   type DesktopUpdateState,
 } from "@opensteer/protocol/desktop";
 import type { DesktopUpdates } from "../config.js";
-import type { ShutdownLog } from "./desktop-shutdown.js";
+import type { DesktopUpdateHandoffControls, ShutdownLog } from "./desktop-shutdown.js";
 import { z } from "zod";
+
+/**
+ * Hands a locally downloaded update to Squirrel.Mac after clean desktop shutdown.
+ * Registers `update-downloaded` before `quitAndInstall()` so `markArmed()` runs
+ * before MacUpdater invokes Squirrel's quit-and-install.
+ */
+export function handOffDesktopUpdate(options: {
+  readonly isReady: () => boolean;
+  readonly destroyWindows: () => void;
+  readonly controls: DesktopUpdateHandoffControls;
+}): Promise<void> {
+  return new Promise<void>((_resolve, reject) => {
+    if (!options.isReady()) {
+      reject(new Error("The desktop update is no longer ready."));
+      return;
+    }
+    options.destroyWindows();
+    const onError = (error: unknown) => {
+      nativeUpdater.off("update-downloaded", onArmed);
+      reject(error instanceof Error ? error : new Error("Native update handoff failed."));
+    };
+    const onArmed = () => {
+      nativeUpdater.off("error", onError);
+      options.controls.markArmed();
+    };
+    nativeUpdater.once("error", onError);
+    nativeUpdater.once("update-downloaded", onArmed);
+    try {
+      autoUpdater.quitAndInstall();
+    } catch (error) {
+      nativeUpdater.off("error", onError);
+      nativeUpdater.off("update-downloaded", onArmed);
+      reject(error);
+    }
+  });
+}
 
 export interface DesktopUpdateAction {
   check(): Promise<DesktopUpdateState>;
