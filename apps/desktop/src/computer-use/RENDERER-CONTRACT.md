@@ -7,8 +7,7 @@ The browser's page-glass child is click-through, non-focusable and has no Deskto
 enables it only on macOS and Windows: transparent children render black on X11 without a compositor,
 which Electron cannot detect, so renderer placement follows main's glass availability. Renderer
 window rectangles are CSS pixels; main converts to DIPs with app-view zoom. Browser stage corners
-mask drawing only. See [Browser sessions](../../../../docs/browser-sessions.md#shared-viewing-and-previews)
-and `apps/desktop/src/browser/page-glass.ts`.
+mask drawing only. See `apps/desktop/src/browser/page-glass.ts`.
 
 ## Permission panels
 

@@ -11,8 +11,7 @@
  *   dimension bumps and sequence resets across restarts.
  * - Single recovery path on error or stall: close current capture and restart
  *   with a strictly higher `#sessionGen` after bounded backoff.
- * - The one place that decides how to get a picture that is owed
- *   (`pictureLadder`, docs/browser-streaming.md).
+ * - The one place that decides how to get a picture that is owed (`pictureLadder`).
  * - Supports both:
  *   1. Native Electron `PageMediaPort` (direct Worker -> MessagePort -> Runner
  *      MediaUplink; runtime never touches frame bytes).
@@ -79,7 +78,10 @@ const defaultRetryBaseMs = 250;
 const defaultRetryMaxMs = 5_000;
 const cdpAckTimeoutMs = 1_000;
 
-/** What a stream does while a picture is owed, by milliseconds since it became owed. */
+/**
+ * What a stream does while a picture is owed, by milliseconds since it became owed.
+ * Safety net only: launcher geometry convergence handles the common case.
+ */
 const pictureLadder: readonly (readonly [atMs: number, step: "nudge" | "still" | "give-up"])[] = [
   [0, "nudge"],
   [150, "nudge"],

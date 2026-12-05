@@ -2,8 +2,9 @@
  * Frozen while wire-4 extensions are supported: the v2 invitation, the Host
  * discovery envelope, the Personal access route envelope and the Host
  * descriptor exactly as a shipped extension parses and verifies them, signing
- * bytes included. Never change a shape, a bound or a byte here
- * (docs/browser-sessions.md#chrome-sign-ins).
+ * bytes included. Never change a shape, a bound or a byte here. Wire
+ * negotiation is unsigned, so every supported version must keep every security
+ * property (Host proof before any secret, token auth, exact signed/scoped fields).
  */
 export {
   HostBootstrapMethodSchema,

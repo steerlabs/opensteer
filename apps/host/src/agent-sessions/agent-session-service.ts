@@ -1688,7 +1688,7 @@ export function assertOperationArguments(
 
 /**
  * An admission or authority refusal before a tracked send, with the code a connected agent acts on
- * (`docs/architecture.md`) and the decision's reason. Anything else is not a refusal.
+ * (`agent-tool-failure.ts`) and the decision's reason. Anything else is not a refusal.
  */
 function unsentRefusal(
   error: unknown,

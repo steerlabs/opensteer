@@ -102,7 +102,7 @@ let launcher: ElectronBrowserLauncher | undefined;
 const token = "baseline-viewer-smoke-capability-0000000000000000";
 /**
  * The Host's media plane, as the Home runs it: the viewer's pictures come only over `/v1/media`
- * (docs/browser-streaming.md), from the Electron tab capture that Desktop Main hands this
+ * (`packages/media`), from the Electron tab capture that Desktop Main hands this
  * in-process runtime's streams, the way it hands them to the Runner.
  */
 const mediaProducerId = "baseline-viewer-runtime";

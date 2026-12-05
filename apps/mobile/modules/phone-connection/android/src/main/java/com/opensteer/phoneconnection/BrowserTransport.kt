@@ -32,7 +32,7 @@ class BrowserTransport(
     /** A capture result written to the socket and not yet drained; one at a time. */
     private class PendingCapture(val channelId: String, val channel: Channel, val current: () -> Boolean, val completed: (Boolean) -> Unit)
     private var pendingCapture: PendingCapture? = null
-    /** Pictures of this phone's tabs go only to the Host's media link (docs/browser-streaming.md). */
+    /** Pictures of this phone's tabs go only to the Host's media link (`packages/media`). */
     val media = MediaUplink(openMedia, ::requestMediaTicket, schedule)
 
     fun online(value: WebSocket, welcome: JsonObject) = synchronized(admission) {
