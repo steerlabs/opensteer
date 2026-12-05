@@ -134,6 +134,15 @@ function isWindowTab(tab: TabRecord | null): tab is WindowTab {
   return tab?.kind === "window" && tab.closedAt === null && tab.windowId !== null;
 }
 
+function captureTarget({
+  targetKey,
+  runnerId,
+  fence,
+  target,
+}: ResolvedWindow): NativeCaptureTarget {
+  return { targetKey, runnerId, fence, target };
+}
+
 function sameRoute(left: DeviceDriverRoute | undefined, right: DeviceDriverRoute | undefined) {
   return right ? sameDeviceDriver(left, right) : left === undefined;
 }
@@ -246,7 +255,7 @@ export class NativeMediaProvider
     return resolved.target &&
       this.#current(resolved.target) &&
       this.#sourceLive(ownerId, source, runnerId)
-      ? resolved.target
+      ? captureTarget(resolved.target)
       : null;
   }
 
@@ -259,7 +268,9 @@ export class NativeMediaProvider
         .map(({ witness }) => witness)
         .filter((witness) => this.#witnessCurrent(witness)),
     );
-    return sources.length ? { ...group.window, streamId, sources, generation } : null;
+    return sources.length
+      ? { ...captureTarget(group.window), streamId, sources, generation }
+      : null;
   }
 
   subscribe(listener: (targetKey: string) => void): () => void {
@@ -436,11 +447,11 @@ export class NativeMediaProvider
     const runnerId = group.window.fence.runnerId;
     const deadline = this.#now() + capacityWaitMs;
     let captures = this.#machineCaptures(runnerId);
-    while (captures.length >= macDisplayMaxWindows) {
+    while (captures.length >= macDisplayMaxWindows || this.#drainingEarlierFence(captures, group)) {
       const warm = captures
         .filter((capture) => capture.phase === "warm")
         .sort((a, b) => a.warmUntil - b.warmUntil)[0];
-      if (warm) this.#retire(warm, "warm-capacity");
+      if (warm && captures.length >= macDisplayMaxWindows) this.#retire(warm, "warm-capacity");
       const retiring = this.#machineCaptures(runnerId).filter(
         (capture) => capture.phase === "retiring",
       );
@@ -498,6 +509,14 @@ export class NativeMediaProvider
     capture.phase = "live";
     this.#publish(capture);
     this.#demand(capture);
+  }
+
+  #drainingEarlierFence(captures: readonly Capture[], group: Group): boolean {
+    return captures.some(
+      (capture) =>
+        capture.phase === "retiring" &&
+        !sameRunnerAuxiliaryFence(capture.group.window.fence, group.window.fence),
+    );
   }
 
   #machineCaptures(runnerId: RunnerId): Capture[] {

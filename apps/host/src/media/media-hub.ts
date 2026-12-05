@@ -780,7 +780,11 @@ export class MediaHub {
     } finally {
       alias.reauthorizing = false;
     }
-    if (viewer.closed || viewer.aliases.get(request.requestId) !== alias) {
+    if (
+      viewer.closed ||
+      viewer.socket.readyState !== viewer.socket.OPEN ||
+      viewer.aliases.get(request.requestId) !== alias
+    ) {
       if (auth.allowed) auth.onDetached?.();
       return;
     }
@@ -1191,7 +1195,11 @@ export class MediaHub {
       auth = { allowed: false, code: mediaCloseCodes.accessEnded, reason: "Authorization failed" };
     }
 
-    if (viewer.closed || viewer.pendingRequests.get(body.requestId) !== body) {
+    if (
+      viewer.closed ||
+      viewer.socket.readyState !== viewer.socket.OPEN ||
+      viewer.pendingRequests.get(body.requestId) !== body
+    ) {
       if (auth.allowed) auth.onDetached?.();
       return;
     }

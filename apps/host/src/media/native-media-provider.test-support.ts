@@ -57,6 +57,7 @@ export function fakeNativeMedia(input?: {
   const owner = { kind: "owner-view", viewId: `cvw_${randomUUID()}`, generation: 1 } as const;
   let current: WindowId | null = null;
   let routeLive = true;
+  let liveFence = fence;
   const sendDisplay = vi.fn(async (_fence: typeof fence, message: HostIntegrationsOperation) => {
     messages.push(message);
     return true;
@@ -92,8 +93,8 @@ export function fakeNativeMedia(input?: {
   const provider = new NativeMediaProvider({
     media,
     computerApps: {
-      displayStream: () => (routeLive ? { mac: true, fence } : null),
-      integrationsMediaFence: () => (routeLive ? fence : null),
+      displayStream: () => (routeLive ? { mac: true, fence: liveFence } : null),
+      integrationsMediaFence: () => (routeLive ? liveFence : null),
       sendDisplay,
       sendIntegrationsMediaControl: async (message) => {
         messages.push(message);
@@ -203,6 +204,12 @@ export function fakeNativeMedia(input?: {
     disconnect: () => {
       routeLive = false;
       provider.routeChanged(fence.runnerId);
+    },
+    reconnect: () => {
+      routeLive = true;
+      liveFence = { ...fence, connectionGeneration: fence.connectionGeneration + 1 };
+      provider.routeChanged(fence.runnerId);
+      return liveFence;
     },
     starts: () => messages.filter((message) => message.type === "host.integrations.media.start"),
   };

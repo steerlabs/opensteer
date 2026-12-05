@@ -49,6 +49,47 @@ describe("NativeMediaProvider", () => {
     });
   });
 
+  it("publishes the exact target's capture incarnation, sources, and picture generation", async () => {
+    const f = setup();
+    const a = f.makeTab(windowId());
+    f.current(a.windowId);
+    const auth = await f.authorize(f.task);
+    const target = await f.provider.resolve({
+      ownerId: f.ownerId,
+      runnerId: f.computerId,
+      source: f.task,
+    });
+    expect(target).toEqual({
+      targetKey: auth.allowed ? auth.targetKey : undefined,
+      runnerId: f.computerId,
+      fence: f.fence,
+      target: { kind: "mac-window", bindingId: expect.any(String) },
+    });
+    if (!target) throw new Error("Missing capture target");
+    expect(f.provider.capture(target.targetKey)).toBeNull();
+    const changed = vi.fn();
+    const unsubscribe = f.provider.subscribe(changed);
+    const membership = await f.attach(auth, 1);
+    expect(changed).toHaveBeenCalledExactlyOnceWith(target.targetKey);
+    const stream = {
+      stream: 1,
+      targetKey: target.targetKey,
+      target: { kind: "display", source: f.task },
+    } as const;
+    f.provider.onProducerState(stream, { state: "live", epoch: 1 });
+    expect(f.provider.capture(target.targetKey)).toEqual({
+      ...target,
+      streamId: f.starts()[0]!.streamId,
+      sources: [f.task],
+      generation: 1,
+    });
+    expect(changed).toHaveBeenCalledTimes(2);
+    unsubscribe();
+    membership.detach();
+    expect(f.provider.capture(target.targetKey)).toBeNull();
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
   it("answers foreign and closed tabs with the missing-tab refusal", async () => {
     const f = setup();
     const foreign = f.makeTab(windowId(), createId("user"));
@@ -128,6 +169,38 @@ describe("NativeMediaProvider", () => {
     f.provider.handleEvent(f.computerId, receipt);
     await waiting;
     expect(f.starts().map(({ stream }) => stream)).toEqual([1, 2, 3]);
+  });
+
+  it("drains the old capture on a same-boot reconnect before starting again", async () => {
+    const f = setup();
+    const tab = f.makeTab(windowId());
+    f.current(tab.windowId);
+    await f.attach(await f.authorize(f.task), 1);
+    const first = f.starts()[0]!;
+    f.disconnect();
+    const newFence = f.reconnect();
+    expect(f.messages.some(({ type }) => type === "host.integrations.media.stop")).toBe(false);
+    f.provider.uplinkRequested(newFence);
+    expect(f.messages.at(-1)).toMatchObject({
+      type: "host.integrations.media.stop",
+      connectionGeneration: 2,
+      streamId: first.streamId,
+    });
+    const waiting = f.attach(await f.authorize(f.task), 2);
+    f.provider.handleEvent(f.computerId, {
+      ...f.fence,
+      type: "runner.integrations.media.stopped",
+      streamId: first.streamId,
+    });
+    expect(f.starts()).toHaveLength(1);
+    f.provider.handleEvent(f.computerId, {
+      ...newFence,
+      type: "runner.integrations.media.stopped",
+      streamId: first.streamId,
+    });
+    await waiting;
+    expect(f.starts()).toHaveLength(2);
+    expect(f.starts()[1]!.streamId).not.toBe(first.streamId);
   });
 
   it("closes only the aliases of the changed provider source", async () => {
