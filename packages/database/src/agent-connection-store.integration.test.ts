@@ -305,6 +305,33 @@ describeStore("connected agent authentication lifecycle", (it) => {
         .execute(),
     ).toEqual([]);
   });
+
+  it("reports firstUse once across simultaneous first authentications and never again after the write window", async ({
+    storeFixture,
+  }) => {
+    const t = await signedIn(storeFixture);
+    await t.connections.connect(t.connection.id, {
+      accessHash: hash("a:0"),
+      refreshHash: hash("r:0"),
+    });
+    const [first, second] = await Promise.all([
+      t.connections.authenticate(hash("a:0")),
+      t.connections.authenticate(hash("a:0")),
+    ]);
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect([first?.firstUse === true, second?.firstUse === true].filter(Boolean)).toHaveLength(1);
+
+    // Within the five-minute write window: never reports firstUse again.
+    t.advance(4 * 60_000);
+    expect((await t.connections.authenticate(hash("a:0")))?.firstUse).toBeUndefined();
+
+    // After the five-minute write window (when lastUsedAt writes again): still never firstUse.
+    t.advance(60_000);
+    const refreshed = await t.connections.authenticate(hash("a:0"));
+    expect(refreshed?.lastUsedAt).toBe(t.now().toISOString());
+    expect(refreshed?.firstUse).toBeUndefined();
+  });
 });
 
 describeStore("changing a grant with covering resources", (it) => {
