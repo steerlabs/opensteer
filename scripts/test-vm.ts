@@ -39,8 +39,56 @@ const cache = path.join(homedir(), ".cache/opensteer/vm");
 const vitestCache = path.join(homedir(), ".cache/opensteer/vitest");
 const locks = path.join(state, "vm/locks");
 const gib = 1024 ** 3;
-const usage =
-  "Usage: pnpm test:vm -- [--mobile] [--inputs DIR] [--revision SHA] COMMAND [ARGS...] | --golden | --mobile-golden --tooling-inputs DIR";
+const usage = `Usage:
+  pnpm test:vm -- [--mobile] [--inputs DIR] [--revision SHA] COMMAND [ARGS...]
+  pnpm test:vm -- --golden
+  pnpm test:vm -- --mobile-golden --tooling-inputs DIR
+  pnpm test:vm -- --help
+
+Runs a command inside a disposable Apple silicon Tart macOS VM cloned from opensteer-gui-golden
+(or opensteer-mobile-golden with --mobile). Guest commands start in apps/desktop; wrap shell
+syntax in bash -c '...'. Never boot a golden VM directly.
+
+Options:
+  --mobile                   Use opensteer-mobile-golden (Xcode + iOS Simulator runtime)
+  --inputs DIR               Mount real non-symlink directory (no ':') read-only at
+                             /Volumes/My Shared Files/inputs (must precede --revision)
+  --revision SHA             Build/stage clean committed revision instead of HEAD
+  --golden                   Bootstrap opensteer-gui-golden (refuses existing golden; keeps
+                             one SSH key pair across retries)
+  --mobile-golden            Bootstrap opensteer-mobile-golden from stopped opensteer-gui-golden
+  --tooling-inputs DIR       Required with --mobile-golden. Real non-symlink dir outside checkout
+                             holding xcode.tar (Xcode.app/), runtime.tar (runtime.exportedBundle/
+                             from xcodebuild -downloadPlatform iOS -buildVersion 27.1
+                             -architectureVariant arm64 -exportPath ... — whole .exportedBundle,
+                             not inner cryptex DMG), and manifest.json:
+                             {"xcode":{"version":"27.1","build":"27A9275","bytes":N,"sha256":"..."},
+                              "runtime":{"version":"27.1","build":"24A94425","bytes":N,"sha256":"..."}}
+                             Needs 40 GiB host free space before admission (stops below 30 GiB).
+  -h, --help                 Show this help
+
+Environment variables:
+  OPENSTEER_VM_DISPLAY           Guest display (default 1280x800px; 1600x1100pt for 2x Retina)
+  OPENSTEER_VM_NATIVE_RESOURCES  Validated release resources dir (default ~/.cache/opensteer/vm/native-resources)
+  OPENSTEER_VM_SLOTS             Max concurrent VM slots (1 or 2)
+  OPENSTEER_VM_SSH_KEY           Golden SSH key path (default ~/.local/state/opensteer/vm-golden/id_ed25519)
+  OPENSTEER_VM_PAYLOAD_KEEP      Cached SHA payloads kept by retention (default 4)
+
+Guest environment & diagnostics:
+  - Run records & exported guest artifacts: ~/.local/state/opensteer/vm-runs/<run-id> (job.json)
+  - Payload cache: ~/.cache/opensteer/vm/<sha> (preview cleanup: pnpm exec tsx scripts/storage-retention.ts --dry-run)
+  - Every guest job gets an isolated fixture keychain (never touches login keychain; unlocked in
+    the suite's own SSH connection) and fixture CA + 192.88.99.10 loopback alias for
+    account.first-run.opensteer.example (scripts/test-vm/fixture-keychain.sh).
+  - Credential-free runner contracts (no VM):
+      pnpm exec tsx scripts/test-vm/contract-journey.ts
+      pnpm exec tsx scripts/test-vm/guest-contract-journey.ts
+  - Keychain session diagnostic:
+      pnpm test:vm -- bash ../../scripts/test-vm/keychain-diagnostic.sh
+  - Standard macOS journey suite:
+      pnpm test:vm -- --mobile bash scripts/test-macos-journeys.sh [journey...]
+      (run bash apps/desktop/scripts/test-macos-journeys.sh --help for journey names)
+`;
 const guiGolden = "opensteer-gui-golden";
 const mobileGolden = "opensteer-mobile-golden";
 const mobileReceipt = path.join(state, "vm-mobile-golden.json");
@@ -169,6 +217,10 @@ async function main(): Promise<void> {
   process.umask(0o077);
   const args = process.argv.slice(2);
   if (args[0] === "--") args.shift();
+  if (args[0] === "--help" || args[0] === "-h") {
+    process.stdout.write(usage);
+    return;
+  }
   const mobileBootstrap = args[0] === "--mobile-golden";
   const guiBootstrap = args.length === 1 && args[0] === "--golden";
   const goldenMode = guiBootstrap || mobileBootstrap;

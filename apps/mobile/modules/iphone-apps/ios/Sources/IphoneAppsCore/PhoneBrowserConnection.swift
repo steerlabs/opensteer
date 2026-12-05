@@ -35,7 +35,7 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
   private var closeTransport: (() -> Void)?
   private var pendingResults = 0
   private var streamRevision = UUID()
-  /// Pictures of this phone's tabs go only to the Host's media link (docs/browser-streaming.md).
+  /// Pictures of this phone's tabs go only to the Host's media link (`packages/media`).
   public private(set) lazy var media = PhoneBrowserMediaUplink(open: { [weak self] ticket in self?.openMediaSocket(ticket) },
     requestTicket: { [weak self] in self?.requestMediaTicket() ?? false }, schedule: scheduleMedia)
   private struct Channel {

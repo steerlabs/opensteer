@@ -1,4 +1,4 @@
-export const uiBuildsMigrationName = "0146_ui_builds_contract";
+export const uiBuildsMigrationName = "0147_ui_builds_contract";
 
 export const UI_BUILDS_SQL = `
 alter table agent_home_settings

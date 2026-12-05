@@ -41,6 +41,8 @@ import {
   temporaryComputersMigrationName,
 } from "./temporary-computers-migration.js";
 export { temporaryComputersMigrationName } from "./temporary-computers-migration.js";
+import { SIDEBAR_TASK_SQL, sidebarTaskMigrationName } from "./sidebar-task-migration.js";
+export { sidebarTaskMigrationName } from "./sidebar-task-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -910,7 +912,7 @@ export function migrationProvider(options?: {
               "0118_problem_reports": {
                 /**
                  * The partial indexes that let the Home count the outcomes it could not confirm
-                 * (docs/architecture.md, "Problems and reports") without reading every operation,
+                 * (`HomeHealthReportSchema`) without reading every operation,
                  * firing or chat reply it ever recorded. Unconfirmed Stops use 0117's index.
                  */
                 async up(database: Kysely<unknown>) {
@@ -1307,6 +1309,11 @@ export function migrationProvider(options?: {
               [temporaryComputersMigrationName]: {
                 async up(database) {
                   await sql.raw(TEMPORARY_COMPUTERS_SQL).execute(database);
+                },
+              },
+              [sidebarTaskMigrationName]: {
+                async up(database) {
+                  await sql.raw(SIDEBAR_TASK_SQL).execute(database);
                 },
               },
               [uiBuildsMigrationName]: {

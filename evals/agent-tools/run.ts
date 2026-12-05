@@ -35,13 +35,33 @@ const parsed = parseArgs({
     baseline: { type: "string" },
     out: { type: "string" },
     "regression-budget": { type: "string", default: "0" },
-    help: { type: "boolean", default: false },
+    help: { type: "boolean", short: "h", default: false },
   },
 });
 if (parsed.values.help) {
-  console.log(
-    "pnpm eval:agent-tools --engine claude|codex [--model ID] [--effort VALUE] [--area AREA] [--validate] [--case ID] [--samples N] [--concurrency N] [--baseline results.jsonl] [--out DIR] [--regression-budget N]",
-  );
+  console.log(`Usage: pnpm eval:agent-tools --engine claude|codex [options]
+
+Behavioral evals of how real engines use Opensteer's tools, guide and bundled skills.
+Uses an existing local subscription login (no API keys; spends local subscription capacity).
+Run credential-free harness tests first: pnpm exec vitest run evals/agent-tools
+
+Options:
+  --engine claude|codex     Engine to run (default: claude)
+  --model ID                Model ID from engine catalog
+  --effort VALUE            Reasoning effort value
+  --area AREA               Filter by case area (e.g. memory for memory/background-pass/pass-control)
+  --case ID                 Filter by case ID (repeatable or comma-separated)
+  --validate                Validate case selection only, without running an engine
+  --samples N               Samples per case
+  --concurrency N           Max concurrent samples (1-16, default: 2)
+  --baseline PATH           Compare against results.jsonl from the same engine/version/model/effort/
+                            corpus and tool/authority contracts
+  --out DIR                 Output directory (must be outside checkout; writes run.json, results.jsonl,
+                            summary.md; never overwrites)
+  --regression-budget N     Allowed majority regressions against baseline (default: 0)
+  -h, --help                Show this help
+
+See evals/agent-tools/README.md for case format and scoring details.`);
 } else {
   await main();
 }

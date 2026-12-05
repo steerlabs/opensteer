@@ -8,6 +8,19 @@
 #   PAGE_CHANNEL    the channel that reaches a person at once (projects/P/notificationChannels/N)
 #   DIGEST_CHANNEL  the channel read once a day
 set -euo pipefail
+if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+  cat <<'EOF'
+Usage:
+  PROJECT=<gcp-project> ACCOUNT_HOST=<host> PAGE_CHANNEL=<channel> DIGEST_CHANNEL=<channel> \
+    deploy/monitoring/apply.sh
+
+Creates the log-based metric, Account /healthz uptime check, and every alert policy under
+deploy/monitoring/policies/ (page-* -> PAGE_CHANNEL, digest-* -> DIGEST_CHANNEL).
+Not idempotent: run once per project; update existing policies with
+`gcloud alpha monitoring policies update <name> --policy-from-file=<file>`.
+EOF
+  exit 0
+fi
 : "${PROJECT:?Set PROJECT to the Google Cloud project that runs the account service}"
 : "${ACCOUNT_HOST:?Set ACCOUNT_HOST to the account service's public host name}"
 : "${PAGE_CHANNEL:?Set PAGE_CHANNEL to a notification channel name}"

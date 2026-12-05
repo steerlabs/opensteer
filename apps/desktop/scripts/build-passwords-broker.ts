@@ -58,7 +58,30 @@ function workerIdentifier(release: boolean): string {
 
 const keychainAccessGroup = `${opensteerAppleTeamId}.com.opensteer.passwords`;
 
+const usage = `Usage: pnpm --filter @opensteer/desktop build:passwords-broker [-- --sign "Developer ID Application: …" | --generate-only | --help]
+
+Builds Opensteer Passwords.app and its sandboxed import worker into
+apps/desktop/native/passwords/dist/. Without signing inputs, builds with development trust
+and a separate file store (OPENSTEER_DEV_TRUST).
+
+Swift broker checks (software keys, never prompt):
+  swift test --package-path apps/desktop/native/passwords --skip "SecureEnclaveTests|SnapshotTests"
+  (SnapshotTests run only in the VM; SecureEnclaveTests require physical Mac hardware)
+
+Evidence overrides:
+  OPENSTEER_PASSWORDS_BROKER_ARTIFACT  Socket e2e JSON (default $TMPDIR/opensteer-passwords-broker-swift-e2e.json)
+  OPENSTEER_PASSWORDS_UI_ARTIFACTS     Window artifact output directory
+
+Wire fixture regeneration (intentional contract change only):
+  OPENSTEER_WRITE_WIRE_FIXTURE=1 swift test --package-path apps/desktop/native/passwords --filter WireFixtureTests
+  pnpm exec vitest run packages/protocol/src/passwords-broker-wire.test.ts
+`;
+
 async function main(): Promise<void> {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    process.stdout.write(usage);
+    return;
+  }
   const mode = signingMode;
   const requested = signingIdentity(process.argv.slice(2));
   const identity = mode.mode === "signed" ? mode.signing.identity : undefined;

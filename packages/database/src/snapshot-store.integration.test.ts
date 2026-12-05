@@ -715,12 +715,12 @@ describeStore("Deployment snapshot history", (it) => {
     const unrelated = await state();
     expect(BigInt(unrelated.sequence)).toBeGreaterThan(BigInt(opened.sequence));
     expect(unrelated.pendingRequestsRevision).toBe(opened.pendingRequestsRevision);
-    // The listed task a Request sits in is not named on its row: the client names it from its own
+    // The sidebar task a Request sits in is not named on its row: the client names it from its own
     // task list. Renaming it leaves the stamp alone.
     await rename(f.threadId, "Where it asks");
     expect((await state()).pendingRequestsRevision).toBe(opened.pendingRequestsRevision);
-    // Asked from an unlisted task under a listed one, the row names that unlisted task (`via`):
-    // renaming it moves the stamp; renaming the listed one above it, or anything higher, does not.
+    // Asked from a task inside others, the row names the task just below the top one (`via`):
+    // renaming it moves the stamp; renaming the top one, or a task below `via`, does not.
     await database
       .updateTable("threads")
       .set({ parentThreadId: top.threadId, lineageRootThreadId: top.threadId })
@@ -728,14 +728,14 @@ describeStore("Deployment snapshot history", (it) => {
       .execute();
     await database
       .updateTable("threads")
-      .set({ listed: false, parentThreadId: other.threadId, lineageRootThreadId: top.threadId })
+      .set({ parentThreadId: other.threadId, lineageRootThreadId: top.threadId })
       .where("id", "=", f.threadId)
       .execute();
     const placed = await state();
-    await rename(other.threadId, "The listed task above");
-    await rename(top.threadId, "Higher still");
+    await rename(f.threadId, "The task it asks from");
+    await rename(top.threadId, "The top task");
     expect((await state()).pendingRequestsRevision).toBe(placed.pendingRequestsRevision);
-    await rename(f.threadId, "The unlisted task it asks from");
+    await rename(other.threadId, "The task just below the top");
     const shown = await state();
     expect(shown.pendingRequestsRevision).toBe(shown.sequence);
   });

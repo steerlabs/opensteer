@@ -4,10 +4,20 @@ import { createControlPlaneDatabase } from "../database/database.js";
 import { ControlPlaneError } from "../server/errors.js";
 import { AgentDirectoryStore } from "./store.js";
 
-const usage =
-  "Usage: agent-directory-operator-main.js list | add <json-file> | update <id> <json-file> | remove <id>";
+const usage = [
+  "Usage: node dist/agent-directory-operator-main.js list | add <json-file> | update <id> <json-file> | remove <id>",
+  "",
+  "Requires OPENSTEER_CONTROL_PLANE_DATABASE_URL. Prints JSON to stdout.",
+  'Entry JSON shape: { "id": "claude", "displayName": "Claude", "origins": ["https://claude.ai"] }',
+  "All origins must be exact https:// origins (unique across the directory, no wildcards/loopback).",
+  "Seed loading: loop over `jq -c '.[]' deploy/account/agent-directory.seed.json` and pass each object to `add`.",
+].join("\n");
 
 async function main([action, first, second, ...rest]: readonly string[]): Promise<void> {
+  if (action === "--help" || action === "-h" || action === "help") {
+    console.info(usage);
+    return;
+  }
   const config = loadControlPlaneMigrationConfig();
   const db = createControlPlaneDatabase({
     connectionString: config.databaseUrl,

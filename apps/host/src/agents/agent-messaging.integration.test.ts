@@ -990,7 +990,7 @@ integration("agent-to-agent messaging round trip", () => {
       await database
         .updateTable("threads")
         .set({
-          listed: false,
+          purpose: "voice",
           title: "Voice",
         })
         .where("id", "=", threadA.id)

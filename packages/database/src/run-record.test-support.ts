@@ -1,10 +1,10 @@
 /**
  * The integration run record's two in-Vitest phases (scripts/run-record.ts
- * reads them): a reporter that wraps every configured reporter, and the global
- * teardown's completion entry. Both write only when the launcher names an
+ * reads them): a reporter that wraps every configured reporter and logs which
+ * files are running, and the global teardown's completion entry. Both write only when the launcher names an
  * attempt directory in OPENSTEER_RUN_RECORD.
  */
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type {
   Reporter,
@@ -100,6 +100,29 @@ export class RunRecordReporter {
   onTestRunStart(specifications: readonly TestSpecification[]): void | Promise<void> {
     this.#expected = specifications.map((spec) => path.relative(this.#root, spec.moduleId));
     return this.#dispatch("onTestRunStart", [specifications]);
+  }
+
+  /** Each file's start and end, so a launcher that stops a hung run can name what still ran. */
+  onTestModuleStart(module: TestModule): void | Promise<void> {
+    this.#running("start", module);
+    return this.#dispatch("onTestModuleStart", [module]);
+  }
+
+  onTestModuleEnd(module: TestModule): void | Promise<void> {
+    this.#running("end", module);
+    return this.#dispatch("onTestModuleEnd", [module]);
+  }
+
+  #running(event: "start" | "end", module: TestModule): void {
+    const directory = process.env.OPENSTEER_RUN_RECORD;
+    if (!directory) return;
+    const file = path.relative(this.#root, module.moduleId).split(path.sep).join("/");
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    appendFileSync(
+      path.join(directory, "running.jsonl"),
+      `${JSON.stringify({ event, file, at: Date.now() })}\n`,
+      { mode: 0o600 },
+    );
   }
 
   async onTestRunEnd(

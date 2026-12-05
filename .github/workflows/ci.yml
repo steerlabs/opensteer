@@ -100,21 +100,11 @@ jobs:
           "$RUNNER_TEMP/gitleaks" detect --source . --no-git --redact --config .gitleaks.toml
       - run: mkdir -p "$RUNNER_TEMP/evidence"
       - shell: bash
+        env:
+          CI_EVENT: ${{ github.event_name }}
         run: |
           set -o pipefail
-          {
-            pnpm format:check
-            pnpm lint
-            pnpm audit --prod --audit-level=high
-            node --test scripts/security/casa-readiness-check.test.mjs
-            node scripts/security/casa-readiness-check.mjs
-            node .github/scripts/ci-stable-api.mjs
-            pnpm exec tsx scripts/quarantine.ts
-            # Prose guards: docs-only changes run no test lane, so lint carries them.
-            pnpm exec vitest run tests/product-name-spelling.test.ts
-            node --test .github/scripts/*.test.mjs
-            node .github/scripts/fork-safety.mjs .github/workflows/ci.yml
-          } 2>&1 | tee "$RUNNER_TEMP/evidence/lint.log"
+          node .github/scripts/ci-lint.mjs 2>&1 | tee "$RUNNER_TEMP/evidence/lint.log"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -655,10 +645,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/ci-setup
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          go: "false"
-          filters: opensteer... @opensteer/database...
+          node-version: "24.22.2"
       # One folder per artifact: ci-check.ts reads each file only from the job that owns it.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -666,13 +655,13 @@ jobs:
       # A Stable promotion reads this step, so a red job for a platform no release publishes
       # does not hold it (ci-release-gate.mjs). The next step still fails Check for any job.
       - name: Verify release-gating jobs
-        run: pnpm exec tsx scripts/ci-check.ts "$RUNNER_TEMP/evidence" --release-gating
+        run: node scripts/ci-check.ts "$RUNNER_TEMP/evidence" --release-gating
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
           CI_EVENT: ${{ github.event_name }}
           GITHUB_TOKEN: ${{ github.token }}
       - if: always()
-        run: pnpm exec tsx scripts/ci-check.ts "$RUNNER_TEMP/evidence"
+        run: node scripts/ci-check.ts "$RUNNER_TEMP/evidence"
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
           CI_EVENT: ${{ github.event_name }}

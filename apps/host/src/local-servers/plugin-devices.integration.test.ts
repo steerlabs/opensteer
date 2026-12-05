@@ -67,7 +67,6 @@ describeStore("plugin devices", (test) => {
         ...parent,
         id: createId("thread"),
         parentThreadId: run.thread.id,
-        listed: false,
         title: "Child",
       };
       await f.database.insertInto("threads").values(child).execute();

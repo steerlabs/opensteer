@@ -55,7 +55,7 @@ import {
   outsideProse,
   type CommandReviewNote,
 } from "@opensteer/protocol/command-review";
-import { sql, type Kysely } from "kysely";
+import type { Kysely } from "kysely";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import type { CommandAsk } from "./dispatch.js";
 import type { PersonActor } from "./actor.js";
@@ -95,18 +95,20 @@ export async function proposerLineageKey(
   return `task:${await rootTask(database, caller.thread.id)}` as ProposerLineageKey;
 }
 
-/** The top task of a task tree, by the parent each task was made under. */
+/**
+ * The top task of a task tree: the lineage root every task delegated or made under another
+ * inherits, wherever it is placed.
+ */
 export async function rootTask(
   database: Kysely<DatabaseSchema>,
   threadId: ThreadId,
 ): Promise<ThreadId> {
-  const { rows } = await sql<{ id: ThreadId }>`with recursive up as (
-      select id, parent_thread_id, 0 as depth from threads where id = ${threadId}
-      union all
-      select parent.id, parent.parent_thread_id, up.depth + 1
-      from threads parent join up on parent.id = up.parent_thread_id where up.depth < 64
-    ) select id from up order by depth desc limit 1`.execute(database);
-  return rows[0]?.id ?? threadId;
+  const row = await database
+    .selectFrom("threads")
+    .select("lineageRootThreadId")
+    .where("id", "=", threadId)
+    .executeTakeFirst();
+  return row?.lineageRootThreadId ?? threadId;
 }
 
 /** Who proposed a command, as the person knows them. Built by the tool that carried it. */

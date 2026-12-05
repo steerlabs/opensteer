@@ -21,7 +21,11 @@ import {
   ThreadAccessModeSchema,
   ThreadFolderSchema,
 } from "@opensteer/core";
-import { classifyClientFailure, type ClientScope } from "@opensteer/client/connections";
+import {
+  classifyClientFailure,
+  clientLoginId,
+  type ClientScope,
+} from "@opensteer/client/connections";
 import {
   changedTaskDraft,
   createMessageOutboxStorage,
@@ -292,7 +296,7 @@ export async function retireTaskStarts(
       authorityKey,
       deploymentId,
       viewerId,
-      loginId,
+      loginId: clientLoginId(loginId),
       ...(accountLoginId === null ? {} : { accountLoginId }),
     };
     const scopeKey = JSON.stringify(scopeParts);

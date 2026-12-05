@@ -57,6 +57,7 @@ export * from "./agent-session-store.js";
 export * from "./thread-caller.js";
 
 export { readThreadWaitSnapshot } from "./thread-wait.js";
+export { delegationDepth } from "./thread-lineage.js";
 export {
   readAssignmentResult,
   readConnectionChildResult,

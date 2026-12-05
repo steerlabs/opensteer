@@ -3893,8 +3893,8 @@ export async function createHostRuntime(
       onError: (environmentId, error) =>
         app.log.warn({ environmentId, err: error }, "Harness catalog reconciliation failed"),
     });
-    // This Home's own problems and the one report it sends, on its own timer (rule 3 does not
-    // reach it: it is never sent for a connection or a Run; docs/architecture.md).
+    // This Home's own problems and the one report it sends, on its own timer (outside any
+    // connection's Disconnect set: never sent for a connection or a Run).
     const homeProblems = new HomeProblems({
       database: store.database,
       dataDirectory: resolve(config.dataDirectory),

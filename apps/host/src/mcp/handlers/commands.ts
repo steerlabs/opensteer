@@ -513,8 +513,9 @@ export class CommandTools {
         const view = await read("requests.list", {});
         const personItems = (view.requests ?? []) as readonly AgentReadRequest[];
         // Your own agents at Full access see what the person sees; anyone else, its lineage's:
-        // a connected agent's, the task tree it works in, or the automation's own task, taken
-        // as its own page before any limit (K5).
+        // a connected agent's, a Run's whole lineage (`rootTask`, wherever its tasks are placed),
+        // or an automation's anchor task and the tasks nested in it, taken as its own page
+        // before any limit (K5).
         let items: readonly AgentReadRequest[] = personItems;
         if (connectionId || mode !== "full-access") {
           const mine = connectionId
@@ -533,12 +534,15 @@ export class CommandTools {
                     .execute()
                 ).map(({ id }) => id as string),
               )
-            : await lineageRequests(
-                this.#database,
-                caller.kind === "run"
-                  ? await rootTask(this.#database, caller.thread.id)
-                  : (caller as Extract<AgentCaller, { kind: "program" }>).anchor.id,
-              );
+            : caller.kind === "run"
+              ? await lineageRequests(
+                  this.#database,
+                  await rootTask(this.#database, caller.thread.id),
+                )
+              : await taskTreeRequests(
+                  this.#database,
+                  (caller as Extract<AgentCaller, { kind: "program" }>).anchor.id,
+                );
           const page = mine.length
             ? await this.#database
                 .selectFrom("requests")
@@ -862,19 +866,33 @@ function tooled(outcome: AgentCommandOutcome) {
   }
 }
 
-/** The Requests raised in a task tree: the root task and every task made under it. */
-async function lineageRequests(
+/** The Requests raised in an automation's own task and the tasks nested in it. */
+async function taskTreeRequests(
   database: Kysely<DatabaseSchema>,
-  root: ThreadId,
+  anchor: ThreadId,
 ): Promise<readonly string[]> {
   const { rows } = await sql<{ id: string }>`with recursive down as (
-      select id, 0 as depth from threads where id = ${root}
+      select id, 0 as depth from threads where id = ${anchor}
       union all
       select child.id, down.depth + 1
       from threads child join down on child.parent_thread_id = down.id where down.depth < 64
     ) select requests.id from requests join down on requests.originating_thread_id = down.id`.execute(
     database,
   );
+  return rows.map(({ id }) => id);
+}
+
+/** The Requests raised in a task tree: every task of `root`'s lineage (`rootTask`). */
+async function lineageRequests(
+  database: Kysely<DatabaseSchema>,
+  root: ThreadId,
+): Promise<readonly string[]> {
+  const rows = await database
+    .selectFrom("requests")
+    .innerJoin("threads", "threads.id", "requests.originatingThreadId")
+    .select("requests.id")
+    .where("threads.lineageRootThreadId", "=", root)
+    .execute();
   return rows.map(({ id }) => id);
 }
 

@@ -1,3 +1,16 @@
+/**
+ * Personal task switch benchmark (real Host, PostgreSQL + pgrowlocks, headless Chromium).
+ *
+ * Prerequisites & run:
+ *   pnpm --filter apps build && pnpm --filter @opensteer/host build
+ *   pnpm --filter @opensteer/web exec playwright-core install chromium
+ *   OPENSTEER_TEST_DATABASE_URL=postgresql://USER@127.0.0.1:5432/postgres \
+ *   OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL="$OPENSTEER_TEST_DATABASE_URL" \
+ *   OPENSTEER_TASK_SWITCH_RESULTS=task-switch-results.json pnpm bench:task-switch
+ *
+ * Optional: OPENSTEER_CHROMIUM_EXECUTABLE=/path/to/chromium
+ * Reference baseline: tests/task-switch/baseline.json
+ */
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { arch, cpus, loadavg, platform, release, tmpdir, totalmem } from "node:os";

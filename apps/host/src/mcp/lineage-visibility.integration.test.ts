@@ -26,7 +26,6 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { describeStore, testModelSelection } from "@opensteer/database/test-support/store";
 import { startPersonalQueuedRunFixture } from "@opensteer/database/test-support/personal-run";
 import { sql } from "kysely";
-import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import type { TabActor } from "../tabs/ports.js";
@@ -1408,12 +1407,6 @@ describeStore("a selected connection reads only its own lineage", (it) => {
       JSON.stringify(requestScopedAbsenceSlice(baseActivity)),
     );
     expect(taskStatus(afterActivity)).toBe("waiting");
-
-    const architectureDoc = readFileSync(
-      new URL("../../../../docs/architecture.md", import.meta.url),
-      "utf8",
-    );
-    expect(architectureDoc).toMatch(/status.*task's own state.*truthful/iu);
 
     expect(
       await callA("opensteer_task_read", {

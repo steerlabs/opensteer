@@ -17,7 +17,7 @@ import { withPersonalReadTransaction } from "./personal-transaction.js";
 import { lockBrowserHomeRunner } from "./browser-home-store.js";
 import { assertActiveGrant } from "./execution-authority.js";
 import { enqueueChannelConversationStatus } from "./channel-deliveries.js";
-import { nearestListedThread } from "./thread-lineage.js";
+import { topLevelThread } from "./thread-lineage.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
 import { requestSettlementActor, readRequestSettlementProvenance } from "./request-settlement.js";
 import {
@@ -4359,9 +4359,9 @@ async function heldAssignments(
 }
 
 /**
- * Where a Request asked outside any listed task shows: the nearest listed task
- * above the work it holds up, through the task linked under that one. A
- * monitor running in its own task, or work it handed out, asks there.
+ * Where a Request asked inside a task shows: the task at the top above the work
+ * it holds up, through the task linked under that one. A monitor running in its
+ * own task, or work it handed out, asks there.
  */
 type WaitingRequestPresentation = NonNullable<WaitingRequest["presentation"]>;
 async function waitingRequestPresentations(
@@ -4377,13 +4377,12 @@ async function waitingRequestPresentations(
   );
   const presented = new Map<RequestId, WaitingRequestPresentation>();
   if (outermost.size === 0) return presented;
-  const unlisted = new Set(
+  const nested = new Set(
     (
       await transaction
         .selectFrom("threads")
         .select("id")
         .where("id", "in", [...new Set(outermost.values())])
-        .where("listed", "=", false)
         .where("parentThreadId", "is not", null)
         .execute()
     ).map(({ id }) => id),
@@ -4392,8 +4391,8 @@ async function waitingRequestPresentations(
     ThreadId,
     { readonly threadId: ThreadId; readonly via: ThreadId } | null
   >();
-  for (const threadId of unlisted) {
-    const found = await nearestListedThread(transaction, threadId);
+  for (const threadId of nested) {
+    const found = await topLevelThread(transaction, threadId);
     places.set(threadId, found?.via ? { threadId: found.threadId, via: found.via } : null);
   }
   const vias = [...places.values()].flatMap((place) => (place ? [place.via] : []));

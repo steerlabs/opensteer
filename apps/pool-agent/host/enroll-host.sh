@@ -1,20 +1,7 @@
 #!/usr/bin/env bash
 # Provisions and enrols an Opensteer browser pool host from the boot spec rendered by
 # apps/home-provisioner/src/pool-boot.ts. Idempotent: safe to re-run after a crash or reboot.
-#
-# Usage:
-#   enroll-host.sh --boot-spec /root/opensteer-pool-boot.json \
-#                  --bootstrap-token-file /root/opensteer-pool-bootstrap-token \
-#                  [--setup-script /path/inside/same/bundle/setup-host.sh]
-#
-# Pure subcommands (also used by local unit tests):
-#   enroll-host.sh decide-profile-disk --host-id <ph_...> --ever-enrolled <true|false> \
-#                  --blkid-rc <int> --blkid-out <str> \
-#                  --wipefs-rc <int> --wipefs-out <str> [--mount-ok <true|false>]
-#   enroll-host.sh render-agent-config --boot-spec <path> --relay-uid <uid> \
-#                  [--out <path>] [--profiles-root <path>] [--credentials-root <path>]
-#
-# See apps/pool-agent/host/ENROLMENT.md for the step-by-step contract and operator recovery.
+# Run `enroll-host.sh --help` for usage, subcommands, and operator recovery.
 set -euo pipefail
 umask 077
 
@@ -969,11 +956,46 @@ run_enrolment() {
     systemctl is-active --quiet opensteer-pool-relay.service || die "opensteer-pool-relay.service is not active after systemctl enable --now; keeping bootstrap token for retry"
     rm -f "$token_file"
     # Y7: Scrub cloud-init's own copy of user-data once the token has been consumed and services are up.
+    # Leave /var/lib/cloud/instance/obj.pkl intact (Z12) so cloud-init does not treat the next reboot
+    # as first boot; the single-use bootstrap token is already cleared on /boot-complete.
     rm -f "$CLOUD_INIT_DIR/user-data.txt" "$CLOUD_INIT_DIR/user-data.txt.i" "$CLOUD_INIT_DIR/cloud-config.txt" 2>/dev/null || true
     log "enrolment complete for $host_id (generation $generation); agent and relay enabled and started"
 }
 
+usage() {
+    cat <<'EOF'
+Usage:
+  enroll-host.sh --boot-spec <path> --bootstrap-token-file <path>
+                 [--setup-script <path/inside/same/bundle/setup-host.sh>]
+                 [--profiles-root <path>] [--credentials-root <path>]
+
+Pure subcommands (used by unit tests):
+  enroll-host.sh decide-profile-disk --host-id <ph_...> --ever-enrolled <true|false>
+                 --blkid-rc <int> --blkid-out <str>
+                 --wipefs-rc <int> --wipefs-out <str> [--mount-ok <true|false>]
+  enroll-host.sh render-agent-config --boot-spec <path> --relay-uid <uid>
+                 [--out <path>] [--profiles-root <path>] [--credentials-root <path>]
+
+Provisions and enrols a browser pool host from a root-only (0600, non-symlink) boot spec
+and single-use bootstrap token. Idempotent: safe to re-run after a crash or reboot.
+Optional restore-memory helper is built on x86-64 Linux with:
+  cc -static -O2 -Wall -Wextra -Werror -o restore-memory host/restore-memory.c
+
+Operator recovery on profile-disk refusals:
+  refuse:enrolled-host-blank-disk  Previously enrolled host booted with a blank disk;
+                                   inspect the GCE disk attachment, do NOT format.
+  refuse:foreign-disk-signature    Disk has another filesystem, foreign osp-<12hex> label,
+                                   or partition table; inspect with `blkid -p` and `wipefs -n`.
+  refuse:unmountable-profile-disk  Host's osp-<12hex> ext4 failed to mount; inspect with
+                                   `lsblk`, `blkid`, and `fsck.ext4 -n` before repairing/replacing.
+EOF
+}
+
 case "${1:-}" in
+    -h|--help|help)
+        usage
+        exit 0
+        ;;
     decide-profile-disk)
         shift
         decide_profile_disk "$@"

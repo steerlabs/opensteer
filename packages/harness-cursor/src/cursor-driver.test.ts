@@ -1398,7 +1398,10 @@ async function readCaptureLines(path: string): Promise<Record<string, unknown>[]
     if (error.code === "ENOENT") return "";
     throw error;
   });
+  // The fake CLI ends every record with a newline; text after the last one is a record it is
+  // still writing, and the next read has it whole.
   return text
+    .slice(0, text.lastIndexOf("\n") + 1)
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line) as Record<string, unknown>);

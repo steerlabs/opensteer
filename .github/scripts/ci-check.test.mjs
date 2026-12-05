@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { timedOutLanes, validateResults } from "./ci-check.mjs";
+import { parseCiWorkflow, timedOutLanes, validateResults } from "./ci-check.mjs";
 import { allNativeMacTasks, lanes, nativeMacMatrix } from "./ci-changes.mjs";
 /** A plan and the `needs` its run produced, every selected lane green, every other skipped. */
 function run({ on = ["lint"], tasks = [], tests = [], integration = [], whole = false } = {}) {
@@ -270,11 +270,15 @@ test("Go caches restore explicitly and only successful compiling shards publish"
   assert.equal(go.if, "inputs.go == 'true'");
   assert.equal(setup.runs.steps.find((s) => s.id === "go-paths").if, go.if);
   assert.equal(setup.runs.steps.find((s) => s.id === "go-cache").if, go.if);
-  for (const name of ["lint", "Check"])
+  for (const name of ["lint", "build-types"])
     assert.equal(
       workflow.jobs[name].steps.find((s) => s.uses === "./.github/actions/ci-setup").with.go,
       "false",
     );
+  assert.equal(
+    workflow.jobs.Check.steps.find((s) => s.uses === "./.github/actions/ci-setup"),
+    undefined,
+  );
   for (const name of ["tests", "integration"])
     assert.notEqual(
       workflow.jobs[name].steps.find((s) => s.uses === "./.github/actions/ci-setup").with?.go,
@@ -512,4 +516,45 @@ test("the release-gating verification ignores only the named lanes' results", ()
     () => validateResults(skipped.plan, skipped.needs, "schedule", "", { ignore }),
     /forbid skips/,
   );
+});
+
+test("Check runs directly under node without pnpm install and parses ci.yml identically to yaml", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { readFileSync } = await import("node:fs");
+  const { importClosure, importEdges } = await import("./ci-imports.mjs");
+  const { workflow } = await ciConfig();
+  const raw = readFileSync(".github/workflows/ci.yml", "utf8");
+  const parsed = parseCiWorkflow(raw);
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    if (typeof job["timeout-minutes"] === "number")
+      assert.equal(parsed.jobs[name]?.["timeout-minutes"], job["timeout-minutes"], name);
+    if (Array.isArray(job.strategy?.matrix?.shard))
+      assert.deepEqual(parsed.jobs[name]?.strategy?.matrix?.shard, job.strategy.matrix.shard, name);
+  }
+  const steps = workflow.jobs.Check.steps;
+  assert.ok(steps.every((step) => step.uses !== "./.github/actions/ci-setup"));
+  assert.ok(steps.every((step) => !(step.run ?? "").includes("pnpm")));
+  // Every module scripts/ci-check.ts reaches must use only Node built-ins (no npm packages).
+  const tracked = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" })
+    .slice(0, -1)
+    .split("\0");
+  const edges = importEdges(tracked, (file) => {
+    try {
+      return readFileSync(file, "utf8");
+    } catch {
+      return undefined;
+    }
+  });
+  for (const file of importClosure(["scripts/ci-check.ts"], edges.files)) {
+    const bare = (edges.packages.get(file) ?? []).filter((name) => !name.startsWith("node:"));
+    assert.deepEqual(bare, [], `${file} must not import npm packages`);
+  }
+  // And plain Node loads that closure (`.ts` specifiers, erasable syntax): with no evidence,
+  // the first thing to fail is reading the plan.
+  const { spawnSync } = await import("node:child_process");
+  const result = spawnSync(process.execPath, ["scripts/ci-check.ts", "/nonexistent"], {
+    encoding: "utf8",
+    env: { ...process.env, GITHUB_SHA: "0" },
+  });
+  assert.match(result.stderr, /ENOENT[^\n]*plan-0\/ci-plan\.json/);
 });

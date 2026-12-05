@@ -7,7 +7,8 @@ export function cardUseTitle(site: string): string {
   return `Use a saved card on ${browserSiteLabel(site)}?`;
 }
 /**
- * What every saved-card sheet promises, in the saved-login sheet's own words (AGENTS.md rule 8):
+ * What every saved-card sheet promises, in the saved-login sheet's own words
+ * (enforced by `tests/agent-password-words.test.ts`):
  * Opensteer fills it into the page and does not hand it to the agent, and an agent working in
  * that page can read it.
  */

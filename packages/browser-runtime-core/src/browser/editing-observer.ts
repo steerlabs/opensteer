@@ -212,8 +212,8 @@ export class PageEditingObserver {
   #focused: { context: number; frame: string; fieldId: string; selectionRevision: number } | null =
     null;
   /**
-   * Shared editing-admission state (docs/editing-admission.md): tracks the focused field identity,
-   * its current context, and up to 64 earlier contexts of that same field.
+   * Shared editing-admission state (`EditingContexts`, `packages/protocol/fixtures/editing-admission.json`):
+   * tracks the focused field identity, its current context, and up to 64 earlier contexts of that same field.
    */
   readonly #admission = new EditingContexts(() => randomUUID());
   #context: EditingContext = { contextId: this.#admission.current, field: null, caret: null };
@@ -548,7 +548,7 @@ export class PageEditingObserver {
     if (!focus) return false;
     // P2 (S2): an insertion over a selection follows its selection removal as one unit.
     if (follows && this.#refusedFrom.get(producer) === edit.contextId) return false;
-    // Docs/editing-admission.md: insertions are relative (Rule 2, any context of the same field);
+    // EditingContexts: insertions are relative (any context of the same field);
     // browser replacements/compositions keep exact context + selectionRevision (exactNamed: true).
     if (
       !this.#admission.admits(edit.contextId, insertion ? "relative" : "named", {

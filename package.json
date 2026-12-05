@@ -24,7 +24,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "node tooling/oxlint-plugin-opensteer/baseline.mjs && oxlint . --deny-warnings && pnpm lint:type-aware",
-    "lint:type-aware": "oxlint . -A all --type-aware -W typescript/no-floating-promises -D typescript/no-misused-promises",
+    "lint:type-aware": "oxlint . -A all --type-aware -D typescript/no-floating-promises -D typescript/no-misused-promises",
     "prebuild": "pnpm --filter @opensteer/runner build:native-fs",
     "pretest": "pnpm --filter @opensteer/runner build:native-fs && pnpm --filter @opensteer/runner build:native-fs:test && pnpm --filter @opensteer/runner test:native-fs && pnpm --filter @opensteer/desktop build:process-supervisor",
     "reset:local-password": "pnpm --filter @opensteer/identity reset-local-password",

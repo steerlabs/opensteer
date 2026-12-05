@@ -7,35 +7,37 @@ description: Start here. What PluginEngine is, how to find and call app tools wi
 
 ## What PluginEngine is
 
-PluginEngine is a host that runs apps: TypeScript packages that expose tools,
-storage, UI, accounts and background work. Agents reach every app through the
-MCP tools `skills`, `search`, `describe`, `call` and `execute`, with each app's
-slug as its namespace. Credentials go only through PluginEngine's secure connection
-links, never through chat or source code. Some calls pause for user approval.
-This is the PluginEngine app's `pluginEngine` skill. Read its other skills with
-`skills({app: "pluginEngine", name: "code-mode"})`; `skills({})` lists them all.
+PluginEngine runs apps: TypeScript packages exposing tools, storage, UI, accounts
+and background work. Agents reach every app through the MCP tools `skills`,
+`search`, `describe`, `call` and `execute`, with each app's slug as its
+namespace. Credentials go only through PluginEngine's secure connection links,
+never through chat or source code. Some calls pause for user approval.
+
+Read other PluginEngine skills with
+`skills({ app: "pluginEngine", name: "code-mode" })`; `skills({})` lists all
+available skills.
 
 ## Find and call tools
 
-`search({ query: "..." })` returns each tool's exact `path`, such as
-`tools.<slug>.<tool>`, and input type; `describe({ paths })` returns full
-signatures. Never guess argument names.
+`search({ query: "..." })` returns each tool's exact `path` (such as
+`tools.<slug>.<tool>`) and input type; `describe({ paths })` returns full
+signatures. Read signatures before calling rather than guessing argument names.
 
-For a few independent calls, use `call({ calls: { path, input } })`; an array
-of calls runs concurrently. Each result has `ok` and its `value` or `error`.
+Use `call({ calls: { path, input } })` for a few independent calls; an array runs
+concurrently, and each result has `ok` with `value` or `error`.
 
-Write a JavaScript program for `execute` when one call's result feeds another,
-or a large result should be filtered before it reaches you. Inside it, the same
-paths are async functions, and `tools.search` and `tools.search.describe` work
-as above. Return only the data you need. For depth, read the `code-mode` skill;
-it says how to see images, hear audio and read files tools return, not base64.
-When `call` or `execute` pauses for approval or input, show the request to the
-user and resume it; never repeat the call or run the program again.
+Use `execute` with a JavaScript program when calls depend on each other or large
+results should be filtered before returning. Inside `execute`, tool paths are
+async functions, and `tools.search` and `tools.search.describe` work as above.
+Read the `code-mode` skill for runtime limits, error shapes, and returning images,
+audio and files as content blocks instead of base64 text. When `call` or `execute`
+pauses for approval or input, show the request to the user and resume it; never
+repeat the call or rerun the program.
 
 ## Build an app
 
 Build an app when no existing app provides the tools, data, UI or automation
-the user needs. For a known service, search the catalog first:
+needed. For a known service, search the catalog first:
 `organization.catalog({ query: { search: "gmail", limit: "20" } })`, then
 `apps.install` a match or `apps.importCustom` a remote MCP URL. With a shell in
 Opensteer, deploy source from a folder with `opensteer_plugin_install`
@@ -43,7 +45,6 @@ Opensteer, deploy source from a folder with `opensteer_plugin_install`
 
 ## Send feedback
 
-Send feedback with the PluginEngine app's `feedback.submit` tool when PluginEngine gets
-in your way, can't do something you need, works especially well, or the user
-has feedback. Before your final reply, check whether anything is worth
-reporting. Be specific; never include credentials or user data (`feedback.md`).
+Use the PluginEngine app's `feedback.submit` tool when PluginEngine gets in the
+way, lacks needed functionality, works notably well, or the user has feedback.
+Never include credentials or user data (`feedback.md`).

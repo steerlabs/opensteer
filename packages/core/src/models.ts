@@ -438,6 +438,10 @@ export const ThreadSchema = z.object({
   id: ThreadIdSchema,
   lineageRootThreadId: ThreadIdSchema,
   inputQueuePaused: z.boolean(),
+  /**
+   * Whether this Thread is one of its person's sidebar tasks. Derived, never stored: true exactly
+   * when `purpose` is `task` and `parentThreadId` is null.
+   */
   listed: z.boolean(),
   modelSelection: ModelSelectionSchema,
   parentThreadId: ThreadIdSchema.nullable(),

@@ -142,5 +142,26 @@ export async function stagePasskeysAddon(
   await mkdir(stageDirectory, { recursive: true });
   await copyFile(source, path.join(stageDirectory, "opensteer-passkeys.node"));
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
-  await buildPasskeysAddon();
+const usage = `Usage: pnpm --filter @opensteer/desktop build:passkeys-addon [--help]
+
+Builds the universal (arm64 + x86_64) macOS N-API passkeys addon into apps/desktop/dist/passkeys
+using the toolchain and Node header digests pinned in apps/desktop/native/passkeys/toolchain.json.
+Development bundling works without it; release bundling includes it only when both passkey
+signing inputs are supplied.
+
+Checks:
+  pnpm exec vitest run tests/passkey-routing.test.ts
+  node --test apps/desktop/native/passkeys/check-addon.cjs
+  OPENSTEER_VM_SLOTS=1 pnpm test:vm -- --mobile bash scripts/test-macos-journeys.sh passkeys
+
+Runtime toggle:
+  OPENSTEER_PASSKEYS=1 in the Host environment enables passkey routing (default off in packages/config).
+`;
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    process.stdout.write(usage);
+  } else {
+    await buildPasskeysAddon();
+  }
+}

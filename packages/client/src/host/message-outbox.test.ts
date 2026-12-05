@@ -15,7 +15,7 @@ import { controlledClientSession } from "../test-support/client-connection.js";
 import { HostClientRequestError } from "./client.js";
 import { HostTransportError } from "../connections/host-transport-error.js";
 import type { PendingSendCommand } from "./pending-send.js";
-import { clientScopeKey } from "../connections/connection-controller.js";
+import { clientLoginId, clientScopeKey } from "../connections/connection-controller.js";
 
 const threadId = createId("thread");
 const quotedId = createId("message");
@@ -121,7 +121,10 @@ describe("app lifetime message delivery", () => {
     await expect(outbox.discard("same-key")).rejects.toThrow();
     outbox.dispose();
     session.change({
-      scope: { ...session.connection.getSnapshot().scope!, loginId: "different-login" },
+      scope: {
+        ...session.connection.getSnapshot().scope!,
+        loginId: clientLoginId("different-login"),
+      },
       epoch: 2,
     });
     outbox = createMessageOutbox(options);
@@ -129,7 +132,7 @@ describe("app lifetime message delivery", () => {
     expect(sent).toHaveLength(1);
     outbox.dispose();
     session.change({
-      scope: { ...session.connection.getSnapshot().scope!, loginId: "login" },
+      scope: { ...session.connection.getSnapshot().scope!, loginId: clientLoginId("login") },
       epoch: 3,
     });
     loseAck = false;
@@ -315,7 +318,10 @@ describe("app lifetime message delivery", () => {
     const pending = outbox.enqueue(command("old-login"));
     await vi.advanceTimersByTimeAsync(0);
     session.change({
-      scope: { ...session.connection.getSnapshot().scope!, loginId: "another-login" },
+      scope: {
+        ...session.connection.getSnapshot().scope!,
+        loginId: clientLoginId("another-login"),
+      },
       epoch: 2,
     });
     persist();

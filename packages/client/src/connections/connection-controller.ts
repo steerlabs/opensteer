@@ -1,3 +1,5 @@
+import { clientLoginId, type ClientLoginId } from "@opensteer/core";
+export { clientLoginId, type ClientLoginId };
 import { clientIssueFromFailure, type ClientIssue } from "../feedback/client-issue.js";
 import {
   connectionInterruptionHoldMs,
@@ -16,7 +18,7 @@ export interface ClientScope {
   readonly authorityKey: string;
   readonly deploymentId: string;
   readonly viewerId: string;
-  readonly loginId: string;
+  readonly loginId: ClientLoginId;
   readonly accountLoginId?: string;
 }
 export function clientScopeKey(scope: ClientScope | null): string | null {

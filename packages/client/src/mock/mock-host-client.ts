@@ -24,6 +24,7 @@ import type { PluginChange } from "@opensteer/protocol";
 import { nameConnectionFromHost } from "../host/host-connection.js";
 import { disposeMessageOutbox } from "../host/message-outbox.js";
 import {
+  clientLoginId,
   createConnectionController,
   type ClientScope,
   type ConnectionAttempt,
@@ -2468,9 +2469,9 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         ),
       );
     },
-    "personal.shell.get": async ({ selectedThreadId }) =>
+    "personal.shell.get": async () =>
       rpcSuccess({
-        ...mockScopedShell(client.getSnapshot(), mockThread, selectedThreadId),
+        ...mockScopedShell(client.getSnapshot(), mockThread),
       }),
     "thread.snapshot.get": async ({ threadId, nodeId }) => {
       const detail = mockScopedDetail(
@@ -4198,7 +4199,7 @@ export class MockHostClient implements HostClient {
         authorityKey: "mock",
         deploymentId: snapshot.deploymentId,
         viewerId: snapshot.user.id,
-        loginId: snapshot.sessionId ?? "mock",
+        loginId: clientLoginId(snapshot.sessionId ?? "mock"),
       },
     );
     let finish!: (failure: ReturnType<typeof classifyClientFailure>) => void;
@@ -5155,8 +5156,8 @@ export class MockHostClient implements HostClient {
     };
   }
 
-  scopedShell(selected?: string, revision?: string) {
-    return mockScopedShell(this.getSnapshot(), mockThread, selected, revision);
+  scopedShell(revision?: string) {
+    return mockScopedShell(this.getSnapshot(), mockThread, revision);
   }
 
   scopedDetail(threadId: string, nodeId?: string, anchor?: string, revision?: string) {

@@ -508,7 +508,7 @@ integration("Notifications", () => {
     });
     await record("automation failure", since);
   }, 120_000);
-  it("refuses delegated person messages and alerts only through the task's relay", async () => {
+  it("delivers a delegated task's message to the person, while its result alerts only through the task's relay", async () => {
     const since = received.length;
     const trigger = await createTrigger(stack, {
       anchorThreadId: rootTask,
@@ -530,25 +530,31 @@ integration("Notifications", () => {
       },
     });
     await runTrigger(stack, trigger);
-    const taskReply = await waitForReplyIn(stack, "Inbox summary", "Tool send_to_person failed:");
+    const taskReply = await waitForReplyIn(stack, "Inbox summary", "Inbox summary ready.");
     const taskThread = await stack.host.store.database
       .selectFrom("messages")
-      .select("threadId")
-      .where("id", "=", taskReply)
+      .innerJoin("threads", "threads.id", "messages.threadId")
+      .select(["messages.threadId", "threads.parentThreadId"])
+      .where("messages.id", "=", taskReply)
       .executeTakeFirstOrThrow();
-    expect(
-      await stack.host.store.database
-        .selectFrom("messages")
-        .select("id")
-        .where("threadId", "=", taskThread.threadId)
-        .where("addressedToUserId", "is not", null)
-        .execute(),
-    ).toEqual([]);
-    expect(received.slice(since).filter((n) => n.body === "Inbox milestone ready.")).toEqual([]);
+    // The task sits inside The task, and its explicit message still reaches the person, in it.
+    expect(taskThread.parentThreadId).toBe(rootTask);
+    const milestone = await waitForNotification(
+      received,
+      since,
+      (n) => n.body === "Inbox milestone ready.",
+      "the delegated task's person message",
+      30_000,
+    );
+    expect(milestone).toMatchObject({
+      kind: "reply-published",
+      threadId: taskThread.threadId,
+      title: "Inbox summary",
+    });
 
     // The task's result arrives in The task as a continuation; the task's reply to it
-    // is the one alert, and the task's own reply alerts nobody.
-    const result = await waitForMessage(stack, rootTask, "Tool send_to_person failed:", 30_000);
+    // is the one alert of the result, and the task's own reply alerts nobody.
+    const result = await waitForMessage(stack, rootTask, "Inbox summary ready.", 30_000);
     const relayRun = await waitFor(
       async () =>
         (
@@ -571,6 +577,9 @@ integration("Notifications", () => {
     );
     await settle();
     expect(received.slice(since).filter((n) => n.runId === relayRun)).toHaveLength(1);
+    expect(received.slice(since).filter((n) => n.body === "Inbox milestone ready.")).toHaveLength(
+      1,
+    );
     expect(publications.filter((entry) => entry.messageId === taskReply)).toEqual([]);
     expect(received.slice(since).filter((entry) => entry.messageId === taskReply)).toEqual([]);
     await record("delegation", since);

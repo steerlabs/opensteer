@@ -27,3 +27,20 @@ test("every CI job's time limit is at least twice its recorded p95", () => {
 test("the native-mac job takes its time limit from its task", () => {
   assert.equal(workflow.jobs["native-mac"]["timeout-minutes"], "${{ matrix.timeout }}");
 });
+test("the integration launcher stops a hung shard before its job's time limit", async () => {
+  // So a hang ends with the launcher naming the files still running, not with GitHub
+  // cancelling the job. Setup before the suite took about two minutes on hosted runners.
+  const { integrationBudgetMs } = await import("./ci-sharding.mjs");
+  const durations = JSON.parse(
+    readFileSync(".github/scripts/ci-durations.json", "utf8"),
+  ).integration;
+  const count = JSON.parse(readFileSync(".github/scripts/ci-shards.json", "utf8")).integration;
+  const limit = workflow.jobs.integration["timeout-minutes"] * 60_000;
+  for (let index = 1; index <= count; index++) {
+    const budget = integrationBudgetMs(Object.keys(durations), durations, {
+      shard: { index, count },
+      ci: true,
+    });
+    assert.ok(budget + 3 * 60_000 <= limit, `shard ${index}: ${budget} ms + 3 min > ${limit} ms`);
+  }
+});

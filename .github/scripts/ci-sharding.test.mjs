@@ -1,7 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { assignShards, integrationContention, unknownDuration } from "./ci-sharding.mjs";
+import {
+  assignShards,
+  integrationContention,
+  integrationRunLast,
+  shardOrder,
+  shardWallMs,
+  unknownDuration,
+} from "./ci-sharding.mjs";
 
 test("duration balancing is deterministic, exhaustive and disjoint for new files", () => {
   const files = ["a", "b", "c", "d", "new"];
@@ -78,4 +85,45 @@ test("contention separation handles focused selections and a single runner witho
     assignShards(ordinary, durations, 2, 1, contention),
     assignShards(ordinary, durations, 2, 1),
   );
+});
+
+test("a shard starts run-last files after the rest, and its wall time follows that order", () => {
+  const durations = { a: 50, b: 30, late: 40, c: 20 };
+  assert.deepEqual(shardOrder(["c", "late", "a", "b", "new"], durations, 10, ["late"]), [
+    "a",
+    "b",
+    "c",
+    "new",
+    "late",
+  ]);
+  // Two workers: a, new | b, c, late (late starts at 50, when the second worker frees).
+  assert.equal(shardWallMs(["c", "late", "a", "b", "new"], durations, 2, 10, ["late"]), 90);
+  assert.equal(shardWallMs(["c", "late", "a", "b", "new"], durations, 2, 10), 80);
+});
+
+test("no integration shard is held up by one long file or a long run-last tail", () => {
+  // A file runs on one worker, so one longer than an even share of a shard's four workers
+  // is a floor the slowest shard cannot go below: split it along its describe groups.
+  const durations = JSON.parse(
+    readFileSync(new URL("./ci-durations.json", import.meta.url)),
+  ).integration;
+  const files = Object.keys(durations);
+  const shards = JSON.parse(readFileSync(new URL("./ci-shards.json", import.meta.url))).integration;
+  const total = files.reduce((sum, file) => sum + durations[file], 0);
+  const ideal = total / shards / 4;
+  for (const file of files)
+    assert.ok(durations[file] <= ideal, `${file} takes ${durations[file]} ms, over ${ideal} ms`);
+  for (const file of integrationRunLast) assert.ok(file in durations, `${file} is not recorded`);
+  const slowest = Math.max(
+    ...assignShards(
+      files,
+      durations,
+      shards,
+      unknownDuration.integration,
+      integrationContention,
+    ).map((shard) =>
+      shardWallMs(shard, durations, 4, unknownDuration.integration, integrationRunLast),
+    ),
+  );
+  assert.ok(slowest <= ideal * 1.1, `slowest shard ${slowest} ms, ideal ${ideal} ms`);
 });

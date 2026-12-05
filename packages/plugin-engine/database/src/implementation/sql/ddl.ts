@@ -365,7 +365,7 @@ const columnStatements = (
           // the column to NULLable whenever the nullability is left out. A
           // type change alone would therefore silently drop `NOT NULL`, so the
           // nullability is always restated (upstream omitted it and lost the
-          // constraint; docs/DESIGN.md records the deviation).
+          // constraint).
           if (operation.updateDataType || operation.updateNullable) {
             statements.push(
               `${alter} alter column ${name} ${dbType}${column.isNullable ? " null" : " not null"}`,

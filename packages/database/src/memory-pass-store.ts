@@ -57,17 +57,13 @@ export async function createMemoryPass(
       .where("systemRole", "=", input.systemRole)
       .executeTakeFirst();
     if (existing) return null;
-    const created = await createThreadInTransaction(
-      transaction,
-      {
-        createdBy: input.ownerId,
-        ...input.execution,
-        purpose: "background-job",
-        idempotencyKey: key,
-        title: input.systemRole === "memory-light" ? "Memory light pass" : "Memory nightly pass",
-      },
-      { unlisted: true },
-    );
+    const created = await createThreadInTransaction(transaction, {
+      createdBy: input.ownerId,
+      ...input.execution,
+      purpose: "background-job",
+      idempotencyKey: key,
+      title: input.systemRole === "memory-light" ? "Memory light pass" : "Memory nightly pass",
+    });
     const trigger = await createTriggerInTransaction(
       transaction,
       {

@@ -41,7 +41,7 @@ const updateRequiredReason = "update-required";
 
 /**
  * Reads a viewer's report. Two failures the media link reports are not failures to the person:
- * - `asleep`: the tab sleeps, and selecting it wakes it (docs/browser-sessions.md);
+ * - `asleep`: the tab sleeps, and selecting it wakes it;
  * - `auth-expired`: the media credential expired; the app refreshes it and the link reconnects by
  *   itself, so the picture is only late.
  */
@@ -97,7 +97,7 @@ export function browserPictureRetry(picture: BrowserPictureStatus | null): boole
 }
 
 /**
- * The browser view rules (docs/browser-streaming.md, Viewer and Input): input never waits on a
+ * The browser view rules: input never waits on a
  * picture except a pointer, which waits only while the picture is stale; the picture deadline
  * bounds that wait by turning it into `failed`, which offers Retry where Retry can help.
  */

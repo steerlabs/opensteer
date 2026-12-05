@@ -1,6 +1,6 @@
 import { requestDecision } from "../host/client.js";
 import { describe, expect, it, vi } from "vitest";
-import { RequestSchema } from "@opensteer/core";
+import { clientLoginId, RequestSchema } from "@opensteer/core";
 import { MockPlugins, mockPluginPagePath, mockPluginRequests } from "../mock/mock-plugins.js";
 import type { HostApiCommand } from "@opensteer/protocol";
 import { controlledClientSession } from "../test-support/client-connection.js";
@@ -792,7 +792,7 @@ it("uses the original account creation receipt to recover a lost answer", async 
   dispatch.mockRejectedValueOnce(new Error("The answer was lost"));
   await expect(create(input)).rejects.toThrow("The answer was lost");
   const scope = session.connection.getSnapshot().scope!;
-  session.change({ scope: { ...scope, loginId: "other-login" } });
+  session.change({ scope: { ...scope, loginId: clientLoginId("other-login") } });
   await create(input);
   expect(dispatch.mock.calls[5]?.[0].idempotencyKey).not.toBe(
     dispatch.mock.calls[4]?.[0].idempotencyKey,

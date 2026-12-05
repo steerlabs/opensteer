@@ -1,4 +1,4 @@
-import { clientScopeKey } from "@opensteer/client/connections";
+import { clientLoginId, clientScopeKey } from "@opensteer/client/connections";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import {
   BrowserPageContentPartSchema,
@@ -75,7 +75,12 @@ describe("createThreadDraftStore", () => {
 
   it("keeps the queued message's places beside the draft's own, and refuses only another quote", async () => {
     const { drafts } = open();
-    const scope = { authorityKey: "host", deploymentId, viewerId: userId, loginId: "login" };
+    const scope = {
+      authorityKey: "host",
+      deploymentId,
+      viewerId: userId,
+      loginId: clientLoginId("login"),
+    };
     const firstQuote = "msg_0192f4a1-1111-4000-8000-000000000001";
     const draftQuote = "msg_0192f4a1-2222-4000-8000-000000000002";
     await drafts.writeDraft(deploymentId, userId, threadId, "current draft");
@@ -122,7 +127,12 @@ describe("createThreadDraftStore", () => {
   it("restores a refused first message atomically and retains a start that has been replayed", async () => {
     const privateFiles = new FlakyFilesystem();
     const { drafts } = open(privateFiles);
-    const scope = { authorityKey: "host", deploymentId, viewerId: userId, loginId: "login" };
+    const scope = {
+      authorityKey: "host",
+      deploymentId,
+      viewerId: userId,
+      loginId: clientLoginId("login"),
+    };
     const key = newTaskDraftKey("home");
     const held = {
       idempotencyKey: "held-first",
@@ -838,7 +848,7 @@ describe("a draft file from the release that steered approvals", () => {
       authorityKey: "old-host",
       deploymentId,
       viewerId: userId,
-      loginId: "reviewing-login",
+      loginId: clientLoginId("reviewing-login"),
     });
     expect(recovered.map((entry) => entry.command)).toEqual([
       {
@@ -995,7 +1005,7 @@ describe("a draft file from the release that steered approvals", () => {
       authorityKey: "old-host",
       deploymentId,
       viewerId: userId,
-      loginId: "reviewing-login",
+      loginId: clientLoginId("reviewing-login"),
     });
     expect(recovered[0]?.command).toEqual({
       content: [{ text: "compare these", type: "text" }, ...owed.attachments],
@@ -1027,7 +1037,7 @@ describe("a draft file from the release that steered approvals", () => {
       authorityKey: "old-host",
       deploymentId,
       viewerId: userId,
-      loginId: "reviewing-login",
+      loginId: clientLoginId("reviewing-login"),
     });
     expect(recovered[0]?.command).toEqual({
       content: [{ text: "change course", type: "text" }],

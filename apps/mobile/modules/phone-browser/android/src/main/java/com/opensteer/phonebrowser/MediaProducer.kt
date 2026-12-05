@@ -39,7 +39,7 @@ sealed class MediaProducerRecord {
 }
 
 /**
- * One tab's JPEG producer on the media link (docs/browser-streaming.md), with the semantics of
+ * One tab's JPEG producer on the media link (`packages/media`), with the semantics of
  * the CDP JPEG driver in `packages/browser-runtime-core/src/stream/tab-stream.ts`.
  *
  * A phone takes each picture on demand, so a static page can always produce one: the first is

@@ -66,12 +66,27 @@ export async function main(
     options: {
       config: { type: "string" },
       "source-sha": { type: "string" },
-      help: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) {
     process.stdout.write(
-      "pnpm desktop:install-local --source-sha FULL_COMMIT_SHA [--config /absolute/local.json]\nBuilds, signs, installs and launches this Mac's Opensteer app. Successful verification removes installer-owned old/prepared app copies. See docs/releases.md.\n",
+      `Usage: pnpm desktop:install-local --source-sha FULL_40_CHAR_SHA [--config /absolute/local.json]
+
+Builds, signs, installs and launches this Mac's Opensteer.app (deferred notarization; proves
+no distribution readiness). Close other Opensteer copies first so two copies never share one
+Personal store, and run from a clean checkout.
+
+Options:
+  --source-sha SHA   Required. Full 40-character commit SHA to build and verify
+  --config PATH      JSON matching localInstallConfigSchema (default:
+                     ~/.config/opensteer/install-mac-local.json)
+  -h, --help         Show this help
+
+Resume with the same SHA and config; receipt or artifact drift fails closed.
+Inspect receipts, commands.jsonl, app tree and journey result under <stateDirectory>/<SHA>.
+Successful verification removes installer-owned old/prepared app copies.
+`,
     );
     return;
   }

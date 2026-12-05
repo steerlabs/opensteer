@@ -54,6 +54,9 @@ export default defineConfig({
     // same budget as the tests they set up.
     hookTimeout: 30_000,
     restoreMocks: true,
+    // Vitest exits this long after it starts closing, naming workers that did not stop; the
+    // global teardown merges the lock-order graph and drops every database inside it.
+    teardownTimeout: 30_000,
     testTimeout: 30_000,
   },
 });

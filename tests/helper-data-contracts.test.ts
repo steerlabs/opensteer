@@ -53,6 +53,12 @@ function operation(definitionId: string, name: string) {
   return found;
 }
 
+const regenerateContractsHint =
+  "Regenerate compiled Apple data contracts with: pnpm exec tsx scripts/generate-apple-data-contracts.ts";
+const regenerateFixtureHint =
+  "Regenerate helper-wire.json after updating contracts with: " +
+  "(cd apps/desktop && OPENSTEER_WRITE_WIRE_FIXTURE=1 swift test --package-path native/computer-use --filter HelperWireFixtureTests)";
+
 describe("the helper's data contracts", () => {
   it("compiles the ordered grants each effect requires", () => {
     const compiled = JSON.parse(
@@ -64,7 +70,7 @@ describe("the helper's data contracts", () => {
         "utf8",
       ),
     ) as { grants: unknown };
-    expect(compiled.grants).toEqual(computerUseDataApps);
+    expect(compiled.grants, regenerateContractsHint).toEqual(computerUseDataApps);
     expect(computerUseDataApps["apple-messages"]).toEqual({
       read: ["full-disk-access", "contacts"],
       write: ["automation"],
@@ -83,8 +89,10 @@ describe("the helper's data contracts", () => {
   it("compiles in the contract the catalog computes for an operation", () => {
     const params = ComputerUseDataInvokeParamsSchema.parse(fixture.requests["data.invoke"]?.params);
     const catalog = operation(params.definitionId, params.operation);
-    expect(params.contract).toBe(computerAppOperationContract(catalog));
-    expect(params.effect).toBe(catalog.effect);
+    expect(params.contract, `${regenerateContractsHint}; ${regenerateFixtureHint}`).toBe(
+      computerAppOperationContract(catalog),
+    );
+    expect(params.effect, regenerateFixtureHint).toBe(catalog.effect);
   });
 
   it("compiles in every operation of every app it serves, as the catalog computes it", () => {
@@ -92,15 +100,22 @@ describe("the helper's data contracts", () => {
       const definition = getIntegrationDefinition(definitionId)!;
       const catalog = parseComputerAppConfig(definition).operations;
       const compiled = fixture.apps[definitionId] ?? {};
-      expect(Object.keys(compiled).sort()).toEqual(catalog.map(({ name }) => name).sort());
+      expect(Object.keys(compiled).sort(), regenerateFixtureHint).toEqual(
+        catalog.map(({ name }) => name).sort(),
+      );
       for (const operation of catalog) {
-        expect(compiled[operation.name], `${definitionId}.${operation.name}`).toMatchObject({
+        expect(
+          compiled[operation.name],
+          `${definitionId}.${operation.name} (${regenerateContractsHint}; ${regenerateFixtureHint})`,
+        ).toMatchObject({
           contract: computerAppOperationContract(operation),
           effect: operation.effect,
         });
       }
     }
-    expect(Object.keys(fixture.apps).sort()).toEqual(Object.keys(computerUseDataApps).sort());
+    expect(Object.keys(fixture.apps).sort(), regenerateFixtureHint).toEqual(
+      Object.keys(computerUseDataApps).sort(),
+    );
   });
 
   it("answers every operation in the shape the catalog promises agents", () => {

@@ -1,3 +1,4 @@
+import { clientLoginId } from "@opensteer/core";
 import { initializeBrowserMessageOutbox } from "./message-outbox.js";
 import type { ClientLifecycle, HttpHostClientOptions } from "@opensteer/client/host";
 import {
@@ -77,7 +78,7 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
             authorityKey: options.authorityKey ?? options.baseUrl ?? window.location.origin,
             deploymentId: snapshot.deploymentId,
             viewerId: snapshot.user.id,
-            loginId: snapshot.sessionId,
+            loginId: clientLoginId(snapshot.sessionId),
           }
         : null;
     },

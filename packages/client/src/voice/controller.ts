@@ -7,6 +7,7 @@ import {
   type ActivityIcon,
 } from "../host/agent-activity-model.js";
 import type { HostClient, HostSnapshot } from "../host/client.js";
+import { tasksUnderWay } from "../host/assignment-presentation.js";
 import { requestsWaitingOn } from "../host/waiting-requests.js";
 import { createCodexVoiceProvider, type CodexVoiceProviderInput } from "./codex-provider.js";
 import {
@@ -463,9 +464,9 @@ export class VoiceController {
   #readWork(session: VoiceSession, snapshot: HostSnapshot): void {
     const threadId = session.call?.identity.threadId;
     if (!threadId) return;
-    const tasks = snapshot.activeTasks.filter(
-      ({ thread }) => thread.parentThreadId === threadId,
-    ).length;
+    // Voice hands work to top-level tasks, which no parent link ties back to it: its open
+    // delegations do, read while the call observes its Thread.
+    const tasks = tasksUnderWay(threadId, snapshot.assignments).length;
     const ask = this.#ask(snapshot, threadId);
     const held = this.#snapshot.ask;
     // The Host changes many times a second; only a different ask redraws the bar.

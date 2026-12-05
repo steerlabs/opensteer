@@ -20,26 +20,16 @@ import {
 } from "@opensteer/protocol";
 /** A connected agent's direct call: which of its tasks it belongs to, and why it is made. */
 export const directInput = {
-  operationId: AgentOperationIdSchema.optional().describe(
-    "Connected agents only: continue the same call with this ID and the same arguments.",
-  ),
-  operationKey: z
-    .string()
-    .trim()
-    .min(1)
-    .max(200)
-    .optional()
-    .describe("Connected agents only: the key for retrying this call."),
-  taskId: ThreadIdSchema.optional().describe(
-    "Connected agents only: taskId from an earlier result.",
-  ),
+  operationId: AgentOperationIdSchema.optional().describe("Connected agents only."),
+  operationKey: z.string().trim().min(1).max(200).optional().describe("Connected agents only."),
+  taskId: ThreadIdSchema.optional().describe("Connected agents only."),
   reason: z
     .string()
     .trim()
     .min(1)
     .max(2_000)
     .optional()
-    .describe("Short reason why this action is needed, shown to the person if approval is asked."),
+    .describe("Connected agents only; shown if approval is asked."),
 };
 /** What a connected agent's direct call reports beside the tool's own result. */
 export const directOutput = {

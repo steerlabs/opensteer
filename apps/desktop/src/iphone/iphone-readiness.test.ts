@@ -47,7 +47,7 @@ it.each(["read", "read-write"] as const)(
     });
     cleanups.unshift(async () => {
       await driver.shutdown();
-      transport.close();
+      await transport.close();
     });
     const events: PhoneScreenDriverEvent[] = [];
     const connection = driver.connect({

@@ -11,7 +11,11 @@ import {
   type HostSessionExchangeFailure,
   type NativeOAuthIdentity,
 } from "@opensteer/client/auth";
-import type { DeploymentConnectionInput, PrivateFilesystem } from "@opensteer/client/connections";
+import {
+  clientLoginId,
+  type DeploymentConnectionInput,
+  type PrivateFilesystem,
+} from "@opensteer/client/connections";
 import { createMockHostPort } from "./mock-host-port.js";
 import { mockDeploymentConnections } from "./mock-mode.js";
 import {
@@ -4187,9 +4191,9 @@ describe("durable mobile connection admission", () => {
         authorityKey: new URL(base.attached[0]!.origin).origin,
         deploymentId: scope.deploymentId,
         viewerId: scope.viewerId,
-        loginId: hostSessionId,
+        loginId: clientLoginId(hostSessionId),
       };
-      const other = { ...fallback, loginId: createId("authSession") };
+      const other = { ...fallback, loginId: clientLoginId(createId("authSession")) };
       const threadId = createId("thread");
       const record = (key: string) => ({
         command: { ...send(key), threadId },

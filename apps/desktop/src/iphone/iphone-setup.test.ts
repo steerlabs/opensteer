@@ -361,7 +361,7 @@ it("cleans up a late binding acquisition on slot invalidation", async () => {
   expect(await f.store.records()).toEqual([]);
   expect(f.native.calls.some((c) => c.method === "binding.release")).toBe(true);
   await expect(f.setup.status(initial.setupId)).rejects.toMatchObject({ code: "cancelled" });
-  connection.close();
+  await connection.close();
 });
 
 it("persists Wi-Fi only after pairing and keeps a failed choice optional", async () => {
