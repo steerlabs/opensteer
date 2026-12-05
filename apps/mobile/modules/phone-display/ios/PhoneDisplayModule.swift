@@ -469,8 +469,7 @@ final class PhoneMediaSurfaceView: ExpoView {
       endpointUrl: endpointUrl,
       authHeader: authHeader,
       apiVersion: apiVersion,
-      sessionId: sessionId,
-      surfaceId: surfaceId,
+      target: .browser(sessionId: sessionId, surfaceId: surfaceId),
       mode: mode,
       viewLongSide: viewLongSide(),
       callbacks: callbacks

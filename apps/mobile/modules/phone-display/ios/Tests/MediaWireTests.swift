@@ -11,6 +11,8 @@ final class MediaWireTests: XCTestCase {
     let posterHex: String
     let configHex: String
     let subscribeHex: String
+    let displaySubscribeHex: String
+    let protectedStateHex: String
     let stateHex: String
     let openHex: String
     let jpegConfigHex: String
@@ -121,8 +123,7 @@ final class MediaWireTests: XCTestCase {
     XCTAssertEqual(subscribeStream, 0)
     let expectedSubscribe = MediaSubscribeBody(
       requestId: "r1",
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
+      target: .browser(sessionId: "bsn_1", surfaceId: "tab_1"),
       mode: "control",
       maxLongSide: 1920,
       viewLongSide: 1280
@@ -135,12 +136,22 @@ final class MediaWireTests: XCTestCase {
     }
     XCTAssertEqual(roundTripped, expectedSubscribe)
 
+    let display = MediaSubscribeBody(requestId: "r2", target: .display(source: .tab(tabId: "tab_1")),
+      mode: "watch", maxLongSide: 1920, viewLongSide: 640)
+    XCTAssertEqual(try MediaWire.decode(dataFromHex(vectors.displaySubscribeHex)), .subscribe(stream: 0, body: display))
+    XCTAssertEqual(try MediaWire.decode(try MediaWire.encodeControl(type: .subscribe, stream: 0, body: display)),
+      .subscribe(stream: 0, body: display))
+
     // 8. STATE (12B + JSON)
     let stateData = dataFromHex(vectors.stateHex)
     XCTAssertEqual(
       try MediaWire.decode(stateData),
       .state(stream: 0x01020304, body: MediaStateBody(state: "failed", epoch: 3, reason: "no-picture"))
     )
+    XCTAssertEqual(try MediaWire.decode(dataFromHex(vectors.protectedStateHex)),
+      .state(stream: 0x01020304, body: MediaStateBody(state: "protected", epoch: 3, reason: "minimized")))
+    XCTAssertThrowsError(try MediaWire.decode(try MediaWire.encodeControl(type: .state, stream: 1,
+      body: MediaStateBody(state: "protected", epoch: 3))))
   }
 
   /// What a phone's JPEG producer sends, byte for byte as `@opensteer/media` writes it.
@@ -222,21 +233,23 @@ final class MediaWireTests: XCTestCase {
     }
 
     func subscribe(
+      target: MediaSubscribeTarget = .browser(sessionId: "bsn_1", surfaceId: "tab_1"),
       mode: String = "control",
       viewLongSide: Int = 1280,
       states: @escaping (MediaViewState) -> Void = { _ in },
-      frames: @escaping (MediaFrameHeader) -> Void = { _ in }
+      frames: @escaping (MediaFrameHeader) -> Void = { _ in },
+      configs: @escaping (MediaConfigBody) -> Void = { _ in },
+      posters: @escaping (MediaPosterHeader) -> Void = { _ in }
     ) -> MediaSubscriptionToken {
       client.subscribeLocked(
-        sessionId: "bsn_1",
-        surfaceId: "tab_1",
+        target: target,
         mode: mode,
         viewLongSide: viewLongSide,
         callbacks: MediaSubscriptionCallbacks(
           onState: states,
-          onConfig: { _ in },
+          onConfig: configs,
           onFrame: { header, _ in frames(header) },
-          onPoster: { _, _ in }
+          onPoster: { header, _ in posters(header) }
         )
       )
     }
@@ -286,7 +299,12 @@ final class MediaWireTests: XCTestCase {
       )
     }
 
-    func config(stream: UInt32) throws {
+    func close(stream: UInt32, requestId: String) throws {
+      client.handleRecordLocked(try MediaWire.encodeControl(type: .close, stream: stream,
+        body: MediaCloseBody(reason: "source-changed", code: 1013, requestId: requestId, tryAgain: true)))
+    }
+
+    func config(stream: UInt32, displayWindow: Bool? = nil) throws {
       client.handleRecordLocked(
         try MediaWire.encodeControl(
           type: .config,
@@ -301,7 +319,8 @@ final class MediaWireTests: XCTestCase {
             deviceScaleFactor: 1,
             geometryRevision: 1,
             captureRevision: nil,
-            crop: nil
+            crop: nil,
+            displayWindow: displayWindow
           )
         )
       )
@@ -382,7 +401,8 @@ final class MediaWireTests: XCTestCase {
     XCTAssertEqual(states.last?.stale, false)
 
     // A controlling view joins and the channel subscribes again in place on the same stream.
-    _ = h.subscribe(mode: "control", viewLongSide: 1920)
+    var controlFrames: [MediaFrameHeader] = []
+    let control = h.subscribe(mode: "control", viewLongSide: 1920, frames: { controlFrames.append($0) })
     XCTAssertEqual(h.subscribes.last?.mode, "control")
     try h.open(stream: 3)
     XCTAssertEqual(states.last, MediaViewState(phase: .connecting, reason: nil, stale: true))
@@ -394,6 +414,8 @@ final class MediaWireTests: XCTestCase {
     try h.frame(stream: 3, sequence: 12, key: true)
     h.decoded(watch, frames[2])
     XCTAssertEqual(states.last?.stale, false)
+    XCTAssertEqual(h.acks, acks)
+    h.decoded(control, controlFrames[0])
     XCTAssertEqual(h.acks.last, 12)
   }
 
@@ -452,4 +474,51 @@ final class MediaWireTests: XCTestCase {
     h.client.unsubscribeTokenLocked(watch)
     guard case .unsubscribe? = h.sent.last else { return XCTFail("Expected UNSUBSCRIBE") }
   }
+  func testDisplayAliasesShareConfigAndCreditAndCloseIndependently() throws {
+    let h = LinkHarness()
+    var first: [MediaFrameHeader] = [], second: [MediaFrameHeader] = []
+    var states: [MediaViewState] = [], configs: [MediaConfigBody] = [], posters: [MediaPosterHeader] = []
+    let watch = h.subscribe(target: .display(source: .taskSession(sessionId: "cus_1", appKey: "notes")),
+      frames: { first.append($0) })
+    try h.open(stream: 5)
+    try h.config(stream: 5, displayWindow: true)
+    h.poster(stream: 5)
+    try h.state(stream: 5, "live")
+    let owner = h.subscribe(target: .display(source: .ownerView(viewId: "cv_1", generation: 4)),
+      states: { states.append($0) }, frames: { second.append($0) },
+      configs: { configs.append($0) }, posters: { posters.append($0) })
+    let ownerRequest = h.lastRequestId
+    try h.open(stream: 5)
+    XCTAssertEqual(configs.last?.displayWindow, true)
+    XCTAssertEqual(posters.count, 1)
+    XCTAssertEqual(states.last, MediaViewState(phase: .live, reason: nil, stale: true))
+
+    try h.frame(stream: 5, sequence: 1, key: true)
+    XCTAssertEqual(first, second)
+    h.decoded(watch, first[0])
+    XCTAssertEqual(h.acks, [])
+    h.decoded(owner, second[0])
+    h.decoded(watch, first[0])
+    XCTAssertEqual(h.acks, [1])
+
+    try h.state(stream: 5, "protected", reason: "minimized")
+    XCTAssertEqual(states.last, MediaViewState(phase: .protected, reason: "minimized", stale: true))
+    h.poster(stream: 5)
+    try h.frame(stream: 5, sequence: 2, key: true)
+    h.advance(7_000)
+    XCTAssertEqual(first.count, 1)
+    XCTAssertEqual(second.count, 1)
+    XCTAssertEqual(posters.count, 1)
+    XCTAssertEqual(states.last?.phase, .protected)
+
+    try h.close(stream: 5, requestId: ownerRequest)
+    try h.state(stream: 5, "live")
+    try h.frame(stream: 5, sequence: 3, key: true)
+    XCTAssertEqual(second.count, 1)
+    h.decoded(watch, first[1])
+    XCTAssertEqual(h.acks, [1, 3])
+    h.advance(250)
+    XCTAssertEqual(h.subscribes.count, 3)
+  }
+
 }
