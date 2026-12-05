@@ -1,6 +1,8 @@
 import type { BrowserFrameView } from "@opensteer/client/host";
+import { mediaTargetKey } from "@opensteer/client/media";
+import { MediaCodec, type MediaSubscribeTarget } from "@opensteer/media";
 import type { ViewerSurfaceSnapshot } from "../../media/media-viewer-client.js";
-import type { BrowserPictureSource } from "./browser-picture.js";
+import type { MediaPictureSource } from "./browser-picture.js";
 import { mockPictureSource } from "./mock-picture-source.js";
 
 /**
@@ -9,7 +11,7 @@ import { mockPictureSource } from "./mock-picture-source.js";
  * stale, as a subscription that has lost its picture does.
  */
 export function scriptedPictures(): {
-  readonly source: BrowserPictureSource;
+  readonly source: MediaPictureSource;
   show(frame: BrowserFrameView | null, sessionId?: string): void;
 } {
   let current: {
@@ -22,11 +24,13 @@ export function scriptedPictures(): {
   let session = "browser-a";
   const listeners = new Set<() => void>();
   const source = mockPictureSource({
-    mockBrowserPicture: (sessionId, surfaceId) =>
-      current?.sessionId === sessionId && current.picture.geometry.surfaceId === surfaceId
+    mockMediaPicture: (target) =>
+      target.kind === "browser" &&
+      current?.sessionId === target.sessionId &&
+      current.picture.geometry.surfaceId === target.surfaceId
         ? current.picture
         : null,
-    subscribeBrowserWatch: (_sessionId, _surfaceId, listener) => {
+    subscribeMockMedia: (_target, listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
@@ -48,8 +52,8 @@ export function scriptedPictures(): {
  * picture (`stale`) or one the Host gave up on (`fail`). `attaches` counts subscriptions, so a
  * Retry shows as one more.
  */
-export function controlledPictures(base: BrowserPictureSource): {
-  readonly source: BrowserPictureSource;
+export function controlledPictures(base: MediaPictureSource): {
+  readonly source: MediaPictureSource;
   readonly attaches: () => number;
   stale(): void;
   fail(reason: string): void;
@@ -91,5 +95,122 @@ export function controlledPictures(base: BrowserPictureSource): {
     },
     stale: () => tell({ phase: "connecting", stale: true }),
     fail: (reason) => tell({ phase: "failed", stale: true, reason }),
+  };
+}
+
+interface ViewerAttachment {
+  readonly target: MediaSubscribeTarget;
+  readonly mode: "control" | "watch";
+  detached: boolean;
+  last: ViewerSurfaceSnapshot;
+  readonly onState: (snapshot: ViewerSurfaceSnapshot) => void;
+}
+
+/**
+ * A media viewer a test speaks for, for any target and without drawing: every canvas attached is
+ * one subscription (`attached` lists them, newest last), and the test says what the media link
+ * would tell them — a frame drawn with its CONFIG geometry (`draw`), a state of the Host's
+ * (`state`) or a poster — to every live subscription of one target, or of all.
+ */
+export function viewerPictures(): {
+  readonly source: MediaPictureSource;
+  readonly attached: () => readonly Readonly<ViewerAttachment>[];
+  draw(
+    picture: { readonly width: number; readonly height: number; readonly geometryRevision: number },
+    target?: MediaSubscribeTarget,
+  ): void;
+  state(
+    change: Pick<ViewerSurfaceSnapshot, "phase" | "stale"> & { readonly reason?: string },
+    target?: MediaSubscribeTarget,
+  ): void;
+  poster(target?: MediaSubscribeTarget): void;
+} {
+  let attachments = 0;
+  const all: ViewerAttachment[] = [];
+  const tell = (
+    target: MediaSubscribeTarget | undefined,
+    change: (last: ViewerSurfaceSnapshot, attachment: ViewerAttachment) => ViewerSurfaceSnapshot,
+  ) => {
+    for (const attachment of all) {
+      if (attachment.detached) continue;
+      if (target && mediaTargetKey(target) !== mediaTargetKey(attachment.target)) continue;
+      attachment.last = change(attachment.last, attachment);
+      attachment.onState(attachment.last);
+    }
+  };
+  return {
+    attached: () => all,
+    source: {
+      attachCanvas(_canvas, { mode, onState, target }) {
+        const attachment: ViewerAttachment = {
+          target,
+          mode,
+          detached: false,
+          onState,
+          last: {
+            key: `viewer_${++attachments}`,
+            phase: "connecting",
+            stale: true,
+            picture: "none",
+            config: null,
+            displayedEpoch: null,
+            displayedGeometryRevision: null,
+          },
+        };
+        all.push(attachment);
+        onState(attachment.last);
+        return {
+          resize: () => undefined,
+          setVisible: () => undefined,
+          detach: () => {
+            attachment.detached = true;
+          },
+        };
+      },
+    },
+    draw({ width, height, geometryRevision }, target) {
+      tell(target, (last, attachment) => ({
+        key: last.key,
+        phase: "live",
+        stale: false,
+        picture: "frame",
+        config: {
+          epoch: geometryRevision,
+          codec: MediaCodec.H264_ANNEX_B,
+          viewportWidth: width,
+          viewportHeight: height,
+          captureWidth: width,
+          captureHeight: height,
+          deviceScaleFactor: 1,
+          geometryRevision,
+          ...(attachment.target.kind === "display" ? { displayWindow: true as const } : {}),
+        },
+        displayedEpoch: geometryRevision,
+        displayedGeometryRevision: geometryRevision,
+      }));
+    },
+    state(change, target) {
+      tell(target, (last) => {
+        const { reason: _reason, ...rest } = last;
+        const next: ViewerSurfaceSnapshot = {
+          ...rest,
+          ...change,
+          ...(change.reason !== undefined ? { reason: change.reason } : {}),
+        };
+        // A protected picture leaves the canvas, as the decode worker clears it.
+        return change.phase === "protected"
+          ? {
+              ...next,
+              picture: "none",
+              config: null,
+              displayedEpoch: null,
+              displayedGeometryRevision: null,
+            }
+          : next;
+      });
+    },
+    poster(target) {
+      tell(target, (last) => (last.picture === "none" ? { ...last, picture: "poster" } : last));
+    },
   };
 }

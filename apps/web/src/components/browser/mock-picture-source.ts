@@ -1,22 +1,24 @@
 import type { MockHostClient } from "@opensteer/client/mock";
-import { MediaCodec, type MediaConfigBody } from "@opensteer/media";
+import { MediaCodec, type MediaConfigBody, type MediaSubscribeTarget } from "@opensteer/media";
 import type { ViewerSurfaceSnapshot } from "../../media/media-viewer-client.js";
-import type { BrowserPictureSource } from "./browser-picture.js";
+import type { MediaPictureSource } from "./browser-picture.js";
 
-type MockPicture = NonNullable<ReturnType<MockHostClient["mockBrowserPicture"]>>;
+type MockPicture = NonNullable<ReturnType<MockHostClient["mockMediaPicture"]>>;
+type MockPictures = Pick<MockHostClient, "mockMediaPicture" | "subscribeMockMedia"> &
+  Partial<Pick<MockHostClient, "getSnapshot" | "tabViewer">>;
 
 /**
  * The mock Home's pictures, drawn the way the media viewer draws a real Home's: a subscription per
- * canvas, live once its picture is drawn, and stale (its last picture kept) while the mock has
- * none to show.
+ * canvas and media target, live once its picture is drawn, and stale (its last picture kept) while
+ * the mock has none to show. A person's owner view is drawn as its tab's picture, as the Home
+ * associates an owner view with its tab.
  */
-export function mockPictureSource(
-  client: Pick<MockHostClient, "mockBrowserPicture" | "subscribeBrowserWatch">,
-): BrowserPictureSource {
+export function mockPictureSource(client: MockPictures): MediaPictureSource {
   let attachments = 0;
   return {
-    attachCanvas(canvas, { sessionId, surfaceId, onState }) {
+    attachCanvas(canvas, { target, onState }) {
       const key = `mock_${++attachments}`;
+      const drawnTarget = ownerViewTab(client, target);
       let shown: MockPicture | null = null;
       let config: MediaConfigBody | null = null;
       let drawn = 0;
@@ -31,7 +33,7 @@ export function mockPictureSource(
         displayedGeometryRevision: config?.geometryRevision ?? null,
       });
       const update = () => {
-        const picture = client.mockBrowserPicture(sessionId, surfaceId);
+        const picture = client.mockMediaPicture(drawnTarget);
         if (picture === shown) return;
         shown = picture;
         if (!picture) {
@@ -45,7 +47,7 @@ export function mockPictureSource(
           onState(snapshot(true));
         });
       };
-      const stop = client.subscribeBrowserWatch(sessionId, surfaceId, update);
+      const stop = client.subscribeMockMedia(drawnTarget, update);
       onState(snapshot(false));
       update();
       return {
@@ -59,6 +61,22 @@ export function mockPictureSource(
       };
     },
   };
+}
+
+/** The window or phone tab whose own view an owner-view target names, as the Home resolves it. */
+function ownerViewTab(client: MockPictures, target: MediaSubscribeTarget): MediaSubscribeTarget {
+  if (target.kind !== "display" || target.source.kind !== "owner-view") return target;
+  const { viewId, generation } = target.source;
+  for (const tab of client.getSnapshot?.().tabs.rows.values() ?? []) {
+    const viewer = client.tabViewer?.(tab.tabId);
+    if (
+      (viewer?.kind === "window" || viewer?.kind === "phone") &&
+      viewer.view.viewId === viewId &&
+      viewer.view.generation === generation
+    )
+      return { kind: "display", source: { kind: "tab", tabId: tab.tabId } };
+  }
+  return target;
 }
 
 function mockConfig(picture: MockPicture, epoch: number): MediaConfigBody {

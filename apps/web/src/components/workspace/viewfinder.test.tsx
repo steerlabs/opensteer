@@ -12,23 +12,22 @@ import {
 } from "@opensteer/client/host";
 import { RunPlaceStore } from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema } from "@opensteer/protocol";
-import { registerBrowserPictureSource } from "../browser/browser-picture.js";
-import { controlledPictures, scriptedPictures } from "../browser/picture-source.test-support.js";
+import { registerMediaPictureSource } from "../browser/browser-picture.js";
+import {
+  controlledPictures,
+  scriptedPictures,
+  viewerPictures,
+} from "../browser/picture-source.test-support.js";
+import type { MediaSubscribeTarget } from "@opensteer/client/media";
 import { tabFixture, tabStoreFixture } from "@opensteer/client/test-support";
 import { LivePlace } from "./viewfinder.js";
 import { useRunPlacePicture } from "@opensteer/client/react";
 import { RunPlacePictureScope } from "./run-place-picture.js";
 
 function Picture({ client }: { readonly client: HostClient }) {
-  const picture = useRunPlacePicture(client, threadId, runId, true, false);
+  const picture = useRunPlacePicture(client, threadId, runId, true);
   return (
-    <RunPlacePictureScope
-      decoding={null}
-      enabled
-      hostClient={client}
-      picture={picture}
-      threadId={threadId}
-    >
+    <RunPlacePictureScope picture={picture}>
       <LivePlace hostClient={client} threadId={threadId} runId={runId} />
     </RunPlacePictureScope>
   );
@@ -119,7 +118,7 @@ it("keeps the card and its watch lease through Request waits, reconnects and rep
     placeActivity: () => noActivity,
     subscribePlaceActivity: () => () => {},
   } as unknown as HostClient;
-  registerBrowserPictureSource(client, scriptedPictures().source);
+  registerMediaPictureSource(client, scriptedPictures().source);
   const node = document.createElement("div");
   document.body.append(node);
   root = createRoot(node);
@@ -176,10 +175,19 @@ function pageClient(state: "open" | "asleep", watch: BrowserWatchState) {
   } as unknown as HostSnapshot;
   const noActivity: never[] = [];
   const watchListeners = new Set<() => void>();
+  // The real client answers the same viewer until it changes.
+  const viewers = new Map<string, TabViewer>();
   const client = {
     getSnapshot: () => snapshot,
     subscribe: () => () => {},
-    tabViewer: (tabId: string) => ({ kind: "page", sessionId, surfaceId: tabId }),
+    tabViewer: (tabId: string) => {
+      let viewer = viewers.get(tabId);
+      if (!viewer) {
+        viewer = { kind: "page", sessionId, surfaceId: tabId } as TabViewer;
+        viewers.set(tabId, viewer);
+      }
+      return viewer;
+    },
     runPlace: store.get,
     subscribeRunPlace: store.subscribe,
     browserWatchFrames: { subscribe: () => () => {} },
@@ -197,7 +205,7 @@ function pageClient(state: "open" | "asleep", watch: BrowserWatchState) {
     subscribePlaceActivity: () => () => {},
   } as unknown as HostClient;
   const pictures = scriptedPictures();
-  registerBrowserPictureSource(client, pictures.source);
+  registerMediaPictureSource(client, pictures.source);
   return { client, pictures };
 }
 
@@ -274,7 +282,7 @@ it("offers Retry over a failed picture, as the page's view does, and subscribes 
   stubDrawing();
   const { client, pictures } = pageClient("open", { status: "live", admitted: true, error: null });
   const controlled = controlledPictures(pictures.source);
-  registerBrowserPictureSource(client, controlled.source);
+  registerMediaPictureSource(client, controlled.source);
   const frame: BrowserFrameView = {
     header: {
       surfaceId: BrowserSurfaceIdSchema.parse("page-1"),
@@ -316,7 +324,7 @@ it("offers no Retry where subscribing again cannot help", async () => {
   stubDrawing();
   const { client, pictures } = pageClient("open", { status: "live", admitted: true, error: null });
   const controlled = controlledPictures(pictures.source);
-  registerBrowserPictureSource(client, controlled.source);
+  registerMediaPictureSource(client, controlled.source);
   const node = await render(client);
   for (const reason of ["asleep", "auth-expired", "decoder-unsupported"]) {
     await act(async () => controlled.fail(reason));
@@ -325,4 +333,89 @@ it("offers no Retry where subscribing again cannot help", async () => {
   // Where it can help, it is offered.
   await act(async () => controlled.fail("no-picture"));
   expect(node.querySelector(".viewfinder__retry")).not.toBeNull();
+});
+
+/** A Run acting in a window or phone tab, whose picture the test's media viewer speaks for. */
+function displayClient(kind: "window" | "phone") {
+  const tabId = `${kind}-1`;
+  const store = new RunPlaceStore();
+  store.accept(entry("1", tabId, null));
+  const snapshot = {
+    connection: "connected",
+    session: "authenticated",
+    user: { id: "person" },
+    machines: [],
+    tabs: tabStoreFixture([tabFixture({ tabId: TabIdSchema.parse(tabId), kind })]),
+    runQueue: [{ id: runId, threadId, status: "running" }],
+  } as unknown as HostSnapshot;
+  const noActivity: never[] = [];
+  const watch = vi.fn(() => () => {});
+  const client = {
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    tabViewer: () => null,
+    runPlace: store.get,
+    subscribeRunPlace: store.subscribe,
+    browserWatchState: () => ({ status: "unavailable", error: null }),
+    subscribeBrowserWatch: watch,
+    retainBrowserWatch: watch,
+    readBrowserTabStill: async () => ({
+      still: { image: "data:image/jpeg;base64,BBBB", width: 400, height: 300, revision: "r1" },
+    }),
+    placeActivity: () => noActivity,
+    subscribePlaceActivity: () => () => {},
+  } as unknown as HostClient;
+  const pictures = viewerPictures();
+  registerMediaPictureSource(client, pictures.source);
+  const target: MediaSubscribeTarget = { kind: "display", source: { kind: "tab", tabId } };
+  return { client, pictures, target, watch };
+}
+
+it.each(["window", "phone"] as const)(
+  "shows a %s place by its tab's media target: its still until drawn, then the live picture",
+  async (kind) => {
+    const { client, pictures, target, watch } = displayClient(kind);
+    const node = await render(client);
+    // One path: the place's own tab target, watched, and no page Watch or display socket.
+    expect(pictures.attached().map(({ target, mode }) => ({ target, mode }))).toEqual([
+      { target, mode: "watch" },
+    ]);
+    expect(watch).not.toHaveBeenCalled();
+    expect(node.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,BBBB");
+    expect(node.querySelector("canvas")?.classList.contains("place-canvas--hidden")).toBe(true);
+    expect(node.querySelector(".viewfinder--still")).not.toBeNull();
+    expect(node.querySelector(".viewfinder__glyph")).toBeNull();
+
+    await act(async () => pictures.draw({ width: 1440, height: 900, geometryRevision: 3 }));
+    expect(node.querySelector("img")).toBeNull();
+    expect(node.querySelector("canvas")?.classList.contains("place-canvas--hidden")).toBe(false);
+    expect(node.querySelector(".viewfinder--still")).toBeNull();
+    expect(node.querySelector(".place-picture__words")).toBeNull();
+  },
+);
+
+it("says a sleeping window or phone place is not live, over its still", async () => {
+  const { client, pictures } = displayClient("phone");
+  const node = await render(client);
+  // Until phones come to the media plane, the Home answers a phone tab with asleep.
+  await act(async () => pictures.state({ phase: "failed", stale: true, reason: "asleep" }));
+  expect(node.querySelector(".place-picture__words")?.textContent).toBe("Not live right now");
+  expect(node.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,BBBB");
+  expect(node.querySelector(".viewfinder--still")).not.toBeNull();
+  expect(node.querySelector(".viewfinder__retry")).toBeNull();
+});
+
+it("takes a protected window's picture and still off screen and says why, with no Retry", async () => {
+  const { client, pictures } = displayClient("window");
+  const node = await render(client);
+  await act(async () => pictures.draw({ width: 1440, height: 900, geometryRevision: 3 }));
+  await act(async () => pictures.state({ phase: "protected", stale: true, reason: "minimized" }));
+  expect(node.querySelector(".place-picture__words")?.textContent).toBe(
+    "Notes is minimized on Mac mini.",
+  );
+  expect(node.querySelector("img")).toBeNull();
+  expect(node.querySelector("canvas")?.classList.contains("place-canvas--hidden")).toBe(true);
+  expect(node.querySelector(".viewfinder__retry")).toBeNull();
+  // Nothing is counted: the frame names the kind of place.
+  expect(node.querySelector(".viewfinder__glyph")).not.toBeNull();
 });

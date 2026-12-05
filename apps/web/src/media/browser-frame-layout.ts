@@ -6,6 +6,30 @@ import {
 } from "@opensteer/shared/browserPresentation";
 import type { ViewerSurfaceSnapshot } from "./media-viewer-client.js";
 
+/** The picture a media canvas drew: its CONFIG's capture size and geometry revision. */
+export interface DrawnMediaPicture {
+  readonly width: number;
+  readonly height: number;
+  readonly geometryRevision: number;
+}
+
+/**
+ * The geometry of the frame on a media canvas, for any target, as its CONFIG says; null while it
+ * shows no frame (nothing, or only a poster). Input is mapped onto this picture's size and names
+ * it by its revision: a browser's `BrowserFrameView`, a Mac window's display `geometry`.
+ */
+export function drawnMediaPicture(
+  snapshot: ViewerSurfaceSnapshot | null,
+): DrawnMediaPicture | null {
+  const config = snapshot?.config;
+  if (snapshot?.picture !== "frame" || !config) return null;
+  return {
+    width: config.captureWidth,
+    height: config.captureHeight,
+    geometryRevision: snapshot.displayedGeometryRevision ?? config.geometryRevision,
+  };
+}
+
 /**
  * Builds the `BrowserFrameView` carrying the exact viewport, raster, and
  * geometry revision of the picture currently painted by the Media Viewer Worker. Used by pointer mapping, IME caret, context menus, autofill
@@ -15,9 +39,10 @@ export function mediaSnapshotToFrameView(
   surfaceId: BrowserSurfaceId,
   snapshot: ViewerSurfaceSnapshot | null,
 ): BrowserFrameView | null {
+  const drawn = drawnMediaPicture(snapshot);
   const config = snapshot?.config;
-  if (snapshot?.picture !== "frame" || !config) return null;
-  const geometryRevision = snapshot.displayedGeometryRevision ?? config.geometryRevision;
+  if (!drawn || !config) return null;
+  const { geometryRevision } = drawn;
   const captureWidth = config.crop?.width ?? config.viewportWidth;
   const captureHeight = config.crop?.height ?? config.viewportHeight;
   return {

@@ -117,7 +117,7 @@ import { ConversationHeader } from "./workspace/conversation-header.js";
 import { useBarYield } from "./workspace/bar-yield.js";
 import { destinationPlaceKey } from "./workspace/navigation.js";
 import { meteredConnection, RunPage, useRoom, useTypingHere } from "./workspace/run-page.js";
-import { RunPlacePictureScope, useDisplayDecoding } from "./workspace/run-place-picture.js";
+import { RunPlacePictureScope } from "./workspace/run-place-picture.js";
 import { LivePlace, useRunPlaceView } from "./workspace/viewfinder.js";
 import { useWorkspace } from "./workspace/workspace-context.js";
 import { TaskMark, TaskState, taskStateWords } from "./workspace/task-mark.js";
@@ -1307,10 +1307,6 @@ const ThreadView = memo(function ThreadView({
   const pageVisible = usePageVisible();
   const room = useRoom(threadRef, pageHere && runPlace !== null);
   const typing = useTypingHere(threadRef, keyboardInset);
-  // The owner opens a Mac app's or phone's stream only once a decoder here can draw it.
-  const decoding = useDisplayDecoding(
-    runPlace !== null && (runPlace.kind === "window" || runPlace.kind === "phone"),
-  );
   // Some form of the place is drawn: the page or its row here, or the head's
   // picture, which yields to the row where the bar has no room for it.
   const pictureShown = (!work || phone || workspaceDock.open) && !placeInMiddle;
@@ -1319,7 +1315,6 @@ const ThreadView = memo(function ThreadView({
     threadId: thread.id,
     runId,
     paneVisible: pictureShown,
-    displayCapable: decoding !== null,
     // Only where a page can stand is its opening something the person sees.
     visible: pageHere && pageVisible,
     typing,
@@ -1453,13 +1448,7 @@ const ThreadView = memo(function ThreadView({
 
   return (
     <PersonalReferences client={hostClient} threadId={thread.id}>
-      <RunPlacePictureScope
-        decoding={decoding}
-        enabled={pictureShown}
-        hostClient={hostClient}
-        picture={runPage.picture}
-        threadId={thread.id}
-      >
+      <RunPlacePictureScope picture={runPage.picture}>
         <AgentEngine value={engine}>
           <AgentsLive value={live}>
             <div

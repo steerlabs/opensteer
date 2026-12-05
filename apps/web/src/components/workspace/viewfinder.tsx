@@ -1,4 +1,4 @@
-import { browserPictureStatus, useBrowserPictureSource } from "../browser/browser-picture.js";
+import { viewerPictureStatus, useMediaPictureSource } from "../browser/browser-picture.js";
 import { MediaStreamCanvas } from "../../media/media-stream-canvas.js";
 import { sameBrowserFrameGeometry } from "../browser/browser-viewport.js";
 import type { ViewerSurfaceSnapshot } from "../../media/media-viewer-client.js";
@@ -7,21 +7,24 @@ import { BrowserCropCue } from "../browser/browser-crop-cue.js";
 import { browserFrameContentRect } from "@opensteer/shared/browserPresentation";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  browserPictureRetry,
+  displayPictureWords,
+  mediaPictureRetry,
+  mediaPictureView,
   pageSiteLabel,
   placeActivityPoint,
   reportRunPlacePicture,
   type BrowserFrameView,
   type HostClient,
 } from "@opensteer/client/host";
+import { mediaTargetKey, type MediaSubscribeTarget } from "@opensteer/client/media";
 import { useRunPlaceView, useTab, useTabStill, type RunPlaceView } from "@opensteer/client/react";
 export { useRunPlaceView, type RunPlaceView } from "@opensteer/client/react";
-import { BrowserSurfaceIdSchema } from "@opensteer/core";
+import { drawnMediaPicture } from "../../media/browser-frame-layout.js";
 import { useMediaQuery } from "../../ui-utils.js";
 import { Icon } from "../icon.js";
 import { AgentCursors } from "./agent-cursors.js";
 import { destinationPlaceKey } from "./navigation.js";
-import { RunPlaceCanvas, useRunPlacePictures } from "./run-place-picture.js";
+import { useRunPlacePictures } from "./run-place-picture.js";
 import { useWorkspace } from "./workspace-context.js";
 
 /**
@@ -175,11 +178,12 @@ export function usePlacePicture(place: RunPlaceView | null) {
 }
 
 /**
- * A Run place's picture, filling the frame it is put in: the tab's frames
- * from the watch store, or the Mac app's or phone's from the conversation's
- * one decoder. It holds no watch of its own. It says whether it has pixels
- * on screen, which a newly drawn form lacks until its first picture arrives,
- * and whether a tab's picture failed where Retry (a new `attempt`) can help.
+ * A Run place's picture, filling the frame it is put in, for every kind of place by one path: the
+ * place's media target (`RunPlaceView.target`) drawn by the media viewer — a page's browser
+ * target, a window's or phone's tab — with the Home's still of the tab standing in until a live
+ * picture is drawn. It holds no watch of its own. It says whether it has pixels on screen, which
+ * a newly drawn form lacks until its first picture arrives, and whether its picture failed where
+ * Retry (a new `attempt`) can help; and it tells the conversation what it drew.
  */
 export function PlacePicture({
   attempt = 0,
@@ -191,7 +195,7 @@ export function PlacePicture({
   threadId,
   usable,
 }: {
-  /** Bumped by Retry: a tab's picture subscribes again. */
+  /** Bumped by Retry: the picture subscribes again. */
   readonly attempt?: number;
   readonly enabled: boolean;
   readonly hostClient: HostClient;
@@ -199,34 +203,26 @@ export function PlacePicture({
   readonly onPainted: (painted: boolean) => void;
   readonly place: RunPlaceView;
   readonly threadId: string;
+  /** The conversation still counts this place's pixels; when it stops, they leave the screen. */
   readonly usable: boolean;
 }) {
-  const { destination } = place;
-  if (place.kind === "page")
-    return destination && place.pageSession ? (
-      <BrowserFinder
-        key={`${place.pageSession}:${destination.tabId}`}
-        attempt={attempt}
-        enabled={enabled}
-        hostClient={hostClient}
-        onFailed={onFailed}
-        onPainted={onPainted}
-        placeKey={place.placeKey}
-        sessionId={place.pageSession}
-        tabId={destination.tabId}
-        threadId={threadId}
-        usable={usable}
-      />
-    ) : null;
+  const { target } = place;
+  if (place.kind === "app") return null;
+  // A page shows nothing until this device's view of it is bound: its still is the bound tab's.
+  if (place.kind === "page" && (!place.destination || !place.pageSession)) return null;
   return (
-    <span className="viewfinder__native">
-      <RunPlaceCanvas
-        enabled={enabled}
-        mac={place.kind === "window"}
-        onPainted={onPainted}
-        usable={usable}
-      />
-    </span>
+    <PlaceFinder
+      key={target ? mediaTargetKey(target) : "none"}
+      attempt={attempt}
+      enabled={enabled}
+      hostClient={hostClient}
+      onFailed={onFailed}
+      onPainted={onPainted}
+      place={place}
+      target={target}
+      threadId={threadId}
+      usable={usable}
+    />
   );
 }
 
@@ -236,21 +232,21 @@ function useViewfinderContext() {
 }
 
 /**
- * The tab's live picture, fitted to the frame's width and panned so the
- * task's pointer stays in the middle third. Panning is eased, clamped to the
- * picture's real overflow, and still under reduced motion. Until the media
- * viewer draws the tab (or while it sleeps), the Home's still of it stands in,
- * counted as a picture from before. It tells the conversation what it drew.
+ * A place's live picture. A page's is fitted to the frame's width and panned so the task's
+ * pointer stays in the middle third (eased, clamped to the picture's real overflow, still under
+ * reduced motion), with the agents' cursors. A window's or phone's is drawn whole, and says why
+ * it shows no live picture when it sleeps, its picture is withheld or failed. Until the media
+ * viewer draws the target (or while it sleeps), the Home's still of the tab stands in, counted as
+ * a picture from before; a withheld picture shows nothing.
  */
-function BrowserFinder({
+function PlaceFinder({
   attempt,
   enabled,
   hostClient,
   onFailed,
   onPainted,
-  placeKey,
-  sessionId,
-  tabId,
+  place,
+  target,
   threadId,
   usable,
 }: {
@@ -259,24 +255,23 @@ function BrowserFinder({
   readonly hostClient: HostClient;
   readonly onFailed: ((failed: boolean) => void) | undefined;
   readonly onPainted: (painted: boolean) => void;
-  readonly placeKey: string;
-  readonly sessionId: string;
-  readonly tabId: string;
+  readonly place: RunPlaceView;
+  readonly target: MediaSubscribeTarget | null;
   readonly threadId: string;
-  /** The conversation still counts this tab's pixels; when it stops, they leave the screen. */
   readonly usable: boolean;
 }) {
-  const surfaceId = BrowserSurfaceIdSchema.safeParse(tabId).data ?? null;
-  const tab = useTab(hostClient, tabId);
-  const awake = tab?.kind === "page" && tab.state === "open";
-  const source = useBrowserPictureSource(hostClient);
+  const placeKey = place.placeKey;
+  const page = target?.kind === "browser" ? target : null;
+  const tab = useTab(hostClient, placeKey);
+  const awake = tab?.state === "open";
+  const source = useMediaPictureSource(hostClient);
   const still = useTabStill(
     hostClient,
-    tab?.kind === "page" ? tabId : null,
+    tab && tab.kind !== "app" ? placeKey : null,
     tab ? `${tab.updatedAt}|${tab.state}` : "",
   );
+  const [snapshot, setSnapshot] = useState<ViewerSurfaceSnapshot | null>(null);
   const [frame, setFrame] = useState<BrowserFrameView | null>(null);
-  const [live, setLive] = useState(false);
   // The attempt whose picture failed where subscribing again can help, by the same rule as the
   // page's view. A failure belongs to its attempt: Retry's new one has not failed.
   const [failedAttempt, setFailedAttempt] = useState<number | null>(null);
@@ -284,14 +279,20 @@ function BrowserFinder({
   attemptRef.current = attempt;
   const frameRef = useRef<HTMLSpanElement | null>(null);
   const imageRef = useRef<HTMLSpanElement | null>(null);
-  const drawing = source !== null && surfaceId !== null && enabled && awake;
+  // A sleeping page is never woken here; a window or phone tab is asked for, and the Home says
+  // whether it sleeps.
+  const drawing = source !== null && target !== null && enabled && (page === null || awake);
   useLayoutEffect(() => {
     if (drawing) return;
+    setSnapshot(null);
     setFrame(null);
-    setLive(false);
     setFailedAttempt(null);
   }, [drawing]);
-  const painted = frame !== null || still !== null;
+  const status = viewerPictureStatus(snapshot);
+  const view = mediaPictureView(status);
+  const withheld = view.protectedReason !== null;
+  const drawn = withheld ? null : drawnMediaPicture(snapshot);
+  const painted = !withheld && (drawn !== null || still !== null);
   useLayoutEffect(() => onPainted(painted), [onPainted, painted]);
   const retryable = drawing && failedAttempt === attempt;
   useEffect(() => {
@@ -302,29 +303,29 @@ function BrowserFinder({
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
   const handlePicture = useCallback(
-    (snapshot: ViewerSurfaceSnapshot, next: BrowserFrameView | null) => {
-      const status = browserPictureStatus(snapshot);
-      setLive(status?.state === "live");
-      setFailedAttempt(browserPictureRetry(status) ? attemptRef.current : null);
-      setFrame((previous) => (sameBrowserFrameGeometry(previous, next) ? previous : next));
+    (next: ViewerSurfaceSnapshot, nextFrame: BrowserFrameView | null) => {
+      setSnapshot(next);
+      setFailedAttempt(mediaPictureRetry(viewerPictureStatus(next)) ? attemptRef.current : null);
+      setFrame((previous) =>
+        sameBrowserFrameGeometry(previous, nextFrame) ? previous : nextFrame,
+      );
     },
     [],
   );
 
   // Only a form on screen says what is drawn: one put away would contradict the form shown.
+  const stale = drawn === null || status?.state !== "live";
+  const width = drawn?.width ?? (withheld ? undefined : still?.width);
+  const height = drawn?.height ?? (withheld ? undefined : still?.height);
   useEffect(() => {
     if (!enabled) return;
-    const width = frame?.header.rasterWidth ?? still?.width;
-    const height = frame?.header.rasterHeight ?? still?.height;
     reportRunPlacePicture(
       hostClient,
       threadId,
       placeKey,
-      width && height
-        ? { kind: "drawn", width, height, stale: frame === null || !live }
-        : { kind: "cleared" },
+      width && height ? { kind: "drawn", width, height, stale } : { kind: "cleared" },
     );
-  }, [enabled, frame, hostClient, live, placeKey, still, threadId]);
+  }, [enabled, height, hostClient, placeKey, stale, threadId, width]);
 
   // Framing follows this task's pointer, imperatively: motion is not a render.
   useEffect(() => {
@@ -369,6 +370,57 @@ function BrowserFinder({
     };
   }, [frame, hostClient, placeKey, threadId]);
 
+  const canvas =
+    drawing && target ? (
+      <MediaStreamCanvas
+        key={attempt}
+        allowUpscale
+        className={
+          page
+            ? frame
+              ? ""
+              : "viewfinder__canvas--empty"
+            : drawn && usable
+              ? "place-canvas"
+              : "place-canvas place-canvas--hidden"
+        }
+        mediaViewer={source}
+        mode="watch"
+        onState={handlePicture}
+        target={target}
+      />
+    ) : null;
+
+  if (!page) {
+    const names = {
+      target: tab?.kind === "phone" ? tab.computer.name : (tab?.appName ?? place.title),
+      machine: tab?.computer.name ?? place.title,
+      phone: place.kind === "phone",
+    };
+    const words = view.asleep
+      ? "Not live right now"
+      : drawing
+        ? displayPictureWords(status, names)
+        : null;
+    // The words stay whatever the conversation counts: a withheld picture says why it is gone.
+    return (
+      <span className="viewfinder__native">
+        {!drawn && still && !withheld ? (
+          <img
+            alt=""
+            className={usable ? "place-canvas" : "place-canvas place-picture--gone"}
+            src={still.uri}
+          />
+        ) : null}
+        {canvas}
+        {words ? (
+          <span className="place-picture__words" role="status">
+            {words}
+          </span>
+        ) : null}
+      </span>
+    );
+  }
   return (
     <span
       className={usable ? "viewfinder__picture" : "viewfinder__picture place-picture--gone"}
@@ -389,26 +441,15 @@ function BrowserFinder({
             style={{ position: "absolute", top: 0, left: 0, width: "100%", display: "block" }}
           />
         ) : null}
-        {drawing ? (
-          <MediaStreamCanvas
-            key={attempt}
-            allowUpscale
-            className={frame ? "" : "viewfinder__canvas--empty"}
-            mediaViewer={source}
-            mode="watch"
-            onState={handlePicture}
-            sessionId={sessionId}
-            surfaceId={surfaceId}
-          />
-        ) : null}
+        {canvas}
         <BrowserCropCue />
         {frame ? (
           <AgentCursors
             hostClient={hostClient}
             picture={frame}
             placeKey={placeKey}
-            sessionId={sessionId}
-            tabId={tabId}
+            sessionId={page.sessionId}
+            tabId={placeKey}
             variant="viewfinder"
           />
         ) : null}

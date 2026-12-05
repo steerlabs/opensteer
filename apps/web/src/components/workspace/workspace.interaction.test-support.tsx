@@ -18,10 +18,7 @@ import {
   type PlaceItem,
 } from "@opensteer/client/host";
 import { initializeBrowserMessageOutbox } from "../../host/message-outbox.js";
-import {
-  registerBrowserPictureSource,
-  type BrowserPictureSource,
-} from "../browser/browser-picture.js";
+import { registerMediaPictureSource, type MediaPictureSource } from "../browser/browser-picture.js";
 import { mockPictureSource } from "../browser/mock-picture-source.js";
 
 import { AppShell } from "../app-shell.js";
@@ -152,7 +149,7 @@ async function mount(
     /** The Host the last mount drew, as a page reload finds it. */
     sameHost?: boolean;
     /** What draws browser pictures; by default the mock Home's, as the app's mock mode does. */
-    pictures?: (mock: MockHostClient) => BrowserPictureSource;
+    pictures?: (mock: MockHostClient) => MediaPictureSource;
     shell?: Partial<
       Pick<
         Parameters<typeof AppShell>[0],
@@ -180,7 +177,7 @@ async function mount(
     remove: async (key) => void messageRecords.delete(key),
   });
   // As the app does in mock mode: the mock Home's pictures take the media viewer's path.
-  registerBrowserPictureSource(
+  registerMediaPictureSource(
     sessionClient ?? client,
     options.pictures?.(client) ?? mockPictureSource(client),
   );
