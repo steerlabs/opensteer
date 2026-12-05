@@ -17,9 +17,7 @@ import {
 /**
  * The Host's MCP client transport for a server one computer runs: the
  * session is carried over that computer's `integrations` stream, and the
- * computer starts the server — or reaches it on its own loopback — only as
- * its owner approved through the Host. Everything above this is the same MCP client
- * every other server gets.
+ * computer starts the server or reaches it on its own loopback after Host admission.
  */
 export class ComputerMcpTransport implements Transport {
   onclose?: () => void;
@@ -34,6 +32,7 @@ export class ComputerMcpTransport implements Transport {
   >;
   readonly #target: {
     readonly authorize: () => Promise<void>;
+    readonly beforeHandoff?: (() => Promise<void>) | undefined;
     readonly deviceId: DeviceId;
     readonly launch: LocalMcpLaunch;
     readonly runnerId: RunnerId;
@@ -54,6 +53,7 @@ export class ComputerMcpTransport implements Transport {
     >,
     target: {
       readonly authorize: () => Promise<void>;
+      readonly beforeHandoff?: (() => Promise<void>) | undefined;
       readonly deviceId: DeviceId;
       readonly launch: LocalMcpLaunch;
       readonly runnerId: RunnerId;
@@ -78,6 +78,7 @@ export class ComputerMcpTransport implements Transport {
           runnerId: this.#target.runnerId,
           secrets: this.#target.secrets,
           serverId: this.#target.serverId,
+          beforeHandoff: this.#target.beforeHandoff,
           onclose: (error) => {
             if (this.#closed) return;
             this.#closed = true;

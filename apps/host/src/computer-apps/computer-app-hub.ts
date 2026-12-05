@@ -1802,8 +1802,9 @@ export class ComputerAppHub {
    * `signal` while it opens ends it there, and on the computer.
    */
   async openMcpSession(input: {
-    /** The launch as approved, which its package is fetched for. */
+    /** The installed launch, which its package is fetched for. */
     readonly launch: LocalMcpLaunch;
+    readonly beforeHandoff?: (() => Promise<void>) | undefined;
     readonly onclose: (error: ComputerMcpSessionError | null) => void;
     readonly onmessage: (message: unknown) => void;
     readonly runnerId: RunnerId;
@@ -1823,6 +1824,12 @@ export class ComputerAppHub {
     );
     if (incompatibility) throw new ComputerMcpSessionError("failed", incompatibility);
     if (input.signal.aborted) throw abandonedMcpSession();
+    if (input.beforeHandoff) {
+      await input.beforeHandoff();
+      if (input.signal.aborted) throw abandonedMcpSession();
+      if (this.#byRunner.get(input.runnerId) !== entry)
+        throw new ComputerMcpSessionError("offline", "That computer's connection changed.");
+    }
     const sessionId = randomUUID();
     const session: McpSessionEntry = {
       serverId: input.serverId,

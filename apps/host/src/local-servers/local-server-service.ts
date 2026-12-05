@@ -605,7 +605,7 @@ export class LocalServerService {
 
   /**
    * Refuses to open a server on a computer unless it is still installed there,
-   * launched exactly so, and approved so.
+   * still requested with the same launch.
    */
   async #assertServerCurrent(
     serverId: IntegrationServerId,
@@ -675,8 +675,8 @@ export class LocalServerService {
           },
           deviceId,
         );
-        await beforeOpen?.();
       },
+      beforeHandoff: beforeOpen,
       deviceId,
       launch: transport.launch,
       runnerId: transport.runnerId,
