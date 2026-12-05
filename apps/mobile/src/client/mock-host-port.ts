@@ -1,6 +1,5 @@
 import type { DeploymentConnection } from "@opensteer/client/connections";
 import type { HostClient } from "@opensteer/client/host";
-import type { MediaSubscribeTarget } from "@opensteer/media";
 import {
   mockConnectedAgents,
   type MockConnectedAgentScene,
@@ -15,68 +14,11 @@ import { mockSignedOutDeploymentId } from "./mock-mode.js";
 
 /** The mock Home draws pages and windows through the same surface as a real Home. */
 function withMockMedia<Client extends object>(client: Client, host: MockHostClient): Client {
-  const byPicture = new WeakMap<
-    NonNullable<ReturnType<MockHostClient["mockMediaPicture"]>>,
-    NonNullable<ReturnType<MockHostClient["mockMediaPicture"]>>
-  >();
   registerMobileMockMedia(client, {
-    read: (target) => {
-      if (target.kind === "browser") return host.mockMediaPicture(target);
-      const tabId = mockWindowTab(host, target.source);
-      if (tabId === null) return null;
-      const picture = host.mockMediaPicture({ kind: "display", source: { kind: "tab", tabId } });
-      // The mock Mac's control socket uses one capture generation.
-      if (!picture || target.source.kind === "tab") return picture;
-      let controlPicture = byPicture.get(picture);
-      if (!controlPicture) {
-        controlPicture = { ...picture, geometry: { ...picture.geometry, geometryRevision: 1 } };
-        byPicture.set(picture, controlPicture);
-      }
-      return controlPicture;
-    },
-    subscribe: (target, listener) =>
-      target.kind === "browser" || target.source.kind === "tab"
-        ? host.subscribeMockMedia(target, listener)
-        : host.subscribe(listener),
+    read: (target) => host.mockMediaPicture(target),
+    subscribe: (target, listener) => host.subscribeMockMedia(target, listener),
   });
   return client;
-}
-
-function mockWindowTab(
-  host: MockHostClient,
-  source: Extract<MediaSubscribeTarget, { kind: "display" }>["source"],
-): string | null {
-  const { machines, tabs } = host.getSnapshot();
-  if (source.kind === "tab") return tabs.get(source.tabId)?.kind === "window" ? source.tabId : null;
-  if (source.kind === "owner-view") {
-    for (const tab of tabs.rows.values()) {
-      if (tab.kind !== "window") continue;
-      const viewer = host.tabViewer(tab.tabId);
-      if (
-        viewer?.kind === "window" &&
-        viewer.view.viewId === source.viewId &&
-        viewer.view.generation === source.generation
-      )
-        return tab.tabId;
-    }
-    return null;
-  }
-  if (!source.appKey) return null;
-  for (const machine of machines) {
-    const session = machine.computerUse?.sessions.find(
-      ({ sessionId }) => sessionId === source.sessionId,
-    );
-    if (!session) continue;
-    const place = host.runPlace(session.runId);
-    const tab = place && tabs.get(place.data.tabId);
-    if (
-      tab?.kind === "window" &&
-      tab.computer.computerId === machine.id &&
-      tab.bundleId?.toLowerCase() === source.appKey
-    )
-      return tab.tabId;
-  }
-  return null;
 }
 
 /**

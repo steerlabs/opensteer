@@ -4900,14 +4900,28 @@ export class MockHostClient implements HostClient {
     this.#places.candidate(sessionId, tabId);
   /**
    * For the app's mock mode: what the mock media link draws for a media target — a watched page,
-   * or a window or phone tab named by its tab. The app draws it through the same media viewer
-   * interface a real Home's pictures take. A task's or owner view's picture is its display
-   * socket's (`connectComputerDisplay`).
+   * or a window or phone tab — resolving each display source to one window as the Home does: a
+   * tab by itself, an owner view (Take over) by the window tab viewed under it, and a task's
+   * window (Watch) by the window tab its Run's place names on that computer for that app. A task
+   * session without an app is a whole display or a phone, drawn by its display socket
+   * (`connectComputerDisplay`). The app draws it through the same media viewer interface a real
+   * Home's pictures take.
    */
   readonly mockMediaPicture = (target: MediaSubscribeTarget): MockPagePicture | null => {
     if (target.kind === "browser") return this.#places.picture(target.sessionId, target.surfaceId);
-    if (target.source.kind !== "tab") return null;
-    return this.#places.displayPicture(this.getSnapshot().tabs.get(target.source.tabId as TabId));
+    if (target.source.kind === "tab")
+      return this.#places.displayPicture(this.getSnapshot().tabs.get(target.source.tabId as TabId));
+    const tabId = this.#mockWindowTab(target.source);
+    if (tabId === null) return null;
+    const picture = this.#places.displayPicture(this.getSnapshot().tabs.get(tabId));
+    if (!picture) return null;
+    // The mock control socket for a task's or owner view's window uses one capture generation.
+    let controlPicture = this.#controlPictures.get(picture);
+    if (!controlPicture) {
+      controlPicture = { ...picture, geometry: { ...picture.geometry, geometryRevision: 1 } };
+      this.#controlPictures.set(picture, controlPicture);
+    }
+    return controlPicture;
   };
   /** Says when `mockMediaPicture(target)` may have changed. */
   readonly subscribeMockMedia = (
@@ -4916,9 +4930,52 @@ export class MockHostClient implements HostClient {
   ): (() => void) => {
     if (target.kind === "browser")
       return this.subscribeBrowserWatch(target.sessionId, target.surfaceId, listener);
-    if (target.source.kind !== "tab") return () => undefined;
-    return this.getSnapshot().tabs.subscribeTab(target.source.tabId, listener);
+    if (target.source.kind === "tab")
+      return this.getSnapshot().tabs.subscribeTab(target.source.tabId, listener);
+    // Which window an owner view or task names can change with the snapshot, and its picture
+    // with that window's row.
+    const stops = [this.subscribe(listener), this.getSnapshot().tabs.subscribe(listener)];
+    return () => {
+      for (const stop of stops) stop();
+    };
   };
+  /** One picture per underlying picture, so readers comparing by identity see no change. */
+  readonly #controlPictures = new WeakMap<MockPagePicture, MockPagePicture>();
+  /** The window tab an owner view's or task's display source names, as the Home resolves it. */
+  #mockWindowTab(
+    source: Exclude<Extract<MediaSubscribeTarget, { kind: "display" }>["source"], { kind: "tab" }>,
+  ): TabId | null {
+    const { machines, tabs } = this.getSnapshot();
+    if (source.kind === "owner-view") {
+      for (const tab of tabs.rows.values()) {
+        if (tab.kind !== "window") continue;
+        const viewer = this.tabViewer(tab.tabId);
+        if (
+          viewer?.kind === "window" &&
+          viewer.view.viewId === source.viewId &&
+          viewer.view.generation === source.generation
+        )
+          return tab.tabId;
+      }
+      return null;
+    }
+    if (!source.appKey) return null;
+    for (const machine of machines) {
+      const session = machine.computerUse?.sessions.find(
+        ({ sessionId }) => sessionId === source.sessionId,
+      );
+      if (!session) continue;
+      const place = this.runPlace(session.runId);
+      const tab = place && tabs.get(place.data.tabId);
+      if (
+        tab?.kind === "window" &&
+        tab.computer.computerId === machine.id &&
+        tab.bundleId?.toLowerCase() === source.appKey
+      )
+        return tab.tabId;
+    }
+    return null;
+  }
   readonly browserWatchState = (sessionId: string, surfaceId: string) =>
     this.#places.watchState(sessionId, surfaceId);
   readonly #viewerStatuses = new Map<string, ReturnType<MockHostClient["browserWatchState"]>>();

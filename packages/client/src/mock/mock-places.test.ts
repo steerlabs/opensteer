@@ -1,4 +1,4 @@
-import { BrowserSurfaceIdSchema, type TabId } from "@opensteer/core";
+import { BrowserSurfaceIdSchema, DeviceIdSchema, type TabId } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import { MockHostClient } from "./mock-host-client.js";
 import { layoutTabIds } from "../host/tab-store.js";
@@ -275,7 +275,7 @@ it("draws a window or phone tab by its tab source while it is open, and serves i
       expect((await client.readBrowserTabStill(tab.tabId)).still).not.toBeNull();
       stop();
     }
-    // A task's Watch and a Take over keep their display sockets in the mock.
+    // A task session with no app is a whole display or a phone, drawn by its display socket.
     expect(
       client.mockMediaPicture({
         kind: "display",
@@ -284,6 +284,110 @@ it("draws a window or phone tab by its tab source while it is open, and serves i
     ).toBeNull();
     const app = [...tabs.rows.values()].find((row) => row.kind === "app")!;
     expect((await client.readBrowserTabStill(app.tabId)).still).toBeNull();
+  } finally {
+    client.dispose();
+  }
+});
+
+// Failure mode: a task's Watch of a Mac window or a Take over draws nothing in mock mode, or its
+// picture's capture generation moves past the mock control socket's one, so input is gated off.
+it("draws a task's window and an owner view as the Home resolves them to a window tab", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  try {
+    const { machines, tabs } = client.getSnapshot();
+    const tab = [...tabs.rows.values()].find(
+      (row) => row.kind === "window" && row.state === "open",
+    )!;
+    if (tab.kind !== "window") throw new Error("Expected a window tab");
+    const machine = machines.find(({ id }) => id === tab.computer.computerId)!;
+    const appKey = tab.bundleId!.toLowerCase();
+    const session = machine.computerUse!.sessions.find(({ windows }) =>
+      windows?.some((window) => window.appKey === appKey),
+    )!;
+    const tabTarget = { kind: "display", source: { kind: "tab", tabId: tab.tabId } } as const;
+    const watch = {
+      kind: "display",
+      source: { kind: "task-session", sessionId: session.sessionId, appKey },
+    } as const;
+    // Until the session's Run is in that window, its Watch names no window.
+    expect(client.mockMediaPicture(watch)).toBeNull();
+    const changed = vi.fn();
+    const stop = client.subscribeMockMedia(watch, changed);
+    client.enterPlace(session.runId, session.threadId, {
+      place: { kind: "app", machineId: DeviceIdSchema.parse(machine.id), appKey },
+      title: tab.title,
+      site: null,
+    });
+    expect(client.runPlace(session.runId)?.data.tabId).toBe(tab.tabId);
+    expect(changed).toHaveBeenCalled();
+    const picture = client.mockMediaPicture(watch);
+    expect(picture?.image).toBe(client.mockMediaPicture(tabTarget)?.image);
+    expect(picture?.geometry).toMatchObject({ rasterWidth: 960, geometryRevision: 1 });
+    expect(client.mockMediaPicture(watch)).toBe(picture);
+    // Another app on that computer, or the session without an app, is not this window.
+    expect(
+      client.mockMediaPicture({
+        kind: "display",
+        source: { kind: "task-session", sessionId: session.sessionId, appKey: "com.example.other" },
+      }),
+    ).toBeNull();
+    expect(
+      client.mockMediaPicture({
+        kind: "display",
+        source: { kind: "task-session", sessionId: session.sessionId },
+      }),
+    ).toBeNull();
+
+    // A new picture of the window moves its tab's revision, never the control generation.
+    changed.mockClear();
+    tabs.replaceRows(
+      [...tabs.rows.values()].map((row) =>
+        row.tabId === tab.tabId ? { ...row, title: "Launch brief" } : row,
+      ),
+      true,
+    );
+    expect(changed).toHaveBeenCalled();
+    expect(client.mockMediaPicture(tabTarget)?.geometry.geometryRevision).toBeGreaterThan(1);
+    const renamed = client.mockMediaPicture(watch);
+    expect(renamed).not.toBe(picture);
+    expect(renamed?.image).toBe(client.mockMediaPicture(tabTarget)?.image);
+    expect(renamed?.geometry.geometryRevision).toBe(1);
+    expect(client.mockMediaPicture(watch)).toBe(renamed);
+    // Asleep, the window has no live picture; awake again, it is the same picture as before.
+    const setState = (state: "open" | "asleep") =>
+      tabs.replaceRows(
+        [...tabs.rows.values()].map((row) => (row.tabId === tab.tabId ? { ...row, state } : row)),
+        true,
+      );
+    changed.mockClear();
+    setState("asleep");
+    expect(changed).toHaveBeenCalled();
+    expect(client.mockMediaPicture(watch)).toBeNull();
+    setState("open");
+    expect(client.mockMediaPicture(watch)).toBe(renamed);
+    stop();
+    changed.mockClear();
+    tabs.replaceRows([...tabs.rows.values()], true);
+    expect(changed).not.toHaveBeenCalled();
+
+    // Take over: the owner view names the window tab viewed under it, at its generation only.
+    const viewer = await client.activateTab(tab.tabId);
+    if (viewer.kind !== "window") throw new Error("Expected a window view");
+    const { viewId, generation } = viewer.view;
+    const ownerView = {
+      kind: "display",
+      source: { kind: "owner-view", viewId, generation },
+    } as const;
+    const owned = client.mockMediaPicture(ownerView);
+    expect(owned).toBe(renamed);
+    expect(owned?.geometry.geometryRevision).toBe(1);
+    expect(client.mockMediaPicture(ownerView)).toBe(owned);
+    expect(
+      client.mockMediaPicture({
+        kind: "display",
+        source: { kind: "owner-view", viewId, generation: generation + 1 },
+      }),
+    ).toBeNull();
   } finally {
     client.dispose();
   }
