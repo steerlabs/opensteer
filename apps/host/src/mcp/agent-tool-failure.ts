@@ -11,7 +11,7 @@ import { IntegrationAuthorizationRequiredError } from "../devices/integration-au
 import { PluginServiceError } from "../plugins/plugin-service.js";
 
 export const internalToolFailureCode = "internal";
-const hiddenTargetRefusals = new Set([
+export const hiddenTargetRefusals: ReadonlySet<string> = new Set([
   "Task is unavailable",
   "Parent task is unavailable",
   "Item is unavailable in this task",

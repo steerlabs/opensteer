@@ -1,9 +1,14 @@
 import { agentTools, connectionDirectTools } from "@opensteer/agent-tools";
-import { AgentGrantSchema, createId, requestOperationCallsMaxLength } from "@opensteer/core";
+import {
+  AgentGrantSchema,
+  createId,
+  OpensteerError,
+  requestOperationCallsMaxLength,
+} from "@opensteer/core";
 import { grantAsHeld } from "@opensteer/database";
 import { describe, expect, it } from "vitest";
 import { measureMcpContext } from "../agents/agent-context-budget.test-support.js";
-import { agentToolFailure } from "./agent-tool-failure.js";
+import { agentToolFailure, hiddenTargetRefusals } from "./agent-tool-failure.js";
 
 const full = { scope: "everything" } as const;
 const profile = { kind: "browser-profile", profileId: createId("browserProfile") };
@@ -406,6 +411,33 @@ describe("the connection's actual MCP listing", () => {
       );
     },
   );
+
+  it("answers every refusal outside the grant as not_found, same words, no reason and no advice", () => {
+    // Written out, so taking a refusal off the list fails here.
+    const hidden = [
+      "Task is unavailable",
+      "Parent task is unavailable",
+      "Item is unavailable in this task",
+      "Item is unavailable in this subagent",
+      "Plugin tool is unavailable to this caller.",
+      "This tab is unavailable to this connected agent.",
+      "This resource is not shared with this connected agent.",
+      "That browser profile is not shared with this connected agent.",
+      "A connected agent works only in a browser profile shared with it, never in a Guest tab.",
+    ];
+    expect([...hiddenTargetRefusals].toSorted()).toEqual(hidden.toSorted());
+    for (const message of hidden)
+      for (const code of ["forbidden", "not_found"] as const)
+        for (const access of ["read", "write"] as const)
+          expect(
+            agentToolFailure(
+              new OpensteerError({ code, message, next: "Ask the person.", reason: "why" }),
+              access,
+              undefined,
+              true,
+            ),
+          ).toEqual({ code: "not_found", message, retryable: false });
+  });
 
   it("keeps a database permission failure private", () => {
     const failure = Object.assign(new Error("a private database failure"), { code: "42501" });
