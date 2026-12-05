@@ -46,8 +46,10 @@ export function shardWallMs(files, durations, workers, unknownDuration, runLast 
  * the process group and names the files still running: the planned files' predicted wall time,
  * half again in CI, where these durations were recorded, three times on a developer's machine,
  * and two minutes for Vitest's startup, global setup and teardown.
+ * @param {{ shard?: { index: number, count: number }, ci?: boolean }} [options]
  */
-export function integrationBudgetMs(files, durations, { shard, ci = false } = {}) {
+export function integrationBudgetMs(files, durations, options = {}) {
+  const { shard, ci = false } = options;
   const planned = shard
     ? assignShards(
         files,
