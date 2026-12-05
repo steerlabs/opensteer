@@ -68,9 +68,21 @@ describe("the links and commands that add Opensteer to an agent", () => {
       expect(() => build("javascript:alert(1)")).toThrow("http or https");
   });
 
-  it("gives an access token as JSON, a command and the bare token, and refuses anything else", () => {
+  it("gives a setup prompt with OAuth, access-token fallback and reload guidance", () => {
+    const prompt = setupPrompt(address);
+    expect(prompt).toContain(address);
+    expect(prompt).toContain("OAuth");
+    expect(prompt).toContain("access token");
+    expect(prompt).toContain("secret prompt");
+    expect(prompt).toContain("new thread");
+  });
+
+  it("gives an access token as JSON, a prompt, a command and the bare token, and refuses anything else", () => {
     const token = `ost_mcp_${"A".repeat(43)}`;
     const setup = accessTokenSetup(address, token);
+    expect(setup.prompt).toContain(address);
+    expect(setup.prompt).toContain(`Authorization: Bearer ${token}`);
+    expect(setup.prompt).toContain("new thread");
     expect(JSON.parse(setup.json)).toEqual({
       mcpServers: {
         opensteer: { url: address, headers: { Authorization: `Bearer ${token}` } },

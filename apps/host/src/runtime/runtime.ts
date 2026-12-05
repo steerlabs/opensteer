@@ -854,6 +854,7 @@ export async function createHostRuntime(
         void deviceAskReconciler?.pruneSettledPushedAsks().catch(reportMutationFailure);
         realtime.publishConnectionsChanged(userId);
       },
+      onFirstUse: (userId) => realtime.publishConnectionsChanged(userId),
       ...(directory ? { directory } : {}),
     });
     const triggerStore = new TriggerStore(database);

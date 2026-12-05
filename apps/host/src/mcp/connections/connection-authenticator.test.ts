@@ -143,6 +143,34 @@ describe("MCP connection audience", () => {
     ).rejects.toMatchObject({ code: "unauthorized" });
     expect(authenticate).toHaveBeenCalledTimes(2);
   });
+
+  it("notifies onFirstUse only when the store reports a connection's first authenticated use", async () => {
+    const owner = createId("user");
+    const base = {
+      id: `mcn_${crypto.randomUUID()}`,
+      userId: owner,
+      label: "Token agent",
+      clientName: "Token agent",
+      accessMode: "approval-required" as const,
+      grant: { scope: "everything" as const },
+      heldGrant: { scope: "everything" as const },
+      grantRevision: 1,
+      consentVersion: 2,
+      createdAt: new Date().toISOString(),
+      lastUsedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const authenticate = vi
+      .fn()
+      .mockResolvedValueOnce({ ...base, firstUse: true })
+      .mockResolvedValueOnce(base);
+    const onFirstUse = vi.fn();
+    const connections = new ConnectionAuthenticator({ authenticate }, { onFirstUse });
+    await connections.authenticate(credential, origin + mcpResourcePath);
+    await connections.authenticate(credential, origin + mcpResourcePath);
+    expect(onFirstUse).toHaveBeenCalledTimes(1);
+    expect(onFirstUse).toHaveBeenCalledWith(owner);
+  });
 });
 
 describe("stateless MCP registration", () => {

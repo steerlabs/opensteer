@@ -82,6 +82,7 @@ export function ExternalAgentsSettingsController(): ReactNode {
   const [repairError, setRepairError] = useState<string | null>(null);
   // The token made in Connect, shown once: held here, so only Done or closing the sheet loses it.
   const [made, setMade] = useState<{ readonly token: string; readonly url: string } | null>(null);
+  const [madeId, setMadeId] = useState<string | null>(null);
   const madeRef = useRef<{ readonly token: string; readonly url: string } | null>(null);
   // A token is being made: its answer is shown once, so the open sheet stays to receive it, and
   // nothing starts another (or changes what it is for) in this opening until that answer settles.
@@ -98,6 +99,7 @@ export function ExternalAgentsSettingsController(): ReactNode {
     setConnecting(false);
     setBaseline(null);
     setMade(null);
+    setMadeId(null);
     madeRef.current = null;
     setCreatingToken(false);
     creatingTokenRef.current = false;
@@ -171,6 +173,7 @@ export function ExternalAgentsSettingsController(): ReactNode {
     setTokenForm(emptyTokenForm);
     setTokenError(null);
     setMade(null);
+    setMadeId(null);
     madeRef.current = null;
     setCreatingToken(false);
     creatingTokenRef.current = false;
@@ -206,6 +209,7 @@ export function ExternalAgentsSettingsController(): ReactNode {
       if (sheet.current !== opening || madeRef.current !== null) return;
       setBaseline((current) => new Set([...(current ?? []), created.connection.id]));
       madeRef.current = { token: created.token, url };
+      setMadeId(created.connection.id);
       setMade(madeRef.current);
     } catch {
       if (sheet.current === opening) setTokenError(agentWords("agents.token.failed"));
@@ -339,6 +343,10 @@ export function ExternalAgentsSettingsController(): ReactNode {
       rows: agentRows(view.disconnected),
     });
   const pickedAgent = picked && picked !== "more" ? connectAgent(picked) : null;
+  const madeConnection =
+    madeId !== null ? (connections?.find(({ id }) => id === madeId) ?? null) : null;
+  const madeConnected =
+    madeConnection !== null && madeConnection.lastUsedAt !== null ? madeConnection.label : null;
   return (
     <>
       <NativeSettingsPage
@@ -370,6 +378,7 @@ export function ExternalAgentsSettingsController(): ReactNode {
         onClose={close}
         creatingToken={creatingToken}
         made={made}
+        madeConnected={madeConnected}
         onCreateToken={createToken}
         onTokenForm={changeToken}
         onExpect={(agentId) => {

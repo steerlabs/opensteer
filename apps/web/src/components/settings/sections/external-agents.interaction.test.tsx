@@ -706,8 +706,31 @@ describe("Connected agents: connecting one", () => {
     expect(header).toMatch(/^Bearer ost_mcp_[A-Za-z0-9_-]{43}$/u);
     expect(json.mcpServers.opensteer.url).toBe(addressOf(host));
     expect(dialog()!.textContent).toContain("Copy it now. It won’t be shown again.");
-    // A token isn't an agent arriving: the dialog stays on the token.
+    expect(dialog()!.textContent).toContain(
+      "Some agents load new MCP servers on your next chat or thread.",
+    );
+    // A token isn't an agent arriving: the dialog stays on the token until first use.
     expect(dialog()!.textContent).not.toContain("is connected.");
+    // Switching to Prompt renders a wrapped chat prompt with the address and Bearer token.
+    await act(async () =>
+      [...dialog()!.querySelectorAll<HTMLButtonElement>('.connect-reveal [role="radio"]')]
+        .find((button) => button.textContent === "Prompt")!
+        .click(),
+    );
+    const promptCode = dialog()!.querySelector(".connect-reveal code")!.textContent!;
+    expect(promptCode).toContain(addressOf(host));
+    expect(promptCode).toContain(`Authorization: ${header}`);
+    // Once the agent authenticates with the token, connected status appears without hiding the token.
+    const listed = await host.rpc["connections.list"]({});
+    if (!listed.ok) throw new Error("expected connections list");
+    const created = listed.data.connections[0]!;
+    await act(async () => host!.useConnection(created.id));
+    await vi.waitFor(() =>
+      expect(dialog()!.querySelector(".connect-reveal .connect-status--done")?.textContent).toBe(
+        "“CI script” is connected.",
+      ),
+    );
+    expect(dialog()!.querySelector(".connect-reveal code")!.textContent).toContain(header);
     await act(async () => buttonIn(dialog()!, "Done").click());
     expect(dialog()).toBeNull();
     expect(document.body.textContent).not.toContain(header.slice(7));
