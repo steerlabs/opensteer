@@ -21,6 +21,22 @@
 import { parseArgs } from "node:util";
 import { takeSnapshot } from "./take.ts";
 
+const usage = `Usage:
+  pnpm catalog:snapshot --out <dir> (--feed <index.json URL> | --offline)
+                        [--cache <dir>] [--rules <rules.json>] [--concurrency <n>]
+
+Options:
+  --out <dir>          Output snapshot directory (must lie outside this repo)
+  --feed <url>         Source index.json URL (required unless --offline; no default)
+  --offline            Rebuild from the download cache alone (e.g. with new rules)
+  --cache <dir>        Download cache directory (default: <out>.download; outside repo)
+  --rules <file>       JSON rewrite rules file (format in scripts/catalog-snapshot/rewrite.ts)
+  --concurrency <n>    Concurrent fetches (default: 8)
+  -h, --help           Show this help
+
+Writes rewrite report to <out>.rewrites.json (or <out>.rewrites.failed.json on error).
+Holds lock file .<out>.lock while building and swaps <out> atomically.`;
+
 const { values } = parseArgs({
   options: {
     out: { type: "string" },
@@ -29,7 +45,12 @@ const { values } = parseArgs({
     rules: { type: "string" },
     concurrency: { type: "string" },
     offline: { type: "boolean", default: false },
+    help: { type: "boolean", short: "h", default: false },
   },
 });
-if (!values.out) throw new Error("--out <directory> is required");
+if (values.help) {
+  console.log(usage);
+  process.exit(0);
+}
+if (!values.out) throw new Error("--out <directory> is required (pass --help for usage)");
 await takeSnapshot({ ...values, out: values.out });
