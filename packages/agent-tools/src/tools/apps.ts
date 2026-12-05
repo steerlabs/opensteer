@@ -12,7 +12,7 @@ export const app_publish = defineAgentTool({
   name: "app_publish",
   title: "Publish an app",
   description:
-    "Publish a UTF-8 HTML file, a static bundle folder (static: true, with index.html) or a server folder from Agent home; appId from app_list updates an app. With start, a full-access Run starts and verifies the server, listening on 127.0.0.1 at PORT, before publishing; its port stays fixed, and publishing HTML or a static bundle there stops its server. Publishing adds a chat card, not a tab (tab_open with kind app opens one).",
+    "Publish UTF-8 HTML, a static bundle with static: true and index.html, or a server folder from Agent home. Use appId from app_list to update an app. With Full access, start runs and verifies a server listening on 127.0.0.1 at PORT before publishing. Its port stays fixed. Publishing HTML or a static bundle stops the app's previous server. Publishing adds a chat card. Open its tab with tab_open using kind app.",
   input: AppPublishInputSchema,
   output: AppPublishOutputSchema,
   access: "write",
@@ -23,7 +23,7 @@ export const app_list = defineAgentTool({
   name: "app_list",
   title: "List apps",
   description:
-    "List the person's published apps, including ones whose origin chat was deleted. A server app's localUrl is on the Home computer (call it there with curl or fetch; its README documents the API). app_start and app_stop control a server; tab_close only removes a tab.",
+    "List the person's published apps, including ones whose origin chat was deleted. Call a server app's localUrl from its computer. Its README documents the API. Use app_start and app_stop to control its server.",
   input: z.strictObject({ query: z.string().trim().min(1).max(200).optional() }),
   output: AppListOutputSchema,
   access: "read",
@@ -34,7 +34,7 @@ export const app_start = defineAgentTool({
   name: "app_start",
   title: "Start an app server",
   description:
-    "Start a server app on its saved computer and fixed port (full-access Runs only). It keeps running after this Run and restarts when that computer reconnects. Opening or viewing a stopped app does not start it.",
+    "Start an app server in Full access on its saved computer and fixed port. It keeps running after the task and restarts on reconnect when its running intent is confirmed. Use this to start an app before opening its page.",
   input: z.strictObject({ appId: appIdField }),
   output: AppLifecycleOutputSchema,
   access: "write",
