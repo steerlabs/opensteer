@@ -115,7 +115,8 @@ const config: ExpoConfig = {
   //
   // The runtime version is the fingerprint of everything native, so a build can only run on
   // the binary it was built for. `apps/runner/agent-skills/skills/tasks/references/customize-mobile.md`
-  // gives the command an agent runs to compute the same value from its checkout.
+  // gives the command an agent runs to compute the same value from its checkout;
+  // `fingerprint.config.cjs` keeps that value the same with or without a native build.
   runtimeVersion: { policy: "fingerprint" },
   updates: {
     url: "https://home-ui.invalid/v1/ui/mobile/expo",
