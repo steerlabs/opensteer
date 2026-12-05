@@ -758,9 +758,8 @@ describe("the mock Home's page through the media surface stand-in", () => {
     const { MockHostClient, mockConnectedAgents } = await import("@opensteer/client/mock");
     const host = new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("seeded") });
     registerMobileMockMedia(host, {
-      read: (session, tab) =>
-        host.mockMediaPicture({ kind: "browser", sessionId: session, surfaceId: tab }),
-      subscribe: (session, tab, listener) => host.subscribeBrowserWatch(session, tab, listener),
+      read: host.mockMediaPicture,
+      subscribe: host.subscribeMockMedia,
     });
     try {
       host.mockAgentWork({ question: false });

@@ -45,14 +45,9 @@ import { LastPictureChip } from "../ui/last-picture-chip.js";
 import Animated from "react-native-reanimated";
 import { browserFrameContentRect, browserCropCue } from "@opensteer/shared/browserPresentation";
 import { browserPictureFence, framePlacement, mobileBrowserPoint } from "./browser-frame.js";
-import {
-  nativeMediaSurfaceView,
-  type NativeMediaStatePayload,
-} from "../computers/phone-display-native.js";
-import { getMobileMockMedia } from "./media-host-registry.js";
-import { mediaPictureGeometry, mediaPictureStatus } from "./media-picture.js";
-import { MockMediaSurface } from "./mock-media-surface.js";
-import { useMobileMediaEndpoint } from "./use-mobile-media-endpoint.js";
+import type { NativeMediaStatePayload } from "../computers/phone-display-native.js";
+import { browserMediaPicture, mediaPictureStatus } from "./media-picture.js";
+import { MobileMediaSurface } from "./mobile-media-surface.js";
 
 export interface BrowserStreamProps {
   /** On screen in the foreground: pictures flow while it is. */
@@ -182,12 +177,12 @@ function BrowserStreamView({
   const kept = interactive && held;
   const preserve = preserveLastFrame && !interactive;
   const frames = interactive ? hostClient.browserFrames : hostClient.browserWatchFrames;
-  const mockMedia = getMobileMockMedia(hostClient);
-  // Fixed for the view's lifetime: the native surface, unless the Home is the mock one.
-  const [MediaSurface] = useState(() => (mockMedia ? null : nativeMediaSurfaceView()));
-  const { endpoint: mediaEndpoint, refreshAuth: refreshMediaAuth } = useMobileMediaEndpoint(
-    hostClient,
-    mockMedia === null,
+  const target = useMemo(
+    () =>
+      session.id && tabId
+        ? { kind: "browser" as const, sessionId: session.id, surfaceId: tabId }
+        : null,
+    [session.id, tabId],
   );
   const mediaIdentity = `${preserve ? tabId : `${session.id}:${tabId}`}:${attempt}`;
   // What the media surface last reported, kept only for the surface that reported it.
@@ -197,11 +192,8 @@ function BrowserStreamView({
   } | null>(null);
   const mediaState = reported?.identity === mediaIdentity ? reported.state : null;
   const onMediaState = useCallback(
-    (event: { nativeEvent: NativeMediaStatePayload }) => {
-      setReported({ identity: mediaIdentity, state: event.nativeEvent });
-      if (event.nativeEvent.reason === "auth-expired") refreshMediaAuth();
-    },
-    [mediaIdentity, refreshMediaAuth],
+    (state: NativeMediaStatePayload) => setReported({ identity: mediaIdentity, state }),
+    [mediaIdentity],
   );
   const feed = useBrowserFeedState(hostClient, session.id, tabId, interactive);
   // Taps on a stale picture, which its chip acknowledges.
@@ -264,8 +256,9 @@ function BrowserStreamView({
   );
 
   // The frame the media surface shows, which input maps onto, and what the view rules make of it.
-  const shownFrame = useMemo(() => mediaPictureGeometry(mediaState, tabId), [mediaState, tabId]);
-  const showsStill = shownFrame === null && still !== null && ready;
+  const shownFrame = useMemo(() => browserMediaPicture(mediaState, tabId), [mediaState, tabId]);
+  const showsStill =
+    shownFrame === null && still !== null && ready && mediaState?.phase !== "protected";
   const picture = mediaPictureStatus(mediaState, showsStill);
   const view = browserViewState(feed, picture, interactive ? "control" : "watch");
   useEffect(() => {
@@ -552,15 +545,6 @@ function BrowserStreamView({
         : null));
   const retry =
     feedError !== null || presentationError !== null || leaseError !== null || view.retry;
-  const surfaceProps = {
-    accessibilityLabel: shownFrame ? label : undefined,
-    active: active && ready,
-    mode: interactive ? ("control" as const) : ("watch" as const),
-    onMediaState,
-    sessionId: session.id,
-    style: styles.image,
-    surfaceId: tabId,
-  };
 
   return (
     <View
@@ -602,22 +586,21 @@ function BrowserStreamView({
       style={[styles.stage, style]}
     >
       <View key={`media:${mediaIdentity}`} pointerEvents="none" style={styles.image}>
-        {mockMedia ? (
-          <MockMediaSurface media={mockMedia} {...surfaceProps} />
-        ) : MediaSurface && mediaEndpoint ? (
-          <MediaSurface
-            {...surfaceProps}
-            accessibilityElementsHidden={!shownFrame}
-            accessibilityIgnoresInvertColors
-            apiVersion={mediaEndpoint.apiVersion}
-            authHeader={mediaEndpoint.authHeader}
-            cornerRadius={browserCropCue.radius}
-            endpointUrl={mediaEndpoint.endpointUrl}
-            importantForAccessibility={shownFrame ? "auto" : "no-hide-descendants"}
-            preserve={preserve}
-            upscale={shownFrame?.header.capture === undefined}
-          />
-        ) : null}
+        <MobileMediaSurface
+          accessibilityLabel={shownFrame ? label : undefined}
+          accessibilityElementsHidden={!shownFrame}
+          accessibilityIgnoresInvertColors
+          active={active && ready}
+          cornerRadius={browserCropCue.radius}
+          hostClient={hostClient}
+          importantForAccessibility={shownFrame ? "auto" : "no-hide-descendants"}
+          mode={interactive ? "control" : "watch"}
+          onState={onMediaState}
+          preserve={preserve}
+          style={styles.image}
+          target={target}
+          upscale={shownFrame?.header.capture === undefined}
+        />
       </View>
       {shownFrame?.header.capture ? (
         <View

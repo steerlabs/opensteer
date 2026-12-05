@@ -1499,8 +1499,8 @@ function fakeHost(initial: FixtureHostSnapshot) {
   const pictures = new Map<string, MobileMockPicture>();
   const pictureListeners = new Set<() => void>();
   registerMobileMockMedia(client, {
-    read: (_sessionId, surfaceId) => pictures.get(surfaceId) ?? null,
-    subscribe: (_sessionId, _surfaceId, listener) => {
+    read: (target) => (target.kind === "browser" ? (pictures.get(target.surfaceId) ?? null) : null),
+    subscribe: (_target, listener) => {
       pictureListeners.add(listener);
       return () => pictureListeners.delete(listener);
     },

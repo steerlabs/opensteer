@@ -1,6 +1,7 @@
 import {
   readMediaPicture,
   type BrowserFrameView,
+  type BrowserPictureGeometry,
   type MediaPictureStatus,
 } from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema } from "@opensteer/protocol/browser";
@@ -31,35 +32,40 @@ export function mediaPictureStatus(
  */
 export function mediaPictureGeometry(
   state: NativeMediaStatePayload | null,
-  tabId: string,
-): BrowserFrameView | null {
-  if (state?.geometryRevision === undefined) return null;
-  const { viewportWidth, viewportHeight } = state;
+): Omit<BrowserPictureGeometry, "surfaceId"> | null {
+  if (state?.geometryRevision === undefined || state.phase === "protected") return null;
+  const { geometryRevision, viewportWidth, viewportHeight } = state;
   const rasterWidth = state.captureWidth ?? viewportWidth;
   const rasterHeight = state.captureHeight ?? viewportHeight;
   if (!viewportWidth || !viewportHeight || !rasterWidth || !rasterHeight) return null;
-  const surfaceId = BrowserSurfaceIdSchema.safeParse(tabId);
-  if (!surfaceId.success) return null;
   const cropped =
     state.captureRevision !== undefined ||
     (state.cropWidth !== undefined && state.cropHeight !== undefined);
   return {
-    header: {
-      geometryRevision: state.geometryRevision,
-      rasterWidth,
-      rasterHeight,
-      surfaceId: surfaceId.data,
-      viewportWidth,
-      viewportHeight,
-      ...(cropped
-        ? {
-            capture: {
-              width: state.cropWidth ?? viewportWidth,
-              height: state.cropHeight ?? viewportHeight,
-              revision: state.captureRevision ?? 0,
-            },
-          }
-        : {}),
-    },
+    geometryRevision,
+    rasterWidth,
+    rasterHeight,
+    viewportWidth,
+    viewportHeight,
+    ...(cropped
+      ? {
+          capture: {
+            width: state.cropWidth ?? viewportWidth,
+            height: state.cropHeight ?? viewportHeight,
+            revision: state.captureRevision ?? 0,
+          },
+        }
+      : {}),
   };
+}
+
+export function browserMediaPicture(
+  state: NativeMediaStatePayload | null,
+  tabId: string,
+): BrowserFrameView | null {
+  const geometry = mediaPictureGeometry(state);
+  const surfaceId = BrowserSurfaceIdSchema.safeParse(tabId);
+  return geometry && surfaceId.success
+    ? { header: { ...geometry, surfaceId: surfaceId.data } }
+    : null;
 }

@@ -1,3 +1,4 @@
+import type { MediaSubscribeTarget } from "@opensteer/media";
 import { encodeBase64 } from "@opensteer/shared/base64url";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Image, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
@@ -12,25 +13,29 @@ import type { MobileMockMedia } from "./media-host-registry.js";
  */
 export function MockMediaSurface(props: {
   readonly media: MobileMockMedia;
-  readonly sessionId: string;
-  readonly surfaceId: string;
+  readonly target: MediaSubscribeTarget | null;
   readonly active: boolean;
   readonly accessibilityLabel?: string | undefined;
   readonly style?: StyleProp<ViewStyle>;
+  readonly preserve?: boolean | undefined;
   readonly onMediaState?: (event: { nativeEvent: NativeMediaStatePayload }) => void;
 }) {
-  const { active, media, sessionId, surfaceId } = props;
+  const { active, media, preserve, target } = props;
   const report = useRef(props.onMediaState);
   report.current = props.onMediaState;
   const subscribe = useCallback(
-    (listener: () => void) => media.subscribe(sessionId, surfaceId, listener),
-    [media, sessionId, surfaceId],
+    (listener: () => void) => (active && target ? media.subscribe(target, listener) : () => {}),
+    [active, media, target],
   );
-  const read = useCallback(() => media.read(sessionId, surfaceId), [media, sessionId, surfaceId]);
+  const read = useCallback(
+    () => (active && target ? media.read(target) : null),
+    [active, media, target],
+  );
   const current = useSyncExternalStore(subscribe, read, read);
-  const [shown, setShown] = useState(current);
+  const [last, setLast] = useState(current);
+  const shown = current ?? (preserve ? last : null);
   useEffect(() => {
-    if (active && current) setShown(current);
+    if (active && current) setLast(current);
   }, [active, current]);
   const uri = useMemo(
     () => (shown ? `data:image/png;base64,${encodeBase64(shown.image)}` : null),
@@ -50,6 +55,7 @@ export function MockMediaSurface(props: {
             viewportHeight: geometry.viewportHeight,
             captureWidth: geometry.rasterWidth,
             captureHeight: geometry.rasterHeight,
+            ...(target?.kind === "display" ? { displayWindow: true as const } : {}),
             ...(geometry.capture
               ? {
                   captureRevision: geometry.capture.revision,
@@ -60,7 +66,7 @@ export function MockMediaSurface(props: {
           }
         : { phase: "connecting", stale: true, hasPicture: false },
     });
-  }, [active, current, shown]);
+  }, [active, current, shown, target?.kind]);
   const [stage, setStage] = useState({ width: 0, height: 0 });
   return (
     <View

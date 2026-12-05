@@ -52,8 +52,7 @@ class PhoneDisplayModule : Module() {
       Prop("endpointUrl") { view: PhoneMediaSurfaceView, value: String -> view.setEndpointUrl(value) }
       Prop("authHeader") { view: PhoneMediaSurfaceView, value: String -> view.setAuthHeader(value) }
       Prop("apiVersion") { view: PhoneMediaSurfaceView, value: String -> view.setApiVersion(value) }
-      Prop("sessionId") { view: PhoneMediaSurfaceView, value: String -> view.setSessionId(value) }
-      Prop("surfaceId") { view: PhoneMediaSurfaceView, value: String -> view.setSurfaceId(value) }
+      Prop("target") { view: PhoneMediaSurfaceView, value: Map<String, Any?>? -> view.setTarget(value) }
       Prop("mode") { view: PhoneMediaSurfaceView, value: String -> view.setMode(value) }
       Prop("active") { view: PhoneMediaSurfaceView, value: Boolean -> view.setActive(value) }
       Prop("preserve") { view: PhoneMediaSurfaceView, value: Boolean -> view.setPreserve(value) }
