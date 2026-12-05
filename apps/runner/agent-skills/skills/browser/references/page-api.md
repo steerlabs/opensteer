@@ -10,6 +10,18 @@ PowerShell: `@' ... '@ | & $env:OPENSTEER_BROWSER_HARNESS --tab $TabId`
 - `await openPage(tabId)` binds that exact tab (wakes asleep tabs, which may reload — observe before acting); handles never switch tabs. `--tab <tabId>` pre-binds `page`; without it, `page` and top-level helpers throw.
 - Top-level helpers (and handle methods): `pageInfo`, `currentTab`, `ensureRealTab`, `gotoUrl`, `js`, `cdp`, `clickAt`, `typeText`, `fillInput`, `fillLogin`, `fillCard`, `pressKey`, `scroll`, `waitForElement`, `waitForLoad`, `waitForNetworkIdle`, `captureScreenshot`, `setInputFiles`, `stageFiles`, `drainEvents`, `respondDialog`.
 - `await opensteer.callTool(name, input)` calls this Run's MCP tools (such as `tab_list` and `tab_open`, then `openPage` the returned `tabId`); failures resolve to `{ error: { code, message, next } }` instead of throwing. A tab the person closed or whose computer is offline fails plainly; report it rather than substituting another page.
+
+  ```js
+  const found = await opensteer.callTool("tab_list", { query: "invoices", kind: "page" });
+  if ("error" in found) throw new Error(found.error.message);
+  const invoices = await openPage(found.tabs[0].tabId);
+  const opened = await opensteer.callTool("tab_open", {
+    target: { kind: "page", url: "https://example.com", guest: true },
+  });
+  if ("error" in opened) throw new Error(opened.error.message);
+  const example = await openPage(opened.tab.tabId);
+  ```
+
 - Supported Playwright subset (anything else throws):
   - Locators: `getByRole`, `getByLabel`, `getByText`, `locator`, `.first()`, `.last()`, `.nth(i)`, `.filter({ hasText, hasNotText, visible: true })`; actions: `click`, `dblclick`, `fill`, `clear`, `press`, `check`, `uncheck`, `setChecked`, `selectOption`, `count`, `textContent`, `innerText`, `allInnerTexts`, `inputValue`, `getAttribute`, `isVisible`, `isChecked`, `isEnabled`, `waitFor({ state })`, `evaluate`, `ariaSnapshot`. Default action timeout is 10s (`{ timeout }`). Searches open shadow roots; does not enter frames.
   - Page: `goto(url)` (waits for `load`, returns `null`), `url()`, `title()`, `waitForURL`, `waitForFunction`, `waitForTimeout`, `evaluate`, `screenshot({ path })`, `keyboard.press`/`type`/`insertText`, `mouse.click(x, y)`.
