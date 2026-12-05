@@ -654,7 +654,6 @@ export async function createHostServer(
   const appGateway = new AppGateway({
     apps: dependencies.apps,
     bridge: appBridge,
-    visitors: dependencies.apps,
     ...(dependencies.plugins?.pages ? { plugins: dependencies.plugins.pages } : {}),
     identity: dependencies.authenticator.identity,
     signingKey: dependencies.appOriginSigningKey,
@@ -2990,6 +2989,7 @@ export async function createHostServer(
       case "app.access.grant":
       case "app.access.revoke":
       case "app.host.deploy":
+      case "app.host.cancel":
       case "app.host.remove": {
         const result = await handleAppCommand(dependencies.apps, command, userId);
         if (command.type === "app.start") {

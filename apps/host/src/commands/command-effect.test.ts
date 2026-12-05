@@ -34,6 +34,12 @@ const completedOnReply: Partial<Record<CommandType, string>> = {
   "channel.connection.create": "The connection was created. Provider readiness is separate.",
   "channel.connection.computer.create":
     "The connection was created. Computer readiness is separate.",
+  "app.rename": "The app name was saved. The returned cloud status has its own lifecycle.",
+  "app.start": "The Home started its copy. The returned cloud status has its own lifecycle.",
+  "app.stop": "The Home stopped its copy. The returned cloud status has its own lifecycle.",
+  "app.host.deploy": "Publishing was accepted. The cloud copy has its own progress and outcome.",
+  "app.host.cancel": "The cancellation was recorded. The cloud copy reports its progress.",
+  "app.host.remove": "Cloud removal was accepted and the app returned is the Home's copy.",
   "trigger.create": "The automation was created. Its status is the automation's lifecycle.",
   "trigger.update": "The automation was updated. Its status is the automation's lifecycle.",
   "trigger.status.set": "The automation status was changed to the requested value.",

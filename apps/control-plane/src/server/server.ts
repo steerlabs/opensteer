@@ -60,9 +60,10 @@ import {
   type TelemetryIngestStore,
 } from "../telemetry/telemetry-routes.js";
 import type { TelemetryForwarder } from "../telemetry/posthog-forwarder.js";
-import type { HostedAppsGateway } from "../hosted-apps/gateway.js";
-import { registerHostedAppRoutes } from "../hosted-apps/routes.js";
-import type { HostedAppsService } from "../hosted-apps/service.js";
+import {
+  registerHostedAppPublishTokenRoute,
+  type HostedAppsPublishingBridge,
+} from "../hosted-apps/publish-token.js";
 
 const maxHttpBodyBytes = 1 * 1_024 * 1_024;
 const IssuedIdTokenSchema = z.object({ id_token: z.string().min(1) });
@@ -110,10 +111,7 @@ export async function createControlPlaneServer(
       readonly store: TelemetryIngestStore;
       readonly forwarder?: TelemetryForwarder;
     };
-    readonly hostedApps?: {
-      readonly service: HostedAppsService;
-      readonly gateway: HostedAppsGateway;
-    };
+    readonly hostedAppsBridge?: HostedAppsPublishingBridge;
   },
   options: { readonly logger?: boolean | Record<string, unknown> } = {},
 ): Promise<FastifyInstance> {
@@ -130,27 +128,6 @@ export async function createControlPlaneServer(
     { parseAs: "buffer" },
     (_request, body, done) => done(null, body),
   );
-
-  // Wildcard hosted server apps (<appKey>.<hostedAppsDomain>) live on their own
-  // registrable domain and are intercepted here before any Account, OAuth,
-  // Portal, or /v1 route can see them.
-  if (dependencies.hostedApps) {
-    const gateway = dependencies.hostedApps.gateway;
-    app.addHook("onRequest", async (request, reply) => {
-      if (!gateway.ownsHost(request.headers.host)) return;
-      reply.hijack();
-      await gateway.handleHttp(request.raw, reply.raw);
-    });
-    app.server.on("upgrade", (request, socket, head) => {
-      if (!gateway.ownsHost(request.headers.host)) {
-        socket.destroy();
-        return;
-      }
-      void gateway.handleUpgrade(request, socket, head).catch(() => {
-        socket.destroy();
-      });
-    });
-  }
 
   const pageFonts = loadPageFonts();
   const fonts = pageFonts.hrefs;
@@ -223,10 +200,10 @@ export async function createControlPlaneServer(
     ...(dependencies.appleSignIn ? { appleSignIn: dependencies.appleSignIn } : {}),
     auth: dependencies.auth,
     connectLifecycle: dependencies.connectLifecycle,
-    ...(dependencies.hostedApps
+    ...(dependencies.hostedAppsBridge
       ? {
           destroyHostedApps: (accountId) =>
-            dependencies.hostedApps!.service.destroyAllForAccount(accountId),
+            dependencies.hostedAppsBridge!.destroyAccountApps(accountId),
         }
       : {}),
     store: dependencies.store,
@@ -261,9 +238,9 @@ export async function createControlPlaneServer(
   app.get("/healthz", async () => ({ ok: true }));
   pageFonts.register(app);
   registerControlPlaneRoutes(app, { ...dependencies, accountDeletion });
-  registerHostedAppRoutes(app, {
+  registerHostedAppPublishTokenRoute(app, {
     store: dependencies.store,
-    ...(dependencies.hostedApps ? { service: dependencies.hostedApps.service } : {}),
+    ...(dependencies.hostedAppsBridge ? { bridge: dependencies.hostedAppsBridge } : {}),
   });
   registerNotificationRoutes(app, dependencies);
   if (dependencies.telemetry) {

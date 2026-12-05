@@ -3862,6 +3862,7 @@ async function executeMockCommand(
     case "app.access.grant":
     case "app.access.revoke":
     case "app.host.deploy":
+    case "app.host.cancel":
     case "app.host.remove":
       return rpcSuccess(client.appCommand(command));
     case "browser.session.close":
@@ -4335,6 +4336,7 @@ export class MockHostClient implements HostClient {
   readonly bindUiSurface: NonNullable<TabsClient["bindUiSurface"]>;
   readonly resetUiSurface: NonNullable<TabsClient["resetUiSurface"]>;
   readonly deployHostedApp: TabsClient["deployHostedApp"];
+  readonly cancelHostedApp: TabsClient["cancelHostedApp"];
   readonly removeHostedApp: TabsClient["removeHostedApp"];
   readonly getHostedAppLogs: TabsClient["getHostedAppLogs"];
 
@@ -4593,6 +4595,7 @@ export class MockHostClient implements HostClient {
     this.bindUiSurface = tabs.bindUiSurface!;
     this.resetUiSurface = tabs.resetUiSurface!;
     this.deployHostedApp = tabs.deployHostedApp;
+    this.cancelHostedApp = tabs.cancelHostedApp;
     this.removeHostedApp = tabs.removeHostedApp;
     this.getHostedAppLogs = tabs.getHostedAppLogs;
     this.renewComputerView = views.renewComputerView;
@@ -6693,28 +6696,30 @@ class MockHostState {
         return { type: command.type, appId: app.appId, revoked: before.length - entries.length };
       }
       case "app.host.deploy": {
-        if (!app.server) {
-          throw new HostClientRequestError({
-            code: "bad_request",
-            status: 400,
-            message: "Only server apps need cloud hosting; HTML apps can be shared directly.",
-          });
-        }
         const deploymentId = app.hosted?.deploymentId ?? `had_${app.appId.slice(4)}`;
+        const kind = app.server ? ("server" as const) : ("static" as const);
         const envKeys = new Set(app.hosted?.envKeys ?? []);
         for (const [key, value] of Object.entries(command.env ?? {})) {
           if (value === null) envKeys.delete(key);
           else envKeys.add(key);
         }
-        // The mock's cloud deploys at once: its copy is live as soon as it is asked for.
+        // The mock's cloud publishes at once: its copy is live as soon as it is asked for.
         const hosted = {
           deploymentId,
+          kind,
+          status: "live" as const,
           url: `https://${app.appId.slice(4, 20).replaceAll("-", "")}abcd.apps.example.test`,
           live: { sourceVersion: app.version, deployedAt: at },
           operation: null,
           failure: null,
-          persistentData: command.persistentData ?? app.hosted?.persistentData ?? false,
-          envKeys: [...envKeys].sort(),
+          persistentData:
+            kind === "server"
+              ? (command.persistentData ?? app.hosted?.persistentData ?? false)
+              : false,
+          envKeys: kind === "server" ? [...envKeys].sort() : [],
+          unsharedAt: null,
+          cleanupAt: null,
+          archivedAt: null,
           updatedAt: at,
         };
         return {
@@ -6730,6 +6735,28 @@ class MockHostState {
           }),
         };
       }
+      case "app.host.cancel": {
+        const remove = Boolean(command.removeIfNeverLive && !app.hosted?.live);
+        return {
+          type: command.type,
+          app: put({
+            ...app,
+            hosted: remove
+              ? null
+              : app.hosted
+                ? { ...app.hosted, operation: null, updatedAt: at }
+                : null,
+            shared: remove ? false : app.shared,
+            access: remove
+              ? {
+                  available: app.access?.available ?? true,
+                  hostedAvailable: app.access?.hostedAvailable ?? true,
+                  entries: [],
+                }
+              : app.access,
+          }),
+        };
+      }
       case "app.host.remove": {
         return {
           type: command.type,
@@ -6738,7 +6765,7 @@ class MockHostState {
             hosted: null,
             shared: false,
             access: {
-              available: false,
+              available: app.access?.available ?? true,
               hostedAvailable: app.access?.hostedAvailable ?? true,
               entries: [],
             },

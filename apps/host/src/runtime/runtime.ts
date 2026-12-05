@@ -226,7 +226,6 @@ import { RunFileRelay } from "../agents/run-file-relay.js";
 import { AppStore } from "@opensteer/database";
 import { appCertificateNames } from "../apps/app-certificate.js";
 import { AppService, dispatchAppChange } from "../apps/app-service.js";
-import { appShareLinks } from "../apps/app-share.js";
 import { HostedAppsClient } from "../apps/hosted-apps-client.js";
 import { BrowserLocalProfiles } from "../browser/browser-local-profiles.js";
 import { announceBrowserUsage } from "../browser/browser-presence.js";
@@ -3875,7 +3874,7 @@ export async function createHostRuntime(
 
       store,
     });
-    // Signs the owner's app cookies; a share link's mac is derived from it under its own label.
+    // Signs the owner's private app cookies.
     const appOriginSigningKey = createHmac("sha256", config.authSecret)
       .update("opensteer-app-cookie-v1")
       .digest();
@@ -3895,9 +3894,6 @@ export async function createHostRuntime(
       },
     });
     apps = new AppService({
-      ...(config.appHostSuffix
-        ? { shareLinks: appShareLinks(appOriginSigningKey, config.appHostSuffix) }
-        : {}),
       hostedApps: hostedAppsClient,
       tunnels: new AppTunnelHub(runners),
       dataDirectory,

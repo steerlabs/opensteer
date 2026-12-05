@@ -238,3 +238,25 @@ func TestPrepareDataLinkPreservesExistingVolumeOnRedeploy(t *testing.T) {
 		t.Fatalf("expected live-user-data to survive redeploy, got %q", string(got))
 	}
 }
+
+func TestPrepareDataLinkRequiresUsablePersistentDirectory(t *testing.T) {
+	workDir := t.TempDir()
+	dataDir := t.TempDir()
+	localData := filepath.Join(workDir, "data")
+	if err := os.WriteFile(localData, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareDataLink(workDir, ""); err != nil {
+		t.Fatalf("ephemeral app must leave its files alone: %v", err)
+	}
+	if err := prepareDataLink(workDir, filepath.Join(dataDir, "missing")); err == nil {
+		t.Fatal("started with a missing persistent data directory")
+	}
+	if err := prepareDataLink(workDir, dataDir); err == nil {
+		t.Fatal("started when ./data was a regular file")
+	}
+	got, err := os.ReadFile(localData)
+	if err != nil || string(got) != "untouched" {
+		t.Fatalf("the app's original file changed: %q (%v)", got, err)
+	}
+}

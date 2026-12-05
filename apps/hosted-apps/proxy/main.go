@@ -94,11 +94,6 @@ func parseConfig(args []string, envMap map[string]string) (proxyConfig, error) {
 		return proxyConfig{}, fmt.Errorf("resolve working directory: %w", err)
 	}
 	dataDir := strings.TrimSpace(envMap["OPENSTEER_DATA_DIR"])
-	if dataDir == "" {
-		if info, statErr := os.Stat("/data"); statErr == nil && info.IsDir() {
-			dataDir = "/data"
-		}
-	}
 
 	return proxyConfig{
 		publicBind:      publicBind,
@@ -173,8 +168,20 @@ func prepareDataLink(workDir, dataDir string) error {
 		return err
 	}
 	info, err := os.Stat(absDataDir)
-	if err != nil || !info.IsDir() {
-		return nil
+	if err != nil {
+		return fmt.Errorf("open persistent data directory: %w", err)
+	}
+	if !info.IsDir() {
+		return errors.New("persistent data path is not a directory")
+	}
+	probe, err := os.CreateTemp(absDataDir, ".opensteer-write-check-")
+	if err != nil {
+		return fmt.Errorf("persistent data directory must be writable: %w", err)
+	}
+	closeErr := probe.Close()
+	removeErr := os.Remove(probe.Name())
+	if closeErr != nil || removeErr != nil {
+		return errors.Join(closeErr, removeErr)
 	}
 	localData := filepath.Join(workDir, "data")
 	if absLocal, absErr := filepath.Abs(localData); absErr == nil && absLocal == absDataDir {
@@ -204,8 +211,7 @@ func prepareDataLink(workDir, dataDir string) error {
 				return removeErr
 			}
 		} else {
-			// ./data is a regular file — leave it alone rather than destroying app data.
-			return nil
+			return errors.New("./data must be a directory when persistent data is enabled")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -322,6 +328,14 @@ func newLoopbackProxyHandler(appPort, edgeSecret string, startupWait time.Durati
 				}
 			}
 		},
+		ModifyResponse: func(res *http.Response) error {
+			for key := range res.Header {
+				if strings.HasPrefix(strings.ToLower(key), "fly-") {
+					res.Header.Del(key)
+				}
+			}
+			return nil
+		},
 		Transport:     transport,
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
@@ -334,6 +348,23 @@ func newLoopbackProxyHandler(appPort, edgeSecret string, startupWait time.Durati
 		provided := r.Header.Get(edgeAuthHeader)
 		if subtle.ConstantTimeCompare([]byte(provided), expectedSecret) != 1 {
 			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/.well-known/opensteer-app-ready" {
+			ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+			defer cancel()
+			probe, _ := http.NewRequestWithContext(ctx, http.MethodGet, upstreamURL.String()+"/", nil)
+			resp, err := transport.RoundTrip(probe)
+			if err != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			resp.Body.Close()
+			if resp.StatusCode >= 500 || resp.StatusCode == http.StatusForbidden {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		proxy.ServeHTTP(w, r)

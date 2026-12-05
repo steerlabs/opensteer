@@ -182,7 +182,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `browser.pool.restart` | a Cloud Computer's pooled browser ← `runnerId` | destroy | now | ask | now | nf | B |  |
 | `browser.pool.notice.seen` | a notice shown to the person | person-view | nf | nf | nf | nf | — |  |
 
-## Tabs and apps (16)
+## Tabs and apps (17)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Step | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -200,7 +200,8 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `app.delete` | an app ← `appId` | destroy | now | ask | now | nf | A | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `app.access.grant` | an app's access list ← `appId` | widen-self | now | ask | now | nf | A | `app-service.ts` `grantAccess`; anyone with the link may open the app, so it widens who sees the person's data; X11: the link works on after the command, in no connection's Disconnect set, so a connection asks unless that lineage is its own |
 | `app.access.revoke` | same | narrow | now | ask | now | nf | A | `app-service.ts` `revokeAccess`: one entry, or every entry (make private); it only takes authority away |
-| `app.host.deploy` | an app's hosted deployment ← `appId` | widen-self | now | ask | now | nf | A | `app-service.ts` `deployHosted`: snapshots the server app folder, uploads it to Opensteer's Control Plane, and runs it in an isolated cloud container; requires Full access and keeps running after the command returns (X11); optional `env` carries runtime secrets (`secretFields` + `agentMaySet`) |
+| `app.host.deploy` | an app's hosted deployment ← `appId` | widen-self | now | ask | now | nf | A | `app-service.ts` `deployHosted`: snapshots the app (static HTML/bundle or server folder) and publishes it to Opensteer's standalone hosted-apps service; requires Full access and keeps running after the command returns (X11); optional `env` carries runtime secrets (`secretFields` + `agentMaySet`) |
+| `app.host.cancel` | same | narrow | now | ask | now | nf | A | `app-service.ts` `cancelHosted`: aborts an in-flight cloud publish and cleans up partial cloud resources |
 | `app.host.remove` | same | destroy | now | ask | now | nf | A | `app-service.ts` `removeHosted`: destroys the hosted cloud container, its persistent volume, and all hosted share links |
 
 ## Automations (6)
