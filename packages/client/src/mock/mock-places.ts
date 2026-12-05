@@ -1660,8 +1660,9 @@ export class MockPlaceWorld {
     return BrowserTabIconResultSchema.parse({ favicon: stored ? iconData : null }).favicon;
   }
   /**
-   * As the Host serves it: a listed page, window or phone tab's still, from a picture it already
-   * carried. The mock has carried every one that can be shown, and none of one that cannot.
+   * As the Host serves it: a listed page or window tab's still, from a picture it already carried.
+   * The mock has carried every one that can be shown, and none of one that cannot. A phone's
+   * screen is not on the media plane, and the Home keeps no still of it.
    */
   async still(
     tabId: string,
@@ -1669,7 +1670,8 @@ export class MockPlaceWorld {
     row: Tab | undefined,
   ): Promise<BrowserTabStillResult> {
     BrowserTabStillInputSchema.parse({ tabId, ...(have === undefined ? {} : { have }) });
-    if (!row || row.kind === "app" || row.state === "unavailable") return { still: null };
+    if (!row || (row.kind !== "page" && row.kind !== "window") || row.state === "unavailable")
+      return { still: null };
     const revision = `mock:${row.title}`;
     if (have === revision) return { still: null, unchanged: true };
     return BrowserTabStillResultSchema.parse({
@@ -1683,13 +1685,13 @@ export class MockPlaceWorld {
   }
   readonly #displayPictures = new Map<string, MockPagePicture>();
   /**
-   * What the mock media link draws for a window or phone tab's own subscription
+   * What the mock media link draws for a window tab's own subscription
    * (`{ kind: "display", source: { kind: "tab" } }`): its live picture while the tab is open, and
-   * none while it sleeps (the Home then says asleep and serves its still) or is unavailable.
+   * none while it sleeps (the Home then says asleep and serves its still) or is unavailable. As
+   * the Home refuses it, a phone tab has none: its screen shows on the display socket.
    */
   displayPicture(row: Tab | undefined): MockPagePicture | null {
-    if (!row || (row.kind !== "window" && row.kind !== "phone") || row.state !== "open")
-      return null;
+    if (row?.kind !== "window" || row.state !== "open") return null;
     const image = decodedPageImage(row.title);
     const held = this.#displayPictures.get(row.tabId);
     if (held?.image === image) return held;

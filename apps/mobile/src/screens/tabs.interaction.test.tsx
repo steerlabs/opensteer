@@ -658,14 +658,16 @@ describe("the tab sheet over a tab", () => {
 });
 
 describe("the grid's pictures", () => {
-  it("draws stills for pages, windows and phones and an icon for a tab with none", async () => {
+  it("draws stills for pages and windows and an icon for a tab with none", async () => {
     const { container, host } = await mount();
     const watched = vi.spyOn(host, "retainBrowserWatch");
     const display = vi.spyOn(host, "connectComputerDisplay");
     await vi.waitFor(() => {
-      for (const title of ["Le Petit Jardin", "Launch plan", "Pixel 7"])
+      for (const title of ["Le Petit Jardin", "Launch plan"])
         expect(row(container, title).querySelector("[data-picture]")).not.toBeNull();
     });
+    // A phone's screen is on the display socket, and the Home keeps no still of it.
+    expect(row(container, "Pixel 7").querySelector("[data-picture]")).toBeNull();
     expect(row(container, "Old draft").querySelector("[data-picture]")).toBeNull();
     expect(row(container, "Old draft").querySelector("[data-app-icon]")).not.toBeNull();
     expect(watched).not.toHaveBeenCalled();
@@ -678,8 +680,11 @@ describe("the grid's pictures", () => {
       [...container.querySelectorAll<HTMLButtonElement>('button[data-testid^="tab:"]')]
         .filter((button) => button.querySelector("[data-picture]") !== null)
         .map((button) => button.getAttribute("data-testid"));
+    // As the Home serves stills: a page's or a window's, never a phone's.
     const expected = [...host.getSnapshot().tabs.rows.values()]
-      .filter((tab) => tab.kind !== "app" && tab.state !== "unavailable")
+      .filter(
+        (tab) => (tab.kind === "page" || tab.kind === "window") && tab.state !== "unavailable",
+      )
       .map((tab) => `tab:${tab.kind}:${tab.state}`)
       .sort();
     await vi.waitFor(() => expect(pictured().sort()).toEqual(expected));

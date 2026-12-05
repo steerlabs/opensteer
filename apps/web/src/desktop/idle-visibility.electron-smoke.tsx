@@ -10,7 +10,10 @@ import { pageVisible } from "../page-visibility.js";
 import { Viewfinder } from "../components/workspace/viewfinder.js";
 import { registerMediaPictureSource } from "../components/browser/browser-picture.js";
 import { mockPictureSource } from "../components/browser/mock-picture-source.js";
-import { RunPlacePictureScope } from "../components/workspace/run-place-picture.js";
+import {
+  RunPlacePictureScope,
+  useDisplayDecoding,
+} from "../components/workspace/run-place-picture.js";
 import { OwnerView } from "../components/workspace/owner-view.js";
 import { approvedAppTarget } from "@opensteer/client/host";
 import { WorkspaceProvider } from "../components/workspace/workspace-context.js";
@@ -157,9 +160,22 @@ const smoke = {
       },
     });
     function Finder() {
-      const picture = useRunPlacePicture(owner, finder.threadId, finder.runId, true);
+      const decoding = useDisplayDecoding(true);
+      const picture = useRunPlacePicture(
+        owner,
+        finder.threadId,
+        finder.runId,
+        true,
+        decoding !== null,
+      );
       return (
-        <RunPlacePictureScope picture={picture}>
+        <RunPlacePictureScope
+          decoding={decoding}
+          enabled
+          hostClient={owner}
+          picture={picture}
+          threadId={finder.threadId}
+        >
           <Viewfinder hostClient={owner} place={finder.place} threadId={finder.threadId} />
         </RunPlacePictureScope>
       );

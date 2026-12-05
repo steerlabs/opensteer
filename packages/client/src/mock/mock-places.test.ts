@@ -245,13 +245,14 @@ it("moves a mixed list of page, window, phone and app tabs through the tab comma
   }
 });
 
-// Failure mode: the mock draws no picture or still of a window or phone tab, so mock mode cannot
-// show a Run page at a Mac app or phone the way a real Home's media plane does.
-it("draws a window or phone tab by its tab source while it is open, and serves its still", async () => {
+// Failure mode: the mock draws no picture or still of a window tab, so mock mode cannot show a
+// Run page at a Mac app the way a real Home's media plane does; or it draws a phone tab the Home
+// refuses, so mock mode shows a phone Run picture a real Home never would.
+it("draws a window tab by its tab source while it is open, and serves its still", async () => {
   const client = new MockHostClient({ latencyMs: 0 });
   try {
     const tabs = client.getSnapshot().tabs;
-    for (const kind of ["window", "phone"] as const) {
+    for (const kind of ["window"] as const) {
       const tab = [...tabs.rows.values()].find((row) => row.kind === kind)!;
       const target = { kind: "display", source: { kind: "tab", tabId: tab.tabId } } as const;
       const picture = client.mockMediaPicture(target);
@@ -275,6 +276,14 @@ it("draws a window or phone tab by its tab source while it is open, and serves i
       expect((await client.readBrowserTabStill(tab.tabId)).still).not.toBeNull();
       stop();
     }
+    // As on the Home, a phone is not on the media plane: no tab-source picture and no still.
+    const phone = [...tabs.rows.values()].find(
+      (row) => row.kind === "phone" && row.state === "open",
+    )!;
+    expect(
+      client.mockMediaPicture({ kind: "display", source: { kind: "tab", tabId: phone.tabId } }),
+    ).toBeNull();
+    expect((await client.readBrowserTabStill(phone.tabId)).still).toBeNull();
     // A task session with no app is a whole display or a phone, drawn by its display socket.
     expect(
       client.mockMediaPicture({

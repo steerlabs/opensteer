@@ -9,7 +9,12 @@ import {
 import type { MachineSummary } from "@opensteer/protocol";
 import { expect, it, vi } from "vitest";
 import { runPlaceActing } from "./run-page.js";
-import { runPlaceDestination, RunPlaceStore } from "./run-place.js";
+import {
+  runPlaceDestination,
+  runPlacePictureSession,
+  runPlaceSessionId,
+  RunPlaceStore,
+} from "./run-place.js";
 
 const threadId = createId("thread");
 const runId = createId("run");
@@ -26,7 +31,7 @@ function entered(sequence: string, id = runId) {
   });
 }
 
-it("names a listed tab, never a closed tab", () => {
+it("names a listed tab and reads the Run's own session at a phone, never a closed tab", () => {
   const machineId = DeviceIdSchema.parse(createId("runner"));
   const tabId = TabIdSchema.parse("phone-tab");
   const entry = { runId, data: { tabId } };
@@ -40,11 +45,17 @@ it("names a listed tab, never a closed tab", () => {
   });
   const held = source([{ runId, display: true, sessionId: "cus_held", apps: [] }]);
   expect(runPlaceDestination(entry, held)).toEqual({ kind: "tab", tabId });
-  // A Run that let go of the phone still names its tab.
+  expect(runPlaceSessionId(entry, held)).toBe("cus_held");
+  // A phone's picture is the session's only while this tab's activity is the Run's latest.
+  expect(runPlacePictureSession("cus_held", runId, [])).toBeNull();
+  expect(runPlacePictureSession("cus_held", runId, [{ runId }])).toBe("cus_held");
+  // A Run that let go of the phone still names its tab; only its session is gone.
   const released = source([]);
   expect(runPlaceDestination(entry, released)).toEqual({ kind: "tab", tabId });
+  expect(runPlaceSessionId(entry, released)).toBeNull();
   const closed = source([{ runId, display: true, sessionId: "cus_held", apps: [] }], false);
   expect(runPlaceDestination(entry, closed)).toBeNull();
+  expect(runPlaceSessionId(entry, closed)).toBeNull();
 });
 
 it("seeds by Run, accepts only newer sequences and fences terminal Runs against stale seeds", () => {
@@ -167,4 +178,6 @@ it("knows a Run acts in one window of an app by its exact tab", () => {
   expect(runPlaceActing(entryA, snapshot, [], threadId)).toBe(false);
   // Back in A, A's own activity names it.
   expect(runPlaceActing(entryA, snapshot, inB, threadId)).toBe(true);
+  // A window's picture is its tab's media target, never the session's display stream.
+  expect(runPlaceSessionId(entryA, snapshot)).toBeNull();
 });

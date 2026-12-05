@@ -4901,10 +4901,11 @@ export class MockHostClient implements HostClient {
     this.#places.candidate(sessionId, tabId);
   /**
    * For the app's mock mode: what the mock media link draws for a media target — a watched page,
-   * or a window or phone tab — resolving each display source to one window as the Home does: a
-   * tab by itself, an owner view (Take over) by the window tab viewed under it, and a task's
-   * window (Watch) by the window tab its Run's place names on that computer for that app. A task
-   * session without an app is a whole display or a phone, drawn by its display socket
+   * or a window tab — resolving each display source to one window as the Home does: a window tab
+   * by itself, an owner view (Take over) by the window tab viewed under it, and a task's window
+   * (Watch) by the window tab its Run's place names on that computer for that app. As on the
+   * Home, phones are not on the media plane: a phone tab has no picture here, and a task session
+   * without an app (a whole display or a phone) is drawn by its display socket
    * (`connectComputerDisplay`). The app draws it through the same media viewer interface a real
    * Home's pictures take.
    */

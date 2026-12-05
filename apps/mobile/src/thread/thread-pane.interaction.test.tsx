@@ -53,6 +53,7 @@ import {
 } from "@opensteer/core";
 import {
   BrowserSurfaceIdSchema,
+  ComputerUseSessionIdSchema,
   createBrowserSessionId,
   type ComputerUseSessionSummary,
   type MachineSummary,
@@ -108,6 +109,11 @@ const harness = vi.hoisted(() => ({
   nativeRenders: 0,
   mediaTarget: null as MediaSubscribeTarget | null,
   displayReport: null as null | ((state: NativeMediaStatePayload) => void),
+  phoneRenders: 0,
+  /** What the last drawn phone screen tells its Run place's picture owner. */
+  phoneReport: null as
+    | null
+    | ((report: { kind: "drawn"; width: number; height: number } | { kind: "cleared" }) => void),
   currentRoute: { name: "Thread" } as { name: string; params?: object },
   appListeners: new Set<(state: string) => void>(),
   headerWrites: 0,
@@ -493,6 +499,25 @@ vi.mock("@expo/ui/community/menu", () => ({
 vi.mock("../computers/phone-display-native.js", () => ({
   nativeMediaSurfaceView: () => null,
 }));
+// A phone's Run picture is on the display socket: its screen is the Run page's display stream.
+vi.mock("../computers/phone-display.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../computers/phone-display.js")>();
+  return {
+    ...actual,
+    ComputerDisplay: (props: import("react").ComponentProps<typeof actual.ComputerDisplay>) => {
+      if (!props.runPlace) return <actual.ComputerDisplay {...props} />;
+      harness.phoneRenders++;
+      harness.phoneReport = props.runPlace.report;
+      return (
+        <div
+          data-phone-preview
+          data-active={props.active}
+          data-source={JSON.stringify(props.source)}
+        />
+      );
+    },
+  };
+});
 vi.mock("../browser/mobile-media-surface.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../browser/mobile-media-surface.js")>();
   return {
@@ -6589,7 +6614,8 @@ describe("the Run's page above the conversation", () => {
     },
   );
 
-  it.each(["window", "phone"] as const)(
+  // A Mac window is on the media plane; a phone's screen stays on the display socket (below).
+  it.each(["window"] as const)(
     "watches the %s tab by its exact tab ID, with a still while asleep",
     async (kind) => {
       const runId = createId("run");
@@ -6715,6 +6741,112 @@ describe("the Run's page above the conversation", () => {
       expect(preview()).toBe(samePreview);
     },
   );
+
+  // Failure mode: a phone Run place asks the media plane for a tab source the Home refuses, so
+  // it never shows a picture; or it draws another Run's session at the phone.
+  it("keeps a phone card while its session is unresolved, and binds only its Run's display session", async () => {
+    const runId = createId("run");
+    const nativeTab = TabIdSchema.parse("tab_native-phone");
+    const initial = {
+      ...snapshotFor({
+        entries: [ran(runId)],
+        run: { id: runId, status: "running" },
+        machines: [],
+        threadId: conversationId,
+      }),
+      tabs: tabStoreFixture([
+        tabFixture({
+          tabId: nativeTab,
+          kind: "phone",
+          computer: { computerId: DeviceIdSchema.parse(macMini!.id), name: "Mac mini" },
+        }),
+      ]),
+    };
+    const host = fakeHost(initial);
+    host.runPlaces.accept(
+      PlaceEnteredEventViewSchema.parse({
+        ...entered(runId, conversationId),
+        data: { tabId: nativeTab, title: "Native place", site: null },
+      }),
+    );
+    // As the Host does, the Run's activity in that exact tab comes with the entry.
+    host.placeActivity.apply({
+      type: "host.place-activity",
+      activity: {
+        tabId: nativeTab,
+        threadId: conversationId,
+        runId,
+        generation: 1,
+        seq: 1,
+        order: 1,
+        at: Date.now(),
+        expiresAt: Date.now() + 15_000,
+        pointer: null,
+        geometryRevision: 0,
+      },
+    });
+    const { container } = await mount(host, conversationId, { header: true });
+    await layOut();
+    // Unresolved, the thumb-zone control names the place and nothing draws it.
+    expect(card(container)).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="floating-working-control"] button[aria-label="Native place, Agent working"]',
+      ),
+    ).not.toBeNull();
+    expect(container.querySelector("[data-phone-preview]")).toBeNull();
+    // Nothing asks the media plane for the phone, which the Home refuses.
+    expect(container.querySelector("[data-native-preview]")).toBeNull();
+    const session = {
+      ...notesSession(runId),
+      display: { state: "live" },
+    } as unknown as ComputerUseSessionSummary;
+    const otherRun = {
+      ...session,
+      runId: createId("run"),
+      sessionId: ComputerUseSessionIdSchema.parse("cus_00000000-0000-4000-8000-0000000000bb"),
+    };
+    host.move({ ...initial, machines: [...macs(sessions([otherRun, session]))] });
+    const source = { kind: "task-session", sessionId: session.sessionId };
+    const folded = container.querySelector(
+      '[data-testid="floating-working-control"] [data-phone-preview]',
+    );
+    expect(JSON.parse(folded!.getAttribute("data-source")!)).toEqual(source);
+    expect(card(container)).toBeNull();
+    await act(() => harness.phoneReport?.({ kind: "drawn", width: 300, height: 600 }));
+    const original = card(container);
+    expect(original).not.toBeNull();
+    expect(pageSize(container)?.width).toBe(Math.floor((pageSize(container)!.height! * 300) / 600));
+    expect(original!.querySelector('[data-testid="run-page-waiting"]')).not.toBeNull();
+    await act(() => harness.phoneReport?.({ kind: "drawn", width: 300, height: 600 }));
+    expect(original!.querySelector('[data-testid="run-page-waiting"]')).toBeNull();
+    const preview = original!.querySelector("[data-phone-preview]");
+    expect(JSON.parse(preview!.getAttribute("data-source")!)).toEqual(source);
+    expect(container.querySelector("[data-native-preview]")).toBeNull();
+    const renders = harness.phoneRenders;
+    const reply = wrote("Still streaming", runId, conversationId);
+    host.move({
+      ...(host.client.getSnapshot() as TranscriptFixtureSnapshot),
+      transcripts: { [conversationId]: [ran(runId), reply] },
+    });
+    expect(harness.phoneRenders).toBe(renders);
+    // A press opens exactly its tab; only a page binds a viewer here.
+    await press(container, "Native place, Agent working, last picture");
+    expect(harness.dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        name: "WorkspaceBrowser",
+        params: expect.objectContaining({ tabId: nativeTab }),
+      }),
+    );
+    expect(host.client.activateTab).not.toHaveBeenCalled();
+    await act(() => harness.appListeners.forEach((listener) => listener("background")));
+    expect(container.querySelector("[data-phone-preview]")?.getAttribute("data-active")).toBe(
+      "false",
+    );
+    host.move({ ...initial, machines: [] });
+    expect(card(container)).toBe(original);
+    expect(container.querySelector("[data-phone-preview]")).toBe(preview);
+  });
 
   it("keeps one picture and its size through fold, unfold and a dropped connection, and lets go only when hidden", async () => {
     const runId = createId("run");

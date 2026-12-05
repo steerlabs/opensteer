@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import type { HostClient } from "@opensteer/client/host";
-import { useTabStill } from "@opensteer/client/react";
+import { forgetTabStill, useTabStill } from "@opensteer/client/react";
 import type { BrowserTabStillResult } from "@opensteer/protocol";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -14,7 +14,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  *   - a card asks again on every redraw, or never again after the page changed;
  *   - a card asks for the whole picture when it only needs to hear it is current;
  *   - a grid of many cards floods the connection;
- *   - a card that left the screen still spends a read.
+ *   - a card that left the screen still spends a read;
+ *   - a protected picture the Home dropped comes back from the cache when a card remounts, or
+ *     from a read that was under way when it was forgotten.
  */
 
 interface Pending {
@@ -146,5 +148,47 @@ describe("a card's still", () => {
       answered += 1;
     }
     expect(answered).toBe(4);
+  });
+
+  it("forgets a protected still on every card at once, and a card mounted later reads again", async () => {
+    await draw(
+      <>
+        <Card stamp="one" tabId="tab-e" />
+        <Card key="other" stamp="one" tabId="tab-e" />
+      </>,
+    );
+    await answer(0, still("r1"));
+    expect(seen.get("tab-e")).toBe("data:image/jpeg;base64,r1");
+    await act(async () => forgetTabStill(client, "tab-e"));
+    expect(seen.get("tab-e")).toBeNull();
+    // The cards on screen ask nothing more until the tab may look different.
+    expect(pending).toEqual([]);
+    // Folded away and shown again, the same stamp asks again, holding nothing.
+    await draw(<></>);
+    await draw(<Card stamp="one" tabId="tab-e" />);
+    expect(seen.get("tab-e")).toBeNull();
+    expect(pending.map(({ have, tabId }) => [tabId, have])).toEqual([["tab-e", undefined]]);
+    await answer(0, { still: null });
+    expect(seen.get("tab-e")).toBeNull();
+  });
+
+  it("never restores a forgotten still from a read that was under way", async () => {
+    await draw(<Card stamp="one" tabId="tab-f" />);
+    await answer(0, still("r1"));
+    await draw(<Card stamp="two" tabId="tab-f" />);
+    expect(pending).toHaveLength(1);
+    await act(async () => forgetTabStill(client, "tab-f"));
+    expect(seen.get("tab-f")).toBeNull();
+    // The read began before the picture was protected: what it brings back is not shown.
+    await answer(0, still("r2"));
+    expect(seen.get("tab-f")).toBeNull();
+    expect(pending).toEqual([]);
+    // A card shown again asks afresh, and shows what the Home holds now.
+    await draw(<></>);
+    await draw(<Card stamp="two" tabId="tab-f" />);
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    expect(pending[0]!.have).toBeUndefined();
+    await answer(0, still("r3"));
+    expect(seen.get("tab-f")).toBe("data:image/jpeg;base64,r3");
   });
 });

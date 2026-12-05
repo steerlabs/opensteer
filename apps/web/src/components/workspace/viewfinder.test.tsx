@@ -24,11 +24,24 @@ import { LivePlace } from "./viewfinder.js";
 import { useRunPlacePicture } from "@opensteer/client/react";
 import { RunPlacePictureScope } from "./run-place-picture.js";
 
-function Picture({ client }: { readonly client: HostClient }) {
-  const picture = useRunPlacePicture(client, threadId, runId, true);
+function Picture({
+  client,
+  shown = true,
+}: {
+  readonly client: HostClient;
+  /** The place's view is on screen; folded away, the conversation still holds its picture. */
+  readonly shown?: boolean;
+}) {
+  const picture = useRunPlacePicture(client, threadId, runId, true, false);
   return (
-    <RunPlacePictureScope picture={picture}>
-      <LivePlace hostClient={client} threadId={threadId} runId={runId} />
+    <RunPlacePictureScope
+      decoding={null}
+      enabled
+      hostClient={client}
+      picture={picture}
+      threadId={threadId}
+    >
+      {shown ? <LivePlace hostClient={client} threadId={threadId} runId={runId} /> : null}
     </RunPlacePictureScope>
   );
 }
@@ -335,7 +348,11 @@ it("offers no Retry where subscribing again cannot help", async () => {
   expect(node.querySelector(".viewfinder__retry")).not.toBeNull();
 });
 
-/** A Run acting in a window or phone tab, whose picture the test's media viewer speaks for. */
+/**
+ * A Run acting in a window tab, whose picture the test's media viewer speaks for; or in a phone
+ * tab, whose screen is on the display socket. The Home drops a window's still while its picture
+ * is protected (`protect`).
+ */
 function displayClient(kind: "window" | "phone") {
   const tabId = `${kind}-1`;
   const store = new RunPlaceStore();
@@ -350,6 +367,14 @@ function displayClient(kind: "window" | "phone") {
   } as unknown as HostSnapshot;
   const noActivity: never[] = [];
   const watch = vi.fn(() => () => {});
+  let withheld = false;
+  const readStill = vi.fn(async () =>
+    withheld
+      ? { still: null }
+      : {
+          still: { image: "data:image/jpeg;base64,BBBB", width: 400, height: 300, revision: "r1" },
+        },
+  );
   const client = {
     getSnapshot: () => snapshot,
     subscribe: () => () => {},
@@ -359,19 +384,26 @@ function displayClient(kind: "window" | "phone") {
     browserWatchState: () => ({ status: "unavailable", error: null }),
     subscribeBrowserWatch: watch,
     retainBrowserWatch: watch,
-    readBrowserTabStill: async () => ({
-      still: { image: "data:image/jpeg;base64,BBBB", width: 400, height: 300, revision: "r1" },
-    }),
+    readBrowserTabStill: readStill,
     placeActivity: () => noActivity,
     subscribePlaceActivity: () => () => {},
   } as unknown as HostClient;
   const pictures = viewerPictures();
   registerMediaPictureSource(client, pictures.source);
   const target: MediaSubscribeTarget = { kind: "display", source: { kind: "tab", tabId } };
-  return { client, pictures, target, watch };
+  return {
+    client,
+    pictures,
+    readStill,
+    target,
+    watch,
+    protect() {
+      withheld = true;
+    },
+  };
 }
 
-it.each(["window", "phone"] as const)(
+it.each(["window"] as const)(
   "shows a %s place by its tab's media target: its still until drawn, then the live picture",
   async (kind) => {
     const { client, pictures, target, watch } = displayClient(kind);
@@ -394,10 +426,9 @@ it.each(["window", "phone"] as const)(
   },
 );
 
-it("says a sleeping window or phone place is not live, over its still", async () => {
-  const { client, pictures } = displayClient("phone");
+it("says a sleeping window place is not live, over its still", async () => {
+  const { client, pictures } = displayClient("window");
   const node = await render(client);
-  // Until phones come to the media plane, the Home answers a phone tab with asleep.
   await act(async () => pictures.state({ phase: "failed", stale: true, reason: "asleep" }));
   expect(node.querySelector(".place-picture__words")?.textContent).toBe("Not live right now.");
   expect(node.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,BBBB");
@@ -418,4 +449,42 @@ it("takes a protected window's picture and still off screen and says why, with n
   expect(node.querySelector(".viewfinder__retry")).toBeNull();
   // Nothing is counted: the frame names the kind of place.
   expect(node.querySelector(".viewfinder__glyph")).not.toBeNull();
+});
+
+// Failure mode: a phone Run place asks the media plane for a tab source the Home refuses, so it
+// never has a picture; or it shows a still the Home never keeps for a phone.
+it("draws a phone place from the conversation's display decoder, never the media plane", async () => {
+  const { client, pictures, readStill, watch } = displayClient("phone");
+  const node = await render(client);
+  expect(pictures.attached()).toEqual([]);
+  expect(watch).not.toHaveBeenCalled();
+  expect(readStill).not.toHaveBeenCalled();
+  expect(node.querySelector("img")).toBeNull();
+  // Until the decoder draws, the canvas stays hidden and the frame names the kind of place.
+  expect(node.querySelector(".viewfinder__native canvas")?.classList).toContain(
+    "place-canvas--hidden",
+  );
+  expect(node.querySelector(".viewfinder__glyph")).not.toBeNull();
+});
+
+// Failure mode: the still the Home dropped when the window was protected stays in this client's
+// shared cache, and folding the Run picture away and back draws it again.
+it("never shows a protected window's still again after its view unmounts and remounts", async () => {
+  const { client, pictures, protect, readStill } = displayClient("window");
+  const node = await render(client);
+  expect(node.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,BBBB");
+  // The window is minimized: the Home says so and drops its still.
+  protect();
+  await act(async () => pictures.state({ phase: "protected", stale: true, reason: "minimized" }));
+  expect(node.querySelector("img")).toBeNull();
+  const reads = readStill.mock.calls.length;
+  await act(async () => root!.render(<Picture client={client} shown={false} />));
+  expect(node.querySelector("img")).toBeNull();
+  await act(async () => root!.render(<Picture client={client} />));
+  await act(async () => {
+    for (let index = 0; index < 6; index++) await Promise.resolve();
+  });
+  // Shown again, the view asks the Home afresh rather than drawing what it held.
+  expect(readStill.mock.calls.length).toBeGreaterThan(reads);
+  expect(node.querySelector("img")).toBeNull();
 });

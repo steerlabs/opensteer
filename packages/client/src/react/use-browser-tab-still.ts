@@ -13,6 +13,8 @@ interface Still {
   stale: boolean;
   reading: boolean;
   queued: boolean;
+  /** Moves when the held picture is forgotten, so a read begun before then lands nowhere. */
+  generation: number;
   readonly listeners: Set<() => void>;
 }
 
@@ -42,6 +44,7 @@ function entry(cache: ClientStillCache, tabId: string): Still {
   let still = cache.stills.get(tabId);
   if (!still) {
     still = {
+      generation: 0,
       listeners: new Set(),
       picture: null,
       queued: false,
@@ -70,11 +73,12 @@ function drain(hostClient: HostClient, cache: ClientStillCache): void {
     still.reading = true;
     still.stale = false;
     cache.inFlight += 1;
+    const generation = still.generation;
     void Promise.resolve()
       .then(() => hostClient.readBrowserTabStill(still.tabId, still.revision ?? undefined))
       .then(
         (result) => {
-          if (result.unchanged === true) return;
+          if (result.unchanged === true || still.generation !== generation) return;
           const next = result.still;
           still.revision = next?.revision ?? null;
           still.picture =
@@ -105,8 +109,27 @@ function enqueue(hostClient: HostClient, cache: ClientStillCache, still: Still):
 }
 
 /**
- * A small still of a page, window or phone tab, as the Home last carried it (a page's last
- * picture, a window's or phone's last poster): read when a card first shows it and
+ * Drops the still held for `tabId` on this client: every card of the tab stops showing it at
+ * once, a read already under way lands nowhere, and the next card to mount reads again. A view
+ * calls it when the Home says the tab's picture is protected (a window minimized, the screen
+ * locked, a permission missing): the Home drops that still, and a protected picture leaves every
+ * screen, including a form mounted later from this cache.
+ */
+export function forgetTabStill(hostClient: HostClient, tabId: string): void {
+  const still = caches.get(hostClient)?.stills.get(tabId);
+  if (!still) return;
+  still.generation += 1;
+  still.stale = false;
+  still.stamp = null;
+  if (still.picture === null && still.revision === null) return;
+  still.picture = null;
+  still.revision = null;
+  for (const listener of still.listeners) listener();
+}
+
+/**
+ * A small still of a page or window tab, as the Home last carried it (a page's last picture, a
+ * window's last poster): read when a card first shows it and
  * again whenever `stamp` changes (whatever the card knows that says the page may look different
  * now), and shared by every card of the tab. Null until one arrives, and for a tab the Home
  * holds no picture of. Asking never streams, wakes the tab or marks it used, and an answer that

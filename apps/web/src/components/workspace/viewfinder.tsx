@@ -17,14 +17,20 @@ import {
   type HostClient,
 } from "@opensteer/client/host";
 import { mediaTargetKey, type MediaSubscribeTarget } from "@opensteer/client/media";
-import { useRunPlaceView, useTab, useTabStill, type RunPlaceView } from "@opensteer/client/react";
+import {
+  forgetTabStill,
+  useRunPlaceView,
+  useTab,
+  useTabStill,
+  type RunPlaceView,
+} from "@opensteer/client/react";
 export { useRunPlaceView, type RunPlaceView } from "@opensteer/client/react";
 import { drawnMediaPicture } from "../../media/browser-frame-layout.js";
 import { useMediaQuery } from "../../ui-utils.js";
 import { Icon } from "../icon.js";
 import { AgentCursors } from "./agent-cursors.js";
 import { destinationPlaceKey } from "./navigation.js";
-import { useRunPlacePictures } from "./run-place-picture.js";
+import { RunPlaceCanvas, useRunPlacePictures } from "./run-place-picture.js";
 import { useWorkspace } from "./workspace-context.js";
 
 /**
@@ -178,12 +184,13 @@ export function usePlacePicture(place: RunPlaceView | null) {
 }
 
 /**
- * A Run place's picture, filling the frame it is put in, for every kind of place by one path: the
- * place's media target (`RunPlaceView.target`) drawn by the media viewer — a page's browser
- * target, a window's or phone's tab — with the Home's still of the tab standing in until a live
- * picture is drawn. It holds no watch of its own. It says whether it has pixels on screen, which
- * a newly drawn form lacks until its first picture arrives, and whether its picture failed where
- * Retry (a new `attempt`) can help; and it tells the conversation what it drew.
+ * A Run place's picture, filling the frame it is put in. A page or Mac window draws the place's
+ * media target (`RunPlaceView.target`) by the media viewer — a page's browser target, a window's
+ * tab — with the Home's still of the tab standing in until a live picture is drawn. A phone's
+ * screen shows on the display socket until phones move to the media plane: it is drawn by the
+ * conversation's one decoder. It holds no watch of its own. It says whether it has pixels on
+ * screen, which a newly drawn form lacks until its first picture arrives, and whether its picture
+ * failed where Retry (a new `attempt`) can help; and it tells the conversation what it drew.
  */
 export function PlacePicture({
   attempt = 0,
@@ -208,6 +215,12 @@ export function PlacePicture({
 }) {
   const { target } = place;
   if (place.kind === "app") return null;
+  if (place.kind === "phone")
+    return (
+      <span className="viewfinder__native">
+        <RunPlaceCanvas enabled={enabled} onPainted={onPainted} usable={usable} />
+      </span>
+    );
   // A page shows nothing until this device's view of it is bound: its still is the bound tab's.
   if (place.kind === "page" && (!place.destination || !place.pageSession)) return null;
   return (
@@ -234,10 +247,10 @@ function useViewfinderContext() {
 /**
  * A place's live picture. A page's is fitted to the frame's width and panned so the task's
  * pointer stays in the middle third (eased, clamped to the picture's real overflow, still under
- * reduced motion), with the agents' cursors. A window's or phone's is drawn whole, and says why
- * it shows no live picture when it sleeps, its picture is withheld or failed. Until the media
- * viewer draws the target (or while it sleeps), the Home's still of the tab stands in, counted as
- * a picture from before; a withheld picture shows nothing.
+ * reduced motion), with the agents' cursors. A window's is drawn whole, and says why it shows no
+ * live picture when it sleeps, its picture is withheld or failed. Until the media viewer draws the
+ * target (or while it sleeps), the Home's still of the tab stands in, counted as a picture from
+ * before; a withheld picture shows nothing, and its still leaves every screen of this client.
  */
 function PlaceFinder({
   attempt,
@@ -279,8 +292,8 @@ function PlaceFinder({
   attemptRef.current = attempt;
   const frameRef = useRef<HTMLSpanElement | null>(null);
   const imageRef = useRef<HTMLSpanElement | null>(null);
-  // A sleeping page is never woken here; a window or phone tab is asked for, and the Home says
-  // whether it sleeps.
+  // A sleeping page is never woken here; a window tab is asked for, and the Home says whether it
+  // sleeps.
   const drawing = source !== null && target !== null && enabled && (page === null || awake);
   useLayoutEffect(() => {
     if (drawing) return;
@@ -293,6 +306,11 @@ function PlaceFinder({
   const withheld = view.protectedReason !== null;
   const drawn = withheld ? null : drawnMediaPicture(snapshot);
   const painted = !withheld && (drawn !== null || still !== null);
+  // The Home dropped the still of a protected picture: the shared cache drops it too, so no form
+  // of this tab, now or mounted later, draws it again.
+  useEffect(() => {
+    if (withheld) forgetTabStill(hostClient, placeKey);
+  }, [hostClient, placeKey, withheld]);
   useLayoutEffect(() => onPainted(painted), [onPainted, painted]);
   const retryable = drawing && failedAttempt === attempt;
   useEffect(() => {
@@ -393,9 +411,9 @@ function PlaceFinder({
 
   if (!page) {
     const names = {
-      target: tab?.kind === "phone" ? tab.computer.name : (tab?.appName ?? place.title),
+      target: tab?.appName ?? place.title,
       machine: tab?.computer.name ?? place.title,
-      phone: place.kind === "phone",
+      phone: false,
     };
     const words = view.asleep || drawing ? displayPictureWords(status, names) : null;
     // The words stay whatever the conversation counts: a withheld picture says why it is gone.

@@ -5,6 +5,7 @@ import type { RunPlace } from "../host/run-place.js";
 import type { HostClient } from "../host/client.js";
 import { mediaTargetForTab } from "../host/media-targets.js";
 import { runPlaceActing } from "../host/run-page.js";
+import { runPlacePictureSession } from "../host/run-place.js";
 import type { TabDestination } from "../host/surfaces.js";
 import { useHostSelector } from "./use-host-snapshot.js";
 import { usePlaceActivity, useRunPlace, useRunPlaceBinding } from "./use-places.js";
@@ -17,9 +18,16 @@ export interface RunPlaceView {
   /** The page session this device's view of a page tab is bound to. */
   readonly pageSession?: string | null;
   /**
-   * What the place's view subscribes to on the media plane, for every place kind
-   * (`mediaTargetForTab`): a page's browser target, a window's or phone's tab source. Null while
-   * a page is not bound to this device, and for a tab that is gone.
+   * A phone place's Run session and computer, whose display stream shows its screen: a phone's
+   * screen shows on the display socket until phones move to the media plane. Null for any other
+   * place, and while this tab's activity is not the Run's.
+   */
+  readonly sessionId?: string | null;
+  readonly machineId?: string | null;
+  /**
+   * What a page or Mac window place's view subscribes to on the media plane
+   * (`mediaTargetForTab`): a page's browser target, a window's tab source. Null while a page is
+   * not bound to this device, for a phone, and for a tab that is gone.
    */
   readonly target: MediaSubscribeTarget | null;
   readonly title: string;
@@ -38,7 +46,7 @@ export function useRunPlaceView(
   readonly place: RunPlaceView | null;
 } {
   const entry = useRunPlace(hostClient, runId);
-  const { destination, binding } = useRunPlaceBinding(hostClient, entry);
+  const { destination, binding, sessionId } = useRunPlaceBinding(hostClient, entry);
   const tabId = entry?.data.tabId ?? null;
   const tab = useTab(hostClient, tabId);
   const activity = usePlaceActivity(hostClient, tabId ?? "");
@@ -57,12 +65,18 @@ export function useRunPlaceView(
             destination,
             binding,
             pageSession: viewer?.kind === "page" ? viewer.sessionId : null,
+            ...(tab?.kind === "phone"
+              ? {
+                  sessionId: runPlacePictureSession(sessionId, entry.runId, activity),
+                  machineId: tab.computer.computerId,
+                }
+              : {}),
             target: tab ? mediaTargetForTab(tab, viewer) : null,
             kind: tab?.kind ?? (entry.data.site === null ? "window" : "page"),
             title: entry.data.title,
             site: entry.data.site,
           },
-    [binding, destination, entry, tab, viewer],
+    [activity, binding, destination, entry, sessionId, tab, viewer],
   );
   return { acting, entry, place };
 }

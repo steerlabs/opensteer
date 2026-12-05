@@ -301,8 +301,8 @@ type PictureLease = Pick<
 export class PhoneDisplayPicture {
   readonly #lease: PictureLease;
   readonly #decoder: PhoneDisplayDecoder;
-  /** Each canvas drawn into. */
-  readonly #canvases = new Set<HTMLCanvasElement>();
+  /** Each canvas drawn into, and what to tell when it is. */
+  readonly #canvases = new Map<HTMLCanvasElement, (() => void) | undefined>();
   readonly #listeners = new Set<() => void>();
   readonly #unsubscribe: () => void;
   #latest: {
@@ -358,10 +358,30 @@ export class PhoneDisplayPicture {
   };
 
   /** Draws into this canvas from now on, starting with the current picture. */
-  attach(canvas: HTMLCanvasElement): () => void {
-    this.#canvases.add(canvas);
+  attach(canvas: HTMLCanvasElement, drawn?: () => void): () => void {
+    this.#canvases.set(canvas, drawn);
     if (this.#latest) this.#requestDraw();
     return () => this.#canvases.delete(canvas);
+  }
+
+  /**
+   * Hands over the newest decoded picture, which the caller must close: the
+   * picture can then outlive this decoder and be drawn into a canvas it never knew.
+   */
+  takePicture(): {
+    readonly picture: VideoFrame;
+    readonly width: number;
+    readonly height: number;
+  } | null {
+    const latest = this.#latest;
+    this.#latest = null;
+    return (
+      latest && {
+        picture: latest.picture,
+        width: latest.header.width,
+        height: latest.header.height,
+      }
+    );
   }
 
   /** Nothing of the phone stays on screen, and nothing in flight is drawn later. */
@@ -371,19 +391,31 @@ export class PhoneDisplayPicture {
     this.#latest = null;
     if (this.#drawRequest !== null) cancelAnimationFrame(this.#drawRequest);
     this.#drawRequest = null;
-    for (const canvas of this.#canvases)
+    for (const canvas of this.#canvases.keys())
       canvas.getContext("2d", { alpha: false })?.clearRect(0, 0, canvas.width, canvas.height);
     this.#update({ shown: null, stale: false });
   }
 
-  dispose(): void {
+  /**
+   * Stops decoding. A Run place's phone picture the conversation still counts keeps its pixels on
+   * the canvases (`preservePixels`) until the next decoder draws over them.
+   */
+  dispose(preservePixels = false): void {
     if (this.#disposed) return;
     this.#disposed = true;
     this.#unsubscribe();
-    this.clear();
+    if (preservePixels) {
+      if (this.#drawRequest !== null) cancelAnimationFrame(this.#drawRequest);
+      this.#drawRequest = null;
+      this.#latest?.picture.close();
+      this.#latest = null;
+      this.#update({ stale: true });
+    } else this.clear();
     this.#decoder.close();
-    this.#canvases.clear();
-    this.#listeners.clear();
+    if (!preservePixels) {
+      this.#canvases.clear();
+      this.#listeners.clear();
+    }
     this.#lease.release();
   }
 
@@ -426,7 +458,8 @@ export class PhoneDisplayPicture {
     const latest = this.#latest;
     if (!latest) return;
     const { width, height, generation } = latest.header;
-    for (const canvas of this.#canvases) drawPicture(canvas, latest.picture, width, height);
+    for (const canvas of this.#canvases.keys()) drawPicture(canvas, latest.picture, width, height);
+    for (const drawn of this.#canvases.values()) drawn?.();
     const shown = this.#state.shown;
     const stale = this.#state.stale && latest.connection !== this.#current;
     if (
@@ -453,7 +486,7 @@ export class PhoneDisplayPicture {
 }
 
 /** The header's size is the picture input is normalised to; it draws to exactly that. */
-function drawPicture(
+export function drawPicture(
   canvas: HTMLCanvasElement,
   picture: CanvasImageSource,
   width: number,

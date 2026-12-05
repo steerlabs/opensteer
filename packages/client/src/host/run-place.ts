@@ -111,3 +111,33 @@ export function runPlaceDestination(
 ): TabDestination | null {
   return snapshot.tabs.get(entry.data.tabId) ? { kind: "tab", tabId: entry.data.tabId } : null;
 }
+
+/**
+ * The Run's own session at a phone tab, which a picture of its work reads. A phone's screen shows
+ * on the display socket until phones move to the media plane; a Mac window's picture is its tab's
+ * media target (`mediaTargetForTab`) and needs no session here.
+ */
+export function runPlaceSessionId(
+  entry: { readonly runId: string; readonly data: Pick<PlaceEnteredEventView["data"], "tabId"> },
+  snapshot: Pick<HostSnapshot, "tabs" | "machines">,
+): string | null {
+  const tab = snapshot.tabs.get(entry.data.tabId);
+  if (tab?.kind !== "phone") return null;
+  const session = snapshot.machines
+    .find((machine) => machine.id === tab.computer.computerId)
+    ?.computerUse?.sessions.find((session) => session.runId === entry.runId && session.display);
+  return session?.sessionId ?? null;
+}
+
+/**
+ * The session whose picture shows a Run's phone place. A phone session shows its phone's current
+ * screen, which is this tab's only while the Host's activity for this exact tab is the Run's
+ * latest: that record moves with the Run, so another place's picture never shows under this tab.
+ */
+export function runPlacePictureSession(
+  sessionId: string | null,
+  runId: string,
+  activity: readonly { readonly runId: string }[],
+): string | null {
+  return activity.some((record) => record.runId === runId) ? sessionId : null;
+}

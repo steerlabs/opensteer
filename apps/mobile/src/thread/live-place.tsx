@@ -5,16 +5,23 @@ import {
   reportRunPlacePicture,
   type HostClient,
   type RunPlacePicture,
-  type BrowserTabPicture,
+  type RunPlacePictureReport,
 } from "@opensteer/client/host";
-import { useTab, useTabStill, type RunPlaceView } from "@opensteer/client/react";
+import {
+  forgetTabStill,
+  useRunPlaceDisplay,
+  useTab,
+  useTabStill,
+  type RunPlaceView,
+} from "@opensteer/client/react";
 import type { TabKind } from "@opensteer/core";
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Image, StyleSheet, View } from "react-native";
 import Animated from "react-native-reanimated";
 import { browserCropCue } from "@opensteer/shared/browserPresentation";
 import { mediaPictureGeometry, mediaPictureStatus } from "../browser/media-picture.js";
 import { MobileMediaSurface } from "../browser/mobile-media-surface.js";
+import { ComputerDisplay } from "../computers/phone-display.js";
 import type { NativeMediaStatePayload } from "../computers/phone-display-native.js";
 import { color, radius, space } from "../theme.js";
 import { appear, dim, exit } from "../ui/motion.js";
@@ -32,12 +39,16 @@ interface SurfaceProps {
   readonly threadId: string;
 }
 
-// The Home purges stills on protection. A cached still of the now-hidden picture must also
-// stay off screen if the Run page moves between its folded and expanded forms.
-const hiddenStills = new WeakSet<BrowserTabPicture>();
+/**
+ * The live picture of the place a conversation's Run is in. A page or Mac window draws the tab's
+ * media target and reports what made it to the screen. A phone's screen shows on the display
+ * socket until phones move to the media plane: it draws the conversation's one stream.
+ */
+export function PlaceSurface(props: SurfaceProps): ReactNode {
+  return props.place.kind === "phone" ? <PhoneSurface {...props} /> : <MediaSurface {...props} />;
+}
 
-/** Every Run place draws the tab's media target and reports what made it to the screen. */
-export function PlaceSurface({
+function MediaSurface({
   active,
   place,
   hostClient,
@@ -54,13 +65,14 @@ export function PlaceSurface({
     tab?.updatedAt ?? place.title,
   );
   const protectedPicture = state?.phase === "protected";
+  // The Home dropped the still of a protected picture: the shared cache drops it too, so neither
+  // form of the Run page, now or mounted later, draws it again.
   useEffect(() => {
-    if (protectedPicture && still) hiddenStills.add(still);
-  }, [protectedPicture, still]);
+    if (protectedPicture) forgetTabStill(hostClient, place.placeKey);
+  }, [hostClient, place.placeKey, protectedPicture]);
   const geometry = available ? mediaPictureGeometry(state) : null;
   const poster = available && !protectedPicture && state?.hasPicture === true;
-  const fallback =
-    available && !protectedPicture && !poster && still && !hiddenStills.has(still) ? still : null;
+  const fallback = available && !protectedPicture && !poster && still ? still : null;
   const status = mediaPictureStatus(state, fallback !== null);
   const view = mediaPictureView(status);
   const width =
@@ -95,11 +107,11 @@ export function PlaceSurface({
   ]);
 
   const words =
-    place.kind === "window" || place.kind === "phone"
+    place.kind === "window"
       ? displayPictureWords(status, {
           target: place.title,
-          machine: tab?.computer.name ?? (place.kind === "phone" ? "Your phone" : "Your Mac"),
-          phone: place.kind === "phone",
+          machine: tab?.computer.name ?? "Your Mac",
+          phone: false,
         })
       : view.asleep
         ? "This tab is asleep."
@@ -129,6 +141,40 @@ export function PlaceSurface({
         />
       ) : null}
     </>
+  );
+}
+
+/**
+ * A phone place's screen, drawn from the conversation's one display stream: the Run page holds
+ * it once, whichever form shows it, so folding or unfolding never starts the picture over. It
+ * starts blank however long the conversation has had a picture, until its first frame decodes.
+ */
+function PhoneSurface(props: SurfaceProps): ReactNode {
+  const { place, hostClient, onPainted, onWords, threadId } = props;
+  const sessionId = place.sessionId ?? null;
+  const placeKey = place.placeKey;
+  const display = useRunPlaceDisplay(hostClient, threadId, placeKey);
+  const report = useCallback(
+    (picture: RunPlacePictureReport) => {
+      onPainted(picture.kind === "drawn");
+      reportRunPlacePicture(hostClient, threadId, placeKey, picture);
+    },
+    [hostClient, onPainted, placeKey, threadId],
+  );
+  // The caller's cover says what the conversation counts; a phone's view has no words of its own.
+  useEffect(() => onWords(null), [onWords]);
+  if (sessionId === null || !place.machineId) return null;
+  return (
+    <ComputerDisplay
+      active={props.active}
+      hostClient={hostClient}
+      label={place.title}
+      machineId={place.machineId}
+      phone
+      preserveLastFrame
+      runPlace={{ display, report }}
+      source={{ kind: "task-session", sessionId }}
+    />
   );
 }
 

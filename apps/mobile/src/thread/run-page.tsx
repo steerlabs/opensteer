@@ -124,6 +124,8 @@ function PanePage(
     threadId,
     runId,
     paneVisible: props.active,
+    // Every binary decodes a phone's screen, the one place still on the display socket.
+    displayCapable: true,
     visible: props.active && foreground,
     typing: keyboard || yielding,
     scrolledUp: props.scrolledUp,
@@ -192,6 +194,7 @@ function BesideRow(props: SlotProps): ReactNode {
     threadId,
     entry?.runId ?? null,
     shown && props.active,
+    true,
   );
   useEffect(() => {
     if (!shown) onInset(0);

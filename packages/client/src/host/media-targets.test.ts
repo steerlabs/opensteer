@@ -11,24 +11,33 @@ import {
 const sessionId = BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000001");
 const surfaceId = BrowserSurfaceIdSchema.parse("srf_page");
 
-it("names a page by this device's binding of it, and a window or phone tab by the tab", () => {
+it("names a page by this device's binding of it, and a window tab by the tab", () => {
   const page = tabFixture({ tabId: surfaceId });
   const viewer = { kind: "page", sessionId, surfaceId } as TabViewer;
   expect(mediaTargetForTab(page, viewer)).toEqual({ kind: "browser", sessionId, surfaceId });
   // Until this device's view of the page is bound, there is nothing to subscribe to.
   expect(mediaTargetForTab(page, null)).toBeNull();
-  for (const kind of ["window", "phone"] as const)
-    expect(
-      mediaTargetForTab(
-        tabFixture({ tabId: BrowserSurfaceIdSchema.parse(`tab_${kind}`), kind }),
-        null,
-      ),
-    ).toEqual({
-      kind: "display",
-      source: { kind: "tab", tabId: `tab_${kind}` },
-    });
+  expect(
+    mediaTargetForTab(
+      tabFixture({ tabId: BrowserSurfaceIdSchema.parse("tab_window"), kind: "window" }),
+      null,
+    ),
+  ).toEqual({
+    kind: "display",
+    source: { kind: "tab", tabId: "tab_window" },
+  });
   expect(
     mediaTargetForTab({ tabId: BrowserSurfaceIdSchema.parse("tab_app"), kind: "app" }, null),
+  ).toBeNull();
+});
+
+// Failure mode: a phone Run place asks the Home for a tab source it refuses, and shows nothing.
+it("gives a phone tab no media target: its screen shows on the display socket", () => {
+  expect(
+    mediaTargetForTab(
+      tabFixture({ tabId: BrowserSurfaceIdSchema.parse("tab_phone"), kind: "phone" }),
+      null,
+    ),
   ).toBeNull();
 });
 

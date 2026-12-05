@@ -6,6 +6,8 @@ import {
   type HostClient,
   type HostSnapshot,
   type NativeViewerSource,
+  type RunPlaceDisplay,
+  type RunPlacePictureReport,
 } from "@opensteer/client/host";
 import {
   computerReasonWords,
@@ -106,6 +108,7 @@ export function ComputerDisplay({
   label,
   machineId,
   onPageSize,
+  runPlace,
   interactive = false,
   onReopen,
   ownerReconnect,
@@ -123,6 +126,18 @@ export function ComputerDisplay({
   readonly label: string;
   readonly machineId?: string;
   readonly onPageSize?: ((size: { width: number; height: number }) => void) | undefined;
+  /**
+   * A Run place's phone picture: a phone's screen shows on the display socket until phones move
+   * to the media plane. The stream is the owner's, attached rather than retained, and the view
+   * says when its pixels become usable or unusable. The caller draws every state; the view draws
+   * no words of its own. Only a phone takes it: a Mac window's Run picture is its media target.
+   */
+  readonly runPlace?:
+    | {
+        readonly display: RunPlaceDisplay | null;
+        readonly report: (report: RunPlacePictureReport) => void;
+      }
+    | undefined;
 }) {
   useNativeBarAway(bar !== undefined);
   // The picture and its touch layer ease into the room the banner leaves; the
@@ -168,6 +183,12 @@ export function ComputerDisplay({
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   const [words, setWords] = useState<string | null>("Connecting…");
   const [phoneShown, setShown] = useState(false);
+  const drawn = useRef(phoneShown);
+  drawn.current = phoneShown;
+  const attached = phone ? runPlace?.display : undefined;
+  const reportPicture = phone ? runPlace?.report : undefined;
+  const report = useRef(reportPicture);
+  report.current = reportPicture;
   const [terminal, setTerminal] = useState(false);
   const [startingSlow, setStartingSlow] = useState(false);
   useEffect(() => {
@@ -280,7 +301,9 @@ export function ComputerDisplay({
     return () => listener.remove();
   }, []);
   useLayoutEffect(() => {
-    if (!active || !foreground || !scope || authorityKey === null) {
+    // Until the Run place's owner hands over its stream, nothing drawn means nothing to fence.
+    if (attached === null && !drawn.current) return;
+    if (!active || !foreground || !scope || authorityKey === null || attached === null) {
       if (phone) {
         const keepPicture = preserve && active && foreground && authorityKey !== null;
         if (!keepPicture) setShown(false);
@@ -289,8 +312,12 @@ export function ComputerDisplay({
       return;
     }
     const pool = sharedDisplayStreams(hostClient);
-    const lease = pool.retain({ scope, source, ...(interactive ? { editing: 1 as const } : {}) });
-    setInputLease(lease);
+    const owned =
+      attached === undefined
+        ? pool.retain({ scope, source, ...(interactive ? { editing: 1 as const } : {}) })
+        : null;
+    const lease: RunPlaceDisplay = attached ?? owned!;
+    setInputLease(owned);
     reopen.current = () =>
       pool.reopen({ scope, source, ...(interactive ? { editing: 1 as const } : {}) });
     const invalidated = () => computerDisplayScope(hostClient.getSnapshot(), source) !== scope;
@@ -309,7 +336,7 @@ export function ComputerDisplay({
       controls.current?.resetInput();
       setInputLease(null);
       setDisplayState(null);
-      lease.release();
+      owned?.release();
     };
     // This lease holds Mac control and editing. Only the phone path below reads frames.
     if (!phone) {
@@ -339,6 +366,8 @@ export function ComputerDisplay({
       if (!keepPicture) {
         setPicture(null);
         setShown(false);
+        // Letting go is not losing the picture: only the stream can say that.
+        if (!disposed) report.current?.({ kind: "cleared" });
       }
       resetDecoder(epoch.current, keepPicture);
       generation = -1;
@@ -481,6 +510,7 @@ export function ComputerDisplay({
     };
   }, [
     active,
+    attached,
     foreground,
     hostClient,
     observe,
@@ -586,6 +616,7 @@ export function ComputerDisplay({
                 controls.current?.resetInput();
                 setPicture(null);
                 setShown(false);
+                report.current?.({ kind: "cleared" });
               }
               requestKeyframe.current?.();
             }}
@@ -596,6 +627,11 @@ export function ComputerDisplay({
               setPicture(decodingPicture.current);
               if (decodingPicture.current && source.kind === "owner-view") recovered?.(source);
               onPageSize?.({ width: nativeEvent.width, height: nativeEvent.height });
+              report.current?.({
+                kind: "drawn",
+                width: nativeEvent.width,
+                height: nativeEvent.height,
+              });
             }}
           />
         ) : (
@@ -652,8 +688,9 @@ export function ComputerDisplay({
             </AppText>
             {timedOut && onReopen ? <SecondaryButton label="Reopen" onPress={onReopen} /> : null}
           </View>
-        ) : !shown ||
-          (phone ? !preserve && (words || updateName !== null) : mediaWords !== null) ? (
+        ) : runPlace === undefined &&
+          (!shown ||
+            (phone ? !preserve && (words || updateName !== null) : mediaWords !== null)) ? (
           <View style={[styles.status, !phone && shown && styles.statusOnPicture]}>
             {phone && !words && updateName === null ? (
               <ActivityIndicator color={color.muted} />
