@@ -24,7 +24,7 @@
     "@opensteer/deployment-authority": "workspace:*",
     "@opensteer/protocol": "workspace:*",
     "@types/ws": "catalog:",
-    "esbuild": "0.28.2",
+    "esbuild": "0.28.1",
     "fflate": "catalog:",
     "kysely": "catalog:",
     "playwright-core": "1.62.1",
