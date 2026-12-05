@@ -48,28 +48,24 @@ it("lists only current entry points as exclusions", () => {
     expect(candidates, reason).toContain(file);
 });
 
-it.concurrent.each(entries)(
-  "%s prints usage with --help",
-  async (file) => {
-    const extension = extname(file);
-    let command = process.execPath;
-    let flags: string[] = [];
-    if (extension === ".sh") {
-      command = readFileSync(join(root, file), "utf8").startsWith("#!/bin/sh\n")
-        ? "/bin/sh"
-        : "/bin/bash";
-    } else if (extension === ".py") {
-      command = "python3";
-    } else if (/^\.[cm]?tsx?$/u.test(extension)) {
-      flags = ["--import", "tsx"];
-    }
-    const { stdout } = await exec(command, [...flags, file, "--help"], {
-      cwd: root,
-      timeout: 15_000,
-      killSignal: "SIGKILL",
-    });
-    expect(stdout).toMatch(/^usage\b/imu);
-    // Scripts that import Vite or Playwright take seconds to load on a busy CI runner.
-  },
-  20_000,
-);
+it.concurrent.each(entries)("%s prints usage with --help", async (file) => {
+  const extension = extname(file);
+  let command = process.execPath;
+  let flags: string[] = [];
+  if (extension === ".sh") {
+    command = readFileSync(join(root, file), "utf8").startsWith("#!/bin/sh\n")
+      ? "/bin/sh"
+      : "/bin/bash";
+  } else if (extension === ".py") {
+    command = "python3";
+  } else if (/^\.[cm]?tsx?$/u.test(extension)) {
+    flags = ["--import", "tsx"];
+  }
+  const { stdout } = await exec(command, [...flags, file, "--help"], {
+    cwd: root,
+    timeout: 15_000,
+    killSignal: "SIGKILL",
+  });
+  expect(stdout).toMatch(/^usage\b/imu);
+  // Scripts that import Vite or Playwright take seconds to load on a busy CI runner.
+}, 20_000);
