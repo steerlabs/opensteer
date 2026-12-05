@@ -48,6 +48,7 @@ import {
   type PacedFrame,
 } from "@opensteer/media";
 import type { MediaUplinkTicketClaims } from "@opensteer/protocol/browser-relay";
+import { displayMaxMaxLongSide, displayMinMaxLongSide } from "@opensteer/protocol/display-stream";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
 import type { WebSocket } from "ws";
 import { installWebSocketLiveness } from "../server/websocket-liveness.js";
@@ -132,6 +133,7 @@ export type MediaViewerAuthorization =
       readonly reason?: string;
       readonly warmPolicy?: "provider";
       readonly onAttached?: (attachment: MediaSubscriptionAttachment) => void;
+      readonly canWake?: () => boolean;
       /** Optional hold disposer (e.g. pooled browser viewing hold) invoked when the subscription detaches. */
       readonly onDetached?: () => void;
     }
@@ -228,6 +230,7 @@ interface ViewerAlias {
   readonly sub: ViewerSubscription;
   readonly request: MediaSubscribeBody;
   readonly onDetached?: (() => void) | undefined;
+  readonly canWake: (() => boolean) | undefined;
   reauthorizing: boolean;
 }
 
@@ -411,7 +414,11 @@ export class MediaHub {
     for (const stream of Array.from(this.#streamsByHandle.values())) {
       if (stream.producerId !== producerId || !stream.producerStarted) continue;
       if (stream.subscribers.size === 0) {
-        this.#teardownStream(stream, "uplink-reconnected-no-viewers", false);
+        this.#teardownStream(
+          stream,
+          "uplink-reconnected-no-viewers",
+          stream.target.kind === "display",
+        );
         continue;
       }
       if (stream.target.kind === "display") {
@@ -732,14 +739,16 @@ export class MediaHub {
   async reauthorizeViewer(socket: WebSocket): Promise<void> {
     const viewer = this.#viewersBySocket.get(socket);
     if (!viewer || viewer.closed) return;
-    for (const alias of [...viewer.aliases.values()]) await this.#reauthorize(alias);
+    const aliases = Array.from(viewer.aliases.values());
+    for (const alias of aliases) await this.#reauthorize(alias);
   }
 
-  /** Recheck native aliases when the current computer-use window changes. */
+  /** Retry sleeping native aliases whose session may now hold their window. */
   reauthorizeDisplays(): void {
     for (const viewer of this.#viewers) {
       for (const alias of viewer.aliases.values()) {
-        if (alias.request.target.kind === "display") void this.#reauthorize(alias);
+        if (alias.sub.stream.producerId === null && (alias.canWake?.() ?? true))
+          void this.#reauthorize(alias);
       }
     }
   }
@@ -815,8 +824,7 @@ export class MediaHub {
           continue;
         }
         if (owedMs >= pictureDeadlineMs && stream.state !== "failed") {
-          stream.state = "failed";
-          this.#broadcast(stream, this.#stateRecord(stream));
+          this.#publishState(stream, "failed");
         }
       }
       let wantsKeyframe = false;
@@ -1128,10 +1136,10 @@ export class MediaHub {
           if (rec.type !== MediaRecordType.UNSUBSCRIBE) return;
           const { requestId, stream } = rec.body;
           if (requestId !== undefined) {
-            if (stream === undefined) viewer.pendingRequests.delete(requestId);
             const alias = viewer.aliases.get(requestId);
-            if (alias && (stream === undefined || alias.sub.stream.handle === stream)) {
-              this.#removeAlias(alias);
+            if (stream === undefined || alias?.sub.stream.handle === stream) {
+              viewer.pendingRequests.delete(requestId);
+              if (alias) this.#removeAlias(alias);
             }
           } else if (stream !== undefined) {
             const sub = viewer.subscriptions.get(stream);
@@ -1277,6 +1285,7 @@ export class MediaHub {
       sub,
       request: body,
       onDetached: auth.onDetached,
+      canWake: auth.canWake,
       reauthorizing: false,
     };
     viewer.aliases.set(body.requestId, alias);
@@ -1402,7 +1411,12 @@ export class MediaHub {
     }
 
     // No viewers left: enter bounded warm linger if live/starting so returning is instantaneous.
-    if (!stream.producerStarted || (stream.warmPolicy !== "provider" && this.#warmLingerMs <= 0)) {
+    if (
+      !stream.producerStarted ||
+      (stream.warmPolicy === "provider"
+        ? stream.producerGraceUntilMs !== null
+        : this.#warmLingerMs <= 0)
+    ) {
       this.#teardownStream(stream, "no-viewers", true);
       return;
     }
@@ -1664,7 +1678,10 @@ export class MediaHub {
       640,
       view,
     );
-    return Math.min(this.#decodableLongSide(stream), view, legible);
+    const side = Math.min(this.#decodableLongSide(stream), view, legible);
+    return stream.target.kind === "display"
+      ? Math.max(displayMinMaxLongSide, Math.min(displayMaxMaxLongSide, side))
+      : side;
   }
 
   #decodableLongSide(stream: MediaStreamEntry): number {

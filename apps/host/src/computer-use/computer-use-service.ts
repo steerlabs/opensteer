@@ -2147,6 +2147,38 @@ export class ComputerUseService {
    * every `computerUseCaptureMinIntervalMs`, and every viewer of the session
    * shares it. A session that is gone, stopped or replaced reads as ended.
    */
+  /** The exact current Mac window of a confirmed session holding this owner's tab. */
+  currentDisplaySourceForTab(
+    ownerId: UserId,
+    deviceId: ComputerTargetId,
+    windowId: WindowId,
+  ): {
+    readonly kind: "task-session";
+    readonly sessionId: ComputerUseSessionId;
+    readonly appKey: string;
+  } | null {
+    for (const session of this.#snapshot()) {
+      if (
+        session.ownerUserId !== ownerId ||
+        session.deviceId !== deviceId ||
+        !session.confirmed ||
+        session.display !== null ||
+        !this.#holds(session)
+      )
+        continue;
+      for (const app of session.apps) {
+        const appKey = computerAppIdentityKey(app);
+        if (
+          session.windows.get(appKey)?.windowId === windowId &&
+          session.acquiredWindows.get(appKey)?.has(windowId)
+        ) {
+          return { kind: "task-session", sessionId: session.sessionId, appKey };
+        }
+      }
+    }
+    return null;
+  }
+
   /** Passive display admission shares capture's owner and renewable Run grant gate. */
   async authorizeDisplay(
     sessionId: ComputerUseSessionId,

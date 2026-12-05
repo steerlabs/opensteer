@@ -1033,6 +1033,12 @@ interface BrowserServiceOptions {
   /** New sessions' ids (a random one each by default); a search derives them from its seed. */
   readonly newSessionId?: () => BrowserSessionId;
   readonly media?: MediaHub;
+  readonly tabStills?: TabStills;
+  readonly readWindowStill?: (
+    ownerId: UserId,
+    tabId: TabId,
+    have: string | undefined,
+  ) => ReturnType<TabStills["read"]>;
 }
 
 /**
@@ -1108,7 +1114,8 @@ export class BrowserService {
   readonly #historyTails = new Map<BrowserProfileId, Promise<unknown>>();
   readonly #onHistoryChanged: NonNullable<BrowserServiceOptions["onHistoryChanged"]>;
   readonly #workspaceTabs: TabStore | undefined;
-  readonly #tabStills = new TabStills();
+  readonly #tabStills: TabStills;
+  readonly #readWindowStill: BrowserServiceOptions["readWindowStill"];
   /** Every picture of this service's tabs reaches viewers through this hub (`/v1/media`). */
   readonly #media: MediaHub | undefined;
 
@@ -1335,6 +1342,8 @@ export class BrowserService {
 
   constructor(options: BrowserServiceOptions) {
     this.#media = options.media;
+    this.#tabStills = options.tabStills ?? new TabStills();
+    this.#readWindowStill = options.readWindowStill;
     this.#pools = new Map(options.pools ?? []);
     this.#newSessionId = options.newSessionId ?? createBrowserSessionId;
     // A Home given a pool is a pooled computer, its coordinator here or not later (W11).
@@ -2706,16 +2715,21 @@ export class BrowserService {
   }
 
   /**
-   * A small still of one of the person's own page tabs, from a picture this Home already
+   * A small still of one of the person's own page or window tabs, from a picture this Home already
    * carried (`TabStills`). It reaches no runtime, starts no stream, and neither wakes the tab nor
    * marks it used. A tab that is not this person's reads as one with no still.
    */
   async readTabStill(ownerId: UserId, input: BrowserTabStillInput): Promise<BrowserTabStillResult> {
     if (!this.#workspaceTabs) return { still: null };
     const { rows } = await this.#workspaceTabs.snapshot(ownerId);
-    if (!rows.some((row) => row.kind === "page" && row.id === input.tabId)) return { still: null };
-    const still = await this.#tabStills.read(input.tabId, input.have);
-    return still === "unchanged" ? { still: null, unchanged: true } : { still };
+    const tab = rows.find(({ id }) => id === input.tabId);
+    const still =
+      tab?.kind === "page"
+        ? await this.#tabStills.read(input.tabId, input.have)
+        : tab?.kind === "window"
+          ? await this.#readWindowStill?.(ownerId, input.tabId, input.have)
+          : null;
+    return still === "unchanged" ? { still: null, unchanged: true } : { still: still ?? null };
   }
 
   async readContextCandidate(
