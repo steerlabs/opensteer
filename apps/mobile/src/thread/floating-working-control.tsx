@@ -5,7 +5,7 @@ import {
   type TabDestination,
 } from "@opensteer/client/host";
 import { useRunPageView, useRunPlaceView } from "@opensteer/client/react";
-import { memo, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import Animated from "react-native-reanimated";
 import { ActingDot, agentWorkingLabel } from "../browser/acting-dot.js";
@@ -139,6 +139,7 @@ function FoldedPageChip(props: {
   readonly threadId: string;
 }): ReactNode {
   const { acting, place } = useRunPlaceView(props.hostClient, props.runId, props.threadId);
+  const [words, setWords] = useState<string | null>(null);
   if (place === null) return null;
   const siteLabel = place.site ? pageSiteLabel(place.site) : null;
   const caption = siteLabel || place.title;
@@ -150,6 +151,7 @@ function FoldedPageChip(props: {
           hostClient={props.hostClient}
           onOpen={props.onOpen}
           onUnfold={props.onUnfold}
+          onWords={setWords}
           room={props.room}
           runId={props.runId}
           threadId={props.threadId}
@@ -158,7 +160,7 @@ function FoldedPageChip(props: {
           accessibilityHint={
             props.room ? "Shows the page above the conversation" : "Opens the page"
           }
-          accessibilityLabel={`${caption}${acting ? `, ${agentWorkingLabel}` : ""}`}
+          accessibilityLabel={`${caption}${acting ? `, ${agentWorkingLabel}` : ""}${words ? `, ${words}` : ""}`}
           accessibilityRole="button"
           disabled={!props.room && place.destination === null}
           hitSlop={{ bottom: 6, top: 6 }}
@@ -175,7 +177,7 @@ function FoldedPageChip(props: {
             style={styles.pageTitle}
             tone="soft"
           >
-            {caption}
+            {words ?? caption}
           </AppText>
           {acting ? <ActingDot grouped /> : null}
         </Pressable>

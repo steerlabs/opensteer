@@ -1,9 +1,11 @@
 import {
+  displayPictureWords,
+  mediaPictureView,
+  mediaTargetForOwnerView,
+  mediaTargetForTaskSession,
   type HostClient,
   type HostSnapshot,
   type NativeViewerSource,
-  type RunPlaceDisplay,
-  type RunPlacePictureReport,
 } from "@opensteer/client/host";
 import {
   computerReasonWords,
@@ -26,7 +28,7 @@ import {
 } from "@opensteer/protocol";
 import { encodeBase64Url } from "@opensteer/shared/base64url";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, AppState, PixelRatio, Pressable, StyleSheet, View } from "react-native";
+import { ActivityIndicator, AppState, Pressable, StyleSheet, View } from "react-native";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { LastPictureChip } from "../ui/last-picture-chip.js";
 import { dim, exit } from "../ui/motion.js";
@@ -36,6 +38,8 @@ import {
   useNativeBarAway,
   useTabsInMore,
 } from "../browser/place-bar.js";
+import { mediaPictureGeometry, mediaPictureStatus } from "../browser/media-picture.js";
+import { MobileMediaSurface } from "../browser/mobile-media-surface.js";
 import { PlaceVoiceDock, usePlaceBanner } from "../browser/place-foot.js";
 import { Toolbar, ToolbarButton, ToolbarMenu } from "../browser/toolbar.js";
 import { color, controlFontScaleLimit, radius, space } from "../theme.js";
@@ -53,11 +57,11 @@ import {
 
 import {
   NativeDisplay,
-  macWindowVideoSupported,
   decoderFunctions,
   phoneDisplayBinary,
   type DisplayFrameMetadata,
   type NativeDecoder,
+  type NativeMediaStatePayload,
 } from "./phone-display-native.js";
 
 /**
@@ -102,7 +106,6 @@ export function ComputerDisplay({
   label,
   machineId,
   onPageSize,
-  runPlace,
   interactive = false,
   onReopen,
   ownerReconnect,
@@ -120,17 +123,6 @@ export function ComputerDisplay({
   readonly label: string;
   readonly machineId?: string;
   readonly onPageSize?: ((size: { width: number; height: number }) => void) | undefined;
-  /**
-   * A Run place's picture: the stream is the owner's, attached rather than
-   * retained, and the view says when its pixels become usable or unusable.
-   * The caller draws every state; the view draws no words of its own.
-   */
-  readonly runPlace?:
-    | {
-        readonly display: RunPlaceDisplay | null;
-        readonly report: (report: RunPlacePictureReport) => void;
-      }
-    | undefined;
 }) {
   useNativeBarAway(bar !== undefined);
   // The picture and its touch layer ease into the room the banner leaves; the
@@ -145,7 +137,6 @@ export function ComputerDisplay({
   const tabsInMore = useTabsInMore(sharedWidth);
   const { reserve } = banner;
   const lift = useAnimatedStyle(() => ({ bottom: reserve.value }));
-  const unavailable = !phone && !macWindowVideoSupported();
   const phoneDisplay = useHostSelector(hostClient, (snapshot) => {
     const machine = snapshot.machines.find(({ id }) => id === machineId);
     return phone && machine ? (machine.phoneDisplay ?? null) : null;
@@ -170,32 +161,21 @@ export function ComputerDisplay({
   const [canType, setCanType] = useState(false);
   const [displayState, setDisplayState] = useState<DisplaySnapshot | null>(null);
   const [inputLease, setInputLease] = useState<DisplayLease | null>(null);
-  const [picture, setPicture] = useState<DisplayPicture | null>(null);
+  const [phonePicture, setPicture] = useState<DisplayPicture | null>(null);
   const decodingPicture = useRef<DisplayPicture | null>(null);
   const decoder = useRef<NativeDecoder | null>(null);
-  const [binary] = useState(phoneDisplayBinary);
+  const [binary] = useState(() => phone && phoneDisplayBinary());
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   const [words, setWords] = useState<string | null>("Connecting…");
-  const [shown, setShown] = useState(false);
-  const drawn = useRef(shown);
-  drawn.current = shown;
-  const attached = runPlace?.display;
-  const reportPicture = runPlace?.report;
-  const report = useRef(reportPicture);
-  report.current = reportPicture;
-  useEffect(() => {
-    if (unavailable) reportPicture?.({ kind: "cleared" });
-  }, [reportPicture, unavailable]);
+  const [phoneShown, setShown] = useState(false);
   const [terminal, setTerminal] = useState(false);
-  const viewport = useRef(1280);
-  const viewportChanged = useRef<((size: number) => void) | null>(null);
   const [startingSlow, setStartingSlow] = useState(false);
   useEffect(() => {
     setStartingSlow(false);
-    if (shown || !active) return;
+    if (phone || !active) return;
     const timer = setTimeout(() => setStartingSlow(true), 5_000);
     return () => clearTimeout(timer);
-  }, [shown, active]);
+  }, [phone, active]);
   const reopen = useRef<(() => void) | null>(null);
   const epoch = useRef(0);
   const requestKeyframe = useRef<(() => void) | null>(null);
@@ -233,7 +213,7 @@ export function ComputerDisplay({
     [source],
   );
   const scope = useHostSelector(hostClient, selectScope);
-  const preserve = preserveLastFrame && !interactive;
+  const preserve = phone && preserveLastFrame && !interactive;
   // A view the person drives keeps its last picture through a dropped stream,
   // marked stale with input off, until the stream is admitted again.
   const holdsPicture = preserve || interactive;
@@ -252,29 +232,33 @@ export function ComputerDisplay({
     const previous = identity.current;
     identity.current = { hostClient, pictureKey, authorityKey };
     if (
-      previous.hostClient !== hostClient ||
-      previous.pictureKey !== pictureKey ||
-      previous.authorityKey !== authorityKey
+      phone &&
+      (previous.hostClient !== hostClient ||
+        previous.pictureKey !== pictureKey ||
+        previous.authorityKey !== authorityKey)
     ) {
       setPicture(null);
       decodingPicture.current = null;
       setShown(false);
       resetDecoder(++epoch.current);
     }
-  }, [hostClient, pictureKey, authorityKey, resetDecoder]);
+  }, [hostClient, pictureKey, authorityKey, phone, resetDecoder]);
   useLayoutEffect(
     () =>
-      hostClient.subscribe(() => {
-        if (
-          computerDisplayAuthorityKey(hostClient.getSnapshot(), source, machineId) === authorityKey
-        )
-          return;
-        setPicture(null);
-        decodingPicture.current = null;
-        setShown(false);
-        resetDecoder(++epoch.current);
-      }),
-    [hostClient, source, machineId, authorityKey, resetDecoder],
+      phone
+        ? hostClient.subscribe(() => {
+            if (
+              computerDisplayAuthorityKey(hostClient.getSnapshot(), source, machineId) ===
+              authorityKey
+            )
+              return;
+            setPicture(null);
+            decodingPicture.current = null;
+            setShown(false);
+            resetDecoder(++epoch.current);
+          })
+        : undefined,
+    [hostClient, source, machineId, authorityKey, phone, resetDecoder],
   );
   useVisibleOwnerRetention(hostClient, source, active && foreground && scope !== null);
   const updateName = useHostSelector(
@@ -296,32 +280,50 @@ export function ComputerDisplay({
     return () => listener.remove();
   }, []);
   useLayoutEffect(() => {
-    // Until the Run place's owner hands over its stream, nothing drawn means nothing to fence.
-    if (attached === null && !drawn.current) return;
-    if (
-      unavailable ||
-      !active ||
-      !foreground ||
-      !scope ||
-      authorityKey === null ||
-      attached === null
-    ) {
-      const keepPicture = preserve && active && foreground && authorityKey !== null;
-      if (!keepPicture) {
-        setShown(false);
+    if (!active || !foreground || !scope || authorityKey === null) {
+      if (phone) {
+        const keepPicture = preserve && active && foreground && authorityKey !== null;
+        if (!keepPicture) setShown(false);
+        resetDecoder(++epoch.current, keepPicture);
       }
-      resetDecoder(++epoch.current, keepPicture);
       return;
     }
     const pool = sharedDisplayStreams(hostClient);
-    const owned =
-      attached === undefined
-        ? pool.retain({ scope, source, ...(interactive ? { editing: 1 as const } : {}) })
-        : null;
-    const lease: RunPlaceDisplay = attached ?? owned!;
-    setInputLease(owned);
+    const lease = pool.retain({ scope, source, ...(interactive ? { editing: 1 as const } : {}) });
+    setInputLease(lease);
     reopen.current = () =>
       pool.reopen({ scope, source, ...(interactive ? { editing: 1 as const } : {}) });
+    const invalidated = () => computerDisplayScope(hostClient.getSnapshot(), source) !== scope;
+    const invalidatePool = () =>
+      pool.invalidate(
+        (target) => computerDisplayScope(hostClient.getSnapshot(), target.source) === target.scope,
+      );
+    const changed = () => {
+      const snapshot = lease.getSnapshot();
+      if (source.kind === "owner-view") observe?.(source, snapshot);
+      setDisplayState(snapshot);
+      setTerminal(snapshot.connection === "closed");
+      return snapshot;
+    };
+    const release = () => {
+      controls.current?.resetInput();
+      setInputLease(null);
+      setDisplayState(null);
+      lease.release();
+    };
+    // This lease holds Mac control and editing. Only the phone path below reads frames.
+    if (!phone) {
+      const unsubscribe = lease.subscribe(changed);
+      const invalidate = hostClient.subscribe(() => {
+        if (invalidated()) invalidatePool();
+      });
+      changed();
+      return () => {
+        unsubscribe();
+        invalidate();
+        release();
+      };
+    }
     requestKeyframe.current = () => lease.requestKeyframe();
     let disposed = false;
     let connection = -1;
@@ -337,8 +339,6 @@ export function ComputerDisplay({
       if (!keepPicture) {
         setPicture(null);
         setShown(false);
-        // Letting go is not losing the picture: only the stream can say that.
-        if (!disposed) report.current?.({ kind: "cleared" });
       }
       resetDecoder(epoch.current, keepPicture);
       generation = -1;
@@ -347,17 +347,14 @@ export function ComputerDisplay({
       queued.length = 0;
       bytes = 0;
     };
-    const changed = () => {
-      const snapshot = lease.getSnapshot();
-      if (source.kind === "owner-view") observe?.(source, snapshot);
-      setDisplayState(snapshot);
+    const phoneChanged = () => {
+      const snapshot = changed();
       const status = computerDisplayStatus(snapshot, phone);
       setWords(
         status.reason
           ? computerReasonWords(status.reason, { machine: label, target: label, phone })
           : null,
       );
-      setTerminal(snapshot.connection === "closed");
       if (
         snapshot.connection === "closed" ||
         snapshot.closeCode === displayViewerCloseCodes.loginEnded ||
@@ -366,18 +363,16 @@ export function ComputerDisplay({
       )
         clear();
     };
-    const unsubscribe = lease.subscribe(changed);
+    const unsubscribe = lease.subscribe(phoneChanged);
     const invalidate = hostClient.subscribe(() => {
-      if (computerDisplayScope(hostClient.getSnapshot(), source) === scope) return;
+      if (!invalidated()) return;
       if (
         preserve &&
         computerDisplayAuthorityKey(hostClient.getSnapshot(), source, machineId) === authorityKey
       )
         return;
       clear();
-      pool.invalidate(
-        (target) => computerDisplayScope(hostClient.getSnapshot(), target.source) === target.scope,
-      );
+      invalidatePool();
     });
     const submit = () => {
       // Invocation order is decode order. Replies may settle out of order;
@@ -466,14 +461,8 @@ export function ComputerDisplay({
       queued.push({ frame, epoch: epoch.current });
       submit();
     });
-    viewportChanged.current = phone ? null : (size) => lease.viewport(size);
-    if (!phone) lease.viewport(viewport.current);
-    changed();
+    phoneChanged();
     return () => {
-      controls.current?.resetInput();
-      setInputLease(null);
-      setDisplayState(null);
-      viewportChanged.current = null;
       disposed = true;
       requestKeyframe.current = null;
       frames();
@@ -488,11 +477,10 @@ export function ComputerDisplay({
           next.authorityKey === authorityKey &&
           authorityKey !== null,
       );
-      owned?.release();
+      release();
     };
   }, [
     active,
-    attached,
     foreground,
     hostClient,
     observe,
@@ -501,7 +489,6 @@ export function ComputerDisplay({
     source,
     label,
     phone,
-    unavailable,
     interactive,
     binary,
     preserve,
@@ -509,7 +496,57 @@ export function ComputerDisplay({
     machineId,
     sourceKey,
   ]);
-  const stale = interactive && shown && displayState?.connection === "connecting";
+  const mediaTarget = useMemo(
+    () =>
+      source.kind === "owner-view"
+        ? mediaTargetForOwnerView(source)
+        : mediaTargetForTaskSession(source.sessionId, source.appKey),
+    [source],
+  );
+  const [mediaAttempt, setMediaAttempt] = useState(0);
+  const mediaIdentity = JSON.stringify([sourceKey, authorityKey, mediaAttempt]);
+  const [reported, setReported] = useState<{
+    readonly identity: string;
+    readonly state: NativeMediaStatePayload;
+  } | null>(null);
+  const mediaState = reported?.identity === mediaIdentity ? reported.state : null;
+  const onMediaState = useCallback(
+    (state: NativeMediaStatePayload) => setReported({ identity: mediaIdentity, state }),
+    [mediaIdentity],
+  );
+  const mediaStatus = mediaPictureStatus(mediaState, false);
+  const mediaView = mediaPictureView(mediaStatus);
+  const windowPicture = useMemo<DisplayPicture | null>(() => {
+    if (mediaState?.displayWindow !== true || mediaState.stale || mediaState.phase !== "live")
+      return null;
+    const geometry = mediaPictureGeometry(mediaState);
+    return (
+      geometry && {
+        generation: geometry.geometryRevision,
+        width: geometry.viewportWidth,
+        height: geometry.viewportHeight,
+      }
+    );
+  }, [mediaState]);
+  useEffect(() => {
+    if (phone || windowPicture === null || !active || !foreground) return;
+    if (source.kind === "owner-view") recovered?.(source);
+    onPageSize?.({ width: windowPicture.width, height: windowPicture.height });
+  }, [active, foreground, onPageSize, phone, recovered, source, windowPicture]);
+  const mediaWords = mediaView.asleep
+    ? "This window is asleep."
+    : mediaStatus.reason === "update-required"
+      ? "Update Opensteer to view this window."
+      : displayPictureWords(mediaStatus, {
+          target: label,
+          machine: bar?.detail ?? "Your Mac",
+          phone: false,
+        });
+  const picture = phone ? phonePicture : windowPicture;
+  const shown = phone ? phoneShown : mediaView.shows !== "nothing";
+  const stale = phone
+    ? interactive && shown && displayState?.connection === "connecting"
+    : mediaView.shows === "last-picture";
   const navigable =
     interactive &&
     phone &&
@@ -531,51 +568,52 @@ export function ComputerDisplay({
       ? state
       : null;
   const stage = (
-    <View
-      accessibilityLabel={label}
-      style={styles.stage}
-      onLayout={({ nativeEvent }) => {
-        const { width, height } = nativeEvent.layout;
-        viewport.current = Math.max(width, height) * PixelRatio.get();
-        viewportChanged.current?.(viewport.current);
-      }}
-    >
+    <View accessibilityLabel={label} style={styles.stage}>
       <Animated.View style={[StyleSheet.absoluteFill, lift]}>
-        <NativeDisplay
-          ref={decoder}
-          style={[StyleSheet.absoluteFill, (restarting || timedOut) && { opacity: 0 }]}
-          onNeedsKeyframe={({ nativeEvent }) => {
-            // A view whose reset was made before it existed joins its window at the empty
-            // epoch and would refuse every frame of this one: reset it now, then ask for a key.
-            if (nativeEvent.epoch === "" && epoch.current > 0) {
-              resetDecoder(epoch.current);
+        {phone ? (
+          <NativeDisplay
+            ref={decoder}
+            style={[StyleSheet.absoluteFill, (restarting || timedOut) && { opacity: 0 }]}
+            onNeedsKeyframe={({ nativeEvent }) => {
+              // A view whose reset was made before it existed joins its window at the empty
+              // epoch and would refuse every frame of this one: reset it now, then ask for a key.
+              if (nativeEvent.epoch === "" && epoch.current > 0) {
+                resetDecoder(epoch.current);
+                requestKeyframe.current?.();
+                return;
+              }
+              if (nativeEvent.epoch !== String(epoch.current)) return;
+              if (nativeEvent.pictureGone) {
+                controls.current?.resetInput();
+                setPicture(null);
+                setShown(false);
+              }
               requestKeyframe.current?.();
-              return;
-            }
-            if (nativeEvent.epoch !== String(epoch.current)) return;
-            if (nativeEvent.pictureGone) {
-              controls.current?.resetInput();
-              setPicture(null);
-              setShown(false);
-              report.current?.({ kind: "cleared" });
-            }
-            requestKeyframe.current?.();
-          }}
-          onReady={({ nativeEvent }) => {
-            if (nativeEvent.epoch !== String(epoch.current) || !active || !foreground || !scope)
-              return;
-            setShown(true);
-            setPicture(decodingPicture.current);
-            if (decodingPicture.current && source.kind === "owner-view") recovered?.(source);
-            onPageSize?.({ width: nativeEvent.width, height: nativeEvent.height });
-            report.current?.({
-              kind: "drawn",
-              width: nativeEvent.width,
-              height: nativeEvent.height,
-            });
-          }}
-        />
-        {interactive && inputLease && !unavailable ? (
+            }}
+            onReady={({ nativeEvent }) => {
+              if (nativeEvent.epoch !== String(epoch.current) || !active || !foreground || !scope)
+                return;
+              setShown(true);
+              setPicture(decodingPicture.current);
+              if (decodingPicture.current && source.kind === "owner-view") recovered?.(source);
+              onPageSize?.({ width: nativeEvent.width, height: nativeEvent.height });
+            }}
+          />
+        ) : (
+          <MobileMediaSurface
+            key={mediaIdentity}
+            active={active && foreground && !timedOut}
+            cornerRadius={0}
+            hostClient={hostClient}
+            mode={interactive ? "control" : "watch"}
+            onState={onMediaState}
+            preserve
+            style={[StyleSheet.absoluteFill, (restarting || timedOut) && { opacity: 0 }]}
+            target={mediaTarget}
+            upscale
+          />
+        )}
+        {interactive && inputLease ? (
           <DisplayControls
             key={scope}
             ref={controls}
@@ -584,7 +622,15 @@ export function ComputerDisplay({
             {...(bar === undefined ? {} : { onTyping: bar.onTyping })}
             picture={picture}
             phone={phone}
-            visible={active && foreground && shown && !words && !stale && !restarting && !timedOut}
+            visible={
+              active &&
+              foreground &&
+              shown &&
+              !(phone ? words : mediaWords) &&
+              !stale &&
+              !restarting &&
+              !timedOut
+            }
           />
         ) : null}
         {stale ? (
@@ -607,28 +653,34 @@ export function ComputerDisplay({
             </AppText>
             {timedOut && onReopen ? <SecondaryButton label="Reopen" onPress={onReopen} /> : null}
           </View>
-        ) : runPlace === undefined &&
-          (unavailable || !shown || (!preserve && (words || updateName !== null))) ? (
-          <View style={styles.status}>
-            {!unavailable && !words && updateName === null ? (
+        ) : !shown ||
+          (phone ? !preserve && (words || updateName !== null) : mediaWords !== null) ? (
+          <View style={[styles.status, !phone && shown && styles.statusOnPicture]}>
+            {phone && !words && updateName === null ? (
               <ActivityIndicator color={color.muted} />
             ) : null}
             <AppText role="secondary" style={styles.statusText} tone="soft">
-              {unavailable
-                ? "Mac window video is unavailable on iOS in this release."
-                : updateName !== null
-                  ? updateName
-                  : (words ??
-                    (phone
-                      ? `Connecting to ${label}…`
-                      : startingSlow
-                        ? "macOS is taking longer to start sharing this window."
-                        : "Starting window sharing…"))}
+              {phone
+                ? (updateName ?? words ?? `Connecting to ${label}…`)
+                : (mediaWords ??
+                  updateName ??
+                  (startingSlow
+                    ? "macOS is taking longer to start sharing this window."
+                    : "Starting window sharing…"))}
             </AppText>
+            {!phone && mediaView.retry ? (
+              <SecondaryButton
+                label="Retry"
+                onPress={() => setMediaAttempt((attempt) => attempt + 1)}
+              />
+            ) : null}
             {interactive && phone && power === "screen-off" ? (
               <SecondaryButton label="Wake phone" onPress={() => inputLease?.power("wake")} />
             ) : null}
-            {terminal && (!phone || onReopen) && !unavailable ? (
+            {terminal &&
+            (!phone || onReopen) &&
+            mediaView.protectedReason === null &&
+            !mediaView.asleep ? (
               <SecondaryButton
                 label={phone ? "Reopen" : "Open again"}
                 onPress={() => (onReopen ? onReopen() : reopen.current?.())}
@@ -878,6 +930,7 @@ const styles = StyleSheet.create({
     right: 0,
     top: 0,
   },
+  statusOnPicture: { backgroundColor: "transparent" },
   statusText: { textAlign: "center" },
   viewer: { flex: 1 },
 });

@@ -172,7 +172,7 @@ internal class BrowserMedia(
     MediaProducerRecord.Open -> MediaWire.encodeOpen(stream, MediaCodecId.JPEG)
     is MediaProducerRecord.Config -> record.geometry.let { g ->
       MediaWire.encodeConfig(stream, MediaConfigBody(record.epoch, MediaCodecId.JPEG, g.viewportWidth.toDouble(), g.viewportHeight.toDouble(),
-        g.captureWidth.toDouble(), g.captureHeight.toDouble(), g.deviceScaleFactor, g.geometryRevision.toInt()))
+        g.captureWidth.toDouble(), g.captureHeight.toDouble(), g.deviceScaleFactor, g.geometryRevision))
     }
     is MediaProducerRecord.Frame -> record.picture.let { picture ->
       MediaWire.encodeFrame(MediaFrameHeader(MediaFrameFlags.KEY, MediaCodecId.JPEG, stream, record.epoch, record.sequence, record.sequence,

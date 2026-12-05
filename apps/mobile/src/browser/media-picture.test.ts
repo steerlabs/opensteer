@@ -1,11 +1,7 @@
-import {
-  browserViewState,
-  readBrowserPicture,
-  type BrowserWatchState,
-} from "@opensteer/client/host";
+import { browserViewState, readMediaPicture, type BrowserWatchState } from "@opensteer/client/host";
 import { describe, expect, it } from "vitest";
 import type { NativeMediaStatePayload } from "../computers/phone-display-native.js";
-import { mediaPictureGeometry, mediaPictureStatus } from "./media-picture.js";
+import { browserMediaPicture, mediaPictureGeometry, mediaPictureStatus } from "./media-picture.js";
 
 const surfaceId = "srf_00000000-0000-4000-8000-000000000001";
 const live: NativeMediaStatePayload = {
@@ -115,13 +111,13 @@ describe("mediaPictureStatus", () => {
       { phase: "failed", reason: "update-required", stale: true, hasPicture: false },
     ];
     for (const report of reports)
-      expect(mediaPictureStatus(report, false)).toEqual(readBrowserPicture(report));
+      expect(mediaPictureStatus(report, false)).toEqual(readMediaPicture(report));
   });
 });
 
-describe("mediaPictureGeometry", () => {
+describe("browserMediaPicture", () => {
   it("describes the decoded frame, its raster and any capture region", () => {
-    expect(mediaPictureGeometry(live, surfaceId)).toEqual({
+    expect(browserMediaPicture(live, surfaceId)).toEqual({
       header: {
         geometryRevision: 9,
         rasterWidth: 1600,
@@ -132,7 +128,7 @@ describe("mediaPictureGeometry", () => {
       },
     });
     expect(
-      mediaPictureGeometry(
+      browserMediaPicture(
         { ...live, captureRevision: 4, cropWidth: 640, cropHeight: 480 },
         surfaceId,
       )?.header.capture,
@@ -142,11 +138,11 @@ describe("mediaPictureGeometry", () => {
   it("gives nothing to aim at before a frame, or without its geometry revision", () => {
     // Only the poster is on screen: it carries no geometry.
     expect(
-      mediaPictureGeometry({ phase: "connecting", stale: true, hasPicture: true }, surfaceId),
+      browserMediaPicture({ phase: "connecting", stale: true, hasPicture: true }, surfaceId),
     ).toBeNull();
     const { geometryRevision: _revision, ...unrevised } = live;
-    expect(mediaPictureGeometry(unrevised, surfaceId)).toBeNull();
-    expect(mediaPictureGeometry(live, "")).toBeNull();
+    expect(browserMediaPicture(unrevised, surfaceId)).toBeNull();
+    expect(browserMediaPicture(live, "")).toBeNull();
   });
 });
 
@@ -227,5 +223,21 @@ describe("the browser view rules over the media surface", () => {
       pointer: false,
       shows: "picture",
     });
+  });
+});
+
+it("reads the geometry of a drawn window without a browser surface ID", () => {
+  const window = { ...live, displayWindow: true as const, geometryRevision: 42 };
+  expect(mediaPictureGeometry(window)).toMatchObject({
+    geometryRevision: 42,
+    viewportWidth: live.viewportWidth,
+    viewportHeight: live.viewportHeight,
+  });
+  expect(mediaPictureGeometry({ ...window, phase: "protected", reason: "minimized" })).toBeNull();
+  expect(mediaPictureStatus({ ...window, phase: "protected", reason: "minimized" }, true)).toEqual({
+    state: "protected",
+    reason: "minimized",
+    stale: false,
+    hasPicture: false,
   });
 });

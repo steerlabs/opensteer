@@ -45,7 +45,7 @@ export interface DisplayControlsHandle {
   navigate(generation: number, to: Extract<DisplayInputEvent, { kind: "nav" }>["to"]): void;
 }
 
-/** Input uses the geometry actually decoded, and the same lease that owns its pixels. */
+/** Input uses the drawn picture’s geometry and the display control lease. */
 export function DisplayControls({
   lease,
   onCanType,
@@ -157,6 +157,7 @@ export function DisplayControls({
     const before = lease.getSnapshot();
     if (!session || before.input !== "available") return false;
     const generation = before.display?.generation;
+    if (!phone && (!held || generation !== picture?.generation)) return false;
     const active = () => {
       const now = lease.getSnapshot();
       return (

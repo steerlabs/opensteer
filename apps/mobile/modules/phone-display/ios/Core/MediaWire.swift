@@ -121,10 +121,11 @@ public struct MediaConfigBody: Codable, Equatable {
   public let geometryRevision: Int
   public let captureRevision: Int?
   public let crop: MediaCropRect?
+  public let displayWindow: Bool?
 
   public init(epoch: UInt32, codec: UInt8, viewportWidth: Double, viewportHeight: Double, captureWidth: Double,
     captureHeight: Double, deviceScaleFactor: Double, geometryRevision: Int, captureRevision: Int? = nil,
-    crop: MediaCropRect? = nil) {
+    crop: MediaCropRect? = nil, displayWindow: Bool? = nil) {
     self.epoch = epoch
     self.codec = codec
     self.viewportWidth = viewportWidth
@@ -135,6 +136,7 @@ public struct MediaConfigBody: Codable, Equatable {
     self.geometryRevision = geometryRevision
     self.captureRevision = captureRevision
     self.crop = crop
+    self.displayWindow = displayWindow
   }
 }
 
@@ -157,10 +159,82 @@ public struct MediaCloseBody: Codable, Equatable {
   public let tryAgain: Bool?
 }
 
+public enum MediaDisplaySource: Hashable, Codable {
+  case taskSession(sessionId: String, appKey: String?)
+  case ownerView(viewId: String, generation: Int)
+  case tab(tabId: String)
+
+  private enum Key: String, CodingKey { case kind, sessionId, appKey, viewId, generation, tabId }
+  private enum Kind: String, Codable { case taskSession = "task-session", ownerView = "owner-view", tab }
+
+  public init(from decoder: Decoder) throws {
+    let body = try decoder.container(keyedBy: Key.self)
+    switch try body.decode(Kind.self, forKey: .kind) {
+    case .taskSession:
+      self = .taskSession(sessionId: try body.decode(String.self, forKey: .sessionId),
+        appKey: try body.decodeIfPresent(String.self, forKey: .appKey))
+    case .ownerView:
+      let generation = try body.decode(Int.self, forKey: .generation)
+      guard (1...9_007_199_254_740_991).contains(generation) else { throw MediaWireError.invalidControlJson }
+      self = .ownerView(viewId: try body.decode(String.self, forKey: .viewId), generation: generation)
+    case .tab:
+      self = .tab(tabId: try body.decode(String.self, forKey: .tabId))
+    }
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var body = encoder.container(keyedBy: Key.self)
+    switch self {
+    case .taskSession(let sessionId, let appKey):
+      try body.encode(Kind.taskSession, forKey: .kind)
+      try body.encode(sessionId, forKey: .sessionId)
+      try body.encodeIfPresent(appKey, forKey: .appKey)
+    case .ownerView(let viewId, let generation):
+      try body.encode(Kind.ownerView, forKey: .kind)
+      try body.encode(viewId, forKey: .viewId)
+      try body.encode(generation, forKey: .generation)
+    case .tab(let tabId):
+      try body.encode(Kind.tab, forKey: .kind)
+      try body.encode(tabId, forKey: .tabId)
+    }
+  }
+}
+
+public enum MediaSubscribeTarget: Hashable, Codable {
+  case browser(sessionId: String, surfaceId: String)
+  case display(source: MediaDisplaySource)
+
+  private enum Key: String, CodingKey { case kind, sessionId, surfaceId, source }
+  private enum Kind: String, Codable { case browser, display }
+
+  public init(from decoder: Decoder) throws {
+    let body = try decoder.container(keyedBy: Key.self)
+    switch try body.decode(Kind.self, forKey: .kind) {
+    case .browser:
+      self = .browser(sessionId: try body.decode(String.self, forKey: .sessionId),
+        surfaceId: try body.decode(String.self, forKey: .surfaceId))
+    case .display:
+      self = .display(source: try body.decode(MediaDisplaySource.self, forKey: .source))
+    }
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var body = encoder.container(keyedBy: Key.self)
+    switch self {
+    case .browser(let sessionId, let surfaceId):
+      try body.encode(Kind.browser, forKey: .kind)
+      try body.encode(sessionId, forKey: .sessionId)
+      try body.encode(surfaceId, forKey: .surfaceId)
+    case .display(let source):
+      try body.encode(Kind.display, forKey: .kind)
+      try body.encode(source, forKey: .source)
+    }
+  }
+}
+
 public struct MediaSubscribeBody: Codable, Equatable {
   public let requestId: String
-  public let sessionId: String
-  public let surfaceId: String
+  public let target: MediaSubscribeTarget
   public let mode: String
   /// The largest picture this device decodes; the stream never exceeds its viewers' smallest.
   public let maxLongSide: Int
@@ -329,6 +403,7 @@ public enum MediaWire {
       json += ",\"crop\":{\"x\":\(try jsonNumber(crop.x)),\"y\":\(try jsonNumber(crop.y))"
       json += ",\"width\":\(try jsonNumber(crop.width)),\"height\":\(try jsonNumber(crop.height))}"
     }
+    if body.displayWindow == true { json += ",\"displayWindow\":true" }
     return try encodeControlJson(type: .config, stream: stream, json: json + "}")
   }
 
@@ -484,9 +559,15 @@ public enum MediaWire {
         case .open:
           return .open(stream: stream, body: try decoder.decode(MediaOpenBody.self, from: json))
         case .config:
-          return .config(stream: stream, body: try decoder.decode(MediaConfigBody.self, from: json))
+          let body = try decoder.decode(MediaConfigBody.self, from: json)
+          guard body.displayWindow != false else { throw MediaWireError.invalidControlJson }
+          return .config(stream: stream, body: body)
         case .state:
-          return .state(stream: stream, body: try decoder.decode(MediaStateBody.self, from: json))
+          let body = try decoder.decode(MediaStateBody.self, from: json)
+          guard ["starting", "live", "asleep", "protected", "failed"].contains(body.state),
+            body.reason.map({ (1...256).contains($0.utf16.count) }) ?? (body.state != "protected")
+          else { throw MediaWireError.invalidControlJson }
+          return .state(stream: stream, body: body)
         case .subscribe:
           return .subscribe(stream: stream, body: try decoder.decode(MediaSubscribeBody.self, from: json))
         case .unsubscribe:
