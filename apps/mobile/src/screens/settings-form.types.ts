@@ -90,6 +90,16 @@ export interface QuietTasksSetting {
   readonly onChange: (days: import("@opensteer/core").QuietTaskDays) => void;
 }
 
+/** The Home's mobile interface and the way back to the standard one. */
+export interface InterfaceSetting {
+  readonly title: string;
+  readonly detail: string;
+  readonly action: { readonly label: string; readonly disabled: boolean } | null;
+  /** The last change's outcome, said under the section. */
+  readonly line: NativeSettingsFooter | null;
+  readonly onAction: () => void;
+}
+
 export interface SettingsFormProps extends SettingsFormActionHandlers {
   readonly idleCompaction?: import("@opensteer/client/react").IdleCompactionSettings;
   readonly page?: SettingsPage;
@@ -107,6 +117,7 @@ export interface SettingsFormProps extends SettingsFormActionHandlers {
   readonly passwords: PasswordsSettingsModel | null;
   /** Null while the open Host does not move quiet tasks to Done. */
   readonly quietTasks?: QuietTasksSetting | null | undefined;
+  readonly interface?: InterfaceSetting | null | undefined;
   /** Null while no Deployment is open. */
   readonly signIns: SignInsSettingsActions | null;
   readonly storageError: string | null;
