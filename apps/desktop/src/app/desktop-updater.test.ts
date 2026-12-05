@@ -12,6 +12,7 @@ const mocks = await vi.hoisted(async () => {
     updater: Object.assign(new EventEmitter(), {
       checkForUpdates: vi.fn(),
       downloadUpdate: vi.fn(),
+      quitAndInstall: vi.fn(),
       logger: null,
     }),
     native: new EventEmitter(),
@@ -29,6 +30,7 @@ import {
   DesktopUpdater,
   desktopUpdateCheckIntervalMs,
   desktopUpdateFirstCheckMs,
+  handOffDesktopUpdate,
 } from "./desktop-updater.js";
 
 const insider = { owner: "steerlabs", repo: "opensteer" } as const;
@@ -44,6 +46,7 @@ afterEach(() => {
   vi.useRealTimers();
   mocks.updater.checkForUpdates.mockReset();
   mocks.updater.downloadUpdate.mockReset();
+  mocks.updater.quitAndInstall.mockReset();
   mocks.updater.removeAllListeners();
   mocks.native.removeAllListeners();
   mocks.power.removeAllListeners();
@@ -172,12 +175,12 @@ it("sets the channel before refusing downgrades, and leaves downloading to the p
     allowDowngrade: false,
     allowPrerelease: false,
     autoDownload: false,
-    // Hands the finished download to Squirrel, which verifies and stages it.
-    autoInstallOnAppQuit: true,
+    // Keep Squirrel unarmed until clean shutdown succeeds inside quitAndInstall().
+    autoInstallOnAppQuit: false,
   });
 });
 
-it("checks on its own, downloads when asked, and is ready only once Squirrel staged the bundle", async () => {
+it("checks on its own, downloads when asked, keeps downloaded on same offer, and supersedes stale downloads", async () => {
   vi.useFakeTimers();
   const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
   const statuses: string[] = [];
@@ -213,24 +216,29 @@ it("checks on its own, downloads when asked, and is ready only once Squirrel sta
   });
   const downloading = updater.download();
   expect(updater.state()).toMatchObject({ status: "downloading", downloadPercent: 41 });
-  // Checks wait while the download runs and after it is ready.
+  // Checks wait while the download runs.
   await vi.advanceTimersByTimeAsync(desktopUpdateCheckIntervalMs);
   expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(5);
+  mocks.updater.emit("update-downloaded");
   finish();
   await downloading;
-  // electron-updater's own event, and its resolved download, precede Squirrel's verification.
-  mocks.updater.emit("update-downloaded");
-  expect(updater.state().status).toBe("downloading");
-  mocks.native.emit("update-downloaded");
   expect(updater.state()).toMatchObject({
     status: "downloaded",
     availableVersion: "0.1.398",
     downloadPercent: null,
   });
+
+  // The check deferred while downloading runs as soon as download finishes, preserving downloaded
+  // status because 0.1.398 is still the latest version.
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(6);
+  expect(updater.state()).toMatchObject({ status: "downloaded", availableVersion: "0.1.398" });
+
+  // A newer release supersedes a stale downloaded build instead of pinning the user to it.
+  mocks.updater.checkForUpdates.mockResolvedValue(offer("0.1.399"));
   await vi.advanceTimersByTimeAsync(desktopUpdateCheckIntervalMs);
-  expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(5);
-  expect(await updater.check()).toMatchObject({ status: "downloaded" });
-  expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(5);
+  expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(7);
+  expect(updater.state()).toMatchObject({ status: "available", availableVersion: "0.1.399" });
 
   controller.abort();
   expect(vi.getTimerCount()).toBe(0);
@@ -260,7 +268,7 @@ it("reports the person's failed check, and runs it fresh after a background one"
   controller.abort();
 });
 
-it("lets the person retry a failed download, or one Squirrel refused or lost", async () => {
+it("lets the person retry a failed download", async () => {
   const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
   mocks.updater.checkForUpdates.mockResolvedValue(offer("0.1.397"));
   await updater.check();
@@ -274,18 +282,12 @@ it("lets the person retry a failed download, or one Squirrel refused or lost", a
 
   mocks.updater.downloadUpdate.mockResolvedValue([]);
   await updater.download();
-  expect(updater.state().status).toBe("downloading");
-  // A bad signature or a downgrade, refused after the zip was handed over.
-  mocks.native.emit("error", new Error("refused"));
-  expect(updater.state()).toMatchObject({ status: "error", failed: "download" });
-
-  await updater.download();
-  mocks.native.emit("update-downloaded");
-  expect(updater.state().status).toBe("downloaded");
-  mocks.native.emit("error", new Error("staging lost"));
-  expect(updater.state()).toMatchObject({ status: "error", failed: "download" });
-  expect(mocks.updater.downloadUpdate).toHaveBeenCalledTimes(3);
-  await expect(updater.setChannel("beta")).rejects.toThrow("Restart");
+  expect(updater.state()).toMatchObject({
+    status: "downloaded",
+    availableVersion: "0.1.397",
+    failed: null,
+  });
+  expect(mocks.updater.downloadUpdate).toHaveBeenCalledTimes(2);
 });
 
 it("cannot update outside Applications, and never touches the updater there", async () => {
@@ -426,19 +428,43 @@ it("reports a failed Stable check as an error without trying Beta", async () => 
   expect(mocks.updater).toMatchObject({ channel: "latest", allowPrerelease: false });
 });
 
-it("refuses switching during download and after staging even if staging later errors", async () => {
+it("refuses switching during download, and allows switching after download since Squirrel is unarmed", async () => {
   const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
   mocks.updater.checkForUpdates.mockResolvedValue(offer("0.1.440"));
   await updater.check();
-  mocks.updater.downloadUpdate.mockResolvedValue([]);
-  await updater.download();
-  await expect(updater.setChannel("beta")).rejects.toThrow("Restart");
-  mocks.native.emit("error", new Error("late native verification"));
-  mocks.native.emit("update-downloaded");
+  const transfer = Promise.withResolvers<string[]>();
+  mocks.updater.downloadUpdate.mockReturnValueOnce(transfer.promise);
+  const downloading = updater.download();
+  await expect(updater.setChannel("beta")).rejects.toThrow("download to finish");
+  transfer.resolve([]);
+  await downloading;
   expect(updater.state().status).toBe("downloaded");
-  await expect(updater.setChannel("beta")).rejects.toThrow("Restart");
-  mocks.native.emit("error", new Error("staging lost"));
-  await expect(updater.setChannel("beta")).rejects.toThrow("Restart");
+  // Clicking "Check for updates" in Settings calls setChannel(currentChannel); if the same
+  // version is still latest or the check fails offline, the downloaded update stays ready.
+  expect(await updater.setChannel("stable")).toMatchObject({
+    status: "downloaded",
+    channel: "stable",
+    availableVersion: "0.1.440",
+  });
+  mocks.updater.checkForUpdates.mockRejectedValueOnce(new Error("offline"));
+  expect(await updater.check()).toMatchObject({
+    status: "downloaded",
+    channel: "stable",
+    availableVersion: "0.1.440",
+  });
+  // Switching to another channel checks that channel cleanly; switching back restores ready download.
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.441-insider"));
+  expect(await updater.setChannel("beta")).toMatchObject({
+    status: "available",
+    channel: "beta",
+    availableVersion: "0.1.441-insider",
+  });
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.440"));
+  expect(await updater.setChannel("stable")).toMatchObject({
+    status: "downloaded",
+    channel: "stable",
+    availableVersion: "0.1.440",
+  });
 });
 
 it.each(["development", "platform", "architecture", "location", "policy"])(
@@ -602,15 +628,11 @@ it("reserves the full remote action and waits for journal acknowledgements befor
     await expect(updater.restart(install)).rejects.toThrow("remote desktop update");
     mocks.updater.checkForUpdates.mockResolvedValue(offer("0.1.451"));
     staged.resolve();
-    await vi.waitFor(() => expect(mocks.updater.downloadUpdate).toHaveBeenCalledOnce(), {
-      timeout: 1000,
-    });
-    expect(updater.state().availableVersion).toBe("0.1.450");
-    expect(phases).toEqual(["running", "staged"]);
-    mocks.native.emit("update-downloaded");
     await vi.waitFor(() => expect(phases).toEqual(["running", "staged", "installing"]), {
       timeout: 1000,
     });
+    expect(mocks.updater.downloadUpdate).toHaveBeenCalledOnce();
+    expect(updater.state().availableVersion).toBe("0.1.450");
     expect(install).not.toHaveBeenCalled();
     installing.resolve();
     await vi.waitFor(() => expect(phases.at(-1)).toBe("failed"), { timeout: 1000 });
@@ -623,50 +645,21 @@ it("reserves the full remote action and waits for journal acknowledgements befor
   }
 });
 
-it.each(["native-error", "native-deadline"])(
-  "settles a reserved remote update after %s",
-  async (failure) => {
-    vi.useFakeTimers();
-    const { desktopUpdateReadinessMs } = await import("./desktop-updater.js");
-    const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
-    mocks.updater.checkForUpdates.mockResolvedValue(offer("0.1.450"));
-    mocks.updater.downloadUpdate.mockResolvedValue([]);
-    const action = updater.remoteAction(async (reserved) => {
-      await reserved.check();
-      await reserved.download("0.1.450");
-    });
-    const failed = expect(action).rejects.toThrow("staged");
-    await vi.advanceTimersByTimeAsync(0);
-    if (failure === "native-error") mocks.native.emit("error", new Error("private URL"));
-    else await vi.advanceTimersByTimeAsync(desktopUpdateReadinessMs);
-    await failed;
-    expect(updater.state()).toMatchObject({
-      status: "error",
-      failed: "download",
-      reservedBy: null,
-    });
-    expect(vi.getTimerCount()).toBe(0);
-  },
-);
-
-it("gives a slow transfer as long as it needs before the verification deadline starts", async () => {
-  vi.useFakeTimers();
-  const { desktopUpdateReadinessMs } = await import("./desktop-updater.js");
+it("settles a reserved remote update when download fails", async () => {
   const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
   mocks.updater.checkForUpdates.mockResolvedValue(offer("0.1.450"));
-  const transfer = Promise.withResolvers<string[]>();
-  mocks.updater.downloadUpdate.mockReturnValue(transfer.promise);
-  const action = updater.remoteAction(async (reserved) => {
-    await reserved.check();
-    await reserved.download("0.1.450");
+  mocks.updater.downloadUpdate.mockRejectedValueOnce(new Error("network reset"));
+  await expect(
+    updater.remoteAction(async (reserved) => {
+      await reserved.check();
+      await reserved.download("0.1.450");
+    }),
+  ).rejects.toThrow("downloaded");
+  expect(updater.state()).toMatchObject({
+    status: "error",
+    failed: "download",
+    reservedBy: null,
   });
-  const failed = expect(action).rejects.toThrow("staged");
-  await vi.advanceTimersByTimeAsync(desktopUpdateReadinessMs * 3);
-  expect(updater.state()).toMatchObject({ status: "downloading", reservedBy: "remote" });
-  transfer.resolve([]);
-  await vi.advanceTimersByTimeAsync(desktopUpdateReadinessMs);
-  await failed;
-  expect(updater.state()).toMatchObject({ status: "error", failed: "download" });
 });
 
 it("finishes a remote channel selection without staging when the selected track is behind", async () => {
@@ -724,4 +717,84 @@ it("finishes a remote channel selection without staging when the selected track 
   } finally {
     executor.stop();
   }
+});
+
+it("wires nativeUpdater update-downloaded and error events through handOffDesktopUpdate and DesktopShutdown", async () => {
+  vi.useFakeTimers();
+  const { EventEmitter } = await import("node:events");
+  const { DesktopShutdown, desktopUpdateHandoffTimeoutMs } = await import("./desktop-shutdown.js");
+
+  // Refuses immediately when update is not ready, without touching windows or quitAndInstall.
+  const destroyUnused = vi.fn();
+  await expect(
+    handOffDesktopUpdate({
+      isReady: () => false,
+      destroyWindows: destroyUnused,
+      controls: { markArmed: vi.fn() },
+    }),
+  ).rejects.toThrow("no longer ready");
+  expect(destroyUnused).not.toHaveBeenCalled();
+  expect(mocks.updater.quitAndInstall).not.toHaveBeenCalled();
+
+  // Native error before update-downloaded rejects handoff, cleans listeners, and relaunches cleanly.
+  const app1 = Object.assign(new EventEmitter(), { exit: vi.fn() });
+  const recover1 = vi.fn();
+  const shutdown1 = new DesktopShutdown({
+    application: app1 as unknown as Pick<import("electron").App, "on" | "exit">,
+    power: new EventEmitter() as unknown as Pick<import("electron").PowerMonitor, "on">,
+    log: vi.fn(),
+  });
+  shutdown1.setUpdateRecovery(recover1);
+  const destroy1 = vi.fn();
+  const req1 = shutdown1.requestUpdate((controls) =>
+    handOffDesktopUpdate({ isReady: () => true, destroyWindows: destroy1, controls }),
+  );
+  const rej1 = expect(req1).rejects.toThrow("handoff failed");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(destroy1).toHaveBeenCalledOnce();
+  expect(mocks.updater.quitAndInstall).toHaveBeenCalledTimes(1);
+  mocks.native.emit("error", new Error("SQRLCodeSignatureErrorDomain"));
+  await rej1;
+  expect(recover1).toHaveBeenCalledOnce();
+  expect(app1.exit).toHaveBeenCalledExactlyOnceWith(1);
+  expect(mocks.native.listenerCount("update-downloaded")).toBe(0);
+  expect(mocks.native.listenerCount("error")).toBe(0);
+
+  // Native update-downloaded marks Squirrel armed before timeout, preventing relaunch.
+  const app2 = Object.assign(new EventEmitter(), { exit: vi.fn() });
+  const recover2 = vi.fn();
+  const shutdown2 = new DesktopShutdown({
+    application: app2 as unknown as Pick<import("electron").App, "on" | "exit">,
+    power: new EventEmitter() as unknown as Pick<import("electron").PowerMonitor, "on">,
+    log: vi.fn(),
+  });
+  shutdown2.setUpdateRecovery(recover2);
+  const req2 = shutdown2.requestUpdate((controls) =>
+    handOffDesktopUpdate({ isReady: () => true, destroyWindows: vi.fn(), controls }),
+  );
+  const rej2 = expect(req2).rejects.toThrow("handoff failed");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mocks.updater.quitAndInstall).toHaveBeenCalledTimes(2);
+  mocks.native.emit("update-downloaded");
+  expect(mocks.native.listenerCount("error")).toBe(0);
+  expect(mocks.native.listenerCount("update-downloaded")).toBe(0);
+  await vi.advanceTimersByTimeAsync(desktopUpdateHandoffTimeoutMs);
+  await rej2;
+  expect(recover2).not.toHaveBeenCalled();
+  expect(app2.exit).toHaveBeenCalledExactlyOnceWith(1);
+
+  // Synchronous throw from quitAndInstall cleans up both native listeners.
+  mocks.updater.quitAndInstall.mockImplementationOnce(() => {
+    throw new Error("sync failure");
+  });
+  await expect(
+    handOffDesktopUpdate({
+      isReady: () => true,
+      destroyWindows: vi.fn(),
+      controls: { markArmed: vi.fn() },
+    }),
+  ).rejects.toThrow("sync failure");
+  expect(mocks.native.listenerCount("error")).toBe(0);
+  expect(mocks.native.listenerCount("update-downloaded")).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
 });

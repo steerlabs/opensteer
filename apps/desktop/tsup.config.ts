@@ -2,7 +2,7 @@ import { defineConfig } from "tsup";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { nodeApp } from "../../scripts/tsup-node-app.js";
-import { runnerExternals } from "../../scripts/runner-build-options.js";
+import { runnerBuildPlugins, runnerExternals } from "../../scripts/runner-build-options.js";
 
 import { stagePasskeysAddon } from "./scripts/build-passkeys-addon.js";
 import { signingBuildPlugin } from "./scripts/signing-build-plugin.js";
@@ -10,7 +10,7 @@ import { signingBuildPlugin } from "./scripts/signing-build-plugin.js";
 export default defineConfig([
   nodeApp({
     entry: ["src/main.ts", "src/runner-worker.ts"],
-    esbuildPlugins: [signingBuildPlugin()],
+    esbuildPlugins: [signingBuildPlugin(), ...runnerBuildPlugins],
     metafile: true,
     external: [...runnerExternals],
     optional: [

@@ -1,7 +1,11 @@
 import { EventEmitter } from "node:events";
 import type { App, PowerMonitor } from "electron";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { DesktopShutdown, desktopShutdownTimeoutMs } from "./desktop-shutdown.js";
+import {
+  DesktopShutdown,
+  desktopShutdownTimeoutMs,
+  desktopUpdateHandoffTimeoutMs,
+} from "./desktop-shutdown.js";
 
 let signals: Map<"SIGINT" | "SIGTERM", ReturnType<typeof process.listeners>>;
 beforeEach(() => {
@@ -162,7 +166,7 @@ it.each([false, true])(
     expect(sequence).toEqual(["children-stopped", "windows-destroyed-and-install"]);
     expect(prevented).not.toHaveBeenCalled();
     if (!throws) expect(application.exit).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(desktopShutdownTimeoutMs);
+    await vi.advanceTimersByTimeAsync(desktopUpdateHandoffTimeoutMs);
     await failure;
     expect(application.exit).toHaveBeenCalledExactlyOnceWith(1);
     expect(vi.getTimerCount()).toBe(0);
@@ -221,8 +225,8 @@ it.each([
   },
 );
 
-it.each(["throw", "watchdog"])(
-  "relaunches the Personal stack after a failed update handoff (%s)",
+it.each(["throw", "reject", "watchdog"])(
+  "relaunches the Personal stack after a failed update handoff before Squirrel is armed (%s)",
   async (failure) => {
     const { shutdown, application, log } = fixture();
     const calls: string[] = [];
@@ -241,9 +245,12 @@ it.each(["throw", "watchdog"])(
       calls.push("install");
       if (failure === "throw")
         throw new Error("https://private.example/secret must never be logged");
+      if (failure === "reject")
+        return Promise.reject(new Error("https://private.example/secret must never be logged"));
+      return undefined;
     });
     const rejected = expect(result).rejects.toThrow("handoff failed");
-    await vi.advanceTimersByTimeAsync(failure === "watchdog" ? desktopShutdownTimeoutMs : 0);
+    await vi.advanceTimersByTimeAsync(failure === "watchdog" ? desktopUpdateHandoffTimeoutMs : 0);
     await rejected;
     expect(calls).toEqual(["stop", "install", "relaunch"]);
     expect(recover).toHaveBeenCalledOnce();
@@ -252,3 +259,62 @@ it.each(["throw", "watchdog"])(
     expect(vi.getTimerCount()).toBe(0);
   },
 );
+
+it("gives Squirrel handoff its own timeout budget separate from shutdown steps", async () => {
+  const { shutdown, application } = fixture();
+  const recover = vi.fn();
+  shutdown.setUpdateRecovery(recover);
+  shutdown.add({
+    component: "personal",
+    step: "stop",
+    order: 1,
+    timeoutMs: 25_000,
+    stop: () => new Promise<void>((resolve) => setTimeout(resolve, 20_000)),
+  });
+  const result = shutdown.requestUpdate(() => undefined);
+  const rejected = expect(result).rejects.toThrow("handoff failed");
+  // Shutdown took 20s; advancing another 20s (40s total > 30s shutdown budget) must NOT fire early.
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(application.exit).not.toHaveBeenCalled();
+  expect(recover).not.toHaveBeenCalled();
+  // Once the full 90s handoff budget elapses after shutdown finishes, recovery runs.
+  await vi.advanceTimersByTimeAsync(desktopUpdateHandoffTimeoutMs - 20_000);
+  await rejected;
+  expect(recover).toHaveBeenCalledOnce();
+  expect(application.exit).toHaveBeenCalledExactlyOnceWith(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(["reject", "watchdog"])(
+  "never relaunches the old app once Squirrel has armed ShipIt (%s)",
+  async (failure) => {
+    const { shutdown, application } = fixture();
+    const recover = vi.fn();
+    shutdown.setUpdateRecovery(recover);
+    const result = shutdown.requestUpdate(({ markArmed }) => {
+      markArmed();
+      if (failure === "reject") return Promise.reject(new Error("late error"));
+      return undefined;
+    });
+    const rejected = expect(result).rejects.toThrow("handoff failed");
+    await vi.advanceTimersByTimeAsync(failure === "watchdog" ? desktopUpdateHandoffTimeoutMs : 0);
+    await rejected;
+    expect(recover).not.toHaveBeenCalled();
+    expect(application.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it("exits cleanly on SIGTERM during unarmed handoff without relaunching or waiting for watchdog", async () => {
+  const { shutdown, application } = fixture();
+  const recover = vi.fn();
+  shutdown.setUpdateRecovery(recover);
+  const result = shutdown.requestUpdate(() => new Promise<void>(() => undefined));
+  const rejected = expect(result).rejects.toThrow(/ended the app before the update could finish/);
+  await vi.advanceTimersByTimeAsync(0);
+  process.emit("SIGTERM");
+  await rejected;
+  expect(recover).not.toHaveBeenCalled();
+  expect(application.exit).toHaveBeenCalledExactlyOnceWith(0);
+  expect(vi.getTimerCount()).toBe(0);
+});

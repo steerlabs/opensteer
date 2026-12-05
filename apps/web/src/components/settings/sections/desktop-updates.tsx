@@ -20,7 +20,7 @@ export function DesktopUpdatesRow() {
       .catch(() => setError(true))
       .finally(() => setPending(false));
   };
-  const disabled = pending || update.status === "downloading" || update.status === "downloaded";
+  const disabled = pending || update.status === "downloading";
   return (
     <>
       <SettingsRow

@@ -1897,8 +1897,6 @@ export class LocalRunnerService {
     });
     this.#assertCurrentIntent(slot, intentGeneration);
     const stoppedSince = this.#agentsStoppedSince?.();
-    if (stoppedSince !== undefined)
-      environment.OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE = stoppedSince ?? "";
     const child = this.#fork(this.#config.localExecution.runnerWorkerPath, [], {
       cwd: runnerDataDirectory,
       env: environment,
@@ -2187,9 +2185,14 @@ export class LocalRunnerService {
               this.#scheduleRestart(target.deploymentId);
             }
           });
-          // Credentials are the first message the worker receives, after its
-          // entire lifecycle (including failure cleanup) has an owner.
-          child.postMessage(runnerWorkerSecretsMessage(workerSecrets));
+          // Credentials and typed startup config are the first message the worker
+          // receives, after its entire lifecycle (including failure cleanup) has an owner.
+          child.postMessage(
+            runnerWorkerSecretsMessage(
+              workerSecrets,
+              stoppedSince !== undefined ? { agentsStoppedSince: stoppedSince } : undefined,
+            ),
+          );
           if (!this.#intentIsCurrent(slot, intentGeneration)) {
             cancel();
             return;
@@ -2835,13 +2838,20 @@ export class LocalRunnerService {
 export function electronUtilityProcessFork(
   fork: (typeof import("electron"))["utilityProcess"]["fork"],
 ): LocalRunnerServiceDependencies["fork"] {
-  return (modulePath, args, options) =>
-    fork(modulePath, [...args], {
+  return (modulePath, args, options) => {
+    for (const [key, value] of Object.entries(options.env)) {
+      if (key.startsWith("OPENSTEER_") && value === "")
+        throw new Error(
+          `Utility process environment variable "${key}" must not be empty (Chromium strips empty values).`,
+        );
+    }
+    return fork(modulePath, [...args], {
       cwd: options.cwd,
       env: options.env,
       serviceName: options.serviceName,
       stdio: options.stdio,
     }) as UtilityProcess;
+  };
 }
 
 interface RunnerExecutionEnvironment {

@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "tsup";
 import { nodeApp } from "../../scripts/tsup-node-app.js";
-import { hostBundlePlugins } from "./build-plugins.js";
+import { hostBuildPlugins } from "../../scripts/host-build-options.js";
 import { browserGuestModuleNames } from "./src/browser-use/browser-guest-source.js";
 import { hostProcessEntries } from "./src/process-entries.js";
 
@@ -38,8 +38,7 @@ export default defineConfig((options) => {
       "zod",
     ],
     esbuildPlugins: [
-      ...hostBundlePlugins,
-      // Test-only: records what the built REPL worker was built from, for staleness checks.
+      ...hostBuildPlugins,
       {
         name: "repl-worker-inputs",
         setup(build) {

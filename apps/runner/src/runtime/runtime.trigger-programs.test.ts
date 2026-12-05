@@ -1,8 +1,21 @@
-import { dirname } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { createId } from "@opensteer/core";
 import type { RunnerCommand } from "@opensteer/protocol";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { RunnerRuntime, type RunnerMessageSink } from "./runtime.js";
+
+// The Runner writes its `opensteer` command into its private state as it starts.
+const privateStateDirectory = join(
+  mkdtempSync(join(tmpdir(), "opensteer-trigger-programs-")),
+  "private",
+  "harness-state",
+);
+
+afterAll(() => {
+  rmSync(dirname(dirname(privateStateDirectory)), { force: true, recursive: true });
+});
 
 describe("Runner Trigger program concurrency", () => {
   it("admits two concurrent Runs in the same folder", async () => {
@@ -171,8 +184,8 @@ function runtimeFixture(input: { readonly maxConcurrentTriggerPrograms: number }
       throw new Error("A blocked Workspace preparation must not materialize plugin skills");
     },
     maxConcurrentTriggerPrograms: input.maxConcurrentTriggerPrograms,
-    dataDirectory: dirname("/runner/private/harness-state"),
-    privateStateDirectory: "/runner/private/harness-state",
+    dataDirectory: dirname(privateStateDirectory),
+    privateStateDirectory,
     scriptExecutor: {
       execute: async () => {
         throw new Error("A blocked Workspace preparation must not execute an automation script");

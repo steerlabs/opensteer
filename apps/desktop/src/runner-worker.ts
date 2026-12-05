@@ -21,11 +21,16 @@ const parent = process.parentPort;
 if (!parent)
   throw new Error("The local Runner worker must be launched as an Electron utility process.");
 
-// The desktop posts the credentials first thing; the Runner starts once they
-// are here, or not at all if it is stopped before they arrive.
-let deliverSecrets: (secrets: Readonly<Record<string, string>> | null) => void = () => undefined;
-const delivered = new Promise<Readonly<Record<string, string>> | null>((resolvePromise) => {
-  deliverSecrets = resolvePromise;
+interface RunnerWorkerBootstrap {
+  readonly secrets: Readonly<Record<string, string>>;
+  readonly agentsStoppedSince?: string | null;
+}
+
+// The desktop posts the credentials and startup config first thing; the Runner
+// starts once they are here, or not at all if it is stopped before they arrive.
+let deliverBootstrap: (bootstrap: RunnerWorkerBootstrap | null) => void = () => undefined;
+const delivered = new Promise<RunnerWorkerBootstrap | null>((resolvePromise) => {
+  deliverBootstrap = resolvePromise;
 });
 
 // Before the daemon's first connection there is nothing to recheck or wake.
@@ -46,7 +51,7 @@ parent.on("message", (event) => {
   }
   if (value?.type === "runner.worker.stop") {
     shutdown.abort(new Error(value.restart === true ? "device-restarting" : "Runner stopping"));
-    deliverSecrets(null);
+    deliverBootstrap(null);
     return;
   }
   if (RunnerWorkerEnginesRecheckMessageSchema.safeParse(event.data).success) {
@@ -64,16 +69,25 @@ parent.on("message", (event) => {
     return;
   }
   const secrets = RunnerWorkerSecretsMessageSchema.safeParse(event.data);
-  if (secrets.success) deliverSecrets(secrets.data.secrets);
+  if (secrets.success)
+    deliverBootstrap({
+      secrets: secrets.data.secrets,
+      ...(secrets.data.agentsStoppedSince !== undefined
+        ? { agentsStoppedSince: secrets.data.agentsStoppedSince }
+        : {}),
+    });
 });
 
 let proof: RunnerShutdownProof | undefined;
 void delivered
-  .then(async (secrets) => {
-    if (secrets === null) return;
+  .then(async (bootstrap) => {
+    if (bootstrap === null) return;
     await runRunnerDaemon(process.env, shutdown.signal, {
       // This Runner is the Opensteer app's on this Mac: the Home names it a computer.
       app: "opensteer",
+      ...(bootstrap.agentsStoppedSince !== undefined
+        ? { agentsStoppedSince: bootstrap.agentsStoppedSince }
+        : {}),
       control: (control) => {
         notifySleeping = control.notifySleeping;
         notifyAwake = control.notifyAwake;
@@ -127,7 +141,7 @@ void delivered
           type: "runner.worker.device-ask.clear",
         });
       },
-      secrets,
+      secrets: bootstrap.secrets,
     });
   })
   .then(() => {

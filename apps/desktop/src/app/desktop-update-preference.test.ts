@@ -12,17 +12,19 @@ async function directory() {
   directories.push(dir);
   return dir;
 }
-it("defaults to stable and reloads persisted selection after restart", async () => {
+it("defaults to stable (or the caller's build track) and reloads persisted selection after restart", async () => {
   const dir = await directory();
+  const betaDefault = await loadDesktopUpdatePreference(dir, vi.fn(), "beta");
+  expect(betaDefault.channel).toBe("beta");
   const preference = await loadDesktopUpdatePreference(dir, vi.fn());
   expect(preference.channel).toBe("stable");
   await preference.save("beta");
   expect(JSON.parse(await readFile(path.join(dir, "update-channel.json"), "utf8"))).toEqual({
     channel: "beta",
   });
-  expect((await loadDesktopUpdatePreference(dir, vi.fn())).channel).toBe("beta");
+  expect((await loadDesktopUpdatePreference(dir, vi.fn(), "stable")).channel).toBe("beta");
   await preference.save("stable");
-  expect((await loadDesktopUpdatePreference(dir, vi.fn())).channel).toBe("stable");
+  expect((await loadDesktopUpdatePreference(dir, vi.fn(), "beta")).channel).toBe("stable");
 });
 it.each([
   ['{"channel":"nightly"}', "invalid"],
@@ -31,6 +33,6 @@ it.each([
   const dir = await directory();
   await writeFile(path.join(dir, "update-channel.json"), content!);
   const log = vi.fn();
-  expect((await loadDesktopUpdatePreference(dir, log)).channel).toBe("stable");
+  expect((await loadDesktopUpdatePreference(dir, log, "beta")).channel).toBe("beta");
   expect(log).toHaveBeenCalledWith("desktop.update.preference-defaulted", { reason });
 });
