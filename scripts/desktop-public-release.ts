@@ -630,7 +630,27 @@ export async function publish(
   }
 }
 
+const usage = `Usage: pnpm desktop:public-release <prepare|draft|publish> [options]
+
+Subcommands:
+  prepare   Build release directory (ZIP, blockmap, updater YAML, SHA256SUMS, manifest):
+              --channel beta|stable --app-zip /abs/app.zip --version X.Y.Z
+              --source-sha 40_HEX --out /abs/new-dir --launch-check-passed
+              [--download-base URL] [--allow-private-feed] [--notes-file PATH]
+            Set --launch-check-passed only after the launch checker passed on those exact ZIP bytes.
+  draft     Create/update GitHub release draft from prepared directory:
+              --dir /abs/prepared --repo owner/repo [--channel beta|stable]
+  publish   Verify and publish an existing draft release (normally run by release.yml):
+              --repo owner/repo --tag TAG [--channel beta|stable]
+              [--source-sha 40_HEX] [--certified-zip-sha256 64_HEX]
+  -h, --help  Show this help
+`;
+
 export async function main(args = process.argv.slice(2)) {
+  if (args.length === 0 || args.includes("--help") || args.includes("-h")) {
+    process.stdout.write(usage);
+    return;
+  }
   const [subcommand, ...rest] = args;
   const { values } = parseArgs({
     args: rest,

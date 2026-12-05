@@ -1,8 +1,28 @@
 #!/bin/bash
 # Run from apps/desktop, only inside pnpm test:vm. CLT has swiftc but may lack XCTest.
 set -euo pipefail
-[[ "${OPENSTEER_RUN_CHROME_BACKGROUND_JOURNEYS:-}" == 1 ]] || { echo 'Set OPENSTEER_RUN_CHROME_BACKGROUND_JOURNEYS=1'; exit 2; }
-[[ -f "$HOME/.opensteer-test-guest" || ( "$HOME" == /Users/admin && -d "$HOME/opensteer-job" ) ]] || { echo 'Use pnpm test:vm'; exit 2; }
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+  cat <<'EOF'
+Usage (via pnpm test:vm, starting in apps/desktop):
+  pnpm test:vm -- --mobile bash -c 'OPENSTEER_RUN_CHROME_BACKGROUND_JOURNEYS=1 OPENSTEER_CHROME_JOURNEY=sweep bash native/computer-use/Tests/Fixtures/ChromeBackgroundJourney/run-vm.sh'
+
+Verifies official stable Chrome in a disposable VM and runs background-input journeys.
+See apps/desktop/native/computer-use/Tests/Fixtures/ChromeBackgroundJourney/README.md for cases.
+
+Environment variables:
+  OPENSTEER_RUN_CHROME_BACKGROUND_JOURNEYS=1  Required opt-in
+  OPENSTEER_CHROME_JOURNEY                    sweep (default: all) | R0..R4 | acceptance (R0,R2,R3)
+                                              (R2 and R3 run R0 first; R4 runs alone)
+  OPENSTEER_CHROME_R0_REPEAT                  Number of R0 repeats (use 5 after typing/input changes)
+  OPENSTEER_CHROME_FORCE_AX=1                 Diagnostic precondition, recorded separately
+  OPENSTEER_JOURNEY_OUT                       Artifact dir (default $HOME/opensteer-job/artifacts/chrome-background)
+
+Evidence rows are pass, accepted-limitation, regression or invalid; exit 1 signals a regression or invalid row.
+EOF
+  exit 0
+fi
+[[ "${OPENSTEER_RUN_CHROME_BACKGROUND_JOURNEYS:-}" == 1 ]] || { echo 'Set OPENSTEER_RUN_CHROME_BACKGROUND_JOURNEYS=1 (or pass --help)'; exit 2; }
+[[ -f "$HOME/.opensteer-test-guest" || ( "$HOME" == /Users/admin && -d "$HOME/opensteer-job" ) ]] || { echo 'Use pnpm test:vm (or pass --help)'; exit 2; }
 out="${OPENSTEER_JOURNEY_OUT:-$HOME/opensteer-job/artifacts/chrome-background}"
 mkdir -p "$out"
 exec > >(tee "$out/runner.log") 2>&1

@@ -52,8 +52,31 @@ const productDestinations = [
 ];
 const e2eDestination = path.join(projectDirectory, "build/e2e");
 const fixtureName = "agent-phone-fixture.apk";
+const usage = `Usage: pnpm build:agent-phone [--output DIR] [--e2e-ca PEM] [--release] [--help]
+
+Build the Agent Phone Android APK (apps/agent-phone) and write opensteer-agent-phone.apk
+plus agent-phone.json.
+
+Prerequisites:
+  - JDK 17+, Android SDK platform 37, build-tools 36.0.0 (ANDROID_HOME, default ~/Library/Android/sdk)
+
+Options:
+  --output DIR     Write debug APK + manifest only to DIR instead of
+                   apps/web/public/agent-phone/ and apps/desktop/generated-resources/agent-phone/
+  --e2e-ca PEM     Build TLS test APK, manifest and fixture only into apps/agent-phone/build/e2e/
+                   (debug only; never combined with --release or --output)
+  --release        Sign with OPENSTEER_AGENT_PHONE_KEYSTORE* env vars (refuses --e2e-ca)
+  -h, --help       Show this help
+
+Gradle unit/lint checks:
+  apps/agent-phone/gradlew -p apps/agent-phone :app:lint :app:testDebugUnitTest :app:assembleDebug :fixture:assembleDebug
+Stop Gradle daemons you started:
+  apps/agent-phone/gradlew -p apps/agent-phone --stop
+`;
+
 interface BuildOptions {
   readonly e2eCa: string | undefined;
+  readonly help: boolean;
   readonly release: boolean;
   readonly output: string | undefined;
 }
@@ -63,11 +86,15 @@ function buildOptions(argv: readonly string[]): BuildOptions {
     args: [...argv],
     options: {
       "e2e-ca": { type: "string" },
+      help: { type: "boolean", short: "h", default: false },
       release: { type: "boolean", default: false },
       output: { type: "string" },
     },
     strict: true,
   });
+  if (values.help) {
+    return { e2eCa: undefined, help: true, release: false, output: undefined };
+  }
   if (values.release && values["e2e-ca"]) {
     throw new Error(
       "--e2e-ca applies to debug builds only; a release trusts the system's CAs alone.",
@@ -79,6 +106,7 @@ function buildOptions(argv: readonly string[]): BuildOptions {
     );
   return {
     e2eCa: values["e2e-ca"] ? path.resolve(values["e2e-ca"]) : undefined,
+    help: false,
     release: values.release,
     output: values.output ? path.resolve(values.output) : undefined,
   };
@@ -86,6 +114,10 @@ function buildOptions(argv: readonly string[]): BuildOptions {
 
 async function main(argv: readonly string[]): Promise<void> {
   const options = buildOptions(argv);
+  if (options.help) {
+    process.stdout.write(usage);
+    return;
+  }
   if (options.e2eCa) await stat(options.e2eCa);
   const sdk = process.env.ANDROID_HOME ?? path.join(homedir(), "Library/Android/sdk");
   const buildTools = androidBuildTools({ ANDROID_HOME: sdk });

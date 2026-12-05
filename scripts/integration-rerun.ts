@@ -68,18 +68,32 @@ export function decideRerun(original: RunRecord, rerun: RunRecord): RerunDecisio
   return { category: "passed-on-same-sha-rerun", flakes: compared.flakes.map(identity) };
 }
 
-async function main() {
+const usage = `Usage: pnpm integration:rerun <run-record attempt directory>
+
+Diagnostic rerun of the failing files from a complete, unfiltered pnpm test:integration
+attempt at its original SHA, in a clean pinned worktree under the same lock-order mode.
+Prints JSON reporting whether failures reproduced and always exits 1 so no driver treats
+a rerun as a pass.
+`;
+
+async function main(): Promise<boolean> {
   const { values, positionals } = parseArgs({
-    options: { help: { type: "boolean" } },
+    options: { help: { type: "boolean", short: "h" } },
     allowPositionals: true,
   });
-  const usage = "Usage: pnpm integration:rerun <run-record attempt directory>\n";
-  if (values.help || positionals.length !== 1) throw new Error(usage);
+  if (values.help) {
+    process.stdout.write(usage);
+    return true;
+  }
+  if (positionals.length !== 1) throw new Error(usage);
   const attempt = path.resolve(positionals[0]!);
   const original = readRunRecord(attempt);
   const envelope = original.envelope;
   const problems = originalProblems(original);
-  if (problems.length || !envelope) return print({ category: "blocked", problems });
+  if (problems.length || !envelope) {
+    print({ category: "blocked", problems });
+    return false;
+  }
   const sha = envelope.contract.identity.sourceRevision!;
   const repository = path.resolve(import.meta.dirname, "..");
   const worktree = await createRerunWorktree(sha);
@@ -111,6 +125,7 @@ async function main() {
       // The record, not the exit status, decides.
     }).catch(() => undefined);
     print({ ...decideRerun(original, readRunRecord(rerunDirectory)), rerun: rerunDirectory });
+    return false;
   } finally {
     await run("git", ["-C", repository, "worktree", "remove", "--force", worktree]).catch(() =>
       rm(worktree, { recursive: true, force: true }),
@@ -123,11 +138,12 @@ function print(result: object) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  let printedHelp = false;
   try {
-    await main();
+    printedHelp = await main();
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
   }
-  // Never 0: a diagnostic, never a pass.
-  process.exitCode = 1;
+  // Never 0 for an actual rerun: a diagnostic, never a pass.
+  if (!printedHelp) process.exitCode = 1;
 }

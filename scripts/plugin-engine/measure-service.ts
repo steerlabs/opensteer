@@ -9,6 +9,23 @@ import { stagePluginEngineRuntime } from "./stage-runtime.js";
 import { PluginService } from "../../apps/host/src/plugins/plugin-service.js";
 import { pluginFixtureFiles, pluginFixtureProcesses, pluginFixtureRegistry } from "./fixture.ts";
 
+const usage = `Usage:
+  pnpm measure:plugin-engine -- --payload-only
+  OPENSTEER_TEST_DATABASE_URL=<private-throwaway-postgres-url> pnpm measure:plugin-engine
+
+Measures selected external plugin-engine runtime payload size (unpacked and gzip estimate;
+excludes Host/engine bundles and bridge; gzip is not an updater ZIP measurement).
+Without --payload-only, also starts PluginService against a private throwaway PostgreSQL
+database (never installed Personal data) and samples RSS / macOS footprint across first use,
+1 and 10 built/called plugins, and restart with retained builds (not a full running Host;
+capture cold-build peak separately).
+`;
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  process.stdout.write(usage);
+  process.exit(0);
+}
+
 const payload = await mkdtemp(join(tmpdir(), "opensteer-plugin-payload-"));
 try {
   const modules = join(payload, "modules");

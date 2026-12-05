@@ -8,6 +8,27 @@ import { arch as hostArchitecture, platform as hostPlatform } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+const usage = `Usage: pnpm --filter @opensteer/desktop build:iphone-bridge [--help]
+
+Builds the macOS opensteer-iphone-bridge binary from apps/desktop/iphone-bridge into
+apps/desktop/generated-native/darwin-<arch>/ (unsigned in development; packaged desktop
+refuses a bridge without its release.json digest and Developer ID signature).
+Never discovers or contacts a physical iPhone.
+
+Synthetic tests (no phone required):
+  go -C apps/desktop/iphone-bridge test ./...
+  go -C apps/desktop/iphone-bridge/third_party/go-ios test ./...
+  pnpm --filter @opensteer/runner build:native-fs:test
+  pnpm exec vitest run apps/desktop/iphone-bridge/ipc.test.ts apps/desktop/src/iphone apps/runner/src/computer-apps/iphone-screen-driver.test.ts
+
+Diagnostics: desktop writes scrubbed bridge stderr to logs/iphone-bridge.log in its data dir.
+`;
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  process.stdout.write(usage);
+  process.exit(0);
+}
+
 const desktopDirectory = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const sourceDirectory = path.join(desktopDirectory, "iphone-bridge");
 const operatingSystem = normalizedOperatingSystem(

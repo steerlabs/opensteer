@@ -14,9 +14,34 @@ const { readSigningMode, signingKeychainArguments, personalRuntimeSigningOptions
   require("../apps/desktop/scripts/signing-input.cjs") as typeof import("../apps/desktop/scripts/signing-input.cjs");
 const { verifyAgentPhoneRelease, agentPhoneReceiptName } =
   require("./release-agent-phone.cjs") as typeof import("./release-agent-phone.cjs");
+const usage = `Usage: pnpm desktop:build-release --out /absolute/scratch [--unsigned] [--help]
+
+Build all macOS arm64 desktop package inputs (pinned Node, PostgreSQL 17, cloudflared,
+Agent Phone APK, native helpers) from this checkout and package Opensteer.app.
+
+Options:
+  --out DIR     Required. Scratch/input directory outside the checkout
+  --unsigned    Keyless contributor proof into apps/desktop/release/contributor/mac-arm64/
+                (ad-hoc signature, version 0.0.0, no updater metadata; refuses signing inputs
+                and must never set OPENSTEER_DESKTOP_UPDATE_*; uses com.opensteer.opensteer,
+                so it is NOT a trial beside an installed app — use scripts/desktop-trial.sh)
+  -h, --help    Show this help
+`;
+
 const { values } = parseArgs({
-  options: { out: { type: "string" }, unsigned: { type: "boolean" } },
+  options: {
+    out: { type: "string" },
+    unsigned: { type: "boolean" },
+    help: { type: "boolean", short: "h" },
+  },
 });
+if (values.help) {
+  process.stdout.write(usage);
+  process.exit(0);
+}
+if (!values.out) {
+  throw new Error("--out /absolute/dir (outside the checkout) is required. Run with --help.");
+}
 const out = path.resolve(z.string().min(1).parse(values.out));
 const unsigned = values.unsigned === true;
 if (out === root || out.startsWith(root + path.sep))

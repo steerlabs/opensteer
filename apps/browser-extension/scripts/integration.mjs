@@ -43,7 +43,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
@@ -67,7 +67,30 @@ import {
   opensteerChromeExtensionId,
 } from "../../../packages/protocol/src/browser-sources.ts";
 
+const usage = `Usage: pnpm --filter @opensteer/browser-extension test:integration [--help]
+
+Drives the built MV3 Chrome extension (apps/browser-extension/dist/) in a throwaway
+Chromium profile against a synthetic Opensteer Host. Build the extension first:
+  pnpm --filter @opensteer/browser-extension build
+
+Environment variables:
+  OPENSTEER_EXTENSION_SCREENSHOTS  Optional directory to save screenshots of each state
+  OPENSTEER_EXTENSION_REPORT       JSON report file path (default in $TMPDIR)
+`;
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  process.stdout.write(usage);
+  process.exit(0);
+}
+
 const builtExtension = fileURLToPath(new URL("../dist/", import.meta.url));
+try {
+  await stat(builtExtension);
+} catch {
+  throw new Error(
+    `Built extension not found at ${builtExtension}; run \`pnpm --filter @opensteer/browser-extension build\` first.`,
+  );
+}
 const screenshotDirectory = process.env.OPENSTEER_EXTENSION_SCREENSHOTS ?? null;
 const reportPath =
   process.env.OPENSTEER_EXTENSION_REPORT ??
