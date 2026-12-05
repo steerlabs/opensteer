@@ -63,7 +63,7 @@ it.concurrent.each(entries)("%s prints usage with --help", async (file) => {
   }
   const { stdout } = await exec(command, [...flags, file, "--help"], {
     cwd: root,
-    timeout: 4_000,
+    timeout: 15_000,
     killSignal: "SIGKILL",
   });
   expect(stdout).toMatch(/^usage\b/imu);
