@@ -673,7 +673,7 @@ describe("a person's own view of an app on this Mac, in the desktop app", () => 
     },
   } as unknown as NonNullable<Parameters<typeof AppShell>[0]["deploymentAccess"]>;
 
-  it("offers Use on this Mac beside View only for this Mac's app alone, with the exact view and app", async () => {
+  it("offers Use on this Mac in the view of this Mac's app alone, with the exact view and app", async () => {
     const useComputerViewOnThisMac = vi.fn(async () => ({ activated: true as const }));
     const desktopBridge = {
       setBadgeCount: vi.fn(async () => undefined),
@@ -684,7 +684,7 @@ describe("a person's own view of an app on this Mac, in the desktop app", () => 
     });
     await click(element(".start-tile[aria-label^='Notes on']"));
     await until("Notes was never shown as an owner view", () =>
-      expect(element(".owner-view__view-only").textContent).toBe("View only"),
+      expect(element(".owner-view").getAttribute("aria-label")).toMatch(/^Notes/u),
     );
     const notesKey = element(".place").getAttribute("data-place-key");
     const use = element<HTMLButtonElement>(".owner-view__use");
@@ -706,7 +706,7 @@ describe("a person's own view of an app on this Mac, in the desktop app", () => 
     await click(element(".start-tile[aria-label^='Keynote on Studio']"));
     await until("Keynote was never shown as an owner view", () => {
       expect(element(".place").getAttribute("data-place-key")).not.toBe(notesKey);
-      expect(element(".owner-view__view-only").textContent).toBe("View only");
+      expect(element(".owner-view").getAttribute("aria-label")).toMatch(/^Keynote/u);
     });
     expect(document.querySelector(".owner-view__use")).toBeNull();
   });
@@ -715,7 +715,7 @@ describe("a person's own view of an app on this Mac, in the desktop app", () => 
     await mount("/?panel=browser", { shell: { deploymentAccess, desktopDeployment } });
     await click(element(".start-tile[aria-label^='Notes on']"));
     await until("Notes was never shown as an owner view", () =>
-      expect(element(".owner-view__view-only").textContent).toBe("View only"),
+      expect(element(".owner-view").getAttribute("aria-label")).toMatch(/^Notes/u),
     );
     expect(document.querySelector(".owner-view__use")).toBeNull();
   });

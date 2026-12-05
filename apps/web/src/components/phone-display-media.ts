@@ -269,14 +269,15 @@ export interface PhoneDisplayPictureState {
  * or a transient reconnect keeps the last picture, which stays true until
  * something newer decodes.
  */
-export function hidesPhoneDisplayPicture(
-  { connection, closeCode, display }: DisplaySnapshot,
-  macWindow = false,
-): boolean {
+export function hidesPhoneDisplayPicture({
+  connection,
+  closeCode,
+  display,
+}: DisplaySnapshot): boolean {
   return (
     connection === "closed" ||
     closeCode === displayViewerCloseCodes.loginEnded ||
-    (display?.state === "protected" && !(macWindow && passingWindowPause(display))) ||
+    display?.state === "protected" ||
     display?.state === "screen-off" ||
     display?.state === "stopped" ||
     display?.state === "failed" ||
@@ -285,19 +286,12 @@ export function hidesPhoneDisplayPicture(
 }
 
 /**
- * A Mac window's capture holding back its pictures for a moment (it re-reads the window after a
- * change): nothing private appeared, so the last picture, already seen, may stay.
- */
-export function passingWindowPause(display: DisplaySnapshot["display"]): boolean {
-  return display?.state === "protected" && display.reason === "target-unavailable";
-}
-
-/**
  * One decoder per phone session, however many views draw it: the newest
  * decoded picture is drawn into every attached canvas on the next animation
  * frame and kept for canvases that attach later. A picture superseded before
  * it was drawn is closed unseen, and a replayed one is never drawn, so a
- * joiner's first picture is the screen as it is now.
+ * joiner's first picture is the screen as it is now. Only a phone's picture
+ * comes this way: a Mac window's is the media plane's (`MediaStreamCanvas`).
  */
 type PictureLease = Pick<
   DisplayLease,
@@ -307,8 +301,8 @@ type PictureLease = Pick<
 export class PhoneDisplayPicture {
   readonly #lease: PictureLease;
   readonly #decoder: PhoneDisplayDecoder;
-  /** Each canvas drawn into, and what to tell when it is. */
-  readonly #canvases = new Map<HTMLCanvasElement, (() => void) | undefined>();
+  /** Each canvas drawn into. */
+  readonly #canvases = new Set<HTMLCanvasElement>();
   readonly #listeners = new Set<() => void>();
   readonly #unsubscribe: () => void;
   #latest: {
@@ -327,12 +321,9 @@ export class PhoneDisplayPicture {
     waitingForKey: true,
   };
   #disposed = false;
-  /** A Mac window's picture, which a passing pause of its capture keeps. */
-  readonly #macWindow: boolean;
 
-  constructor(lease: PictureLease, acceleration: HardwareAcceleration, macWindow = false) {
+  constructor(lease: PictureLease, acceleration: HardwareAcceleration) {
     this.#lease = lease;
-    this.#macWindow = macWindow;
     this.#decoder = new PhoneDisplayDecoder({
       acceleration,
       onPicture: (picture, frame) => this.#accept(picture, frame),
@@ -343,7 +334,7 @@ export class PhoneDisplayPicture {
     const unframe = lease.onFrame((frame) => this.#push(frame));
     const unlisten = lease.subscribe(() => {
       const snapshot = lease.getSnapshot();
-      if (hidesPhoneDisplayPicture(snapshot, this.#macWindow)) this.clear();
+      if (hidesPhoneDisplayPicture(snapshot)) this.clear();
       else if (snapshot.connection !== "open" && this.#state.shown) {
         this.#current = null;
         this.#update({ stale: true });
@@ -367,30 +358,10 @@ export class PhoneDisplayPicture {
   };
 
   /** Draws into this canvas from now on, starting with the current picture. */
-  attach(canvas: HTMLCanvasElement, drawn?: () => void): () => void {
-    this.#canvases.set(canvas, drawn);
+  attach(canvas: HTMLCanvasElement): () => void {
+    this.#canvases.add(canvas);
     if (this.#latest) this.#requestDraw();
     return () => this.#canvases.delete(canvas);
-  }
-
-  /**
-   * Hands over the newest decoded picture, which the caller must close: the
-   * picture can then outlive this decoder and be drawn into a canvas it never knew.
-   */
-  takePicture(): {
-    readonly picture: VideoFrame;
-    readonly width: number;
-    readonly height: number;
-  } | null {
-    const latest = this.#latest;
-    this.#latest = null;
-    return (
-      latest && {
-        picture: latest.picture,
-        width: latest.header.width,
-        height: latest.header.height,
-      }
-    );
   }
 
   /** Nothing of the phone stays on screen, and nothing in flight is drawn later. */
@@ -400,33 +371,25 @@ export class PhoneDisplayPicture {
     this.#latest = null;
     if (this.#drawRequest !== null) cancelAnimationFrame(this.#drawRequest);
     this.#drawRequest = null;
-    for (const canvas of this.#canvases.keys())
+    for (const canvas of this.#canvases)
       canvas.getContext("2d", { alpha: false })?.clearRect(0, 0, canvas.width, canvas.height);
     this.#update({ shown: null, stale: false });
   }
 
-  dispose(preservePixels = false): void {
+  dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
     this.#unsubscribe();
-    if (preservePixels) {
-      if (this.#drawRequest !== null) cancelAnimationFrame(this.#drawRequest);
-      this.#drawRequest = null;
-      this.#latest?.picture.close();
-      this.#latest = null;
-      this.#update({ stale: true });
-    } else this.clear();
+    this.clear();
     this.#decoder.close();
-    if (!preservePixels) {
-      this.#canvases.clear();
-      this.#listeners.clear();
-    }
+    this.#canvases.clear();
+    this.#listeners.clear();
     this.#lease.release();
   }
 
   #push(frame: DisplayFrame): void {
     // Defence in depth: the Host forwards nothing while the phone is hidden.
-    if (this.#disposed || hidesPhoneDisplayPicture(this.#lease.getSnapshot(), this.#macWindow)) {
+    if (this.#disposed || hidesPhoneDisplayPicture(this.#lease.getSnapshot())) {
       frame.done();
       return;
     }
@@ -463,8 +426,7 @@ export class PhoneDisplayPicture {
     const latest = this.#latest;
     if (!latest) return;
     const { width, height, generation } = latest.header;
-    for (const canvas of this.#canvases.keys()) drawPicture(canvas, latest.picture, width, height);
-    for (const drawn of this.#canvases.values()) drawn?.();
+    for (const canvas of this.#canvases) drawPicture(canvas, latest.picture, width, height);
     const shown = this.#state.shown;
     const stale = this.#state.stale && latest.connection !== this.#current;
     if (
@@ -491,7 +453,7 @@ export class PhoneDisplayPicture {
 }
 
 /** The header's size is the picture input is normalised to; it draws to exactly that. */
-export function drawPicture(
+function drawPicture(
   canvas: HTMLCanvasElement,
   picture: CanvasImageSource,
   width: number,
@@ -517,7 +479,6 @@ export function retainPhoneDisplayPicture(
   streams: DisplayStreams,
   target: ComputerDisplayTarget,
   acceleration: HardwareAcceleration,
-  macWindow = false,
 ): { readonly picture: PhoneDisplayPicture; readonly release: () => void } {
   let pool = pictures.get(streams);
   if (!pool) {
@@ -528,7 +489,7 @@ export function retainPhoneDisplayPicture(
   let held = pool.get(key);
   if (!held) {
     held = {
-      picture: new PhoneDisplayPicture(streams.retain(target), acceleration, macWindow),
+      picture: new PhoneDisplayPicture(streams.retain(target), acceleration),
       holds: 0,
     };
     pool.set(key, held);

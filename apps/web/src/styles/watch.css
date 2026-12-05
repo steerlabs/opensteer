@@ -349,6 +349,14 @@ button.computer-watch__picture {
   touch-action: none;
 }
 
+/* A Mac window's picture: the media canvas fills its frame and draws the window whole in it. */
+.phone-display__media {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
 /* Centred under the picture, clear of a conversation docked over the stage's edge. */
 .phone-display__control {
   display: flex;

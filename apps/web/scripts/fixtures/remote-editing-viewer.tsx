@@ -18,8 +18,8 @@ import {
 import { editingClipboardPartCount } from "@opensteer/protocol/editing";
 import { BrowserViewport } from "../../src/components/browser/browser-viewport.js";
 import {
-  browserPictureSource,
-  registerBrowserPictureSource,
+  mediaPictureSource,
+  registerMediaPictureSource,
 } from "../../src/components/browser/browser-picture.js";
 import { mockPictureSource } from "../../src/components/browser/mock-picture-source.js";
 import { openDesktopHostMediaPort } from "../../src/media/media-viewer-client.js";
@@ -161,7 +161,7 @@ if (mode === "host") {
   client = host;
 } else {
   const mock = new MockHostClient({ latencyMs: 0 });
-  registerBrowserPictureSource(mock, mockPictureSource(mock));
+  registerMediaPictureSource(mock, mockPictureSource(mock));
   client = mock;
 }
 const session = client
@@ -263,7 +263,7 @@ const field = (sensitive = false) =>
   });
 if (mode === "mock") field();
 const release = client.retainBrowserViewer(session.id, surfaceId);
-const pictureSource = browserPictureSource(client);
+const pictureSource = mediaPictureSource(client);
 let presented = false;
 const root = createRoot(document.getElementById("root")!);
 const render = () =>

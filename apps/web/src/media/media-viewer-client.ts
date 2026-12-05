@@ -12,6 +12,7 @@
  *   automatically requests a fresh port with bounded backoff.
  */
 
+import type { MediaSubscribeTarget } from "@opensteer/media";
 import type {
   ViewerSurfaceSnapshot,
   ViewerWorkerCommand,
@@ -97,8 +98,8 @@ export class WebMediaViewerClient {
   attachCanvas(
     canvas: HTMLCanvasElement,
     options: {
-      readonly sessionId: string;
-      readonly surfaceId: string;
+      /** A browser tab, or a Mac window or phone screen by its display source. */
+      readonly target: MediaSubscribeTarget;
       readonly mode: "control" | "watch";
       readonly viewLongSide: number;
       readonly visible: boolean;
@@ -121,8 +122,7 @@ export class WebMediaViewerClient {
       {
         type: "attach",
         key,
-        sessionId: options.sessionId,
-        surfaceId: options.surfaceId,
+        target: options.target,
         mode: options.mode,
         canvas: offscreen,
         viewLongSide: Math.max(64, Math.round(options.viewLongSide)),

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
+import { DeviceIdSchema } from "@opensteer/core";
 import { MockHostClient } from "@opensteer/client/mock";
 import { MockPhoneDisplaySocket } from "../../../../packages/client/src/mock/mock-phone-display.js";
 import type { WebSocketClient } from "@opensteer/client/host";
@@ -13,6 +14,8 @@ import {
   PhoneControlBar,
   useComputerDisplay,
 } from "../../src/components/phone-display.js";
+import { registerMediaPictureSource } from "../../src/components/browser/browser-picture.js";
+import { mockPictureSource } from "../../src/components/browser/mock-picture-source.js";
 import "../../src/styles/watch.css";
 
 export interface DisplayEditingSmokeApi {
@@ -30,6 +33,24 @@ await client.load();
 const machine = client.getSnapshot().machines.find((machine) => machine.device?.form === "phone");
 const sessionId = machine?.computerUse?.sessions[0]?.sessionId;
 if (!sessionId) throw new Error("Missing display fixture");
+// A Mac window is the person's own view of a window tab: its control is the display socket, and
+// its picture is the media plane's, here the mock's picture of that tab (geometry revision 1, as
+// the Host's live generation 1).
+const approved = (await client.listApprovedComputerApps()).find((app) => app.target.kind === "app");
+if (approved?.target.kind !== "app") throw new Error("Missing Mac display fixture");
+const windowTab = await client.openTab({
+  kind: "window",
+  computerId: DeviceIdSchema.parse(approved.machineId),
+  bundleId: approved.target.app.bundleId,
+});
+const windowViewer = await client.activateTab(windowTab.tabId);
+if (windowViewer.kind !== "window") throw new Error("Missing Mac display view");
+const macView = {
+  kind: "owner-view" as const,
+  viewId: windowViewer.view.viewId,
+  generation: windowViewer.view.generation,
+};
+registerMediaPictureSource(client, mockPictureSource(client));
 const context = {
   contextId: crypto.randomUUID(),
   field: { kind: "text" as const, multiline: true, sensitive: false },
@@ -129,7 +150,7 @@ function Fixture() {
   const display = useComputerDisplay({
     enabled,
     hostClient: client,
-    source: { kind: "task-session", sessionId: sessionId! },
+    source: mac ? macView : { kind: "task-session", sessionId: sessionId! },
     streamable: true,
     macWindow: mac,
   });
