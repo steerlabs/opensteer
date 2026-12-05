@@ -216,6 +216,41 @@ export async function revokeDeclarativeCredential(input: {
 }): Promise<void> {
   const revocation = input.config.revocation;
   if (!revocation) return;
+  if (revocation.method === "post-bearer") {
+    const providerFetch = input.fetch ?? globalThis.fetch;
+    const revoke = (accessToken: string) =>
+      providerFetch(revocation.url, {
+        headers: { authorization: `Bearer ${accessToken}` },
+        method: "POST",
+        redirect: "manual",
+        signal: AbortSignal.timeout(20_000),
+      });
+    let response = await revoke(input.accessToken);
+    if (response.status === 401 && input.refreshToken) {
+      const payload: unknown = await response.json().catch(() => undefined);
+      const error = pathValue(payload, "error");
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        ".tag" in error &&
+        error[".tag"] === "expired_access_token"
+      ) {
+        const credential = await refreshDeclarativeCredential({
+          clientId: input.clientId,
+          ...(input.clientSecret ? { clientSecret: input.clientSecret } : {}),
+          config: input.config,
+          fetch: providerFetch,
+          grantedScopes: input.config.scopes,
+          refreshToken: input.refreshToken,
+        });
+        response = await revoke(credential.accessToken);
+      }
+    }
+    if (!response.ok) {
+      throw new Error(`OAuth revocation returned HTTP ${response.status}`);
+    }
+    return;
+  }
   const token =
     revocation.tokenSource === "refresh-token-preferred"
       ? (input.refreshToken ?? input.accessToken)

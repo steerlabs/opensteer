@@ -332,5 +332,54 @@
     "placement": {
       "hosts": ["api.github.com", "api.githubcopilot.com"]
     }
+  },
+  {
+    "provider": "dropbox-files",
+    "revision": 1,
+    "allowedScopes": ["account_info.read", "files.metadata.read", "files.content.read"],
+    "oauth": {
+      "authorizationUrl": "https://www.dropbox.com/oauth2/authorize",
+      "tokenUrl": "https://api.dropboxapi.com/oauth2/token",
+      "clientAuth": "body",
+      "extraAuthorizeParams": {
+        "token_access_type": "offline"
+      },
+      "usesPkce": false,
+      "scopes": [],
+      "revocation": {
+        "url": "https://api.dropboxapi.com/2/auth/token/revoke",
+        "method": "post-bearer"
+      }
+    },
+    "placement": {
+      "hosts": ["api.dropboxapi.com", "content.dropboxapi.com"]
+    }
+  },
+  {
+    "provider": "zoom-meetings",
+    "revision": 1,
+    "allowedScopes": [
+      "meeting:read:list_meetings",
+      "meeting:read:meeting",
+      "meeting:write:meeting",
+      "meeting:update:meeting"
+    ],
+    "oauth": {
+      "authorizationUrl": "https://zoom.us/oauth/authorize",
+      "tokenUrl": "https://zoom.us/oauth/token",
+      "clientAuth": "basic",
+      "usesPkce": false,
+      "scopes": [],
+      "revocation": {
+        "url": "https://zoom.us/oauth/revoke",
+        "method": "post-form",
+        "clientAuth": "basic",
+        "tokenField": "token",
+        "tokenSource": "access-token"
+      }
+    },
+    "placement": {
+      "hosts": ["api.zoom.us"]
+    }
   }
 ]
