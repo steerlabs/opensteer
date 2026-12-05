@@ -440,9 +440,8 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
       .where("id", "=", input.setupRequestId)
       .$if(input.deviceId !== undefined, (query) => query.where("runnerId", "=", input.deviceId!))
       .where("expiresAt", ">", new Date())
-      .where("withdrawnAt", "is", null)
       .executeTakeFirst();
-    return row ? computerAppSetupRequestFromRow(row) : null;
+    return row && !row.withdrawnAt ? computerAppSetupRequestFromRow(row) : null;
   }
 
   async requestDeviceComputerAppSetup(

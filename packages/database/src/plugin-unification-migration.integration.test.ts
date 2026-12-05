@@ -11,6 +11,7 @@ import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { sql, type Kysely } from "kysely";
 import { beforeEach, expect, it } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
+import { admitAgentOperation, beginAgentSession } from "./agent-session-store.js";
 import { AppStore } from "./app-store.js";
 import { createDatabase } from "./connection.js";
 import { getSelfDeviceId } from "./device-inventory-store.js";
@@ -382,7 +383,7 @@ it("preserves app, engine and runner estates and their backend identities across
   });
   await database
     .updateTable("agentConnections")
-    .set({ revokedAt: publishedAt, grantRevision: 4, grant: jsonValue(grant) })
+    .set({ grantRevision: 4, grant: jsonValue(grant) })
     .where("id", "=", connectionId)
     .execute();
 
@@ -398,6 +399,34 @@ it("preserves app, engine and runner estates and their backend identities across
   expect(registryUpgrade.results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
   ]);
+  const { session } = await beginAgentSession(database, {
+    userId: home.userId,
+    agentConnectionId: connectionId,
+  });
+  const { operation } = await admitAgentOperation(database, {
+    userId: home.userId,
+    agentConnectionId: connectionId,
+    sessionId: session.id,
+    operationKey: "legacy-tool-call",
+    tool: "plugin_call",
+    argumentDigest: sha,
+    target: {
+      grant: { kind: "plugin", target: { kind: "local-server", serverId: approved.id } },
+      name: "Read notes",
+      device: null,
+    },
+    targetGeneration: "4",
+    grantRevision: 4,
+    mode: "approval-required",
+    effect: "read",
+    calls: "Read notes",
+    agentReason: null,
+  });
+  await database
+    .updateTable("agentConnections")
+    .set({ revokedAt: publishedAt })
+    .where("id", "=", connectionId)
+    .execute();
   await sql`update plugin_servers set desired_state = 'running'
     from plugin_registry_ids mapping where plugin_servers.plugin_id = mapping.plugin_id
     and mapping.kind = 'local-server' and mapping.legacy_id = ${waiting.id}`.execute(database);
@@ -520,6 +549,19 @@ it("preserves app, engine and runner estates and their backend identities across
   const canonical = (id: string) => mappings.find((mapping) => mapping.legacyId === id)!.pluginId;
   expect(new Set(mappings.map((mapping) => mapping.pluginId)).size).toBe(mappings.length);
   const approvedPlugin = canonical(approved.id);
+  expect(
+    await database
+      .selectFrom("agentOperations")
+      .select("target")
+      .where("id", "=", operation.id)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({
+    target: {
+      ...operation.target,
+      grant: { kind: "plugin", target: { kind: "installed", pluginId: approvedPlugin } },
+      serverId: approved.id,
+    },
+  });
   const waitingPlugin = canonical(waiting.id);
   expect(await registryVersions(approvedPlugin)).toMatchObject([
     {
