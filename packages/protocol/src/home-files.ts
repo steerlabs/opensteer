@@ -109,7 +109,7 @@ export const HostHomeFileRequestSchema = z.discriminatedUnion("type", [
     ...base,
     expectedFileRevision: LocalFileRevisionSchema.optional(),
     expectedRootScope: LocalFileRevisionSchema.optional(),
-    maxBytes: z.number().int().min(1).max(uiBuildMaximumBytes).optional(),
+    maxBytes: z.number().int().min(1).max(homeFilesMaxBytes).optional(),
     pathSegmentsBase64: z.array(LocalPathSegmentBase64Schema).min(1).max(256),
     root: HomeFileRootKindSchema.optional(),
     transfer: RunFileTransferSchema,

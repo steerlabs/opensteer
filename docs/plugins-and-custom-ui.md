@@ -44,7 +44,7 @@ Two commands through the door, both admitted by `admitCommand`:
   Agent home on the Home's own computer (default `activate: true`). For mobile, supply
   `runtimeVersions: { ios?, android? }` with at least one runtime version and publish an Expo
   export whose `metadata.json` names the corresponding bundles.
-- `ui.activate { platform, buildId | null }` makes a stored build active; `null` returns to the
+- `ui.activate { platform, buildId: string | null }` makes a stored build active; `null` returns to the
   stock UI. Rolling back is activating an earlier build.
 
 A read (`ui.get`) returns `sourceRevision`, `hostApiVersion`, and per platform the active build
