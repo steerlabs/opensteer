@@ -279,10 +279,23 @@ it("refuses invalid bundles, accepts mobile metadata, and prunes unreferenced bl
         idempotencyKey: randomUUID(),
         ...(runtimeVersions ? { runtimeVersions } : {}),
       }).then(unwrapRpcResult);
-    await expect(putMobile()).rejects.toMatchObject({
-      code: "invalid-payload",
-      message: "Invalid input for commands.dispatch.",
+    const missingVersions = await host.host.app.inject({
+      method: "POST",
+      url: "/v1/rpc/commands.dispatch",
+      headers: {
+        ...apiVersionHeaders(),
+        cookie: host.sessionCookie,
+        origin: host.hostOrigin.origin,
+      },
+      payload: {
+        type: "ui.publish",
+        platform: "mobile",
+        path: "export",
+        idempotencyKey: randomUUID(),
+      },
     });
+    expect(missingVersions.statusCode).toBe(400);
+    expect(missingVersions.json()).toMatchObject({ ok: false, error: { code: "bad_request" } });
     await writeFile(
       join(mobile, "metadata.json"),
       JSON.stringify({
