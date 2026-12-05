@@ -183,7 +183,7 @@ export class HostedAppsWorker {
       for (const active of this.#activeDeploys.values()) {
         if (active.hostedAppId === app.id) active.abort.abort();
       }
-      if (await this.#store.hasActiveDeploy(app.id)) continue;
+      if (await this.#store.hasPendingDeployCleanup(app.id)) continue;
       try {
         if (app.flyAppName) {
           await this.#runtime.destroy({
@@ -261,7 +261,7 @@ export class HostedAppsWorker {
     await this.drainDeletions();
 
     for (const deployId of await this.#store.listRetiredFlyDeploys()) {
-      await this.#retireDeployRuntime(deployId).catch(console.error);
+      await this.retireDeployRuntime(deployId).catch(console.error);
     }
 
     for (const artifact of await this.#store.listRetiredArtifacts()) {
@@ -314,7 +314,7 @@ export class HostedAppsWorker {
     }
   }
 
-  async #retireDeployRuntime(deployId: HostedAppDeployId): Promise<void> {
+  async retireDeployRuntime(deployId: HostedAppDeployId): Promise<void> {
     await this.#store.retireDeployRuntime(deployId, async (app, machine, volume) => {
       if (machine) await this.#runtime.destroyMachine(app, machine);
       if (volume) await this.#runtime.destroyVolume(app, volume);
@@ -582,7 +582,7 @@ export class HostedAppsWorker {
       clearInterval(heartbeat);
       this.#closing.signal.removeEventListener("abort", onClosing);
       if (replacingMachine || (app.flyVolumeId && !deploy.persistentData)) {
-        await this.#retireDeployRuntime(deploy.id).catch(console.error);
+        await this.retireDeployRuntime(deploy.id).catch(console.error);
       }
     }
   }

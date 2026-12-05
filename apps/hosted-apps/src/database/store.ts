@@ -2,7 +2,6 @@ import {
   appAccessLimit,
   applyHostedAppEnvPatch,
   hostedAppMaxFailureMessageBytes,
-  type AppHostedEnvPatch,
   type AppHostedKind,
   type AppHostedStage,
   type AppHostedStatus,
@@ -17,6 +16,7 @@ import {
   hostedAppUploadLifetimeSeconds,
   hostedAppShareLink,
   type ControlPlaneAccountId,
+  type DeployHostedAppMetadata,
   type HostedAppAccessSummary,
   type HostedAppDeployId,
   type HostedAppId,
@@ -27,6 +27,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { sql, type Kysely, type Transaction } from "kysely";
 import type { HostedAppSecretCipher } from "../crypto/cipher.js";
 import { HostedAppsError } from "../errors.js";
+import { hostedAppFlyName } from "../runtime/fly-runtime.js";
 import type { HostedAppsEventBus } from "./connection.js";
 import type {
   HostedAppsDatabaseSchema,
@@ -39,7 +40,8 @@ const appKeyAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
 const appKeyLength = 24;
 export const deployLeaseTtlMs = 2 * 60 * 1_000;
 const maxStoredLogsBytes = 64 * 1_024;
-const activeDeployStatuses = ["queued", "building", "starting", "checking"] as const;
+const activeDeployStatuses = ["preparing", "queued", "building", "starting", "checking"] as const;
+const artifactCleanupDelayMs = 60_000;
 
 export type EdgeAdmissionResult =
   | {
@@ -304,228 +306,204 @@ export class HostedAppsStore {
     return uploadId;
   }
 
-  /**
-   * Publishes a static app (HTML or multi-file bundle) synchronously once its files
-   * have landed in R2. If the app previously ran a server VM on Fly, the caller
-   * schedules cleanup of the old Fly resources without blocking the static flip.
-   */
-  async commitStaticDeploy(input: {
+  /** Records an attempt and its immutable storage paths before the publisher writes to R2. */
+  async prepareDeploy(input: {
     readonly accountId: ControlPlaneAccountId;
     readonly deploymentId: DeploymentId;
-    readonly appId: AppId;
-    readonly expectedHostedAppId: HostedAppId;
     readonly uploadId: string;
-    readonly name: string;
-    readonly sourceVersion: number;
-    readonly sourceSha256: string;
-    readonly staticPrefix: string;
-    readonly maxApps: number;
-  }): Promise<{
-    readonly summary: HostedAppSummary;
-    readonly retiredFly: {
-      readonly flyAppName: string;
-      readonly flyMachineId: string | null;
-      readonly flyVolumeId: string | null;
-    } | null;
-    readonly retiredStaticPrefix: string | null;
-  }> {
+    readonly metadata: DeployHostedAppMetadata;
+  }): Promise<PublishedAppDeployRow> {
     const now = this.#now();
-    const result = await this.#database.transaction().execute(async (tx) => {
+    const { metadata, uploadId } = input;
+    const expectedAppId = metadata.expectedHostedAppId;
+    if (!expectedAppId) throw new HostedAppsError("not_found", "Hosted app was not found");
+    return this.#database.transaction().execute(async (tx) => {
       await lockAccount(tx, input.accountId);
-      const row = await tx
+      const app = await tx
         .selectFrom("publishedApps")
         .selectAll()
+        .where("id", "=", expectedAppId)
         .where("deploymentId", "=", input.deploymentId)
         .where("ownerAccountId", "=", input.accountId)
-        .where("appId", "=", input.appId)
+        .where("appId", "=", metadata.appId)
+        .where("status", "<>", "deleting")
         .forNoKeyUpdate()
         .executeTakeFirst();
-      if (row && row.status === "deleting") {
-        throw new HostedAppsError("conflict", "This app's cloud copy is being deleted.");
-      }
-      if (!row || row.id !== input.expectedHostedAppId) {
+      if (!app)
         throw new HostedAppsError("not_found", "Hosted app was removed before deploy began");
-      }
-      assertUpload(row, input.uploadId, now);
-      await assertNoActiveDeploy(tx, row.id);
+      assertUpload(app, uploadId, now);
+      await assertNoActiveDeploy(tx, app.id);
 
-      const retiredFly = row.flyAppName
-        ? {
-            flyAppName: row.flyAppName,
-            flyMachineId: row.flyMachineId,
-            flyVolumeId: row.flyVolumeId,
-          }
-        : null;
-      const retiredStaticPrefix =
-        row.liveStaticPrefix && row.liveStaticPrefix !== input.staticPrefix
-          ? row.liveStaticPrefix
-          : null;
-
-      const deployId = HostedAppDeployIdSchema.parse(`hdp_${randomUUID()}`);
-      await tx
+      const server = metadata.kind === "server" ? metadata : null;
+      const nextEnv = server ? applyHostedAppEnvPatch(this.#openEnv(app), server.env) : {};
+      const id = HostedAppDeployIdSchema.parse("hdp_" + uploadId);
+      return tx
         .insertInto("publishedAppDeploys")
         .values({
-          id: deployId,
-          publishedAppId: row.id,
-          kind: "static",
-          sourceVersion: input.sourceVersion,
-          sourceSha256: input.sourceSha256,
-          archiveKey: null,
-          staticPrefix: input.staticPrefix,
-          startCommand: null,
-          persistentData: false,
-          sealedEnvSnapshot: null,
-          status: "succeeded",
+          id,
+          publishedAppId: app.id,
+          kind: metadata.kind,
+          sourceVersion: metadata.sourceVersion,
+          sourceSha256: metadata.sourceSha256,
+          archiveKey: server ? "archives/" + app.id + "/" + uploadId + ".tar.gz" : null,
+          staticPrefix: server ? null : "static/" + app.id + "/" + uploadId + "/",
+          startCommand: server?.startCommand ?? null,
+          persistentData: server ? (server.persistentData ?? app.persistentData) : false,
+          sealedEnvSnapshot: Object.keys(nextEnv).length
+            ? this.#requireEnvCipher().seal(envCipherContext(app.id), JSON.stringify(nextEnv))
+            : null,
+          status: "preparing",
           cancelRequestedAt: null,
           removeIfNeverLive: false,
-          workerId: "inline-static",
-          leaseExpiresAt: null,
+          workerId: null,
+          leaseExpiresAt: new Date(now.getTime() + hostedAppUploadLifetimeSeconds * 1_000),
           errorStage: null,
           errorMessage: null,
           buildLogs: null,
           createdAt: now,
           startedAt: now,
-          finishedAt: now,
-        })
-        .execute();
-
-      const updated = await tx
-        .updateTable("publishedApps")
-        .set({
-          name: input.name,
-          kind: "static",
-          status: "live",
-          liveVersion: input.sourceVersion,
-          liveSha256: input.sourceSha256,
-          liveStaticPrefix: input.staticPrefix,
-          liveImageRef: null,
-          liveStartCommand: null,
-          sourceArchiveKey: null,
-          uploadId: null,
-          uploadExpiresAt: null,
-          persistentData: false,
-          flyAppName: null,
-          flyMachineId: null,
-          flyVolumeId: null,
-          flyUpstreamUrl: null,
-          unsharedAt: null,
-          archivedAt: null,
-          deployedAt: now,
-          updatedAt: now,
-        })
-        .where("id", "=", row.id)
-        .returningAll()
-        .executeTakeFirstOrThrow();
-
-      return { row: updated, retiredFly, retiredStaticPrefix };
-    });
-
-    await this.#notify({
-      type: "app.updated",
-      hostedAppId: result.row.id,
-      appKey: result.row.appKey,
-    });
-    const [summary] = await this.#hydrateSummaries([result.row]);
-    return {
-      summary: summary!,
-      retiredFly: result.retiredFly,
-      retiredStaticPrefix: result.retiredStaticPrefix,
-    };
-  }
-
-  /**
-   * Enqueues a durable server deploy job backed by an archive already stored in R2.
-   * Rejects overlapping deploys for the same app with `409` (caller can cancel first).
-   */
-  async enqueueServerDeploy(input: {
-    readonly accountId: ControlPlaneAccountId;
-    readonly deploymentId: DeploymentId;
-    readonly appId: AppId;
-    readonly expectedHostedAppId: HostedAppId;
-    readonly uploadId: string;
-    readonly name: string;
-    readonly sourceVersion: number;
-    readonly sourceSha256: string;
-    readonly archiveKey: string;
-    readonly startCommand: string;
-    readonly persistentData?: boolean;
-    readonly env?: AppHostedEnvPatch;
-    readonly maxApps: number;
-  }): Promise<{ readonly summary: HostedAppSummary; readonly deployId: HostedAppDeployId }> {
-    const envCipher = this.#requireEnvCipher();
-    const now = this.#now();
-    const { row, deployId } = await this.#database.transaction().execute(async (tx) => {
-      await lockAccount(tx, input.accountId);
-      const existing = await tx
-        .selectFrom("publishedApps")
-        .selectAll()
-        .where("deploymentId", "=", input.deploymentId)
-        .where("ownerAccountId", "=", input.accountId)
-        .where("appId", "=", input.appId)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      if (existing && existing.status === "deleting") {
-        throw new HostedAppsError("conflict", "This app's cloud copy is being deleted.");
-      }
-      if (!existing || existing.id !== input.expectedHostedAppId) {
-        throw new HostedAppsError("not_found", "Hosted app was removed before deploy began");
-      }
-      assertUpload(existing, input.uploadId, now);
-      await assertNoActiveDeploy(tx, existing.id);
-
-      const currentEnv = this.#openEnv(existing);
-      const nextEnv = applyHostedAppEnvPatch(currentEnv, input.env);
-      const sealedEnvSnapshot =
-        Object.keys(nextEnv).length > 0
-          ? envCipher.seal(envCipherContext(existing.id), JSON.stringify(nextEnv))
-          : null;
-      const persistentData = input.persistentData ?? existing.persistentData;
-
-      const newDeployId = HostedAppDeployIdSchema.parse(`hdp_${randomUUID()}`);
-      await tx
-        .insertInto("publishedAppDeploys")
-        .values({
-          id: newDeployId,
-          publishedAppId: existing.id,
-          kind: "server",
-          sourceVersion: input.sourceVersion,
-          sourceSha256: input.sourceSha256,
-          archiveKey: input.archiveKey,
-          startCommand: input.startCommand,
-          persistentData,
-          sealedEnvSnapshot,
-          status: "queued",
-          cancelRequestedAt: null,
-          removeIfNeverLive: false,
-          workerId: null,
-          leaseExpiresAt: null,
-          errorStage: null,
-          errorMessage: null,
-          buildLogs: null,
-          createdAt: now,
-          startedAt: null,
           finishedAt: null,
         })
-        .execute();
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    });
+  }
 
-      const updated = await tx
+  /** Promotes prepared files or releases a prepared archive to the build queue. */
+  async commitPreparedDeploy(
+    preparation: PublishedAppDeployRow,
+    uploadId: string,
+    name: string,
+  ): Promise<HostedAppSummary> {
+    const now = this.#now();
+    const row = await this.#database.transaction().execute(async (tx) => {
+      const app = await tx
+        .selectFrom("publishedApps")
+        .selectAll()
+        .where("id", "=", preparation.publishedAppId)
+        .where("status", "<>", "deleting")
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (!app)
+        throw new HostedAppsError("not_found", "Hosted app was removed before deploy finished");
+      assertUpload(app, uploadId, now);
+
+      const staticDeploy = preparation.kind === "static";
+      const retireRuntime = staticDeploy && Boolean(app.flyMachineId || app.flyVolumeId);
+      const transitioned = await tx
+        .updateTable("publishedAppDeploys")
+        .set({
+          status: staticDeploy ? "succeeded" : "queued",
+          workerId: staticDeploy ? "inline-static" : null,
+          startedAt: staticDeploy ? preparation.startedAt : null,
+          finishedAt: staticDeploy ? now : null,
+          leaseExpiresAt: null,
+          cleanupFlyAppName: retireRuntime ? app.flyAppName : null,
+          cleanupFlyMachineId: retireRuntime ? app.flyMachineId : null,
+          cleanupFlyVolumeId: retireRuntime ? app.flyVolumeId : null,
+        })
+        .where("id", "=", preparation.id)
+        .where("status", "=", "preparing")
+        .where("cancelRequestedAt", "is", null)
+        .where("leaseExpiresAt", ">", now)
+        .returning("id")
+        .executeTakeFirst();
+      if (!transitioned)
+        throw new HostedAppsError("conflict", "This app publish expired or was cancelled");
+
+      return tx
         .updateTable("publishedApps")
         .set({
-          name: input.name,
+          name,
           uploadId: null,
           uploadExpiresAt: null,
           updatedAt: now,
+          ...(staticDeploy
+            ? {
+                kind: "static",
+                status: "live",
+                liveVersion: preparation.sourceVersion,
+                liveSha256: preparation.sourceSha256,
+                liveStaticPrefix: preparation.staticPrefix,
+                liveImageRef: null,
+                liveStartCommand: null,
+                sourceArchiveKey: null,
+                persistentData: false,
+                // Keep the Fly app name for future server releases. Only the previous
+                // Machine and volume belong to the release being retired.
+                flyMachineId: null,
+                flyVolumeId: null,
+                flyUpstreamUrl: null,
+                unsharedAt: null,
+                archivedAt: null,
+                deployedAt: now,
+              }
+            : {}),
         })
-        .where("id", "=", existing.id)
+        .where("id", "=", app.id)
         .returningAll()
         .executeTakeFirstOrThrow();
-
-      return { row: updated, deployId: newDeployId };
     });
-
-    await this.#notify({ type: "deploy.queued", deployId, hostedAppId: row.id });
+    if (preparation.kind === "static") {
+      await this.#notify({ type: "app.updated", hostedAppId: row.id, appKey: row.appKey });
+    } else {
+      await this.#notify({ type: "deploy.queued", deployId: preparation.id, hostedAppId: row.id });
+    }
     const [summary] = await this.#hydrateSummaries([row]);
-    return { summary: summary!, deployId };
+    return summary!;
+  }
+
+  async failPreparedDeploy(
+    preparation: PublishedAppDeployRow,
+    uploadId: string,
+    message: string,
+  ): Promise<void> {
+    const now = this.#now();
+    const notifyDeletion = await this.#database.transaction().execute(async (tx) => {
+      const app = await tx
+        .selectFrom("publishedApps")
+        .select(["id", "appKey", "uploadId", "status", "liveVersion"])
+        .where("id", "=", preparation.publishedAppId)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (!app) return null;
+      const deploy = await tx
+        .updateTable("publishedAppDeploys")
+        .set({
+          status: sql`case when cancel_requested_at is null then 'failed' else 'cancelled' end`,
+          // R2 can finish a submitted write after the publisher stops waiting for it.
+          leaseExpiresAt: new Date(now.getTime() + artifactCleanupDelayMs),
+          errorStage: "building",
+          errorMessage: boundFailureMessage(message),
+          finishedAt: now,
+        })
+        .where("id", "=", preparation.id)
+        .where("status", "=", "preparing")
+        .returning(["status", "removeIfNeverLive"])
+        .executeTakeFirst();
+      if (!deploy) return null;
+
+      const deleting =
+        app.status === "deleting" ||
+        (deploy.status === "cancelled" && deploy.removeIfNeverLive && app.liveVersion === null);
+      await tx
+        .updateTable("publishedApps")
+        .set({
+          ...(deleting ? { status: "deleting" } : {}),
+          ...(app.uploadId === uploadId ? { uploadId: null, uploadExpiresAt: null } : {}),
+          updatedAt: now,
+        })
+        .where("id", "=", app.id)
+        .execute();
+      return deleting ? app : null;
+    });
+    if (notifyDeletion) {
+      await this.#notify({
+        type: "app.deleting",
+        hostedAppId: notifyDeletion.id,
+        appKey: notifyDeletion.appKey,
+      });
+    }
   }
 
   /**
@@ -545,7 +523,6 @@ export class HostedAppsStore {
     readonly cancelled: boolean;
     readonly removed: boolean;
     readonly summary: HostedAppSummary | null;
-    readonly deletedApp?: PublishedAppRow;
   }> {
     const now = this.#now();
     const outcome = await this.#database.transaction().execute(async (tx) => {
@@ -578,16 +555,7 @@ export class HostedAppsStore {
 
       if (!active) {
         if (input.removeIfNeverLive && app.liveVersion === null) {
-          await tx
-            .updateTable("publishedAppAccess")
-            .set({ revokedAt: now })
-            .where("publishedAppId", "=", app.id)
-            .where("revokedAt", "is", null)
-            .execute();
-          if (!app.flyAppName && !app.liveStaticPrefix && !app.sourceArchiveKey) {
-            await tx.deleteFrom("publishedApps").where("id", "=", app.id).execute();
-            return { kind: "removed-now" as const, app };
-          }
+          await revokeAppAccess(tx, [app.id], now);
           const deleting = await tx
             .updateTable("publishedApps")
             .set({ status: "deleting", updatedAt: now })
@@ -611,16 +579,7 @@ export class HostedAppsStore {
           .where("id", "=", active.id)
           .execute();
         if (input.removeIfNeverLive && app.liveVersion === null) {
-          await tx
-            .updateTable("publishedAppAccess")
-            .set({ revokedAt: now })
-            .where("publishedAppId", "=", app.id)
-            .where("revokedAt", "is", null)
-            .execute();
-          if (!app.flyAppName) {
-            await tx.deleteFrom("publishedApps").where("id", "=", app.id).execute();
-            return { kind: "cancelled-and-removed" as const, app, deployId: active.id };
-          }
+          await revokeAppAccess(tx, [app.id], now);
           const deleting = await tx
             .updateTable("publishedApps")
             .set({ status: "deleting", updatedAt: now })
@@ -632,7 +591,7 @@ export class HostedAppsStore {
         return { kind: "cancelled-queued" as const, app, deployId: active.id };
       }
 
-      // Actively running on a worker: set cancel flag and let worker abort + clean up.
+      // The publisher or build worker stops the current attempt after notification.
       await tx
         .updateTable("publishedAppDeploys")
         .set({
@@ -642,12 +601,7 @@ export class HostedAppsStore {
         .where("id", "=", active.id)
         .execute();
       if (input.removeIfNeverLive && app.liveVersion === null) {
-        await tx
-          .updateTable("publishedAppAccess")
-          .set({ revokedAt: now })
-          .where("publishedAppId", "=", app.id)
-          .where("revokedAt", "is", null)
-          .execute();
+        await revokeAppAccess(tx, [app.id], now);
       }
       return { kind: "cancelling-running" as const, app, deployId: active.id };
     });
@@ -658,19 +612,6 @@ export class HostedAppsStore {
     if (outcome.kind === "none") {
       const [summary] = await this.#hydrateSummaries([outcome.app]);
       return { cancelled: false, removed: false, summary: summary ?? null };
-    }
-    if (outcome.kind === "removed-now" || outcome.kind === "cancelled-and-removed") {
-      await this.#notify({
-        type: "access.revoked",
-        hostedAppId: outcome.app.id,
-        appKey: outcome.app.appKey,
-      });
-      return {
-        cancelled: outcome.kind === "cancelled-and-removed",
-        removed: true,
-        summary: null,
-        deletedApp: outcome.app,
-      };
     }
     if (outcome.kind === "marked-deleting" || outcome.kind === "cancelled-and-deleting") {
       await this.#notify({
@@ -748,12 +689,7 @@ export class HostedAppsStore {
         .where("status", "in", [...activeDeployStatuses])
         .returning("id")
         .execute();
-      await tx
-        .updateTable("publishedAppAccess")
-        .set({ revokedAt: now })
-        .where("publishedAppId", "=", app.id)
-        .where("revokedAt", "is", null)
-        .execute();
+      await revokeAppAccess(tx, [app.id], now);
       const updated = await tx
         .updateTable("publishedApps")
         .set({ status: "deleting", updatedAt: now })
@@ -799,31 +735,39 @@ export class HostedAppsStore {
         .selectFrom("publishedApps")
         .selectAll()
         .where("ownerAccountId", "=", accountId)
+        .orderBy("id")
         .forNoKeyUpdate()
         .execute();
       if (rows.length === 0)
         return { apps: [] as PublishedAppRow[], activeDeploys: [] as PublishedAppDeployRow[] };
       const ids = rows.map((r) => r.id);
-      const deploys = await tx
-        .updateTable("publishedAppDeploys")
-        .set({ cancelRequestedAt: now, removeIfNeverLive: true })
+      const active = await tx
+        .selectFrom("publishedAppDeploys")
+        .selectAll()
         .where("publishedAppId", "in", ids)
         .where("status", "in", [...activeDeployStatuses])
-        .returningAll()
+        .orderBy("id")
+        .forNoKeyUpdate()
         .execute();
-      await tx
-        .updateTable("publishedAppAccess")
-        .set({ revokedAt: now })
-        .where("publishedAppId", "in", ids)
-        .where("revokedAt", "is", null)
-        .execute();
+      if (active.length > 0) {
+        await tx
+          .updateTable("publishedAppDeploys")
+          .set({ cancelRequestedAt: now, removeIfNeverLive: true })
+          .where(
+            "id",
+            "in",
+            active.map(({ id }) => id),
+          )
+          .execute();
+      }
+      await revokeAppAccess(tx, ids, now);
       const updated = await tx
         .updateTable("publishedApps")
         .set({ status: "deleting", updatedAt: now })
         .where("id", "in", ids)
         .returningAll()
         .execute();
-      return { apps: updated, activeDeploys: deploys };
+      return { apps: updated, activeDeploys: active };
     });
 
     for (const app of apps) {
@@ -852,12 +796,18 @@ export class HostedAppsStore {
       .execute();
   }
 
-  async hasActiveDeploy(hostedAppId: HostedAppId): Promise<boolean> {
+  async hasPendingDeployCleanup(hostedAppId: HostedAppId): Promise<boolean> {
     const row = await this.#database
       .selectFrom("publishedAppDeploys")
       .select("id")
       .where("publishedAppId", "=", hostedAppId)
-      .where("status", "in", ["building", "starting", "checking"])
+      .where((eb) =>
+        eb.or([
+          eb("status", "in", ["preparing", "building", "starting", "checking"]),
+          eb("leaseExpiresAt", ">", this.#now()),
+        ]),
+      )
+      .limit(1)
       .executeTakeFirst();
     return Boolean(row);
   }
@@ -1407,16 +1357,7 @@ export class HostedAppsStore {
         .executeTakeFirst();
       if (!app) return null;
 
-      let query = tx
-        .updateTable("publishedAppAccess")
-        .set({ revokedAt: now })
-        .where("publishedAppId", "=", app.id)
-        .where("revokedAt", "is", null);
-      if (input.accessId) {
-        query = query.where("accessId", "=", input.accessId);
-      }
-      const res = await query.executeTakeFirst();
-      const revoked = Number(res.numUpdatedRows ?? 0n);
+      const revoked = await revokeAppAccess(tx, [app.id], now, input.accessId);
 
       const remaining = await tx
         .selectFrom("publishedAppAccess")
@@ -1599,14 +1540,14 @@ export class HostedAppsStore {
       .execute(async (tx) => {
         const apps = await tx
           .selectFrom("publishedApps")
-          .select(["id", "appKey", "kind", "status", "liveVersion", "persistentData"])
+          .select(["id", "appKey", "kind", "status", "liveVersion", "persistentData", "uploadId"])
           .where((eb) =>
             eb.exists(
               eb
                 .selectFrom("publishedAppDeploys")
                 .select("id")
                 .whereRef("publishedAppId", "=", "publishedApps.id")
-                .where("status", "in", ["building", "starting", "checking"])
+                .where("status", "in", ["preparing", "building", "starting", "checking"])
                 .where("leaseExpiresAt", "<=", now),
             ),
           )
@@ -1623,18 +1564,25 @@ export class HostedAppsStore {
             .updateTable("publishedAppDeploys")
             .set({
               status: sql`case when cancel_requested_at is null then 'failed' else 'cancelled' end`,
-              leaseExpiresAt: null,
-              errorStage: sql`status`,
+              leaseExpiresAt: sql`case when status = 'preparing' then ${new Date(now.getTime() + artifactCleanupDelayMs)}::timestamptz end`,
+              errorStage: sql`case when status = 'preparing' then 'building' else status end`,
               errorMessage: "Interrupted before it finished. Try again.",
               finishedAt: now,
             })
             .where("publishedAppId", "=", app.id)
-            .where("status", "in", ["building", "starting", "checking"])
+            .where("status", "in", ["preparing", "building", "starting", "checking"])
             .where("leaseExpiresAt", "<=", now)
             .returningAll()
             .executeTakeFirst();
           if (!deploy) continue;
           reclaimed.push(deploy);
+          if (app.uploadId && deploy.id === "hdp_" + app.uploadId) {
+            await tx
+              .updateTable("publishedApps")
+              .set({ uploadId: null, uploadExpiresAt: null })
+              .where("id", "=", app.id)
+              .execute();
+          }
           if (
             deploy.status === "cancelled" &&
             deploy.removeIfNeverLive &&
@@ -1831,6 +1779,9 @@ export class HostedAppsStore {
       .select(["publishedAppDeploys.id", "archiveKey", "staticPrefix"])
       .where("publishedAppDeploys.status", "in", ["succeeded", "failed", "cancelled"])
       .where((eb) =>
+        eb.or([eb("leaseExpiresAt", "is", null), eb("leaseExpiresAt", "<=", this.#now())]),
+      )
+      .where((eb) =>
         eb.or([
           eb.and([
             eb("archiveKey", "is not", null),
@@ -1850,7 +1801,7 @@ export class HostedAppsStore {
   async clearRetiredArtifacts(id: HostedAppDeployId): Promise<void> {
     await this.#database
       .updateTable("publishedAppDeploys")
-      .set({ archiveKey: null, staticPrefix: null })
+      .set({ archiveKey: null, staticPrefix: null, leaseExpiresAt: null })
       .where("id", "=", id)
       .execute();
   }
@@ -1895,15 +1846,15 @@ export class HostedAppsStore {
     });
   }
 
-  /** Returns every Fly app name currently referenced by a non-deleting DB row (for orphan sweep). */
+  /** A logical app owns its Fly namespace from registration until its row is removed. */
   async listReferencedFlyAppNames(): Promise<Set<string>> {
     const rows = await this.#database
       .selectFrom("publishedApps")
-      .select("flyAppName")
-      .where("flyAppName", "is not", null)
+      .select(["appKey", "flyAppName"])
       .execute();
     const names = new Set<string>();
     for (const row of rows) {
+      names.add(hostedAppFlyName(row.appKey));
       if (row.flyAppName) names.add(row.flyAppName);
     }
     return names;
@@ -1982,12 +1933,14 @@ export class HostedAppsStore {
   async #hydrateSummaries(rows: readonly PublishedAppRow[]): Promise<HostedAppSummary[]> {
     if (rows.length === 0) return [];
     const ids = rows.map((row) => row.id);
+    const now = this.#now();
     const [accessRows, deployRows] = await Promise.all([
       this.#database
         .selectFrom("publishedAppAccess")
         .selectAll()
         .where("publishedAppId", "in", ids)
         .where("revokedAt", "is", null)
+        .where((eb) => eb.or([eb("expiresAt", "is", null), eb("expiresAt", ">", now)]))
         .orderBy("createdAt", "desc")
         .execute(),
       this.#database
@@ -2011,7 +1964,8 @@ export class HostedAppsStore {
     for (const deploy of deployRows) {
       if (
         !activeByApp.has(deploy.publishedAppId) &&
-        (deploy.status === "queued" ||
+        (deploy.status === "preparing" ||
+          deploy.status === "queued" ||
           deploy.status === "building" ||
           deploy.status === "starting" ||
           deploy.status === "checking")
@@ -2119,6 +2073,32 @@ async function lockAccount(
   await sql`select pg_advisory_xact_lock(hashtextextended(${`hosted-apps:${accountId}`}, 0))`.execute(
     tx,
   );
+}
+
+async function revokeAppAccess(
+  tx: Transaction<HostedAppsDatabaseSchema>,
+  appIds: readonly HostedAppId[],
+  now: Date,
+  accessId?: string,
+): Promise<number> {
+  let query = tx
+    .selectFrom("publishedAppAccess")
+    .select("accessId")
+    .where("publishedAppId", "in", appIds)
+    .where("revokedAt", "is", null);
+  if (accessId) query = query.where("accessId", "=", accessId);
+  const rows = await query.orderBy("accessId").forNoKeyUpdate().execute();
+  if (rows.length === 0) return 0;
+  await tx
+    .updateTable("publishedAppAccess")
+    .set({ revokedAt: now })
+    .where(
+      "accessId",
+      "in",
+      rows.map((row) => row.accessId),
+    )
+    .execute();
+  return rows.length;
 }
 
 function mapDeployStageToWire(status: PublishedAppDeployRow["status"]): AppHostedStage {

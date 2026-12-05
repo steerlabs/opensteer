@@ -114,6 +114,7 @@ export async function createHostedAppsServer(options: CreateHostedAppsServerOpti
       store: options.store,
       storage: options.storage,
       tokenVerifier: options.tokenVerifier,
+      ...(options.eventBus ? { eventBus: options.eventBus } : {}),
       ...(options.runtime ? { runtime: options.runtime } : {}),
       ...(options.worker ? { worker: options.worker } : {}),
       ...(options.internalToken ? { internalToken: options.internalToken } : {}),

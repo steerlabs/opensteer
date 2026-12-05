@@ -15,7 +15,7 @@ export interface StoredObject {
 export interface ObjectStorage {
   open(key: string, method: "GET" | "HEAD", signal?: AbortSignal): Promise<Response | null>;
   uploadUrl(key: string, sizeBytes: number, lifetimeSeconds: number): string;
-  copy(source: string, destination: string): Promise<void>;
+  copy(source: string, destination: string, signal?: AbortSignal): Promise<void>;
   put(
     key: string,
     body: Uint8Array,
@@ -99,11 +99,12 @@ export class S3ObjectStorage implements ObjectStorage {
     return `${url.href}?${query}&X-Amz-Signature=${signature}`;
   }
 
-  async copy(source: string, destination: string): Promise<void> {
+  async copy(source: string, destination: string, signal?: AbortSignal): Promise<void> {
     const response = await this.#signedFetch({
       method: "PUT",
       key: destination,
       extraHeaders: { "x-amz-copy-source": encodeKeyPath(this.#bucketFor(source), source) },
+      signal,
     });
     const body = new TextDecoder().decode(
       await readBoundedResponse(response, {

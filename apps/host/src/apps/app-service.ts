@@ -1103,6 +1103,11 @@ export class AppService {
           this.#options.changed(ownerId, [app.id], appMetadataChange);
           return actor.kind === "person" ? this.read(ownerId, app.id) : this.get(ownerId, app.id);
         }
+        if (app.hosted.operation) {
+          this.#startHostedJob(app.id, (signal) =>
+            this.#followHosted(ownerId, app.id, null, signal),
+          );
+        }
         throw outcomeUnknown(
           "Opensteer could not confirm the publish was cancelled in the cloud. Try again.",
         );

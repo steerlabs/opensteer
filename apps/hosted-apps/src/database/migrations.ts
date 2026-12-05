@@ -141,6 +141,23 @@ const flyDeploymentResourcesMigration: Migration = {
   },
 };
 
+const deployPreparationMigration: Migration = {
+  async up(database) {
+    await sql`alter table public.published_app_deploys
+      drop constraint published_app_deploys_status_check,
+      add constraint published_app_deploys_status_check
+      check (status in ('preparing', 'queued', 'building', 'starting', 'checking', 'succeeded', 'failed', 'cancelled'))`.execute(
+      database,
+    );
+    await sql`drop index public.published_app_deploys_active_idx`.execute(database);
+    await sql`create index published_app_deploys_active_idx
+      on public.published_app_deploys (status, created_at asc)
+      where status in ('preparing', 'queued', 'building', 'starting', 'checking')`.execute(
+      database,
+    );
+  },
+};
+
 export async function migrateHostedAppsDatabase(
   database: Kysely<HostedAppsDatabaseSchema>,
 ): Promise<MigrationResultSet> {
@@ -153,6 +170,7 @@ export async function migrateHostedAppsDatabase(
         return {
           "0001_published_apps": initialMigration,
           "0002_fly_deployment_resources": flyDeploymentResourcesMigration,
+          "0003_deploy_preparation": deployPreparationMigration,
         };
       },
     },

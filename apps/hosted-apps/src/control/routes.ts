@@ -18,6 +18,7 @@ import { timingSafeEqual } from "node:crypto";
 import { extname } from "node:path";
 import type { FastifyInstance } from "fastify";
 import type { PublishTokenVerifier } from "../crypto/publish-token.js";
+import type { HostedAppsEventBus } from "../database/connection.js";
 import type { HostedAppsStore } from "../database/store.js";
 import { HostedAppsError } from "../errors.js";
 import type { HostedAppRuntime } from "../runtime/fly-runtime.js";
@@ -30,6 +31,7 @@ export interface RegisterHostedAppsControlRoutesDependencies {
   readonly store: HostedAppsStore;
   readonly storage: ObjectStorage;
   readonly tokenVerifier: PublishTokenVerifier;
+  readonly eventBus?: HostedAppsEventBus;
   readonly runtime?: HostedAppRuntime;
   readonly worker?: HostedAppsWorker;
   readonly internalToken?: string;
@@ -117,85 +119,86 @@ export function registerHostedAppsControlRoutes(
         throw new HostedAppsError("bad_request", "Invalid app deploy request");
       }
       const { metadata, uploadId } = parsed.data;
-      const app = await deps.store.getRow(auth.accountId, auth.deploymentId, appId);
-      if (!app || app.status === "deleting" || app.id !== metadata.expectedHostedAppId) {
-        throw new HostedAppsError("not_found", "Hosted app was not found");
-      }
-      if (app.uploadId !== uploadId) {
-        throw new HostedAppsError("conflict", "This app upload expired or was cancelled");
-      }
-      const stagedArchive = `uploads/${app.id}/${uploadId}.tar.gz`;
-      const common = {
-        accountId: auth.accountId,
-        deploymentId: auth.deploymentId,
-        appId,
-        expectedHostedAppId: app.id,
-        name: metadata.name,
-        sourceVersion: metadata.sourceVersion,
-        sourceSha256: metadata.sourceSha256,
-        maxApps: auth.maxApps,
-        uploadId,
-      };
+      const timeout = AbortSignal.timeout(hostedAppUploadLifetimeSeconds * 1_000);
+      const preparation = await deps.store.prepareDeploy({ ...auth, metadata, uploadId });
+      const stagedArchive = "uploads/" + preparation.publishedAppId + "/" + uploadId + ".tar.gz";
+      const abort = new AbortController();
+      const abortPreparation = () => abort.abort();
+      const signal = AbortSignal.any([timeout, abort.signal]);
+      const unsubscribe = deps.eventBus?.subscribe((event) => {
+        if (
+          (event.type === "deploy.cancelled" && event.deployId === preparation.id) ||
+          (event.type === "app.deleting" && event.hostedAppId === preparation.publishedAppId)
+        ) {
+          abortPreparation();
+        }
+      });
+      reply.raw.once("close", abortPreparation);
+      try {
+        if (preparation.staticPrefix) {
+          const source = await deps.storage.get(stagedArchive, {
+            maxBytes: hostedAppMaxArchiveBytes,
+            signal,
+          });
+          if (!source) throw new HostedAppsError("bad_request", "App upload was not found");
+          let entries: ReturnType<typeof extractAppArchive>;
+          try {
+            entries = extractAppArchive(source.body);
+          } catch {
+            throw new HostedAppsError("bad_request", "Static app archive is invalid");
+          }
+          if (!entries.some((entry) => entry.path === "index.html")) {
+            throw new HostedAppsError(
+              "bad_request",
+              "Static app archive must contain index.html at its root",
+            );
+          }
 
-      if (metadata.kind === "static") {
-        const source = await deps.storage.get(stagedArchive, {
-          maxBytes: hostedAppMaxArchiveBytes,
-        });
-        if (!source) throw new HostedAppsError("bad_request", "App upload was not found");
-        let entries: ReturnType<typeof extractAppArchive>;
-        try {
-          entries = extractAppArchive(source.body);
-        } catch {
-          throw new HostedAppsError("bad_request", "Static app archive is invalid");
-        }
-        if (!entries.some((entry) => entry.path === "index.html")) {
-          throw new HostedAppsError(
-            "bad_request",
-            "Static app archive must contain index.html at its root",
-          );
-        }
-
-        const staticPrefix = `static/${app.id}/${uploadId}/`;
-        for (let offset = 0; offset < entries.length; offset += 16) {
-          await Promise.all(
-            entries.slice(offset, offset + 16).map((entry) =>
-              deps.storage.put(`${staticPrefix}${entry.path}`, entry.content, {
-                contentType: contentTypeForPath(entry.path),
-              }),
-            ),
-          );
+          for (let offset = 0; offset < entries.length; offset += 16) {
+            signal.throwIfAborted();
+            // Settle the whole batch before retiring the attempt, including after a partial write.
+            const writes = await Promise.allSettled(
+              entries.slice(offset, offset + 16).map((entry) =>
+                deps.storage.put(preparation.staticPrefix + entry.path, entry.content, {
+                  contentType: contentTypeForPath(entry.path),
+                  signal,
+                }),
+              ),
+            );
+            const failed = writes.find((write) => write.status === "rejected");
+            if (failed) throw failed.reason;
+          }
+        } else if (preparation.archiveKey) {
+          await deps.storage.copy(stagedArchive, preparation.archiveKey, signal);
         }
 
-        const committed = await deps.store.commitStaticDeploy({ ...common, staticPrefix });
-        if (committed.retiredFly && deps.runtime) {
-          await deps.runtime
-            .destroy({
-              runtimeAppName: committed.retiredFly.flyAppName,
-              runtimeMachineId: committed.retiredFly.flyMachineId,
-              runtimeVolumeId: committed.retiredFly.flyVolumeId,
-            })
-            .catch(() => undefined);
-        }
-        if (committed.retiredStaticPrefix) {
-          await deps.storage.deletePrefix(committed.retiredStaticPrefix).catch(() => undefined);
+        signal.throwIfAborted();
+        const hostedApp = await deps.store.commitPreparedDeploy(
+          preparation,
+          uploadId,
+          metadata.name,
+        );
+        if (preparation.kind === "static") {
+          void deps.worker?.retireDeployRuntime(preparation.id).catch(console.error);
         }
         await deps.storage.delete(stagedArchive).catch(() => undefined);
-        return reply.header("cache-control", "no-store").send({ hostedApp: committed.summary });
+        return reply.header("cache-control", "no-store").send({ hostedApp });
+      } catch (error) {
+        await deps.store
+          .failPreparedDeploy(
+            preparation,
+            uploadId,
+            error instanceof HostedAppsError ? error.message : "Could not prepare the app upload.",
+          )
+          .catch(console.error);
+        if (signal.aborted) {
+          throw new HostedAppsError("conflict", "This app publish expired or was cancelled");
+        }
+        throw error;
+      } finally {
+        unsubscribe?.();
+        reply.raw.off("close", abortPreparation);
       }
-
-      const archiveKey = `archives/${app.id}/${uploadId}.tar.gz`;
-      await deps.storage.copy(stagedArchive, archiveKey);
-      const enqueued = await deps.store.enqueueServerDeploy({
-        ...common,
-        archiveKey,
-        startCommand: metadata.startCommand,
-        ...(metadata.persistentData !== undefined
-          ? { persistentData: metadata.persistentData }
-          : {}),
-        ...(metadata.env !== undefined ? { env: metadata.env } : {}),
-      });
-      await deps.storage.delete(stagedArchive).catch(() => undefined);
-      return reply.header("cache-control", "no-store").send({ hostedApp: enqueued.summary });
     },
   );
 
@@ -214,10 +217,6 @@ export function registerHostedAppsControlRoutes(
         ? { removeIfNeverLive: parsed.data.removeIfNeverLive }
         : {}),
     });
-    if (result.deletedApp) {
-      void deps.storage.deletePrefix(`static/${result.deletedApp.id}/`).catch(() => undefined);
-      void deps.storage.deletePrefix(`archives/${result.deletedApp.id}/`).catch(() => undefined);
-    }
     return reply.header("cache-control", "no-store").send({
       cancelled: result.cancelled,
       removed: result.removed,

@@ -713,7 +713,7 @@ export class MemoryHostedAppRuntime implements HostedAppRuntime {
     input.signal?.throwIfAborted();
     const appName = input.existingRuntimeAppName ?? hostedAppFlyName(input.appKey);
     const volumeId = input.persistentData
-      ? (input.existingVolumeId ?? `vol_${input.appKey.slice(0, 12)}`)
+      ? (input.existingVolumeId ?? `vol_${randomUUID()}`)
       : null;
     const machineId =
       (input.existingVolumeId === volumeId ? input.existingMachineId : null) ??

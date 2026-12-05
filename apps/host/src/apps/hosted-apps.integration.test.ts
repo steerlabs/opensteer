@@ -794,7 +794,7 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
     }
   });
 
-  it("emits metadata-only changes on hosted transitions and suppresses unchanged poll broadcasts", async ({
+  it("follows a publish after an unconfirmed cancel and emits metadata only when it changes", async ({
     storeFixture,
   }) => {
     const { database } = storeFixture;
@@ -818,6 +818,7 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
 
     let registeredSummary!: HostedAppSummary;
     let pollCount = 0;
+    let cancelCount = 0;
 
     const hostedApps: HostedAppsClientPort = {
       async isAvailable() {
@@ -862,7 +863,8 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
         };
       },
       async cancel() {
-        return { cancelled: false, removed: false, hostedApp: registeredSummary };
+        cancelCount += 1;
+        throw new Error("Publish cancellation request timed out");
       },
       async get() {
         pollCount += 1;
@@ -959,6 +961,15 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
       { kind: "person", ownerId },
       { type: "app.host.deploy", idempotencyKey: randomUUID(), appId },
     );
+    await vi.waitFor(async () => {
+      expect((await store.get(ownerId, appId)).hosted?.operation?.stage).toBe("building");
+    });
+    await expect(
+      service.cancelHosted(
+        { kind: "person", ownerId },
+        { type: "app.host.cancel", idempotencyKey: randomUUID(), appId },
+      ),
+    ).rejects.toThrow("Opensteer could not confirm the publish was cancelled in the cloud.");
 
     await vi.waitFor(
       async () => {
@@ -971,6 +982,7 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
     await service.closeHostedOperations();
 
     expect(pollCount).toBe(5);
+    expect(cancelCount).toBe(1);
     expect(changes).toHaveLength(5);
     for (const change of changes) {
       expect(change).toEqual({

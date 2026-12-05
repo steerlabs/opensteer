@@ -17,7 +17,14 @@ type NullableTimestamp = ColumnType<
 export type PublishedAppDbStatus = "draft" | "live" | "unshared" | "archived" | "deleting";
 
 export type PublishedDeployStatus =
-  "queued" | "building" | "starting" | "checking" | "succeeded" | "failed" | "cancelled";
+  | "preparing"
+  | "queued"
+  | "building"
+  | "starting"
+  | "checking"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
 
 export interface PublishedAppTable {
   id: HostedAppId;

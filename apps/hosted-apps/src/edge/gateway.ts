@@ -19,6 +19,7 @@ const maxTrackedRateBuckets = 20_000;
 const admissionCacheTtlMs = 60_000;
 const maxAdmissionCacheEntries = 10_000;
 const visitFlushIntervalMs = 5 * 60 * 1_000;
+const maxTimerMs = 2_147_483_647;
 
 const hopByHopHeaders = new Set([
   "connection",
@@ -387,11 +388,18 @@ export class HostedAppsEdgeGateway {
     }
 
     const abort = new AbortController();
-    const abortRequest = () => abort.abort();
-    const unregister = this.#trackConnection(admitted.hostedAppId, admitted.accessId, abortRequest);
+    const abortRequest = () => {
+      abort.abort();
+      res.destroy();
+    };
+    const unregister = this.#trackConnection(admitted, abortRequest);
     res.once("close", abortRequest);
     try {
       const candidates = cleanRel === "" ? ["index.html"] : [cleanRel, `${cleanRel}/index.html`];
+      const lastSegment = cleanRel.slice(cleanRel.lastIndexOf("/") + 1);
+      if (cleanRel && !lastSegment.includes(".") && req.headers.accept?.includes("text/html")) {
+        candidates.push("index.html");
+      }
       for (const candidate of candidates) {
         const object = await this.#storage.open(
           `${admitted.staticPrefix}${candidate}`,
@@ -479,7 +487,6 @@ export class HostedAppsEdgeGateway {
 
           res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
           upstreamRes.pipe(res);
-          upstreamRes.once("end", done);
           upstreamRes.once("error", () => {
             if (!res.writableEnded) res.destroy();
             done();
@@ -489,10 +496,10 @@ export class HostedAppsEdgeGateway {
 
       const abortAll = () => {
         upstreamReq.destroy();
-        if (!res.writableEnded) res.destroy();
+        res.destroy();
         done();
       };
-      const unregister = this.#trackConnection(admitted.hostedAppId, admitted.accessId, abortAll);
+      const unregister = this.#trackConnection(admitted, abortAll);
 
       upstreamReq.once("error", () => {
         if (!res.headersSent) {
@@ -509,6 +516,7 @@ export class HostedAppsEdgeGateway {
           done();
         }
       });
+      res.once("finish", done);
 
       req.pipe(upstreamReq);
     });
@@ -538,7 +546,7 @@ export class HostedAppsEdgeGateway {
       if (!clientSocket.destroyed) clientSocket.destroy();
       if (!upstreamSocket.destroyed) upstreamSocket.destroy();
     };
-    const unregister = this.#trackConnection(admitted.hostedAppId, admitted.accessId, closeBoth);
+    const unregister = this.#trackConnection(admitted, closeBoth);
 
     upstreamSocket.once("connect", () => {
       const headers = buildUpstreamHeaders(
@@ -654,7 +662,11 @@ export class HostedAppsEdgeGateway {
     return true;
   }
 
-  #trackConnection(hostedAppId: HostedAppId, accessId: string, close: () => void): () => void {
+  #trackConnection(
+    admission: Pick<EdgeAdmissionResult, "hostedAppId" | "accessId" | "expiresAt">,
+    close: () => void,
+  ): () => void {
+    const { hostedAppId, accessId, expiresAt } = admission;
     let byAccess = this.#activeConnections.get(hostedAppId);
     if (!byAccess) {
       byAccess = new Map();
@@ -666,7 +678,21 @@ export class HostedAppsEdgeGateway {
       byAccess.set(accessId, set);
     }
     set.add(close);
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    if (expiresAt) {
+      const deadline = expiresAt.getTime();
+      const schedule = () => {
+        const remaining = deadline - this.#nowMs();
+        expiryTimer = setTimeout(
+          remaining > maxTimerMs ? schedule : close,
+          Math.max(0, Math.min(remaining, maxTimerMs)),
+        );
+        expiryTimer.unref();
+      };
+      schedule();
+    }
     return () => {
+      if (expiryTimer) clearTimeout(expiryTimer);
       const m = this.#activeConnections.get(hostedAppId);
       const s = m?.get(accessId);
       if (!s) return;
