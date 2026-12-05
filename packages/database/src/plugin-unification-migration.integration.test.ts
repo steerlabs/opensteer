@@ -418,24 +418,24 @@ it("preserves app, engine and runner estates and their backend identities across
   );
   expect(
     (
-      await sql`select id, plugin_id, generation, closed_at from personal_tabs order by generation`.execute(
+      await sql`select id, app_id, generation, closed_at from personal_tabs order by generation`.execute(
         database,
       )
     ).rows,
   ).toEqual([
-    { id: openTab, pluginId: html, generation: "1", closedAt: null },
-    { id: closedTab, pluginId: server, generation: "4", closedAt: publishedAt },
+    { id: openTab, appId: html, generation: "1", closedAt: null },
+    { id: closedTab, appId: server, generation: "4", closedAt: publishedAt },
   ]);
   expect(
     (
-      await sql`select id, plugin_id, position, view from transcript_items where plugin_id is not null`.execute(
+      await sql`select id, app_id, position, view from transcript_items where app_id is not null`.execute(
         database,
       )
     ).rows,
   ).toEqual([
     {
       id: `app:${html}`,
-      pluginId: html,
+      appId: html,
       position: "11",
       view: { title: "Retained card", version: 1 },
     },
@@ -648,20 +648,21 @@ it("preserves app, engine and runner estates and their backend identities across
   ]);
 });
 
-it("rolls back the migration when a published app's active version is absent", async () => {
+it("boots with a published app whose active version is absent, projected without one", async () => {
   const id = appId();
   await legacyApp(id, 1);
-  await expect(migrateToLatest(database)).rejects.toMatchObject({
-    cause: expect.objectContaining({ code: "23503" }),
+  expect((await migrateToLatest(database)).results).toEqual([
+    { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
+  ]);
+  expect(await new PluginRegistryStore(database).get(home.userId, id)).toMatchObject({
+    id,
+    latestVersion: 1,
+    activeVersion: null,
   });
-  expect(
-    (await sql`select to_regclass('public.plugin_registry_plugins') as registry`.execute(database))
-      .rows,
-  ).toEqual([{ registry: null }]);
   expect(await database.selectFrom("apps").select("id").execute()).toEqual([{ id }]);
 });
 
-it("rolls back on an active engine version owned by a different principal", async () => {
+it("boots with an active engine version owned by a different principal, projected inactive", async () => {
   const id = appId();
   await engineSchema();
   await sql`insert into plugin_engine.plugin_engine_deployments (id, code, owner, build, created_at)
@@ -672,11 +673,15 @@ it("rolls back on an active engine version owned by a different principal", asyn
     values (${id}, 'personal', 'code_owner', 'notes', 'Notes', 'foreign_deployment', ${archivedAt})`.execute(
     database,
   );
-  await expect(migrateToLatest(database)).rejects.toMatchObject({
-    cause: expect.objectContaining({
-      message: expect.stringContaining("foreign or missing active deployment"),
-    }),
+  expect((await migrateToLatest(database)).results).toEqual([
+    { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
+  ]);
+  expect(await new PluginRegistryStore(database).get(home.userId, id)).toMatchObject({
+    id,
+    latestVersion: 0,
+    activeVersion: null,
   });
+  expect(await database.selectFrom("pluginRegistryVersions").selectAll().execute()).toEqual([]);
   expect(
     (
       await sql`select id, active_deployment from plugin_engine.plugin_engine_apps`.execute(

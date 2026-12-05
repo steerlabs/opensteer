@@ -614,6 +614,18 @@ The personal-wire and command-table tests verify the final combined surface.
    versus all Plugins, an existing opened and closed tab and legacy transcript card, page isolation,
    share/revoke, hosted state, provider linking and owner escape actions.
 
+Stage 1 leaves these to later stages:
+
+- `app_versions.api_access` is not projected into the registry. Stage 3 (orchestrator decision 1,
+  the Supervised `everything` connection for an app whose active version had Read or Read & work)
+  must read the legacy column before stage 5 drops it.
+- The adapters are never stricter than the legacy tables. A version without a payload projects
+  as pruned, an active pointer to a missing version or a foreign engine deployment projects as
+  no active version, and the backfill reports them as warnings. The stage 5 drop gate asserts
+  integrity before the source tables go.
+- `plugin_hosted_deployments` has no version foreign keys yet, because the legacy hosted row
+  names versions without one. The stage 4 hosted cutover adds same-plugin version keys.
+
 When agent descriptions or guides change (including partial cutovers), update
 `tests/agent-context-budget.json` with the repo's measurement in
 `tests/agent-context-budget.test.ts` and compare it to the parent using

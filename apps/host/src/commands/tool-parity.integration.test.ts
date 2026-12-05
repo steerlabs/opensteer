@@ -556,77 +556,73 @@ async function setUpParity() {
     let appPort = 49_152;
     const app = async (caller: Caller, desiredState: "running" | "stopped" | null) => {
       const id = `app_${randomUUID()}` as never;
-      await host.store.database.transaction().execute(async (tx) => {
-        await tx
-          .insertInto("apps")
-          .values({
-            id,
-            computerId: appsComputer.runnerId,
-            ownerId: owner,
-            threadId: null,
-            runId: null,
-            name: `Parity app ${caller}`,
-            creationKey: id,
-            latestVersion: 1,
-          })
-          .execute();
-        if (desiredState)
-          await tx
-            .insertInto("appServers")
-            .values({
-              appId: id,
-              computerId: appsComputer.runnerId,
-              port: (appPort += 1),
-              desiredState,
-              lastError: null,
-            })
-            .execute();
-        await tx
-          .insertInto("appVersions")
+      await host.store.database
+        .insertInto("apps")
+        .values({
+          id,
+          computerId: appsComputer.runnerId,
+          ownerId: owner,
+          threadId: null,
+          runId: null,
+          name: `Parity app ${caller}`,
+          creationKey: id,
+          latestVersion: 1,
+        })
+        .execute();
+      if (desiredState)
+        await host.store.database
+          .insertInto("appServers")
           .values({
             appId: id,
-            version: 1,
-            sha256: null,
-            sizeBytes: null,
-            server: { folder: "/parity/app", command: "node app.js" } as never,
-            createdByRun: full.runId as never,
-            publishKey: id,
+            computerId: appsComputer.runnerId,
+            port: (appPort += 1),
+            desiredState,
+            lastError: null,
           })
           .execute();
-      });
+      await host.store.database
+        .insertInto("appVersions")
+        .values({
+          appId: id,
+          version: 1,
+          sha256: null,
+          sizeBytes: null,
+          server: { folder: "/parity/app", command: "node app.js" } as never,
+          createdByRun: full.runId as never,
+          publishKey: id,
+        })
+        .execute();
       return (apps[caller] = id);
     };
     /** A page app the Full agent published, fresh for each caller: what sharing acts on. */
     const pages = {} as Record<Caller, string>;
     const page = async (caller: Caller) => {
       const id = `app_${randomUUID()}` as never;
-      await host.store.database.transaction().execute(async (tx) => {
-        await tx
-          .insertInto("apps")
-          .values({
-            id,
-            computerId: appsComputer.runnerId,
-            ownerId: owner,
-            threadId: null,
-            runId: null,
-            name: `Parity page ${caller}`,
-            creationKey: id,
-            latestVersion: 1,
-          })
-          .execute();
-        await tx
-          .insertInto("appVersions")
-          .values({
-            appId: id,
-            version: 1,
-            sha256: "a".repeat(64),
-            sizeBytes: 10,
-            server: null,
-            createdByRun: full.runId as never,
-            publishKey: id,
-          })
-          .execute();
-      });
+      await host.store.database
+        .insertInto("apps")
+        .values({
+          id,
+          computerId: appsComputer.runnerId,
+          ownerId: owner,
+          threadId: null,
+          runId: null,
+          name: `Parity page ${caller}`,
+          creationKey: id,
+          latestVersion: 1,
+        })
+        .execute();
+      await host.store.database
+        .insertInto("appVersions")
+        .values({
+          appId: id,
+          version: 1,
+          sha256: "a".repeat(64),
+          sizeBytes: 10,
+          server: null,
+          createdByRun: full.runId as never,
+          publishKey: id,
+        })
+        .execute();
       return (pages[caller] = id);
     };
     /**
