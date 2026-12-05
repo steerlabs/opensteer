@@ -55,6 +55,25 @@ struct MacVideoState: Encodable, Sendable {
   let height: Int
 }
 
+struct MacVideoPosterHeader: Encodable {
+  let streamId: String
+  let generation: Int
+  let poster = "jpeg"
+  let width: Int
+  let height: Int
+}
+
+func macVideoRecord(header: some Encodable, payload: Data) -> Data? {
+  guard let json = try? JSONEncoder().encode(header), json.count <= 16 * 1024,
+    4 + json.count + payload.count <= Frame.maxBytes
+  else { return nil }
+  var size = UInt32(json.count).bigEndian
+  var record = withUnsafeBytes(of: &size) { Data($0) }
+  record.append(json)
+  record.append(payload)
+  return record
+}
+
 struct MacVideoLifecycleDiagnostic: Encodable, Sendable {
   let streamId: String
   let event: String
@@ -209,6 +228,7 @@ protocol MacVideoProducing: AnyObject, Sendable {
   var ended: Bool { get }
   var resourcesSettled: Bool { get }
   var hasFrame: Bool { get }
+  var protected: Bool { get }
   var needsResume: Bool { get }
   var canResume: Bool { get }
   var inputMap: MacOwnerInputMap? { get }
@@ -231,6 +251,7 @@ protocol MacVideoProducing: AnyObject, Sendable {
 }
 
 extension MacVideoProducing {
+  var protected: Bool { false }
   var inputMap: MacOwnerInputMap? { nil }
   var inputVisible: Bool { false }
   func setDiagnosticHandler(_ handler: @escaping @Sendable (MacVideoLifecycleDiagnostic) -> Void) {}
@@ -242,6 +263,17 @@ extension MacVideoProducing {
 final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput, SCStreamDelegate,
   @unchecked Sendable
 {
+  typealias EncoderFactory = (
+    Int, Int, MacVideoRate.Plan, MacVideoEncoder.Configuration,
+    @escaping VTCompressionOutputCallback, UnsafeMutableRawPointer?
+  ) -> VTCompressionSession?
+
+  private static let generations = Locked(0)
+
+  private static func nextGeneration() -> Int {
+    generations.withLock { $0 += 1; return $0 }
+  }
+
   private struct CapturedSample {
     let buffer: CVPixelBuffer
     let pts: CMTime
@@ -249,14 +281,11 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     let incarnation: OwnerSampleFence.Incarnation
   }
   private struct Publication {
-    var suspendedRevision: Int?
-    var profileDirty = false
     var visible = true
-    var verified = false
     var bindingRevision = 0
     var open = false
     var ended = false
-    var generation = 1
+    var generation = nextGeneration()
     var sequence = 0
     var lastKeyGeneration = 0
     var lastSubmissionAt: TimeInterval = 0
@@ -267,12 +296,14 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     var width = 0
     var height = 0
     var samples = MacVideoPendingSample<CapturedSample>()
-    var geometry: KeyWindow.CaptureState?
     var topology: WindowGroup?
-    var topologyDirty = false
+    var recoveryPending = false
+    var protection: String?
     var composition: WindowCapture.Composition?
-    var fps = 0
-    var sourceRect = CGRect.zero
+    var refreshPending = false
+    var posterDue: DispatchTime?
+    var posterScheduled = false
+    var posterRecord: Data?
     var rate = MacVideoRate(maxFps: MacVideoLimits.legacyMaxFps, mode: .legacy)
     /// What the encoder was last told; its cadence spaces admission.
     var plan: MacVideoRate.Plan?
@@ -285,10 +316,12 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
   let id: String
   let binding: MacVideoBinding
   private let operations: SerialTaskChain
-  private let queue: DispatchQueue
+  let queue: DispatchQueue
   private let publication = Locked(Publication())
   private let onState: @Sendable (MacVideoState) -> Void
   private let authority: @Sendable () -> Bool
+  private let systemProtection: @Sendable () -> String?
+  private let makeEncoder: EncoderFactory
   private let lifecycleDiagnostic = Locked<(@Sendable (MacVideoLifecycleDiagnostic) -> Void)?>(nil)
   private let output = Locked<IPCConnection?>(nil)
   private struct Resources {
@@ -297,7 +330,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     var startComplete = false
     var updating = false
     var stopping = false
-    var osStopped = false
+    var stoppingStream = false
     var encoderStopped = false
   }
   private let resources = Locked(Resources())
@@ -310,31 +343,39 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
   init(
     id: String, binding: MacVideoBinding, operations: SerialTaskChain,
     authority: @escaping @Sendable () -> Bool,
+    systemProtection: @escaping @Sendable () -> String? = { MacWindowVideoProducer.screenProtection() },
+    makeEncoder: @escaping EncoderFactory = MacVideoEncoder.make,
     onState: @escaping @Sendable (MacVideoState) -> Void
   ) {
     self.operations = operations
     self.id = id
     self.binding = binding
     self.authority = authority
+    self.systemProtection = systemProtection
+    self.makeEncoder = makeEncoder
     self.onState = onState
     queue = DispatchQueue(label: "com.opensteer.window-video.\(id)", qos: .utility)
   }
 
   var ended: Bool { publication.withLock { $0.ended } }
   var resourcesSettled: Bool {
-    resources.withLock { $0.startComplete && $0.osStopped && $0.encoderStopped }
+    resources.withLock {
+      $0.startComplete && !$0.updating && !$0.stoppingStream && $0.stream == nil && $0.encoderStopped
+    }
   }
   var hasFrame: Bool { publication.withLock { $0.lastKeyGeneration == $0.generation } }
+  var protected: Bool { publication.withLock { $0.protection != nil } }
+  var generation: Int { publication.withLock { $0.generation } }
   var needsResume: Bool {
-    publication.withLock { !$0.ended && ($0.topologyDirty || (!$0.open && $0.geometry != nil)) }
+    publication.withLock { !$0.ended && $0.recoveryPending }
   }
 
-  var inputVisible: Bool { publication.withLock { $0.visible && !$0.ended } }
+  var inputVisible: Bool { publication.withLock { $0.visible && !$0.ended && $0.protection == nil } }
 
   var inputMap: MacOwnerInputMap? {
     guard eligible() else { return nil }
     return publication.withLock { value in
-      guard value.visible, !value.topologyDirty, value.bindingRevision == binding.window.lifecycleRevision,
+      guard value.open, value.visible, value.bindingRevision == binding.window.lifecycleRevision,
         value.lastKeyGeneration == value.generation, let composition = value.composition,
         let group = value.topology, group.blockedBy.isEmpty else { return nil }
       let layout = group.captureLayout
@@ -489,18 +530,18 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
       resources.withLock { $0.startComplete = true }
       settleCapture()
     }
-    guard !ended, authority() else { return }
+    await startCapture(generation: generation, maxLongSide: maxLongSide, maxFps: maxFps)
+  }
+
+  private func startCapture(generation: Int, maxLongSide: Int, maxFps: Int) async {
+    guard !ended, checkAvailability() else { return }
     var operation = "plan"
     do {
-      let nextTopology = try await binding.window.group()
-      let geometry = KeyWindow.CaptureState(
-        frame: nextTopology.root.frame, isOnScreen: !nextTopology.alone)
+      let topology = try await binding.window.group()
       let plan = try await WindowCapture.plan(
         processIdentifier: binding.target.process.processIdentifier,
-        keyWindow: WindowIdentity(
-          windowID: binding.target.windowID, title: nil, frame: geometry.frame),
-        outputMaxLongSide: maxLongSide, group: nextTopology)
-      guard !ended, valid() else { return }
+        keyWindow: topology.root, outputMaxLongSide: maxLongSide, group: topology)
+      guard !ended, self.generation == generation, checkAvailability() else { return }
       let config = plan.configuration
       config.width = max(2, config.width / 2 * 2)
       config.height = max(2, config.height / 2 * 2)
@@ -512,36 +553,53 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
       if #available(macOS 15.0, *) { config.captureDynamicRange = .SDR }
       operation = "encoder"
       try await prepareEncoder(width: config.width, height: config.height)
-      guard !ended, valid() else { return }
-      let afterPlan = try await binding.window.group()
-      publication.withLock {
-        $0.geometry = geometry
-        $0.topology = nextTopology
-        $0.topologyDirty = afterPlan.captureLayout != nextTopology.captureLayout
-        if $0.topologyDirty {
-          MacVideoDiagnostic.write(["event": "capture-changed-during-plan", "streamId": id,
-            "generation": $0.generation, "lifecycleChanged": afterPlan.signature.lifecycle != nextTopology.signature.lifecycle,
-            "membersChanged": afterPlan.members != nextTopology.members,
-            "focusChanged": afterPlan.signature.focused != nextTopology.signature.focused,
-            "blockersChanged": afterPlan.blockedBy != nextTopology.blockedBy])
-        }
-        $0.fps = maxFps
-        $0.sourceRect = config.sourceRect
-        $0.composition = plan.composition
-        $0.suspendedRevision = nil
-        $0.profileDirty = false
-        $0.bindingRevision = binding.window.lifecycleRevision
-        $0.verified = true
-        $0.open = true
+      guard !ended, self.generation == generation, checkAvailability() else { return }
+      let (settled, revision) = try await binding.window.captureGroup()
+      guard settled.captureLayout == topology.captureLayout else {
+        invalidateProfile()
+        return
       }
+      guard let incarnation = beginPublication(
+        generation: generation, revision: revision, topology: settled, composition: plan.composition)
+      else { return }
       let capture = SCStream(filter: plan.filter, configuration: config, delegate: self)
-      resources.withLock { $0.stream = capture; $0.incarnation = sampleFence.current }
       try capture.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+      resources.withLock { $0.stream = capture; $0.incarnation = incarnation }
       operation = "start"
-      try await capture.startCapture()
+      do {
+        try await capture.startCapture()
+      } catch {
+        try? capture.removeStreamOutput(self, type: .screen)
+        resources.withLock { if $0.stream === capture { $0.stream = nil } }
+        throw error
+      }
 
     } catch {
-      startFailed(error, operation: operation)
+      if self.generation == generation { startFailed(error, operation: operation) }
+    }
+  }
+
+  // Start publishes the confirmed plan before native callbacks can reach the encoder.
+  func beginPublication(
+    generation: Int, revision: Int, topology: WindowGroup, composition: WindowCapture.Composition
+  ) -> OwnerSampleFence.Incarnation? {
+    guard checkAvailability() else { return nil }
+    return publication.withLock { state in
+      guard !state.ended, state.generation == generation else { return nil }
+      guard revision == binding.window.lifecycleRevision else {
+        retirePublication(&state)
+        return nil
+      }
+      let incarnation = sampleFence.start()
+      state.topology = topology
+      state.composition = composition
+      state.recoveryPending = false
+      state.protection = nil
+      state.bindingRevision = revision
+      state.open = true
+      onState(MacVideoState(streamId: id, state: state.visible ? "starting" : "warming",
+        reason: nil, generation: generation, width: state.width, height: state.height))
+      return incarnation
     }
   }
 
@@ -552,64 +610,60 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     let helperCode = helperError?.code.rawValue ?? "none"
     startupFailure(nativeError, operation: operation, helperCode: helperCode)
     publication.withLock { diagnostic("native-start-error", $0, reason: "\(operation):\(nativeError.domain):\(nativeError.code):\(helperCode)") }
-    if helperError == SessionWindows.closed || binding.unavailable == "window-closed" {
+    if helperError == SessionWindows.closed {
       fail("window-closed")
       return
     }
+    guard checkAvailability() else { return }
+    if helperError?.code == .permissionRequired {
+      suppress(reason: "permission-required")
+      return
+    }
     if helperError?.code == .staleObservation {
-      guard authority() else { stop(reason: "owner-ended"); return }
-      // Both association discovery and capture enumeration can become stale.
-      // Re-plan the exact binding under the registry's existing deadline; never
-      // publish the rejected plan or treat definitive root loss as recoverable.
-      publication.withLock { if !$0.ended { $0.topologyDirty = true } }
-      suppress(reason: "target-unavailable")
-      sampleFence.retire()
+      retireGeometry()
       return
     }
     Log.observe.error("Window video operation failed: stream=\(self.id, privacy: .public) operation=\(operation, privacy: .public) domain=\(nativeError.domain, privacy: .public) code=\(nativeError.code, privacy: .public) helperCode=\(helperCode, privacy: .public)")
-    if !ended { fail(error is EncoderFailure ? "encoder-failed" : "capture-failed") }
+    fail(error is EncoderFailure ? "encoder-failed" : "capture-failed")
   }
 
   var canResume: Bool {
-    authority() && binding.unavailable == nil && CGPreflightScreenCaptureAccess()
-      && (try? HelperRuntime.requireUnlocked()) != nil
+    authority() && binding.unavailable == nil && systemProtection() == nil
   }
 
   func resume(maxLongSide: Int, maxFps: Int) async {
-    var capture: SCStream?
     guard !ended, canResume,
       resources.withLock({ state in
-        guard state.startComplete, !state.stopping, !state.updating
-        else { return false }
+        guard state.startComplete, !state.stopping, !state.updating else { return false }
         state.updating = true
-        capture = state.stream
-        state.stream = nil
         return true
       }) else { return }
+    let nextGeneration = generation
     defer { resources.withLock { $0.updating = false }; settleCapture() }
-    // An update completion does not identify queued samples' crop/filter.
-    // Close publication, stop the old SCStream and drain its encoder before
-    // creating a different stream identity for the next display generation.
-    suppress(reason: "target-unavailable")
-    if let capture {
-      do { try await capture.stopCapture() }
-      catch { if !ended { fail("capture-failed") }; return }
-      try? capture.removeStreamOutput(self, type: .screen)
+    // A new native stream identity fences queued callbacks from the old filter.
+    if let capture = resources.withLock({ $0.stream }), !(await stopCapture(capture)) {
+      fail("capture-failed")
+      return
     }
-    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+    await withCheckedContinuation { continuation in
       queue.async { [self] in
-        if let encoder {
-          VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: .invalid)
-          VTCompressionSessionInvalidate(encoder)
-        }
-        encoder = nil
-        publication.withLock { $0.credit.drained(); $0.samples.clear() }
+        drainEncoder()
         continuation.resume()
       }
     }
-    guard !ended, canResume else { return }
-    _ = sampleFence.start()
-    await start(maxLongSide: maxLongSide, maxFps: maxFps)
+    guard !ended, generation == nextGeneration else { return }
+    await startCapture(generation: nextGeneration, maxLongSide: maxLongSide, maxFps: maxFps)
+  }
+
+  // Only the encoding queue accesses the session. Completion retires every
+  // callback before a later session can charge its own submission credit.
+  private func drainEncoder() {
+    if let encoder {
+      VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: .invalid)
+      VTCompressionSessionInvalidate(encoder)
+    }
+    encoder = nil
+    publication.withLock { $0.credit.drained() }
   }
 
   private struct EncoderFailure: Error {}
@@ -644,7 +698,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     producer.encoded(sample, generation: inputGeneration)
   }
 
-  private func prepareEncoder(width: Int, height: Int, advanceGeneration: Bool = false) async throws {
+  func prepareEncoder(width: Int, height: Int) async throws {
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
       queue.async { [self] in
         do {
@@ -652,15 +706,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
             continuation.resume()
             return
           }
-          if advanceGeneration {
-            publication.withLock {
-              $0.generation += 1
-              $0.samples.clear()
-              $0.credit.reset()
-            }
-          }
-          if let encoder { VTCompressionSessionInvalidate(encoder) }
-          encoder = nil
+          drainEncoder()
           let (mode, plan) = publication.withLock { state -> (MacVideoRate.Mode, MacVideoRate.Plan) in
             let plan = state.rate.plan(width: width, height: height)
             state.plan = plan
@@ -669,8 +715,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
           }
           let refcon = Unmanaged.passUnretained(self).toOpaque()
           guard let session = MacVideoEncoder.configurations(mode).lazy.compactMap({ configuration in
-            let session = MacVideoEncoder.make(width: width, height: height, plan: plan,
-              configuration: configuration, output: Self.encoderOutput, refcon: refcon)
+            let session = self.makeEncoder(width, height, plan, configuration, Self.encoderOutput, refcon)
             self.publication.withLock {
               self.diagnostic("encoder-create", $0, reason: "lowLatency=\(configuration.lowLatency):"
                 + "profile=\(configuration.profile):\(session != nil)")
@@ -688,27 +733,45 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     }
   }
 
-  private func valid() -> Bool {
-    authority() && binding.unavailable == nil
-      && (try? HelperRuntime.requireUnlocked()) != nil
-      && CGPreflightScreenCaptureAccess()
+  static func screenProtection() -> String? {
+    if (try? HelperRuntime.requireUnlocked()) == nil { return "locked-screen" }
+    if !CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted() { return "permission-required" }
+    return nil
   }
 
-  /// Presentation changes stay within the app grant; root/authority gates are independent.
+  @discardableResult
+  func checkAvailability() -> Bool {
+    if let reason = binding.unavailable {
+      if reason == "minimized" { suppress(reason: reason) }
+      else { fail(reason) }
+      return false
+    }
+    guard authority() else {
+      stop(reason: "owner-ended")
+      return false
+    }
+    if let reason = systemProtection() {
+      suppress(reason: reason)
+      return false
+    }
+    return true
+  }
+
   func eligible() -> Bool {
-    authority() && binding.target.process.isCurrent && binding.window.unavailableReason == nil
-      && publication.withLock {
-        $0.open && !$0.ended && $0.verified
-      }
+    authority() && binding.unavailable == nil && publication.withLock { $0.open && !$0.ended }
   }
 
   /// Discovery is coalesced on the control plane, never on the sample/encoder/write queues.
   func checkLifecycle() {
     let now = ProcessInfo.processInfo.systemUptime
-    let changed = publication.withLock { $0.bindingRevision != binding.window.lifecycleRevision }
-    guard changed || binding.window.needsDiscovery || now >= nextCheck else { return }
-    if changed { suppress(reason: "target-unavailable") }
+    let changed = publication.withLock { $0.open && $0.bindingRevision != binding.window.lifecycleRevision }
+    guard !ended, changed || binding.window.needsDiscovery || now >= nextCheck else { return }
     nextCheck = now + 0.5
+    if checkAvailability() {
+      if changed { retireGeometry() }
+    } else if binding.unavailable != "minimized" || !authority() || systemProtection() != nil {
+      return
+    }
     if now - queueHealth.current > 5 {
       fail("encoder-failed")
       return
@@ -716,18 +779,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     queue.async { [queueHealth] in
       queueHealth.withLock { $0 = ProcessInfo.processInfo.systemUptime }
     }
-    guard !ended else { return }
-    if let reason = binding.unavailable {
-      if reason == "minimized" { suppress(reason: reason) }
-      else { fail(reason) }
-      return
-    }
-    guard authority(), CGPreflightScreenCaptureAccess(),
-      (try? HelperRuntime.requireUnlocked()) != nil
-    else {
-      fail(CGPreflightScreenCaptureAccess() ? "locked-screen" : "permission-required")
-      return
-    }
+    guard binding.unavailable == "minimized" || publication.withLock({ $0.open }) else { return }
     guard topologyReadPending.withLock({ pending in
       guard !pending else { return false }; pending = true; return true
     }) else { return }
@@ -739,66 +791,82 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
       guard !self.ended else { return }
       do {
         let next = try self.binding.window.group()
-        self.publication.withLock {
-          if self.sampleFence.retireIfLayoutChanged(
-            from: $0.topology?.captureLayout, to: next.captureLayout, restartPending: $0.topologyDirty)
+        guard self.checkAvailability() else { return }
+        self.publication.withLock { state in
+          guard state.open, !state.ended else { return }
+          if self.sampleFence.retireIfLayoutChanged(from: state.topology?.captureLayout, to: next.captureLayout)
           {
             MacVideoDiagnostic.write(["event": "capture-topology-changed", "streamId": self.id,
-              "generation": $0.generation, "bindingChanged": changed,
-              "membersChanged": $0.topology?.members != next.members,
-              "cropChanged": $0.topology?.crop != next.crop,
-              "displayChanged": $0.topology?.displayID != next.displayID,
-              "aloneChanged": $0.topology?.alone != next.alone,
-              "scaleChanged": $0.topology?.nativeScale != next.nativeScale,
-              "previousMembers": MacVideoDiagnostic.members($0.topology?.members ?? []),
+              "generation": state.generation, "bindingChanged": changed,
+              "membersChanged": state.topology?.members != next.members,
+              "cropChanged": state.topology?.crop != next.crop,
+              "displayChanged": state.topology?.displayID != next.displayID,
+              "aloneChanged": state.topology?.alone != next.alone,
+              "scaleChanged": state.topology?.nativeScale != next.nativeScale,
+              "previousMembers": MacVideoDiagnostic.members(state.topology?.members ?? []),
               "nextMembers": MacVideoDiagnostic.members(next.members),
-              "blockersChanged": $0.topology?.blockedBy != next.blockedBy])
-            $0.topologyDirty = true
+              "blockersChanged": state.topology?.blockedBy != next.blockedBy])
+            self.retirePublication(&state)
           } else {
-            $0.topology = next
+            state.topology = next
           }
         }
-        if self.publication.withLock({ $0.topologyDirty }) {
-          self.suppress(reason: "target-unavailable")
-        }
       } catch {
-        if self.binding.window.liveness.isClosed {
-          self.fail("window-closed")
-        } else {
-          self.suppress(reason: "target-unavailable")
-        }
+        if self.checkAvailability() { self.retireGeometry() }
       }
+    }
+  }
+
+  private func retirePublication(_ state: inout Publication) {
+    sampleFence.retire()
+    state.open = false
+    state.recoveryPending = true
+    state.generation = Self.nextGeneration()
+    state.samples.clear()
+    state.posterDue = nil
+    state.posterRecord = nil
+    state.credit.reset()
+  }
+
+  private func retireGeometry() {
+    publication.withLock { state in
+      guard !state.ended, !state.recoveryPending else { return }
+      retirePublication(&state)
     }
   }
 
   func invalidateProfile() {
-    suppress(reason: "target-unavailable")
-    publication.withLock {
-      guard !$0.ended else { return }
-      $0.profileDirty = true
-      $0.topologyDirty = true
+    publication.withLock { state in
+      guard !state.ended else { return }
+      retirePublication(&state)
     }
   }
 
   func setVisible(_ visible: Bool) {
-    let state: MacVideoState? = publication.withLock { state in
-      guard !state.ended, state.visible != visible else { return nil }
+    let changed = publication.withLock { state in
+      guard !state.ended, state.visible != visible else { return false }
       state.visible = visible
       state.completeSince = 0
       state.stallReported = false
-      if !visible {
-        state.generation += 1
-        state.credit.reset()
-        state.samples.clear(keepingCurrent: true)
+      if state.open {
+        if visible {
+          if state.samples.current != nil { state.posterDue = .now() + .seconds(1) }
+        } else {
+          state.generation = Self.nextGeneration()
+          state.credit.reset()
+          state.posterDue = nil
+          state.posterRecord = nil
+          state.samples.clear(keepingCurrent: true)
+        }
       }
-      return MacVideoState(
-        streamId: id, state: visible ? "starting" : "warming", reason: nil,
-        generation: state.generation, width: state.width, height: state.height)
+      if state.protection == nil {
+        onState(MacVideoState(
+          streamId: id, state: visible ? "starting" : "warming", reason: nil,
+          generation: state.generation, width: state.width, height: state.height))
+      }
+      return true
     }
-    if let state {
-      onState(state)
-      if visible { refresh() }
-    }
+    if changed, visible { refresh() }
   }
 
   func stream(
@@ -809,13 +877,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
       let incarnation = resources.withLock({ $0.stream === stream ? $0.incarnation : nil }),
       sampleFence.accepts(incarnation)
     else { return }
-    guard eligible() else {
-      if publication.withLock({ $0.open }) {
-        Log.observe.debug("Window video publication invalidated: stream=\(self.id, privacy: .public) authority=\(self.authority(), privacy: .public) revision=\(self.binding.window.lifecycleRevision, privacy: .public)")
-      }
-      suppress(reason: "target-unavailable")
-      return
-    }
+    guard checkAvailability() else { return }
     let attachments =
       CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
       as? [[SCStreamFrameInfo: Any]]
@@ -825,49 +887,57 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
       fail("sharing-stopped")
       return
     }
-    if status == SCFrameStatus.suspended.rawValue {
-      Log.observe.debug("Window video suspended: stream=\(self.id, privacy: .public)")
-      publication.withLock { $0.suspendedRevision = binding.window.lifecycleRevision }
-      suppress(reason: "target-unavailable")
-      return
-    }
     guard status == SCFrameStatus.complete.rawValue,
       let buffer = CMSampleBufferGetImageBuffer(sampleBuffer)
     else {
-      if publication.withLock({ $0.open }) {
-        Log.observe.debug("Window video noncomplete sample: stream=\(self.id, privacy: .public) status=\(status, privacy: .public)")
-      }
-      suppress(reason: "target-unavailable")
+      retireGeometry()
       return
     }
+    acceptSample(buffer, pts: CMSampleBufferGetPresentationTimeStamp(sampleBuffer), incarnation: incarnation)
+  }
+
+  // Runs on the sample/encoder queue. A complete composited sample is also the
+  // source for refreshes and the quiet poster, even when delivery is withheld.
+  func acceptSample(_ buffer: CVPixelBuffer, pts: CMTime, incarnation: OwnerSampleFence.Incarnation) {
+    guard sampleFence.accepts(incarnation), eligible() else { return }
+    let sample = publication.withLock { state -> CapturedSample? in
+      guard state.open, sampleFence.accepts(incarnation) else { return nil }
+      guard CVPixelBufferGetWidth(buffer) == state.width,
+        CVPixelBufferGetHeight(buffer) == state.height
+      else {
+        retirePublication(&state)
+        return nil
+      }
+      let sample = CapturedSample(buffer: buffer, pts: pts,
+        generation: state.generation, incarnation: incarnation)
+      state.samples.replace(sample)
+      state.posterRecord = nil
+      state.posterDue = state.visible ? .now() + .seconds(1) : nil
+      return sample
+    }
+    guard let sample else { return }
     completeSample()
-    let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-    guard
-      publication.withLock({
-        CVPixelBufferGetWidth(buffer) == $0.width
-          && CVPixelBufferGetHeight(buffer) == $0.height
-      })
-    else { return }
+    schedulePoster()
     MacVideoDiagnostic.write(["event": "capture-sample", "streamId": id,
-      "generation": publication.withLock { $0.generation },
+      "generation": sample.generation,
       "ptsUs": CMTimeConvertScale(pts, timescale: 1_000_000, method: .default).value,
       "uptimeUs": DispatchTime.now().uptimeNanoseconds / 1000])
-    encode(CapturedSample(buffer: buffer, pts: pts,
-      generation: publication.withLock { $0.generation }, incarnation: incarnation))
+    encode(sample)
   }
 
   private func encode(_ sample: CapturedSample) {
     guard sampleFence.accepts(sample.incarnation), eligible(), let encoder else { return }
     var cadenceWait: TimeInterval?
     defer { if let cadenceWait { scheduleCadenceRetry(after: cadenceWait) } }
-    let admitted: (Int, Bool, CMTime)? = publication.withLock { state in
+    let admitted: (generation: Int, key: Bool, pts: CMTime)? = publication.withLock { state in
       guard state.open, !state.ended, state.generation == sample.generation,
         sampleFence.accepts(sample.incarnation)
       else { diagnostic("encode-rejected", state, reason: "closed"); return nil }
       state.samples.replace(sample)
       guard state.visible else { diagnostic("encode-rejected", state, reason: "warm"); return nil }
       let now = ProcessInfo.processInfo.systemUptime
-      let interval = state.rate.mode == .legacy ? 0 : state.plan.map { 1 / Double($0.fps) } ?? 0
+      let interval = state.refreshPending || state.rate.mode == .legacy
+        ? 0 : state.plan.map { 1 / Double($0.fps) } ?? 0
       let admission = state.credit.admit(now: now, interval: interval)
       guard case .submit(let key) = admission else {
         state.samples.hold()
@@ -882,6 +952,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
           streamId: id, event: "producer-resumed", generation: state.generation))
         state.stallReported = false
       }
+      state.refreshPending = false
       state.lastSubmissionAt = ProcessInfo.processInfo.systemUptime
       diagnostic("encode-submitted", state)
       let next = CMTimeAdd(state.encodePts, CMTime(value: 1, timescale: 1_000))
@@ -906,25 +977,81 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     if status != noErr {
       publication.withLock { $0.credit.returned() }
       fail("encoder-failed")
+    } else if key {
+      VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: pts)
     }
   }
 
   func refresh() {
     queue.async { [self] in
-      guard eligible() else { return }
       let sample = publication.withLock { state -> CapturedSample? in
         state.credit.needsKey = true
+        state.refreshPending = true
         guard state.open, state.visible, !state.ended, let current = state.samples.current,
-          sampleFence.accepts(current.incarnation) else { return nil }
-        // Warming changes the presentation generation, not the capture source.
-        // An explicit refresh can reuse that source as a new keyframe; an
-        // ordinary credit retry always retains its original generation.
+          sampleFence.accepts(current.incarnation)
+        else { return nil }
+        // Only warming can keep pixels across generations of the same native capture.
         return CapturedSample(buffer: current.buffer, pts: current.pts,
           generation: state.generation, incarnation: current.incarnation)
       }
-      if let sample {
-        encode(sample)
-      }
+      if let sample, checkAvailability() { encode(sample) }
+      schedulePoster()
+    }
+  }
+
+  private func schedulePoster() {
+    guard let due = publication.withLock({ state -> DispatchTime? in
+      guard let due = state.posterDue, !state.posterScheduled else { return nil }
+      state.posterScheduled = true
+      return due
+    }) else { return }
+    queue.asyncAfter(deadline: due) { [weak self] in self?.publishPoster() }
+  }
+
+  private func publishPoster() {
+    let (sample, pending) = publication.withLock { state -> (CapturedSample?, Data?) in
+      state.posterScheduled = false
+      guard let due = state.posterDue, due <= .now() else { return (nil, nil) }
+      return (state.samples.current, state.posterRecord)
+    }
+    guard let sample else { schedulePoster(); return }
+    guard let output = output.current, !output.closedFlag, checkAvailability(),
+      canDeliver(generation: sample.generation, incarnation: sample.incarnation),
+      let record = pending ?? encodePoster(sample),
+      canDeliver(generation: sample.generation, incarnation: sample.incarnation)
+    else { return }
+    let generation = sample.generation
+    let incarnation = sample.incarnation
+    let sent = output.sendMedia(record, allowed: { [weak self] in
+      guard let self, self.checkAvailability() else { return false }
+      return self.canDeliver(generation: generation, incarnation: incarnation)
+    })
+    publication.withLock {
+      guard $0.open, $0.visible, $0.generation == generation else { return }
+      $0.posterRecord = sent ? nil : record
+      $0.posterDue = sent ? nil : .now() + .milliseconds(50)
+    }
+    if !sent { schedulePoster() }
+  }
+
+  private func encodePoster(_ sample: CapturedSample) -> Data? {
+    var image: CGImage?
+    guard VTCreateCGImageFromCVPixelBuffer(sample.buffer, options: nil, imageOut: &image) == noErr,
+      let image, let bitmap = try? WindowCapture.resize(image, longerSide: MacVideoLimits.posterMaxLongSide),
+      let jpeg = [0.75, 0.4, 0.15].lazy.compactMap({ WindowCapture.encodeJPEG(bitmap, quality: $0) })
+        .first(where: { $0.count <= MacVideoLimits.posterMaxBytes })
+    else { return nil }
+    let header = MacVideoPosterHeader(streamId: id, generation: sample.generation,
+      width: bitmap.width, height: bitmap.height)
+    return macVideoRecord(header: header, payload: jpeg)
+  }
+
+  private func canDeliver(generation: Int, incarnation: OwnerSampleFence.Incarnation? = nil) -> Bool {
+    guard eligible() else { return false }
+    return publication.withLock {
+      $0.open && $0.visible && !$0.ended && $0.generation == generation
+        && $0.bindingRevision == binding.window.lifecycleRevision
+        && (incarnation.map(sampleFence.accepts) ?? true)
     }
   }
 
@@ -1021,7 +1148,8 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     }
     let dimensions = CMVideoFormatDescriptionGetDimensions(format)
     let header: Header? = publication.withLock { state in
-      guard state.open, state.visible, !state.ended, state.generation == generation else {
+      guard state.open, state.visible, !state.ended, state.generation == generation,
+        key || state.lastKeyGeneration == generation else {
         return nil
       }
       state.sequence += 1
@@ -1032,17 +1160,8 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
         ).value,
         key: key, codec: codec, width: Int(dimensions.width), height: Int(dimensions.height))
     }
-    guard let header, let json = try? JSONEncoder().encode(header), json.count <= 16 * 1_024 else {
-      return
-    }
-    var envelope = Data()
-    var size = UInt32(json.count).bigEndian
-    withUnsafeBytes(of: &size) { envelope.append(contentsOf: $0) }
-    envelope.append(json)
-    envelope.append(annex)
-    // One IPC frame carries the whole envelope; a larger one could never be sent.
-    guard envelope.count <= Frame.maxBytes else {
-      fail("encoder-failed")
+    guard let header, let envelope = macVideoRecord(header: header, payload: annex) else {
+      if header != nil { fail("encoder-failed") }
       return
     }
     let reserved = publication.withLock { state in
@@ -1056,13 +1175,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     guard let output = output.current,
       output.sendMedia(
         envelope,
-        allowed: { [weak self] in
-          guard let self else { return false }
-          return self.eligible()
-            && self.publication.withLock {
-              $0.open && $0.visible && !$0.ended && $0.generation == generation
-            }
-        })
+        allowed: { [weak self] in self?.canDeliver(generation: generation) == true })
     else {
       publication.withLock { $0.credit.lost(header.sequence) }
       return
@@ -1070,31 +1183,24 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     sent = true
     publication.withLock { state in
       diagnostic("encoded-sent", state)
-      guard state.open, state.generation == generation else { return }
-      if key { state.lastKeyGeneration = generation }
-    }
-    if key {
-      onState(
-        MacVideoState(
-          streamId: id, state: "live", reason: nil,
-          generation: generation, width: header.width, height: header.height))
+      guard key, state.open, state.generation == generation, state.lastKeyGeneration != generation else {
+        return
+      }
+      state.lastKeyGeneration = generation
+      onState(MacVideoState(streamId: id, state: "live", reason: nil,
+        generation: generation, width: header.width, height: header.height))
     }
   }
 
   func suppress(reason: String) {
-    let next: MacVideoState? = publication.withLock { state in
-      guard !state.ended, state.open else { return nil }
-      state.open = false
-      state.verified = false
-      state.samples.clear()
-      state.credit.reset()
+    publication.withLock { state in
+      guard !state.ended, state.protection != reason else { return }
       let withheld = state.generation
-      state.generation += 1
-      return MacVideoState(
-        streamId: id, state: "protected", reason: reason,
-        generation: withheld, width: 0, height: 0)
+      retirePublication(&state)
+      state.protection = reason
+      onState(MacVideoState(streamId: id, state: "protected", reason: reason,
+        generation: withheld, width: 0, height: 0))
     }
-    if let next { sampleFence.retire(); onState(next) }
   }
 
   func fail(_ reason: String) { stop(reason: reason, failed: true) }
@@ -1104,7 +1210,10 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
       guard !state.ended else { return nil }
       state.ended = true
       state.open = false
+      sampleFence.retire()
       state.samples.clear()
+      state.posterDue = nil
+      state.posterRecord = nil
       state.credit.reset()
       return MacVideoState(
         streamId: id, state: failed ? "failed" : "stopped", reason: reason,
@@ -1117,8 +1226,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
       $0 = nil
     }
     queue.async { [self] in
-      if let encoder { VTCompressionSessionInvalidate(encoder) }
-      encoder = nil
+      drainEncoder()
       resources.withLock { $0.encoderStopped = true }
     }
     settleCapture()
@@ -1131,33 +1239,50 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     let capture: SCStream? = resources.withLock { state in
       guard state.startComplete, !state.stopping, !state.updating else { return nil }
       state.stopping = true
-      guard let stream = state.stream else {
-        state.osStopped = true
-        return nil
-      }
-      return stream
+      return state.stream
     }
     guard let capture else { return }
     operations.enqueue { [self] in
-      try? await capture.stopCapture()
+      _ = await stopCapture(capture)
+    }
+  }
+
+  private func stopCapture(_ capture: SCStream) async -> Bool {
+    guard resources.withLock({ state in
+      guard state.stream === capture else { return false }
+      state.stoppingStream = true
+      return true
+    }) else { return true }
+    defer { resources.withLock { $0.stoppingStream = false } }
+    do {
+      try await capture.stopCapture()
+      try? capture.removeStreamOutput(self, type: .screen)
       resources.withLock {
-        $0.stream = nil
-        $0.osStopped = true
+        if $0.stream === capture { $0.stream = nil }
       }
+      return true
+    } catch {
+      // The delegate can independently confirm stop. An error alone is no
+      // evidence of settlement, so retain the resource and its capacity slot.
+      let stopped = resources.withLock { $0.stream !== capture }
+      if !stopped {
+        let nativeError = error as NSError
+        Log.observe.error("Window video stop unconfirmed: stream=\(self.id, privacy: .public) domain=\(nativeError.domain, privacy: .public) code=\(nativeError.code, privacy: .public)")
+      }
+      return stopped
     }
   }
 
   func stream(_ stream: SCStream, didStopWithError error: Error) {
-    let stopped = resources.withLock { state in
+    let unexpected = resources.withLock { state in
       guard state.stream === stream else { return false }
-      state.osStopped = true
       state.stream = nil
-      return true
+      return !state.stopping && !state.stoppingStream
     }
-    guard stopped else { return }
+    guard unexpected else { return }
     let nativeError = error as NSError
     Log.observe.error("Window video stream stopped: stream=\(self.id, privacy: .public) domain=\(nativeError.domain, privacy: .public) code=\(nativeError.code, privacy: .public)")
-    fail("sharing-stopped")
+    if checkAvailability() { fail("sharing-stopped") }
   }
 }
 
@@ -1207,7 +1332,7 @@ final class MacWindowVideoRegistry {
     init(
       id: String, resolved: MacVideoResolved, sources: [MacVideoSource], control: IPCConnection,
       maxLongSide: Int, maxFps: Int, rate: MacVideoRate.Mode, deadline: TimeInterval,
-      sleeping: Locked<Bool>, makeProducer: ProducerFactory
+      makeProducer: ProducerFactory
     ) {
       self.deadline = deadline
       self.sources = sources
@@ -1219,7 +1344,7 @@ final class MacWindowVideoRegistry {
       self.valid = valid
       producer = makeProducer(
         id, resolved.binding,
-        { !sleeping.current && !control.closedFlag && valid.withLock { $0.contains { $0() } } },
+        { !control.closedFlag && valid.withLock { $0.contains { $0() } } },
         { state in
           control.send(event: EventEnvelope(event: "display.state", params: state))
         })
@@ -1234,25 +1359,33 @@ final class MacWindowVideoRegistry {
     @escaping @Sendable (MacVideoState) -> Void
   ) -> any MacVideoProducing
   private let makeProducer: ProducerFactory
-  private let sleeping = Locked(false)
+  private struct PowerState {
+    var sleeping = false
+    var screenOff = false
+    var protection: String? { sleeping ? "locked-screen" : screenOff ? "screen-off" : nil }
+  }
+  private let power = Locked(PowerState())
   private var bindings: [String: MacVideoBinding] = [:]
   private var streams: [String: Entry] = [:]
   private var attachments: [Int: Entry] = [:]
   private var tokens: [String: Entry] = [:]
   private let starts = SerialTaskChain()
   private let retainBinding: (CaptureTarget) -> Bool
-  private let resolve: (MacVideoSource, IPCConnection) throws -> MacVideoResolved
+  private let resolve: (MacVideoSource, IPCConnection, String?) throws -> MacVideoResolved
 
   init(
     makeProducer: ProducerFactory? = nil,
     retainBinding: @escaping (CaptureTarget) -> Bool = { _ in true },
-    resolve: @escaping (MacVideoSource, IPCConnection) throws -> MacVideoResolved
+    resolve: @escaping (MacVideoSource, IPCConnection, String?) throws -> MacVideoResolved
   ) {
     let operations = starts
+    let power = power
     self.makeProducer =
       makeProducer ?? { id, binding, authority, onState in
         MacWindowVideoProducer(
-          id: id, binding: binding, operations: operations, authority: authority, onState: onState)
+          id: id, binding: binding, operations: operations, authority: authority,
+          systemProtection: { power.current.protection ?? MacWindowVideoProducer.screenProtection() },
+          onState: onState)
       }
     self.retainBinding = retainBinding
     self.resolve = resolve
@@ -1295,8 +1428,12 @@ final class MacWindowVideoRegistry {
     bindings.values.first { $0.matches(target) && $0.unavailable != "window-closed" }
   }
 
-  struct ResolveParams: Decodable { let source: MacVideoSource; let ownerInputVersion: Int? }
-  struct ResolveResult: Encodable { let target: MacVideoTarget }
+  struct ResolveParams: Decodable {
+    let source: MacVideoSource
+    let ownerInputVersion: Int?
+    let expectedWindowId: String?
+  }
+  struct ResolveResult: Encodable { let target: MacVideoTarget; let windowId: String }
   struct StartParams: Decodable {
     let streamId: String
     let target: MacVideoTarget
@@ -1396,10 +1533,10 @@ final class MacWindowVideoRegistry {
 
   private func validate(_ params: StartParams, sources: [MacVideoSource],
                         connection: IPCConnection) throws -> [MacVideoResolved] {
-    guard !sleeping.current, !connection.closedFlag else {
+    guard power.current.protection == nil, !connection.closedFlag else {
       throw HelperError(.noSession, "Window sharing authority ended.")
     }
-    let resolved = try sources.map { try resolve($0, connection) }
+    let resolved = try sources.map { try resolve($0, connection, nil) }
     guard !resolved.isEmpty,
       resolved.allSatisfy({ $0.binding.id == params.target.bindingId && $0.allowed()
         && $0.binding.unavailable == nil })
@@ -1450,7 +1587,7 @@ final class MacWindowVideoRegistry {
 
   private func timeout(_ id: String, _ connection: IPCConnection) {
     connection.send(event: EventEnvelope(event: "display.state", params: MacVideoState(
-      streamId: id, state: "failed", reason: "capture-timeout", generation: 1, width: 0, height: 0)))
+      streamId: id, state: "failed", reason: "capture-timeout", generation: 0, width: 0, height: 0)))
   }
 
   private func cancelPending(_ error: Error) {
@@ -1478,7 +1615,7 @@ final class MacWindowVideoRegistry {
     let entry = Entry(
       id: current.params.streamId, resolved: first, sources: current.sources,
       control: current.control, maxLongSide: current.maxLongSide, maxFps: current.params.maxFps,
-      rate: current.rate, deadline: current.deadline, sleeping: sleeping, makeProducer: makeProducer)
+      rate: current.rate, deadline: current.deadline, makeProducer: makeProducer)
     entry.revision = current.revision
     entry.valid.withLock { $0 = resolved.map(\.allowed) }
     streams[current.params.streamId] = entry
@@ -1510,13 +1647,19 @@ final class MacWindowVideoRegistry {
     switch envelope.method {
     case "display.resolve":
       let params = try envelope.decodeParams(ResolveParams.self, method: envelope.method)
-      let resolved = try resolve(params.source, connection)
+      if let expected = params.expectedWindowId {
+        guard params.source.kind == "task-session",
+          expected.range(of: #"^win_[0-9a-f-]{36}$"#, options: .regularExpression) != nil
+        else { throw HelperError(.failed, "An expected window requires a task session and a window ID.") }
+      }
+      let resolved = try resolve(params.source, connection, params.expectedWindowId)
       guard resolved.allowed(), resolved.binding.unavailable == nil else {
         throw HelperError(.noSession, "That window is no longer available.")
       }
       return ResolveResult(
         target: MacVideoTarget(kind: "mac-window", bindingId: resolved.binding.id,
-          editingVersion: params.ownerInputVersion == 2 && connection.negotiatedOwnerInputVersion == 2 ? 1 : nil))
+          editingVersion: params.ownerInputVersion == 2 && connection.negotiatedOwnerInputVersion == 2 ? 1 : nil),
+        windowId: resolved.binding.target.publicWindowId)
     case "display.demand":
       let params = try envelope.decodeParams(DemandParams.self, method: envelope.method)
       if let current = pending, current.params.streamId == params.streamId,
@@ -1588,15 +1731,6 @@ final class MacWindowVideoRegistry {
       let params = try envelope.decodeParams(StreamParams.self, method: envelope.method)
       try require(params.streamId, connection).producer.refresh()
       return Wire.EmptyResult()
-    case "display.stop":
-      let params = try envelope.decodeParams(StreamParams.self, method: envelope.method)
-      if let current = pending, current.params.streamId == params.streamId, current.control === connection {
-        cancelPending(HelperError(.noSession, "That pending video was stopped."))
-      }
-      if let entry = streams[params.streamId], entry.control === connection {
-        entry.producer.stop()
-      }
-      return Wire.EmptyResult()
     case "display.attach":
       let params = try envelope.decodeParams(AttachParams.self, method: envelope.method)
       guard let entry = tokens.removeValue(forKey: params.token), !entry.control.closedFlag,
@@ -1616,6 +1750,32 @@ final class MacWindowVideoRegistry {
       return Wire.EmptyResult()
     default: throw HelperError(.unsupported, "That video operation is unsupported.")
     }
+  }
+
+  func stop(_ envelope: RequestEnvelope, connection: IPCConnection, budget: WorkBudget)
+    async throws -> Wire.EmptyResult
+  {
+    let params = try envelope.decodeParams(StreamParams.self, method: envelope.method)
+    if let current = pending, current.params.streamId == params.streamId {
+      guard current.control === connection else {
+        throw HelperError(.noSession, "That video producer has ended.")
+      }
+      cancelPending(HelperError(.noSession, "That pending video was stopped."))
+    }
+    guard let entry = streams[params.streamId] else { return Wire.EmptyResult() }
+    guard entry.control === connection else {
+      throw HelperError(.noSession, "That video producer has ended.")
+    }
+    entry.producer.stop()
+    let clock = ContinuousClock()
+    let deadline = clock.now + .seconds(min(MacVideoLimits.stopSeconds, max(0, budget.remaining())))
+    while !entry.producer.resourcesSettled {
+      guard !Task.isCancelled, clock.now < deadline else {
+        throw HelperError(.outcomeUnknown, "Could not confirm that the window capture stopped.")
+      }
+      try? await clock.sleep(until: min(deadline, clock.now + .milliseconds(50)))
+    }
+    return Wire.EmptyResult()
   }
 
   func acknowledge(connection: IPCConnection, frame: Data) -> Bool {
@@ -1651,7 +1811,7 @@ final class MacWindowVideoRegistry {
     guard source.kind == "owner-view", entry.warmUntil == nil, entry.sources.contains(source) else {
       throw HelperError(.noSession, "That owner source is not visible on this stream.")
     }
-    let resolved = try resolve(source, connection)
+    let resolved = try resolve(source, connection, nil)
     guard resolved.allowed(), resolved.binding.id == entry.producer.binding.id
     else { throw HelperError(.noSession, "That picture is not current.") }
     // Mid-retirement there is no current mapping; input for the old picture is stale.
@@ -1663,7 +1823,7 @@ final class MacWindowVideoRegistry {
     var live: [MacVideoSource] = []
     var allowed: [@Sendable () -> Bool] = []
     for source in entry.sources {
-      let current = try? resolve(source, entry.control)
+      let current = try? resolve(source, entry.control, nil)
       if let current, current.allowed(), current.binding.id == entry.producer.binding.id {
         live.append(source)
         allowed.append(current.allowed)
@@ -1689,12 +1849,12 @@ final class MacWindowVideoRegistry {
       if let until = entry.warmUntil, ProcessInfo.processInfo.systemUptime >= until {
         entry.producer.stop(reason: "capacity", failed: false)
       }
-      if entry.producer.hasFrame { entry.deadline = nil }
+      if entry.producer.hasFrame || entry.producer.protected { entry.deadline = nil }
       else if entry.warmUntil == nil && entry.deadline == nil {
         entry.deadline = ProcessInfo.processInfo.systemUptime + MacVideoLimits.startupSeconds
       }
       if entry.startupSettled, !entry.updating, !entry.sources.isEmpty,
-        entry.producer.needsResume, entry.producer.canResume
+        power.current.protection == nil, entry.producer.needsResume, entry.producer.canResume
       {
         entry.updating = true
         let producer = entry.producer
@@ -1736,9 +1896,19 @@ final class MacWindowVideoRegistry {
   }
 
   func setSleeping(_ sleeping: Bool) {
-    self.sleeping.withLock { $0 = sleeping }
-    if sleeping { cancelPending(HelperError(.noSession, "This Mac is locked or asleep.")) }
-    if sleeping { for entry in streams.values { entry.producer.fail("locked-screen") } }
+    power.withLock { $0.sleeping = sleeping }
+    applyPowerProtection()
+  }
+
+  func setScreenOff(_ screenOff: Bool) {
+    power.withLock { $0.screenOff = screenOff }
+    applyPowerProtection()
+  }
+
+  private func applyPowerProtection() {
+    guard let reason = power.current.protection else { return }
+    cancelPending(HelperError(.noSession, "This Mac is locked or asleep."))
+    for entry in streams.values { entry.producer.suppress(reason: reason) }
   }
 
   func disconnected(_ connection: IPCConnection) {

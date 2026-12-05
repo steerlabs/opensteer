@@ -428,6 +428,8 @@
       "id" : 20,
       "method" : "display.resolve",
       "params" : {
+        "expectedWindowId" : "win_00000000-0000-4000-8000-000000000042",
+        "ownerInputVersion" : 2,
         "source" : {
           "appKey" : "com.apple.notes",
           "kind" : "task-session",

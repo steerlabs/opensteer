@@ -1122,13 +1122,15 @@ export class ComputerUseBridgeServer {
         let forwarded: unknown =
           method === "display.resolve"
             ? (() => {
-                const resolved = macWindowVideoParams["display.resolve"].parse(parsed.data);
+                const { ownerInputVersion, ...resolved } = macWindowVideoParams[
+                  "display.resolve"
+                ].parse(parsed.data);
                 return {
-                  source: resolved.source,
+                  ...resolved,
                   ...(owner.ownerInputVersion === 2 &&
                   this.#helper.ownerInputVersion?.() === 2 &&
-                  resolved.ownerInputVersion === 2
-                    ? { ownerInputVersion: 2 }
+                  ownerInputVersion === 2
+                    ? { ownerInputVersion }
                     : {}),
                 };
               })()

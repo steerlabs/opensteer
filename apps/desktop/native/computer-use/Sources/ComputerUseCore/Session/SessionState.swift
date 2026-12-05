@@ -102,28 +102,25 @@ public final class AppSessionState {
     menuShortcuts.invalidate()
   }
 
-  func committedCaptureTarget(for observationId: String) -> CaptureTarget? {
-    guard let latest, latest.observationId == observationId,
-      let verified, verified.processIdentifier == latest.processIdentifier
+  func committedCaptureTarget(for observation: Observation) -> CaptureTarget? {
+    guard let window = currentWindow, !window.closed,
+      window.ref == observation.window.ref, let latest, latest.observationId == observation.observationId,
+      verified == window.process, window.windowID == latest.windowID
     else { return nil }
     return CaptureTarget(
-      observationId: observationId, app: identity,
-      process: verified, windowID: latest.windowID,
-      windowToken: currentWindow.map { AXWindowToken(element: $0.element) })
+      observationId: observation.observationId, app: identity,
+      process: window.process, windowID: window.windowID, publicWindowId: observation.window.windowId,
+      windowToken: AXWindowToken(element: window.element))
   }
 
   func currentCaptureTarget() -> CaptureTarget? {
-    guard let window = currentWindow, !window.closed else { return nil }
+    guard let window = currentWindow, !window.closed,
+      let publicId = try? WindowIdentities.retain(window.liveness, app: identity)
+    else { return nil }
     return CaptureTarget(
       observationId: window.ref, app: identity, process: window.process,
-      windowID: window.windowID, windowToken: AXWindowToken(element: window.element))
-  }
-
-  func currentVideoBinding() throws -> OwnerViewWindow.Binding? {
-    guard let target = currentCaptureTarget(), let element = currentWindow?.element else {
-      return nil
-    }
-    return try OwnerViewWindow.bind(target, element: element)
+      windowID: window.windowID, publicWindowId: publicId,
+      windowToken: AXWindowToken(element: window.element))
   }
 
   var applicationElement: AXUIElement? {

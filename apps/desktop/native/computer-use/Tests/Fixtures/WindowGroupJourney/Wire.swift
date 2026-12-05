@@ -92,16 +92,19 @@ import Darwin
   }
   func nextMediaFrame(until deadline: UInt64? = nil) async throws
     -> (header: [String: Any], annex: Data, frame: Data)? {
-    guard let frame = try await nextFrame(until: deadline) else { return nil }
-    guard frame.count > 4 else { throw JourneyFailure.failed("Truncated native media") }
-    let length = frame.prefix(4).reduce(0) { ($0 << 8) | Int($1) }
-    guard length > 0, length < frame.count - 4 else { throw JourneyFailure.failed("Bad native media header") }
-    let header = try JSONSerialization.jsonObject(with: frame.subdata(in: 4..<(4 + length))) as! [String: Any]
-    let sequence = (header["sequence"] as! NSNumber).intValue
-    let ack = try Frame.encode(JSONSerialization.data(withJSONObject: ["type": "display.ack", "sequence": sequence]))
-    let written = ack.withUnsafeBytes { Darwin.write(client, $0.baseAddress, $0.count) }
-    try require(written == ack.count, "Native media ended before its acknowledgment")
-    return (header, frame.subdata(in: (4 + length)..<frame.count), frame)
+    while let frame = try await nextFrame(until: deadline) {
+      guard frame.count > 4 else { throw JourneyFailure.failed("Truncated native media") }
+      let length = frame.prefix(4).reduce(0) { ($0 << 8) | Int($1) }
+      guard length > 0, length < frame.count - 4 else { throw JourneyFailure.failed("Bad native media header") }
+      let header = try JSONSerialization.jsonObject(with: frame.subdata(in: 4..<(4 + length))) as! [String: Any]
+      if header["poster"] as? String == "jpeg" { continue }
+      let sequence = (header["sequence"] as! NSNumber).intValue
+      let ack = try Frame.encode(JSONSerialization.data(withJSONObject: ["type": "display.ack", "sequence": sequence]))
+      let written = ack.withUnsafeBytes { Darwin.write(client, $0.baseAddress, $0.count) }
+      try require(written == ack.count, "Native media ended before its acknowledgment")
+      return (header, frame.subdata(in: (4 + length)..<frame.count), frame)
+    }
+    return nil
   }
   func keyframe(_ stream: String) async throws -> (Int, Data) {
     for _ in 0..<120 {
