@@ -1,0 +1,129 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { HomeUiBuildCache, HomeUiCacheError } from "./home-ui-cache.js";
+import type { UiBuildFile, UiBuildId, UiBuildManifest } from "./home-ui-contract.js";
+
+const directories: string[] = [];
+afterEach(async () => {
+  await Promise.all(directories.splice(0).map((d) => rm(d, { force: true, recursive: true })));
+});
+
+async function cacheDirectory(): Promise<string> {
+  const directory = await mkdtemp(path.join(tmpdir(), "opensteer-home-ui-cache-"));
+  directories.push(directory);
+  return directory;
+}
+
+const buildId = (n: number) =>
+  `uib_00000000-0000-4000-8000-${String(n).padStart(12, "0")}` as UiBuildId;
+
+function build(n: number, contents: Record<string, string>) {
+  const files: UiBuildFile[] = Object.entries(contents).map(([filePath, text]) => ({
+    path: filePath,
+    sha256: createHash("sha256").update(text).digest("hex"),
+    sizeBytes: Buffer.byteLength(text),
+    contentType: "application/octet-stream",
+  }));
+  const manifest: UiBuildManifest = { buildId: buildId(n), platform: "web", files };
+  const fetch = vi.fn(async (file: UiBuildFile) => new TextEncoder().encode(contents[file.path]!));
+  return { manifest, fetch };
+}
+
+const signal = () => new AbortController().signal;
+
+describe("Home UI build cache", () => {
+  it("stores verified files by sha256 and serves them by path", async () => {
+    const cache = new HomeUiBuildCache({ directory: await cacheDirectory() });
+    const { manifest, fetch } = build(1, {
+      "index.html": "<div id=home></div>",
+      "assets/app.js": "export {};",
+      "assets/data.bin": "bytes",
+    });
+    const stored = await cache.store(manifest, fetch, { signal: signal() });
+    expect(fetch).toHaveBeenCalledTimes(3);
+    const script = stored.file("assets/app.js")!;
+    expect(script.contentType).toBe("text/javascript; charset=utf-8");
+    expect(path.basename(script.filePath)).toBe(manifest.files[1]!.sha256);
+    // A type this app has no rule for is the Home's.
+    expect(stored.file("assets/data.bin")!.contentType).toBe("application/octet-stream");
+    expect(stored.file("missing.js")).toBeNull();
+    expect((await cache.load(buildId(1)))?.buildId).toBe(buildId(1));
+  });
+
+  it("reuses a file another build already brought, fetching only what is new", async () => {
+    const cache = new HomeUiBuildCache({ directory: await cacheDirectory() });
+    const first = build(1, { "index.html": "one", "assets/vendor.js": "shared" });
+    await cache.store(first.manifest, first.fetch, { signal: signal() });
+    const second = build(2, { "index.html": "two", "assets/vendor.js": "shared" });
+    await cache.store(second.manifest, second.fetch, { signal: signal() });
+    expect(second.fetch.mock.calls.map(([file]) => file.path)).toEqual(["index.html"]);
+    // A file named twice in one build with the same contents is fetched once.
+    const third = build(3, { "index.html": "x", "copy.html": "x" });
+    await cache.store(third.manifest, third.fetch, { signal: signal() });
+    expect(third.fetch).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a file that does not match its manifest, and keeps nothing of that build", async () => {
+    const cache = new HomeUiBuildCache({ directory: await cacheDirectory() });
+    const { manifest } = build(1, { "index.html": "good", "assets/app.js": "good js" });
+    const tampered = vi.fn(async (file: UiBuildFile) =>
+      new TextEncoder().encode(file.path === "assets/app.js" ? "evil js" : "good"),
+    );
+    await expect(cache.store(manifest, tampered, { signal: signal() })).rejects.toBeInstanceOf(
+      HomeUiCacheError,
+    );
+    expect(await cache.load(buildId(1))).toBeNull();
+    const short = vi.fn(async () => new TextEncoder().encode("go"));
+    await expect(cache.store(manifest, short, { signal: signal() })).rejects.toThrow(
+      /does not match/u,
+    );
+    expect(await cache.load(buildId(1))).toBeNull();
+  });
+
+  it("refuses a build larger than it keeps before fetching anything", async () => {
+    const cache = new HomeUiBuildCache({ directory: await cacheDirectory(), maximumBuildBytes: 4 });
+    const { manifest, fetch } = build(1, { "index.html": "too large" });
+    await expect(cache.store(manifest, fetch, { signal: signal() })).rejects.toBeInstanceOf(
+      HomeUiCacheError,
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the three most recently used builds and the pinned one, and their files only", async () => {
+    const directory = await cacheDirectory();
+    let now = 0;
+    const cache = new HomeUiBuildCache({ directory, now: () => ++now });
+    for (const n of [1, 2, 3]) {
+      const next = build(n, { "index.html": `build ${n}`, "assets/vendor.js": "shared" });
+      await cache.store(next.manifest, next.fetch, { signal: signal() });
+    }
+    // Using build 1 again makes build 2 the oldest.
+    expect(await cache.load(buildId(1))).not.toBeNull();
+    const fourth = build(4, { "index.html": "build 4", "assets/vendor.js": "shared" });
+    await cache.store(fourth.manifest, fourth.fetch, { signal: signal() });
+    expect(await cache.load(buildId(2))).toBeNull();
+    for (const n of [1, 3, 4]) expect(await cache.load(buildId(n)), String(n)).not.toBeNull();
+    // Blobs: 3 index files and the shared vendor file.
+    expect(await readdir(path.join(directory, "blobs"))).toHaveLength(4);
+
+    const fifth = build(5, { "index.html": "build 5" });
+    await cache.store(fifth.manifest, fifth.fetch, { signal: signal(), pinned: [buildId(3)] });
+    for (const n of [3, 4, 5]) expect(await cache.load(buildId(n)), String(n)).not.toBeNull();
+  });
+
+  it("does not read a build whose files are gone, and drops a stray record", async () => {
+    const directory = await cacheDirectory();
+    const cache = new HomeUiBuildCache({ directory });
+    const first = build(1, { "index.html": "one" });
+    await cache.store(first.manifest, first.fetch, { signal: signal() });
+    await rm(path.join(directory, "blobs", first.manifest.files[0]!.sha256));
+    expect(await cache.load(buildId(1))).toBeNull();
+    await writeFile(path.join(directory, "builds", "not-a-build.json"), "{}");
+    const second = build(2, { "index.html": "two" });
+    await cache.store(second.manifest, second.fetch, { signal: signal() });
+    expect(await readdir(path.join(directory, "builds"))).not.toContain("not-a-build.json");
+  });
+});
