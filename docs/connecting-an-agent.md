@@ -1,0 +1,46 @@
+# Connecting an agent
+
+An agent reaches a person's Opensteer Home over MCP (Streamable HTTP) at:
+
+```text
+<home-origin>/mcp
+```
+
+`<home-origin>` is `http://127.0.0.1:<port>` for a Home on the person's Mac, or the `https://`
+origin of a remote Home or an Opensteer Cloud Computer.
+
+## Sign in with OAuth
+
+A Home follows the MCP authorization flow, so an MCP SDK's OAuth client does this for you:
+
+1. An unauthenticated `POST <home-origin>/mcp` answers `401` with a `WWW-Authenticate` header that
+   names `<home-origin>/.well-known/oauth-protected-resource/mcp`.
+2. That metadata names the authorization server, `<home-origin>/oauth/mcp`, with `/register`,
+   `/authorize` and `/token`.
+3. Register a public client (no secret) with `client_name` and `redirect_uris`. A redirect is
+   `https://` or loopback `http://`.
+4. Authorize with PKCE (`S256`). The person approves in Opensteer, where they choose what the agent
+   may use and how often it must ask.
+5. Exchange the code at `/token`. Send the access token as `Authorization: Bearer ost_mcp_...` on
+   every request to `<home-origin>/mcp`.
+
+Scopes are `opensteer` and `offline_access`; every connection gets both.
+
+## Tokens
+
+- An access token lasts one hour. Refresh at `/token` with `grant_type=refresh_token`.
+- Each refresh returns a new refresh token, and the old one stops working. If the answer was lost,
+  the same refresh token returns the same pair for 30 seconds. Any other reuse disconnects the
+  agent, so store only the latest refresh token and keep it secret.
+- A connection ends after 90 days unused, or when the person disconnects it.
+
+## Without OAuth
+
+For a client that cannot do OAuth, the person creates an access token in **Settings → Connected
+agents** and gives it to the client. It is sent the same way and ends the same way.
+
+## After connecting
+
+The Home's `initialize` answer carries instructions written for this connection; pass them to your
+model. The tools describe themselves, and `discover` lists what the person shared. Anything the
+person did not share reads as not found.

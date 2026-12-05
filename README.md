@@ -25,7 +25,7 @@ or phone.
 - **Connected agents.** Connect Claude, ChatGPT, Cursor, or any MCP client that supports OAuth
   sign-in to use your browser profiles, shared Chrome tabs, Mac apps, phones, plugins and tasks.
   A Home serves MCP over Streamable HTTP at `<home-origin>/mcp`; clients discover sign-in from
-  there.
+  there. See [Connecting an agent](docs/connecting-an-agent.md).
 - **Coding agents.** Claude Code, Codex, Cursor, Grok, OpenCode, Pi, Antigravity and Muse Code,
   signed in with the subscriptions you already have, plus models on your own hardware. See
   [AI engines](docs/ai-engines.md).
