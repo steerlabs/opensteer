@@ -56,8 +56,8 @@ export async function engineDemand(databaseUrl: string): Promise<EngineDemand> {
   });
 }
 
-const registryPresent =
-  "SELECT to_regclass('public.plugin_registry_plugins') IS NOT NULL AS present";
+/** The Host registry, read beside each engine table check in the same round trip. */
+const registryPresent = "to_regclass('public.plugin_registry_plugins') IS NOT NULL AS registry";
 
 const inventoryTables = {
   apps: "plugin_engine.plugin_engine_apps",
@@ -72,16 +72,12 @@ export function engineInventoryEmpty(
 ): Promise<boolean> {
   const table = inventoryTables[kind];
   return readEngineState(databaseUrl, async (client) => {
-    const relation = await client.query<{ present: boolean }>(
-      "SELECT to_regclass($1) IS NOT NULL AS present",
+    const relation = await client.query<{ present: boolean; registry: boolean }>(
+      `SELECT to_regclass($1) IS NOT NULL AS present, ${registryPresent}`,
       [table],
     );
     if (relation.rows[0]?.present === false) return true;
-    if (
-      kind === "apps" &&
-      owner === pluginOwnerId &&
-      (await client.query<{ present: boolean }>(registryPresent)).rows[0]?.present
-    ) {
+    if (kind === "apps" && owner === pluginOwnerId && relation.rows[0]?.registry) {
       const { rows } = await client.query<{ empty: boolean }>(
         `select not exists (select 1 from public.plugin_registry_ids mapping
           join public.plugin_registry_plugins plugin on plugin.id = mapping.plugin_id
@@ -115,9 +111,12 @@ export async function engineActiveVersions(
   databaseUrl: string,
 ): Promise<ReadonlyMap<string, string>> {
   return readEngineState(databaseUrl, async (client) => {
-    if (!(await client.query<{ present: boolean }>(present)).rows[0]?.present) return new Map();
+    const schema = (
+      await client.query<{ present: boolean; registry: boolean }>(`${present}, ${registryPresent}`)
+    ).rows[0];
+    if (!schema?.present) return new Map();
     // The embedded engine also has isolated fixtures without a Host schema.
-    const registered = (await client.query<{ present: boolean }>(registryPresent)).rows[0]?.present;
+    const registered = schema.registry;
     const rows = await client.query<{ id: string; active_deployment: string | null }>(
       registered
         ? `select plugin.id, version.sandbox->>'deploymentId' as active_deployment

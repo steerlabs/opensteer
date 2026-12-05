@@ -558,25 +558,32 @@ export async function startEngine(
         yield* Deferred.succeed(ready, engine);
         phase("recovery");
         yield* engine[RepositoryHost].recover;
-        // Reconcile existing retained source metadata without loading plugin code.
-        yield* Effect.forEach(
-          yield* unknownEnginePageDeclarations(sql),
-          ({ id, deployment }) =>
-            engine.apps
-              .source({ app: AppId.make(id), owner, version: VersionId.make(deployment) })
-              .pipe(
-                Effect.matchEffect({
-                  onFailure: () => Effect.void,
-                  onSuccess: ({ files }) =>
-                    recordEnginePageDeclaration(
-                      sql,
-                      id,
-                      deployment,
-                      files.some((file) => file.path === "ui/index.html"),
+        // Reconcile retained source metadata of migrated versions without loading plugin code.
+        // Until a version is known, its page reads fall back to the engine's own detail.
+        yield* Effect.forkScoped(
+          unknownEnginePageDeclarations(sql).pipe(
+            Effect.flatMap((pending) =>
+              Effect.forEach(
+                pending,
+                ({ id, deployment }) =>
+                  engine.apps
+                    .source({ app: AppId.make(id), owner, version: VersionId.make(deployment) })
+                    .pipe(
+                      Effect.flatMap(({ files }) =>
+                        recordEnginePageDeclaration(
+                          sql,
+                          id,
+                          deployment,
+                          files.some((file) => file.path === "ui/index.html"),
+                        ),
+                      ),
+                      Effect.ignore,
                     ),
-                }),
+                { discard: true, concurrency: 4 },
               ),
-          { discard: true },
+            ),
+            Effect.ignore,
+          ),
         );
         yield* Effect.forkScoped(
           engine[RepositoryHost].recover.pipe(
