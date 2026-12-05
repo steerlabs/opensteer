@@ -1051,7 +1051,7 @@ it("takes over a Mac window using the drawn media generation and dimensions", as
       hasPicture: false,
     }),
   );
-  expect(container.textContent).toContain("This window is asleep.");
+  expect(container.textContent).toContain("Not live right now.");
   expect(container.textContent).not.toContain("Retry");
 });
 

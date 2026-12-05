@@ -397,11 +397,7 @@ function PlaceFinder({
       machine: tab?.computer.name ?? place.title,
       phone: place.kind === "phone",
     };
-    const words = view.asleep
-      ? "Not live right now"
-      : drawing
-        ? displayPictureWords(status, names)
-        : null;
+    const words = view.asleep || drawing ? displayPictureWords(status, names) : null;
     // The words stay whatever the conversation counts: a withheld picture says why it is gone.
     return (
       <span className="viewfinder__native">

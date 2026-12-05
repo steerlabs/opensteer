@@ -6662,7 +6662,7 @@ describe("the Run's page above the conversation", () => {
           hasPicture: false,
         }),
       );
-      expect(original!.textContent).toContain(`This ${kind} is asleep.`);
+      expect(original!.textContent).toContain("Not live right now.");
       expect(original!.querySelector('[data-testid="run-page-stale"]')).not.toBeNull();
 
       if (kind === "window") {

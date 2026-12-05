@@ -533,9 +533,8 @@ export function ComputerDisplay({
     if (source.kind === "owner-view") recovered?.(source);
     onPageSize?.({ width: windowPicture.width, height: windowPicture.height });
   }, [active, foreground, onPageSize, phone, recovered, source, windowPicture]);
-  const mediaWords = mediaView.asleep
-    ? "This window is asleep."
-    : mediaStatus.reason === "update-required"
+  const mediaWords =
+    mediaStatus.reason === "update-required"
       ? "Update Opensteer to view this window."
       : displayPictureWords(mediaStatus, {
           target: label,

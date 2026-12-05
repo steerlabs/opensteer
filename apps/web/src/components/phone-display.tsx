@@ -413,7 +413,6 @@ export function useComputerDisplay({
   }, [enabled, awaiting]);
   // A Mac window's Watch or tab whose window is not its session's current one now, or not yet,
   // sleeps on the media plane: it waits for the window, never an error.
-  const waitingForWindow = macWindow && windowPicture.status?.state === "asleep";
   const shown = media.stale && startingSlow ? null : media.shown;
   // A Mac window's input names the picture drawn, only while the Home's control is live at
   // that very generation: never a picture the window has moved on from, nor one it has not reached.
@@ -436,11 +435,9 @@ export function useComputerDisplay({
       shown !== null && display.connection !== "closed" && status.reason === "display-failed"
         ? null
         : status.reason,
-    startingWords: waitingForWindow
-      ? "Waiting for the window…"
-      : startingSlow
-        ? "macOS is taking longer to start sharing this window."
-        : "Starting window sharing…",
+    startingWords: startingSlow
+      ? "macOS is taking longer to start sharing this window."
+      : "Starting window sharing…",
     picture: shown,
     snapshot: display,
     generation: streamGeneration,

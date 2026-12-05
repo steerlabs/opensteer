@@ -1059,10 +1059,10 @@ describe("Mac owner viewer", () => {
     expect(decoder.outputs).toEqual([]);
   });
 
-  it("says it is waiting for the window, with no Open again, while the window's picture sleeps", async () => {
+  it("says the window is not live, with no Open again, while the window's picture sleeps", async () => {
     await macOwner({ pictured: false });
     act(() => macPictures.state({ phase: "failed", stale: true, reason: "asleep" }));
-    expect(macStatus()).toEqual({ words: "Waiting for the window…", openAgain: false });
+    expect(macStatus()).toEqual({ words: "Not live right now.", openAgain: false });
     expect(document.body.textContent).not.toContain("has no open window");
     act(() => macPictures.draw(macPicture));
     await until(macShown);

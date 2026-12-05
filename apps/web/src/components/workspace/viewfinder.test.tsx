@@ -399,7 +399,7 @@ it("says a sleeping window or phone place is not live, over its still", async ()
   const node = await render(client);
   // Until phones come to the media plane, the Home answers a phone tab with asleep.
   await act(async () => pictures.state({ phase: "failed", stale: true, reason: "asleep" }));
-  expect(node.querySelector(".place-picture__words")?.textContent).toBe("Not live right now");
+  expect(node.querySelector(".place-picture__words")?.textContent).toBe("Not live right now.");
   expect(node.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,BBBB");
   expect(node.querySelector(".viewfinder--still")).not.toBeNull();
   expect(node.querySelector(".viewfinder__retry")).toBeNull();

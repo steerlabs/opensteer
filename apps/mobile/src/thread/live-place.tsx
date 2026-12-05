@@ -94,19 +94,16 @@ export function PlaceSurface({
     width,
   ]);
 
-  const words = view.asleep
-    ? place.kind === "phone"
-      ? "This phone is asleep."
-      : place.kind === "window"
-        ? "This window is asleep."
-        : "This tab is asleep."
-    : place.kind === "window" || place.kind === "phone"
+  const words =
+    place.kind === "window" || place.kind === "phone"
       ? displayPictureWords(status, {
           target: place.title,
           machine: tab?.computer.name ?? (place.kind === "phone" ? "Your phone" : "Your Mac"),
           phone: place.kind === "phone",
         })
-      : null;
+      : view.asleep
+        ? "This tab is asleep."
+        : null;
   useEffect(() => onWords(available ? words : null), [available, onWords, words]);
   if (!available) return null;
   return (

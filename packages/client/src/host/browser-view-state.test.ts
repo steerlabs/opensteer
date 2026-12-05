@@ -285,15 +285,18 @@ describe("displayPictureWords", () => {
     ).toBe("Pixel’s screen is off.");
   });
 
-  it("says nothing over a current, late or sleeping picture", () => {
+  it("says nothing over a current or late picture", () => {
     expect(displayPictureWords(null, names)).toBeNull();
     expect(displayPictureWords(live, names)).toBeNull();
     expect(displayPictureWords(joining, names)).toBeNull();
+  });
+
+  it("says a sleeping window or phone place is not live, on every platform alike", () => {
     expect(
       displayPictureWords(
         readMediaPicture({ phase: "failed", reason: "asleep", stale: true, hasPicture: true }),
         names,
       ),
-    ).toBeNull();
+    ).toBe("Not live right now.");
   });
 });

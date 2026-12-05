@@ -141,6 +141,8 @@ export function displayPictureWords(
       view.protectedReason === "locked-screen" ? "locked" : view.protectedReason,
       names,
     );
+  // A window or phone place with no live source now shows its still under these words.
+  if (view.asleep) return "Not live right now.";
   if (view.unplayable !== null) return computerReasonWords("decoder-unsupported", names);
   if (picture?.state === "failed" && picture.reason !== updateRequiredReason)
     return computerReasonWords(picture.reason ?? "failed", names);
