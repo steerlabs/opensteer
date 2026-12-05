@@ -132,6 +132,7 @@ export function createHostApiHandlers(
   | "connections.activity"
   | "threads.activity"
   | `team.${string}`
+  | "ui.get"
 > {
   const door: CommandDoor = {
     registry: createCommandRegistry({
@@ -230,6 +231,8 @@ export function createHostApiHandlers(
     | "connections.activity"
     | "threads.activity"
     | `team.${string}`
+    // The Home's UI builds are served by the custom UI workstream's handler.
+    | "ui.get"
   >;
 }
 

@@ -1,4 +1,5 @@
 import { PersonalInputQueueViewSchema } from "./personal-input-queue.js";
+import { UiGetResultSchema } from "./ui-builds.js";
 import {
   PersonalDetailSnapshotSchema,
   PersonalRequestSummarySchema,
@@ -2463,6 +2464,8 @@ const workspaceHostApi = defineRpc({
   "apps.surfaces.list": declaration("GET", z.strictObject({}), UiSurfacesListResultSchema),
   "apps.surface.bind": declaration("POST", UiSurfaceBindInputSchema, UiSurfacesListResultSchema),
   "apps.surface.reset": declaration("POST", UiSurfaceResetInputSchema, UiSurfacesListResultSchema),
+  /** The Home's own UI builds: the source they are built from and each platform's active build. */
+  "ui.get": declaration("GET", emptyInputSchema, UiGetResultSchema),
   "ui.theme.set": declaration(
     "POST",
     z.strictObject({
