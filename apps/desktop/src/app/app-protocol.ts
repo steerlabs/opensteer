@@ -6,6 +6,9 @@ import type { Protocol } from "electron";
 export const desktopAppScheme = "app";
 export const desktopAppOrigin = "app://opensteer";
 export const desktopAppEntryUrl = `${desktopAppOrigin}/`;
+/** The attached Home's own build of the UI, served from this app's cache of it. */
+export const desktopHomeUiOrigin = "app://home-ui";
+export const desktopHomeUiEntryUrl = `${desktopHomeUiOrigin}/`;
 export const internalEncoderScheme = "opensteer-internal";
 
 const maximumAssetBytes = 24 * 1_024 * 1_024;
@@ -81,6 +84,15 @@ type SlowDesktopAppRequest = (request: {
 export interface DesktopAppRoutes {
   readonly host?: (request: Request) => Promise<Response>;
   readonly media?: (request: Request) => Promise<Response>;
+  /** The Home UI build the window is served now, or null when it shows Opensteer's own. */
+  readonly homeUi?: () => DesktopHomeUiFiles | null;
+}
+
+/** One cached Home UI build's files, by their path in the build. */
+export interface DesktopHomeUiFiles {
+  file(
+    path: string,
+  ): { readonly filePath: string; readonly contentType: string; readonly sizeBytes: number } | null;
 }
 
 export function installDesktopAppProtocol(
@@ -111,13 +123,14 @@ export function createDesktopAppProtocolHandler(
     }
     if (
       url.protocol !== `${desktopAppScheme}:` ||
-      url.hostname !== "opensteer" ||
+      (url.hostname !== "opensteer" && url.hostname !== "home-ui") ||
       url.port ||
       url.username ||
       url.password
     ) {
       return response(404, "Not Found");
     }
+    // Both UIs reach the attached Home through the same routes.
     if (url.pathname === "/media" || url.pathname.startsWith("/media/"))
       return routes.media ? routes.media(request) : response(404, "Not Found");
     if (url.pathname === "/host" || url.pathname.startsWith("/host/"))
@@ -126,6 +139,30 @@ export function createDesktopAppProtocolHandler(
       return response(405, "Method Not Allowed");
     const requested = safeAssetPath(url.pathname);
     if (requested === null) return response(404, "Not Found");
+    if (url.hostname === "home-ui") {
+      const files = routes.homeUi?.() ?? null;
+      // No build to serve: the page opens in Opensteer's own UI, never blank.
+      if (!files)
+        return new Response(null, {
+          headers: {
+            ...securityHeaders("text/plain; charset=utf-8"),
+            location: `${desktopAppOrigin}${url.pathname}${url.search}`,
+          },
+          status: 307,
+        });
+      const file =
+        files.file(requested) ?? (path.extname(requested) ? null : files.file("index.html"));
+      if (!file || file.sizeBytes > maximumAssetBytes) return response(404, "Not Found");
+      try {
+        const body = request.method === "HEAD" ? null : await readFile(file.filePath);
+        return new Response(body, {
+          headers: securityHeaders(file.contentType, true),
+          status: 200,
+        });
+      } catch {
+        return response(404, "Not Found");
+      }
+    }
     try {
       const candidate = path.join(root, requested);
       const realRoot = await verifiedRoot;
@@ -195,15 +232,15 @@ function response(status: number, body: string): Response {
   return new Response(body, { headers: securityHeaders("text/plain; charset=utf-8"), status });
 }
 
-function securityHeaders(contentType: string): HeadersInit {
+/** The Home's own UI gets the same headers, without USB: phone setup is Opensteer's own UI's. */
+function securityHeaders(contentType: string, homeUi = false): HeadersInit {
   return {
     "cache-control": "no-store",
     "content-security-policy": contentSecurityPolicy,
     "cross-origin-opener-policy": "same-origin",
     "cross-origin-resource-policy": "same-origin",
     // Voice and phone setup are restricted to the app’s own origin.
-    "permissions-policy":
-      "camera=(), microphone=(self), geolocation=(), display-capture=(), usb=(self), serial=(), hid=(), bluetooth=(), payment=(), publickey-credentials-create=(), publickey-credentials-get=()",
+    "permissions-policy": `camera=(), microphone=(self), geolocation=(), display-capture=(), usb=${homeUi ? "()" : "(self)"}, serial=(), hid=(), bluetooth=(), payment=(), publickey-credentials-create=(), publickey-credentials-get=()`,
     "referrer-policy": "no-referrer",
     "x-content-type-options": "nosniff",
     "content-type": contentType,
@@ -211,6 +248,11 @@ function securityHeaders(contentType: string): HeadersInit {
 }
 
 function contentTypeFor(filePath: string): string {
+  return knownContentType(filePath) ?? "application/octet-stream";
+}
+
+/** The content type this app serves a file of this name as; null for one it has no rule for. */
+export function knownContentType(filePath: string): string | null {
   switch (path.extname(filePath).toLowerCase()) {
     case ".css":
       return "text/css; charset=utf-8";
@@ -228,6 +270,6 @@ function contentTypeFor(filePath: string): string {
     case ".woff2":
       return "font/woff2";
     default:
-      return "application/octet-stream";
+      return null;
   }
 }

@@ -14,6 +14,7 @@ import { describe, expect, it, vi, type Mock } from "vitest";
 import type { DesktopHostTransport } from "../connections/host-transport.js";
 import { AdHocSignedHelperError } from "../signed-helpers/signed-helper.js";
 import { desktopBridgeChannels } from "./desktop-bridge-channels.js";
+import { desktopBridgeChannelTiers } from "./desktop-bridge-tiers.js";
 import { registerDesktopBridge } from "./registration.js";
 import { DesktopWebLinks } from "../app/web-links.js";
 
@@ -986,3 +987,109 @@ function ipcEvent(url: string): IpcMainInvokeEvent {
     senderFrame: mainFrame,
   } as unknown as IpcMainInvokeEvent;
 }
+
+describe("the Home's own UI", () => {
+  const envelope = { bridgeToken: "b".repeat(43) };
+  const settle = async (call: () => unknown): Promise<unknown> => {
+    try {
+      return await call();
+    } catch (error) {
+      return error;
+    }
+  };
+
+  it("refuses every system method before its handler runs, and admits home methods", async () => {
+    const access = { ...accessOperationMocks(), snapshot, subscribe: vi.fn(() => () => undefined) };
+    const handlers = registerWith(passwordsPort(), {}, undefined, { access });
+    const home = ipcEvent("app://home-ui/workspaces/one");
+    try {
+      const system = (
+        Object.keys(desktopBridgeChannels) as (keyof typeof desktopBridgeChannels)[]
+      ).filter((name) => desktopBridgeChannelTiers[name] === "system");
+      let refused = 0;
+      for (const name of system) {
+        const outcome = await settle(() =>
+          handlers.invoke(desktopBridgeChannels[name], home, envelope),
+        );
+        // Push channels have no handler; every invokable one refuses with the code.
+        if (outcome instanceof Error && outcome.message.startsWith("No handler")) continue;
+        expect(outcome, name).toBeInstanceOf(Error);
+        expect((outcome as Error).message, name).toContain("system-ui-required");
+        refused++;
+      }
+      expect(refused).toBeGreaterThan(40);
+      for (const operation of Object.values(accessOperationMocks()))
+        expect(operation).not.toHaveBeenCalled();
+      expect(access.signIn).not.toHaveBeenCalled();
+      expect(access.select).not.toHaveBeenCalled();
+
+      expect(
+        await handlers.invoke(desktopBridgeChannels.getDeploymentAccessSnapshot, home, envelope),
+      ).toMatchObject({ revision: 1 });
+      // Opensteer's own UI keeps every method.
+      await handlers.invoke(desktopBridgeChannels.signIn, ipcEvent("app://opensteer/"), envelope);
+      expect(access.signIn).toHaveBeenCalledOnce();
+    } finally {
+      handlers.unregister();
+    }
+  });
+
+  it("still needs the capability, the main frame and an app origin", async () => {
+    const handlers = registerWith(passwordsPort());
+    try {
+      for (const [event, input] of [
+        [ipcEvent("app://home-ui/"), { bridgeToken: "x".repeat(43) }],
+        [ipcEvent("app://home-ui.evil/"), envelope],
+        [ipcEvent("https://home-ui/"), envelope],
+        [ipcEvent("app://home-ui:1/"), envelope],
+      ] as const)
+        expect(
+          await settle(() =>
+            handlers.invoke(desktopBridgeChannels.getDeploymentAccessSnapshot, event, input),
+          ),
+        ).toBeInstanceOf(Error);
+      const framed = ipcEvent("app://home-ui/");
+      Object.assign(framed, { senderFrame: { url: "app://home-ui/" } });
+      expect(
+        await settle(() =>
+          handlers.invoke(desktopBridgeChannels.getDeploymentAccessSnapshot, framed, envelope),
+        ),
+      ).toBeInstanceOf(Error);
+    } finally {
+      handlers.unregister();
+    }
+  });
+
+  it("opens Opensteer's own UI at a same-origin path only", async () => {
+    const openStandardUi = vi.fn(async () => undefined);
+    const handlers = registerWith(passwordsPort(), {}, undefined, { openStandardUi });
+    const home = ipcEvent("app://home-ui/settings");
+    try {
+      await handlers.invoke(desktopBridgeChannels.openStandardUi, home, {
+        ...envelope,
+        input: { path: "/settings/passwords?from=home#top" },
+      });
+      await handlers.invoke(desktopBridgeChannels.openStandardUi, home, {
+        ...envelope,
+        input: {},
+      });
+      expect(openStandardUi.mock.calls).toEqual([
+        ["/settings/passwords?from=home#top"],
+        [undefined],
+      ]);
+      for (const path of ["//evil.test/x", "https://evil.test/", "/\\evil", "settings", "/a b"])
+        expect(
+          await settle(() =>
+            handlers.invoke(desktopBridgeChannels.openStandardUi, home, {
+              ...envelope,
+              input: { path },
+            }),
+          ),
+          path,
+        ).toBeInstanceOf(Error);
+      expect(openStandardUi).toHaveBeenCalledTimes(2);
+    } finally {
+      handlers.unregister();
+    }
+  });
+});

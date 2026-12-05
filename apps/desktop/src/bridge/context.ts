@@ -29,6 +29,8 @@ import type { LocalRunnerService } from "../supervisor/local-runner-service.js";
 import type { ComputerUsePermissions } from "@opensteer/protocol";
 import type { ComputerUseRunnerTargetResult } from "../supervisor/local-runner-authority.js";
 
+import { DesktopSystemUiRequiredError } from "./desktop-bridge-tiers.js";
+
 export interface BridgeEnvelope {
   readonly bridgeToken: string;
   readonly input?: unknown;
@@ -76,6 +78,8 @@ export interface DesktopBridgeOptions {
     readonly dismiss: (requestId?: import("@opensteer/core").RequestId) => void;
   };
   readonly relaunchApp?: () => void;
+  /** Shows Opensteer's own UI in the window at `path`, in place of the Home's own UI. */
+  readonly openStandardUi?: (path: string | undefined) => void | Promise<void>;
   readonly log?: (
     event: string,
     fields: Readonly<Record<string, string | number | boolean>>,
@@ -262,6 +266,11 @@ export interface DesktopBridgeContext {
    * renderers a window's change is pushed to, and each only its own.
    */
   readonly trackedHostSenders: Set<number>;
+  /**
+   * Calls on a home-tier channel, marked by the registration before their
+   * handler runs: the only calls the Home's own UI may make.
+   */
+  readonly homeTierCalls: WeakSet<IpcMainInvokeEvent>;
 }
 
 export type DesktopBridgeHandler = (
@@ -289,12 +298,25 @@ export function assertAuthorizedRenderer(
   }
   if (
     senderUrl.protocol !== "app:" ||
-    senderUrl.hostname !== "opensteer" ||
+    (senderUrl.hostname !== "opensteer" && senderUrl.hostname !== "home-ui") ||
     senderUrl.port ||
     senderUrl.username ||
     senderUrl.password
   ) {
     throw new Error("Desktop bridge sender is not the bundled Opensteer application.");
+  }
+  // The Home's own UI holds the Home's authority and no more.
+  if (senderUrl.hostname === "home-ui" && !context.homeTierCalls.has(event))
+    throw new DesktopSystemUiRequiredError();
+}
+
+/** The call came from a frame of the Home's own UI (`app://home-ui`). */
+export function senderIsHomeUi(event: Pick<IpcMainInvokeEvent, "senderFrame">): boolean {
+  try {
+    const url = new URL(event.senderFrame?.url ?? "");
+    return url.protocol === "app:" && url.hostname === "home-ui";
+  } catch {
+    return false;
   }
 }
 

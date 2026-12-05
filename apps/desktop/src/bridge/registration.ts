@@ -20,7 +20,7 @@ import { updatesHandlers } from "./methods/updates.js";
 import { browserPresentationHandlers } from "./methods/browser-presentation.js";
 import { z } from "zod";
 import { isRealtimeFrameMetadata } from "@opensteer/protocol";
-import { assertAuthorizedRenderer, trackRenderer } from "./context.js";
+import { assertAuthorizedRenderer, senderIsHomeUi, trackRenderer } from "./context.js";
 import type { WebContents } from "electron";
 import {
   DesktopDeviceAskDismissInputSchema,
@@ -38,6 +38,18 @@ import {
   DesktopPasswordsStatusSchema,
 } from "@opensteer/protocol/desktop";
 import { desktopBridgeChannels } from "./desktop-bridge-channels.js";
+import { DesktopSystemUiRequiredError, desktopBridgeTier } from "./desktop-bridge-tiers.js";
+import { DesktopOpenStandardUiInputSchema, isDesktopUiOrigin } from "@opensteer/protocol/desktop";
+
+/** Node reads `app:` as a non-special scheme, whose `origin` is "null". */
+function originOf(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return null;
+  }
+}
 import type { DesktopBridgeContext, DesktopBridgeOptions } from "./context.js";
 import {
   handleAgentPhoneAdbOpen,
@@ -159,11 +171,12 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     options,
     passwordsSenders: new Set(),
     trackedHostSenders: new Set(),
+    homeTierCalls: new WeakSet(),
   };
   const unsubscribeDownloads = options.downloads.subscribe((snapshot) => {
     const parsed = DesktopDownloadsSnapshotSchema.parse(snapshot);
     for (const sender of context.downloadsSenders) {
-      if (!sender.isDestroyed() && sender.mainFrame.url.startsWith("app://opensteer/")) {
+      if (!sender.isDestroyed() && isDesktopUiOrigin(originOf(sender.mainFrame.url))) {
         sender.send(desktopBridgeChannels.downloadsChanged, parsed);
       }
     }
@@ -179,7 +192,7 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   const unsubscribeTelemetry = options.telemetry?.subscribe((state) => {
     const parsed = DesktopTelemetryStateSchema.parse(state);
     for (const sender of context.telemetrySenders) {
-      if (!sender.isDestroyed() && sender.mainFrame.url.startsWith("app://opensteer/")) {
+      if (!sender.isDestroyed() && isDesktopUiOrigin(originOf(sender.mainFrame.url))) {
         sender.send(desktopBridgeChannels.telemetryChanged, parsed);
       }
     }
@@ -236,7 +249,22 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
       if (!sender.isDestroyed()) sender.send(desktopBridgeChannels.deviceAsksChanged, parsed);
     }
   });
-  const register = options.ipcMain.handle.bind(options.ipcMain);
+  // Every handler is registered here, behind its channel's tier: a call on a
+  // home channel is marked so `assertAuthorizedRenderer` admits the Home's own UI.
+  const register = (channel: string, handler: Parameters<typeof options.ipcMain.handle>[1]) => {
+    const home = desktopBridgeTier(channel) === "home";
+    options.ipcMain.handle(channel, (event, ...args) => {
+      if (home) context.homeTierCalls.add(event);
+      // Refused here, before any handler can turn the refusal into an answer of its own.
+      else if (senderIsHomeUi(event)) throw new DesktopSystemUiRequiredError();
+      return handler(event, ...args);
+    });
+  };
+  register(desktopBridgeChannels.openStandardUi, async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    const input = DesktopOpenStandardUiInputSchema.parse(envelope.input ?? {});
+    await options.openStandardUi?.(input.path);
+  });
   register(desktopBridgeChannels.dismissMcpAuthorization, (event, envelope) => {
     assertAuthorizedRenderer(context, event, envelope);
     if (!options.isWorkspaceContents?.(event.sender))

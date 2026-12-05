@@ -112,6 +112,36 @@ function updateItems(updates: {
   ];
 }
 
+/** The View menu's escape hatch: the Home's own UI or Opensteer's own, at any time. */
+export function showDesktopHomeUiMenu(
+  menu: Menu | null,
+  state: { readonly available: boolean; readonly standard: boolean },
+): void {
+  const item = menu?.getMenuItemById("standard-opensteer");
+  if (!item) return;
+  item.visible = state.available;
+  item.enabled = state.available;
+  item.checked = state.standard;
+}
+
+function homeUiItems(homeUi: {
+  readonly setStandard: (standard: boolean) => void;
+  readonly reload: () => void;
+}): MenuItemConstructorOptions[] {
+  return [
+    {
+      id: "standard-opensteer",
+      label: "Standard Opensteer",
+      type: "checkbox",
+      checked: false,
+      visible: false,
+      enabled: false,
+      click: (item) => homeUi.setStandard(item.checked),
+    },
+    { id: "reload-home-ui", label: "Reload Opensteer", click: () => homeUi.reload() },
+  ];
+}
+
 /**
  * Workspace tab accelerators reach the workspace even when a field or live
  * page has focus. Browser accelerators run after Chromium gives the focused
@@ -131,6 +161,11 @@ export function createDesktopApplicationMenu(options: {
   };
   readonly workspaceContents: (window: BaseWindow) => WebContents | null;
   readonly browserKey?: (key: DesktopForwardedKey) => void;
+  /** Switches the window between the Home's own UI and Opensteer's own. */
+  readonly homeUi?: {
+    readonly setStandard: (standard: boolean) => void;
+    readonly reload: () => void;
+  };
 }): Menu {
   const mac = process.platform === "darwin";
   const name = options.displayName ?? "Opensteer";
@@ -223,6 +258,7 @@ export function createDesktopApplicationMenu(options: {
       ],
     },
     { role: "editMenu" },
+    ...(options.homeUi ? [{ label: "View", submenu: homeUiItems(options.homeUi) }] : []),
     ...(browserKey
       ? [
           {

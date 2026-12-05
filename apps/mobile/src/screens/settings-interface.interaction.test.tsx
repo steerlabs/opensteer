@@ -13,7 +13,7 @@ import type { SettingsFormProps } from "./settings-form.types.js";
  * - Settings says a build is running that this phone cannot run, or will run when it never will.
  */
 
-vi.mock("react-native", () => ({ Linking: { openURL: vi.fn() } }));
+vi.mock("react-native", () => ({ Linking: { openURL: vi.fn() }, Platform: { OS: "ios" } }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("../theme.js", () => ({ color: new Proxy({}, { get: () => "#000000" }) }));
 vi.mock(
@@ -26,10 +26,10 @@ vi.mock(
 );
 
 const { GeneralSettingsForm } = await import("./settings-general-form.js");
-const { registerMobileInterfaceSource, useInterfaceSetting } =
-  await import("./settings-interface.js");
-type Source = import("./settings-interface.js").MobileInterfaceSource;
-type Build = import("./settings-interface.js").MobileInterfaceBuild;
+const { useInterfaceSetting } = await import("./settings-interface.js");
+const { registerMobileInterfaceSource } = await import("../platform/home-ui-interface.js");
+type Source = import("../platform/home-ui-interface.js").MobileInterfaceSource;
+type Build = import("../platform/home-ui-interface.js").MobileInterfaceBuild;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
@@ -42,7 +42,7 @@ const build: Build = {
   buildId: "uib_5b0d8a46-2f1e-4c3a-9d7b-0e6f4a2c1b39",
   createdAt: "2026-12-01T10:00:00.000Z",
   author: "Codex",
-  runtimeVersion: "runtime-a",
+  runtimeVersions: { ios: "runtime-a", android: "runtime-android" },
 };
 const runningBuild = {
   isEnabled: true,
@@ -154,7 +154,10 @@ describe("Settings → Interface", () => {
     for (const root of roots.splice(0)) act(() => root.unmount());
     document.body.replaceChildren();
 
-    await render(homeWith({ ...build, runtimeVersion: "runtime-b" }).client, runningStock);
+    await render(
+      homeWith({ ...build, runtimeVersions: { ios: "runtime-b", android: "runtime-a" } }).client,
+      runningStock,
+    );
     expect(text()).toContain("built for another version of this app");
     expect(button("Use standard interface")).not.toBeNull();
   });

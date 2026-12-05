@@ -1260,6 +1260,31 @@ function boundedUtf8String(minimumBytes: number, maximumBytes: number) {
  * in the address, so every request names the Deployment it was made for.
  */
 export const desktopHostRouteOrigin = "app://opensteer";
+/**
+ * Where the desktop serves the attached Home's own build of the UI. Its pages
+ * reach the Home through the same `/host/` and `/media/` routes, but the
+ * desktop bridge admits only the methods that stay within the Home's authority.
+ */
+export const desktopHomeUiOrigin = "app://home-ui";
+const desktopUiHosts: readonly string[] = ["opensteer", "home-ui"];
+/** The two origins a desktop window's UI runs at: the stock app and the Home's own UI. */
+export function isDesktopUiOrigin(value: unknown): value is string {
+  return value === desktopHostRouteOrigin || value === desktopHomeUiOrigin;
+}
+/** This page's own desktop UI origin, or the stock one where the page is not a desktop UI. */
+export function desktopPageOrigin(): string {
+  const origin = (globalThis as { readonly location?: { readonly origin?: unknown } }).location
+    ?.origin;
+  return isDesktopUiOrigin(origin) ? origin : desktopHostRouteOrigin;
+}
+/**
+ * Main refuses a bridge method outside the Home's authority to the Home's own
+ * UI with this code in the error's message; the stock UI can do it instead.
+ */
+export const desktopSystemUiRequiredCode = "system-ui-required";
+export function isDesktopSystemUiRequired(error: unknown): boolean {
+  return error instanceof Error && error.message.includes(desktopSystemUiRequiredCode);
+}
 const desktopHostRoutePrefix = "/host/";
 /** Main names a transport failure here because a protocol response cannot throw one. */
 export const desktopHostTransportErrorHeader = "x-opensteer-desktop-transport-error";
@@ -1286,13 +1311,20 @@ export function isDesktopHostUploadPath(pathname: string): boolean {
   return pathname === "/v1/rpc/attachment.upload";
 }
 
-export function desktopHostRouteUrl(deploymentId: DeploymentId, hostUrl: URL): string {
-  return `${desktopHostRouteOrigin}${desktopHostRoutePrefix}${deploymentId}${hostUrl.pathname}${hostUrl.search}`;
+export function desktopHostRouteUrl(
+  deploymentId: DeploymentId,
+  hostUrl: URL,
+  origin: string = desktopPageOrigin(),
+): string {
+  return `${origin}${desktopHostRoutePrefix}${deploymentId}${hostUrl.pathname}${hostUrl.search}`;
 }
 
 /** Main records a post-headers stream failure under the request's id for the renderer to recover. */
-export function desktopHostStreamErrorRouteUrl(requestId: string): string {
-  return `${desktopHostRouteOrigin}${desktopHostRoutePrefix}error/${requestId}`;
+export function desktopHostStreamErrorRouteUrl(
+  requestId: string,
+  origin: string = desktopPageOrigin(),
+): string {
+  return `${origin}${desktopHostRoutePrefix}error/${requestId}`;
 }
 
 export function parseDesktopHostStreamErrorRoute(value: string): string | null {
@@ -1304,7 +1336,7 @@ export function parseDesktopHostStreamErrorRoute(value: string): string | null {
   }
   if (
     url.protocol !== "app:" ||
-    url.host !== "opensteer" ||
+    !desktopUiHosts.includes(url.host) ||
     url.username ||
     url.password ||
     url.search ||
@@ -1329,7 +1361,7 @@ export function parseDesktopHostRoute(
   // Only Chromium knows `app` as a standard scheme; elsewhere its origin reads as opaque.
   if (
     url.protocol !== "app:" ||
-    url.host !== "opensteer" ||
+    !desktopUiHosts.includes(url.host) ||
     url.username ||
     url.password ||
     url.hash
@@ -2067,6 +2099,16 @@ export const DesktopDeviceAskDismissInputSchema = z.strictObject({
 });
 export type DesktopDeviceAskDismissInput = z.infer<typeof DesktopDeviceAskDismissInputSchema>;
 
+/** A path in Opensteer's own UI: same-origin, never another origin or scheme. */
+export const DesktopOpenStandardUiInputSchema = z.strictObject({
+  path: z
+    .string()
+    .max(2048)
+    .regex(/^\/(?![/\\])[^\s\\]*$/u)
+    .optional(),
+});
+export type DesktopOpenStandardUiInput = z.infer<typeof DesktopOpenStandardUiInputSchema>;
+
 export interface OpensteerDesktopBridge {
   readonly passkeys?: {
     available(): Promise<boolean>;
@@ -2088,6 +2130,11 @@ export interface OpensteerDesktopBridge {
     startFresh(): Promise<void>;
   };
   webLinkDelivery?(input: DesktopWebLinkDelivery): Promise<DesktopWebLink | null>;
+  /**
+   * Shows Opensteer's own UI in this window at `path` (default: where this page
+   * is), for what the Home's own UI may not do. Present only in the desktop app.
+   */
+  openStandardUi?(path?: string): Promise<void>;
   dismissMcpAuthorization?(requestId: string): Promise<void>;
   onMcpAuthorization?(listener: (target: AgentConnectionAuthorizationTarget) => void): () => void;
   /** The person's Cloud Computers, from the Account this app is signed in to. */

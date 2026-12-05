@@ -44,7 +44,7 @@ import { registerHomeUiHost } from "../platform/home-ui-updates.js";
 import {
   homeMobileInterfaceSource,
   registerMobileInterfaceSource,
-} from "../screens/settings-interface.js";
+} from "../platform/home-ui-interface.js";
 
 /**
  * What this app and one Host agree about, as a live probe of the route this

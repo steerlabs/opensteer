@@ -3,8 +3,8 @@
 Opensteer is a thin platform. The Home holds the person's things and decides authority in one
 place; everything else — Opensteer's own UI, apps, plugins, servers on a computer — is code that
 calls it. This document is the target of the overhaul that merges apps, local servers and plugins
-into one concept, and lets an agent replace Opensteer's UI on web, desktop and mobile. Read
-[architecture.md](architecture.md) first; every rule there still holds.
+into one concept, and lets an agent replace Opensteer's UI on web, desktop and mobile. Every
+invariant in [AGENTS.md](../AGENTS.md) still holds.
 
 ## Principles
 

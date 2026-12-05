@@ -1,61 +1,10 @@
-import { mutationIdempotencyKey, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
+import type { HostClient } from "@opensteer/client/host";
 import { useCallback, useEffect, useState } from "react";
 import { Platform } from "react-native";
 import type { ExpoUpdatesPort } from "../platform/home-ui-updates.js";
+import { mobileInterfaceSource, type MobileInterfaceBuild } from "../platform/home-ui-interface.js";
 import { notDone, settingsFooter, useScreenAction } from "../ui/client-feedback.js";
 import type { InterfaceSetting } from "./settings-form.types.js";
-
-/** The Home's active mobile build, as Settings shows it; null is the standard interface. */
-export interface MobileInterfaceBuild {
-  readonly buildId: string;
-  readonly createdAt: string;
-  readonly author: string | null;
-  /** The runtime version the build was made for on this phone's platform, if any. */
-  readonly runtimeVersion: string | null;
-}
-
-/**
- * The Home's mobile interface: `ui.get` and `ui.activate` through the command door. Registered
- * per attached client, like the other Home-specific ports; a Home without one shows no row.
- */
-export interface MobileInterfaceSource {
-  read(): Promise<MobileInterfaceBuild | null>;
-  /** `ui.activate { platform: "mobile", buildId: null }`. */
-  useStandard(): Promise<void>;
-}
-
-const sources = new WeakMap<object, MobileInterfaceSource>();
-
-export function registerMobileInterfaceSource(client: object, source: MobileInterfaceSource): void {
-  sources.set(client, source);
-}
-
-/** The attached Home's mobile interface, read with `ui.get` and changed with `ui.activate`. */
-export function homeMobileInterfaceSource(client: HostClient): MobileInterfaceSource {
-  return {
-    async read() {
-      const state = unwrapRpcResult(await client.rpc["ui.get"]({}));
-      const active = state.platforms.mobile.active;
-      // An incompatible build is never served: the phone runs the standard interface.
-      if (!active?.compatible) return null;
-      const platform = Platform.OS === "android" ? "android" : "ios";
-      return {
-        buildId: active.buildId,
-        createdAt: active.createdAt,
-        author: active.author.label ?? null,
-        runtimeVersion: active.runtimeVersions?.[platform] ?? null,
-      };
-    },
-    async useStandard() {
-      await client.dispatch({
-        type: "ui.activate",
-        idempotencyKey: mutationIdempotencyKey("ui-activate-mobile"),
-        platform: "mobile",
-        buildId: null,
-      });
-    },
-  };
-}
 
 type RunningUi = Pick<
   ExpoUpdatesPort,
@@ -66,6 +15,7 @@ type RunningUi = Pick<
 export function interfaceSettingModel(
   active: MobileInterfaceBuild | null,
   running: RunningUi,
+  platform: "ios" | "android",
 ): { readonly title: string; readonly detail: string; readonly custom: boolean } {
   const runningBuild =
     running.isEnabled && !running.isEmbeddedLaunch && !running.isEmergencyLaunch
@@ -86,7 +36,7 @@ export function interfaceSettingModel(
   const detail =
     runningBuild === active.buildId.replace(/^uib_/u, "").toLowerCase()
       ? made
-      : active.runtimeVersion === null || active.runtimeVersion !== running.runtimeVersion
+      : active.runtimeVersions[platform] !== running.runtimeVersion
         ? `${made} It was built for another version of this app, so this phone shows the standard interface.`
         : `${made} It opens the next time you open Opensteer.`;
   return { title: "Custom", detail, custom: true };
@@ -97,7 +47,7 @@ export function useInterfaceSetting(
   hostClient: HostClient | null,
   running: RunningUi,
 ): InterfaceSetting | null {
-  const source = hostClient === null ? undefined : sources.get(hostClient);
+  const source = hostClient === null ? undefined : mobileInterfaceSource(hostClient);
   // undefined while the first read is out; the section appears once the Home has answered.
   const [active, setActive] = useState<MobileInterfaceBuild | null | undefined>(undefined);
   const refresh = useCallback(async () => {
@@ -130,7 +80,11 @@ export function useInterfaceSetting(
       (await refresh()) === null ? { kind: "confirmed", value: undefined } : notDone("switched"),
   });
   if (!source || active === undefined) return null;
-  const model = interfaceSettingModel(active, running);
+  const model = interfaceSettingModel(
+    active,
+    running,
+    Platform.OS === "android" ? "android" : "ios",
+  );
   return {
     title: model.title,
     detail: model.detail,

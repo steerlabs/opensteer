@@ -196,6 +196,10 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
   readonly #quit: () => void;
   readonly #onCreated: (window: ElectronAppWindow) => void;
   readonly #log: DesktopWindowLog;
+  readonly #entry: {
+    readonly url: () => Promise<string>;
+    readonly failed: (url: string, error: unknown) => string;
+  } | null;
 
   constructor(
     config: DesktopConfiguration,
@@ -206,6 +210,14 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
       readonly onCreated?: (window: ElectronAppWindow) => void;
       readonly log?: DesktopWindowLog;
       readonly policy?: DesktopAppOriginPolicy;
+      /**
+       * Where a new window opens (default: Opensteer's own UI), and where it
+       * opens instead when that page could not load.
+       */
+      readonly entry?: {
+        readonly url: () => Promise<string>;
+        readonly failed: (url: string, error: unknown) => string;
+      };
     },
   ) {
     this.#config = config;
@@ -215,6 +227,7 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
     this.#quit = options.quit;
     this.#onCreated = options.onCreated ?? (() => undefined);
     this.#log = options.log ?? (() => undefined);
+    this.#entry = options.entry ?? null;
   }
 
   create(
@@ -271,7 +284,21 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
     // streams keep alerts arriving until the person reopens the window.
     window.once("closed", onClosed);
     if (options.show) window.show();
-    const loaded = window.webContents.loadURL(desktopAppEntryUrl).then(
+    const entry = this.#entry;
+    const open = async () => {
+      const url = entry ? await entry.url() : desktopAppEntryUrl;
+      // Closed while its entry was being read: nothing is left to load.
+      if (entry && window.isDestroyed()) return;
+      try {
+        await window.webContents.loadURL(url);
+      } catch (error) {
+        // The Home's own UI that cannot load gives way to Opensteer's own, never a blank window.
+        if (!entry || url === desktopAppEntryUrl || window.isDestroyed()) throw error;
+        this.#log("desktop.window.entry-failed", { url });
+        await window.webContents.loadURL(entry.failed(url, error));
+      }
+    };
+    const loaded = open().then(
       () => settle("finished"),
       (error: unknown) => {
         settle("failed");

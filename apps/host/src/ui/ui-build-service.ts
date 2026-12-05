@@ -433,7 +433,7 @@ export class UiBuildService {
       .select("buildId")
       .where("platform", "=", platform)
       .orderBy("buildId")
-      .forUpdate()
+      .forNoKeyUpdate()
       .execute();
   }
 
