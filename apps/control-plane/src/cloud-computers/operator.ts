@@ -24,6 +24,12 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
   lease-show | lease-release <holder>
   checkout-list | billing-reconcile | claim-retry <computer-id>
 
+Input files (keep mode 0600, delete temp files afterwards):
+  egress password-file: plain password text (trailing whitespace trimmed); url is https://host:port
+  backup-add JSON:      {"endpoint":"https://...","bucket":"...","prefix":"...","accessKeyId":"...","secretAccessKey":"...","region?":"us-east-1"}
+  backup-rotate JSON:   {"prefix":"...","accessKeyId":"...","secretAccessKey":"..."}
+  restore-backup JSON:  {"targetId":"<uuid>","password":"<new-restic-password>"}
+
 For replace, list snapshot IDs on the source VM with sudo opensteer-home snapshots.
 The Account does not list a Home's backup repository.`;
 

@@ -1190,8 +1190,7 @@ plan_inventory() {
   sync -- "$release_dir/images.ids"
 }
 
-# One release's images where Docker keeps them, in MiB, as measured (docs/cloud-computer-operations.md,
-# Disk); a Cloud Computer runs no browser images.
+# Measured image footprint in MiB (unpacked + compressed: ~4.6 GiB pooled, ~9.9 GiB with browser).
 release_image_mib() { if [[ -f "$home_dir/browser-pool" ]]; then echo 4600; else echo 9900; fi; }
 
 # room_for_release [images]: room for one more release before anything of it is fetched: its images
