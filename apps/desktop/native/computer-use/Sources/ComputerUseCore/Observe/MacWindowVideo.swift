@@ -338,15 +338,20 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
   private var encoder: VTCompressionSession?
   private var nextCheck: TimeInterval = 0
   private let topologyReadPending = Locked(false)
-  private let queueHealth = Locked(ProcessInfo.processInfo.systemUptime)
+  /// When the encoding queue last answered; checked on every lifecycle pass, protected or not.
+  private let queueHealth: Locked<TimeInterval>
+  private let uptime: @Sendable () -> TimeInterval
 
   init(
     id: String, binding: MacVideoBinding, operations: SerialTaskChain,
     authority: @escaping @Sendable () -> Bool,
     systemProtection: @escaping @Sendable () -> String? = { MacWindowVideoProducer.screenProtection() },
     makeEncoder: @escaping EncoderFactory = MacVideoEncoder.make,
+    uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
     onState: @escaping @Sendable (MacVideoState) -> Void
   ) {
+    self.uptime = uptime
+    queueHealth = Locked(uptime())
     self.operations = operations
     self.id = id
     self.binding = binding
@@ -763,21 +768,22 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
 
   /// Discovery is coalesced on the control plane, never on the sample/encoder/write queues.
   func checkLifecycle() {
-    let now = ProcessInfo.processInfo.systemUptime
+    let now = uptime()
     let changed = publication.withLock { $0.open && $0.bindingRevision != binding.window.lifecycleRevision }
     guard !ended, changed || binding.window.needsDiscovery || now >= nextCheck else { return }
     nextCheck = now + 0.5
-    if checkAvailability() {
-      if changed { retireGeometry() }
-    } else if binding.unavailable != "minimized" || !authority() || systemProtection() != nil {
-      return
-    }
+    // The encoding queue answers whatever the window shows: a protected spell is no silence.
     if now - queueHealth.current > 5 {
       fail("encoder-failed")
       return
     }
-    queue.async { [queueHealth] in
-      queueHealth.withLock { $0 = ProcessInfo.processInfo.systemUptime }
+    queue.async { [queueHealth, uptime] in
+      queueHealth.withLock { $0 = uptime() }
+    }
+    if checkAvailability() {
+      if changed { retireGeometry() }
+    } else if binding.unavailable != "minimized" || !authority() || systemProtection() != nil {
+      return
     }
     guard binding.unavailable == "minimized" || publication.withLock({ $0.open }) else { return }
     guard topologyReadPending.withLock({ pending in

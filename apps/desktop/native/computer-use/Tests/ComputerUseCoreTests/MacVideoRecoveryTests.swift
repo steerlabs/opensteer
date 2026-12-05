@@ -10,7 +10,8 @@ import XCTest
 final class MacVideoRecoveryTests: XCTestCase {
   @MainActor
   private func fixture(authority: @escaping @Sendable () -> Bool = { true },
-    protection: @escaping @Sendable () -> String? = { nil }) async
+    protection: @escaping @Sendable () -> String? = { nil },
+    uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) async
     -> (MacWindowVideoProducer, MacVideoBinding, Locked<[MacVideoState]>) {
     let binding = await Task { @WorkActor in
       MacVideoBinding(OwnerViewWindow.Binding(target: CaptureTarget(observationId: "fixture",
@@ -34,8 +35,49 @@ final class MacVideoRecoveryTests: XCTestCase {
             value: kCFBooleanTrue) == noErr else { return nil }
         return session
       },
+      uptime: uptime,
       onState: { state in states.withLock { $0.append(state) } })
     return (producer, binding, states)
+  }
+
+  /// Every block the encoding queue was given before now has run.
+  private func settle(_ producer: MacWindowVideoProducer) async {
+    await withCheckedContinuation { continuation in producer.queue.async { continuation.resume() } }
+  }
+
+  @MainActor
+  func testAProtectedSpellIsNoEncoderSilenceButAStuckQueueStillFails() async {
+    let clock = Locked<TimeInterval>(0)
+    let protection = Locked<String?>("locked-screen")
+    let (producer, _, states) = await fixture(
+      protection: { protection.current }, uptime: { clock.current })
+    defer { producer.stop() }
+    // Ten seconds locked: every lifecycle pass still hears from the encoding queue.
+    for second in 1...10 {
+      clock.withLock { $0 = TimeInterval(second) }
+      producer.checkLifecycle()
+      await settle(producer)
+    }
+    XCTAssertEqual(states.current.last?.state, "protected")
+    protection.withLock { $0 = nil }
+    clock.withLock { $0 = 11 }
+    producer.checkLifecycle()
+    await settle(producer)
+    XCTAssertFalse(producer.ended, "Unlocking after a long protected spell must not end the view")
+    XCTAssertTrue(states.current.allSatisfy { $0.state != "failed" })
+
+    // A queue that stops answering fails the view even while it is protected.
+    protection.withLock { $0 = "locked-screen" }
+    let release = DispatchSemaphore(value: 0)
+    producer.queue.async { release.wait() }
+    defer { release.signal() }
+    for second in 12...18 {
+      clock.withLock { $0 = TimeInterval(second) }
+      producer.checkLifecycle()
+    }
+    XCTAssertTrue(producer.ended)
+    XCTAssertEqual(states.current.last?.state, "failed")
+    XCTAssertEqual(states.current.last?.reason, "encoder-failed")
   }
 
   @MainActor
