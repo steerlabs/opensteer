@@ -1,5 +1,5 @@
 import { MediaHub } from "../media/media-hub.js";
-import { browserMediaRouter } from "../media/media-service.js";
+import { mediaRouter } from "../media/media-service.js";
 import sharp from "sharp";
 import { BrowserPoolGate } from "./browser-pool-gate.js";
 import type { BrowserPoolCoordinator } from "./browser-pool-coordinator.js";
@@ -5764,7 +5764,7 @@ function freshService(options: {
   readonly runtime: { readonly url: URL };
   readonly tabs?: TabStore;
 }): BrowserService {
-  const media: MediaHub = new MediaHub(browserMediaRouter((): BrowserService => service));
+  const media: MediaHub = new MediaHub(mediaRouter((): BrowserService => service));
   const service = new BrowserService({
     media,
     ...(options.requireAgentAccess ? { requireAgentAccess: options.requireAgentAccess } : {}),

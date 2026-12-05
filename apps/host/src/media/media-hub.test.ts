@@ -16,8 +16,15 @@ import {
   encodeRateRecord,
   type MediaCodecValue,
   type MediaRecord,
+  type MediaDisplaySource,
 } from "@opensteer/media";
-import { MediaHub, mediaCloseCodes, targetKeyOf } from "./media-hub.js";
+import {
+  MediaHub,
+  mediaCloseCodes,
+  targetKeyOf,
+  type MediaHubOptions,
+  type MediaSubscriptionAttachment,
+} from "./media-hub.js";
 import { registerMediaRoutes } from "./media-routes.js";
 
 const userA = "usr_00000000-0000-4000-8000-000000000001" as UserId;
@@ -147,7 +154,7 @@ function frame(
   );
 }
 
-function config(stream: number, epoch: number, geometryRevision = 1): Uint8Array {
+function config(stream: number, epoch: number, geometryRevision = 1, display = false): Uint8Array {
   return encodeControlRecord({
     type: MediaRecordType.CONFIG,
     stream,
@@ -160,6 +167,7 @@ function config(stream: number, epoch: number, geometryRevision = 1): Uint8Array
       captureHeight: 800,
       deviceScaleFactor: 1,
       geometryRevision,
+      ...(display ? { displayWindow: true as const } : {}),
     },
   });
 }
@@ -178,6 +186,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     warmLingerMs?: number;
     maxWarmPerProducer?: number;
     tabState?: "live" | "asleep" | "starting";
+    handlers?: Partial<MediaHubOptions>;
   }) {
     let nowMs = 1_000;
     const starts: Array<{
@@ -210,33 +219,44 @@ describe("MediaHub + registerMediaRoutes", () => {
           expiresAt: "2099-01-01T00:00:00.000Z",
           nonce: `nonce-0000000000000000-${ticket}`,
         }) as never,
-      authorizeViewer: async ({ sessionId, surfaceId }) => ({
-        allowed: true,
-        targetKey: targetKeyOf(sessionId, surfaceId),
-        producerId: "runner-1:browser",
-        state: tabState,
-        documentId: "doc-1",
-      }),
+      authorizeViewer: async ({ target }) =>
+        target.kind === "browser"
+          ? {
+              allowed: true,
+              targetKey: targetKeyOf(target.sessionId, target.surfaceId),
+              producerId: "runner-1:browser",
+              state: tabState,
+              documentId: "doc-1",
+            }
+          : { allowed: false, reason: "Display not found", code: mediaCloseCodes.accessEnded },
       startProducer: async (req) => {
+        if (req.target.kind !== "browser") throw new Error("Expected a browser target");
         starts.push({
           stream: req.stream,
-          sessionId: req.sessionId,
-          surfaceId: req.surfaceId,
+          sessionId: req.target.sessionId,
+          surfaceId: req.target.surfaceId,
           maxLongSide: req.maxLongSide,
           ...(req.minGeneration !== undefined ? { minGeneration: req.minGeneration } : {}),
         });
       },
       stopProducer: async (req) => {
-        stops.push({ stream: req.stream, sessionId: req.sessionId, surfaceId: req.surfaceId });
+        if (req.target.kind !== "browser") throw new Error("Expected a browser target");
+        stops.push({
+          stream: req.stream,
+          sessionId: req.target.sessionId,
+          surfaceId: req.target.surfaceId,
+        });
       },
       onPoster: (p) => {
+        if (p.target.kind !== "browser") throw new Error("Expected a browser target");
         posters.push({
-          sessionId: p.sessionId,
-          surfaceId: p.surfaceId,
+          sessionId: p.target.sessionId,
+          surfaceId: p.target.surfaceId,
           bytes: p.payload.byteLength,
         });
         posterDocuments.push(p.documentId);
       },
+      ...options?.handlers,
     });
 
     const producerCloses: Array<{ code: number; reason: string }> = [];
@@ -292,6 +312,214 @@ describe("MediaHub + registerMediaRoutes", () => {
       sent: (type: number, from = 0) => producerOutbound.slice(from).filter((r) => r.type === type),
     };
   }
+
+  async function nativeHarness(asleep = false) {
+    const aliases = new Map<string, MediaSubscriptionAttachment>();
+    const startProducer = vi.fn(async () => {});
+    const stopProducer = vi.fn(async () => {});
+    const onPoster = vi.fn();
+    const h = await createHarness({
+      warmLingerMs: 1,
+      maxWarmPerProducer: 0,
+      handlers: {
+        authorizeViewer: async ({ target }) => {
+          if (target.kind !== "display") throw new Error("Expected a display target");
+          const key = target.source.kind;
+          return {
+            allowed: true,
+            targetKey: asleep ? "asleep-tab" : "one-window",
+            producerId: asleep ? null : "runner-1:integrations",
+            state: asleep ? "asleep" : "starting",
+            ...(asleep ? { reason: "no-current-session" } : {}),
+            warmPolicy: "provider",
+            onAttached: (attachment) => aliases.set(key, attachment),
+            onDetached: () => aliases.delete(key),
+          };
+        },
+        startProducer,
+        stopProducer,
+        onPoster,
+      },
+    });
+    const outbound: MediaRecord[] = [];
+    const producer = h.hub.attachLocalProducer("runner-1:integrations", {
+      send: (record) => outbound.push(decodeMediaRecord(record)),
+      close: () => {},
+    });
+    const v = await h.viewer();
+    function request(requestId: string, source: MediaDisplaySource) {
+      v.ws.send(
+        encodeControlRecord({
+          type: MediaRecordType.SUBSCRIBE,
+          stream: 0,
+          body: {
+            requestId,
+            target: { kind: "display", source },
+            mode: "watch",
+            maxLongSide: 2048,
+            viewLongSide: 1280,
+          },
+        }),
+      );
+    }
+    return {
+      ...h,
+      v,
+      request,
+      aliases,
+      producer,
+      outbound,
+      startProducer,
+      stopProducer,
+      onPoster,
+      wake: () => {
+        asleep = false;
+        h.hub.reauthorizeDisplays();
+      },
+    };
+  }
+
+  it("uses one pacer for aliases and gives each alias its own OPEN and CLOSE", async () => {
+    const h = await nativeHarness();
+    h.request("watch", { kind: "task-session", sessionId: "session", appKey: "app" });
+    const first = await h.v.reader.nextRecord();
+    expect(first).toMatchObject({ type: MediaRecordType.OPEN, body: { requestId: "watch" } });
+    if (first.type !== MediaRecordType.OPEN) throw new Error("Expected OPEN");
+    const stream = first.stream;
+    await h.v.reader.nextRecord(); // starting
+    h.request("tab", { kind: "tab", tabId: "tab" });
+    expect(await h.v.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.OPEN,
+      stream,
+      body: { requestId: "tab" },
+    });
+    expect(h.startProducer).toHaveBeenCalledOnce();
+    h.producer.ingest(config(stream, 1, 1, true));
+    h.producer.ingest(frame(stream, 1, 1, { key: true }));
+    const initial: MediaRecord[] = [];
+    while (!initial.some((r) => r.type === MediaRecordType.FRAME))
+      initial.push(await h.v.reader.nextRecord());
+    h.aliases.get("task-session")!.close("window-not-current", mediaCloseCodes.tryAgain);
+    expect(await h.v.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.CLOSE,
+      stream,
+      body: { requestId: "watch", code: 1013, tryAgain: true },
+    });
+    expect(initial.filter((r) => r.type === MediaRecordType.CONFIG)).toHaveLength(1);
+    expect(h.outbound.filter((r) => r.type === MediaRecordType.ACK)).toHaveLength(1);
+    h.v.ws.send(encodeAckRecord(stream, 1, 1));
+    h.producer.ingest(frame(stream, 1, 2));
+    expect(sequenceOf(await h.v.reader.nextRecord())).toBe(2);
+    h.v.ws.send(
+      encodeControlRecord({
+        type: MediaRecordType.UNSUBSCRIBE,
+        stream,
+        body: { stream, requestId: "tab" },
+      }),
+    );
+    await vi.waitFor(() => expect(h.aliases.has("tab")).toBe(false));
+    expect(h.hub.streamCount).toBe(1);
+    expect(h.stopProducer).not.toHaveBeenCalled();
+  });
+
+  it("purges protected pictures and requires a newer config and keyframe after protection", async () => {
+    const h = await nativeHarness();
+    h.request("watch", { kind: "task-session", sessionId: "session", appKey: "app" });
+    const open = await h.v.reader.nextRecord();
+    if (open.type !== MediaRecordType.OPEN) throw new Error("Expected OPEN");
+    const { stream } = open;
+    await h.v.reader.nextRecord();
+    const poster = (epoch: number) =>
+      encodePosterRecord(
+        { mime: MediaPosterMime.JPEG, stream, epoch, width: 2, height: 2 },
+        new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+      );
+    h.producer.ingest(config(stream, 8, 8, true));
+    h.producer.ingest(frame(stream, 8, 1, { key: true }));
+    while ((await h.v.reader.nextRecord()).type !== MediaRecordType.FRAME) {}
+    h.producer.ingest(poster(8));
+    expect(h.onPoster).toHaveBeenCalledOnce();
+    h.producer.ingest(
+      encodeControlRecord({
+        type: MediaRecordType.STATE,
+        stream,
+        body: { state: "protected", epoch: 8, reason: "minimized" },
+      }),
+    );
+    expect(await h.v.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "protected", epoch: 8, reason: "minimized" },
+    });
+    h.advance(20_000);
+    h.producer.ingest(config(stream, 8, 8, true));
+    h.producer.ingest(poster(8));
+    h.producer.ingest(frame(stream, 8, 2, { key: true }));
+    h.producer.ingest(frame(stream, 9, 1, { key: true }));
+    h.producer.ingest(config(stream, 9, 9, true));
+    h.producer.ingest(frame(stream, 9, 2));
+    h.producer.ingest(poster(9));
+    h.producer.ingest(frame(stream, 9, 3, { key: true }));
+    expect(await h.v.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.STATE,
+      body: { state: "starting", epoch: 9 },
+    });
+    expect(await h.v.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.CONFIG,
+      body: { epoch: 9 },
+    });
+    expect(await h.v.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.STATE,
+      body: { state: "live", epoch: 9 },
+    });
+    expect(sequenceOf(await h.v.reader.nextRecord())).toBe(3);
+    expect(h.onPoster).toHaveBeenCalledOnce();
+    expect(h.hub.streamCount).toBe(1);
+  });
+
+  it("leaves native warm retention to the provider", async () => {
+    const h = await nativeHarness();
+    h.request("tab", { kind: "tab", tabId: "tab" });
+    const open = await h.v.reader.nextRecord();
+    if (open.type !== MediaRecordType.OPEN) throw new Error("Expected OPEN");
+    const { stream } = open;
+    await h.v.reader.nextRecord();
+    h.aliases.get("tab")!.close("view-hidden", mediaCloseCodes.ended);
+    expect(await h.v.reader.nextRecord()).toMatchObject({ type: MediaRecordType.CLOSE });
+    h.advance(20_000);
+    expect(h.hub.streamCount).toBe(1);
+    expect(h.stopProducer).not.toHaveBeenCalled();
+    h.hub.retireStream(stream, "warm-expired");
+    expect(h.hub.streamCount).toBe(0);
+    expect(h.stopProducer).toHaveBeenCalledOnce();
+  });
+
+  it("promotes a sleeping native alias by request ID without starting or owing a sleeping picture", async () => {
+    const h = await nativeHarness(true);
+    h.request("tab", { kind: "tab", tabId: "tab" });
+    const asleep = await h.v.reader.nextRecord();
+    expect(asleep).toMatchObject({ type: MediaRecordType.OPEN, body: { requestId: "tab" } });
+    expect(await h.v.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.STATE,
+      body: { state: "asleep", reason: "no-current-session" },
+    });
+    h.advance(20_000);
+    expect(h.startProducer).not.toHaveBeenCalled();
+    expect(h.outbound).toEqual([]);
+    h.wake();
+    const awake = await h.v.reader.nextRecord();
+    expect(awake).toMatchObject({ type: MediaRecordType.OPEN, body: { requestId: "tab" } });
+    if (awake.type !== MediaRecordType.OPEN || asleep.type !== MediaRecordType.OPEN)
+      throw new Error("Expected OPEN");
+    expect(awake.stream).not.toBe(asleep.stream);
+    expect(await h.v.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.STATE,
+      stream: awake.stream,
+      body: { state: "starting" },
+    });
+    expect(h.startProducer).toHaveBeenCalledOnce();
+    expect(h.hub.streamCount).toBe(1);
+  });
 
   /** Subscribes and reads OPEN + STATE starting; returns the stream handle. */
   async function openCold(
@@ -814,7 +1042,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     expect(resumed.type === MediaRecordType.FRAME && resumed.header.epoch).toBe(epoch2);
   });
 
-  it("P0-8 & P0-9: handles same-viewer duplicate SUBSCRIBE in place and closes viewer on auth session end", async () => {
+  it("shares one stream across browser aliases and closes the viewer on auth session end", async () => {
     const h = await createHarness({ warmLingerMs: 500 });
     const v1 = await h.viewer();
 
@@ -827,15 +1055,17 @@ describe("MediaHub + registerMediaRoutes", () => {
     expect((await v1.reader.nextRecord()).type).toBe(MediaRecordType.OPEN);
     await v1.reader.nextRecord(); // starting
 
-    // Duplicate SUBSCRIBE on the same viewer replaces in-place without arming warm linger or tearing down.
+    // The second alias reuses the existing pacer without arming warm linger.
     subscribe(v1.ws, {
       requestId: "req-b",
       sessionId: "bsn_3",
       surfaceId: "tab_3",
       mode: "control",
     });
-    expect((await v1.reader.nextRecord()).type).toBe(MediaRecordType.OPEN);
-    await v1.reader.nextRecord(); // starting
+    expect(await v1.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.OPEN,
+      body: { requestId: "req-b" },
+    });
     h.advance(1_000);
     h.hub.sweep();
     expect(h.hub.streamCount).toBe(1);
@@ -874,7 +1104,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     expect((await v1.reader.waitClose()).code).toBe(mediaCloseCodes.protocolViolation);
   });
 
-  it("answers a display SUBSCRIBE with a retryable CLOSE for its request, starting nothing", async () => {
+  it("answers a refused display SUBSCRIBE with CLOSE for its request, starting nothing", async () => {
     const h = await createHarness();
     const v1 = await h.viewer();
     v1.ws.send(
@@ -895,9 +1125,8 @@ describe("MediaHub + registerMediaRoutes", () => {
       stream: 0,
       body: {
         requestId: "display-1",
-        reason: "unsupported",
-        code: mediaCloseCodes.tryAgain,
-        tryAgain: true,
+        reason: "Display not found",
+        code: mediaCloseCodes.accessEnded,
       },
     });
     expect(h.hub.streamCount).toBe(0);
@@ -1078,21 +1307,22 @@ describe("MediaHub + registerMediaRoutes", () => {
     expect(h.hub.streamCount).toBe(1);
   });
 
-  it("P1-5: invokes onDetached viewing holds on unsubscribe, in-place replace, teardown, and reauthorize", async () => {
+  it("P1-5: invokes onDetached viewing holds for each alias on unsubscribe and teardown", async () => {
     let activeHolds = 0;
     let totalAcquired = 0;
     const reauthFlags: boolean[] = [];
 
     const hub = new MediaHub({
       warmLingerMs: 0,
-      authorizeViewer: async ({ sessionId, surfaceId, reauthorize }) => {
+      authorizeViewer: async ({ target, reauthorize }) => {
         reauthFlags.push(Boolean(reauthorize));
         totalAcquired += 1;
         activeHolds += 1;
         let released = false;
         return {
           allowed: true,
-          targetKey: targetKeyOf(sessionId, surfaceId),
+          targetKey:
+            target.kind === "browser" ? targetKeyOf(target.sessionId, target.surfaceId) : "native",
           producerId: "runner-hold",
           state: "starting",
           onDetached: () => {
@@ -1126,12 +1356,23 @@ describe("MediaHub + registerMediaRoutes", () => {
     await r1.nextRecord(); // starting
     expect(activeHolds).toBe(1);
 
-    // Duplicate in-place SUBSCRIBE acquires new hold and releases old hold cleanly (still 1).
+    // A second alias acquires its own hold on the same stream.
     subscribe(v1, { requestId: "h-2", sessionId: "bsn_h", surfaceId: "tab_h", mode: "control" });
-    await r1.nextRecord(); // OPEN
-    await r1.nextRecord(); // starting
+    expect(await r1.nextRecord()).toMatchObject({
+      type: MediaRecordType.OPEN,
+      stream: open1.stream,
+      body: { requestId: "h-2" },
+    });
     expect(totalAcquired).toBe(2);
-    expect(activeHolds).toBe(1);
+    expect(activeHolds).toBe(2);
+    v1.send(
+      encodeControlRecord({
+        type: MediaRecordType.UNSUBSCRIBE,
+        stream: open1.stream,
+        body: { stream: open1.stream, requestId: "h-1" },
+      }),
+    );
+    await vi.waitFor(() => expect(activeHolds).toBe(1));
 
     // Unsubscribe releases the hold back to 0.
     v1.send(

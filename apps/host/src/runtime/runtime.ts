@@ -251,7 +251,7 @@ import { ComputerUseService } from "../computer-use/computer-use-service.js";
 import { ComputerViewService } from "../computer-use/computer-view-service.js";
 import { DisplayStreamHub } from "../computer-use/display-stream-hub.js";
 import { MediaHub } from "../media/media-hub.js";
-import { browserMediaRouter } from "../media/media-service.js";
+import { mediaRouter } from "../media/media-service.js";
 import { PlaceContextService } from "../computer-use/place-context-service.js";
 import { HostAuthenticator } from "../identity/auth.js";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
@@ -1434,7 +1434,7 @@ export async function createHostRuntime(
         temporaryComputers.admitted(runnerId, connectionGeneration),
     });
     const mediaHub: MediaHub = new MediaHub({
-      ...browserMediaRouter((): BrowserService => browser),
+      ...mediaRouter((): BrowserService => browser),
       verifyUplinkTicket: (ticket) => runnerAuthenticator.verifyMediaUplinkTicket(ticket),
       isUplinkCurrent: (claims) => {
         const live = browserRelay.stream(claims.runnerId);

@@ -9208,7 +9208,9 @@ export class BrowserService {
     }
   }
 
-  async startMediaStream(request: MediaStartProducerRequest): Promise<void> {
+  async startMediaStream(
+    request: MediaStartProducerRequest & { readonly sessionId: string; readonly surfaceId: string },
+  ): Promise<void> {
     const parsedSession = BrowserSessionIdSchema.parse(request.sessionId);
     const parsedSurface = BrowserSurfaceIdSchema.parse(request.surfaceId);
     const broker = this.#brokers.get(parsedSession);
@@ -9226,7 +9228,9 @@ export class BrowserService {
     });
   }
 
-  async stopMediaStream(request: MediaStopProducerRequest): Promise<void> {
+  async stopMediaStream(
+    request: MediaStopProducerRequest & { readonly sessionId: string; readonly surfaceId: string },
+  ): Promise<void> {
     const parsedSession = BrowserSessionIdSchema.safeParse(request.sessionId);
     const parsedSurface = BrowserSurfaceIdSchema.safeParse(request.surfaceId);
     if (!parsedSession.success || !parsedSurface.success) return;
