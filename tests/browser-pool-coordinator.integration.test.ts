@@ -3021,12 +3021,23 @@ it("clears a prior refusal when a follow-up wake goes unanswered instead of repe
 
     // Next wake goes unanswered (host outage): the stale refusal must clear and unreachable take over.
     mode = "silent";
-    await expect(
-      home.gate.reserve(AbortSignal.timeout(150), { failOnRefusal: true }),
-    ).rejects.toBeInstanceOf(BrowserPoolAdmissionClosed);
-    expect(home.unanswered).toBe(true);
-    expect(home.report()?.refused).toBeUndefined();
-    expect(home.report()?.unreachable).toBe(true);
+    const wake = new AbortController();
+    try {
+      await Promise.all([
+        expect(home.gate.reserve(wake.signal, { failOnRefusal: true })).rejects.toBeInstanceOf(
+          BrowserPoolAdmissionClosed,
+        ),
+        f
+          .until(() => {
+            expect(home.unanswered).toBe(true);
+            expect(home.report()?.refused).toBeUndefined();
+            expect(home.report()?.unreachable).toBe(true);
+          })
+          .then(() => wake.abort()),
+      ]);
+    } finally {
+      wake.abort();
+    }
   } finally {
     await f.close();
   }
