@@ -225,6 +225,69 @@ describe("NativeMediaProvider", () => {
     });
   });
 
+  it("ends owner views for resolve, capacity and capture failures while preserving route-loss handling", async () => {
+    const f = setup();
+    const a = f.makeTab(windowId());
+    const b = f.makeTab(windowId());
+    const c = f.makeTab(windowId());
+    f.current(a.windowId);
+    f.resolveNativeDisplay.mockResolvedValueOnce({ target: null, reason: "target-unavailable" });
+    expect(await f.authorize(f.owner)).toMatchObject({ allowed: false });
+    expect(f.endDisplaySource).toHaveBeenLastCalledWith(
+      f.owner,
+      f.computerId,
+      "target-unavailable",
+    );
+
+    const aAuth = await f.authorize(f.owner);
+    await f.attach(aAuth, 1);
+    f.current(b.windowId);
+    await f.attach(await f.authorize({ kind: "tab", tabId: b.id }), 2);
+    f.current(c.windowId);
+    await expect(f.attach(await f.authorize(f.owner), 3)).rejects.toThrow("capacity");
+    expect(f.endDisplaySource).toHaveBeenLastCalledWith(f.owner, f.computerId, "capacity");
+
+    if (!aAuth.allowed) throw new Error("Missing owner view authorization");
+    const stream = {
+      stream: 1,
+      targetKey: aAuth.targetKey,
+      target: { kind: "display", source: f.owner },
+    } as const;
+    f.provider.onProducerState(stream, { state: "live", epoch: 1 });
+    f.provider.onProducerState(stream, { state: "failed", epoch: 1, reason: "encoder-failed" });
+    expect(f.provider.capture(aAuth.targetKey)?.generation).toBeNull();
+    f.provider.onProducerFailure(stream, "encoder-failed");
+    expect(f.endDisplaySource).toHaveBeenLastCalledWith(f.owner, f.computerId, "encoder-failed");
+    f.provider.onProducerFailure(stream, "window-closed");
+    expect(f.endDisplaySource).toHaveBeenLastCalledWith(f.owner, f.computerId, "window-closed");
+
+    f.endDisplaySource.mockClear();
+    f.disconnect();
+    f.provider.onProducerFailure(stream, "sharing-stopped");
+    expect(f.endDisplaySource).not.toHaveBeenCalled();
+  });
+
+  it("releases a capture reported stopped before Home requested its stop", async () => {
+    const f = setup();
+    const a = f.makeTab(windowId());
+    f.current(a.windowId);
+    const auth = await f.authorize(f.owner);
+    if (!auth.allowed) throw new Error("Missing owner view authorization");
+    await f.attach(auth, 1);
+    const first = f.starts()[0]!;
+    f.provider.handleEvent(f.computerId, {
+      ...f.fence,
+      type: "runner.integrations.media.stopped",
+      streamId: first.streamId,
+    });
+    expect(f.provider.capture(auth.targetKey)).toBeNull();
+    expect(f.media.retireStream).toHaveBeenCalledExactlyOnceWith(1, "producer-lost");
+    expect(f.messages.some(({ type }) => type === "host.integrations.media.stop")).toBe(false);
+    expect(f.endDisplaySource).not.toHaveBeenCalled();
+    await f.attach(await f.authorize(f.owner), 2);
+    expect(f.starts()).toHaveLength(2);
+  });
+
   it("associates Watch posters with the exact open window tab and purges upon protection", async () => {
     const f = setup();
     const tab = f.makeTab(windowId());

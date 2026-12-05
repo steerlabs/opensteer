@@ -86,6 +86,10 @@ export function fakeNativeMedia(input?: {
     if (user !== ownerId) throw new Error("Foreign view");
     return { deviceId: computerId };
   });
+  const endDisplaySource =
+    vi.fn<
+      ConstructorParameters<typeof NativeMediaProvider>[0]["computerViews"]["endDisplaySource"]
+    >();
   const media = {
     retireStream: vi.fn<(stream: number, reason: string) => void>(),
     reauthorizeDisplays: vi.fn<() => void>(),
@@ -111,7 +115,7 @@ export function fakeNativeMedia(input?: {
     computerViews: {
       authorizeDisplay: authorizeOwner,
       isDisplayLive: (_source, actor) => actor === ownerId,
-      endDisplaySource: vi.fn(),
+      endDisplaySource,
     },
     tabs: input?.tabs ?? {
       get: async (actor, tabId) => {
@@ -195,6 +199,7 @@ export function fakeNativeMedia(input?: {
     media,
     authorizeDisplay,
     authorizeOwner,
+    endDisplaySource,
     authorize,
     attach,
     resolveNativeDisplay,

@@ -318,6 +318,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     const startProducer = vi.fn(async () => {});
     const stopProducer = vi.fn(async () => {});
     const onPoster = vi.fn();
+    const onProducerFailure = vi.fn();
     const h = await createHarness({
       warmLingerMs: 1,
       maxWarmPerProducer: 0,
@@ -339,6 +340,7 @@ describe("MediaHub + registerMediaRoutes", () => {
         startProducer,
         stopProducer,
         onPoster,
+        onProducerFailure,
       },
     });
     const outbound: MediaRecord[] = [];
@@ -372,6 +374,7 @@ describe("MediaHub + registerMediaRoutes", () => {
       startProducer,
       stopProducer,
       onPoster,
+      onProducerFailure,
       wake: () => {
         asleep = false;
         h.hub.reauthorizeDisplays();
@@ -475,6 +478,46 @@ describe("MediaHub + registerMediaRoutes", () => {
     expect(sequenceOf(await h.v.reader.nextRecord())).toBe(3);
     expect(h.onPoster).toHaveBeenCalledOnce();
     expect(h.hub.streamCount).toBe(1);
+  });
+
+  it("reports native producer failure reasons and stops a closed capture", async () => {
+    const h = await nativeHarness();
+    h.request("tab", { kind: "tab", tabId: "tab" });
+    const open = await h.v.reader.nextRecord();
+    if (open.type !== MediaRecordType.OPEN) throw new Error("Expected OPEN");
+    const { stream } = open;
+    await h.v.reader.nextRecord();
+    h.producer.ingest(
+      encodeControlRecord({
+        type: MediaRecordType.STATE,
+        stream,
+        body: { state: "failed", epoch: 0, reason: "encoder-failed" },
+      }),
+    );
+    expect(await h.v.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.STATE,
+      body: { state: "failed", reason: "encoder-failed" },
+    });
+    expect(h.onProducerFailure).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ stream }),
+      "encoder-failed",
+    );
+    h.producer.ingest(
+      encodeControlRecord({
+        type: MediaRecordType.CLOSE,
+        stream,
+        body: { reason: "window-closed" },
+      }),
+    );
+    expect(await h.v.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.CLOSE,
+      body: { reason: "window-closed" },
+    });
+    expect(h.onProducerFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ stream }),
+      "window-closed",
+    );
+    expect(h.stopProducer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stream }));
   });
 
   it("leaves native warm retention to the provider", async () => {

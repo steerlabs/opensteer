@@ -6,6 +6,7 @@ import {
   DisplayDemandSchema,
   DisplaySourceSchema,
   DisplayStreamIdSchema,
+  DisplayStreamReasonSchema,
   displayFirstFrameTimeoutMs,
   displayMaxMaxLongSide,
   displayMinMaxLongSide,
@@ -55,6 +56,7 @@ type Resolution =
 interface ResolvedWindow extends NativeCaptureTarget {
   readonly route: DeviceDriverRoute | undefined;
   readonly windowId: WindowId;
+  readonly deadline: number;
 }
 
 interface Witness {
@@ -123,7 +125,6 @@ interface Options {
 }
 
 const capacityWaitMs = 2_000;
-const resolveTimeoutMs = 5_000;
 const refused: MediaViewerAuthorization = {
   allowed: false,
   code: mediaCloseCodes.accessEnded,
@@ -153,7 +154,12 @@ export class NativeMediaProvider
     NativeCaptures,
     Pick<
       MediaHubOptions,
-      "authorizeViewer" | "startProducer" | "stopProducer" | "onPoster" | "onProducerState"
+      | "authorizeViewer"
+      | "startProducer"
+      | "stopProducer"
+      | "onPoster"
+      | "onProducerState"
+      | "onProducerFailure"
     >
 {
   readonly #options: Options;
@@ -288,11 +294,21 @@ export class NativeMediaProvider
   }
 
   #current(window: ResolvedWindow): boolean {
-    const live = this.#mac(window.runnerId);
+    return this.#sameDisplay(window.runnerId, window);
+  }
+
+  #sameDisplay(
+    runnerId: ComputerTargetId,
+    opened: {
+      readonly route?: DeviceDriverRoute | undefined;
+      readonly fence: NativeCaptureTarget["fence"];
+    },
+  ): boolean {
+    const live = this.#mac(runnerId);
     return Boolean(
       live &&
-      sameRoute(live.route, window.route) &&
-      sameRunnerAuxiliaryFence(live.fence, window.fence),
+      sameRoute(live.route, opened.route) &&
+      sameRunnerAuxiliaryFence(live.fence, opened.fence),
     );
   }
 
@@ -307,23 +323,35 @@ export class NativeMediaProvider
     const key = JSON.stringify([routeKey, ownerId, displaySourceKey(source), expectedWindowId]);
     const pending = this.#resolutions.get(key);
     if (pending) return pending;
+    const deadline = this.#now() + displayFirstFrameTimeoutMs;
     const resolving = this.#options.computerApps
-      .resolveNativeDisplay(runnerId, source, resolveTimeoutMs, expectedWindowId)
+      .resolveNativeDisplay(runnerId, source, displayFirstFrameTimeoutMs, expectedWindowId)
+      .catch(() => ({ target: null, reason: "target-unavailable" }) as const)
       .then((result): Resolution => {
-        if (!result.target) return result;
+        if (!this.#sameDisplay(runnerId, live))
+          return { target: null, reason: "target-unavailable" };
+        if (!result.target) {
+          if (source.kind === "owner-view" && this.#sourceLive(ownerId, source, runnerId)) {
+            this.#options.computerViews.endDisplaySource(
+              source,
+              runnerId,
+              this.#now() >= deadline ? "capture-timeout" : "target-unavailable",
+            );
+          }
+          return result;
+        }
         const target: ResolvedWindow = {
           ...result,
+          deadline,
           runnerId,
           fence: live.fence,
           route: live.route,
           targetKey: JSON.stringify([routeKey, result.target.bindingId]),
         };
-        if (!this.#current(target)) return { target: null, reason: "target-unavailable" };
         if (expectedWindowId && result.windowId !== expectedWindowId)
           return { target: null, reason: "window-not-current" };
         return { target };
       })
-      .catch((): Resolution => ({ target: null, reason: "target-unavailable" }))
       .finally(() => this.#resolutions.delete(key));
     this.#resolutions.set(key, resolving);
     return resolving;
@@ -456,10 +484,14 @@ export class NativeMediaProvider
         (capture) => capture.phase === "retiring",
       );
       const remaining = deadline - this.#now();
-      if (remaining <= 0 || !retiring.length || !(await this.#awaitSlot(retiring, remaining)))
-        throw new Error("capacity");
+      const slotAvailable =
+        remaining > 0 && retiring.length > 0 && (await this.#awaitSlot(retiring, remaining));
       if (this.#groups.get(group.handle) !== group || !this.#current(group.window))
         throw new Error("Display membership ended");
+      if (!slotAvailable) {
+        this.#failOwnerSources(group, "capacity");
+        throw new Error("capacity");
+      }
       captures = this.#machineCaptures(runnerId);
     }
     const witnesses = [...group.members]
@@ -500,7 +532,10 @@ export class NativeMediaProvider
       ),
       maxFps: request.maxFps,
       maxBitrate: request.maxBitrateBps,
-      timeoutMs: displayFirstFrameTimeoutMs,
+      timeoutMs: Math.max(
+        1,
+        Math.min(displayFirstFrameTimeoutMs, group.window.deadline - this.#now()),
+      ),
     });
     if (!sent || this.#groups.get(group.handle) !== group || !this.#current(group.window)) {
       this.#retire(capture, "producer-lost");
@@ -545,7 +580,7 @@ export class NativeMediaProvider
     else this.#groups.delete(request.stream);
   }
 
-  #retire(capture: Capture, reason: string): void {
+  #retire(capture: Capture, reason: string, confirmed = false): void {
     if (capture.phase === "retiring") return;
     capture.phase = "retiring";
     const { group } = capture;
@@ -556,7 +591,7 @@ export class NativeMediaProvider
     this.#purge(capture);
     this.#publish(capture);
     this.#options.media.retireStream(group.handle, reason);
-    this.#sendStop(capture);
+    if (!confirmed) this.#sendStop(capture);
   }
 
   uplinkRequested(fence: NativeCaptureTarget["fence"]): void {
@@ -664,21 +699,11 @@ export class NativeMediaProvider
     const capture = this.#captures.get(event.streamId);
     if (!capture) return;
     if (event.type === "runner.integrations.media.stopped") {
-      if (
-        capture.phase === "retiring" &&
-        capture.stopFence &&
-        sameRunnerAuxiliaryFence(capture.stopFence, event)
-      ) {
-        this.#captures.delete(event.streamId);
-        capture.stopped.resolve();
-      } else if (
-        capture.phase !== "retiring" &&
-        sameRunnerAuxiliaryFence(capture.group.window.fence, event)
-      ) {
-        this.#retire(capture, "producer-lost");
-        this.#captures.delete(event.streamId);
-        capture.stopped.resolve();
-      }
+      const expectedFence = capture.stopFence ?? capture.group.window.fence;
+      if (!sameRunnerAuxiliaryFence(expectedFence, event)) return;
+      this.#retire(capture, "producer-lost", true);
+      this.#captures.delete(event.streamId);
+      capture.stopped.resolve();
       return;
     }
     const { group } = capture;
@@ -767,6 +792,26 @@ export class NativeMediaProvider
     if (capture.generation === generation) return;
     capture.generation = generation;
     this.#publish(capture);
+  }
+
+  onProducerFailure(stream: MediaStreamIdentity, reason: string): void {
+    if (reason === "device-restarting" || reason === "producer-lost" || reason === "uplink-closed")
+      return;
+    const group = this.#groups.get(stream.stream);
+    if (!group) return;
+    const parsed = DisplayStreamReasonSchema.safeParse(reason);
+    this.#failOwnerSources(group, parsed.success ? parsed.data : "capture-failed");
+  }
+
+  #failOwnerSources(group: Group, reason: DisplayStreamReason): void {
+    if (!this.#current(group.window)) return;
+    const witnesses = [...group.members]
+      .map(({ witness }) => witness)
+      .filter((witness) => this.#witnessCurrent(witness));
+    for (const source of this.#sources(witnesses)) {
+      if (source.kind === "owner-view")
+        this.#options.computerViews.endDisplaySource(source, group.window.runnerId, reason);
+    }
   }
 
   onPoster(poster: MediaStreamPoster): void {

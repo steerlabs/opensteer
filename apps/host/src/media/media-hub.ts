@@ -200,6 +200,7 @@ export interface MediaHubOptions {
   readonly isUplinkCurrent?: (claims: MediaUplinkTicketClaims) => boolean;
   readonly onPoster?: (input: MediaStreamPoster) => void;
   readonly onProducerState?: (stream: MediaStreamIdentity, state: MediaStateBody) => void;
+  readonly onProducerFailure?: (stream: MediaStreamIdentity, reason: string) => void;
   readonly onLog?: (event: string, fields?: Readonly<Record<string, unknown>>) => void;
   readonly now?: () => number;
   readonly warmLingerMs?: number;
@@ -504,6 +505,12 @@ export class MediaHub {
             rec.type === MediaRecordType.CLOSE
               ? (rec.body.reason ?? "producer-closed")
               : "producer-closed";
+          if (
+            stream.target.kind === "display" &&
+            rec.type === MediaRecordType.CLOSE &&
+            rec.body.reason
+          )
+            this.#options.onProducerFailure?.(this.#streamIdentity(stream), rec.body.reason);
           this.#teardownStream(stream, reason, stream.target.kind === "display");
           return;
         }
@@ -824,6 +831,8 @@ export class MediaHub {
       ) {
         const owedMs = now - stream.pictureOwedSinceMs;
         if (owedMs >= pictureRestartMs) {
+          if (stream.target.kind === "display")
+            this.#options.onProducerFailure?.(this.#streamIdentity(stream), "capture-timeout");
           this.#teardownStream(stream, "no-picture", true);
           continue;
         }
@@ -1031,6 +1040,8 @@ export class MediaHub {
     }
     stream.reason = reason;
     this.#publishState(stream, state, epoch);
+    if (state === "failed")
+      this.#options.onProducerFailure?.(this.#streamIdentity(stream), reason ?? "capture-failed");
   }
 
   #streamIdentity(stream: MediaStreamEntry): MediaStreamIdentity {
@@ -1748,7 +1759,7 @@ export class MediaHub {
       encodeRateRecord({
         stream: stream.handle,
         maxBitrateBps: stream.maxBitrateBps,
-        maxFps: stream.maxFps,
+        maxFps: stream.target.kind === "display" ? 0 : stream.maxFps,
         maxLongSide: stream.maxLongSide,
       }),
     );
