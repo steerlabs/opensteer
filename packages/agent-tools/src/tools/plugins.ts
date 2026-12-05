@@ -9,7 +9,7 @@ const object = z.record(z.string(), json);
 const searchInput = z.strictObject({
   query: z.string().max(2000).optional(),
   namespace: id.optional(),
-  limit: z.number().int().min(1).max(100).optional().describe("At most 100. Page with next."),
+  limit: z.number().int().min(1).max(100).optional(),
   offset: z.number().int().nonnegative().optional(),
 });
 const executionOutput = z.object({
@@ -22,7 +22,7 @@ const executionOutput = z.object({
   truncated: z.literal(true).optional(),
 });
 const pending =
-  "If the plugin returns a pending executionId, wait for the person to answer in Needs you, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.";
+  "On pending executionId, wait for the person in Needs you, then call plugin_resume (never answer or rerun; earlier effects persist).";
 const discoveryCallers = ["run", "program", "connection"] as const;
 const executionCallers = ["run", "program", "connection"] as const;
 const directExecutionOutput = z
@@ -45,7 +45,7 @@ export const plugin_search = defineAgentTool({
   access: "read",
   callers: discoveryCallers,
   description:
-    "Find plugin tools by words in their paths, descriptions and labels. Returns exact paths, one-line descriptions and input types, with plugins and linked accounts listed once. Pass a path to plugin_call or plugin_describe, or use tools.<plugin>.<tool>() in plugin_execute. Omit query to list a namespace. Read the following page by passing next as the whole input; null ends paging. Approved device data apps (Calendar, Contacts, Reminders, Messages, iPhone Location and Photos) and local servers are plugins too, with stable namespaces returned by discovery; blocked namespaces and tool items carry code, message and next; follow the target's next step. Read tools remain usable when a write needs more access. A task's ceiling and the person's access are separate. Only the person can change Read-only or Off in Plugins.",
+    "Search plugin, device data app (Calendar, Contacts, Reminders, Messages, iPhone Location/Photos) and local server tools. Returns exact paths, input types, namespaces, linked accounts, and blocked {code,message,next}. Pass next as input to page. Read tools stay usable when writes need access; Read-only/Off is person-only.",
   input: searchInput,
   output: z.object({
     items: z.array(
@@ -70,8 +70,7 @@ export const plugin_describe = defineAgentTool({
   title: "Describe plugin tools",
   access: "read",
   callers: discoveryCallers,
-  description:
-    "Read the whole description and TypeScript signature, including input and output types, for exact paths from plugin_search. Blocked tools explain why. Unknown paths appear in missing with closest paths.",
+  description: "Full descriptions and TypeScript signatures for exact paths from plugin_search.",
   input: z.strictObject({ paths: z.array(id).min(1).max(100) }),
   output: z.object({
     items: z.array(
@@ -96,7 +95,7 @@ export const plugin_call = defineAgentTool({
   access: "write",
   callers: executionCallers,
   openWorld: true,
-  description: `Call plugin tools at exact paths from plugin_search. Pass one {path,input} as calls, or an array of independent calls to run concurrently; results keep that order with ok and value or error. Use plugin_execute when output feeds another call or to filter large results. Connected agents call one plugin per operation. Accounts connect through plugin_account_request; never collect secrets in chat. ${pending}`,
+  description: `Call one {path,input} or an array concurrently at exact paths from plugin_search. Accounts connect via plugin_account_request; never collect secrets in chat. ${pending}`,
   input: z.strictObject({ ...directInput, calls: z.union([call, z.array(call).min(1).max(100)]) }),
   output: directExecutionOutput,
 });
@@ -106,7 +105,7 @@ export const plugin_execute = defineAgentTool({
   access: "write",
   callers: executionCallers,
   openWorld: true,
-  description: `Run a short JavaScript program over tools.<plugin>.<tool>() when one result feeds another call or large results should be filtered before reaching you. For one or a few independent calls use plugin_call. Discover with plugin_search or tools.search, and full signatures with plugin_describe or tools.search.describe({paths}). First read opensteer:plugins and its code mode reference. A blocked plugin setting returns {kind:'blocked',blocked:{code,message,next}}. Return only the result needed. Connected agents supply the one plugin namespace the program may use, as shown by plugin_search. No filesystem, process or direct network APIs. ${pending}`,
+  description: `Run JavaScript over tools.<plugin>.<tool>() to chain calls or filter large results (read opensteer:plugins code mode). No fs, process or direct network APIs. Blocked returns {kind:'blocked',blocked:{code,message,next}}. ${pending}`,
   input: z.strictObject({
     ...directInput,
     namespace: id.optional(),
@@ -120,7 +119,7 @@ export const plugin_resume = defineAgentTool({
   access: "write",
   callers: executionCallers,
   description:
-    "Collect or continue an execution by executionId after the person answers in Needs you. Pass no approval or input answer; only the person can provide those. An id belongs to the task or program that started it. Connected agents include the originating taskId. Pending means wait, without polling. Interrupted or expired means check current state before starting any new work; never rerun blindly.",
+    "Resume an execution by executionId after the person answers in Needs you (never supply approvals/input yourself). Pending = wait without polling; interrupted/expired = check state before retrying.",
   input: z.strictObject({ ...directInput, executionId: id }),
   output: directExecutionOutput,
 });
@@ -130,7 +129,7 @@ export const opensteer_plugin_list = defineAgentTool({
   access: "read",
   callers: ["run", "program", "connection"],
   description:
-    "List installed plugins, newest versions, connected account links, agent access and status, and local tools (device data apps and local servers) sharing the tools.<slug> namespace, with tool counts; a server awaiting launch approval appears only here. One list: pass cursor to continue; null ends it. Pass pluginId for that plugin with every kept version. Use plugin_search for callable tools.",
+    "List installed plugins (versions, links, access, status) and local tools (device data apps, local servers; unapproved servers appear only here). Pass pluginId for all kept versions.",
   input: z.strictObject({
     pluginId: id.optional(),
     cursor: z.string().min(1).max(2048).optional(),
@@ -178,7 +177,7 @@ export const opensteer_plugin_install = defineAgentTool({
   access: "settings",
   callers: ["run", "program"],
   description:
-    "Install without approval from a catalog id, a URL (MCP, OpenAPI or GraphQL), or a folder inside Agent home. A folder contains sandboxed TypeScript plugin source, not the old Agent Plugins folder format. Pass pluginId with a folder to deploy a new version. Build errors return as data. OpenAPI warnings explain which operations were left out. The deployed version is the truth. Installation never links an account; that always needs the person. Read opensteer:plugins before writing a plugin.",
+    "Install without approval from catalogId, URL (mcp/openapi/graphql), or an Agent home TypeScript plugin folder (pass pluginId to deploy a new version; read opensteer:plugins first). Never links an account.",
   input: z.strictObject({
     source: z.enum(["catalog", "mcp", "openapi", "graphql", "folder"]),
     catalogId: id.optional(),
@@ -202,7 +201,7 @@ export const opensteer_plugin_export = defineAgentTool({
   access: "settings",
   callers: ["run", "program"],
   description:
-    "Write a deployed plugin version's source into a new folder inside Agent home. Edit that draft and install the folder with pluginId to deploy a new version. Existing folders are refused.",
+    "Export a deployed plugin version's source to a new Agent home folder (refuses existing folders).",
   input: z.strictObject({
     pluginId: id,
     versionId: id.optional(),
@@ -216,7 +215,7 @@ export const opensteer_plugin_activate = defineAgentTool({
   access: "settings",
   callers: ["run", "program"],
   description:
-    "Make an installed earlier version the running plugin version. Rollback changes code, not plugin data; widened credential destinations require the person to consent again.",
+    "Activate an earlier plugin version (code only, not data; widened credential hosts require new consent).",
   input: z.strictObject({ pluginId: id, versionId: id }),
   output: z.object({ ok: z.literal(true) }),
 });
@@ -226,8 +225,7 @@ export const opensteer_plugin_remove = defineAgentTool({
   access: "settings",
   callers: ["run", "program"],
   destructive: true,
-  description:
-    "Remove an installed plugin. This does not authorize account linking or change another plugin's access.",
+  description: "Remove an installed plugin.",
   input: z.strictObject({ pluginId: id }),
   output: z.object({ ok: z.literal(true) }),
 });
@@ -238,7 +236,7 @@ export const plugin_account_request = defineAgentTool({
   callers: ["run", "program"],
   opensRequest: true,
   description:
-    "Ask the person in Needs you to connect or link an account to a plugin requirement. Installation needs no approval; account linking always does, including reusing an existing saved account. Never enter, collect or link credentials yourself. Pending is waiting on the person, not permission; continue other work and do not repeat the request.",
+    "Ask the person in Needs you to connect/link an account to a plugin requirement (always requires approval, even for saved accounts). Never collect/link credentials yourself; pending grants nothing.",
   input: z.strictObject({
     pluginId: id,
     requirement: id,
@@ -253,7 +251,7 @@ export const opensteer_plugin_catalog = defineAgentTool({
   access: "read",
   callers: ["run", "program", "connection"],
   description:
-    "Find plugins available to install by service name or purpose. Returns catalog ids, names, one-line descriptions and required account methods. Pass cursor to continue; null ends paging. Use the returned id with opensteer_plugin_install; installation never links an account.",
+    "Search installable catalog plugins by service or purpose; install returned ids with opensteer_plugin_install.",
   input: z.strictObject({
     search: z.string().max(2000).optional(),
     cursor: id.optional(),
@@ -272,7 +270,7 @@ export const plugin_skills = defineAgentTool({
   access: "read",
   callers: discoveryCallers,
   description:
-    "List live plugin skills with {} or {app:namespace}; read one with {app,name}, and a referenced file with {app,name,file}. Use the namespace from plugin_search or opensteer_plugin_list. These skills may depend on linked accounts; a read never links one. Native packaged skills remain available without starting the plugin engine.",
+    "List/read live plugin skills: {} lists all, {app} lists a namespace, {app,name} reads a skill, {app,name,file} reads a reference. Never links accounts.",
   input: z.strictObject({
     app: id.optional(),
     name: id.optional(),
@@ -288,7 +286,7 @@ export const plugin_resources = defineAgentTool({
   access: "read",
   callers: ["run", "program", "connection"],
   description:
-    "Read a plugin's schedules and runs, workflow declarations and runs (newest first, even if current declarations fail), or webhook subscriptions. The first page carries schedule/workflow definitions with names and input schemas for configuration and starting; null means current definitions could not be evaluated, while durable runs remain readable. Pass the returned next cursor for older runs. Run outputs are shown only to your own tasks while the plugin is on; otherwise a run shows what ran, when and how it ended. These reads do not start work or reveal webhook setup secrets. Scheduled approval answers and manual webhook setup/cleanup confirmation belong to the person in Plugins.",
+    "Read a plugin's schedules, workflows (newest first; page with cursor) or webhooks. First page includes definitions (null if eval failed). Never starts work or reveals secrets; scheduled approvals and manual webhook setup/cleanup are person-only.",
   input: z.strictObject({
     pluginId: id,
     resource: z.enum(["schedules", "workflows", "webhooks"]),
@@ -303,7 +301,7 @@ export const opensteer_plugin_resource_update = defineAgentTool({
   callers: ["run", "program"],
   openWorld: true,
   description:
-    "Configure a declared schedule, run it now, start or stop a workflow, or remove a webhook subscription. Read plugin_resources first for current identities; cursor paging keeps every live workflow reachable. Starting a workflow needs a unique key: reusing that key recovers the same start. Manual provider cleanup and its confirmation, scheduled approval settings and answers, webhook secret setup and account links remain person-only.",
+    "Configure/run a plugin schedule, start/stop a workflow, or remove a webhook (read plugin_resources first). workflow.start key is idempotent. Manual cleanup, scheduled approvals, webhook secrets and account links are person-only.",
   input: z.strictObject({
     pluginId: id,
     change: z.discriminatedUnion("action", [
