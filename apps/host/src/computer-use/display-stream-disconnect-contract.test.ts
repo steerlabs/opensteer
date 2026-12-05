@@ -197,10 +197,4 @@ describe("display streams are opened only by a person's own session (P7, rule 3)
       await app.close();
     }
   });
-
-  it("documents in docs/architecture.md why display streams are outside any connection's Disconnect set", () => {
-    const doc = readFileSync(path.join(repoRoot, "docs/architecture.md"), "utf8");
-    expect(doc).toMatch(/display streams are opened only by a person's own session/iu);
-    expect(doc).toMatch(/not in any connection's Disconnect set/iu);
-  });
 });

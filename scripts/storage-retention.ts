@@ -100,8 +100,27 @@ export async function retainHostStorage(options: {
   });
 }
 
+const usage = `Usage: pnpm exec tsx scripts/storage-retention.ts [--dry-run] [--help]
+
+Reclaims owned VM storage under ~/.local/state/opensteer and ~/.cache/opensteer/vm
+(and dead-runner Tart clones). Never touches live lock files or installed app data.
+
+Options:
+  --dry-run   Write a retention receipt and log actions without deleting artifacts
+  -h, --help  Show this help
+
+Environment variables:
+  OPENSTEER_VM_PAYLOAD_KEEP   Number of recent SHA payloads to retain (default: 4)
+`;
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const { values } = parseArgs({ options: { "dry-run": { type: "boolean" } } });
+  const { values } = parseArgs({
+    options: { "dry-run": { type: "boolean" }, help: { type: "boolean", short: "h" } },
+  });
+  if (values.help) {
+    process.stdout.write(usage);
+    process.exit(0);
+  }
   const stop = new AbortController();
   const interrupt = () => stop.abort(new Error("Storage retention interrupted"));
   process.once("SIGINT", interrupt);

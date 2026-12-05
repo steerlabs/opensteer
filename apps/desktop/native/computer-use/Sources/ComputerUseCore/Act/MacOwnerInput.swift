@@ -550,7 +550,7 @@ final class MacOwnerInputWorker {
   private var focusAfterClickUntil: TimeInterval = 0
   private var contextRevision = -1
   /// The field's editing contexts, governed by the shared editing-admission rule
-  /// (`docs/editing-admission.md`, `OwnerEditingContexts`).
+  /// (`OwnerEditingContexts`, `packages/protocol/fixtures/editing-admission.json`).
   private var contexts = OwnerEditingContexts()
   private var contextID: String { contexts.current }
   private var focusedField: (element: AXUIElement, role: String, secure: Bool, id: String)?

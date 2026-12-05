@@ -49,7 +49,7 @@ const updateRequiredReason = "update-required";
 
 /**
  * Reads a viewer's report. Two failures the media link reports are not failures to the person:
- * - `asleep`: the target sleeps (docs/browser-sessions.md), or has no live source now;
+ * - `asleep`: the target sleeps, and selecting a tab wakes it; or it has no live source now;
  * - `auth-expired`: the media credential expired; the app refreshes it and the link reconnects by
  *   itself, so the picture is only late.
  * A protected picture is never shown, whatever the viewer still holds.
@@ -98,9 +98,9 @@ export function mediaPictureRetry(picture: MediaPictureStatus | null): boolean {
 }
 
 /**
- * The picture rules every media view shares (docs/browser-streaming.md, Viewer): stale until a
- * frame of the current subscription is decoded; failed with its reason and Retry where Retry can
- * help; asleep and protected are no errors, and a protected picture leaves the screen.
+ * The picture rules every media view shares: stale until a frame of the current subscription is
+ * decoded; failed with its reason and Retry where Retry can help; asleep and protected are no
+ * errors, and a protected picture leaves the screen.
  */
 export function mediaPictureView(picture: MediaPictureStatus | null): MediaPictureView {
   const stale = picture === null || picture.state !== "live" || picture.stale;
@@ -179,10 +179,9 @@ export interface BrowserViewState {
 }
 
 /**
- * The browser view rules (docs/browser-streaming.md, Viewer and Input): the shared picture rules
- * (`mediaPictureView`), and input never waits on a picture except a pointer, which waits only
- * while the picture is stale; the picture deadline bounds that wait by turning it into `failed`,
- * which offers Retry where Retry can help.
+ * The browser view rules: the shared picture rules (`mediaPictureView`), and input never waits on
+ * a picture except a pointer, which waits only while the picture is stale; the picture deadline
+ * bounds that wait by turning it into `failed`, which offers Retry where Retry can help.
  */
 export function browserViewState(
   control: BrowserWatchState,

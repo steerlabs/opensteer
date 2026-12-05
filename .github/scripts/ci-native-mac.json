@@ -92,7 +92,8 @@
         "packages/plugin-engine",
         "scripts/plugin-engine",
         "apps/host/tsup.config.ts",
-        "apps/runner/native-fs-helper"
+        "apps/runner/native-fs-helper",
+        "apps/desktop/electron-builder.base.yml"
       ],
       "lane": true
     },

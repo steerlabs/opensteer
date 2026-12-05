@@ -13,25 +13,25 @@ const callsLimit = requestOperationCallsMaxLength.toLocaleString("en-US");
 
 const descriptions = {
   saved_login_request:
-    'Request a login for tabId and site in a shared profile. In browser_use: const page = await openPage(tabId); focus the field, then await page.cdp("Opensteer.fillLogin", {loginRef, field: "password"}). Fields: username, password, code. A script controlling the page can read filled values. Never read them back, print or store them.',
+    'Request a login for tabId and site in a shared profile. In browser_use: const page = await openPage(tabId); focus the field, then await page.cdp("Opensteer.fillLogin", {loginRef, field}) with field username, password or code. A script controlling the page can read filled values; never read them back, print or store them.',
   card_request:
-    'Request a card for tabId and site. In browser_use: const page = await openPage(tabId); focus the field; await page.cdp("Opensteer.fillCard", {cardRef, field: "number"}). Fields: expiry, expiry-month, expiry-year, cvc, name, billing-postal-code. Opensteer fills the card into the page without returning it. A script in that page can read it. Never read back or store it. Get purchase approval.',
-  plugin_call: `Call one plugin's {path,input} from discover (max ${callsLimit} JSON characters). Pending input: plugin_resume with executionId and taskId. Pending approval: repeat with operationId.`,
-  plugin_execute: `Run JavaScript in one namespace from discover, up to ${callsLimit} characters. Pending input: plugin_resume with executionId and taskId. Pending approval: repeat with operationId.`,
+    'Request a card for tabId and site. In browser_use: const page = await openPage(tabId); focus the field, then await page.cdp("Opensteer.fillCard", {cardRef, field}) with field number, expiry, expiry-month, expiry-year, cvc, name or billing-postal-code. Opensteer fills the card into the page without returning it. A script in that page can read it. Never read it back or store it. Filling is not purchase approval; get that from the person.',
+  plugin_call: `Call one plugin's {path,input} from discover (at most ${callsLimit} JSON characters). Pending input: plugin_resume(executionId, taskId). Pending approval: repeat with operationId.`,
+  plugin_execute: `Run JavaScript in one namespace from discover, up to ${callsLimit} characters. Pending input: plugin_resume(executionId, taskId). Pending approval: repeat with operationId.`,
   plugin_resume:
-    "Resume plugin input with executionId and its direct-work taskId. Repeat while pending to wait up to 25 seconds.",
+    "Resume plugin input with executionId and its direct-work taskId. Each call waits up to 25 seconds while pending.",
   opensteer_task_create:
-    "Start a task for one of the person's agents. Uses the person's default account and model. Use the returned taskId with opensteer_task_wait or opensteer_task_read.",
+    "Start a task for the person's agent with their default account and model. Its taskId works with opensteer_task_wait and opensteer_task_read.",
   opensteer_task_read:
-    "Read messages or activity for a task run by the person's agent. Pass itemId for one full item.",
+    "Read messages or activity of a task run by the person's agent; itemId reads one full item.",
   opensteer_task_send:
-    "Send context to a task run by one of the person's agents. report leaves context, queue requests a turn and waits if paused, and steer speaks to its current turn. freshContext applies only to queue. Accepted does not mean read.",
+    "Send to a task run by the person's agent: report leaves context, queue requests a turn and waits if paused, steer speaks to its current turn. freshContext applies only to queue. Accepted does not mean read.",
   opensteer_task_interrupt:
-    "Stop the current turn of a task run by one of the person's agents and pause its queue. Only the person can resume it.",
+    "Stop the current turn of a task run by the person's agent and pause its queue. Only the person can resume it.",
   opensteer_task_wait:
-    "Wait for the person's agent to settle or ask a question. Pass a child taskId from discover to get its delegated result. A timeout leaves work running. If hasMore, wait again after the last itemId.",
+    "Wait for a task run by the person's agent to settle or ask a question; a child taskId from discover gets its delegated result. A timeout leaves work running. If hasMore, wait again after the last message.",
   ask_person:
-    "Ask the person one question with a single choice. Put the decision in title and the prepared work in detail. Give at least two options or omit options for Done and Unable to do it. Never ask for secrets in chat.",
+    "Ask the person one single-choice question: the decision in title, the prepared work in detail. Give at least two options, or omit options for Done and Unable to do it. Never ask for secrets.",
 } satisfies Partial<Record<AgentToolName, string>>;
 
 export function connectionHasBrowserProfiles(grant: AgentGrant) {
@@ -115,11 +115,11 @@ function describeConnectionTool(tool: AgentTool, grant: AgentGrant): string {
         ? ["For a Mac app pass app (name or bundleId), then await (await target).window()."]
         : []),
       ...(phones ? ["For a phone use await (await target).observe()."] : []),
-      "help() prints the API. Await calls, print() results. Set readOnly to observe only.",
+      "help() prints the API. Await calls and print() results. readOnly observes without input.",
     ].join(" ");
   if (tool.name === "browser_use")
     return [
-      `Run one browser script, up to ${callsLimit} characters. Await pages(), openPage(tabId), page.goto() and page.locator() actions. Page methods use Playwright names where supported. Use print() for results and help() for the full API.`,
+      `Run one browser script, up to ${callsLimit} characters. Await pages(), openPage(tabId), page.goto() and page.locator() actions (Playwright names where supported). print() results; help() shows the full API.`,
       ...(profile
         ? [
             "In a shared profile, await newPage(url, {profileId}) opens a tab and await page.close() closes it.",
@@ -127,20 +127,22 @@ function describeConnectionTool(tool: AgentTool, grant: AgentGrant): string {
         : []),
       ...(chrome
         ? [
-            "For a Chrome tab the person shared, pass its tabId. You can follow its popups but cannot create or close tabs there.",
+            "For a Chrome tab the person shared, pass its tabId; you can follow its popups but not create or close tabs there.",
           ]
         : []),
     ].join(" ");
   if (tool.name === "browser_connect")
     return [
-      "Use the returned connect line with stock Playwright (e.g. chromium.connectOverCDP(endpoint, { noDefaults: true })), or Puppeteer. context.newCDPSession(page) works. Attach within a minute. Renew with the returned tabId.",
+      "Use the returned connect line with stock Playwright (chromium.connectOverCDP(endpoint, { noDefaults: true })) or Puppeteer; context.newCDPSession(page) works. Attach within a minute; renew with the returned tabId.",
       ...(profile
         ? [
-            "A profile connection controls your task's own pages, with access to every cookie and signed-in site in the profile for up to 10 minutes. Using a profile without tabId opens a new blank tab.",
+            "A profile connection controls your task's own pages, with every cookie and signed-in site in the profile, for up to 10 minutes; without tabId it opens a blank tab.",
           ]
         : []),
       ...(chrome
-        ? ["Pass tabId for a Chrome tab the person shared. Access covers the tab and its popups."]
+        ? [
+            "For a Chrome tab the person shared, pass its tabId; access covers the tab and its popups.",
+          ]
         : []),
     ].join(" ");
   return descriptions[tool.name as keyof typeof descriptions] ?? tool.description;

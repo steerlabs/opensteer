@@ -1,20 +1,76 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { relative, sep } from "node:path";
 import type { Reporter, TestModule, TestSpecification } from "vitest/node";
+
 // Inventories name files as Git does, with forward slashes on every OS.
 const repositoryPath = (file: string) => relative(process.cwd(), file).split(sep).join("/");
+
+const shellQuote = (value: string) =>
+  /^[A-Za-z0-9_./:=+-]+$/u.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+
+/** Exact local command to reproduce failed files for a CI Vitest lane. */
+export function localReproCommand(lane: string | undefined, files: readonly string[]): string {
+  const quoted = files.map(shellQuote).join(" ");
+  switch (lane) {
+    case "integration":
+      return `OPENSTEER_LOCK_ORDER_MODE=enforce pnpm test:integration -- ${quoted}`;
+    case "browser":
+      return `pnpm test:browser ${quoted}`;
+    case "windows":
+      return `pnpm exec vitest run --config vitest.windows.config.ts ${quoted}`;
+    case "tests":
+    case "darwin":
+    default:
+      return `pnpm exec vitest run ${quoted}`;
+  }
+}
+
+export function formatFailureSummary(options: {
+  readonly lane: string | undefined;
+  readonly shard?: string | number | undefined;
+  readonly total?: string | number | undefined;
+  readonly failedFiles: readonly string[];
+  readonly heading?: string;
+}): string {
+  const sorted = [...new Set(options.failedFiles)].sort();
+  if (!sorted.length) return "";
+  const lane = options.lane ?? "tests";
+  const shardLabel =
+    options.shard !== undefined && options.total !== undefined
+      ? ` (shard ${options.shard}/${options.total})`
+      : "";
+  const title = options.heading ?? `Failed ${lane} files${shardLabel}`;
+  return [
+    `### ${title}`,
+    "",
+    ...sorted.map((file) => `- \`${file}\``),
+    "",
+    "Reproduce locally:",
+    "```sh",
+    localReproCommand(lane, sorted),
+    "```",
+    "",
+  ].join("\n");
+}
+
 /** Discovery comes from an unsharded Vitest list invocation of the same config. */
 export default class InventoryReporter implements Reporter {
   private executed: string[] = [];
+  private failed: string[] = [];
   private selected: string[] = [];
+
   onTestRunStart(specs: readonly TestSpecification[]) {
     this.selected = specs.map((spec) => repositoryPath(spec.moduleId)).sort();
   }
+
   onTestModuleEnd(module: TestModule) {
+    const file = repositoryPath(module.moduleId);
     const meta = module.meta();
     if (module.state() !== "skipped" || ("quarantined" in meta && meta.quarantined === true))
-      this.executed.push(repositoryPath(module.moduleId));
+      this.executed.push(file);
+    if (module.state() === "failed") this.failed.push(file);
   }
+
   onTestRunEnd() {
     const path = process.env.CI_INVENTORY_PATH;
     if (!path) throw new Error("Missing CI_INVENTORY_PATH");
@@ -41,5 +97,17 @@ export default class InventoryReporter implements Reporter {
         2,
       ) + "\n",
     );
+    const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+    if (summaryPath && this.failed.length) {
+      appendFileSync(
+        summaryPath,
+        formatFailureSummary({
+          lane: process.env.CI_LANE,
+          shard: process.env.CI_SHARD,
+          total: process.env.CI_SHARDS,
+          failedFiles: this.failed,
+        }),
+      );
+    }
   }
 }

@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createConnectionController, type ConnectionLease } from "./connection-controller.js";
+import {
+  clientLoginId,
+  createConnectionController,
+  type ConnectionLease,
+} from "./connection-controller.js";
 import { connectionNotice } from "./connection-notice.js";
 import { classifyClientFailure, ClientOperationError } from "./operation-error.js";
 import { HostTransportError } from "./host-transport-error.js";
@@ -289,7 +293,7 @@ describe("session recovery owner", () => {
               authorityKey: "verified",
               deploymentId: "deployment",
               viewerId: "viewer",
-              loginId: "login",
+              loginId: clientLoginId("login"),
             });
             return {
               ...lease(),

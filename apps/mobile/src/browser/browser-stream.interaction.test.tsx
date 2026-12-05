@@ -599,9 +599,13 @@ describe("touches on a media picture", () => {
   it("ends a gesture when the drawn geometry changes", () => {
     const { report, send } = ready();
     const first = touch(200, 300);
-    act(() => native.gestures?.onPanResponderGrant?.(first.event, first.gesture));
+    act(() => {
+      native.gestures?.onPanResponderGrant?.(first.event, first.gesture);
+    });
     report({ geometryRevision: 8 });
-    act(() => native.gestures?.onPanResponderRelease?.(first.event, first.gesture));
+    act(() => {
+      native.gestures?.onPanResponderRelease?.(first.event, first.gesture);
+    });
     expect(send).not.toHaveBeenCalled();
   });
 
@@ -673,16 +677,16 @@ describe("touches on a media picture", () => {
   it("consumes a long press as secondary click, never as a tap or wheel", () => {
     vi.useFakeTimers();
     const { container, onTap, send } = ready();
-    act(() =>
-      native.gestures?.onPanResponderGrant?.(touch(200, 300).event, touch(200, 300).gesture),
-    );
+    act(() => {
+      native.gestures?.onPanResponderGrant?.(touch(200, 300).event, touch(200, 300).gesture);
+    });
     expect(container.querySelector('[data-testid="browser-touch-contact"]')).not.toBeNull();
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    act(() =>
-      native.gestures?.onPanResponderRelease?.(touch(200, 300).event, touch(200, 300).gesture),
-    );
+    act(() => {
+      native.gestures?.onPanResponderRelease?.(touch(200, 300).event, touch(200, 300).gesture);
+    });
     expect(send.mock.calls.map(([, command]) => command)).toEqual(
       ["down", "up"].map((action) => ({
         ...tapPoint,

@@ -15,6 +15,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  clientLoginId,
   createId,
   formatRequestOperationDetail,
   WaitingRequestSchema,
@@ -176,7 +177,7 @@ it("keeps a reply tapped before sign-in changed in the draft", async () => {
     );
     await vi.waitFor(() => expect(pause).toHaveBeenCalled());
     await entered.promise;
-    const replacement = { ...original, loginId: "replacement" };
+    const replacement = { ...original, loginId: clientLoginId("replacement") };
     await act(async () => {
       control.change({ scope: replacement });
       release.resolve();

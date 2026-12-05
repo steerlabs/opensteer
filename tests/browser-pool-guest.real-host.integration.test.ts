@@ -5,7 +5,7 @@ import { mediaRouter } from "../apps/host/src/media/media-service.js";
  * service and pool coordinator, the agent client, and the Runner's browser relay and bridge, in
  * this process) drives one real guest running our runtime, through the agent and the relay.
  *
- * Runs only when OPENSTEER_POOL_REAL_HOST names the run's endpoints (see bench/RESULTS-3.md):
+ * Runs only when OPENSTEER_POOL_REAL_HOST names the run's endpoints:
  * the agent, its administration interface and the relay, reached through an IAP SSH forward.
  */
 import { execFileSync } from "node:child_process";

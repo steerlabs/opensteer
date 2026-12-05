@@ -361,6 +361,7 @@ export function installEditingObserver(
     if (lastCaretEl === control && lastCaretKey === cacheKey && lastCaretRect) return lastCaretRect;
     // Removing even an unrelated node closes Blink's native typing command.
     // Keep the measurement tree and update CharacterData without replacing nodes.
+    // Update mirror nodes in place: rebuilding the hidden mirror between keystrokes splits Blink's Undo grouping.
     if (!mirror) {
       mirror = document.createElement("div");
       mirrorPrefix = document.createTextNode("");

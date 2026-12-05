@@ -1,6 +1,7 @@
 {
   "tests/plugin-agent.integration.test.ts": [
     "apps/host/src/plugins",
+    "scripts/host-build-options.ts",
     "apps/host/tsup.config.ts",
     "scripts/plugin-engine",
     "packages/plugin-engine",
@@ -8,6 +9,7 @@
   ],
   "tests/plugin-engine.integration.test.ts": [
     "apps/host/src/plugins",
+    "scripts/host-build-options.ts",
     "apps/host/tsup.config.ts",
     "scripts/plugin-engine",
     "packages/plugin-engine",
@@ -15,6 +17,7 @@
   ],
   "tests/plugin-features.integration.test.ts": [
     "apps/host/src/plugins",
+    "scripts/host-build-options.ts",
     "apps/host/tsup.config.ts",
     "scripts/plugin-engine",
     "packages/plugin-engine",
@@ -22,6 +25,7 @@
   ],
   "tests/plugin-oauth.integration.test.ts": [
     "apps/host/src/plugins",
+    "scripts/host-build-options.ts",
     "apps/host/tsup.config.ts",
     "experiments/google-connectors/google-drive-mcp",
     "scripts/plugin-engine",
@@ -30,6 +34,7 @@
   ],
   "tests/plugin-runtime.integration.test.ts": [
     "apps/host/src/plugins",
+    "scripts/host-build-options.ts",
     "apps/host/tsup.config.ts",
     "scripts/plugin-engine",
     "packages/plugin-engine",
@@ -39,6 +44,7 @@
   ],
   "tests/plugin-service-lifecycle.integration.test.ts": [
     "apps/host/src/plugins",
+    "scripts/host-build-options.ts",
     "apps/host/tsup.config.ts",
     "scripts/plugin-engine",
     "packages/plugin-engine",
@@ -46,6 +52,7 @@
   ],
   "tests/plugin-service.integration.test.ts": [
     "apps/host/src/plugins",
+    "scripts/host-build-options.ts",
     "apps/host/tsup.config.ts",
     "scripts/plugin-engine",
     "packages/plugin-engine",

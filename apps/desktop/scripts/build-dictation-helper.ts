@@ -12,6 +12,20 @@ import {
   nativeReleaseInputs,
   verifyNativeProducts,
 } from "./native-build-cache.js";
+const usage = `Usage: pnpm --filter @opensteer/desktop build:dictation-helper [-- --sign "Developer ID Application: …" | --help]
+
+Builds Opensteer Dictation.app into apps/desktop/native/dictation/dist/ without launching it.
+
+Related checks:
+  swift test --package-path packages/apple-dictation
+  pnpm exec vitest run packages/client/src/dictation/controller.test.ts packages/client/src/dictation/text.test.ts packages/client/src/dictation/presentation.test.ts
+`;
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  process.stdout.write(usage);
+  process.exit(0);
+}
+
 const require = createRequire(import.meta.url);
 const { signingMode } = require("./macos-release-identity.cjs") as {
   signingMode: import("./signing-input.cjs").SigningMode;

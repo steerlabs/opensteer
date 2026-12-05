@@ -1718,6 +1718,8 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       )
         event.preventDefault();
     });
+    // Observed on Electron: `will-frame-navigate` fires for `data:`/`blob:` iframes (not `srcdoc`),
+    // and Electron itself refuses nothing at the navigation level.
     view.webContents.on("will-frame-navigate", (details) => {
       if (!isExtensionUrl(details.url)) return;
       if (

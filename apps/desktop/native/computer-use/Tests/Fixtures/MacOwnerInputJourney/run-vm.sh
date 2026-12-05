@@ -1,6 +1,19 @@
 #!/bin/bash
 set -euo pipefail
-[[ "$HOME" == /Users/admin && -d "$HOME/opensteer-job" ]] || { echo 'Use pnpm test:vm'; exit 2; }
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+  cat <<'EOF'
+Usage (via pnpm test:vm, starting in apps/desktop):
+  pnpm test:vm -- bash native/computer-use/Tests/Fixtures/MacOwnerInputJourney/run-vm.sh
+
+Covers real AppKit and Electron owner input and decoded H.264 in a disposable VM.
+
+Environment variables:
+  OPENSTEER_MAC_OWNER_ENGINES            Comma-separated engines: appkit,electron (default: appkit,electron)
+  OPENSTEER_MAC_OWNER_VIEW_ONLY_JOURNEY  Set to 1 for baseline passive view-only checks
+EOF
+  exit 0
+fi
+[[ "$HOME" == /Users/admin && -d "$HOME/opensteer-job" ]] || { echo 'Use pnpm test:vm (or pass --help)'; exit 2; }
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 export OPENSTEER_MAC_OWNER_INPUT_JOURNEY=1
 export OPENSTEER_WINDOW_GROUP_CASES=members

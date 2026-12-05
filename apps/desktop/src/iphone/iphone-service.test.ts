@@ -240,7 +240,7 @@ it("ends USB input on a Wi-Fi transport event and never accepts or replays its l
   ).rejects.toMatchObject({ code: "no-session" });
   expect(f.native.calls.filter(({ method }) => method === "phone.perform")).toHaveLength(1);
   expect((await f.store.records())[0]).toMatchObject({ deviceId: f.deviceId, driverGeneration: 1 });
-  connection.close();
+  await connection.close();
 });
 
 it("reserves one physical phone across Deployments and restarts, without exposing its identity", async () => {
@@ -301,7 +301,7 @@ it("invalidates old sessions on helper loss and generation replacement, never re
     ),
   ).rejects.toMatchObject({ code: "no-session" });
   expect(f.native.calls.filter(({ method }) => method === "phone.perform")).toHaveLength(0);
-  connection.close();
+  await connection.close();
 });
 
 it("keeps offline removal pending and disables control before Host acknowledgement", async () => {
@@ -383,7 +383,7 @@ it("rediscovers bound phones after sleep without reconnecting the Runner or repl
     ).nativeEpoch,
   ).toBe(2);
   expect(startNative).toHaveBeenCalledTimes(2);
-  connection.close();
+  await connection.close();
 });
 
 it.each([
@@ -452,7 +452,7 @@ it.each([
       await f.service.resume();
       expect(f.startNative).toHaveBeenCalledTimes(phase === "close" ? 1 : 2);
     }
-    f.connection.close();
+    await f.connection.close();
   },
 );
 
@@ -524,7 +524,7 @@ it("drops a collected observation after assignment revocation and reconciles unp
     { reason: "phone-disconnected", nativeEpoch: 0 },
   ]);
   expect((await f.store.records())[0]).toMatchObject({ deviceId: f.deviceId, driverGeneration: 1 });
-  connection.close();
+  await connection.close();
 });
 
 it("does not erase a new reservation when retrying a failed local removal save", async () => {
@@ -575,7 +575,7 @@ it.each([false, true])(
         });
       }
     } finally {
-      connection.close();
+      await connection.close();
     }
   },
 );
@@ -950,8 +950,9 @@ it("releases a newly acquired binding when a probe is canceled while binding.acq
   );
   await vi.waitFor(() => expect(acquireStarted).toBe(true), { timeout: 1000 });
   expect(acquireSignal).toBeUndefined();
-  connection.close();
+  const closed = connection.close();
   heldAcquire.resolve();
+  await closed;
   await vi.waitFor(
     () =>
       expect(
@@ -1193,9 +1194,10 @@ it("stops a late native display start after the Runner disconnects", async () =>
   );
   const refused = expect(start).rejects.toMatchObject({ code: "no-session" });
   await f.started;
-  f.connection.close();
+  const closed = f.connection.close();
   gate.resolve();
   await refused;
+  await closed;
   await vi.waitFor(() =>
     expect(f.native.calls.filter(({ method }) => method === "display.stop")).toHaveLength(1),
   );
@@ -1404,7 +1406,7 @@ it("keeps standby phones passive without opening tunnels, reports presence, answ
   await f.service.confirmDetach(ownerA, f.deviceId, undefined, { keepPhoneWifiSetting: true });
   const withdrawCall = f.native.calls.find(({ method }) => method === "setup.withdrawWifi");
   expect(withdrawCall?.params).toMatchObject({ keepPhoneWifiSetting: true });
-  connection.close();
+  await connection.close();
 });
 
 it("restores the phone Wi-Fi setting when detaching the last or only Mac", async () => {
@@ -1430,7 +1432,7 @@ it("restores the phone Wi-Fi setting when detaching the last or only Mac", async
   const withdrawCall = f.native.calls.find(({ method }) => method === "setup.withdrawWifi");
   expect(withdrawCall).toBeDefined();
   expect(withdrawCall?.params).not.toHaveProperty("keepPhoneWifiSetting");
-  connection.close();
+  await connection.close();
 });
 
 it("preserves the phone Wi-Fi setting on remote per-Mac detach via preserveWifiDeviceIds", async () => {
@@ -1464,5 +1466,5 @@ it("preserves the phone Wi-Fi setting on remote per-Mac detach via preserveWifiD
   const withdrawCall = f.native.calls.find(({ method }) => method === "setup.withdrawWifi");
   expect(withdrawCall?.params).toMatchObject({ keepPhoneWifiSetting: true });
   expect(await f.store.records()).toEqual([]);
-  connection.close();
+  await connection.close();
 });

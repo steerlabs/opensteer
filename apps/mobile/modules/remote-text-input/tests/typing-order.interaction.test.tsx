@@ -1340,7 +1340,8 @@ describe("a person's caret moves and selections in the native field", () => {
   type Kind = "typed" | "delete" | "move" | "other";
   /**
    * PH1 (replacing CY13): a Mac app that renders input late (Electron), driven by the same shared
-   * `EditingContexts` and `namedTextWaitDecision` as `MacOwnerInput.swift` (docs/editing-admission.md).
+   * `EditingContexts` and `namedTextWaitDecision` as `MacOwnerInput.swift`
+   * (`packages/protocol/fixtures/editing-admission.json`).
    * - "before": the old helper that rotated on every event with no earlier contexts and republished
    *   a moment later (refuses fast typing).
    * - "after": the five-part editing-admission rule (`exactNamed: false`, no rotation on ordinary

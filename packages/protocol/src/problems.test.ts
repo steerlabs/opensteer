@@ -70,8 +70,8 @@ const maxArrayProduct = 64;
 const maxLeaves = 512;
 
 /**
- * The "no words" check on everything a Home sends (docs/architecture.md, "Problems and
- * reports"). What it promises: no free text gets into a report, so no field can carry an
+ * The "no words" check on everything a Home sends (`HomeHealthReportSchema` in `problems.ts`).
+ * What it promises: no free text gets into a report, so no field can carry an
  * address, a name, a path, a token or an error's own words. It allows an enum or a literal of at
  * most 64 values, a boolean, a bounded whole number, or a string with exactly one of the two named
  * patterns (flags and maximum length included); no check but those (allowedChecks), so nothing

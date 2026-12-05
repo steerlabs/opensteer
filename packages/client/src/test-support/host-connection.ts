@@ -1,7 +1,8 @@
 import type { HostClient } from "../host/client.js";
-import type {
-  ClientConnection,
-  ClientConnectionState,
+import {
+  clientLoginId,
+  type ClientConnection,
+  type ClientConnectionState,
 } from "../connections/connection-controller.js";
 
 export function testHostConnection(
@@ -56,7 +57,7 @@ export function testHostConnection(
                 authorityKey: snapshot.deploymentId,
                 deploymentId: snapshot.deploymentId,
                 viewerId: snapshot.user.id,
-                loginId: snapshot.sessionId ?? `test-login:${login}`,
+                loginId: clientLoginId(snapshot.sessionId ?? `test-login:${login}`),
               }
             : null,
         epoch,

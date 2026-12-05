@@ -164,7 +164,35 @@ function sameRoute(left: DeviceDriverRoute | undefined, right: DeviceDriverRoute
   return right ? sameDeviceDriver(left, right) : left === undefined;
 }
 
-/** Owns the Mac capture incarnation and its memberships across the Home's picture and input planes. */
+/**
+ * Mac windows on the media plane: the same link, hub and viewers as a browser tab, with only the
+ * producer and control differing. Owns each Mac capture incarnation and its memberships across the
+ * Home's picture and input planes.
+ *
+ * - A `display` SUBSCRIBE names a source: `task-session` (Watch), `owner-view` (Take over) or `tab`
+ *   (a window place). It is authorized as the window's control is, resolved to one exact window,
+ *   and keyed by that capture, so every viewer of one window shares it.
+ * - The Mac's helper encodes the window as H.264 and the Runner's integrations module relays it as
+ *   its own producer (`<runner>:integrations`, `MacWindowVideoRelay`). Each geometry change is a
+ *   new, growing generation: a CONFIG whose geometry revision is the generation, then its keyframe.
+ * - States: `starting`, `live`, `protected` (minimized, screen locked or off, permission missing:
+ *   no picture, and viewers are told why) and `failed`. A window that is no longer the one its
+ *   source names ends the subscription retryably (`window-not-current`).
+ * - A Mac captures at most 2 windows and keeps 1 warm for 30 s; a slot frees only when the Runner
+ *   says the capture stopped.
+ * - A window's poster is its still. A window place with no live source is `asleep` under its
+ *   still and goes live under the same subscription when a source holds the window again. A still
+ *   is dropped when its tab closes or changes route, the window is protected or failed, or its
+ *   producer is gone.
+ * - Every subscription is re-checked each 5 s; a live window passes on its exact capture without
+ *   asking the Mac.
+ * - Input, clipboard and window state stay on the display socket (`DisplayStreamHub`), which
+ *   follows the capture (`NativeCaptures`) and takes pointer input only at the generation of the
+ *   picture the viewer drew.
+ *
+ * Phone screens (an Android Agent Phone, an iPhone driven through a Mac) are not served here: their
+ * pictures, the Run page's included, still travel on the display socket.
+ */
 export class NativeMediaProvider
   implements
     NativeCaptures,

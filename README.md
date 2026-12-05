@@ -24,13 +24,13 @@ or phone.
 
 - **Connected agents.** Connect Claude, ChatGPT, Cursor, or any MCP client that supports OAuth
   sign-in to use your browser profiles, shared Chrome tabs, Mac apps, phones, plugins and tasks.
-  See [Connecting an agent](docs/connecting-an-agent.md).
+  A Home serves MCP over Streamable HTTP at `<home-origin>/mcp`; clients discover sign-in from
+  there. See [Connecting an agent](docs/connecting-an-agent.md).
 - **Coding agents.** Claude Code, Codex, Cursor, Grok, OpenCode, Pi, Antigravity and Muse Code,
   signed in with the subscriptions you already have, plus models on your own hardware. See
   [AI engines](docs/ai-engines.md).
 - **Real browser.** Signed-in browser profiles on your Home, plus tabs you share from your own
-  Chrome with the Opensteer tab sharing extension. Work side by side in the same tab. See
-  [Browser sessions](docs/browser-sessions.md).
+  Chrome with the Opensteer tab sharing extension. Work side by side in the same tab.
 - **Desktop apps and phones.** Drive approved Mac apps, an Android Agent Phone, or an iPhone screen
   through your Mac—including apps with no API.
 - **Chats.** Connect Slack and iMessage to give Opensteer work right from your messages.
@@ -78,12 +78,11 @@ If you find a security problem, please tell us privately. See [SECURITY.md](SECU
 
 ## Documents
 
-- [Architecture](docs/architecture.md): how it works, what is guaranteed, and the known limits.
-- [Connecting an agent](docs/connecting-an-agent.md): OAuth, grants, tools and results, for
-  people building agents.
+- [Known limits](docs/known-limits.md): what Opensteer does not guarantee, and what is not built
+  on purpose.
 - [Agent directory](docs/agent-directory.md): what "verified" means at consent.
-- [Browser sessions](docs/browser-sessions.md) and [Passwords](docs/passwords.md).
-- [AI engines](docs/ai-engines.md) and [Plugin accounts](docs/plugin-accounts.md).
+- [Passwords](docs/passwords.md), [AI engines](docs/ai-engines.md) and
+  [Plugin accounts](docs/plugin-accounts.md).
 - [Opensteer Home on Linux](deploy/home/README.md) and
   [Cloud Computer operations](docs/cloud-computer-operations.md).
 - [Releases](docs/releases.md).

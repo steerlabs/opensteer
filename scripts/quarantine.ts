@@ -92,5 +92,30 @@ export function readQuarantines(root: string): QuarantineEntry[] {
   );
 }
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url)
-  console.log(`${readQuarantines(process.cwd()).length} active test quarantines`);
+const usage = `Usage: pnpm exec tsx scripts/quarantine.ts [--help]
+
+Validates tests/quarantine.json against QuarantineSchema and fails if any active
+"quarantined" entry has expired (deadline <= now) or has a future firstSeen.
+
+Quarantine workflow:
+  1. List proven flakes on main (read-only, needs gh with actions:read):
+       git fetch origin main
+       node .github/scripts/ci-flake-ledger.mjs --runs 100
+  2. Add an entry to tests/quarantine.json with exact file, name (title path array), area,
+     owner, status ("quarantined" | "investigating" | "known-failure"), firstSeen, deadline
+     (<= 7 days after firstSeen, non-renewable), full 40-char failing sha, and evidence.
+     Whole-file failures (no title) and non-Vitest lanes (Go, Swift, Gradle, browser-journeys)
+     cannot be quarantined; fix them at the root.
+  3. Format and validate:
+       pnpm exec prettier --write tests/quarantine.json
+       pnpm exec vitest run tests/quarantine.test.ts
+       pnpm exec tsx scripts/quarantine.ts
+`;
+
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    process.stdout.write(usage);
+  } else {
+    console.log(`${readQuarantines(process.cwd()).length} active test quarantines`);
+  }
+}

@@ -270,7 +270,7 @@ export function isHomeSessionCookieName(name: string): boolean {
   return homeSessionCookieNamePattern.test(name.trim());
 }
 
-/** What a browser the Home owns shows in place of one of the Home's pages (G1; AGENTS.md rule 8). */
+/** What a browser the Home owns shows in place of one of the Home's pages (G1). */
 export const homeElsewhereText =
   "This is your Opensteer Home. Open it in the Opensteer app or in your own browser.";
 

@@ -19,6 +19,7 @@ export default defineConfig({
     pool: "forks",
     hookTimeout: 60_000,
     restoreMocks: true,
+    teardownTimeout: 30_000,
     testTimeout: 900_000,
   },
 });

@@ -3,8 +3,22 @@ set -euo pipefail
 
 # Invoke only inside an owned mobile test VM. The fixture is a separate app and
 # reads the simulator's Apple stores through public APIs.
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+  cat <<'EOF'
+Usage (inside an owned mobile test VM):
+  OPENSTEER_IPHONE_APPS_EVIDENCE_DIR=/abs/outside/checkout \
+    apps/mobile/modules/iphone-apps/fixture/run.sh <simulator-udid> <seed|snapshot> iphone-apps-fixture-<unique-id>
+
+Actions:
+  seed      Create one synthetic event, reminder and two contacts tagged with the marker
+  snapshot  Read the simulator's system Calendar, Reminders and Contacts stores independently
+
+A missing writable calendar or reminder source is recorded as a prerequisite failure.
+EOF
+  exit 0
+fi
 if [[ $# -ne 3 ]]; then
-  echo 'usage: run.sh <simulator-udid> <seed|snapshot> <iphone-apps-fixture-unique-marker>' >&2
+  echo 'usage: run.sh <simulator-udid> <seed|snapshot> <iphone-apps-fixture-unique-marker> (pass --help for details)' >&2
   exit 2
 fi
 simulator="$1"

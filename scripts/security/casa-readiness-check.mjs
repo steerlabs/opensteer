@@ -273,8 +273,26 @@ async function loadAccountSource(directory) {
   return [...failures, ...checkAccountManifests(resources), ...checkGoogleTemplates(templates)];
 }
 
+const usage = [
+  "Usage: node scripts/security/casa-readiness-check.mjs [--rendered-account <yaml>]",
+  "",
+  "Verifies Account Kustomize manifests, browser security headers, Google OAuth templates,",
+  "and runs Host key-custody and restore unit tests. Exits non-zero on any failure.",
+  "  --rendered-account <yaml>  Also verify a rendered staging/production Account manifest.",
+  "  -h, --help                 Show this help.",
+].join("\n");
+
 async function main() {
-  const { values } = parseArgs({ options: { "rendered-account": { type: "string" } } });
+  const { values } = parseArgs({
+    options: {
+      "rendered-account": { type: "string" },
+      help: { type: "boolean", short: "h", default: false },
+    },
+  });
+  if (values.help) {
+    process.stdout.write(`${usage}\n`);
+    return;
+  }
   const failures = await loadAccountSource(path.join(root, "deploy/account"));
   const [server, browserHttp] = await Promise.all([
     readFile(path.join(root, "apps/control-plane/src/server/server.ts"), "utf8"),

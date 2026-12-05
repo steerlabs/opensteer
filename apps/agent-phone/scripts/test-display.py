@@ -11,16 +11,36 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import time
 
-parser = argparse.ArgumentParser()
+parser = argparse.ArgumentParser(
+    description=(
+        "Dedicated, read-only Agent Phone display instrumentation on emulator-5580 "
+        "(never selects an attached physical device). Stops its own emulator on exit, "
+        "not the adb server; accessibility is enabled after attaching."
+    ),
+    epilog=(
+        "Prerequisites:\n"
+        "  - ffmpeg and ffprobe on PATH, ANDROID_HOME set (default ~/Library/Android/sdk), emulator-5580 free\n"
+        "  - Build debug + instrumentation APKs first:\n"
+        "      apps/agent-phone/gradlew -p apps/agent-phone :app:assembleDebug :fixture:assembleDebug "
+        ":app:assembleDebugAndroidTest -PopensteerInstrumentation=com.opensteer.agentphone.display.DisplayInstrumentation\n"
+        "Example:\n"
+        "  python3 apps/agent-phone/scripts/test-display.py --api 36 --artifacts /absolute/path/to/evidence"
+    ),
+    formatter_class=argparse.RawDescriptionHelpFormatter,
+)
 parser.add_argument('--api', choices=['30', '33', '36'], required=True)
 parser.add_argument('--artifacts', type=Path, required=True)
 parser.add_argument('--verify-only', action='store_true')
 parser.add_argument('--gpu', default='swiftshader_indirect', help='Emulator GPU backend; use host for hardware rendering')
 parser.add_argument('--modes', nargs='+', default=['permission', 'basic', 'flow', 'rotation', 'power', 'secure', 'protection', 'runtime', 'death', 'restart'])
 args = parser.parse_args()
+for tool in ('ffmpeg', 'ffprobe'):
+    if shutil.which(tool) is None:
+        raise SystemExit(f'{tool} is required on PATH for display media verification.')
 root = Path(__file__).resolve().parents[3]
 sdk = Path(os.environ.get('ANDROID_HOME', str(Path.home() / 'Library/Android/sdk')))
 out = args.artifacts.resolve() / args.api

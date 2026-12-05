@@ -20,7 +20,7 @@ export const browser_profile_list = defineAgentTool({
   name: "browser_profile_list",
   title: "List browser profiles",
   description:
-    "List the person's browser profiles and the sites whose Chrome cookies they let Opensteer copy. Each profile opens only on its home computer; if that computer is offline, name it and stop, never substitute another profile. A profile's name never proves a login. Ask with browser_profile_request only when none fits.",
+    "List the person's browser profiles and the sites whose Chrome cookies they let Opensteer copy. Each profile opens only on its home computer; if that computer is offline, name it and stop rather than substitute another profile. A profile's name never proves a login.",
   input: z.strictObject({}),
   output: BrowserProfileListOutputSchema,
   access: "read",
@@ -32,9 +32,14 @@ export const card_request = defineAgentTool({
   opensRequest: true,
   title: "Request a saved card",
   description:
-    "Ask the person to approve a saved card for this checkout site, in the Home computer's browser only. When cardRef is returned, focus each field and call fillCard(cardRef, field); values never appear in results. Never read back, print, log, copy or save card values. Approval covers filling, not permission to buy: the person's request must cover the purchase. For a connected agent, pass taskId and a tab in a shared profile. In browser_use, call page.cdp with Opensteer.fillCard and {cardRef, field}.",
+    "Ask the person to approve a saved card for this checkout site, in the Home computer's browser only. With cardRef, focus each field and call fillCard(cardRef, field). Opensteer fills the card into the page without returning it; scripts in the page can read it, so never read back, print, log, copy or save card values. Approval covers filling, not permission to buy: the person's request must cover the purchase.",
   input: z.strictObject({
-    site: z.string().trim().min(1).max(2048),
+    site: z
+      .string()
+      .trim()
+      .min(1)
+      .max(2048)
+      .describe("The checkout page's origin, with its https:// scheme."),
     reason: z.string().trim().min(1).max(500),
     tabId: BrowserSurfaceIdSchema,
     taskId: ThreadIdSchema.optional(),
@@ -51,24 +56,19 @@ const SiteInputSchema = z
   .trim()
   .min(1)
   .max(2_048)
-  .describe("Site whose login is needed, such as github.com. Covers its subdomains.");
-const ReasonInputSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(500)
-  .describe("Why this task needs the account.");
+  .describe("Such as github.com; covers its subdomains.");
+const ReasonInputSchema = z.string().trim().min(1).max(500);
 
 export const chrome_cookies_request = defineAgentTool({
   name: "chrome_cookies_request",
   opensRequest: true,
   title: "Request Chrome cookies",
   description:
-    'Sign in by copying the person\'s Chrome cookies for a site into a browser tab, with their approval. No typing or codes, but some sites (often banks) tie a login to the original browser and refuse copied cookies; saved_login_request signs in fresh instead. When cookiesStatus is "copied", reload and check the account. Fulfilled alone does not mean cookies arrived. Results omit cookie values.',
+    'Sign in by copying the person\'s Chrome cookies for site into tabId, with their approval. Nothing to type, but some sites (often banks) tie a login to the original browser and refuse copies; saved_login_request signs in fresh instead. Fulfilled alone does not mean cookies arrived: on cookiesStatus "copied", reload and check the account. Results omit cookie values.',
   input: z
     .strictObject({
       reason: ReasonInputSchema,
-      tabId: BrowserSurfaceIdSchema.describe("Browser tab to receive the cookies."),
+      tabId: BrowserSurfaceIdSchema,
       site: SiteInputSchema,
     })
     .safeExtend({ operationKey: OperationKeySchema.optional() }),
@@ -82,12 +82,12 @@ export const saved_login_request = defineAgentTool({
   opensRequest: true,
   title: "Request a saved login",
   description:
-    'Sign in with a login and password saved in Opensteer Passwords, with the person\'s approval. When loginRef is returned, fill by reference: in a browser, focus each field and call fillLogin(loginRef, "username" | "password" | "code"); in a genuine Mac or phone app, type {loginRef, field}. Then submit and check the account. The reference lasts about an hour, so call again to sign back in after a site logs you out. When Passwords lacks the login, is not set up or is off, Opensteer shows the person how to fix it under your reply and tells you once a login is saved; that status is true only when returned, so if the person says it is fixed or asks again, call again first. For a connected agent, pass taskId and a tab in a shared profile, then call page.cdp with Opensteer.fillLogin and {loginRef, field} in that tab.',
+    'Sign in with a login saved in Opensteer Passwords, with the person\'s approval (websites in the Home computer\'s browser; omit tabId for a genuine Mac or phone app). With loginRef, focus each field and call fillLogin(loginRef, "username" | "password" | "code"), or in an app type {loginRef, field}; then submit and check the account. Opensteer fills the value without returning it. The reference lasts about an hour; call again to sign back in. When Passwords lacks the login or is off, Opensteer shows the person how to fix it and tells you once a login is saved; that status holds only when returned, so call again when the person says it is fixed.',
   input: z
     .strictObject({
       reason: ReasonInputSchema,
       tabId: BrowserSurfaceIdSchema.optional().describe(
-        "Browser tab showing the site's sign-in form; omit for a genuine app.",
+        "Tab showing the sign-in form; omit for a genuine app.",
       ),
       site: SiteInputSchema,
     })
@@ -106,10 +106,10 @@ export const browser_profile_request = defineAgentTool({
   opensRequest: true,
   title: "Request a browser profile",
   description:
-    "Ask the person for a browser profile when none in browser_profile_list fits: they want a new one, or the work needs a separate identity. Never for an already available profile (open it), and not merely because work is signed-out: a profile still browses signed-out sites with a normal, aged identity, while a Guest tab is a brand-new browser that sites challenge more. Only the person creates or grants profiles. Suggest an existing profileId, or a new name of one or two plain words such as Brex, Work or Finance; the person may choose differently. When the Request is fulfilled, open the profile it names; pending gives no profile.",
+    "Ask the person for a browser profile when none in browser_profile_list fits: they want a new one, or the work needs a separate identity. An available profile just opens. Signed-out work does not need a new profile: a profile browses signed-out sites with an aged identity, while a Guest tab is a brand-new browser that sites challenge more. Only the person creates or grants profiles; when fulfilled, open the profile the result names.",
   input: z
     .strictObject({
-      reason: z.string().trim().min(1).max(500).describe("Why this task needs the profile."),
+      reason: z.string().trim().min(1).max(500),
       suggestion: BrowserAccessSuggestionInputSchema,
     })
     .safeExtend({ operationKey: OperationKeySchema.optional() }),
@@ -120,19 +120,15 @@ export const browser_profile_request = defineAgentTool({
 
 /** Where a connected agent's browser work happens: a tab it can see, or a profile shared with it. */
 const browserPlace = {
-  tabId: TabIdSchema.optional().describe(
-    "A tab from tab_list, including a Chrome tab marked sharedByPerson.",
-  ),
-  profileId: BrowserProfileIdSchema.optional().describe(
-    "A browser profile shared with you, when you hold several and name no tab.",
-  ),
+  tabId: TabIdSchema.optional(),
+  profileId: BrowserProfileIdSchema.optional(),
 };
 
 export const browser_use = defineAgentTool({
   name: "browser_use",
   title: "Run a browser script",
   description:
-    "Run a browser script in a granted profile or a Chrome tab the person shared. For a shared Chrome tab, pass its tabId from tab_list. You can follow its popups and access the signed-in sites and cookies available to that tab. Creating or closing tabs and changing browser-wide settings require a separate browser context. await pages() finds your tabs and await openPage(tabId) binds one; await newPage(url, { profileId }) opens one, with the profileId this tool reports or browser_profile_list gives. Pages have goto, getByRole, locator, js(expression), cdp(method, params) and screenshot(), which captures the viewport without resizing the person's view. Await every browser call; print(...) or return text; keep handles on globalThis to reuse them in later calls of this task. The profile's signed-in state is shared with you. Saved passwords and cards need the person's approval through saved_login_request and card_request. If an outcome is uncertain, look at the page before repeating anything.",
+    "Run a browser script in a granted profile or a Chrome tab the person shared (pass its tabId; its popups and signed-in sites are reachable, but creating or closing tabs needs a separate browser context). await pages() finds your tabs, openPage(tabId) binds one and newPage(url, { profileId }) opens one. Pages have goto, getByRole, locator, js(expression), cdp(method, params) and screenshot(), which captures the viewport without resizing the person's view. Await every call; print() results; handles kept on globalThis last for this task. Saved passwords and cards need saved_login_request and card_request. Look at the page before repeating an uncertain action.",
   input: z.strictObject({
     code: z.string().min(1).max(65_536),
     ...browserPlace,
@@ -149,7 +145,7 @@ export const browser_connect = defineAgentTool({
   name: "browser_connect",
   title: "Connect to a browser profile",
   description:
-    "Get a WebSocket endpoint for chromium.connectOverCDP() for a granted profile or a Chrome tab the person shared. For a saved profile, control your task's own pages and access every cookie and signed-in site in the profile for up to 10 minutes. For shared Chrome, pass its tabId from tab_list. Control extends to the tab and its popups, including the signed-in sites and cookies accessible there. Connect within a minute; the connection ends when the time runs out or the person stops the task or disconnects you. Use the returned connect line exactly.",
+    "Get a WebSocket endpoint for chromium.connectOverCDP() for a granted profile (your task's own pages, with every cookie and signed-in site in the profile, for up to 10 minutes) or a Chrome tab the person shared (pass its tabId; covers the tab and its popups). Connect within a minute using the returned connect line exactly; it ends when time runs out or the person stops or disconnects you.",
   input: z.strictObject({ ...browserPlace, ...directInput }),
   output: z
     .object({

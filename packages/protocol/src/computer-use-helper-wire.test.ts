@@ -30,23 +30,27 @@ const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as {
   readonly results: Readonly<Record<string, unknown>>;
 };
 
+const regenerateHint =
+  "For an intentional helper wire contract change, regenerate helper-wire.json with: " +
+  "(cd apps/desktop && OPENSTEER_WRITE_WIRE_FIXTURE=1 swift test --package-path native/computer-use --filter HelperWireFixtureTests)";
+
 describe("helper wire fixture", () => {
   it("covers every method the helper answers", () => {
     const methods = ComputerUseHelperMethodSchema.options;
-    expect(Object.keys(fixture.results).sort()).toEqual([...methods].sort());
+    expect(Object.keys(fixture.results).sort(), regenerateHint).toEqual([...methods].sort());
   });
 
   it.each(Object.entries(fixture.results))("%s result matches its schema", (method, result) => {
     const schema = computerUseHelperResults[method as keyof typeof computerUseHelperResults];
     const parsed = schema.safeParse(result);
-    expect(parsed.error?.issues ?? []).toEqual([]);
+    expect(parsed.error?.issues ?? [], `${method} (${regenerateHint})`).toEqual([]);
   });
 
   it("speaks the protocol version this package declares", () => {
     const hello = ComputerUseHelloResultSchema.parse(fixture.results.hello);
-    expect(hello.protocolVersion).toBe(computerUseHelperProtocolVersion);
-    expect(hello.minProtocolVersion).toBe(11);
-    expect(hello.routes?.windowGroups).toBe(true);
+    expect(hello.protocolVersion, regenerateHint).toBe(computerUseHelperProtocolVersion);
+    expect(hello.minProtocolVersion, regenerateHint).toBe(11);
+    expect(hello.routes?.windowGroups, regenerateHint).toBe(true);
   });
 
   it("parses every request the helper reads, each under its own method", () => {

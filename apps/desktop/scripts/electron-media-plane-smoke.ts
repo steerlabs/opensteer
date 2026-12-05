@@ -6,7 +6,7 @@
  *   + hardware VideoToolbox VideoEncoder) -> MessagePortMain (40-byte media-wire v1) ->
  *   Chromium renderer VideoDecoder + Canvas pixel verification.
  *
- * Proves, against docs/browser-streaming.md:
+ * Proves, against the `/v1/media` streaming contract (`packages/media`, `tab-stream.ts`, `media-hub.ts`):
  * 1. A static page resting hidden (in the resting window, never on screen) gives a first H.264
  *    keyframe within 800 ms of the stream starting, and decodes; a keyframe request on it once it
  *    is quiet is answered with an IDR at once.
