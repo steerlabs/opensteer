@@ -247,6 +247,7 @@ describe("person show navigation", () => {
         threadId: createId("thread"),
         runId: createId("run"),
         aboveThreadIds: [call.threadId],
+        aboveRunIds: [call.runId],
         target: { taskId: target.id },
       });
       const navigate = vi.fn();
@@ -259,7 +260,8 @@ describe("person show navigation", () => {
       for (const view of [
         { foreground: false, threadId: null, call },
         { foreground: true, threadId: null, call: null },
-        { foreground: true, threadId: home.id, call: { ...call, threadId: createId("thread") } },
+        // A later call on the same Voice Thread never acts on work an earlier call left running.
+        { foreground: true, threadId: home.id, call: { ...call, runId: createId("run") } },
       ])
         expect(handlePersonShow(snapshot, message, view, navigate)).toBe(false);
       expect(navigate).not.toHaveBeenCalled();

@@ -24,14 +24,15 @@ export function personShowFromCall(
 }
 
 /**
- * Whether a `host.show` came from work this device's live voice call handed out: Voice's Thread is
- * above it, and nobody has that hidden Thread on screen.
+ * Whether a `host.show` came from work this device's live voice call handed out: the call's own
+ * Run delegated it, never the Run of a call it replaced. Nobody has Voice's hidden Thread on
+ * screen, so this is how a task Voice started shows while the person talks.
  */
 function personShowUnderCall(
   message: PersonShowMessage,
   call: VoiceCallIdentity | null | undefined,
 ): boolean {
-  return !!call && (message.aboveThreadIds ?? []).some((id) => id === call.threadId);
+  return !!call && (message.aboveRunIds ?? []).some((id) => id === call.runId);
 }
 
 /**

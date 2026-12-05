@@ -17,7 +17,7 @@ import {
   pendingEvent,
   testModelSelection,
 } from "./store.integration.test-support.js";
-import { delegationDepth, threadsAbove } from "./thread-lineage.js";
+import { delegationAbove, delegationDepth, threadsAbove } from "./thread-lineage.js";
 
 type StoreFixture = Awaited<ReturnType<typeof createStoreFixture>>;
 type RunFixture = Awaited<ReturnType<StoreFixture["createRunFixture"]>>;
@@ -467,6 +467,42 @@ describeStore("sidebar tasks are tasks with no parent", (it) => {
       from = await startDelegatedRun(storeFixture, next.run);
     }
     await expect(delegate(from, "mixed-too-deep")).rejects.toMatchObject({
+      code: "conflict",
+      details: { maxDelegationDepth: agentDelegationMaxDepth },
+    });
+  });
+
+  it("counts a reused task by the delegator it works for, not only the task it sits in", async ({
+    storeFixture,
+  }) => {
+    const { startRunFixture, database, store } = storeFixture;
+    const f = await startRunFixture("depth-reused");
+    const delegate = delegator(storeFixture, f);
+    const top = { runId: f.run.id, threadId: f.thread.id };
+    // A finished helper sitting inside the top task.
+    const helper = await delegate(top, "helper");
+    await store.cancelAssignment({
+      assignmentId: helper.assignment.id,
+      requestedBy: f.userId,
+      idempotencyKey: "finish-helper",
+    });
+    expect(await delegationDepth(database, helper.thread.id)).toBe(1);
+    // A deeper task gives it new work: it is now as deep as that delegator makes it.
+    let from = top;
+    for (let level = 1; level < agentDelegationMaxDepth; level++) {
+      const next = await delegate(from, `deep-${level}`);
+      from = await startDelegatedRun(storeFixture, next.run);
+    }
+    const reused = await delegate(from, "reuse-helper", { threadId: helper.thread.id });
+    expect(reused.thread.parentThreadId).toBe(f.thread.id);
+    const above = await delegationAbove(database, helper.thread.id);
+    expect(above.depth).toBe(agentDelegationMaxDepth);
+    expect(new Set(above.threadIds).size).toBe(above.threadIds.length);
+    expect(above.threadIds).toEqual(expect.arrayContaining([f.thread.id, from.threadId]));
+    expect(above.threadIds).toHaveLength(agentDelegationMaxDepth);
+    expect(above.runIds).toContain(from.runId);
+    const working = await startDelegatedRun(storeFixture, reused.run);
+    await expect(delegate(working, "reused-too-deep")).rejects.toMatchObject({
       code: "conflict",
       details: { maxDelegationDepth: agentDelegationMaxDepth },
     });

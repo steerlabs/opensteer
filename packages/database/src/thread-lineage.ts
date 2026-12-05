@@ -1,4 +1,9 @@
-import { OpensteerError, agentDelegationMaxDepth, type ThreadId } from "@opensteer/core";
+import {
+  OpensteerError,
+  agentDelegationMaxDepth,
+  type RunId,
+  type ThreadId,
+} from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 
@@ -48,42 +53,70 @@ export async function descendsByParentLink(
 }
 
 /**
- * The Threads above `threadId` in delegation, nearest first, each once and never the Thread itself.
- * Above a Thread is its parent, or, when it is at the top, the delegator of its open delegation (a
- * Thread has at most one open at a time), so a task delegated to the top still has its delegators
- * above it while it works for them.
+ * What is above `threadId` in delegation. Above a Thread are the task it is placed in and the
+ * delegator of its open delegation (a Thread has at most one open at a time): usually the same
+ * Thread, two when a task inside one task is working for another, and the delegator alone for a
+ * task at the top. `threadIds` is each Thread once, nearest first, never the Thread itself;
+ * `runIds` the Runs whose open delegations lead up from it; `depth` the longest way up.
  */
-export async function threadsAbove(
+export async function delegationAbove(
   database: Kysely<DatabaseSchema>,
   threadId: ThreadId,
-): Promise<ThreadId[]> {
-  const { rows } = await sql<{ id: ThreadId; depth: number; cycle: boolean }>`
+): Promise<{
+  readonly threadIds: ThreadId[];
+  readonly runIds: RunId[];
+  readonly depth: number;
+}> {
+  const { rows } = await sql<{
+    id: ThreadId;
+    depth: number;
+    cycle: boolean;
+    runId: RunId | null;
+  }>`
     with recursive above as (
-      select t.id, 0 as depth, array[t.id::text] as path, false as cycle
+      select t.id, 0 as depth, array[t.id::text] as path, false as cycle, null::text as "runId"
       from threads t where t.id = ${threadId}
       union all
-      select next.id, a.depth + 1, a.path || next.id::text, next.id::text = any(a.path)
+      select next.id, a.depth + 1, a.path || next.id::text, next.id::text = any(a.path), next.run_id
       from above a join threads t on t.id = a.id
-      cross join lateral (select coalesce(t.parent_thread_id, (
-        select d.parent_thread_id from delegations d
-        where d.child_thread_id = t.id and d.status = 'open' limit 1)) as id) next
-      where next.id is not null and not a.cycle and a.depth < 64
+      cross join lateral (
+        select up.id, max(up.run_id) as run_id from (
+          select t.parent_thread_id as id, null::text as run_id
+          union all
+          select d.parent_thread_id, d.parent_run_id::text from delegations d
+          where d.child_thread_id = t.id and d.status = 'open'
+        ) up where up.id is not null group by up.id
+      ) next
+      where not a.cycle and a.depth < 64
     )
-    select id, depth, cycle from above order by depth
+    select id, depth, cycle, "runId" from above order by depth
   `.execute(database);
   if (rows.length === 0)
     throw new OpensteerError({ code: "internal", message: "Thread lineage is incomplete" });
   if (rows.some((row) => row.cycle))
     throw new OpensteerError({ code: "internal", message: "Thread lineage contains a cycle" });
-  return rows.slice(1).map((row) => row.id);
+  const above = rows.slice(1);
+  return {
+    threadIds: [...new Set(above.map((row) => row.id))],
+    runIds: [...new Set(above.flatMap((row) => (row.runId ? [row.runId] : [])))],
+    depth: above.at(-1)?.depth ?? 0,
+  };
 }
 
-/** How many Threads are above `threadId` in delegation (`threadsAbove`). */
+/** The Threads above `threadId` in delegation (`delegationAbove`). */
+export async function threadsAbove(
+  database: Kysely<DatabaseSchema>,
+  threadId: ThreadId,
+): Promise<ThreadId[]> {
+  return (await delegationAbove(database, threadId)).threadIds;
+}
+
+/** How many Threads deep `threadId` is in delegation, by its longest way up (`delegationAbove`). */
 export async function delegationDepth(
   database: Kysely<DatabaseSchema>,
   threadId: ThreadId,
 ): Promise<number> {
-  return (await threadsAbove(database, threadId)).length;
+  return (await delegationAbove(database, threadId)).depth;
 }
 
 /** A new task linked under this one would stay within the delegation depth. */

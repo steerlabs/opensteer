@@ -386,14 +386,17 @@ export class ProductToolHandlers {
     if (!admission.wasDuplicate && "tabId" in target)
       await this.#tabs!.authorizeShow(claims, target.tabId);
     // A device showing a task above this one shows this Run's work too.
-    const above = admission.wasDuplicate ? [] : await this.#store.threadsAbove(claims.threadId);
+    const above = admission.wasDuplicate
+      ? null
+      : await this.#store.delegationAbove(claims.threadId);
     const connectedDevices = admission.wasDuplicate
       ? 0
       : await this.#personShow(claims.requestedBy, {
           type: "host.show",
           threadId: claims.threadId,
           runId: claims.runId,
-          ...(above.length ? { aboveThreadIds: above } : {}),
+          ...(above?.threadIds.length ? { aboveThreadIds: above.threadIds } : {}),
+          ...(above?.runIds.length ? { aboveRunIds: above.runIds } : {}),
           target,
         });
     return {

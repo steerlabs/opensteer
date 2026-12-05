@@ -1162,7 +1162,11 @@ function makeService(options: {
     getAssignmentForOwner: async () => ({
       resultText: null,
     }),
-    threadsAbove: vi.fn(async () => [...(options.threadsAbove ?? [])]),
+    delegationAbove: vi.fn(async () => ({
+      threadIds: [...(options.threadsAbove ?? [])],
+      runIds: [],
+      depth: options.threadsAbove?.length ?? 0,
+    })),
     delegationDepth: vi.fn(async () => options.threadsAbove?.length ?? 0),
     agentThreadLineage: vi.fn(async (threadId: Thread["id"]) => lineageIds(threadId)),
     agentThreadPageForOwner,

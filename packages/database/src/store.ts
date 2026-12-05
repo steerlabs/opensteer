@@ -1,5 +1,5 @@
 import { endAgentSessions, refuseUnsentAgentOperation } from "./agent-session-store.js";
-import { delegationDepth, threadsAbove } from "./thread-lineage.js";
+import { delegationAbove, delegationDepth } from "./thread-lineage.js";
 import { closeLostConnectionProposals } from "./command-proposal-reach.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { recordThreadVisit } from "./thread-visits.js";
@@ -1419,9 +1419,9 @@ export class OpensteerStore {
     return threadStore.ownerThreadPageForOwner(this.#database, input);
   }
 
-  /** The Threads above a Thread in delegation, nearest first (`threadsAbove`). */
-  async threadsAbove(threadId: ThreadId): Promise<ThreadId[]> {
-    return threadsAbove(this.#database, threadId);
+  /** What is above a Thread in delegation: its Threads, nearest first, and Runs (`delegationAbove`). */
+  async delegationAbove(threadId: ThreadId) {
+    return delegationAbove(this.#database, threadId);
   }
   /** How many Threads are above a Thread in delegation, as delegation depth counts them. */
   async delegationDepth(threadId: ThreadId): Promise<number> {
