@@ -1438,6 +1438,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "site": {
+          "description": "The checkout page's origin, with its https:// scheme.",
           "maxLength": 2048,
           "minLength": 1,
           "type": "string",

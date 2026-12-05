@@ -1,5 +1,5 @@
 {
-  "opensteer.run.toolsJsonBytes": 59280,
+  "opensteer.run.toolsJsonBytes": 59350,
   "opensteer.run.instructionsBytes": 0,
   "opensteer.program.toolsJsonBytes": 55341,
   "opensteer.program.instructionsBytes": 0,
@@ -34,15 +34,15 @@
   "runGuide.voice.personalContext.true.bytes": 8488,
   "runGuide.voice.personalContext.false.bytes": 8040,
   "runPlan.full-access.injectedTextBytes": 10817,
-  "runPlan.full-access.advertisedSchemaBytes": 59280,
+  "runPlan.full-access.advertisedSchemaBytes": 59350,
   "runPlan.limited.injectedTextBytes": 10817,
-  "runPlan.limited.advertisedSchemaBytes": 52437,
+  "runPlan.limited.advertisedSchemaBytes": 52507,
   "runPlan.limited-codex.injectedTextBytes": 10114,
-  "runPlan.limited-codex.advertisedSchemaBytes": 52437,
+  "runPlan.limited-codex.advertisedSchemaBytes": 52507,
   "runPlan.no-personal-context.injectedTextBytes": 7167,
-  "runPlan.no-personal-context.advertisedSchemaBytes": 44393,
+  "runPlan.no-personal-context.advertisedSchemaBytes": 44463,
   "bundledSkills.catalogBytes": 2330,
   "bundledSkills.bodyBytes": 25419,
-  "bundledSkills.referenceBytes": 95334,
+  "bundledSkills.referenceBytes": 96762,
   "bundledSkills.openaiMetadataBytes": 2587
 }
