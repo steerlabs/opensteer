@@ -7,9 +7,38 @@
  * is in neither list.
  */
 
-import { webJourneys, type WebJourney } from "./journeys-data.mjs";
+export interface WebJourney {
+  /** `scripts/<name>-journey.ts`, run by the package script `test:<name>`. */
+  readonly name: string;
+  /** Wall time on a Mac, build included; shards are balanced by it. */
+  readonly seconds: number;
+}
 
-export { webJourneys, type WebJourney };
+export const webJourneys: readonly WebJourney[] = [
+  { name: "agent-cursors", seconds: 5 },
+  { name: "browser-downloads", seconds: 12 },
+  { name: "browser-navigation", seconds: 2 },
+  { name: "browser-sleep", seconds: 65 },
+  { name: "computer-windows", seconds: 2 },
+  { name: "connected-agents-now", seconds: 14 },
+  { name: "connection-consent-scroll", seconds: 8 },
+  { name: "large-transcript", seconds: 5 },
+  { name: "long-thread", seconds: 52 },
+  { name: "model-picker", seconds: 9 },
+  { name: "omnibox", seconds: 34 },
+  { name: "sidebar-search", seconds: 20 },
+  { name: "sidebar-split", seconds: 63 },
+  { name: "start-page-computers", seconds: 5 },
+  { name: "tab-activation", seconds: 2 },
+  { name: "tab-drag", seconds: 89 },
+  { name: "tab-groups", seconds: 4 },
+  { name: "tab-profile-filter", seconds: 9 },
+  { name: "tab-reopen", seconds: 2 },
+  { name: "task-done", seconds: 5 },
+  { name: "task-marks", seconds: 6 },
+  { name: "transcript-links", seconds: 11 },
+  { name: "transcript-presentation", seconds: 10 },
+];
 
 /** Journeys that `pnpm test:journeys` does not run, each with why and where it runs instead. */
 export const journeysRunElsewhere: Readonly<Record<string, string>> = {

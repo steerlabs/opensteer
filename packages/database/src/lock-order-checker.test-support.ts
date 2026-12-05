@@ -11,7 +11,7 @@ import {
   rowLockModesConflict,
   type LockOrderEdge,
   type RowLockMode,
-} from "./lock-order-cycles.mjs";
+} from "./lock-order-cycles.js";
 import { advisoryLockResource, databaseLockRank } from "./lock-order.js";
 
 export {

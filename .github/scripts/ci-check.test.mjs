@@ -449,7 +449,7 @@ test("real-browser command fails its existing job and Check and uploads inventor
     assert.ok(step.run.includes(flag), flag);
   assert.equal(step.env.CI_LANE, "browser");
   // Each shard runs its share of the browser files and of the web journeys, and Check reads both.
-  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3]);
+  assert.deepEqual(job.strategy.matrix.shard, [1, 2]);
   assert.equal(job.strategy["fail-fast"], false);
   assert.match(
     step.run,
@@ -538,13 +538,7 @@ test("Check runs directly under node without pnpm install and parses ci.yml iden
   const tracked = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" })
     .slice(0, -1)
     .split("\0");
-  const extra = [
-    "scripts/ci-lock-merge.mjs",
-    "packages/database/src/lock-order-cycles.mjs",
-    "apps/web/scripts/journeys-data.mjs",
-  ];
-  const files = [...new Set([...tracked, ...extra])];
-  const edges = importEdges(files, (file) => {
+  const edges = importEdges(tracked, (file) => {
     try {
       return readFileSync(file, "utf8");
     } catch {
@@ -555,4 +549,12 @@ test("Check runs directly under node without pnpm install and parses ci.yml iden
     const bare = (edges.packages.get(file) ?? []).filter((name) => !name.startsWith("node:"));
     assert.deepEqual(bare, [], `${file} must not import npm packages`);
   }
+  // And plain Node loads that closure (`.ts` specifiers, erasable syntax): with no evidence,
+  // the first thing to fail is reading the plan.
+  const { spawnSync } = await import("node:child_process");
+  const result = spawnSync(process.execPath, ["scripts/ci-check.ts", "/nonexistent"], {
+    encoding: "utf8",
+    env: { ...process.env, GITHUB_SHA: "0" },
+  });
+  assert.match(result.stderr, /ENOENT[^\n]*plan-0\/ci-plan\.json/);
 });

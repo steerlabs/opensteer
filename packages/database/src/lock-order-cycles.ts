@@ -1,10 +1,10 @@
 /**
- * Pure row-lock conflict and cycle detection shared by the integration lock-order checker
- * and the dependency-free CI Check aggregator (`node scripts/ci-check.ts`).
+ * Row-lock conflicts and cycles, for the integration lock-order checker and for CI's Check,
+ * which merges every shard's lock graph under plain Node (`node scripts/ci-check.ts`, no
+ * install): this module imports nothing.
  */
-
-/** @param {string} held @param {string} requested */
-export function rowLockModesConflict(held, requested) {
+export type RowLockMode = "KEY SHARE" | "SHARE" | "NO KEY UPDATE" | "UPDATE";
+export function rowLockModesConflict(held: RowLockMode, requested: RowLockMode): boolean {
   return (
     held === "UPDATE" ||
     requested === "UPDATE" ||
@@ -12,6 +12,20 @@ export function rowLockModesConflict(held, requested) {
     (requested === "NO KEY UPDATE" && held !== "KEY SHARE")
   );
 }
+export type LockOrderEdge = {
+  database: string;
+  type: "edge";
+  from: string;
+  to: string;
+  heldMode: RowLockMode;
+  requestedMode: RowLockMode;
+  heldKey: string;
+  requestedKey: string;
+  statement: string;
+  previous: string;
+  stack: string;
+  previousStack: string;
+};
 
 /**
  * A vertex is an acquisition edge, including both modes. Edges can wait on
@@ -20,8 +34,10 @@ export function rowLockModesConflict(held, requested) {
  * a reader/reader path opposed by a writer/writer path.
  * Return a witness through every cyclic acquisition signature; no length cap.
  */
-export function findConflictingLockCycles(edges) {
-  const unique = new Map();
+export function findConflictingLockCycles(
+  edges: readonly LockOrderEdge[],
+): readonly (readonly LockOrderEdge[])[] {
+  const unique = new Map<string, LockOrderEdge>();
   for (const edge of edges) {
     const key = JSON.stringify([
       edge.database,
@@ -33,55 +49,54 @@ export function findConflictingLockCycles(edges) {
     if (edge.from !== edge.to && !unique.has(key)) unique.set(key, edge);
   }
   const vertices = [...unique.values()];
-  const outgoing = new Map();
-  for (const [index, edge] of vertices.entries()) {
-    const key = JSON.stringify([edge.database, edge.from]);
-    outgoing.set(key, [...(outgoing.get(key) ?? []), index]);
-  }
+  const outgoing = new Map<string, number[]>();
+  for (const [index, edge] of vertices.entries())
+    outgoing.set(JSON.stringify([edge.database, edge.from]), [
+      ...(outgoing.get(JSON.stringify([edge.database, edge.from])) ?? []),
+      index,
+    ]);
   const graph = vertices.map((edge) =>
     (outgoing.get(JSON.stringify([edge.database, edge.to])) ?? []).filter((next) =>
-      rowLockModesConflict(edge.requestedMode, vertices[next].heldMode),
+      rowLockModesConflict(edge.requestedMode, vertices[next]!.heldMode),
     ),
   );
-  const indices = new Map();
-  const low = new Map();
-  const stack = [];
-  const onStack = new Set();
-  const components = [];
-  const visit = (vertex) => {
+  const indices = new Map<number, number>();
+  const low = new Map<number, number>();
+  const stack: number[] = [];
+  const onStack = new Set<number>();
+  const components: number[][] = [];
+  const visit = (vertex: number): void => {
     indices.set(vertex, indices.size);
-    low.set(vertex, indices.get(vertex));
+    low.set(vertex, indices.get(vertex)!);
     stack.push(vertex);
     onStack.add(vertex);
-    for (const next of graph[vertex]) {
+    for (const next of graph[vertex]!) {
       if (!indices.has(next)) {
         visit(next);
-        low.set(vertex, Math.min(low.get(vertex), low.get(next)));
-      } else if (onStack.has(next)) {
-        low.set(vertex, Math.min(low.get(vertex), indices.get(next)));
-      }
+        low.set(vertex, Math.min(low.get(vertex)!, low.get(next)!));
+      } else if (onStack.has(next)) low.set(vertex, Math.min(low.get(vertex)!, indices.get(next)!));
     }
     if (low.get(vertex) !== indices.get(vertex)) return;
-    const component = [];
+    const component: number[] = [];
     for (;;) {
-      const member = stack.pop();
+      const member = stack.pop()!;
       onStack.delete(member);
       component.push(member);
       if (member === vertex) break;
     }
-    if (component.length > 1 || graph[vertex].includes(vertex)) components.push(component);
+    if (component.length > 1 || graph[vertex]!.includes(vertex)) components.push(component);
   };
   for (const index of vertices.keys()) if (!indices.has(index)) visit(index);
-  const witnesses = new Map();
+  const witnesses = new Map<string, readonly LockOrderEdge[]>();
   for (const component of components) {
     const members = new Set(component);
     for (const start of component) {
       const queue = [[start]];
       const seen = new Set([start]);
-      let witness;
+      let witness: number[] | undefined;
       for (let index = 0; index < queue.length && !witness; index++) {
-        const route = queue[index];
-        for (const next of graph[route.at(-1)]) {
+        const route = queue[index]!;
+        for (const next of graph[route.at(-1)!]!) {
           if (!members.has(next)) continue;
           if (next === start) {
             witness = route;
@@ -98,7 +113,7 @@ export function findConflictingLockCycles(edges) {
       const canonical = [...witness.slice(first), ...witness.slice(0, first)];
       witnesses.set(
         canonical.join(","),
-        canonical.map((index) => vertices[index]),
+        canonical.map((index) => vertices[index]!),
       );
     }
   }
@@ -106,7 +121,7 @@ export function findConflictingLockCycles(edges) {
 }
 
 /** Test database isolation must not hide paths that can meet in one deployed Host. */
-export function findConflictingApplicationLockCycles(edges) {
+export function findConflictingApplicationLockCycles(edges: readonly LockOrderEdge[]) {
   const accountDatabases = new Set(
     edges
       .filter(

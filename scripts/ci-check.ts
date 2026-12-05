@@ -11,8 +11,8 @@ import {
   realBrowserTests,
   windowsTestInclude,
 } from "../.github/scripts/ci-test-files.mjs";
-import { webJourneys } from "../apps/web/scripts/journeys-data.mjs";
-import { mergeLockGraphs, writeLockGraph } from "./ci-lock-merge.mjs";
+import { webJourneys } from "../apps/web/scripts/journeys.ts";
+import { mergeLockGraphs, writeLockGraph } from "./ci-lock-merge.ts";
 const directory = process.argv[2]!;
 // Each artifact downloads into its own folder, and each file is read only from the job that
 // owns it: test code writes into its own lane's evidence, so a merged folder would let it

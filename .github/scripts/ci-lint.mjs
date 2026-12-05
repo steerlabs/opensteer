@@ -1,234 +1,109 @@
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, lstatSync, readdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const fullFormatTriggers = new Set([
-  ".prettierrc.json",
-  ".prettierignore",
-  "package.json",
-  "pnpm-lock.yaml",
-]);
-
-function parseNulList(text) {
-  if (!text) return [];
-  if (!text.endsWith("\0")) throw new Error("Diff is not NUL terminated");
-  return text.slice(0, -1).split("\0").filter(Boolean);
-}
-
-function isCheckableFile(root, file) {
-  try {
-    const stat = lstatSync(resolve(root, file));
-    return stat.isFile() && !stat.isSymbolicLink();
-  } catch {
-    return false;
-  }
-}
+// What can change how Prettier formats a file it was not asked about: its configuration, its
+// version (the root manifest and lockfile), and the files it skips.
+const formatsEverything = (file) =>
+  file === "package.json" ||
+  file === "pnpm-lock.yaml" ||
+  /^(\.prettierrc.*|\.prettierignore|\.editorconfig|prettier\.config\..*)$/.test(basename(file));
 
 /**
- * Computes the Prettier commands for the lint job.
- * Pull requests format-check only changed files unless Prettier configuration or
- * root manifests changed (or git diff fails, which fails closed to full). Main
- * pushes, scheduled runs and manual dispatches always run the full check.
+ * The lint job's checks, in three groups that run at once: they share no inputs or outputs.
+ * Prettier checks every file on main, scheduled and manual runs, and on a pull request only
+ * the files it adds or changes (`changed`, null when unknown), which the base already holds
+ * formatted.
  */
-export function prettierCommands({
-  event = process.env.CI_EVENT ?? "",
-  base = "HEAD^1",
-  root = process.cwd(),
-  changedFiles,
-  existingFiles,
-} = {}) {
-  const full = [{ label: "format:check", command: "pnpm", args: ["format:check"] }];
-  if (event !== "pull_request") return full;
-  let allChanged = changedFiles;
-  let presentChanged = existingFiles;
-  if (!allChanged || !presentChanged) {
-    try {
-      allChanged = parseNulList(
-        execFileSync("git", ["diff", "--name-only", "--no-renames", "-z", base, "HEAD"], {
-          cwd: root,
-          encoding: "utf8",
-          maxBuffer: 64 * 1024 * 1024,
-        }),
-      );
-      presentChanged = parseNulList(
-        execFileSync(
-          "git",
-          ["diff", "--name-only", "--diff-filter=ACMR", "--no-renames", "-z", base, "HEAD"],
-          {
-            cwd: root,
-            encoding: "utf8",
-            maxBuffer: 64 * 1024 * 1024,
-          },
-        ),
-      ).filter((file) => isCheckableFile(root, file));
-    } catch {
-      return full;
-    }
-  }
-  if (allChanged.some((file) => fullFormatTriggers.has(file))) return full;
-  if (!presentChanged.length) return [];
-  const commands = [];
-  for (let start = 0; start < presentChanged.length; start += 400) {
-    const chunk = presentChanged.slice(start, start + 400);
-    commands.push({
-      label: `format:check (changed ${start + 1}-${start + chunk.length}/${presentChanged.length})`,
-      command: "pnpm",
-      args: ["exec", "prettier", "--check", "--ignore-unknown", "--", ...chunk],
-    });
-  }
-  return commands;
+export function lintGroups(event, changed, isFile = () => true) {
+  const narrow = event === "pull_request" && changed && !changed.some(formatsEverything);
+  const formatted = narrow ? changed.filter(isFile) : [];
+  const node = (...args) => ["node", ...args];
+  return {
+    format: !narrow
+      ? [["pnpm", "format:check"]]
+      : formatted.length
+        ? [["pnpm", "exec", "prettier", "--check", "--ignore-unknown", "--", ...formatted]]
+        : [],
+    oxlint: [["pnpm", "lint"]],
+    policy: [
+      ["pnpm", "audit", "--prod", "--audit-level=high"],
+      node("--test", "scripts/security/casa-readiness-check.test.mjs"),
+      node("scripts/security/casa-readiness-check.mjs"),
+      node(".github/scripts/ci-stable-api.mjs"),
+      ["pnpm", "exec", "tsx", "scripts/quarantine.ts"],
+      // Prose guards: docs-only changes run no test lane, so lint carries them.
+      ["pnpm", "exec", "vitest", "run", "tests/product-name-spelling.test.ts"],
+      node(
+        "--test",
+        ...readdirSync(".github/scripts")
+          .filter((file) => file.endsWith(".test.mjs"))
+          .sort()
+          .map((file) => `.github/scripts/${file}`),
+      ),
+      node(".github/scripts/fork-safety.mjs", ".github/workflows/ci.yml"),
+    ],
+  };
 }
 
-/**
- * Builds the three independent check groups that run concurrently in the lint job.
- * Every check runs without skipping or weakening; only Prettier narrows on PRs.
- */
-export function lintGroups({
-  event = process.env.CI_EVENT ?? "",
-  base = "HEAD^1",
-  root = process.cwd(),
-  changedFiles,
-  existingFiles,
-} = {}) {
-  const ciScriptTests = readdirSync(resolve(root, ".github/scripts"))
-    .filter((file) => file.endsWith(".test.mjs"))
-    .sort()
-    .map((file) => `.github/scripts/${file}`);
-  return [
-    {
-      name: "format",
-      steps: prettierCommands({ event, base, root, changedFiles, existingFiles }),
-    },
-    {
-      name: "oxlint",
-      steps: [{ label: "pnpm lint", command: "pnpm", args: ["lint"] }],
-    },
-    {
-      name: "policy-and-ci-tests",
-      steps: [
-        {
-          label: "pnpm audit",
-          command: "pnpm",
-          args: ["audit", "--prod", "--audit-level=high"],
-        },
-        {
-          label: "casa-readiness-check.test.mjs",
-          command: process.execPath,
-          args: ["--test", "scripts/security/casa-readiness-check.test.mjs"],
-        },
-        {
-          label: "casa-readiness-check.mjs",
-          command: process.execPath,
-          args: ["scripts/security/casa-readiness-check.mjs"],
-        },
-        {
-          label: "ci-stable-api.mjs",
-          command: process.execPath,
-          args: [".github/scripts/ci-stable-api.mjs"],
-        },
-        {
-          label: "quarantine.ts",
-          command: "pnpm",
-          args: ["exec", "tsx", "scripts/quarantine.ts"],
-        },
-        {
-          label: "product-name-spelling.test.ts",
-          command: "pnpm",
-          args: ["exec", "vitest", "run", "tests/product-name-spelling.test.ts"],
-        },
-        {
-          label: ".github/scripts/*.test.mjs",
-          command: process.execPath,
-          args: ["--test", ...ciScriptTests],
-        },
-        {
-          label: "fork-safety.mjs",
-          command: process.execPath,
-          args: [".github/scripts/fork-safety.mjs", ".github/workflows/ci.yml"],
-        },
-      ],
-    },
-  ];
-}
-
-function runStep(step, root) {
-  return new Promise((resolveStep) => {
-    const started = performance.now();
-    const child = spawn(step.command, step.args, {
-      cwd: root,
-      stdio: ["ignore", "pipe", "pipe"],
-      shell: false,
-    });
-    const chunks = [];
-    child.stdout.on("data", (chunk) => chunks.push(chunk));
-    child.stderr.on("data", (chunk) => chunks.push(chunk));
-    child.on("error", (error) => {
-      resolveStep({
-        ...step,
-        ok: false,
-        seconds: (performance.now() - started) / 1000,
-        output: `${Buffer.concat(chunks).toString("utf8")}\n${error.message}\n`,
+/** Runs a group's commands in order, stopping at the first failure; output is kept per group. */
+async function runGroup(commands) {
+  const output = [];
+  for (const [command, ...args] of commands) {
+    output.push(`$ ${[command, ...args].join(" ").slice(0, 300)}\n`);
+    const code = await new Promise((done) => {
+      const child = spawn(command === "node" ? process.execPath : command, args, {
+        stdio: ["ignore", "pipe", "pipe"],
       });
+      child.stdout.on("data", (chunk) => output.push(chunk));
+      child.stderr.on("data", (chunk) => output.push(chunk));
+      child.on("error", (error) => done(error.message));
+      child.on("close", (status, signal) => done(status ?? signal));
     });
-    child.on("close", (code, signal) => {
-      resolveStep({
-        ...step,
-        ok: code === 0,
-        code: code ?? signal ?? "unknown",
-        seconds: (performance.now() - started) / 1000,
-        output: Buffer.concat(chunks).toString("utf8"),
-      });
-    });
-  });
-}
-
-async function runGroup(group, root) {
-  const results = [];
-  for (const step of group.steps) {
-    const result = await runStep(step, root);
-    results.push(result);
-    if (!result.ok) break;
+    if (code !== 0) return { output, failed: [command, ...args] };
   }
-  return { name: group.name, results };
+  return { output };
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const root = process.cwd();
-  const groups = lintGroups({ root });
-  const settled = await Promise.all(groups.map((group) => runGroup(group, root)));
-  const failed = [];
-  for (const group of settled) {
-    process.stdout.write(`\n=== lint group: ${group.name} ===\n`);
-    if (!group.results.length) {
-      process.stdout.write("(no changed files to check)\n");
-      continue;
-    }
-    for (const result of group.results) {
-      process.stdout.write(
-        `\n--- ${result.label} (${result.ok ? "ok" : `FAIL ${result.code}`}, ${result.seconds.toFixed(1)}s) ---\n`,
+  let changed = null;
+  if (process.env.CI_EVENT === "pull_request")
+    try {
+      // The pull request's merge commit against the base it was merged onto.
+      const diff = execFileSync(
+        "git",
+        ["diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", "HEAD^1", "HEAD"],
+        { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
       );
-      if (result.output) process.stdout.write(result.output);
-      if (!result.ok) failed.push(result);
+      changed = diff.split("\0").filter(Boolean);
+    } catch (error) {
+      console.warn(`Checking every file's format: ${String(error)}`);
     }
+  const isFile = (file) => {
+    try {
+      return lstatSync(file).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const groups = Object.entries(lintGroups(process.env.CI_EVENT, changed, isFile));
+  const results = await Promise.all(groups.map(([, commands]) => runGroup(commands)));
+  const failed = [];
+  for (const [index, [name]] of groups.entries()) {
+    process.stdout.write(`\n=== ${name}\n`);
+    for (const chunk of results[index].output) process.stdout.write(chunk);
+    // A narrowed Prettier run reproduces as the whole check.
+    if (results[index].failed)
+      failed.push(name === "format" ? "pnpm format:check" : results[index].failed.join(" "));
   }
   if (failed.length) {
-    const summaryPath = process.env.GITHUB_STEP_SUMMARY;
-    if (summaryPath) {
-      const lines = [
-        "### Lint failures",
-        "",
-        "Reproduce locally:",
-        "```sh",
-        ...failed.map((item) => {
-          const bin = item.command === process.execPath ? "node" : item.command;
-          return `${bin} ${item.args.join(" ")}`;
-        }),
-        "```",
-        "",
-      ];
-      appendFileSync(summaryPath, lines.join("\n"));
-    }
+    console.error(`\nFailed:\n${failed.map((command) => `  ${command}`).join("\n")}`);
+    if (process.env.GITHUB_STEP_SUMMARY)
+      appendFileSync(
+        process.env.GITHUB_STEP_SUMMARY,
+        ["### Lint failures", "", "Reproduce locally:", "```sh", ...failed, "```", ""].join("\n"),
+      );
     process.exitCode = 1;
   }
 }
