@@ -7,11 +7,11 @@
  *
  * Reads are ordinary parameterised queries. Writes are produced as literal SQL
  * text and run as part of a migration, so `MigrationResult.sql` stays a
- * runnable script (docs/DESIGN.md).
+ * runnable script.
  *
  * Unlike upstream, a read does not swallow driver errors: it checks that the
  * table exists first, then reads it, so a connection failure stays an
- * `SqlError` (docs/DESIGN.md deviation 4).
+ * `SqlError`.
  */
 import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";

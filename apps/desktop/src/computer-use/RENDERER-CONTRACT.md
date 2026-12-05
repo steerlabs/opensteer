@@ -1,57 +1,21 @@
 # Computer use: desktop permission panels
 
-The native panels cross a consent boundary. Schemas live in `packages/protocol/src/desktop.ts`,
-handlers in `apps/desktop/src/bridge/methods/computer-use.ts`, and pages in `apps/web/src/desktop/`.
+Schemas: `packages/protocol/src/desktop.ts`. Handlers: `apps/desktop/src/bridge/methods/computer-use.ts`.
+Pages: `apps/web/src/desktop/`.
 
-The browser's page-glass child is click-through, non-focusable and has no Desktop bridge. Main
-enables it only on macOS and Windows: transparent children render black on X11 without a compositor,
-which Electron cannot detect, so renderer placement follows main's glass availability. Renderer
-window rectangles are CSS pixels; main converts to DIPs with app-view zoom. Browser stage corners
-mask drawing only. See `apps/desktop/src/browser/page-glass.ts`.
+## Non-obvious invariants
 
-## Permission panels
-
-Permission and app-setup windows use the sandboxed, context-isolated Desktop bridge and act only on
-this computer's OS permission state. Their arrival must not steal typing from another app.
-
-App and local MCP consent use the same authenticated Host review and command on web, desktop and
-mobile. No renderer or native approval token or desktop approval key conveys authority. The target
-helper still supplies GUI identity, path, risk and deny-list validation. Sensitive review details
-belong only to the owner's transient review UI.
-
-Permission polling never prompts. A person requests exactly one permission at a time; a returned
-denial does not prove macOS showed or answered its asynchronous question, so Settings is offered
-separately where it cannot cover the dialog. The page owns polling and completion; main owns the
-window. The helper may restart after Screen Recording is granted, so a polling blip is expected.
-Always name the row **Opensteer Computer Use**. A packaged build failing the Developer ID policy
-cannot open setup.
-
-System Settings targets are main-owned constants: never give the renderer a general
-`x-apple.systempreferences:` launcher through external-URL APIs. Setup drag uses the installed
-helper main chose, never a renderer-supplied path.
-
-## Window picker and owner destinations
-
-Inventory uses the owner-only Host API, never a renderer-to-helper shortcut. Owner destinations bind
-machine, app and resolved window; task destinations bind machine, app and exact session. Keep them
-distinct even when their encoder binding matches. Selecting shows a picture without activating
-anything. The separate "Use on this Mac" verifies the selected authenticated Host attachment, the
-enrolled local Runner, the exact app and owner generation, then the pinned live process; it cannot
-launch a replacement or accept a remote substitution. Expected refusals use fixed human words;
-unexpected causes stay in main's diagnostics.
-
-## Native window video
-
-Renderers consume the selected Host display socket, even for a same-Mac round trip; there is no
-local capture or JPEG fallback. Opening never focuses the typing target, and blur, hide, F6 and
-leaving reset input and composition. A valid static picture survives transient same-source
-recovery; a replacement socket retires earlier decoder output and refuses input until it draws.
-Terminal generations need an explicit reopen.
-
-## The setup panel
-
-Main owns setup state; the renderer draws it. Begin and close carry the displayed app's identity so
-a stale poll cannot act on the next app. `unknown` is not completion, and questions outlasting RPC
-deadlines stay pending. A settings step reopens only on explicit action; a grant question joins the
-existing macOS question. Honor reduced motion with completed static states. See
-`apps/desktop/src/computer-app-setup-guide.ts`.
+- **Page glass:** enable only on macOS and Windows (`apps/desktop/src/browser/page-glass.ts`);
+  transparent children render black on uncomposited X11, which Electron cannot detect.
+- **No authority in desktop/renderer tokens:** app and local MCP consent go through the
+  authenticated Host command; never convey authority via a renderer or native approval token.
+- **System Settings & drag:** keep System Settings targets as main-owned constants (never expose a
+  general `x-apple.systempreferences:` launcher to the renderer) and drag only main's chosen helper
+  path. Always name the macOS permission row **Opensteer Computer Use**.
+- **Permission polling:** never prompt on poll; request one permission at a time; expect a polling
+  blip if the helper restarts after Screen Recording is granted.
+- **Owner vs task destinations:** keep owner (machine + app + window) and task (machine + app +
+  session) destinations distinct even when sharing an encoder binding. "Use on this Mac" verifies
+  the pinned live process and never launches a replacement.
+- **Video:** renderers consume the Host display socket only (no local capture or JPEG fallback);
+  opening must not steal focus, and terminal generations require an explicit reopen.

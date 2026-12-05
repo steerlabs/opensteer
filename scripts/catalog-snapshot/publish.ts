@@ -25,6 +25,24 @@
 import { parseArgs } from "node:util";
 import { publishRelease } from "./release.ts";
 
+const usage = `Usage:
+  pnpm catalog:publish --dir <snapshot> --site <site id> (--previous <snapshot> | --first)
+                       [--project <id>] [--site-url <URL>] [--ignore-interval] [--dry-run]
+
+Options:
+  --dir <snapshot>       Snapshot directory to publish
+  --site <site id>       Firebase Hosting site ID (e.g. opensteer-catalog)
+  --previous <snapshot>  Currently live snapshot (must match live manifest.json)
+  --first                Initial publish before the site serves a manifest
+  --project <id>         GCP project ID (or set OPENSTEER_CATALOG_GCP_PROJECT)
+  --site-url <url>       Live site base URL (default: https://<site>.web.app/)
+  --ignore-interval      Bypass the 65-minute minimum interval after live publish
+  --dry-run              Validate and stage without reading the live site or deploying
+  -h, --help             Show this help
+
+Requires a dedicated Firebase Hosting Admin identity (ADC or firebase login).
+Publish from one machine at a time. See scripts/catalog-snapshot/README.md for setup & rollback.`;
+
 const { values } = parseArgs({
   options: {
     dir: { type: "string" },
@@ -35,10 +53,15 @@ const { values } = parseArgs({
     "site-url": { type: "string" },
     "ignore-interval": { type: "boolean", default: false },
     "dry-run": { type: "boolean", default: false },
+    help: { type: "boolean", short: "h", default: false },
   },
 });
+if (values.help) {
+  console.log(usage);
+  process.exit(0);
+}
 if (!values.dir || !values.site)
-  throw new Error("--dir <snapshot> and --site <site id> are required");
+  throw new Error("--dir <snapshot> and --site <site id> are required (pass --help for usage)");
 await publishRelease({
   dir: values.dir,
   site: values.site,

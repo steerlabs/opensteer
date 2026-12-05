@@ -6,7 +6,7 @@ Telemetry is **on by default in packaged macOS builds** (including existing inst
 
 - Source or development builds (`pnpm dev` or unpackaged builds)
 - Automated tests, CI runners (`CI=true`, `OPENSTEER_DESKTOP_MODE=test`, `NODE_ENV=test`, `VITEST`), and VM certification guests (`~/.opensteer-test-guest`)
-- Self-hosted team servers (`deploy/team`) or Linux/Windows builds
+- Self-hosted Home servers (`deploy/home`) or Linux/Windows builds
 - The iPhone or Android mobile apps
 
 ## Turning telemetry off

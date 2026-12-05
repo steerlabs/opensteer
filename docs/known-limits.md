@@ -61,3 +61,14 @@ For computers that run tasks, a temporary computer is the one lifecycle the Home
 boots a Runner with a temporary enrollment token is outside the Home. There is no scheduler, no
 placement policy, no model gateway, no forwarding of engine credentials between computers, and
 no filesystem shared between them.
+
+## A Home on your own Linux server
+
+- **`--source-stopped` is an acknowledgement, not a fence.** Nothing stops a manual restore from
+  running the same Home on two machines.
+- **The firewall does not contain DNS.** Private and link-local destinations and outbound SMTP are
+  blocked; Docker's embedded DNS still forwards external queries.
+- **Firewall drift is repaired at maintenance time, not continuously.** A manual root-level rule
+  change can briefly leave a running pod unprotected.
+- **Some secrets are readable by the service that receives them.** The task sandbox, separate
+  mounts and PID isolation keep them out of task shells, not out of the receiving service.
