@@ -330,15 +330,18 @@ class PhoneMediaSurfaceView(
     val currentSurface = surface
     if (!visible || !attached || currentSurface == null || !currentSurface.isValid) {
       waitingForKey = true
+      releaseFrame(gen, header)
       return
     }
 
     if (waitingForKey && !header.isKey) {
+      releaseFrame(gen, header)
       requestKeyframeOnWorker()
       return
     }
 
     if (!decodeH264OnWorker(gen, fence, header, payload, currentSurface)) {
+      releaseFrame(gen, header)
       waitingForKey = true
       releaseCodec()
       lastKeyReqAtMs = android.os.SystemClock.elapsedRealtime()
@@ -351,14 +354,16 @@ class PhoneMediaSurfaceView(
 
   private fun handleJpegOnWorker(gen: Long, fence: Long, header: MediaFrameHeader, payload: ByteArray) {
     val frameConfig = workerConfig?.takeIf { it.epoch == header.epoch }
-    val bmp = BitmapFactory.decodeByteArray(payload, 0, payload.size) ?: return
-    if (bmp.width != header.width || bmp.height != header.height) {
-      bmp.recycle()
+    val bmp = BitmapFactory.decodeByteArray(payload, 0, payload.size)
+    if (bmp == null || bmp.width != header.width || bmp.height != header.height) {
+      bmp?.recycle()
+      releaseFrame(gen, header)
       return
     }
     post {
       if (destroyed || subscriptionGen != gen || pictureFence != fence) {
         bmp.recycle()
+        releaseFrame(gen, header)
         return@post
       }
       token?.decoded(header)
@@ -368,6 +373,14 @@ class PhoneMediaSurfaceView(
       showFrame(frameConfig, video = false)
       invalidate()
     }
+  }
+
+  /**
+   * A frame delivered to this subscription that this view will not draw: its acknowledgement goes
+   * on, so it never holds back other views of the same picture.
+   */
+  private fun releaseFrame(gen: Long, header: MediaFrameHeader) {
+    if (!destroyed && gen == subscriptionGen) token?.released(header)
   }
 
   /** A decoded frame is on screen, on the `TextureView` or (JPEG) as the still bitmap. */
@@ -400,10 +413,11 @@ class PhoneMediaSurfaceView(
 
       pendingOutputs += 1
       if (queuedFrames.size >= MAX_QUEUED_FRAME_META) {
-        val oldest = queuedFrames.keys.iterator()
+        val oldest = queuedFrames.entries.iterator()
         if (oldest.hasNext()) {
-          oldest.next()
+          val dropped = oldest.next().value
           oldest.remove()
+          releaseFrame(dropped.gen, dropped.header)
         }
       }
       queuedFrames[ptsUs] = QueuedFrameMeta(gen, fence, header, workerConfig?.takeIf { it.epoch == header.epoch })
@@ -441,6 +455,8 @@ class PhoneMediaSurfaceView(
         // Return credit at decoder output. Window geometry waits for the Surface callback.
         if (meta.gen == subscriptionGen) token?.decoded(meta.header)
         rendered = meta
+      } else if (meta != null) {
+        releaseFrame(meta.gen, meta.header)
       }
     }
 
@@ -513,6 +529,8 @@ class PhoneMediaSurfaceView(
   private fun releaseCodec() {
     cancelPendingDrainOnWorker()
     pendingOutputs = 0
+    // Frames still inside the decoder never reach its output.
+    for (meta in queuedFrames.values) releaseFrame(meta.gen, meta.header)
     queuedFrames.clear()
     presentingFrames.clear()
     val current = codec ?: return

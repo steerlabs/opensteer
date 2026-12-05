@@ -501,7 +501,7 @@ final class PhoneMediaSurfaceView: ExpoView {
   }
 
   private func clearPicture() {
-    awaitingDisplay = nil
+    releaseAwaitingDisplay()
     mainWaitingForKey = true
     displayedConfig = nil
     hasFrame = false
@@ -596,16 +596,19 @@ final class PhoneMediaSurfaceView: ExpoView {
 
     guard workerCanRender else {
       workerWaitingForKey = true
+      workerToken?.released(header)
       return
     }
 
     if workerWaitingForKey && !header.isKey {
+      workerToken?.released(header)
       requestKeyframeOnVideoQueue()
       return
     }
 
     let sample = payload.withUnsafeBytes { buildH264SampleBuffer($0, header: header) }
     guard let sample else {
+      workerToken?.released(header)
       workerWaitingForKey = true
       workerFormat = nil
       workerLastKeyReqAt = CACurrentMediaTime()
@@ -620,7 +623,11 @@ final class PhoneMediaSurfaceView: ExpoView {
 
     workerWaitingForKey = false
     DispatchQueue.main.async { [weak self] in
-      guard let self, self.subscriptionGen == gen, self.pictureFence == fence else { return }
+      guard let self, self.subscriptionGen == gen else { return }
+      guard self.pictureFence == fence else {
+        self.token?.released(header)
+        return
+      }
       self.enqueuePreparedH264Sample(sample: sample, header: header, frameConfig: frameConfig)
     }
   }
@@ -630,13 +637,17 @@ final class PhoneMediaSurfaceView: ExpoView {
     header: MediaFrameHeader,
     frameConfig: MediaConfigBody?
   ) {
-    guard window != nil, !inBackground else { return }
-    if mainWaitingForKey && !header.isKey { return }
+    guard window != nil, !inBackground, !(mainWaitingForKey && !header.isKey) else {
+      token?.released(header)
+      return
+    }
     if displayLayer.status == .failed || displayLayer.requiresFlushToResumeDecoding {
+      token?.released(header)
       recoverVideoDecoder()
       return
     }
     if !displayLayer.isReadyForMoreMediaData {
+      token?.released(header)
       mainWaitingForKey = true
       let gen = subscriptionGen
       videoQueue.async { [weak self] in
@@ -647,24 +658,29 @@ final class PhoneMediaSurfaceView: ExpoView {
       return
     }
 
-    // A Mac window's geometry is usable only when this generation reaches the renderer.
-    if let frameConfig, frameConfig.displayWindow == true,
-      displayedConfig?.epoch != frameConfig.epoch, awaitingDisplay?.1.epoch != frameConfig.epoch {
-      clearPicture()
-      publishState()
-    }
+    // The picture on screen stays until this frame is displayed: a Mac window's geometry, and
+    // input, move with `displayedConfig` only then.
     displayLayer.enqueue(sample)
     if displayLayer.status == .failed || displayLayer.requiresFlushToResumeDecoding {
+      token?.released(header)
       recoverVideoDecoder()
       return
     }
     mainWaitingForKey = false
     if let frameConfig, frameConfig.displayWindow == true {
+      releaseAwaitingDisplay()
       awaitingDisplay = (header, frameConfig)
       showReadyWindowFrame()
     } else {
       showVideoFrame(header, config: frameConfig)
     }
+  }
+
+  /// A window frame enqueued but not yet displayed never will be: its acknowledgement goes on.
+  private func releaseAwaitingDisplay() {
+    guard let (header, _) = awaitingDisplay else { return }
+    awaitingDisplay = nil
+    token?.released(header)
   }
 
   private func showReadyWindowFrame() {
@@ -693,7 +709,11 @@ final class PhoneMediaSurfaceView: ExpoView {
     decodeQueue.async { [weak self] in
       let image = PictureDecoder.decode(payload, width: Int(header.width), height: Int(header.height))
       DispatchQueue.main.async {
-        guard let self, self.subscriptionGen == gen, self.pictureFence == fence, let image else { return }
+        guard let self, self.subscriptionGen == gen else { return }
+        guard self.pictureFence == fence, let image else {
+          self.token?.released(header)
+          return
+        }
         self.token?.decoded(header)
         CATransaction.begin()
         CATransaction.setDisableActions(true)

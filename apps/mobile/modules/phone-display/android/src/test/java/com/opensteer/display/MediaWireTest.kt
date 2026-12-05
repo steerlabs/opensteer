@@ -476,4 +476,64 @@ class MediaWireTest {
     assertEquals(3, h.subscribes.size)
   }
 
+  @Test
+  fun aViewThatReleasesAFrameWithoutDecodingItNeverHoldsBackAnotherViewOfThePicture() {
+    val h = LinkHarness()
+    val first = ArrayList<MediaFrameHeader>()
+    val second = ArrayList<MediaFrameHeader>()
+    val hiddenStates = ArrayList<MediaViewState>()
+    val shown = h.subscribe(target = MediaSubscribeTarget.Display(MediaDisplaySource.TaskSession("cus_1", "notes")),
+      frames = first)
+    h.open(5L)
+    h.state(5L, "live")
+    val hidden = h.subscribe(target = MediaSubscribeTarget.Display(MediaDisplaySource.OwnerView("cv_1", 4L)),
+      states = hiddenStates, frames = second)
+    h.open(5L)
+
+    h.frame(5L, 1L, key = true)
+    h.frame(5L, 2L, key = false)
+    assertEquals(first, second)
+    shown.decoded(first[0])
+    shown.decoded(first[1])
+    assertEquals(emptyList<Long>(), h.acks)
+    // The other view has no surface for these frames: it releases them, and the picture goes on.
+    hidden.released(second[0])
+    assertEquals(listOf(1L), h.acks)
+    hidden.released(second[1])
+    assertEquals(listOf(1L, 2L), h.acks)
+    // Releasing never says a picture was drawn.
+    assertEquals(live(stale = true), hiddenStates.last())
+
+    // A later decoded frame of the releasing view still ends its staleness and acknowledges.
+    h.frame(5L, 3L, key = true)
+    hidden.decoded(second[2])
+    assertEquals(live(stale = false), hiddenStates.last())
+    assertEquals(listOf(1L, 2L), h.acks)
+    shown.decoded(first[2])
+    assertEquals(listOf(1L, 2L, 3L), h.acks)
+  }
+
+  @Test
+  fun aViewThatNeitherDecodesNorReleasesAFrameStillHoldsTheAcknowledgement() {
+    val h = LinkHarness()
+    val first = ArrayList<MediaFrameHeader>()
+    val second = ArrayList<MediaFrameHeader>()
+    val shown = h.subscribe(target = MediaSubscribeTarget.Display(MediaDisplaySource.TaskSession("cus_1", "notes")),
+      frames = first)
+    h.open(5L)
+    h.state(5L, "live")
+    val behind = h.subscribe(target = MediaSubscribeTarget.Display(MediaDisplaySource.OwnerView("cv_1", 4L)),
+      frames = second)
+    h.open(5L)
+
+    for (sequence in 1L..6L) h.frame(5L, sequence, key = sequence == 1L)
+    for (header in first) shown.decoded(header)
+    assertEquals(emptyList<Long>(), h.acks)
+    // A view that has really fallen behind holds the acknowledgement at its own progress.
+    behind.decoded(second[1])
+    assertEquals(listOf(2L), h.acks)
+    h.advance(60_000L)
+    assertEquals(listOf(2L), h.acks)
+  }
+
 }

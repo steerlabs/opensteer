@@ -60,6 +60,12 @@ private class HandlerMediaLinkScheduler(private val handler: Handler) : MediaLin
 interface MediaSubscriptionToken {
   /** Call at decoder output for a frame `onFrame` delivered: acknowledges it and ends staleness. */
   fun decoded(header: MediaFrameHeader)
+  /**
+   * Call for a frame `onFrame` delivered that this view will not decode (no surface, waiting for a
+   * keyframe, not drawn): it stops holding the acknowledgement for every other view of the same
+   * picture. It neither ends staleness nor says a picture was drawn.
+   */
+  fun released(header: MediaFrameHeader)
   /** The decoder lost its reference picture. */
   fun requestKeyframe()
   fun setViewLongSide(longSide: Int)
@@ -180,6 +186,7 @@ internal class NativeMediaLinkClient(
     var emitted: MediaViewState? = null
 
     override fun decoded(header: MediaFrameHeader) = owner.decoded(this, header)
+    override fun released(header: MediaFrameHeader) = owner.released(this, header)
     override fun requestKeyframe() = owner.requestKeyframe(this)
     override fun setViewLongSide(longSide: Int) = owner.setViewLongSide(this, longSide)
     override fun unsubscribe() = owner.unsubscribe(this)
@@ -326,7 +333,15 @@ internal class NativeMediaLinkClient(
     scheduler.post(Runnable { decodedLocked(handle, header) })
   }
 
-  private fun decodedLocked(handle: ListenerHandle, header: MediaFrameHeader) {
+  private fun released(handle: ListenerHandle, header: MediaFrameHeader) {
+    scheduler.post(Runnable { finishedLocked(handle, header, decoded = false) })
+  }
+
+  private fun decodedLocked(handle: ListenerHandle, header: MediaFrameHeader) =
+    finishedLocked(handle, header, decoded = true)
+
+  /** A view is done with a delivered frame: it drew it (`decoded`) or will not (released). */
+  private fun finishedLocked(handle: ListenerHandle, header: MediaFrameHeader, decoded: Boolean) {
     val channel = handle.channel
     val first = handle.firstFrame ?: return
     if (handle.closed || channel.closed || header.stream != first.stream || header.stream != channel.stream ||
@@ -334,7 +349,7 @@ internal class NativeMediaLinkClient(
     ) {
       return
     }
-    if (handle.stale) {
+    if (decoded && handle.stale) {
       handle.stale = false
       handle.noPicture = false
       syncWatchdogLocked(handle)

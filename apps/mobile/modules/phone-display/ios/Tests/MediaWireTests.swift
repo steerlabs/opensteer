@@ -521,4 +521,62 @@ final class MediaWireTests: XCTestCase {
     XCTAssertEqual(h.subscribes.count, 3)
   }
 
+  func testAViewThatReleasesAFrameWithoutDecodingItNeverHoldsBackAnotherViewOfThePicture() throws {
+    let h = LinkHarness()
+    var first: [MediaFrameHeader] = [], second: [MediaFrameHeader] = []
+    var hiddenStates: [MediaViewState] = []
+    let shown = h.subscribe(target: .display(source: .taskSession(sessionId: "cus_1", appKey: "notes")),
+      frames: { first.append($0) })
+    try h.open(stream: 5)
+    try h.state(stream: 5, "live")
+    let hidden = h.subscribe(target: .display(source: .ownerView(viewId: "cv_1", generation: 4)),
+      states: { hiddenStates.append($0) }, frames: { second.append($0) })
+    try h.open(stream: 5)
+
+    try h.frame(stream: 5, sequence: 1, key: true)
+    try h.frame(stream: 5, sequence: 2, key: false)
+    XCTAssertEqual(first, second)
+    h.decoded(shown, first[0])
+    h.decoded(shown, first[1])
+    XCTAssertEqual(h.acks, [])
+    // The other view has no layer for these frames: it releases them, and the picture goes on.
+    hidden.released(second[0])
+    h.queue.sync {}
+    XCTAssertEqual(h.acks, [1])
+    hidden.released(second[1])
+    h.queue.sync {}
+    XCTAssertEqual(h.acks, [1, 2])
+    // Releasing never says a picture was drawn.
+    XCTAssertEqual(hiddenStates.last, MediaViewState(phase: .live, reason: nil, stale: true))
+
+    // A later decoded frame of the releasing view still ends its staleness and acknowledges.
+    try h.frame(stream: 5, sequence: 3, key: true)
+    h.decoded(hidden, second[2])
+    XCTAssertEqual(hiddenStates.last, MediaViewState(phase: .live, reason: nil, stale: false))
+    XCTAssertEqual(h.acks, [1, 2])
+    h.decoded(shown, first[2])
+    XCTAssertEqual(h.acks, [1, 2, 3])
+  }
+
+  func testAViewThatNeitherDecodesNorReleasesAFrameStillHoldsTheAcknowledgement() throws {
+    let h = LinkHarness()
+    var first: [MediaFrameHeader] = [], second: [MediaFrameHeader] = []
+    let shown = h.subscribe(target: .display(source: .taskSession(sessionId: "cus_1", appKey: "notes")),
+      frames: { first.append($0) })
+    try h.open(stream: 5)
+    try h.state(stream: 5, "live")
+    let behind = h.subscribe(target: .display(source: .ownerView(viewId: "cv_1", generation: 4)),
+      frames: { second.append($0) })
+    try h.open(stream: 5)
+
+    for sequence in UInt32(1)...6 { try h.frame(stream: 5, sequence: sequence, key: sequence == 1) }
+    for header in first { h.decoded(shown, header) }
+    XCTAssertEqual(h.acks, [])
+    // A view that has really fallen behind holds the acknowledgement at its own progress.
+    h.decoded(behind, second[1])
+    XCTAssertEqual(h.acks, [2])
+    h.advance(60_000)
+    XCTAssertEqual(h.acks, [2])
+  }
+
 }
