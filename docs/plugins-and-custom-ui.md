@@ -40,13 +40,17 @@ Opensteer ships no source bundle and no UI kit.
 
 Two commands through the door, both admitted by `admitCommand`:
 
-- `ui.publish { platform: "web" | "mobile", path, activate? }` stores a build from a folder in
-  Agent home on the Home's own computer (default `activate: true`).
+- `ui.publish { platform: "web" | "mobile", path, activate?, runtimeVersions? }` stores a build from a folder in
+  Agent home on the Home's own computer (default `activate: true`). For mobile, supply
+  `runtimeVersions: { ios?, android? }` with at least one runtime version and publish an Expo
+  export whose `metadata.json` names the corresponding bundles.
 - `ui.activate { platform, buildId | null }` makes a stored build active; `null` returns to the
   stock UI. Rolling back is activating an earlier build.
 
 A read (`ui.get`) returns `sourceRevision`, `hostApiVersion`, and per platform the active build
-and the kept builds. Agents reach the same through their existing read surface.
+and the kept builds. Agents read the same through `opensteer_state` with `area: "ui"`.
+Signed-in owner clients fetch the manifest at `/v1/ui/builds/:buildId/manifest` and individual
+files at `/v1/ui/builds/:buildId/files/*`.
 
 **Who may publish:** the person; a Run in Full access; a connected agent holding `everything` in
 Full access. Ask modes ask, as for any command. Anything else reads as not found. This is the

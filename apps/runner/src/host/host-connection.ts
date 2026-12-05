@@ -31,7 +31,6 @@ import {
   runnerAgentStopCapability,
   agentSessionGuardsCapability,
   threadFoldersCapability,
-  uiThemesCapability,
   runnerRestartingCloseCode,
   sameRunnerConnectionFence,
   computerAppMaxTimeoutMs,
@@ -772,8 +771,11 @@ export class ReconnectingHostConnection {
     try {
       await waitForOpen(socket, signal);
       const iterator = inbox[Symbol.asyncIterator]();
-      const { supportsUiThemes, supportsUsageWindowProviderIds, welcome } =
-        await this.#authenticate(socket, iterator, signal);
+      const { supportsUsageWindowProviderIds, welcome } = await this.#authenticate(
+        socket,
+        iterator,
+        signal,
+      );
       sink = new CausallyOrderedRunnerSink(
         new WebSocketMessageSink(socket, this.#fence),
         (runId) => this.#refreshRunCredentials(socket, runId),
@@ -811,7 +813,7 @@ export class ReconnectingHostConnection {
         sink,
         iterator,
         welcome,
-        { supportsUiThemes, supportsUsageWindowProviderIds },
+        { supportsUsageWindowProviderIds },
         handlers,
         AbortSignal.any([signal, connectionLifetime.signal]),
       );
@@ -865,7 +867,6 @@ export class ReconnectingHostConnection {
     iterator: AsyncIterator<InboundFrame>,
     signal: AbortSignal,
   ): Promise<{
-    readonly supportsUiThemes: boolean;
     readonly supportsUsageWindowProviderIds: boolean;
     readonly welcome: Extract<HostToRunnerMessage, { readonly type: "host.welcome" }>;
   }> {
@@ -879,7 +880,6 @@ export class ReconnectingHostConnection {
     if (this.#agents && first.runEventsVersion !== runEventsVersion)
       throw new Error(runEventsUpdateReason);
     const supportsUsageWindowProviderIds = first.usageWindowProviderIds === true;
-    const supportsUiThemes = first.uiThemes === true;
     const descriptor = await this.#descriptor();
     const proof = this.#proof(first, descriptor);
     await sendWireMessage(socket, proof);
@@ -961,7 +961,7 @@ export class ReconnectingHostConnection {
         type: "runner.modules.report",
       });
     }
-    return { supportsUiThemes, supportsUsageWindowProviderIds, welcome: response };
+    return { supportsUsageWindowProviderIds, welcome: response };
   }
 
   /** Exactly the modules this process runs, and nothing it merely could run. */
@@ -1555,7 +1555,6 @@ export class ReconnectingHostConnection {
     iterator: AsyncIterator<InboundFrame>,
     welcome: Extract<HostToRunnerMessage, { readonly type: "host.welcome" }>,
     hostCapabilities: {
-      readonly supportsUiThemes: boolean;
       readonly supportsUsageWindowProviderIds: boolean;
     },
     handlers: readonly {
@@ -1586,7 +1585,6 @@ export class ReconnectingHostConnection {
           logger: this.#logger,
           signal,
           sink,
-          supportsUiThemes: hostCapabilities.supportsUiThemes,
           supportsUsageWindowProviderIds: hostCapabilities.supportsUsageWindowProviderIds,
         })
       : reachOnlyWorkSession(sink);
@@ -1803,7 +1801,6 @@ export const stoppedWorkAllowed = {
   "host.run-file.send": false,
   "host.runs.revoked": true,
   "host.thread.stop.recheck": true,
-  "host.ui-theme.set": true,
   "host.voice": false,
 } satisfies Record<
   Exclude<
@@ -1872,8 +1869,6 @@ interface AgentsWorkSessionOptions {
   readonly sink: CausallyOrderedRunnerSink;
   /** False when connected to an older Host whose strict window schema predates `providerIds`. */
   readonly supportsUsageWindowProviderIds?: boolean;
-  /** True when the connected Host advertised `uiThemes: true` on `host.challenge`. */
-  readonly supportsUiThemes?: boolean;
 }
 
 /** One connection's worth of agent work: harness catalogs, commands, storage. */
@@ -1991,26 +1986,6 @@ export class AgentsWorkSession implements RunnerWorkSession {
               attemptId: message.attemptId,
               result,
             }),
-          )
-          .catch(() => undefined);
-        return;
-      case "host.ui-theme.set":
-        void this.#options.agents.runtime
-          .setUiTheme(message.agentHome, message.theme, this.#signal)
-          .then(
-            () =>
-              this.#options.sink.send({
-                type: "runner.ui-theme.set-result",
-                requestId: message.requestId,
-                ok: true,
-              }),
-            (error: unknown) =>
-              this.#options.sink.send({
-                type: "runner.ui-theme.set-result",
-                requestId: message.requestId,
-                ok: false,
-                error: (error instanceof Error ? error.message : String(error)).slice(0, 500),
-              }),
           )
           .catch(() => undefined);
         return;
@@ -2749,23 +2724,9 @@ export class AgentsWorkSession implements RunnerWorkSession {
 
   #settingsSequence = 0;
   async #reportSettings(
-    snapshot: import("../settings/agent-home-settings.js").AgentHomeSettingsSnapshot,
+    result: import("../settings/agent-home-settings.js").AgentHomeSettingsRead,
   ): Promise<void> {
     if (this.#signal.aborted) return;
-    // Older Hosts whose challenge predates `uiThemes: true` parse `runner.settings.report`
-    // and `AgentHomeSettingsSchema` strictly (only `backgroundModels`, no `themeState`,
-    // `theme`, or `taskTitleInstructions`). Strip newer keys for those Hosts so the socket
-    // stays open even after an agent writes `theme` or `taskTitleInstructions`.
-    const result =
-      this.#options.supportsUiThemes || snapshot.result.status !== "valid"
-        ? snapshot.result
-        : {
-            status: "valid" as const,
-            settings:
-              snapshot.result.settings.backgroundModels !== undefined
-                ? { backgroundModels: snapshot.result.settings.backgroundModels }
-                : {},
-          };
     await this.#options.sink.send({
       ...this.#options.fence.fence,
       environmentId: this.#options.environmentId(),
@@ -2773,7 +2734,6 @@ export class AgentsWorkSession implements RunnerWorkSession {
       readSequence: ++this.#settingsSequence,
       readAt: new Date().toISOString(),
       result,
-      ...(this.#options.supportsUiThemes ? { themeState: snapshot.themeState } : {}),
     });
   }
 
@@ -2823,14 +2783,6 @@ function reachOnlyWorkSession(
             type: "runner.background-text-result",
             attemptId: message.attemptId,
             result: { ok: false, failure: "unavailable" },
-          });
-          return;
-        case "host.ui-theme.set":
-          await sink.send({
-            type: "runner.ui-theme.set-result",
-            requestId: message.requestId,
-            ok: false,
-            error: notRunningAgents,
           });
           return;
         case "host.reconcile-harnesses":
@@ -3372,7 +3324,6 @@ export function runnerCapabilities(
     agentSessionGuardsCapability,
     runnerDeviceFactsCapability,
     threadFoldersCapability,
-    uiThemesCapability,
   ];
 }
 

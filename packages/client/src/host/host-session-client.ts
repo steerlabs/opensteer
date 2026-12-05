@@ -2661,7 +2661,6 @@ export class HttpHostClient {
           quietTaskDays: data.quietTaskDays,
           executionPreferences: data.executionPreferences,
           voiceThreadId: data.settings?.voiceThreadId ?? null,
-          ...(data.uiTheme !== undefined ? { uiTheme: data.uiTheme } : {}),
         };
       case "identity":
         return { ...snapshot, identityConfig: data.identity };
@@ -4341,20 +4340,6 @@ export class HttpHostClient {
     if (result.type === "viewer.quietTasks.update")
       this.#update({ ...this.#snapshot, quietTaskDays: result.quietTaskDays });
   }
-  async setUiTheme(
-    theme: import("@opensteer/core").UiThemeId | null,
-    options?: { readonly approveCssRevision?: string | null },
-  ): Promise<void> {
-    unwrapRpcResult(
-      await this.rpc["ui.theme.set"]({
-        theme,
-        ...(options?.approveCssRevision !== undefined
-          ? { approveCssRevision: options.approveCssRevision }
-          : {}),
-      }),
-    );
-  }
-
   loadEarlierTasks(): Promise<void> {
     this.#openDepth = Math.max(
       this.#openDepth,
@@ -5662,7 +5647,6 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     appRecordVersions: {},
     appVersions: {},
     personalSettings: null,
-    uiTheme: null,
     can: null,
     needsYou: null,
     threadRenameAvailable: false,

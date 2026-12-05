@@ -21,10 +21,6 @@ import {
 } from "@opensteer/shared/appSdk";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { composerDraftKeyFor, composerDrafts, homeDraftId } from "../composer-drafts.js";
-import {
-  currentAppFrameThemeTokens,
-  subscribeAppFrameThemeTokens,
-} from "../theme/ui-theme-controller.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { noteAppPress, openAppLink, openAppOutside, type AppLinkPlaces } from "./app-links.js";
 
@@ -169,12 +165,10 @@ export function AppFrame({
     onRuntimeError,
   };
   const sendTheme = () => {
-    const tokens = currentAppFrameThemeTokens();
     frame.current?.contentWindow?.postMessage(
       {
         type: "opensteer-app:theme",
         theme,
-        ...(tokens ? { tokens } : {}),
       },
       origin === "null" ? "*" : origin,
     );
@@ -350,7 +344,6 @@ export function AppFrame({
   }, [fill, url, origin]);
   useEffect(() => {
     sendTheme();
-    return subscribeAppFrameThemeTokens(sendTheme);
   }, [theme, origin]);
   const parsed = new URL(url);
   const src =

@@ -2187,6 +2187,19 @@ export interface DatabaseSchema {
     scanStatus: "complete" | "failed";
     metadata: JsonColumn<readonly { fullName: string; description: string; digest: string }[]>;
   };
+  uiBuilds: {
+    active: Generated<boolean>;
+    buildId: string;
+    platform: import("@opensteer/protocol").UiPlatform;
+    createdAt: Timestamp;
+    hostApiVersion: number;
+    files: JsonColumn<import("@opensteer/protocol").UiBuildFile[]>;
+    sizeBytes: number;
+    author: JsonColumn<import("@opensteer/protocol").UiBuild["author"]>;
+    runtimeVersions: JsonColumn<
+      NonNullable<import("@opensteer/protocol").UiBuild["runtimeVersions"]>
+    > | null;
+  };
   agentHomeSettings: {
     computerId: RunnerId;
     environmentId: EnvironmentId;
@@ -2199,10 +2212,6 @@ export interface DatabaseSchema {
     fileStatus: "valid" | "missing" | "invalid";
     fileError: JsonColumn<import("@opensteer/protocol").AgentHomeSettingsError> | null;
     settings: JsonColumn<import("@opensteer/core").AgentHomeSettings>;
-    uiTheme: JsonColumn<import("@opensteer/core").ActiveUiTheme> | null;
-    uiThemeError: JsonColumn<import("@opensteer/core").UiThemeError> | null;
-    availableThemes: JsonColumn<import("@opensteer/core").UiThemeSummary[]> | null;
-    uiThemeApprovedCssRevision: string | null;
   };
 
   personalSettings: PersonalSettingsTable;

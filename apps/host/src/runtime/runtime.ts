@@ -284,6 +284,7 @@ import { deriveCommandSecretDigestKey } from "../commands/secret-digest.js";
 import { CommandTools } from "../mcp/handlers/commands.js";
 import { CommandRequestStore } from "@opensteer/database";
 import { EgressService } from "../server/egress-service.js";
+import { UiBuildService } from "../ui/ui-build-service.js";
 import { HostStaticDistribution } from "../server/static-distribution.js";
 import { machineAccessNotifier, notifyComputerPresence } from "../shell/machine-access-events.js";
 import { MachineFullDiskAccessService } from "../shell/machine-full-disk-access-service.js";
@@ -1971,6 +1972,8 @@ export async function createHostRuntime(
           ),
       },
     });
+    const ui = new UiBuildService({ database, dataDirectory, files });
+    await ui.cleanup();
     let harnessAuthenticationCoordinator: HarnessAuthenticationCoordinator | undefined;
     // A Runner can register before the Fastify instance that owns the log
     // exists, so the boot window gets a real sink rather than a discard. It is
@@ -4079,7 +4082,7 @@ export async function createHostRuntime(
         commands: new CommandTools({
           database,
           reads: () => personReadHandlers,
-          registry: agentCommandRegistry(administration.service, triggerTools, apps),
+          registry: agentCommandRegistry(administration.service, triggerTools, apps, ui),
           requests: () => commandRequestsForTools,
           sessions: agentSessions,
           administration,
@@ -4399,6 +4402,7 @@ export async function createHostRuntime(
         runnerAuthenticator,
         runners,
         shellControl: requiredService(shellHub, "Shell session hub"),
+        ui,
         ...(staticDistribution ? { staticDistribution: { service: staticDistribution } } : {}),
         ...(options.phoneUpdateRelease ? { phoneUpdateRelease: options.phoneUpdateRelease } : {}),
         store,

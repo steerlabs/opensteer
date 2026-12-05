@@ -96,6 +96,13 @@ const registry = agentCommandRegistry(
     deployHosted: async () => ({}) as never,
     removeHosted: async () => ({}) as never,
   },
+  {
+    command: async (_actor, command) => ({
+      type: "ui.activate",
+      platform: command.platform,
+      active: null,
+    }),
+  },
 );
 
 /** The door with the rule as admission, for a thing in or outside the caller's own lineage. */

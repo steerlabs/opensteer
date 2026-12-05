@@ -21,6 +21,7 @@ import type { BrowserSourceRpcOptions } from "./browser-source-registration.js";
 import { personActor, type CommandProposal, type PersonActor } from "../commands/actor.js";
 import { dispatchCommand, type CommandDoor } from "../commands/dispatch.js";
 import type { CommandRequestService } from "../commands/requests.js";
+import type { UiBuildService } from "../ui/ui-build-service.js";
 import { createCommandRegistry, type CoreCommand } from "../commands/registry.js";
 
 export function createHostApiHandlers(
@@ -67,7 +68,6 @@ export function createHostApiHandlers(
     | "apps.surfaces.list"
     | "apps.surface.bind"
     | "apps.surface.reset"
-    | "ui.theme.set"
     | "apps.hosted.logs"
     | "tabs.get"
     | "tabs.state"
@@ -121,6 +121,7 @@ export function createHostApiHandlers(
   pluginOAuth: PluginOAuthService | undefined,
   commandRequests: CommandRequestService | undefined,
   secretDigestKey: Buffer,
+  ui: UiBuildService | undefined,
 ): Omit<
   HostApiHandlers,
   | "personal.remoteAccess.get"
@@ -162,6 +163,7 @@ export function createHostApiHandlers(
       plugins,
       pluginOAuth,
       secretDigestKey,
+      ui,
     }),
     ...(commandRequests
       ? {
@@ -171,6 +173,11 @@ export function createHostApiHandlers(
       : {}),
   };
   return {
+    "ui.get": async (_input, context) => {
+      if (!ui)
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      return rpcSuccess(await ui.get(requireSession(context).user.id));
+    },
     ...pluginOAuthHandlers(pluginOAuth),
     "plugins.overview.get": async (_input, context) => {
       const overview = await devices.devices.store.settings.overview(

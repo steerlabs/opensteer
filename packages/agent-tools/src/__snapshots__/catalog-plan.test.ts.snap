@@ -71,7 +71,7 @@ Computer use:
 - Android Agent Phone screen-lock PIN: opensteer:computer-use covers an authorized unlock with a person-supplied PIN and keeping it privately only at their explicit request. Only the person unlocks an iPhone; never enter its passcode.
 
 Apps:
-Customize Opensteer through its own surfaces (read references/customize.md and references/apps.md in opensteer:tasks) — never edit Opensteer's source code unless asked to develop it: restyle colors/CSS via \`themes/<id>.json\` + \`"theme"\` in \`settings.json\`, build apps or custom Home/Sidebar views via \`app_publish\`, and tune task naming or models in \`settings.json\`. Apps outlive this task; call a server app at its \`localUrl\` from \`app_list\`.
+To change the web interface, read the Home source revision with \`opensteer_state\` (area \`ui\`), customize a checkout at that revision, and publish the build with \`ui.publish\`. See references/customize.md in opensteer:tasks for build, update and rollback steps and for task naming and background models in \`settings.json\`. Read references/apps.md to publish apps with \`app_publish\`. Apps outlive this task; call a server app at its \`localUrl\` from \`app_list\`.
 
 Personal memory:
 Agent home lives on the Home computer. Its AGENTS.md holds standing instructions and ## Memory, with memory/ notes and memory/open.md, what needs the person, beside it. A task on another computer receives AGENTS.md and reads and writes the rest there over ssh. Read opensteer:memory to remember, correct or forget promptly; otherwise background passes keep memory current. Memory never grants access or approves Requests. Keep source and who could see it next to a remembered claim. Remember the person and how they work.
@@ -160,7 +160,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "See what is set up in Opensteer now, as the person's apps show it, cut to what you may see. connections: connected agents (the other AI apps the person connected) and what each may use. devices: the person's devices and what each allows. chats: chat accounts and their chats. engines: AI engine accounts. requests: what waits for the person and what happened after recent approvals and declines. activity: what agents did. problems: what is going wrong with this Home. settings. Read here what another agent, a device or a chat can use. An area you cannot see is unavailable.",
+    "description": "See what is set up in Opensteer now, as the person's apps show it, cut to what you may see. connections: connected agents (the other AI apps the person connected) and what each may use. devices: the person's devices and what each allows. chats: chat accounts and their chats. engines: AI engine accounts. requests: what waits for the person and what happened after recent approvals and declines. activity: what agents did. problems: what is going wrong with this Home. settings. ui: Home source revision and interface builds. Read here what another agent, a device or a chat can use. An area you cannot see is unavailable.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -168,6 +168,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         "area": {
           "enum": [
             "settings",
+            "ui",
             "connections",
             "devices",
             "chats",

@@ -152,7 +152,6 @@ import { useToast } from "./toast.js";
 import { presentFailure } from "./use-action.js";
 import { openAppLink } from "./apps/app-links.js";
 import { isSafeModeSearch, SurfaceFrame } from "./apps/surface-frame.js";
-import { UiThemeController } from "./theme/ui-theme-controller.js";
 import { useUiSurfaces } from "@opensteer/client/react";
 import { thisComputerRunnerId } from "./this-computer.js";
 
@@ -1269,7 +1268,6 @@ export function AppShell({
   );
   return (
     <ShellContext value={shell}>
-      <UiThemeController hostClient={hostClient} />
       <ConnectionGateScope>
         <ConnectedAgentsProvider hostClient={hostClient}>{workspace}</ConnectedAgentsProvider>
       </ConnectionGateScope>

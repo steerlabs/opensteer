@@ -192,6 +192,8 @@ const decided: Readonly<Record<string, string>> = {
 const withoutTool: Readonly<Record<string, string>> = {
   "channel.connection.status.set":
     "the messaging bridge tools were removed at 5766f3613; a chat account is another connection (X13)",
+  "ui.publish": "the command door publishes interface builds",
+  "ui.activate": "the command door activates interface builds",
   "viewer.quietTasks.update": "no tool sets quiet-task days; only the person's settings screen",
   "viewer.timeZone.update": "no tool sets the time zone; only the person's apps send it",
   "integration.grant.revoke":

@@ -1657,6 +1657,7 @@ export interface CommandRuleCaller {
   readonly connection: { readonly grant: "everything" | "selected" } | null;
   /** The lineage's mode: the lowest of every mode in it. */
   readonly mode: ThreadAccessMode;
+  readonly subject?: AuthoritySubject | undefined;
   /**
    * The governed thing exists and is within the caller's reach: for a connection, inside its
    * grant and its lineage, or its own connection; for your own agents, one of the person's.
@@ -1702,10 +1703,31 @@ export function commandRule(
       .reduce((left, right) => stricter(left, right));
   const shape = row.faces[face];
   if (!shape) return { answer: "not_found" };
+  if (row.personOnHome) return actsAsPersonOnHome(caller);
   const classes = shape.also ? [shape.class, shape.also] : [shape.class];
   return classes
     .map((effect) => classRule(effect, row.scope, shape, caller))
     .reduce((left, right) => stricter(left, right));
+}
+
+/** A Run or a connection with the whole Home can act with the person's session. */
+function actsAsPersonOnHome(caller: CommandRuleCaller): CommandRuleAnswer {
+  const subject = caller.subject;
+  if (
+    caller.connection?.grant !== "selected" &&
+    subject?.kind === "binding" &&
+    subject.bindingId.startsWith("thread:")
+  )
+    return { answer: "ask", reason: "mode" };
+  if (
+    caller.connection?.grant === "selected" ||
+    (subject?.kind === "binding" &&
+      !subject.bindingId.startsWith("run:") &&
+      !subject.bindingId.startsWith("session:"))
+  ) {
+    return { answer: "not_found" };
+  }
+  return caller.mode === "full-access" ? { answer: "now" } : { answer: "ask", reason: "mode" };
 }
 
 function classRule(
@@ -1949,6 +1971,7 @@ export async function admitCommand(
   const caller: CommandRuleCaller = {
     connection: scope ? { grant: scope } : null,
     mode: execution.mode,
+    subject: execution.subject,
     reach: reach.reach,
     ownWork: reach.ownWork,
     ...(reach.ownLineage === undefined ? {} : { ownLineage: reach.ownLineage }),
@@ -2044,6 +2067,7 @@ export function commandHolds(type: CommandType, holder: CommandHolder): boolean 
     !commandHeld(row, {
       connection: holder.scope ? { grant: holder.scope } : null,
       mode: holder.mode,
+      subject: holder.execution?.subject,
     })
   )
     return false;
@@ -2538,7 +2562,7 @@ function answerFace(
  */
 export function commandHeld(
   row: CommandRow,
-  caller: Pick<CommandRuleCaller, "connection" | "mode">,
+  caller: Pick<CommandRuleCaller, "connection" | "mode" | "subject">,
 ): boolean {
   return row.faces.some(
     (_, face) =>

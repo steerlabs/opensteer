@@ -5,13 +5,18 @@ import path from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
+  uiBuildMaximumBytes,
+  uiBuildMaximumFiles,
+  uiSafeModeCookie,
+  type UiBuildFile,
+} from "@opensteer/protocol";
+import type { UiBuildService } from "../ui/ui-build-service.js";
+import {
   opensteerChromeExtensionId,
   opensteerChromeLiveTabsExtensionId,
 } from "@opensteer/protocol/browser-sources";
 
 const maximumStaticFileBytes = 64 * 1_024 * 1_024;
-const maximumStaticDistributionBytes = 256 * 1_024 * 1_024;
-const maximumStaticFiles = 8_192;
 
 const agentPhoneReleasePaths = new Set([
   "agent-phone/opensteer-agent-phone.apk",
@@ -23,7 +28,7 @@ interface VerifiedStaticAsset {
   readonly contentType: string;
   readonly etag: string;
   readonly immutable: boolean;
-  readonly mtimeMs: number;
+  readonly mtimeMs?: number;
   readonly realPath: string;
   readonly size: number;
 }
@@ -47,7 +52,7 @@ export const HostStaticDistributionManifestSchema = z.strictObject({
       }),
     )
     .min(1)
-    .max(maximumStaticFiles),
+    .max(uiBuildMaximumFiles),
   hostVersion: z.string().trim().min(1).max(120),
   schemaVersion: z.literal(1),
 });
@@ -145,7 +150,7 @@ export class HostStaticDistribution {
         throw new Error(`Host Web distribution file ${file.path} has an invalid size`);
       }
       totalBytes += metadata.size;
-      if (totalBytes > maximumStaticDistributionBytes) {
+      if (totalBytes > uiBuildMaximumBytes) {
         throw new Error("Host Web distribution is too large");
       }
       const bytes = await readFile(realCandidate);
@@ -159,12 +164,9 @@ export class HostStaticDistribution {
         agentPhoneFiles.set(file.path, bytes);
       }
       files.set(file.path, {
-        contentType:
-          staticContentTypes.get(path.extname(file.path).toLowerCase()) ??
-          "application/octet-stream",
+        contentType: staticContentType(file.path),
         etag: `"${file.sha256}"`,
-        immutable:
-          file.path.startsWith("assets/") && /-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$/u.test(file.path),
+        immutable: hashedAsset(file.path),
         mtimeMs: Math.trunc(metadata.mtimeMs),
         realPath: realCandidate,
         size: bytes.byteLength,
@@ -185,22 +187,124 @@ export class HostStaticDistribution {
   }
 
   register(app: FastifyInstance): void {
-    app.get("/*", async (request, reply) => {
-      applyStaticSecurityHeaders(reply);
-      const requested = boundedStaticPath(request.raw.url ?? request.url);
-      if (requested === null || reservedApiPath(requested)) return reply.code(404).send();
-      const file = this.#files.get(requested);
-      if (file) return sendStaticFile(request, reply, file);
-      if (requested.startsWith("assets/")) return reply.code(404).send();
-      return sendStaticFile(request, reply, this.#files.get("index.html")!);
-    });
+    registerStaticDistribution(app, this);
   }
+
+  file(filePath: string) {
+    return this.#files.get(filePath);
+  }
+}
+
+export function registerStaticDistribution(
+  app: FastifyInstance,
+  stock: HostStaticDistribution | undefined,
+  ui?: UiBuildService,
+): void {
+  app.get("/*", async (request, reply) => {
+    applyStaticSecurityHeaders(reply);
+    const rawUrl = request.raw.url ?? request.url;
+    const requested = boundedStaticPath(rawUrl);
+    if (requested === null || reservedApiPath(requested)) return reply.code(404).send();
+
+    const safeMode = ui ? staticSafeMode(request, reply, rawUrl) : false;
+    const stockFile = stock?.file(requested);
+    // System downloads belong to the Host release.
+    if (agentPhoneReleasePaths.has(requested) && stockFile)
+      return sendStaticFile(request, reply, stockFile);
+
+    const web =
+      ui && !safeMode
+        ? await ui.web().catch((error: unknown) => {
+            request.log.warn({ err: error }, "Could not read the active interface build");
+            return null;
+          })
+        : null;
+    const active = web?.active;
+    const hashed = hashedAsset(requested);
+    let custom = active?.files.get(requested);
+    if (!custom && hashed) {
+      if (stockFile) return sendStaticFile(request, reply, stockFile);
+      custom = web?.kept.find((build) => build.files.has(requested))?.files.get(requested);
+      if (!custom) return reply.code(404).send();
+    }
+    if (!custom && !active && stockFile) return sendStaticFile(request, reply, stockFile);
+    if (!custom && requested.startsWith("assets/")) return reply.code(404).send();
+    custom ??= active?.files.get("index.html");
+    if (custom && ui) {
+      if (isServiceWorkerScript(request)) return reply.code(404).send();
+      return sendUiBuildFile(ui, request, reply, custom, hashed);
+    }
+    const index = stock?.file("index.html");
+    return index ? sendStaticFile(request, reply, index) : reply.code(404).send();
+  });
+}
+
+function staticSafeMode(request: FastifyRequest, reply: FastifyReply, rawUrl: string): boolean {
+  const query = rawUrl.indexOf("?");
+  if (query !== -1) {
+    const value = new URLSearchParams(rawUrl.slice(query + 1)).get("safe-mode");
+    if (value === "1" || value === "0") {
+      const secure = request.protocol === "https" ? "; Secure" : "";
+      void reply.header(
+        "set-cookie",
+        `${uiSafeModeCookie}=${value}; Path=/; SameSite=Lax${secure}${value === "0" ? "; Max-Age=0" : ""}`,
+      );
+      return value === "1";
+    }
+  }
+  return request.headers.cookie?.split(/; */u).includes(`${uiSafeModeCookie}=1`) ?? false;
+}
+
+function hashedAsset(filePath: string): boolean {
+  return filePath.startsWith("assets/") && /-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$/u.test(filePath);
+}
+
+export function isServiceWorkerScript(request: FastifyRequest): boolean {
+  // A published interface must be replaceable even after its scripts have run.
+  return (
+    request.headers["service-worker"] === "script" ||
+    request.headers["sec-fetch-dest"] === "serviceworker"
+  );
+}
+
+export function sendUiBuildFile(
+  ui: UiBuildService,
+  request: FastifyRequest,
+  reply: FastifyReply,
+  file: UiBuildFile,
+  immutable: boolean,
+  ownerOnly = false,
+) {
+  return sendStaticFile(
+    request,
+    reply,
+    {
+      realPath: ui.blobPath(file.sha256),
+      contentType: file.contentType,
+      etag: `"${file.sha256}"`,
+      immutable,
+      size: file.sizeBytes,
+    },
+    ownerOnly,
+  );
 }
 
 const staticContentTypes = new Map([
   [".css", "text/css; charset=utf-8"],
   [".html", "text/html; charset=utf-8"],
   [".ico", "image/x-icon"],
+  [".avif", "image/avif"],
+  [".jpeg", "image/jpeg"],
+  [".jpg", "image/jpeg"],
+  [".gif", "image/gif"],
+  [".webp", "image/webp"],
+  [".wasm", "application/wasm"],
+  [".mjs", "text/javascript; charset=utf-8"],
+  [".woff", "font/woff"],
+  [".ttf", "font/ttf"],
+  [".mp4", "video/mp4"],
+  [".mp3", "audio/mpeg"],
+  [".webmanifest", "application/manifest+json"],
   [".js", "text/javascript; charset=utf-8"],
   [".json", "application/json; charset=utf-8"],
   [".map", "application/json; charset=utf-8"],
@@ -209,6 +313,10 @@ const staticContentTypes = new Map([
   [".woff2", "font/woff2"],
   [".zip", "application/zip"],
 ]);
+
+export function staticContentType(filePath: string): string {
+  return staticContentTypes.get(path.extname(filePath).toLowerCase()) ?? "application/octet-stream";
+}
 
 function matchesIfNoneMatch(header: string | string[] | undefined, etag: string): boolean {
   if (!header) return false;
@@ -223,9 +331,15 @@ async function sendStaticFile(
   request: FastifyRequest,
   reply: FastifyReply,
   file: VerifiedStaticAsset,
+  ownerOnly = false,
 ) {
   void reply
-    .header("cache-control", file.immutable ? "public, max-age=31536000, immutable" : "no-store")
+    .header(
+      "cache-control",
+      file.immutable && !reply.hasHeader("set-cookie")
+        ? `${ownerOnly ? "private" : "public"}, max-age=31536000, immutable`
+        : "no-store",
+    )
     .header("etag", file.etag);
   if (matchesIfNoneMatch(request.headers["if-none-match"], file.etag)) {
     return reply.code(304).send();
@@ -236,7 +350,7 @@ async function sendStaticFile(
     if (
       !current.isFile() ||
       current.size !== file.size ||
-      Math.trunc(current.mtimeMs) !== file.mtimeMs
+      (file.mtimeMs !== undefined && Math.trunc(current.mtimeMs) !== file.mtimeMs)
     ) {
       await handle.close();
       return reply.code(500).send();
@@ -260,7 +374,7 @@ async function sendStaticFile(
  */
 const staticContentSecurityPolicy = `default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob: chrome-extension://${opensteerChromeExtensionId} chrome-extension://${opensteerChromeLiveTabsExtensionId}; style-src 'self'; script-src 'self'; worker-src 'self' blob:; frame-src 'self' https: http://*.localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`;
 
-function applyStaticSecurityHeaders(reply: FastifyReply): void {
+export function applyStaticSecurityHeaders(reply: FastifyReply): void {
   void reply
     .header("strict-transport-security", "max-age=31536000; includeSubDomains")
     .header("content-security-policy", staticContentSecurityPolicy)
@@ -270,7 +384,7 @@ function applyStaticSecurityHeaders(reply: FastifyReply): void {
     .header("x-frame-options", "DENY");
 }
 
-function boundedStaticPath(rawUrl: string): string | null {
+export function boundedStaticPath(rawUrl: string): string | null {
   const rawPath = rawUrl.split("?", 1)[0] ?? "";
   if (rawPath.length > 2_048 || rawPath.includes("\\") || /%2f|%5c/iu.test(rawPath)) return null;
   let decoded: string;

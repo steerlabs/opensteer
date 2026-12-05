@@ -7,6 +7,7 @@ import {
   folderFilePreviewMaxBytes,
   homeFilesExportMaxBytes,
   homeFilesMaxBytes,
+  uiBuildMaximumBytes,
   type FolderDirectoryPage,
   type RunnerHomeFileResult,
 } from "@opensteer/protocol";
@@ -275,7 +276,7 @@ export class AgentHomeFiles {
   async download(
     key: string,
     signal = AbortSignal.timeout(60000),
-    purpose?: "app-html",
+    purpose?: "app-html" | "ui-build",
     expectedRevision?: string,
   ): Promise<Response> {
     const operation = new AbortController();
@@ -285,7 +286,12 @@ export class AgentHomeFiles {
     signal.throwIfAborted();
     const segments = folderFileSegments(key);
     const { relay, requestHomeFile } = this.options.transport;
-    const maxBytes = purpose === "app-html" ? appMaxBytes : homeFilesMaxBytes;
+    const maxBytes =
+      purpose === "ui-build"
+        ? uiBuildMaximumBytes
+        : purpose === "app-html"
+          ? appMaxBytes
+          : homeFilesMaxBytes;
     const expected = expectedRevision ? parseScopedRevision(expectedRevision) : undefined;
     const transfer = relay.open(maxBytes);
     const onAbort = () =>

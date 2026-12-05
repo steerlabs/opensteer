@@ -84,6 +84,7 @@ export const opensteer_command = defineAgentTool({
 /** The areas of Opensteer an agent may read, each as the person's apps read it. */
 export const stateAreas = [
   "settings",
+  "ui",
   "connections",
   "devices",
   "chats",
@@ -110,7 +111,8 @@ export function connectionStateAreas(
   return stateAreas.filter((area) => {
     if (area === "chats") return false;
     if (grant.scope === "everything") return true;
-    if (area === "settings" || area === "engines" || area === "problems") return false;
+    if (area === "settings" || area === "engines" || area === "problems" || area === "ui")
+      return false;
     if (area === "devices")
       return grant.resources.some((resource) =>
         ["computer-app", "device", "device-apps", "guest-browser"].includes(resource.kind),
@@ -121,6 +123,7 @@ export function connectionStateAreas(
 
 const stateAreaWords: Readonly<Record<StateArea, string>> = {
   settings: "settings: the person's settings.",
+  ui: "ui: Home source revision and interface builds.",
   connections:
     "connections: connected agents (the other AI apps the person connected) and what each may use.",
   devices: "devices: the person's devices and what each allows.",
@@ -150,7 +153,7 @@ export const opensteer_state = defineAgentTool({
   name: "opensteer_state",
   title: "See what is set up",
   description:
-    "See what is set up in Opensteer now, as the person's apps show it, cut to what you may see. connections: connected agents (the other AI apps the person connected) and what each may use. devices: the person's devices and what each allows. chats: chat accounts and their chats. engines: AI engine accounts. requests: what waits for the person and what happened after recent approvals and declines. activity: what agents did. problems: what is going wrong with this Home. settings. Read here what another agent, a device or a chat can use. An area you cannot see is unavailable.",
+    "See what is set up in Opensteer now, as the person's apps show it, cut to what you may see. connections: connected agents (the other AI apps the person connected) and what each may use. devices: the person's devices and what each allows. chats: chat accounts and their chats. engines: AI engine accounts. requests: what waits for the person and what happened after recent approvals and declines. activity: what agents did. problems: what is going wrong with this Home. settings. ui: Home source revision and interface builds. Read here what another agent, a device or a chat can use. An area you cannot see is unavailable.",
   input: z.strictObject({ area: z.enum(stateAreas) }),
   output: z.object({ area: z.string(), view: z.record(z.string(), z.unknown()) }),
   access: "read",

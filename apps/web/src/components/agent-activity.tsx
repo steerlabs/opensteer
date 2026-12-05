@@ -1486,7 +1486,7 @@ function ReplyBubble({
     />
   );
   return (
-    <div className={className} data-message-id={message.id} data-slot="message-assistant">
+    <div className={className} data-message-id={message.id}>
       {parts.map((part, index) => (
         <ReplyBubblePart
           key={index}
@@ -3180,10 +3180,7 @@ function OwnMessage({
           <div className="reply__marks">{waitingMarks}</div>
         ) : null}
         {message.body ? (
-          <div
-            className={arrived ? "msg--user-line msg--user-line--arrived" : "msg--user-line"}
-            data-slot="message-user"
-          >
+          <div className={arrived ? "msg--user-line msg--user-line--arrived" : "msg--user-line"}>
             {queued ? null : (
               <div className="reply__marks">
                 {waitingMarks}
@@ -3197,7 +3194,7 @@ function OwnMessage({
                 <CopyMark label="Copy message" text={message.body} />
               </div>
             )}
-            <div className="msg--user" data-slot="user-bubble">
+            <div className="msg--user">
               <MessageFold
                 lines={messageFoldLines(message, viewerUserId)}
                 more={previewMessage.previewTruncated === true}

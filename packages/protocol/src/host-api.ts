@@ -57,12 +57,7 @@ import {
   UiSurfaceBindInputSchema,
   UiSurfaceResetInputSchema,
 } from "./apps.js";
-import {
-  MessageOriginSchema,
-  TabViewSchema,
-  ThreadFolderSchema,
-  UiThemeIdSchema,
-} from "@opensteer/core";
+import { MessageOriginSchema, TabViewSchema, ThreadFolderSchema } from "@opensteer/core";
 import {
   TranscriptFileOpenInputSchema,
   TranscriptFileOpenSchema,
@@ -220,6 +215,13 @@ import {
 } from "@opensteer/triggers/models";
 import { AutomationSecretMapSchema, AutomationSecretNameSchema } from "@opensteer/triggers/script";
 import { z } from "zod";
+import {
+  UiBuildIdSchema,
+  UiBuildSchema,
+  UiPlatformSchema,
+  UiRuntimeVersionsSchema,
+  UiStateSchema,
+} from "./ui-builds.js";
 import { ReferenceResolveInputSchema, ReferenceResolveResultSchema } from "./references.js";
 import { AppIdSchema } from "@opensteer/core";
 import { AgentPhoneHostTargetViewSchema } from "./android-phone.js";
@@ -693,6 +695,25 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("settings.idleCompaction.set"),
     idempotencyKey: idempotencyKeySchema,
     policy: IdleCompactionPolicySchema,
+  }),
+  z
+    .strictObject({
+      type: z.literal("ui.publish"),
+      idempotencyKey: idempotencyKeySchema,
+      platform: UiPlatformSchema,
+      path: z.string().min(1).max(4_096).describe("Build folder relative to Agent home"),
+      activate: z.boolean().optional().describe("Activate the published build (defaults to true)"),
+      runtimeVersions: UiRuntimeVersionsSchema.optional().describe("Required for mobile"),
+    })
+    .refine((build) => build.platform !== "mobile" || build.runtimeVersions !== undefined, {
+      path: ["runtimeVersions"],
+      message: "Name at least one mobile runtime version",
+    }),
+  z.strictObject({
+    type: z.literal("ui.activate"),
+    idempotencyKey: idempotencyKeySchema,
+    platform: UiPlatformSchema,
+    buildId: UiBuildIdSchema.nullable().describe("Use null for the standard interface"),
   }),
   // How many untouched days move the reader's tasks to Done. Needs `quiet-tasks-v1`.
   z.strictObject({
@@ -1449,6 +1470,12 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({
     policy: IdleCompactionPolicyViewSchema,
     type: z.literal("settings.idleCompaction.set"),
+  }),
+  z.object({ type: z.literal("ui.publish"), build: UiBuildSchema }),
+  z.object({
+    type: z.literal("ui.activate"),
+    platform: UiPlatformSchema,
+    active: UiBuildSchema.nullable(),
   }),
   z.object({ quietTaskDays: QuietTaskDaysSchema, type: z.literal("viewer.quietTasks.update") }),
   // `applied` is false when the Account already had a newer name, which `profile` then shows.
@@ -2463,18 +2490,7 @@ const workspaceHostApi = defineRpc({
   "apps.surfaces.list": declaration("GET", z.strictObject({}), UiSurfacesListResultSchema),
   "apps.surface.bind": declaration("POST", UiSurfaceBindInputSchema, UiSurfacesListResultSchema),
   "apps.surface.reset": declaration("POST", UiSurfaceResetInputSchema, UiSurfacesListResultSchema),
-  "ui.theme.set": declaration(
-    "POST",
-    z.strictObject({
-      theme: UiThemeIdSchema.nullable(),
-      /** Explicit person approval (or revocation when null) for raw CSS on this theme revision. */
-      approveCssRevision: z.string().min(1).max(128).nullable().optional(),
-    }),
-    z.object({
-      theme: UiThemeIdSchema.nullable(),
-      approvedCssRevision: z.string().min(1).max(128).nullable().optional(),
-    }),
-  ),
+  "ui.get": declaration("GET", emptyInputSchema, UiStateSchema),
   "apps.hosted.logs": declaration(
     "GET",
     z.strictObject({ appId: AppIdSchema }),

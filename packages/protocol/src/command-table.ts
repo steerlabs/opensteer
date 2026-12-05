@@ -174,6 +174,8 @@ export interface CommandAnsweredAsk {
 export interface CommandRow<K extends CommandType = CommandType> {
   readonly family: CommandFamily;
   readonly scope: CommandScope;
+  /** Changes the interface that runs with the person's session on the Home. */
+  readonly personOnHome?: true;
   readonly step: CommandStep;
   /** Handlers actor-ready in step A that still refuse some connections today. */
   readonly stepFor?: {
@@ -528,6 +530,27 @@ export const commandTable: CommandTable = {
     faces: one("preference"),
     governsKinds: ["home"],
     governs: home("time-zone"),
+    effect: "database",
+  },
+  "ui.publish": {
+    family: "home",
+    scope: "home",
+    personOnHome: true,
+    editor: null,
+    step: "A",
+    faces: one("preference"),
+    governsKinds: ["home"],
+    governs: (command) => home(`ui-${command.platform}`)(),
+  },
+  "ui.activate": {
+    family: "home",
+    scope: "home",
+    personOnHome: true,
+    editor: { screen: "general-settings" },
+    step: "A",
+    faces: one("preference"),
+    governsKinds: ["home"],
+    governs: (command) => home(`ui-${command.platform}`)(),
     effect: "database",
   },
   "viewer.quietTasks.update": {

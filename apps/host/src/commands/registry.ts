@@ -26,6 +26,7 @@ import {
 import { requireSession } from "../server/rpc-context.js";
 import { handleTriggerCommand } from "../triggers/trigger-routes.js";
 import type { TriggerService } from "../triggers/trigger-service.js";
+import type { UiBuildService, UiCommand } from "../ui/ui-build-service.js";
 import type { Actor, CommandProposal, PersonActor } from "./actor.js";
 import type { CommandAuthority } from "./dispatch.js";
 
@@ -70,6 +71,7 @@ export type CoreCommand = Exclude<
   | ChannelCommand
   | BrowserSourceCommand
   | PluginCommand
+  | UiCommand
 >;
 
 /** The families the person's commands reach, as the Host wires them. */
@@ -93,14 +95,33 @@ export interface CommandFamilies {
   readonly plugins?: PluginOwnerApi | undefined;
   readonly pluginOAuth?: PluginOAuthService | undefined;
   readonly secretDigestKey: Buffer;
+  readonly ui?: Pick<UiBuildService, "command"> | undefined;
 }
 
 /** One entry per command type: the family handler the person's `commands.dispatch` used. */
 export function createCommandRegistry(families: CommandFamilies): CommandRegistry {
-  const registry: Partial<Record<CommandType, PersonCommandHandler<CommandType>>> = {};
+  const registry: Partial<Record<CommandType, CommandHandler<CommandType>>> = {};
   for (const type of Object.keys(commandTable) as CommandType[])
-    registry[type] = { accepts: "person", run: familyHandler(type, families) };
+    registry[type] = uiCommandHandler(type, families.ui) ?? {
+      accepts: "person",
+      run: familyHandler(type, families),
+    };
   return registry as CommandRegistry;
+}
+
+export function uiCommandHandler(
+  type: CommandType,
+  ui: Pick<UiBuildService, "command"> | undefined,
+): ActorCommandHandler<CommandType> | undefined {
+  if (type !== "ui.publish" && type !== "ui.activate") return;
+  return {
+    accepts: "any",
+    run(actor, command, { authority, context }) {
+      if (!ui)
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      return ui.command(actor, command as UiCommand, authority, context?.signal);
+    },
+  };
 }
 
 /** The family a command type goes to, in the order the person's dispatch has always tried them. */

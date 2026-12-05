@@ -35,10 +35,7 @@ export function TasksHome({
         ? "Tasks start on your Home."
         : `Tasks start on your Home, in ${agentHome}.`;
   return (
-    <div
-      className={firstRun ? "thread tasks-home tasks-home--first" : "thread tasks-home"}
-      data-slot="home"
-    >
+    <div className={firstRun ? "thread tasks-home tasks-home--first" : "thread tasks-home"}>
       {header}
       <div className="tasks-home__scroll">
         <div className="tasks-home__inner">

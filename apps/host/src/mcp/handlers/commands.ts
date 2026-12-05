@@ -368,6 +368,9 @@ export class CommandTools {
       >;
     };
     switch (input.area) {
+      case "ui":
+        if (scope === "selected") throw notFound();
+        return { area: input.area, view: await read("ui.get", {}) };
       case "settings":
         if (scope === "selected") throw notFound();
         return { area: input.area, view: await this.#administration.settingsView(caller) };

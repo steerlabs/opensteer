@@ -676,7 +676,6 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       },
       ...(lineageGrant ? { grant: lineageGrant } : {}),
       settingsError: homeSettings?.file.error,
-      themeError: homeSettings?.uiTheme?.error,
       voiceCall: Boolean(context.voiceCall),
       token: toolsToken,
       url: this.#agentToolsUrl,

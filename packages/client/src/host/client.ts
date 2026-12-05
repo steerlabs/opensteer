@@ -948,7 +948,6 @@ export interface HostSnapshot {
 
   deploymentShape: DeploymentShape | null;
   personalSettings: import("@opensteer/core").PersonalSettings | null;
-  uiTheme?: import("@opensteer/core").UiThemeState | null;
   can: {
     readonly createTasks: boolean;
     readonly useVoice: boolean;
@@ -1361,10 +1360,6 @@ export interface HostClient extends TabsClient {
   loadEarlierDoneTasks(deploymentId?: string): Promise<void>;
   setIdleCompactionPolicy(policy: import("@opensteer/core").IdleCompactionPolicy): Promise<void>;
   setQuietTaskDays(days: QuietTaskDays): Promise<void>;
-  setUiTheme?(
-    theme: import("@opensteer/core").UiThemeId | null,
-    options?: { readonly approveCssRevision?: string | null },
-  ): Promise<void>;
   /** False when the Account already had a newer name, which the snapshot then shows. */
   setOwnerName(
     name: PersonName | null,
@@ -1629,7 +1624,6 @@ export const resourceBackedFields = {
   quietTaskDays: ["settings"],
   executionPreferences: ["settings"],
   voiceThreadId: ["settings"],
-  uiTheme: ["settings"],
   identityConfig: ["identity"],
   ownerProfile: ["owner-profile"],
   environments: ["environment", "harness-catalog"],

@@ -105,7 +105,6 @@ export {
 export {
   readAgentHomeSettings,
   reportAgentHomeSettings,
-  setApprovedUiThemeCssRevision,
   type AgentHomeSettingsState,
 } from "./agent-home-settings-store.js";
 
