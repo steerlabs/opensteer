@@ -366,14 +366,26 @@ it("refuses invalid bundles, accepts mobile metadata, and prunes unreferenced bl
 it("updates the phone to the active mobile build and back to the stock UI", async () => {
   await withHome(async (host, home) => {
     const app = host.host.app;
-    const credential = await app.inject({
-      method: "GET",
-      url: "/v1/ui/mobile/expo/credential",
-      headers: { cookie: host.sessionCookie },
-    });
-    expect(credential.statusCode).toBe(200);
-    const key = credential.json<{ requestHeaders: Record<string, string> }>().requestHeaders;
     const runtimeVersion = "a-binary";
+    const credential = async () => {
+      const response = await app.inject({
+        method: "GET",
+        url: "/v1/ui/mobile/expo/credential",
+        headers: {
+          cookie: host.sessionCookie,
+          "expo-platform": "ios",
+          "expo-runtime-version": runtimeVersion,
+        },
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json<{ requestHeaders: Record<string, string>; buildId: string | null }>();
+    };
+    const first = await credential();
+    expect(first.buildId).toBeNull();
+    const key = first.requestHeaders;
+    // The Home learned what this phone runs before any build was published for it.
+    const learned = unwrapRpcResult(await host.api["ui.get"]({})).platforms.mobile;
+    expect(learned.phoneRuntimeVersions?.ios?.runtimeVersion).toBe(runtimeVersion);
     const ask = (currentUpdateId = "0f8e2b1c-6a4d-4e3f-8b2a-9c1d7e5f3a20") =>
       app.inject({
         method: "GET",
@@ -425,6 +437,7 @@ it("updates the phone to the active mobile build and back to the stock UI", asyn
     );
     if (published.type !== "ui.publish") throw new Error("Expected a publication receipt");
     const { buildId } = published.build;
+    expect((await credential()).buildId).toBe(buildId);
 
     const update = await ask();
     expect(update.statusCode).toBe(200);
@@ -454,6 +467,8 @@ it("updates the phone to the active mobile build and back to the stock UI", asyn
     const stock = await ask(manifest["id"] as string);
     expect(stock.statusCode).toBe(200);
     expect(part(stock.body, "directive")["type"]).toBe("rollBackToEmbedded");
+    expect(stock.headers["expo-manifest-filters"]).toBe('opensteer-ui-build="standard"');
+    expect((await credential()).buildId).toBeNull();
     expect((await app.inject({ method: "GET", url: launch.url, headers: key })).statusCode).toBe(
       404,
     );

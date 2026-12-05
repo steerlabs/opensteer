@@ -25,6 +25,12 @@ export const mobileUiUpdatesFilesPath = `${mobileUiUpdatesPath}/files`;
 export const mobileUiUpdatesKeyHeader = "opensteer-ui-updates";
 /** The manifest filter that keeps every other build out of the phone's launch selection. */
 export const mobileUiBuildFilterKey = "opensteer-ui-build";
+/**
+ * The filter for the standard interface: a value no build carries. expo-updates stores the
+ * filters of every response it loads, natively and before any JavaScript, so once a phone has
+ * heard it no downloaded build is launchable there again until the Home names one.
+ */
+export const mobileUiStandardFilter = `${mobileUiBuildFilterKey}="standard"`;
 
 export type MobileUiPlatform = "ios" | "android";
 
@@ -40,13 +46,16 @@ export interface ActiveMobileUiBuild {
   readonly buildId: string;
   readonly createdAt: string;
   readonly runtimeVersions: { readonly ios?: string; readonly android?: string };
-  readonly files: readonly MobileUiBuildFile[];
+  /** The build's files by path: every asset request looks one up. */
+  readonly files: ReadonlyMap<string, MobileUiBuildFile>;
 }
 
 export interface MobileUiBuildSource {
   /** The active mobile build when it is compatible with this Home; null serves the stock UI. */
   active(owner: UserId): Promise<ActiveMobileUiBuild | null>;
   open(file: MobileUiBuildFile): Readable;
+  /** The runtime version an owner's phone reported running: what a build must be made for. */
+  sawRuntime(platform: MobileUiPlatform, runtimeVersion: string): void;
 }
 
 /** The stock UI: what a Home without a build store serves. */
@@ -55,6 +64,7 @@ export const stockMobileUi: MobileUiBuildSource = {
   open: () => {
     throw new Error("The stock mobile UI has no stored files.");
   },
+  sawRuntime: () => undefined,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -101,9 +111,13 @@ function keyMac(signingKey: Buffer, payload: string): Buffer {
 // ---------------------------------------------------------------------------------------------
 // Requests
 
-export interface ExpoUpdatesRequest {
+/** What a phone states about its binary, as `expo-platform` and `expo-runtime-version`. */
+export interface MobileUiPhone {
   readonly platform: MobileUiPlatform;
   readonly runtimeVersion: string;
+}
+
+export interface ExpoUpdatesRequest extends MobileUiPhone {
   readonly currentUpdateId: string | null;
   readonly embeddedUpdateId: string | null;
 }
@@ -127,17 +141,26 @@ export function readExpoUpdatesRequest(
     !/(^|,)\s*(multipart\/mixed|multipart\/\*|\*\/\*)\s*(;|,|$)/iu.test(accept)
   )
     return { status: 406, message: "Only multipart/mixed responses are served." };
+  const phone = readMobileUiPhone(headers);
+  if ("status" in phone) return phone;
+  return {
+    ...phone,
+    currentUpdateId: header(headers, "expo-current-update-id")?.toLowerCase() ?? null,
+    embeddedUpdateId: header(headers, "expo-embedded-update-id")?.toLowerCase() ?? null,
+  };
+}
+
+/** The phone's platform and runtime version, from the headers expo-updates sends. */
+export function readMobileUiPhone(
+  headers: RequestHeaders,
+): MobileUiPhone | { readonly status: 400; readonly message: string } {
   const platform = header(headers, "expo-platform");
   if (platform !== "ios" && platform !== "android")
     return { status: 400, message: "expo-platform must be ios or android." };
   const runtimeVersion = header(headers, "expo-runtime-version");
-  if (!runtimeVersion) return { status: 400, message: "expo-runtime-version is required." };
-  return {
-    platform,
-    runtimeVersion,
-    currentUpdateId: header(headers, "expo-current-update-id")?.toLowerCase() ?? null,
-    embeddedUpdateId: header(headers, "expo-embedded-update-id")?.toLowerCase() ?? null,
-  };
+  if (!runtimeVersion || !/^[\x21-\x7e]{1,128}$/u.test(runtimeVersion))
+    return { status: 400, message: "expo-runtime-version must be a runtime version." };
+  return { platform, runtimeVersion };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -220,7 +243,7 @@ export async function prepareMobileUiBuild(
   build: ActiveMobileUiBuild,
   read: (file: MobileUiBuildFile) => Promise<Buffer>,
 ): Promise<PreparedMobileUiBuild> {
-  const byPath = new Map(build.files.map((file) => [file.path, file]));
+  const byPath = build.files;
   const json = async (path: string): Promise<unknown> => {
     const file = byPath.get(path);
     if (!file) return undefined;
@@ -320,27 +343,46 @@ export interface ExpoUpdatesResponse {
  * - `rollBackToEmbedded` otherwise: the stock UI is active, or the active build cannot run on
  *   this binary, and the phone must not keep running an earlier build.
  *
- * Every answer names the active build in `expo-manifest-filters`, so a phone launches no other
- * build it still holds, whatever its creation time.
+ * Every answer names in `expo-manifest-filters` the one build the phone may launch, or none
+ * (`mobileUiStandardFilter`). The phone keeps those filters natively and applies them to its next
+ * launch, so it launches no other build it still holds, whatever its creation time, and a phone
+ * told "standard" runs no custom build again whatever that build's JavaScript does.
+ * `rollBackToEmbedded` alone could not do this: with the Home's URL set, expo-updates has no
+ * embedded update to roll back to.
  */
 export function answerExpoUpdatesRequest(
   request: ExpoUpdatesRequest,
   build: PreparedMobileUiBuild | null,
   now: () => Date = () => new Date(),
 ): ExpoUpdatesResponse {
-  const manifest = build?.manifests[request.platform];
-  const applies = manifest !== undefined && manifest.runtimeVersion === request.runtimeVersion;
-  const filters = applies ? `${mobileUiBuildFilterKey}="${manifest.id}"` : undefined;
-  if (applies && request.currentUpdateId !== manifest.id)
-    return multipart({ name: "manifest", body: manifest }, filters);
-  if (applies)
-    return multipart({ name: "directive", body: { type: "noUpdateAvailable" } }, filters);
+  const manifest = applicableManifest(request, build);
+  if (manifest) {
+    const filters = `${mobileUiBuildFilterKey}="${manifest.id}"`;
+    return request.currentUpdateId === manifest.id
+      ? multipart({ name: "directive", body: { type: "noUpdateAvailable" } }, filters)
+      : multipart({ name: "manifest", body: manifest }, filters);
+  }
   if (request.currentUpdateId !== null && request.currentUpdateId === request.embeddedUpdateId)
-    return multipart({ name: "directive", body: { type: "noUpdateAvailable" } });
-  return multipart({
-    name: "directive",
-    body: { type: "rollBackToEmbedded", parameters: { commitTime: now().toISOString() } },
-  });
+    return multipart(
+      { name: "directive", body: { type: "noUpdateAvailable" } },
+      mobileUiStandardFilter,
+    );
+  return multipart(
+    {
+      name: "directive",
+      body: { type: "rollBackToEmbedded", parameters: { commitTime: now().toISOString() } },
+    },
+    mobileUiStandardFilter,
+  );
+}
+
+/** The manifest a phone should run, or undefined when the standard interface applies to it. */
+export function applicableManifest(
+  phone: MobileUiPhone,
+  build: PreparedMobileUiBuild | null,
+): ExpoManifest | undefined {
+  const manifest = build?.manifests[phone.platform];
+  return manifest?.runtimeVersion === phone.runtimeVersion ? manifest : undefined;
 }
 
 export function refuseExpoUpdatesRequest(status: 400 | 406, message: string): ExpoUpdatesResponse {
@@ -364,7 +406,7 @@ function protocolHeaders(): Record<string, string> {
 
 function multipart(
   part: { readonly name: "manifest" | "directive"; readonly body: unknown },
-  filters?: string,
+  filters: string,
 ): ExpoUpdatesResponse {
   const boundary = `opensteer-${randomBytes(12).toString("hex")}`;
   const body = Buffer.from(
@@ -382,7 +424,7 @@ function multipart(
     status: 200,
     headers: {
       ...protocolHeaders(),
-      ...(filters === undefined ? {} : { "expo-manifest-filters": filters }),
+      "expo-manifest-filters": filters,
       "content-type": `multipart/mixed; boundary=${boundary}`,
     },
     body,
