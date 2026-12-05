@@ -105,8 +105,8 @@ class PhoneMediaSurfaceView(
   private var lastKeyReqAtMs: Long = 0L
   private var pendingOutputs: Int = 0
   private val queuedFrames = LinkedHashMap<Long, QueuedFrameMeta>()
-  // Window pixels may reach the Surface after decoder output. Keep only the newest metadata for
-  // the generation awaiting presentation; later frames in that generation use the same geometry.
+  // Android 14 guarantees a callback for each rendered frame, including a lone keyframe.
+  private val reportsPresentedFrames = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
   private val presentingFrames = LinkedHashMap<Long, QueuedFrameMeta>()
   private var nextDecodePtsUs: Long = 0L
   private var drainAttempts: Int = 0
@@ -427,7 +427,7 @@ class PhoneMediaSurfaceView(
       if (outIndex < 0) break
       val meta = queuedFrames.remove(info.presentationTimeUs)
       val shouldRender = visible && attached
-      if (shouldRender && meta?.config?.displayWindow == true) {
+      if (reportsPresentedFrames && shouldRender && meta?.config?.displayWindow == true) {
         if (presentingFrames.size >= MAX_QUEUED_FRAME_META) {
           val oldest = presentingFrames.keys.iterator()
           oldest.next()
@@ -447,7 +447,7 @@ class PhoneMediaSurfaceView(
     val shown = rendered
     if (shown != null) {
       cancelPendingDrainOnWorker()
-      if (shown.config?.displayWindow != true) presentVideo(shown)
+      if (!reportsPresentedFrames || shown.config?.displayWindow != true) presentVideo(shown)
     } else if (pendingOutputs > 0 && !destroyed && codec === decoder && drainAttempts < MAX_DRAIN_ATTEMPTS) {
       schedulePendingDrainOnWorker()
     }
@@ -494,13 +494,15 @@ class PhoneMediaSurfaceView(
     val name = decoders.findDecoderForFormat(format)
     val next = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
     next.configure(format, targetSurface, null, 0)
-    next.setOnFrameRenderedListener({ decoder, ptsUs, _ ->
-      if (codec === decoder) {
-        val frame = presentingFrames[ptsUs]
-        presentingFrames.keys.removeAll { it <= ptsUs }
-        if (frame != null) presentVideo(frame)
-      }
-    }, worker)
+    if (reportsPresentedFrames) {
+      next.setOnFrameRenderedListener({ decoder, ptsUs, _ ->
+        if (codec === decoder) {
+          val frame = presentingFrames[ptsUs]
+          presentingFrames.keys.removeAll { it <= ptsUs }
+          if (frame != null) presentVideo(frame)
+        }
+      }, worker)
+    }
     next.start()
     codec = next
     codecWidth = width
