@@ -49,6 +49,14 @@
 - **An away Run's files are on its computer.** What it writes stays in that computer's
   workspace folder unless the agent copies it to Agent home over `ssh`. Saved logins and cards
   stay in the browser of the Home's own Mac.
+- **A phone leaves a custom interface one launch after it hears.** The app asks the Home natively
+  at each launch without waiting for it, and what the Home says (the standard interface, or that
+  it no longer knows this phone) applies from the next launch; that launch first waits for one
+  answer from the Home. Choosing the standard interface in the phone's Settings opens it at once.
+  A phone that can no longer reach the Home it got a build from keeps that build: to return it to
+  the standard interface without the Home, delete and reinstall Opensteer on an iPhone, or clear
+  its storage on Android (Settings → Apps → Opensteer → Storage → Clear storage). Both also sign
+  the phone out.
 
 ## Not built, on purpose
 
