@@ -193,11 +193,12 @@ it("binds desktop URLs to the minting Deployment", () => {
   ).toBe("app://opensteer/media/deployment-a/token/photo%20one.png");
 });
 it("keeps desktop media on the Home UI's own origin when the page runs there", () => {
-  vi.stubGlobal("location", { origin: "app://home-ui" });
+  const origin = "app://home-ui-00000000-0000-4000-8000-00000000000a";
+  vi.stubGlobal("location", { origin });
   try {
     expect(
       assetImageUrl("deployment-a", "/media/token/a.png", "https://ignored.example", true),
-    ).toBe("app://home-ui/media/deployment-a/token/a.png");
+    ).toBe(`${origin}/media/deployment-a/token/a.png`);
   } finally {
     vi.unstubAllGlobals();
   }

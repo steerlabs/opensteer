@@ -108,21 +108,29 @@ it("streams POST bodies and SSE without buffering, forwards HEAD and OPTIONS and
 });
 
 it("lets only the Mac app frame an app it shows, whatever the Home's response said (M3)", async () => {
-  const handle = createPublishedAppProtocolHandler({
-    streamApp: async () =>
-      new Response("<!doctype html><h1>App</h1>", {
-        headers: {
-          "content-type": "text/html",
-          "x-frame-options": "DENY",
-          "content-security-policy": "frame-ancestors 'none'",
-        },
-      }),
-  });
-  const response = await handle(new Request(url));
-  const policy = response.headers.get("content-security-policy") ?? "";
-  expect(policy).toContain("sandbox allow-scripts allow-popups");
-  expect(policy.match(/frame-ancestors [^;]*/gu)).toEqual([
-    "frame-ancestors app://opensteer app://home-ui",
-  ]);
-  expect(response.headers.get("x-frame-options")).toBeNull();
+  let homeUi: string | null = null;
+  const handle = createPublishedAppProtocolHandler(
+    {
+      streamApp: async () =>
+        new Response("<!doctype html><h1>App</h1>", {
+          headers: {
+            "content-type": "text/html",
+            "x-frame-options": "DENY",
+            "content-security-policy": "frame-ancestors 'none'",
+          },
+        }),
+    },
+    () => homeUi,
+  );
+  const ancestors = async () => {
+    const response = await handle(new Request(url));
+    const policy = response.headers.get("content-security-policy") ?? "";
+    expect(policy).toContain("sandbox allow-scripts allow-popups");
+    expect(response.headers.get("x-frame-options")).toBeNull();
+    return policy.match(/frame-ancestors [^;]*/gu);
+  };
+  expect(await ancestors()).toEqual(["frame-ancestors app://opensteer"]);
+  // The attached Home's own UI, while the window may show it.
+  homeUi = "app://home-ui-00000000-0000-4000-8000-00000000000a";
+  expect(await ancestors()).toEqual([`frame-ancestors app://opensteer ${homeUi}`]);
 });

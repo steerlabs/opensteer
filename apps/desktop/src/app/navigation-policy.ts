@@ -1,4 +1,5 @@
 import { appIdFromAppHost, isAppNavigation, isAppOriginUrl } from "@opensteer/shared/appFrame";
+import { isDesktopUiOrigin } from "@opensteer/protocol/desktop";
 import { isPublishedAppUrl } from "./published-app-protocol.js";
 
 /** The current attachment's origin, and where its Home serves apps when it said so. */
@@ -206,11 +207,11 @@ function parseUrl(value: string): URL | null {
   }
 }
 
-/** A page of Opensteer's own UI (`app://opensteer`) or of the Home's own UI (`app://home-ui`). */
+/** A page of Opensteer's own UI (`app://opensteer`) or of a Home's own UI (`app://home-ui-<Home>`). */
 function isDesktopAppUrl(url: URL): boolean {
   return (
     url.protocol === "app:" &&
-    (url.hostname === "opensteer" || url.hostname === "home-ui") &&
+    isDesktopUiOrigin(`app://${url.hostname}`) &&
     !url.port &&
     !url.username &&
     !url.password

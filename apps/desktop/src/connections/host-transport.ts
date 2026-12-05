@@ -34,6 +34,8 @@ import {
   DesktopCloseHostWebSocketInputSchema,
   DesktopDeploymentSelectionSchema,
   desktopHostRequestIdHeader,
+  desktopHostRouteOrigin,
+  desktopSystemUiRequiredCode,
   isDesktopUiOrigin,
   DesktopHostRequestIdSchema,
   DesktopHostTransportErrorCodeSchema,
@@ -490,12 +492,22 @@ export class DesktopHostTransport extends HostTransport {
       ...(body ? { body } : {}),
       ...(timeoutMs ? { timeoutMs } : {}),
     };
+    const initiator = "initiatorOrigin" in request ? request.initiatorOrigin : undefined;
     const command =
       pathname === "/v1/rpc/commands.dispatch" && body ? enrollmentCommand(body) : null;
-    if (command) return this.#forwardEnrollment(transport, command, forwarded);
-    const fromAppOrigin = isDesktopUiOrigin(
-      "initiatorOrigin" in request ? request.initiatorOrigin : undefined,
-    );
+    if (command) {
+      // Enrolling this computer is desktop-local setup: Opensteer's own UI and main only,
+      // never a Home's own UI, whose commands otherwise go to the Home as they are.
+      if (initiator !== undefined && initiator !== desktopHostRouteOrigin)
+        return hostRefusal(
+          403,
+          "forbidden",
+          `${desktopSystemUiRequiredCode}: Opensteer's own UI sets this computer up as a device.`,
+          false,
+        );
+      return this.#forwardEnrollment(transport, command, forwarded);
+    }
+    const fromAppOrigin = isDesktopUiOrigin(initiator);
     const relayed = relay(
       transport,
       forwarded,

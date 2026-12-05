@@ -1,5 +1,6 @@
 import { createId } from "@opensteer/core";
 import {
+  desktopHomeUiOrigin,
   desktopHostStreamErrorRouteUrl,
   desktopHostTransportErrorHeader,
 } from "@opensteer/protocol/desktop";
@@ -42,10 +43,12 @@ it("forwards only the bundled app's own requests, to a /v1 path under the Deploy
   expect(forward).toHaveBeenCalledOnce();
 });
 
-it("forwards the Home's own UI's requests as the stock UI's, and no other origin's", async () => {
+it("forwards a Home's own UI's requests as the stock UI's, through its own origin only", async () => {
   const forward = vi.fn(async () => new Response("forwarded"));
   const takeStreamError = vi.fn(async () => null);
   const id = createId("deployment");
+  const home = desktopHomeUiOrigin(id);
+  const other = desktopHomeUiOrigin(createId("deployment"));
   const requestId = "00000000-0000-4000-8000-000000000002";
   const route = (url: string, initiatorOrigin?: string) =>
     forwardHostRoute(Object.assign(new Request(url), initiatorOrigin ? { initiatorOrigin } : {}), {
@@ -53,16 +56,18 @@ it("forwards the Home's own UI's requests as the stock UI's, and no other origin
       takeStreamError,
     });
 
-  const accepted = await route(`app://home-ui/host/${id}/v1/rpc/x?input=1`, "app://home-ui");
+  const accepted = await route(`${home}/host/${id}/v1/rpc/x?input=1`, home);
   expect(await accepted.text()).toBe("forwarded");
   expect(forward).toHaveBeenCalledExactlyOnceWith(id, "/v1/rpc/x?input=1", expect.any(Request));
-  expect(
-    (await route(desktopHostStreamErrorRouteUrl(requestId, "app://home-ui"), "app://home-ui"))
-      .status,
-  ).toBe(204);
+  expect((await route(desktopHostStreamErrorRouteUrl(requestId, home), home)).status).toBe(204);
   expect(takeStreamError).toHaveBeenCalledExactlyOnceWith(requestId);
-  for (const initiator of [undefined, "app://home-ui.evil", "app://other", "https://home-ui"])
-    expect((await route(`app://home-ui/host/${id}/v1/rpc/x`, initiator)).status).toBe(403);
-  expect((await route(`app://elsewhere/host/${id}/v1/rpc/x`, "app://home-ui")).status).toBe(404);
+  for (const initiator of [undefined, `${home}.evil`, "app://home-ui", "app://other", other])
+    expect((await route(`${home}/host/${id}/v1/rpc/x`, initiator)).status).toBe(403);
+  // Never through Opensteer's own UI's route, nor another Home's.
+  expect((await route(`app://opensteer/host/${id}/v1/rpc/x`, home)).status).toBe(403);
+  expect(
+    (await route(desktopHostStreamErrorRouteUrl(requestId, "app://opensteer"), home)).status,
+  ).toBe(403);
+  expect((await route(`app://elsewhere/host/${id}/v1/rpc/x`, home)).status).toBe(403);
   expect(forward).toHaveBeenCalledOnce();
 });

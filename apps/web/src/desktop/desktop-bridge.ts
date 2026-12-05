@@ -1,6 +1,6 @@
 import type { ViewerClipboardBridge } from "@opensteer/client/editing";
 import {
-  desktopHomeUiOrigin,
+  desktopHomeUiDeploymentId,
   isDesktopSystemUiRequired,
   type OpensteerDesktopBridge,
 } from "@opensteer/protocol/desktop";
@@ -15,11 +15,11 @@ type DesktopBridge = OpensteerDesktopBridge & Partial<ViewerClipboardBridge>;
 
 /**
  * This page is the Home's own build of the UI in the desktop app
- * (`app://home-ui`), where the bridge refuses what only Opensteer's own UI may
+ * (`app://home-ui-<Home>`), where the bridge refuses what only Opensteer's own UI may
  * do: the account, places, device setup, passwords, updates, starting fresh.
  */
 export const desktopHomeUi =
-  typeof window !== "undefined" && window.location.origin === desktopHomeUiOrigin;
+  typeof window !== "undefined" && desktopHomeUiDeploymentId(window.location.origin) !== null;
 
 const offerListeners = new Set<(path: string) => void>();
 

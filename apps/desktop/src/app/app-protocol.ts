@@ -2,13 +2,14 @@ import { appFrameScheme } from "@opensteer/shared/appFrame";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import type { Protocol } from "electron";
+import type { DeploymentId } from "@opensteer/core";
+import { desktopHomeUiDeploymentId } from "@opensteer/protocol/desktop";
 
 export const desktopAppScheme = "app";
 export const desktopAppOrigin = "app://opensteer";
 export const desktopAppEntryUrl = `${desktopAppOrigin}/`;
-/** The attached Home's own build of the UI, served from this app's cache of it. */
-export const desktopHomeUiOrigin = "app://home-ui";
-export const desktopHomeUiEntryUrl = `${desktopHomeUiOrigin}/`;
+/** A Home's own build of the UI, served from this app's cache of it at an origin of its own. */
+export { desktopHomeUiDeploymentId, desktopHomeUiOrigin } from "@opensteer/protocol/desktop";
 export const internalEncoderScheme = "opensteer-internal";
 
 const maximumAssetBytes = 24 * 1_024 * 1_024;
@@ -84,8 +85,12 @@ type SlowDesktopAppRequest = (request: {
 export interface DesktopAppRoutes {
   readonly host?: (request: Request) => Promise<Response>;
   readonly media?: (request: Request) => Promise<Response>;
-  /** The Home UI build the window is served now, or null when it shows Opensteer's own. */
-  readonly homeUi?: () => DesktopHomeUiFiles | null;
+  /**
+   * The build of `deploymentId`'s own UI served now, or null when that Home's UI is not
+   * the one the window may show: its pages then open in Opensteer's own UI, and what
+   * is still running of them reaches no Host.
+   */
+  readonly homeUi?: (deploymentId: DeploymentId) => DesktopHomeUiFiles | null;
 }
 
 /** One cached Home UI build's files, by their path in the build. */
@@ -121,26 +126,39 @@ export function createDesktopAppProtocolHandler(
     } catch {
       return response(400, "Bad Request");
     }
+    const home = desktopHomeUiDeploymentId(`${url.protocol}//${url.hostname}`);
     if (
       url.protocol !== `${desktopAppScheme}:` ||
-      (url.hostname !== "opensteer" && url.hostname !== "home-ui") ||
+      (url.hostname !== "opensteer" && home === null) ||
       url.port ||
       url.username ||
       url.password
     ) {
       return response(404, "Not Found");
     }
-    // Both UIs reach the attached Home through the same routes.
-    if (url.pathname === "/media" || url.pathname.startsWith("/media/"))
-      return routes.media ? routes.media(request) : response(404, "Not Found");
-    if (url.pathname === "/host" || url.pathname.startsWith("/host/"))
+    const files = home === null ? null : (routes.homeUi?.(home) ?? null);
+    const hostOrMedia =
+      url.pathname === "/media" ||
+      url.pathname.startsWith("/media/") ||
+      url.pathname === "/host" ||
+      url.pathname.startsWith("/host/");
+    if (hostOrMedia) {
+      // A Home's own UI reaches only its own Home, and only while it is the UI the window
+      // may show; it never borrows Opensteer's own UI's routes.
+      const initiator = "initiatorOrigin" in request ? request.initiatorOrigin : undefined;
+      if (home === null && desktopHomeUiDeploymentId(initiator) !== null)
+        return response(403, "Forbidden");
+      if (home !== null && (!files || !routeNamesHome(url.pathname, home)))
+        return response(403, "Forbidden");
+      if (url.pathname === "/media" || url.pathname.startsWith("/media/"))
+        return routes.media ? routes.media(request) : response(404, "Not Found");
       return routes.host ? routes.host(request) : response(404, "Not Found");
+    }
     if (request.method !== "GET" && request.method !== "HEAD")
       return response(405, "Method Not Allowed");
     const requested = safeAssetPath(url.pathname);
     if (requested === null) return response(404, "Not Found");
-    if (url.hostname === "home-ui") {
-      const files = routes.homeUi?.() ?? null;
+    if (home !== null) {
       // No build to serve: the page opens in Opensteer's own UI, never blank.
       if (!files)
         return new Response(null, {
@@ -226,6 +244,12 @@ function safeAssetPath(pathname: string): string | null {
   const segments = decoded.split("/").filter(Boolean);
   if (segments.some((segment) => segment === "." || segment === "..")) return null;
   return segments.join("/") || "index.html";
+}
+
+/** `/host/<Home>/…` and `/media/<Home>/…` name `home`; `/host/error/<request>` is the page's own. */
+function routeNamesHome(pathname: string, home: DeploymentId): boolean {
+  const [, route, named] = pathname.split("/");
+  return named === home || (route === "host" && named === "error");
 }
 
 function response(status: number, body: string): Response {

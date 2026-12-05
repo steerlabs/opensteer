@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -125,5 +125,21 @@ describe("Home UI build cache", () => {
     const second = build(2, { "index.html": "two" });
     await cache.store(second.manifest, second.fetch, { signal: signal() });
     expect(await readdir(path.join(directory, "builds"))).not.toContain("not-a-build.json");
+  });
+
+  it("does not read a build whose file changed on disk at the same size, and fetches it again", async () => {
+    const directory = await cacheDirectory();
+    const cache = new HomeUiBuildCache({ directory });
+    const first = build(1, { "index.html": "good", "assets/app.js": "export {};" });
+    await cache.store(first.manifest, first.fetch, { signal: signal() });
+    const blob = path.join(directory, "blobs", first.manifest.files[0]!.sha256);
+    await writeFile(blob, "evil");
+    expect(await cache.load(buildId(1))).toBeNull();
+    // The bad file is gone; a store brings that one back and nothing else.
+    first.fetch.mockClear();
+    const restored = await cache.store(first.manifest, first.fetch, { signal: signal() });
+    expect(first.fetch).toHaveBeenCalledExactlyOnceWith(first.manifest.files[0], expect.anything());
+    expect(await readFile(restored.file("index.html")!.filePath, "utf8")).toBe("good");
+    expect((await cache.load(buildId(1)))?.buildId).toBe(buildId(1));
   });
 });
