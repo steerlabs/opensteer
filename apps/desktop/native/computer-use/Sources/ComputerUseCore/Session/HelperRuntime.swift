@@ -81,15 +81,17 @@ public final class HelperRuntime {
       record, windowID, cancellation, budget in
       let binding = try await OwnerViewWindow.open(
         record: record, windowID: windowID, cancellation: cancellation, budget: budget)
-      return (binding, try binding.summary())
+      return (binding, binding.summary())
     }
   private lazy var video = MacWindowVideoRegistry(
     makeProducer: videoProducerFactory,
-    retainBinding: { [unowned self] target in
-      self.captureTargets.contains(target) || self.ownerViews.contains(target)
+    retainBinding: { [weak self] target in
+      guard let self else { return false }
+      return self.captureTargets.contains(target) || self.ownerViews.contains(target)
     }
-  ) { [unowned self] source, connection in
-    try self.resolveVideo(source, connection: connection)
+  ) { [weak self] source, connection, expectedWindowId in
+    guard let self else { throw HelperError(.noSession, "Window sharing authority ended.") }
+    return try self.resolveVideo(source, connection: connection, expectedWindowId: expectedWindowId)
   }
   private var videoTicker: Timer?
   private var sleepObservers: [any NSObjectProtocol] = []
@@ -115,6 +117,7 @@ public final class HelperRuntime {
 
   private let permissions: @Sendable () -> PermissionsState
   private let appRunning: @Sendable (String, String) -> Bool
+  private let ownerInputAccess: @Sendable () -> (trusted: Bool, unlocked: Bool)
   /// How this process ends when the desktop that quit asked it to. Tests
   /// replace it, so asking a test's runtime to exit never ends the test.
   private let terminate: @MainActor () -> Void
@@ -141,11 +144,15 @@ public final class HelperRuntime {
     appRunning: @escaping @Sendable (String, String) -> Bool = {
       AppProcess.anyInstanceRunning(bundleId: $0, path: $1)
     },
+    ownerInputAccess: @escaping @Sendable () -> (trusted: Bool, unlocked: Bool) = {
+      (AXIsProcessTrusted(), (try? HelperRuntime.requireUnlocked()) != nil)
+    },
     overlay: OverlayController? = nil,
     terminate: @escaping @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
   ) {
     self.permissions = permissions
     self.appRunning = appRunning
+    self.ownerInputAccess = ownerInputAccess
     self.overlay = overlay
     self.terminate = terminate
     self.helperVersion = helperVersion
@@ -202,15 +209,19 @@ public final class HelperRuntime {
     }
     RunLoop.main.add(videoTimer, forMode: .common)
     videoTicker = videoTimer
-    for (name, sleeping) in [
-      (NSWorkspace.willSleepNotification, true), (NSWorkspace.didWakeNotification, false),
+    for (name, inactive, screenOnly) in [
+      (NSWorkspace.willSleepNotification, true, false),
+      (NSWorkspace.didWakeNotification, false, false),
+      (NSWorkspace.screensDidSleepNotification, true, true),
+      (NSWorkspace.screensDidWakeNotification, false, true),
     ] {
       sleepObservers.append(
         NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main)
         { [weak self] _ in
           MainActor.assumeIsolated {
-            self?.video.setSleeping(sleeping)
-            if sleeping { self?.releaseAllOwnerInput(reason: "secure-lock") }
+            if screenOnly { self?.video.setScreenOff(inactive) }
+            else { self?.video.setSleeping(inactive) }
+            if inactive { self?.releaseAllOwnerInput(reason: "secure-lock") }
           }
         })
     }
@@ -464,7 +475,11 @@ public final class HelperRuntime {
       let result = try await video.start(envelope, connection: connection, budget: budget)
       restoreConnection(video.app(of: envelope, connection: connection))
       return result
-    case "display.resolve", "display.demand", "display.refresh", "display.stop", "display.attach":
+    case "display.stop":
+      let result = try await video.stop(envelope, connection: connection, budget: budget)
+      tickOwnerInput()
+      return result
+    case "display.resolve", "display.demand", "display.refresh", "display.attach":
       let result = try video.perform(envelope, connection: connection)
       if method == "display.attach" || method == "display.demand" {
         restoreConnection(video.app(of: envelope, connection: connection))
@@ -1224,15 +1239,27 @@ public final class HelperRuntime {
     try Self.validateObservationCommit(
       current: registry.sessions[session.sessionId], expected: session, app: state,
       connectionID: connectionID)
-    if video.binding(for: target) == nil, let binding = try? await state.currentVideoBinding() {
-      try Self.validateObservationCommit(
-        current: registry.sessions[session.sessionId], expected: session, app: state,
-        connectionID: connectionID)
-      _ = video.register(binding)
-    }
+    let binding = await prepareVideoBinding(for: target)
+    try Self.validateObservationCommit(
+      current: registry.sessions[session.sessionId], expected: session, app: state,
+      connectionID: connectionID)
     session.processIdentifiers[state.key] = target.process.processIdentifier
-    captureTargets.publish(target, for: session.sessionId)
+    publishCaptureTarget(target, binding: binding, sessionId: session.sessionId)
     overlay?.bound(state, windowID: target.windowID)
+  }
+
+  private func prepareVideoBinding(
+    for target: CaptureTarget
+  ) async -> OwnerViewWindow.Binding? {
+    guard video.binding(for: target) == nil else { return nil }
+    return try? await OwnerViewWindow.bind(target)
+  }
+
+  func publishCaptureTarget(
+    _ target: CaptureTarget, binding: OwnerViewWindow.Binding?, sessionId: String
+  ) {
+    if let binding { _ = video.register(binding) }
+    captureTargets.publish(target, for: sessionId)
   }
 
   /// The main actor's half of committing an observation: the session that
@@ -1245,7 +1272,7 @@ public final class HelperRuntime {
   ) async throws {
     let processIdentifier = await state.processIdentifier
     let windowID = await state.latestWindowID
-    let target = await state.committedCaptureTarget(for: observation.observationId)
+    let target = await state.committedCaptureTarget(for: observation)
     try Self.validateObservationCommit(
       current: registry.sessions[session.sessionId],
       expected: session,
@@ -1254,15 +1281,11 @@ public final class HelperRuntime {
     )
     if let processIdentifier { session.processIdentifiers[state.key] = processIdentifier }
     if let target {
-      if video.binding(for: target) == nil,
-        let binding = try? await state.currentVideoBinding()
-      {
-        try Self.validateObservationCommit(
-          current: registry.sessions[session.sessionId], expected: session,
-          app: state, connectionID: connectionID)
-        _ = video.register(binding)
-      }
-      captureTargets.publish(target, for: session.sessionId)
+      let binding = await prepareVideoBinding(for: target)
+      try Self.validateObservationCommit(
+        current: registry.sessions[session.sessionId], expected: session, app: state,
+        connectionID: connectionID)
+      publishCaptureTarget(target, binding: binding, sessionId: session.sessionId)
     } else {
       // An observation with no verifiable process must supersede the prior window.
       captureTargets.remove(session.sessionId, appKey: state.key)
@@ -1287,35 +1310,41 @@ public final class HelperRuntime {
     }
   }
 
-  private func resolveVideo(_ source: MacVideoSource, connection: IPCConnection) throws
-    -> MacVideoResolved
+  private func resolveVideo(
+    _ source: MacVideoSource, connection: IPCConnection, expectedWindowId: String?
+  ) throws -> MacVideoResolved
   {
     if source.kind == "task-session", let sessionId = source.sessionId, let appKey = source.appKey,
       appKey == appKey.lowercased(), let session = registry.sessions[sessionId],
       session.connectionID == connection.id, session.cancellation.reason == nil,
-      session.app(appKey) != nil,
-      let target = captureTargets.current(for: sessionId, appKey: appKey),
-      let binding = video.binding(for: target)
+      session.app(appKey) != nil
     {
       let targets = captureTargets
       let cancellation = session.cancellation
+      let target = targets.current(for: sessionId, appKey: appKey)
+      if let expectedWindowId, target?.publicWindowId != expectedWindowId {
+        throw HelperError(.staleObservation, "That window is no longer current in this session.")
+      }
+      guard let target, let binding = video.binding(for: target) else {
+        throw HelperError(.noSession, "That source has no live exact window binding.")
+      }
       return MacVideoResolved(
         binding: binding,
         allowed: {
           guard !connection.closedFlag, cancellation.reason == nil,
             let current = targets.current(for: sessionId, appKey: appKey)
           else { return false }
+          // The binding includes the public window ID checked at resolve time.
           return binding.matches(current)
         })
     }
     if source.kind == "owner-view", let viewId = source.viewId, let generation = source.generation {
       let view = try ownerViews.require(viewId, generation: generation, connectionID: connection.id)
       let target = view.target
-      let resolved = target.flatMap { video.binding(for: $0) }
-      guard target != nil, let binding = resolved,
-        binding.unavailable == nil
-      else {
-        let reason = resolved?.unavailable ?? "missing-binding"
+      // Minimization protects the picture while the exact owner view stays open.
+      // Resolve and start separately require an available window for a new capture.
+      guard let binding = target.flatMap({ video.binding(for: $0) }) else {
+        let reason = view.window?.unavailableReason ?? "missing-binding"
         let processCurrent = target?.process.isCurrent ?? false
         Log.observe.error(
           "Owner video binding unavailable: view=\(viewId, privacy: .public) generation=\(generation, privacy: .public) reason=\(reason, privacy: .public) processCurrent=\(processCurrent, privacy: .public)"
@@ -1469,7 +1498,7 @@ public final class HelperRuntime {
         }
         try budget.check()
       }
-      try Self.requireUnlocked()
+      try Self.requireUnlocked(locked: !ownerInputAccess().unlocked)
       guard (1...64).contains(params.events.count) else { throw MacOwnerInput.Refusal("unsupported") }
       for event in params.events { try event.validate() }
       let (binding, producer) = try video.ownerInputTarget(streamID: params.streamId, source: params.source, connection: connection)
@@ -1570,9 +1599,11 @@ public final class HelperRuntime {
     }
   }
 
-  func tickOwnerInput(trusted: Bool = AXIsProcessTrusted(), unlocked: Bool? = nil) {
+  func tickOwnerInput(trusted: Bool? = nil, unlocked: Bool? = nil) {
     let now = ProcessInfo.processInfo.systemUptime
-    let unlocked = unlocked ?? ((try? Self.requireUnlocked()) != nil)
+    let access = ownerInputAccess()
+    let trusted = trusted ?? access.trusted
+    let unlocked = unlocked ?? access.unlocked
     for lease in ownerAttachments.values where lease.active.current {
       let status = ownerTargetStatus(
         streamID: lease.streamID, source: lease.source, connection: lease.connection)

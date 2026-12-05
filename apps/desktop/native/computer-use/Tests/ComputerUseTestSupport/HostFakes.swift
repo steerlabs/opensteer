@@ -193,7 +193,8 @@ func hostInput(
       }),
       sendRecords: URL(fileURLWithPath: "/nonexistent/cu-host-test-records.json")),
     permissions: { PermissionsState(accessibility: .granted, screenRecording: .granted) },
-    appRunning: { _, _ in false }, overlay: overlay, terminate: terminate)
+    appRunning: { _, _ in false }, ownerInputAccess: { (true, true) },
+    overlay: overlay, terminate: terminate)
 }
 
 func startQueuedWork(_ work: QueuedWork) -> Bool { work.start() }

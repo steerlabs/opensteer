@@ -31,9 +31,9 @@ enum OwnerViewWindow {
     }
 
     @WorkActor
-    func summary() throws -> Wire.ViewStateResult.OwnerWindowSummary {
+    func summary() -> Wire.ViewStateResult.OwnerWindowSummary {
       Wire.ViewStateResult.OwnerWindowSummary(
-        windowId: try WindowIdentities.retain(liveness, app: target.app),
+        windowId: target.publicWindowId,
         title: ActionDescription.clip(AXValueReader.copyString(element, kAXTitleAttribute) ?? "", to: 1024))
     }
 
@@ -41,17 +41,36 @@ enum OwnerViewWindow {
     func group() throws -> WindowGroup {
       guard unavailableReason != "window-closed" else { throw SessionWindows.closed }
       let notified = notifications.current
+      defer { resolvedNotifications.withLock { $0 = notified } }
       let previous = groupState.current
-      let next = try WindowGroup.resolve(
-        window: element, process: target.process,
-        lifecycleRevision: UInt64(notified), previous: previous,
-        liveness: liveness)
+      let next: WindowGroup
+      do {
+        next = try WindowGroup.resolve(
+          window: element, process: target.process,
+          lifecycleRevision: UInt64(notified), previous: previous,
+          liveness: liveness)
+      } catch let error as HelperError where error == WindowGroup.minimized {
+        setMinimized(true)
+        throw error
+      }
+      setMinimized(false)
       if previous?.captureLayout != next.captureLayout {
         revision.withLock { $0 += 1 }
       }
       groupState.withLock { $0 = next }
-      resolvedNotifications.withLock { $0 = notified }
       return next
+    }
+
+    func setMinimized(_ minimized: Bool) {
+      ended.withLock {
+        if minimized && $0 == nil { $0 = "minimized" }
+        if !minimized && $0 == "minimized" { $0 = nil }
+      }
+    }
+
+    @WorkActor
+    func captureGroup() throws -> (WindowGroup, Int) {
+      (try group(), lifecycleRevision)
     }
 
     @WorkActor
@@ -85,9 +104,9 @@ enum OwnerViewWindow {
           self.liveness.close()
           self.ended.withLock { $0 = "window-closed" }
         case .miniaturized(let window) where CFEqual(window, self.element):
-          self.ended.withLock { if $0 == nil { $0 = "minimized" } }
+          self.setMinimized(true)
         case .deminiaturized(let window) where CFEqual(window, self.element):
-          self.ended.withLock { if $0 == "minimized" { $0 = nil } }
+          self.setMinimized(false)
         default: break
         }
       }
@@ -136,12 +155,13 @@ enum OwnerViewWindow {
     return try bind(
       CaptureTarget(
         observationId: UUID().uuidString, app: record.identity, process: process,
-        windowID: windowID, windowToken: AXWindowToken(element: window)),
-      element: window)
+        windowID: windowID, publicWindowId: requestedWindowID,
+        windowToken: AXWindowToken(element: window)))
   }
 
   /// Task-held views bind the committed element, never the app's current selection.
-  static func bind(_ target: CaptureTarget, element: AXUIElement) throws -> Binding {
+  static func bind(_ target: CaptureTarget) throws -> Binding {
+    guard let element = target.windowToken?.element else { throw SessionWindows.closed }
     AXUIElementSetMessagingTimeout(element, axMessagingTimeout)
     var pid: pid_t = 0
     try check(AXUIElementGetPid(element, &pid), attribute: "AXPID")

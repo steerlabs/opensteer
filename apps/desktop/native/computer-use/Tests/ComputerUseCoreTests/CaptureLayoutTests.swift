@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import XCTest
 @testable import ComputerUseCore
@@ -49,6 +50,29 @@ final class CaptureLayoutTests: XCTestCase {
       XCTAssertNotEqual(error, SessionWindows.closed,
         "A capture listing is not authority for a retained window's lifetime")
     } catch { XCTFail("Unexpected capture failure: \(error)") }
+  }
+
+  @WorkActor
+  func testDiscoveryRecognizesMinimizationWithoutAnAXNotification() throws {
+    let process = try XCTUnwrap(ProcessStamp.of(getpid()))
+    let element = AXUIElementCreateApplication(getpid())
+    let target = CaptureTarget(observationId: "snapshot",
+      app: .init(bundleId: "fixture", displayName: "Fixture", teamId: nil),
+      process: process, windowID: 10, publicWindowId: "win_00000000-0000-4000-8000-000000000010")
+    let binding = OwnerViewWindow.Binding(target: target, element: element)
+    binding.liveness.copyAttribute = { _, attribute, value in
+      value.pointee = (attribute as String) == kAXMinimizedAttribute ? kCFBooleanTrue : "AXWindow" as CFString
+      return .success
+    }
+    binding.liveness.readPID = { _, value in value.pointee = getpid(); return .success }
+    binding.liveness.readWindowID = { _, value in value.pointee = 10; return .success }
+    binding.liveness.readServer = { _ in
+      KeyWindow.ServerState(processIdentifier: process.processIdentifier, entry: self.member())
+    }
+    XCTAssertNil(binding.unavailableReason)
+    XCTAssertThrowsError(try binding.group()) { XCTAssertEqual($0 as? HelperError, WindowGroup.minimized) }
+    XCTAssertEqual(binding.unavailableReason, "minimized")
+    XCTAssertFalse(binding.liveness.isClosed)
   }
 
   func testContainedMemberChurnKeepsTheCaptureMapping() {

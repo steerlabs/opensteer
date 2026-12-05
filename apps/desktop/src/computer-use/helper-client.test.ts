@@ -6,6 +6,8 @@ import path from "node:path";
 import {
   computerUseHelperProtocolVersion,
   computerUseOutOfTimeSentence,
+  encodeMacVideoPoster,
+  MacVideoPosterHeaderSchema,
 } from "@opensteer/protocol";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -114,6 +116,7 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
       };
       harness.reply("display.resolve", () => ({
         target: { kind: "mac-window", bindingId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+        windowId: "win_00000000-0000-4000-8000-000000000042",
       }));
       await harness.client.request("display.resolve", { source, ownerInputVersion: 2 });
       expect(harness.received.at(-1)).toMatchObject({
@@ -136,6 +139,55 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
         ).rejects.toMatchObject({ code: "unsupported" });
     },
   );
+
+  it("preserves the expected window on a task-session resolve", async () => {
+    const harness = await helperHarness();
+    const source = {
+      kind: "task-session",
+      sessionId: "cus_3f1a2b4c-5d6e-4f80-9a1b-2c3d4e5f6071",
+      appKey: "com.apple.notes",
+    };
+    const expectedWindowId = "win_00000000-0000-4000-8000-000000000042";
+    const result = {
+      target: { kind: "mac-window", bindingId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+      windowId: expectedWindowId,
+    };
+    harness.reply("display.resolve", () => result);
+    await expect(
+      harness.client.request("display.resolve", { source, expectedWindowId }),
+    ).resolves.toEqual(result);
+    expect(harness.received.at(-1)).toMatchObject({
+      method: "display.resolve",
+      params: { source, expectedWindowId },
+    });
+  });
+
+  it("forwards a JPEG poster without closing the media attachment", async () => {
+    const poster = encodeMacVideoPoster(
+      MacVideoPosterHeaderSchema.parse({
+        streamId: "dsp_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        generation: 4,
+        poster: "jpeg",
+        width: 640,
+        height: 480,
+      }),
+      Uint8Array.of(255, 216, 255, 217),
+    );
+    const harness = await helperHarness({ poster });
+    const onFrame = vi.fn();
+    const onLost = vi.fn();
+    const attachment = await harness.client.attachDisplay(
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      onFrame,
+      onLost,
+    );
+    try {
+      await vi.waitFor(() => expect(onFrame).toHaveBeenCalledExactlyOnceWith(Buffer.from(poster)));
+      expect(onLost).not.toHaveBeenCalled();
+    } finally {
+      attachment.close();
+    }
+  });
 
   it("sends the remaining native owner input budget and rejects a late receipt", async () => {
     const h = await helperHarness({
@@ -788,6 +840,7 @@ async function helperHarness(
     readonly teamId?: string | null;
     readonly peerVerificationTimeoutMs?: number;
     readonly verifyPeer?: (executable: string, socket: Socket) => Promise<void>;
+    readonly poster?: Uint8Array;
   } = {},
 ) {
   const directory = await mkdtemp(path.join(tmpdir(), "opensteer-cu-client-"));
@@ -863,6 +916,11 @@ async function helperHarness(
         }
         if (silentMethods.has(method)) continue;
         writeToClient(socket, { id, result: handlers.get(method)?.(params) ?? {} });
+        if (method === "display.attach" && options.poster) {
+          const length = Buffer.alloc(4);
+          length.writeUInt32BE(options.poster.byteLength);
+          socket.write(Buffer.concat([length, options.poster]));
+        }
       }
     });
   };
