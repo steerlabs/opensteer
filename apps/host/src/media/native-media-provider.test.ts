@@ -228,6 +228,26 @@ describe("NativeMediaProvider", () => {
     });
   });
 
+  it("ends an owner view's picture with the view, and the capture keeps serving its other sources", async () => {
+    const f = setup();
+    const tab = f.makeTab(windowId());
+    f.current(tab.windowId);
+    const watch = await f.attach(await f.authorize(f.task), 1);
+    const owner = await f.attach(await f.authorize(f.owner), 1, { start: false });
+    const before = f.messages.length;
+    // As the view service reports any end of a generation: closed, expired, revoked, or its
+    // Mac restarting (Stop), when every app opens the view's next generation itself.
+    f.provider.endOwnerView(f.owner, "disconnected");
+    expect(owner.close).toHaveBeenCalledExactlyOnceWith("disconnected", 1000);
+    expect(watch.close).not.toHaveBeenCalled();
+    expect(f.messages.slice(before)).toContainEqual(
+      expect.objectContaining({ type: "host.integrations.media.demand", sources: [f.task] }),
+    );
+    expect(f.messages.slice(before)).not.toContainEqual(
+      expect.objectContaining({ type: "host.integrations.media.stop" }),
+    );
+  });
+
   it("ends owner views for resolve, capacity and capture failures while preserving route-loss handling", async () => {
     const f = setup();
     const a = f.makeTab(windowId());

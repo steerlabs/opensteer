@@ -3166,7 +3166,13 @@ export class ComputerAppHub {
     if (this.#closed || this.#byPeer.get(entry.peer.id) !== entry) return false;
     const submission = await this.#submit(entry, message);
     if (submission === "timed-out") this.#dropForSubmissionTimeout(entry, null);
-    if (submission === "failed" || submission instanceof ComputerAppSubmissionNotStartedError) {
+    // A socket that was already closing retires its stream itself, with the
+    // reason its close carries (a restarting Runner says so): never a guess.
+    const closing = submission instanceof ComputerAppSubmissionNotStartedError && !submission.close;
+    if (
+      !closing &&
+      (submission === "failed" || submission instanceof ComputerAppSubmissionNotStartedError)
+    ) {
       // A control frame that did not arrive might have been the only push of
       // a new approval. Retire the broken stream so its reconnect replays the
       // complete list; no approval-specific retry queue can repair a socket.
