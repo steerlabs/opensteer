@@ -5,7 +5,7 @@ description: Find and call plugin tools, combine calls in JavaScript, install ca
 
 # Opensteer Plugins
 
-`plugin_search` finds exact paths and input types; searching by the task ("send email") finds more than a service name alone. A plugin's own instructions are in `plugin_skills`. `plugin_call` suits one or a few independent calls; when results feed other calls or a large result needs filtering, `plugin_execute` does it in one program (read [Code mode](references/code-mode.md)).
+`plugin_search` finds exact paths and input types; searching by the task ("send email") finds more than a service name alone. Read a plugin's own instructions with `plugin_skills` before first use, and full signatures with `plugin_describe`. `plugin_call` suits one or a few independent calls; when results feed other calls or a large result needs filtering, `plugin_execute` does it in one program (read [Code mode](references/code-mode.md)).
 
 `opensteer_plugin_list` shows installed plugins, account links and status, plus device data apps and local servers (a server awaiting approval appears only there). A full-access Run can install without approval, export source, activate an earlier version or remove a plugin; `opensteer_plugin_catalog` finds installable entries by service or purpose.
 

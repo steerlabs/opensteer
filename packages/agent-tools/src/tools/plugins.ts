@@ -106,7 +106,7 @@ export const plugin_execute = defineAgentTool({
   access: "write",
   callers: executionCallers,
   openWorld: true,
-  description: `Run a short JavaScript program over tools.<plugin>.<tool>() when one result feeds another call or large results should be filtered before reaching you (read opensteer:plugins and its code mode reference). tools.search and tools.search.describe({paths}) discover tools. No filesystem, process or direct network APIs. A blocked plugin returns {kind:'blocked',blocked:{code,message,next}}. ${pending}`,
+  description: `Run a short JavaScript program over tools.<plugin>.<tool>() when one result feeds another call or large results should be filtered before reaching you (read opensteer:plugins and its code mode reference). Discover with plugin_search or tools.search, and full signatures with plugin_describe or tools.search.describe({paths}). No filesystem, process or direct network APIs. A blocked plugin returns {kind:'blocked',blocked:{code,message,next}}. ${pending}`,
   input: z.strictObject({
     ...directInput,
     namespace: id.optional(),
