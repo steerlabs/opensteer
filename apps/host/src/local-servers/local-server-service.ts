@@ -72,7 +72,9 @@ export function localServerStatus(server: LocalServerRow) {
       : server.runtimeRequested
         ? "approved"
         : "unavailable";
-  const detail = server.statusDetail ?? undefined;
+  const detail = server.declined
+    ? "A previous launch review was declined. This server is stopped."
+    : (server.statusDetail ?? undefined);
   const blocked: Blocked | undefined =
     state === "approved"
       ? undefined

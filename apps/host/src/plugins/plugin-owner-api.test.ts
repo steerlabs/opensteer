@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import Fastify from "fastify";
-import { createId, OpensteerError, type AuthenticatedSession, type UserId } from "@opensteer/core";
+import {
+  AppIdSchema,
+  createId,
+  OpensteerError,
+  type AuthenticatedSession,
+  type UserId,
+} from "@opensteer/core";
 import {
   hostApi,
   rpcSuccess,
@@ -13,7 +19,7 @@ import { describe, expect, it, vi } from "vitest";
 import { HostAuthenticator } from "../identity/auth.js";
 import { registerHostApi } from "../server/host-api-registration.js";
 import { injectRpcRequest } from "../server/test-host-api-request.js";
-import { PluginOwnerApi, isPluginCommand } from "./plugin-owner-api.js";
+import { PluginOwnerApi, isPluginCommand, type PluginOwnerApiOptions } from "./plugin-owner-api.js";
 import { PluginServiceError } from "./engine-protocol.js";
 
 const ownerId = createId("user");
@@ -89,6 +95,7 @@ function setup(
     local?: number;
     engineDown?: boolean;
     staleConsent?: boolean;
+    published?: PluginOwnerApiOptions["published"];
     /** Not started yet: a read starts it and the list waits on this. */
     starting?: Promise<void>;
   } = {},
@@ -308,6 +315,7 @@ function setup(
   );
   const api = new PluginOwnerApi({
     service: service as never,
+    ...(options.published ? { published: options.published } : {}),
     settings: store as never,
     accountLinked,
     assertOwner: async (userId) => {
@@ -327,6 +335,72 @@ type Unkeyed = PluginCommand extends infer C
   : never;
 const run = (api: PluginOwnerApi, command: Unkeyed, key: string = crypto.randomUUID()) =>
   api.command({ ...command, idempotencyKey: key } as PluginCommand, context(ownerId));
+
+it("publishes and manages a server through its registry identity", async () => {
+  const pluginId = AppIdSchema.parse(`app_${crypto.randomUUID()}`);
+  const deviceId = createId("device");
+  const runnerId = createId("runner");
+  const publish = vi.fn(async () => ({ appId: pluginId, version: 2 }));
+  const apps = { publish, start: vi.fn(), stop: vi.fn(), delete: vi.fn(), rollback: vi.fn() };
+  const { api } = setup({
+    published: {
+      apps,
+      registry: {
+        backend: async () => ({
+          kind: "app",
+          legacyId: pluginId,
+          packageId: null,
+          activeVersion: 2,
+        }),
+        engineVersion: vi.fn(),
+        packageServer: vi.fn(),
+      },
+      servers: { requestState: vi.fn(), place: vi.fn() },
+      packages: { add: vi.fn(), removePlugin: vi.fn(), removePublishedServer: vi.fn() },
+      deviceRunner: async () => runnerId,
+    },
+  });
+  await expect(
+    run(
+      api,
+      {
+        type: "plugins.publish",
+        name: "Local app",
+        parts: {
+          server: {
+            kind: "start",
+            targetDeviceId: deviceId,
+            source: "/srv/app",
+            sourceOnTarget: true,
+            start: "node server.js",
+            page: true,
+          },
+        },
+      },
+      "publish-local",
+    ),
+  ).resolves.toEqual({ type: "plugins.publish", pluginId, version: 2 });
+  const actor = { kind: "person", ownerId };
+  expect(publish).toHaveBeenCalledWith(
+    actor,
+    "publish-local",
+    {
+      appId: undefined,
+      name: "Local app",
+      path: "/srv/app",
+      start: "node server.js",
+    },
+    { targetRunnerId: runnerId, sourceOnTarget: true },
+  );
+  await run(api, { type: "plugins.server.start", pluginId });
+  await run(api, { type: "plugins.server.stop", pluginId });
+  await run(api, { type: "plugins.version.activate", pluginId, version: 1 });
+  await run(api, { type: "plugins.remove", pluginId });
+  expect(apps.start).toHaveBeenCalledWith(actor, pluginId);
+  expect(apps.stop).toHaveBeenCalledWith(actor, pluginId);
+  expect(apps.rollback).toHaveBeenCalledWith(ownerId, pluginId, 1);
+  expect(apps.delete).toHaveBeenCalledWith(actor, pluginId);
+});
 
 /** The owner API behind the Host's RPC routes, as a signed-in owner's client reaches it. */
 function hostWire(api: PluginOwnerApi) {
