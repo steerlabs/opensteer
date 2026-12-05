@@ -225,7 +225,9 @@ export function seedMockSubagents<Snapshot extends TranscriptFixtureSnapshot>(
   const openWorker = {
     ...worker,
     id: openWorkerId,
-    parentThreadId: base.id,
+    // Delegated to the top (`topLevel`): one of the person's tasks, still working for `base`.
+    parentThreadId: null,
+    listed: true,
     title: "Book a table for Friday",
     status: "waiting" as const,
     pendingRequests: 1,
