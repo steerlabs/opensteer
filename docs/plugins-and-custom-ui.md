@@ -64,15 +64,19 @@ ten builds per platform and the active one are kept.
 
 **Compatibility:** a build is served only while the Home still accepts its `hostApiVersion`
 (`minimumHostApiVersion ≤ build.hostApiVersion`). Otherwise the stock UI is served and the person
-and agent are told the build is for an older Home. A wire change can never leave a broken UI.
+and agent are told the build is for an older Home; activating such a build is refused
+(`bad_request`). A wire change can never leave a broken UI.
 
 ### Web
 
 The Host serves the active compatible web build in place of the stock one, with the same CSP and
-cache headers. Each response comes from one build; hashed `assets/` files of the other kept builds
+cache headers. A build is served before sign-in, so it never holds personal data or secrets.
+Downloads of the Host release (browser extensions, the Agent Phone app) always come from the
+stock release. Each response comes from one build; hashed `assets/` files of the other kept builds
 stay servable so a page loaded before an activation keeps loading its chunks. Safe mode
-(`/?safe-mode=1`) sets a session cookie that serves the stock UI; the stock UI shows that a custom
-UI is active and how to leave safe mode. Where a gateway serves web files outside the Host (the
+(`/?safe-mode=1`) sets a session cookie that serves the stock UI; the stock UI shows, on every
+page, that it stands in for a published build (in safe mode, or because the build is for an older
+Home) and the way out. Where a gateway serves web files outside the Host (the
 Linux Home's Caddy), it forwards the UI to the Host so the same rule applies everywhere.
 
 ### Desktop

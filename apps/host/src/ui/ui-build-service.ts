@@ -1,18 +1,20 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { OpensteerError, raisedBeforeEffect } from "@opensteer/core";
+import { appBundleMaxBytes, OpensteerError, raisedBeforeEffect } from "@opensteer/core";
 import {
+  administrationCommand,
   replayAdministrationCommand,
   requirePersonalOwner,
-  withAdministrationTransaction,
   type CommandIdentity,
   type DatabaseSchema,
 } from "@opensteer/database";
+import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { hostApiVersion, minimumHostApiVersion } from "@opensteer/deployment-authority";
 import {
   UiBuildFileSchema,
   UiBuildIdSchema,
+  uiBuildAuthorLabelMax,
   uiBuildMaximumBytes,
   uiBuildMaximumFiles,
   type UiBuild,
@@ -40,6 +42,10 @@ type WebBuild = { readonly files: ReadonlyMap<string, UiBuildFile> };
 type StoredManifest = { manifest: UiBuildManifest; byPath: ReadonlyMap<string, UiBuildFile> };
 
 const retainedBuilds = 10;
+/** As for an app bundle: a minute to list the files, and a minute per app bundle's worth of bytes. */
+const stagingStepMs = 60_000;
+const stagingTimeoutMs = (sizeBytes: number) =>
+  stagingStepMs * Math.max(1, Math.ceil(sizeBytes / appBundleMaxBytes));
 const ExpoMetadataSchema = z.object({
   fileMetadata: z.object({
     ios: z.object({ bundle: z.string() }).optional(),
@@ -55,6 +61,8 @@ export class UiBuildService {
   readonly #directory: string;
   readonly #files: Pick<AgentHomeFiles, "list" | "download">;
   readonly #mutations = new MutationQueue();
+  /** Partial files a publication is still staging, which collection leaves alone. */
+  readonly #staging = new Set<string>();
   readonly #sourceRevision = hostSourceRevision();
   #manifests = new Map<string, StoredManifest>();
   #web: Promise<{ active: WebBuild | null; kept: WebBuild[] }> | undefined;
@@ -154,63 +162,104 @@ export class UiBuildService {
         ? { admit: actor.proposal.readmit }
         : {}),
     };
-    return this.#mutations.run(async () => {
-      if (command.type === "ui.activate") {
-        const result = await withAdministrationTransaction(this.#database, identity, async (tx) => {
-          await requirePersonalOwner(tx, actor.userId);
-          const { platform, buildId } = command;
-          await this.#lockPlatform(tx, platform);
-          const row =
-            buildId === null
-              ? null
-              : await tx
-                  .selectFrom("uiBuilds")
-                  .selectAll()
-                  .where("platform", "=", platform)
-                  .where("buildId", "=", buildId)
-                  .executeTakeFirst();
-          if (row === undefined) throw notFound();
-          await this.#setActive(tx, platform, buildId);
-          await this.#prune(tx, platform);
-          return { type: command.type, platform, active: row ? buildView(row) : null };
-        });
-        this.#invalidate();
-        await this.#cleanBlobs();
-        return result;
-      }
+    if (command.type === "ui.activate")
+      return this.#mutations.run(() => this.#activate(actor, command, identity));
+    return this.#publish(actor, command, identity, signal);
+  }
 
-      try {
-        const prior = await replayAdministrationCommand(this.#database, identity);
-        if (prior) return prior.result as { type: "ui.publish"; build: UiBuild };
-        const readSignal = signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(60_000)])
-          : AbortSignal.timeout(60_000);
-        const row = await this.#stage(command, author(actor), readSignal).catch(
-          (error: unknown) => {
-            throw raisedBeforeEffect(error instanceof Error ? error : new Error(String(error)));
-          },
-        );
-        const result = await withAdministrationTransaction(this.#database, identity, async (tx) => {
-          await requirePersonalOwner(tx, actor.userId);
-          readSignal.throwIfAborted();
-          await this.#lockPlatform(tx, row.platform);
-          await tx
-            .insertInto("uiBuilds")
-            .values({
-              ...row,
-              files: sql<UiBuildFile[]>`${JSON.stringify(row.files)}::jsonb`,
-            })
-            .execute();
-          if (command.activate !== false) await this.#setActive(tx, row.platform, row.buildId);
-          await this.#prune(tx, row.platform);
-          return { type: command.type, build: buildView(row) };
-        });
-        this.#invalidate();
-        return result;
-      } finally {
-        await this.#cleanBlobs();
-      }
+  async #activate(actor: Actor, command: Command<"ui.activate">, identity: CommandIdentity) {
+    const result = await this.#commit(identity, async (tx) => {
+      await requirePersonalOwner(tx, actor.userId);
+      const { platform, buildId } = command;
+      await this.#lockPlatform(tx, platform);
+      const row =
+        buildId === null
+          ? null
+          : await tx
+              .selectFrom("uiBuilds")
+              .selectAll()
+              .where("platform", "=", platform)
+              .where("buildId", "=", buildId)
+              .executeTakeFirst();
+      if (row === undefined) throw notFound();
+      if (row && row.hostApiVersion < minimumHostApiVersion)
+        throw invalid("That build was made for an older Home. Rebuild it and publish it again.");
+      await this.#setActive(tx, platform, buildId);
+      await this.#prune(tx, platform);
+      return { type: command.type, platform, active: row ? buildView(row) : null };
     });
+    this.#invalidate();
+    await this.#cleanBlobs();
+    return result;
+  }
+
+  /**
+   * Files are staged outside the mutation queue, so an activation (the person's way back to the
+   * standard interface included) never waits behind a transfer; the queue is taken only to move
+   * them into place, commit and collect.
+   */
+  async #publish(
+    actor: Actor,
+    command: Command<"ui.publish">,
+    identity: CommandIdentity,
+    signal: AbortSignal | undefined,
+  ) {
+    const prior = await replayAdministrationCommand(this.#database, identity);
+    if (prior) return prior.result as { type: "ui.publish"; build: UiBuild };
+    // Each staged file, by its partial path, until it is moved to its content address.
+    const staged = new Map<string, string>();
+    const created: string[] = [];
+    try {
+      const row = await this.#stage(command, author(actor), { staged, created }, signal).catch(
+        (error: unknown) => {
+          throw raisedBeforeEffect(error instanceof Error ? error : new Error(String(error)));
+        },
+      );
+      return await this.#mutations.run(async () => {
+        try {
+          for (const [partial, sha256] of staged) {
+            await rename(partial, this.blobPath(sha256));
+            staged.delete(partial);
+          }
+          await syncDirectory(this.#directory);
+          const result = await this.#commit(identity, async (tx) => {
+            await requirePersonalOwner(tx, actor.userId);
+            await this.#lockPlatform(tx, row.platform);
+            await tx
+              .insertInto("uiBuilds")
+              .values({
+                ...row,
+                files: sql<UiBuildFile[]>`${JSON.stringify(row.files)}::jsonb`,
+              })
+              .execute();
+            if (command.activate !== false) await this.#setActive(tx, row.platform, row.buildId);
+            await this.#prune(tx, row.platform);
+            return { type: command.type, build: buildView(row) };
+          });
+          this.#invalidate();
+          return result;
+        } finally {
+          await this.#cleanBlobs();
+        }
+      });
+    } finally {
+      for (const partial of staged.keys()) await rm(partial, { force: true });
+      for (const partial of created) this.#staging.delete(partial);
+    }
+  }
+
+  /** One administration command that also tells open clients the Home's settings moved. */
+  #commit<Result>(
+    identity: CommandIdentity,
+    mutate: (tx: Kysely<DatabaseSchema>) => Promise<Result>,
+  ): Promise<Result> {
+    return commitPersonalMutation(this.#database, (tx, mutation) =>
+      administrationCommand(tx, identity, async () => {
+        const result = await mutate(tx);
+        mutation.bumpResource("settings");
+        return result;
+      }),
+    );
   }
 
   cleanup() {
@@ -235,15 +284,18 @@ export class UiBuildService {
   async #stage(
     command: Command<"ui.publish">,
     author: UiBuild["author"],
-    signal: AbortSignal,
+    into: { readonly staged: Map<string, string>; readonly created: string[] },
+    caller: AbortSignal | undefined,
   ): Promise<BuildRow> {
+    const within = (ms: number) =>
+      caller ? AbortSignal.any([caller, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
     const { platform } = command;
     const runtimeVersions = platform === "mobile" ? command.runtimeVersions : undefined;
     if (platform === "mobile" && !runtimeVersions)
       throw invalid("Name at least one mobile runtime version");
 
     const files = await staticBundleFiles(this.#files, command.path, {
-      signal,
+      signal: within(stagingStepMs),
       maximumFiles: uiBuildMaximumFiles,
       maximumDepth: 256,
       include(entry, path) {
@@ -261,24 +313,25 @@ export class UiBuildService {
     const sizeBytes = files.reduce((total, file) => total + file.sizeBytes, 0);
     if (sizeBytes > uiBuildMaximumBytes)
       throw invalid("Interface build exceeds the 256 MiB total limit");
+    const signal = within(stagingTimeoutMs(sizeBytes));
 
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
     const manifest: UiBuildFile[] = [];
+    let metadataPath: string | undefined;
     // Pipeline a few transfers through the Runner, waiting for them before pruning any blobs.
     for (let offset = 0; offset < files.length; offset += 8) {
       const batch = await Promise.allSettled(
-        files.slice(offset, offset + 8).map((file) => this.#stageFile(file, signal)),
+        files.slice(offset, offset + 8).map((file) => this.#stageFile(file, into, signal)),
       );
       for (const result of batch) {
         if (result.status === "rejected") throw result.reason;
-        manifest.push(result.value);
+        manifest.push(result.value.file);
+        if (result.value.file.path === "metadata.json") metadataPath = result.value.partial;
       }
     }
 
-    await syncDirectory(this.#directory);
     if (runtimeVersions) {
-      const metadataFile = manifest.find((file) => file.path === "metadata.json")!;
-      const metadata = await this.#expoMetadata(metadataFile);
+      const metadata = await expoMetadata(metadataPath!);
       for (const os of ["ios", "android"] as const) {
         if (!runtimeVersions[os]) continue;
         const bundle = metadata.fileMetadata[os]?.bundle;
@@ -301,10 +354,14 @@ export class UiBuildService {
 
   async #stageFile(
     file: Awaited<ReturnType<typeof staticBundleFiles>>[number],
+    into: { readonly staged: Map<string, string>; readonly created: string[] },
     signal: AbortSignal,
-  ): Promise<UiBuildFile> {
-    const temporary = join(this.#directory, `.partial-${randomUUID()}`);
-    const handle = await open(temporary, "wx", 0o600);
+  ): Promise<{ file: UiBuildFile; partial: string }> {
+    const partial = join(this.#directory, `.partial-${randomUUID()}`);
+    this.#staging.add(partial);
+    into.created.push(partial);
+    into.staged.set(partial, "");
+    const handle = await open(partial, "wx", 0o600);
     const hash = createHash("sha256");
     let length: number;
     try {
@@ -332,26 +389,18 @@ export class UiBuildService {
     } finally {
       await handle.close();
     }
-    const sha256 = hash.digest("hex");
-    await rename(temporary, this.blobPath(sha256));
     if (length !== file.sizeBytes) throw invalid(`File changed while publishing: ${file.relPath}`);
+    const sha256 = hash.digest("hex");
+    into.staged.set(partial, sha256);
     return {
-      path: file.relPath,
-      sha256,
-      sizeBytes: length,
-      contentType: staticContentType(file.relPath),
+      file: {
+        path: file.relPath,
+        sha256,
+        sizeBytes: length,
+        contentType: staticContentType(file.relPath),
+      },
+      partial,
     };
-  }
-
-  async #expoMetadata(file: UiBuildFile) {
-    // Expo's metadata is JSON, separate from the bundle and assets it names.
-    try {
-      return ExpoMetadataSchema.parse(
-        JSON.parse(await readFile(this.blobPath(file.sha256), "utf8")),
-      );
-    } catch {
-      throw invalid("metadata.json must be valid Expo export metadata");
-    }
   }
 
   async #lockPlatform(tx: Kysely<DatabaseSchema>, platform: UiPlatform) {
@@ -406,13 +455,26 @@ export class UiBuildService {
       `.execute(this.#database);
       const referenced = new Set(rows.map(({ sha256 }) => sha256));
       for (const name of names) {
-        if (!referenced.has(name) && /^(?:[a-f0-9]{64}|\.partial-[a-f0-9-]{36})$/u.test(name))
+        if (
+          !referenced.has(name) &&
+          !this.#staging.has(join(this.#directory, name)) &&
+          /^(?:[a-f0-9]{64}|\.partial-[a-f0-9-]{36})$/u.test(name)
+        )
           await rm(join(this.#directory, name), { force: true });
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT")
         console.warn("Could not clean up unused interface assets", error);
     }
+  }
+}
+
+async function expoMetadata(path: string) {
+  // Expo's metadata is JSON, separate from the bundle and assets it names.
+  try {
+    return ExpoMetadataSchema.parse(JSON.parse(await readFile(path, "utf8")));
+  } catch {
+    throw invalid("metadata.json must be valid Expo export metadata");
   }
 }
 
@@ -431,19 +493,22 @@ function buildView(row: BuildRow): UiBuild {
 }
 
 function author(actor: Actor): UiBuild["author"] {
+  const labelled = (kind: UiBuild["author"]["kind"], label: unknown): UiBuild["author"] =>
+    typeof label === "string" && label
+      ? { kind, label: label.slice(0, uiBuildAuthorLabelMax) }
+      : { kind };
   switch (actor.kind) {
     case "person": {
       const proposer = actor.proposal?.proposedBy;
       const kind = proposer?.kind === "program" ? "automation" : proposer?.kind;
-      if (kind === "run" || kind === "connection" || kind === "automation") {
-        return { kind, ...(typeof proposer?.name === "string" ? { label: proposer.name } : {}) };
-      }
+      if (kind === "run" || kind === "connection" || kind === "automation")
+        return labelled(kind, proposer?.name);
       return { kind: "person" };
     }
     case "run":
-      return { kind: "run", ...(actor.thread.title ? { label: actor.thread.title } : {}) };
+      return labelled("run", actor.thread.title);
     case "connection":
-      return { kind: "connection", ...(actor.label ? { label: actor.label } : {}) };
+      return labelled("connection", actor.label);
     case "program":
       return { kind: "automation" };
   }

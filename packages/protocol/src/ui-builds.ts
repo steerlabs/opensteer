@@ -3,6 +3,8 @@ import { z } from "zod";
 export const uiSafeModeCookie = "opensteer-ui-safe-mode";
 export const uiBuildMaximumFiles = 8_192;
 export const uiBuildMaximumBytes = 256 * 1_024 * 1_024;
+/** The longest author label a build records: the task title or connection name, shortened. */
+export const uiBuildAuthorLabelMax = 240;
 
 export const UiPlatformSchema = z.enum(["web", "mobile"]);
 export type UiPlatform = z.infer<typeof UiPlatformSchema>;
@@ -30,7 +32,7 @@ export const UiBuildSchema = z.object({
   sizeBytes: z.number().int().nonnegative().max(uiBuildMaximumBytes),
   author: z.object({
     kind: z.enum(["person", "run", "connection", "automation"]),
-    label: z.string().optional(),
+    label: z.string().max(uiBuildAuthorLabelMax).optional(),
   }),
   runtimeVersions: UiRuntimeVersionsSchema.strip().optional(),
 });

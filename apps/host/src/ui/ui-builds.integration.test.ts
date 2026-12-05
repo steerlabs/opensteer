@@ -37,6 +37,7 @@ import {
 
 const stockAsset = "assets/stock-12345678.js";
 const oldAsset = "assets/old-12345678.js";
+const stockExtension = "stock extension";
 
 async function withHome(
   run: (host: PersonalRuntime, home: string) => Promise<void>,
@@ -60,6 +61,7 @@ async function withHome(
         join(stock, stockAsset),
         `globalThis.build=${JSON.stringify(personalWebBuildId)}`,
       );
+      await writeFile(join(stock, "browser-extension.zip"), stockExtension);
     }
     await writeWebDistributionManifest({
       buildId: personalWebBuildId,
@@ -145,8 +147,32 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
       await mkdir(join(home, "build", reserved));
       await writeFile(join(home, "build", reserved, "shadow"), "must not shadow");
     }
+    for (const release of ["browser-extension.zip", "opensteer-web.json"])
+      await writeFile(join(home, "build", release), "must not shadow");
+    // Open clients reread the Home's settings when an interface is published or switched.
+    const settingsRevision = async () => {
+      const read = await host.api["resources.detail.get"]({ kind: "settings" });
+      if (!read.ok) throw new Error("Missing settings");
+      return read.data.revision;
+    };
+    const beforePublish = await settingsRevision();
     const a = await publish(host, "build");
+    const afterPublish = await settingsRevision();
+    expect(afterPublish).not.toBe(beforePublish);
     expect(a).toMatchObject({ compatible: true, author: { kind: "person" } });
+    // Host release downloads stay the release's, whatever interface is active.
+    const extension = await page(host, "/browser-extension.zip");
+    expect(extension.headers.get("content-type")).toBe("application/zip");
+    expect(await extension.text()).toBe(stockExtension);
+    for (const missing of [
+      "/browser-live-tabs-extension.zip",
+      "/opensteer-web.json",
+      "/agent-phone/agent-phone.json",
+    ]) {
+      const response = await page(host, missing);
+      expect(response.status, missing).toBe(404);
+      expect(await response.text(), missing).toBe("");
+    }
     expect((await page(host, "/settings/general")).headers.get("content-security-policy")).toBe(
       stockResponse.headers.get("content-security-policy"),
     );
@@ -186,6 +212,7 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
     const b = await publish(host, "build", false);
     expect(await (await page(host)).text()).toBe(firstIndex);
     expect(await activate(host, b.buildId)).toEqual(b);
+    expect(await settingsRevision()).not.toBe(afterPublish);
     expect(await (await page(host)).text()).toContain("Second interface");
     expect(await (await page(host, `/${oldAsset}`)).text()).toBe("old chunk");
     expect((await page(host, `/${stockAsset}`)).status).toBe(200);
@@ -210,12 +237,25 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
       .set({ hostApiVersion: minimumHostApiVersion - 1 })
       .where("buildId", "=", a.buildId)
       .execute();
-    expect(await activate(host, a.buildId)).toMatchObject({ compatible: false });
+    await expect(activate(host, a.buildId)).rejects.toThrow(/older Home/u);
+    // The active build, once the Home no longer accepts it, is not served: the stock UI is.
+    await host.host.store.database
+      .updateTable("uiBuilds")
+      .set({ hostApiVersion: minimumHostApiVersion - 1 })
+      .execute();
+    await publish(host, "build", false);
     expect(await (await page(host)).text()).toContain("Standard Opensteer");
     expect(unwrapRpcResult(await host.api["ui.get"]({})).platforms.web.active).toMatchObject({
-      buildId: a.buildId,
       compatible: false,
     });
+
+    // A file collected between lookup and open is gone, not a server error.
+    const goneIndex = "<!doctype html><title>Collected interface</title>";
+    await writeFile(join(home, "build", "index.html"), goneIndex);
+    await publish(host, "build");
+    expect(await (await page(host)).text()).toBe(goneIndex);
+    await rm(join(host.config.dataDirectory, "ui-builds", digest(goneIndex)));
+    expect((await page(host)).status).toBe(404);
     expect(await activate(host, null)).toBeNull();
     expect(await (await page(host)).text()).toContain("Standard Opensteer");
   });

@@ -12,6 +12,14 @@
 5. After a Home update, fetch and rebase the branch onto the new `sourceRevision`, then rebuild
    and publish it again.
 
+Keep the build's output files content-hashed under `assets/` (Vite's default names, such as
+`assets/index-3f9a1c2e.js`): the Home caches those for a year and keeps serving them from earlier
+builds, and serves every other file uncached.
+
+A published build is served to anyone who can reach the Home's sign-in page, before they sign in.
+Never put personal data, tokens or other secrets in it; the interface reads them from the Home
+after sign-in.
+
 Use `ui.activate` with an older `buildId` to roll back or `buildId: null` for the standard
 interface. Open `/?safe-mode=1` to use the standard interface in this browser and
 `/?safe-mode=0` to leave safe mode.

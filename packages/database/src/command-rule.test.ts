@@ -15,8 +15,11 @@ import {
 } from "@opensteer/protocol/command-table";
 import expected from "../../protocol/src/command-table.rows.json" with { type: "json" };
 import {
+  admitCommand,
+  commandHeld,
   commandRule,
   executionMayManageExtensions,
+  type AuthoritySubject,
   type CommandAnswer,
   type CommandRuleCaller,
   type ExecutionAuthority,
@@ -37,12 +40,16 @@ const belowFullAccess = ThreadAccessModeSchema.options.filter(
   (mode): mode is Exclude<ThreadAccessMode, "full-access"> => mode !== "full-access",
 );
 
+const run: AuthoritySubject = { kind: "binding", bindingId: "run:r1" };
+const connected: AuthoritySubject = { kind: "connection", agentConnectionId: "c1" };
+
 /** The four callers of the data file; each covers the resource the command governs, as its own. */
 const callers: Readonly<Record<Column, (mode?: ThreadAccessMode) => CommandRuleCaller>> = {
-  a: () => ({ connection: null, mode: "full-access", reach: true, ownWork: true }),
-  b: (mode = "auto") => ({ connection: null, mode, reach: true, ownWork: true }),
+  a: () => ({ connection: null, mode: "full-access", subject: run, reach: true, ownWork: true }),
+  b: (mode = "auto") => ({ connection: null, mode, subject: run, reach: true, ownWork: true }),
   c: (mode = "full-access") => ({
     connection: { grant: "everything" },
+    subject: connected,
     mode,
     reach: true,
     ownWork: true,
@@ -50,6 +57,7 @@ const callers: Readonly<Record<Column, (mode?: ThreadAccessMode) => CommandRuleC
   }),
   d: (mode = "full-access") => ({
     connection: { grant: "selected" },
+    subject: connected,
     mode,
     reach: true,
     ownWork: true,
@@ -59,6 +67,88 @@ const callers: Readonly<Record<Column, (mode?: ThreadAccessMode) => CommandRuleC
 const row = (type: string) => commandTable[type as CommandType] as CommandRow;
 const answer = (type: string, face: number, caller: CommandRuleCaller) =>
   commandRule(row(type), face, caller).answer;
+
+describe("the interface commands act as the person on the Home", () => {
+  const binding = (bindingId: string): AuthoritySubject => ({ kind: "binding", bindingId });
+  const delegated: AuthoritySubject = {
+    kind: "connection",
+    agentConnectionId: "c1",
+    delegated: true,
+  };
+  type Case = readonly [
+    label: string,
+    connection: CommandRuleCaller["connection"],
+    subject: AuthoritySubject | undefined,
+    mode: ThreadAccessMode,
+    want: CommandAnswer,
+  ];
+  const cases: readonly Case[] = [
+    ["Full-access Run", null, run, "full-access", "now"],
+    ["Auto Run", null, run, "auto", "ask"],
+    ["Supervised Run", null, run, "approval-required", "ask"],
+    [
+      "everything connection in Full access",
+      { grant: "everything" },
+      connected,
+      "full-access",
+      "now",
+    ],
+    ["everything connection in Auto", { grant: "everything" }, connected, "auto", "ask"],
+    [
+      "everything connection, Supervised",
+      { grant: "everything" },
+      connected,
+      "approval-required",
+      "ask",
+    ],
+    [
+      "everything connection's direct session",
+      { grant: "everything" },
+      binding("session:s1"),
+      "full-access",
+      "now",
+    ],
+    ["everything connection's Run", { grant: "everything" }, run, "full-access", "now"],
+    ["everything connection's delegated work", { grant: "everything" }, delegated, "auto", "ask"],
+    ["selected connection", { grant: "selected" }, connected, "full-access", "not_found"],
+    ["selected connection's Run", { grant: "selected" }, run, "full-access", "not_found"],
+    ["selected delegated work", { grant: "selected" }, delegated, "full-access", "not_found"],
+    // A chat holds what its effective grant holds: one anyone may speak in is a selected grant.
+    ["chat on an everything grant", { grant: "everything" }, connected, "full-access", "now"],
+    ["chat anyone may speak in", { grant: "selected" }, connected, "full-access", "not_found"],
+    ["automation", null, binding("trigger:t1"), "full-access", "not_found"],
+    ["watch", null, binding("watch:w1"), "full-access", "not_found"],
+    ["re-admitted standing task", null, binding("thread:t1"), "full-access", "ask"],
+    ["unknown binding", null, binding("other:x"), "full-access", "not_found"],
+    ["binding with no kind", null, binding("run"), "full-access", "not_found"],
+    ["no subject", null, undefined, "full-access", "not_found"],
+  ];
+
+  for (const type of ["ui.publish", "ui.activate"] as const) {
+    it(`${type}: the person is admitted now`, async () => {
+      const command = (
+        type === "ui.publish"
+          ? { type, platform: "web", path: "ui/dist" }
+          : { type, platform: "web", buildId: null }
+      ) as Parameters<typeof admitCommand>[1]["command"];
+      // The person is admitted by the session and reads nothing.
+      const admission = await admitCommand(undefined as never, {
+        ownerUserId: "u1" as never,
+        subject: { kind: "person" },
+        command,
+      });
+      expect(admission.answer).toBe("now");
+    });
+
+    it.each(cases)(`${type}: %s`, (_label, connection, subject, mode, want) => {
+      const caller = { connection, mode, subject, reach: true, ownWork: true };
+      expect(commandRule(row(type), 0, caller).answer).toBe(want);
+      expect(commandRule(row(type), undefined, caller).answer).toBe(want);
+      // What the listing shows is what admission would let through or ask about.
+      expect(commandHeld(row(type), caller)).toBe(want !== "not_found");
+    });
+  }
+});
 
 describe("the command rule, generated from the table", () => {
   it("answers what the data file says for every type, face and caller", () => {

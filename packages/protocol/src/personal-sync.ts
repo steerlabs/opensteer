@@ -44,6 +44,12 @@ import {
   TranscriptOrderCursorViewSchema,
 } from "./transcript.js";
 
+/**
+ * The scoped stream speaks the Host API version itself, one number rather than two: a published
+ * interface build records the `hostApiVersion` it was built against and the Home serves it only
+ * while it still accepts that version, so the stream that build opens must move with the same
+ * number. The socket admits exactly this version.
+ */
 export const scopedPersonalApiVersion = hostApiVersion;
 export const personalClientFrameMaxBytes = 32 * 1024;
 export const personalChangesFrameMaxBytes = 512 * 1024;
