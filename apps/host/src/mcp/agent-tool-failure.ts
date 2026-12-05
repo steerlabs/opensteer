@@ -56,7 +56,7 @@ export function agentToolFailure(
       error.code === "forbidden" &&
       error.reason === pluginTargetUnavailableReason) ||
       (error instanceof PluginServiceError &&
-        ((error.code === "forbidden" && error.tag === pluginTargetUnavailableReason) ||
+        (error.code === "forbidden" ||
           (error.code === "engine" &&
             (error.tag === "AppNotFound" || error.tag === "SkillAppNotFound")))))
   )
@@ -65,9 +65,7 @@ export function agentToolFailure(
     return {
       code:
         error.code === "forbidden"
-          ? connection
-            ? "not_found"
-            : "access_denied"
+          ? "access_denied"
           : error.code === "interrupted"
             ? "outcome_unknown"
             : "plugin_unavailable",

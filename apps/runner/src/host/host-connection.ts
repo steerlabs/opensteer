@@ -1659,9 +1659,12 @@ export class ReconnectingHostConnection {
       }, this.#wakeProbeTimeoutMs);
       wakeProbeTimer.unref();
     };
-    // A connection that reached service has satisfied any wake during setup.
-    if (socket.readyState === WebSocket.OPEN && !signal.aborted) this.#wakeReconnect = false;
     this.#wakeActiveConnection = wakeActive;
+    // A wake during setup could not probe this socket yet, so probe it now.
+    if (this.#wakeReconnect && socket.readyState === WebSocket.OPEN && !signal.aborted) {
+      this.#wakeReconnect = false;
+      wakeActive();
+    }
     const acceptsDeviceFacts = welcome.acceptsDeviceFacts === true;
     const stopGrantsWatch =
       acceptsDeviceFacts && this.#computerUse

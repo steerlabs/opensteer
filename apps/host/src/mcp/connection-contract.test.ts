@@ -465,6 +465,7 @@ describe("the connection's actual MCP listing", () => {
     expect(
       agentToolFailure(new OpensteerError({ code, message, next }), "read", undefined, true),
     ).toMatchObject({ code, message, next });
+    // A not_found never carries advice, whatever refused the plugin operation.
     expect(
       agentToolFailure(
         new PluginServiceError("forbidden", "Plugin operation is not authorized"),
@@ -472,7 +473,13 @@ describe("the connection's actual MCP listing", () => {
         undefined,
         true,
       ),
-    ).toMatchObject({ message, next });
+    ).toEqual({ code: "not_found", message: "That item is unavailable.", retryable: false });
+    expect(
+      agentToolFailure(
+        new PluginServiceError("forbidden", "Plugin operation is not authorized"),
+        "read",
+      ),
+    ).toMatchObject({ code: "access_denied", message, next });
   });
 
   it("keeps a database permission failure private", () => {

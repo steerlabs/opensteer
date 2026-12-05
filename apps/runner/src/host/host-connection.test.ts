@@ -2668,6 +2668,25 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
+  it("probes the Host socket once it is in service when wake() arrived during setup", async () => {
+    const host = await fakeAgentsHost();
+    const runner = engineRecheckRunner(host.url, () => true, undefined, 80);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      // Before the first attach there is no connection for wake() to probe.
+      runner.connection.wake();
+      await host.until(() => host.attaches.length === 1, "first attach");
+      // The fake host never answers heartbeats, so the deferred probe replaces the socket.
+      await host.until(() => host.hellos.length === 2, "reconnect after the deferred probe");
+    } finally {
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
   it("keeps an open Host socket when any Host frame answers wake()", async () => {
     const host = await fakeAgentsHost();
     const runner = engineRecheckRunner(host.url, () => true, undefined, 200);
