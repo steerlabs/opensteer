@@ -195,7 +195,12 @@ export function ConnectAgentDialog({
       // A late answer never replaces a token already shown, nor reaches a closed dialog.
       if (!open.current || madeRef.current !== null) return;
       baseline.current?.add(created.connection.id);
-      madeRef.current = { token: created.token, url: address };
+      madeRef.current = {
+        id: created.connection.id,
+        label: created.connection.label,
+        token: created.token,
+        url: address,
+      };
       setMade(madeRef.current);
     } catch {
       if (open.current) setTokenError(agentWords("agents.token.failed"));
@@ -204,10 +209,14 @@ export function ConnectAgentDialog({
       if (open.current) setCreating(false);
     }
   };
+  const madeConnection =
+    made !== null ? (connections?.find(({ id }) => id === made.id) ?? null) : null;
+  const madeConnected =
+    madeConnection !== null && madeConnection.lastUsedAt !== null ? madeConnection.label : null;
   const body =
     made !== null ? (
       // Until Done, nothing replaces the token: no tab, sign-in or arrival takes its place.
-      <TokenReveal token={made.token} url={made.url} />
+      <TokenReveal connected={madeConnected} token={made.token} url={made.url} />
     ) : consentFor !== null && done === null ? (
       <div className="connect-consent">
         <AgentConsent
@@ -1098,11 +1107,28 @@ function TokenTab({
   );
 }
 
-type TokenFormat = "json" | "command" | "raw";
-type MadeToken = { readonly token: string; readonly url: string };
+type TokenFormat = "json" | "prompt" | "command" | "raw";
+type MadeToken = {
+  readonly id: string;
+  readonly label: string;
+  readonly token: string;
+  readonly url: string;
+};
 
-/** The token, once: as a config entry, an installer command, or the bare values. */
-function TokenReveal({ token, url }: { readonly token: string; readonly url: string }) {
+/**
+ * The token, once: as a config entry, a chat prompt, an installer command, or the bare values.
+ * Once the token makes its first authenticated call, a calm connected status appears below it
+ * without hiding the token before the person clicks Done.
+ */
+function TokenReveal({
+  connected,
+  token,
+  url,
+}: {
+  readonly connected: string | null;
+  readonly token: string;
+  readonly url: string;
+}) {
   const [format, setFormat] = useState<TokenFormat>("json");
   const setup = accessTokenSetup(url, token);
   return (
@@ -1112,7 +1138,7 @@ function TokenReveal({ token, url }: { readonly token: string; readonly url: str
         <span>{agentWords("agents.token.once")}</span>
       </p>
       <div aria-label={agentWords("agents.token.formats")} className="segmented" role="radiogroup">
-        {(["json", "command", "raw"] as const).map((id) => (
+        {(["json", "prompt", "command", "raw"] as const).map((id) => (
           <button
             aria-checked={format === id}
             className="segmented__option"
@@ -1136,10 +1162,28 @@ function TokenReveal({ token, url }: { readonly token: string; readonly url: str
         </>
       ) : (
         <CopyBlock
-          className="connect-copy connect-copy--command"
-          label={agentWords(format === "json" ? "agents.token.json" : "agents.token.command")}
-          value={format === "json" ? setup.json : setup.command}
+          className={
+            format === "prompt"
+              ? "connect-copy connect-copy--prose"
+              : "connect-copy connect-copy--command"
+          }
+          label={agentWords(`agents.token.${format}`)}
+          value={
+            format === "json" ? setup.json : format === "prompt" ? setup.prompt : setup.command
+          }
         />
+      )}
+      {connected !== null ? (
+        <p className="connect-status connect-status--done" role="status">
+          <Icon name="check-circle" />
+          <span className="connect-status__text">
+            <SentenceText
+              parts={agentSentence("agents.connect.connected", { agent: { name: connected } })}
+            />
+          </span>
+        </p>
+      ) : (
+        <p className="settings-footnote">{agentWords("agents.token.restartHint")}</p>
       )}
     </div>
   );

@@ -133,7 +133,7 @@ function describeConnectionTool(tool: AgentTool, grant: AgentGrant): string {
     ].join(" ");
   if (tool.name === "browser_connect")
     return [
-      "Use chromium.connectOverCDP(endpoint) with stock Playwright, or Puppeteer. context.newCDPSession(page) works. Attach within a minute. Renew with the returned tabId.",
+      "Use the returned connect line with stock Playwright (e.g. chromium.connectOverCDP(endpoint, { noDefaults: true })), or Puppeteer. context.newCDPSession(page) works. Attach within a minute. Renew with the returned tabId.",
       ...(profile
         ? [
             "A profile connection controls your task's own pages, with access to every cookie and signed-in site in the profile for up to 10 minutes. Using a profile without tabId opens a new blank tab.",

@@ -5472,6 +5472,10 @@ export class MockHostClient implements HostClient {
   arriveSignIn(signIn: MockPendingSignIn): void {
     this.#state.arriveSignIn(signIn);
   }
+  /** Simulates an authenticated MCP call for a connection, notifying listeners on first use. */
+  useConnection(connectionId: string): void {
+    this.#state.useConnection(connectionId);
+  }
   /** An app reached the Home's MCP address and failed to sign in, as the Home records it. */
   recordConnectionAttempt(attempt: import("@opensteer/protocol").AgentConnectionAttempt): void {
     this.#state.connectionAttempts.push(attempt);
@@ -6734,6 +6738,18 @@ class MockHostState {
     const created = { connection, token };
     this.#tokens.set(command.idempotencyKey, created);
     return created;
+  }
+
+  /** Simulates a connection's first (or later) authenticated MCP call, notifying on first use. */
+  useConnection(connectionId: string): void {
+    const index = this.connections.findIndex((connection) => connection.id === connectionId);
+    if (index < 0) return;
+    const current = this.connections[index]!;
+    const firstUse = current.lastUsedAt === null;
+    this.connections[index] = { ...current, lastUsedAt: this.now().toISOString() };
+    if (firstUse) {
+      for (const listener of this.connectionsListeners) listener();
+    }
   }
   /** Another sign-in arrives, as an agent starting one does: every app's list reads it. */
   arriveSignIn(signIn: MockPendingSignIn): void {

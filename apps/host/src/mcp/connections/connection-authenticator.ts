@@ -32,8 +32,13 @@ export interface AuthenticatedConnection {
 /** No session cache: an MCP session ID never substitutes for a live bearer check. */
 export class ConnectionAuthenticator {
   readonly store: Pick<AgentConnectionStore, "authenticate">;
-  constructor(store: Pick<AgentConnectionStore, "authenticate">) {
+  readonly #onFirstUse?: ((userId: UserId) => void) | undefined;
+  constructor(
+    store: Pick<AgentConnectionStore, "authenticate">,
+    options?: { readonly onFirstUse?: ((userId: UserId) => void) | undefined },
+  ) {
     this.store = store;
+    this.#onFirstUse = options?.onFirstUse;
   }
 
   async authenticate(
@@ -62,6 +67,7 @@ export class ConnectionAuthenticator {
       connection.identityAtConsent?.kind === "verified"
         ? connection.identityAtConsent.directoryId
         : null;
+    if (connection.firstUse === true) this.#onFirstUse?.(connection.userId);
     return {
       connectionId: connection.id,
       userId: connection.userId,

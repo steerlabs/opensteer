@@ -66,6 +66,8 @@ export function ConnectAgentSheet(props: {
    * it: only Done or closing the sheet does.
    */
   readonly made: { readonly token: string; readonly url: string } | null;
+  /** The name of the newly created token connection once it makes its first MCP call. */
+  readonly madeConnected?: string | null;
   /** Makes the token in `tokenForm`, under the one key the page keeps; `made` then holds it. */
   readonly onCreateToken: () => Promise<void>;
   /** What the token is for changed: the next one made is a new token. */
@@ -80,7 +82,11 @@ export function ConnectAgentSheet(props: {
         <View style={styles.body}>
           {props.made !== null ? (
             <>
-              <TokenReveal token={props.made.token} url={props.made.url} />
+              <TokenReveal
+                connected={props.madeConnected ?? null}
+                token={props.made.token}
+                url={props.made.url}
+              />
               <PrimaryButton label={agentWords("agents.connect.done")} onPress={props.onClose} />
             </>
           ) : props.connected !== null ? (
@@ -538,13 +544,28 @@ function TokenTab(props: {
   );
 }
 
-type TokenFormat = "json" | "command" | "raw";
+type TokenFormat = "json" | "prompt" | "command" | "raw";
 
-/** The token, once: as a config entry, an installer command, or the bare token, to copy or share. */
-function TokenReveal(props: { readonly token: string; readonly url: string }): ReactNode {
+/**
+ * The token, once: as a config entry, a chat prompt, an installer command, or the bare token, to
+ * copy or share. Shows a calm connected status once the token makes its first MCP call without
+ * hiding the one-time token before Done.
+ */
+function TokenReveal(props: {
+  readonly connected: string | null;
+  readonly token: string;
+  readonly url: string;
+}): ReactNode {
   const [format, setFormat] = useState<TokenFormat>("json");
   const setup = accessTokenSetup(props.url, props.token);
-  const text = format === "json" ? setup.json : format === "command" ? setup.command : setup.raw;
+  const text =
+    format === "json"
+      ? setup.json
+      : format === "prompt"
+        ? setup.prompt
+        : format === "command"
+          ? setup.command
+          : setup.raw;
   return (
     <View style={[styles.stack, styles.reveal]}>
       <View style={styles.noteHead}>
@@ -552,7 +573,7 @@ function TokenReveal(props: { readonly token: string; readonly url: string }): R
         <AppText role="secondaryMedium">{agentWords("agents.token.once")}</AppText>
       </View>
       <View accessibilityRole="radiogroup" style={styles.tabs}>
-        {(["json", "command", "raw"] as const).map((id) => (
+        {(["json", "prompt", "command", "raw"] as const).map((id) => (
           <Pressable
             accessibilityRole="radio"
             accessibilityState={{ checked: format === id }}
@@ -574,6 +595,20 @@ function TokenReveal(props: { readonly token: string; readonly url: string }): R
           onPress={() => void Share.share({ message: text }).catch(() => undefined)}
         />
       </View>
+      {props.connected !== null ? (
+        <View accessibilityLiveRegion="polite" style={[styles.status, styles.statusDone]}>
+          <Symbol name="checkmark.circle.fill" size={16} tint={color.green} />
+          <AppText role="secondary" style={styles.grow}>
+            {phoneSentence(
+              agentSentence("agents.connect.connected", { agent: { name: props.connected } }),
+            )}
+          </AppText>
+        </View>
+      ) : (
+        <AppText role="secondary" tone="muted">
+          {agentWords("agents.token.restartHint")}
+        </AppText>
+      )}
     </View>
   );
 }
@@ -670,6 +705,10 @@ const styles = StyleSheet.create({
     gap: space[10],
     paddingHorizontal: space[14],
     paddingVertical: space[12],
+  },
+  statusDone: {
+    backgroundColor: color.greenWash,
+    borderColor: color.greenLine,
   },
   step: { flexDirection: "row", gap: space[12] },
   tab: {

@@ -58,7 +58,7 @@ export function addMcpCommand(address: string): string {
 
 /** What a person pastes into an agent that can change its own settings. */
 export function setupPrompt(address: string): string {
-  return `Add the Opensteer MCP server at ${httpAddress(address)} (Streamable HTTP, sign in with OAuth). When it’s connected, use Opensteer to tell me what you can do.`;
+  return `Add the Opensteer MCP server at ${httpAddress(address)} (Streamable HTTP, OAuth). If you don’t support OAuth sign-in, ask me for an access token instead (using a secret prompt if you have one). Once it’s connected (let me know if I need a new thread first), use Opensteer to tell me what you can do.`;
 }
 
 /** The first thing to ask a newly connected agent. */
@@ -66,18 +66,24 @@ export const tryItPrompt =
   "Use Opensteer: check what you can use, then suggest three things you could do for me.";
 
 /**
- * How an agent that can't sign in uses an access token: a config file entry, an installer
- * command, or the two values on their own. The token is quoted as it was made: only the
- * characters `connection.token.create` returns.
+ * How an agent that can't sign in uses an access token: a config file entry, a prompt for a
+ * chat-configured agent, an installer command, or the two values on their own. The token is
+ * quoted as it was made: only the characters `connection.token.create` returns.
  */
 export function accessTokenSetup(
   address: string,
   token: string,
-): { readonly json: string; readonly command: string; readonly raw: string } {
+): {
+  readonly prompt: string;
+  readonly json: string;
+  readonly command: string;
+  readonly raw: string;
+} {
   if (!/^ost_mcp_[A-Za-z0-9_-]{43}$/u.test(token)) throw new TypeError("Not an access token.");
   const url = httpAddress(address);
   const header = `Bearer ${token}`;
   return {
+    prompt: `Add the Opensteer MCP server at ${url} (Streamable HTTP) with header Authorization: ${header}. Once it’s connected (let me know if I need a new thread first), use Opensteer to tell me what you can do.`,
     json: JSON.stringify(
       { mcpServers: { opensteer: { url, headers: { Authorization: header } } } },
       null,

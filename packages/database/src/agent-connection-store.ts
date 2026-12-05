@@ -569,7 +569,9 @@ export class AgentConnectionStore {
   async authenticate(
     tokenHash: string,
     resource?: AgentConnectionRoute | string,
-  ): Promise<(AgentConnection & { readonly heldGrant: AgentGrant }) | null> {
+  ): Promise<
+    (AgentConnection & { readonly heldGrant: AgentGrant; readonly firstUse?: boolean }) | null
+  > {
     if (databaseOperation() && !this.database.isTransaction)
       return withDatabaseTransaction(this.database, (tx) =>
         new AgentConnectionStore(tx, this.now).authenticate(tokenHash, resource),
@@ -634,7 +636,11 @@ export class AgentConnectionStore {
       .where((eb) => eb.or([eb("lastUsedAt", "is", null), eb("lastUsedAt", "<=", stale)]))
       .returningAll()
       .executeTakeFirst();
-    return { ...view(used ?? row, "active"), heldGrant };
+    return {
+      ...view(used ?? row, "active"),
+      heldGrant,
+      ...(row.lastUsedAt === null && used !== undefined ? { firstUse: true } : {}),
+    };
   }
   async list(
     userId: UserId,

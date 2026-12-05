@@ -228,6 +228,8 @@ interface ConnectionOAuthOptions {
   readonly onRevoked?: (userId: UserId, connectionId: string) => void;
   /** How long one status request waits; tests shorten it. */
   readonly statusWaitMs?: number;
+  /** Called once when a connection completes its very first authenticated MCP call. */
+  readonly onFirstUse?: (userId: UserId) => void;
   /**
    * The Account-signed directory of known agents, from the Home's own Account origin. Absent when
    * the Home has none: every client is then shown as the name it gave itself.
@@ -268,7 +270,9 @@ export class ConnectionOAuth {
   #lastNotice = 0;
   constructor(options: ConnectionOAuthOptions) {
     this.#options = options;
-    this.authenticator = new ConnectionAuthenticator(options.store);
+    this.authenticator = new ConnectionAuthenticator(options.store, {
+      onFirstUse: options.onFirstUse,
+    });
     this.attempts = new ConnectionAttemptLog(() => this.#now());
   }
   get store() {

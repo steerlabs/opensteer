@@ -422,9 +422,17 @@ describe("Connected agents on the phone", () => {
     });
     await act(async () => state.sheet!.onCreateToken());
     expect(state.sheet?.made).toEqual({ token: expect.stringMatching(/^ost_mcp_/u), url: address });
+    expect(state.sheet?.madeConnected).toBeNull();
     // A token made here is not an agent arriving.
     await vi.waitFor(() => expect(section("connected")?.rows).toHaveLength(1));
     expect(state.sheet?.connected).toBeNull();
+    // Once the token makes its first authenticated MCP call, madeConnected flips while keeping made.
+    const listed = await client.rpc["connections.list"]({});
+    if (!listed.ok) throw new Error("expected connections list");
+    const created = listed.data.connections[0]!;
+    await act(async () => client.useConnection(created.id));
+    await vi.waitFor(() => expect(state.sheet?.madeConnected).toBe("Claude Code"));
+    expect(state.sheet?.made).toEqual({ token: expect.stringMatching(/^ost_mcp_/u), url: address });
   });
 
   it("keeps the token it made through tab switches, an expected sign-in and a failed refresh, until Done", async () => {
