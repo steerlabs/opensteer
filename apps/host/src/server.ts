@@ -3504,8 +3504,16 @@ export async function createHostServer(
   );
 
   if (dependencies.ui) registerUiBuildRoutes(app, dependencies.authenticator, dependencies.ui);
-  if (dependencies.staticDistribution || dependencies.ui)
-    registerStaticDistribution(app, dependencies.staticDistribution?.service, dependencies.ui);
+  // Without a packaged web distribution (development, tests) the API keeps its own JSON 404.
+  if (dependencies.staticDistribution)
+    registerStaticDistribution(
+      app,
+      dependencies.staticDistribution.service,
+      dependencies.ui && {
+        service: dependencies.ui,
+        secureCookies: new URL(dependencies.authenticator.publicOrigin).protocol === "https:",
+      },
+    );
   appGateway.installUpgrades(app);
   return app;
 }
