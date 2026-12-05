@@ -34,12 +34,14 @@ export async function openMockWeb(
     readonly chromiumArgs?: readonly string[];
   } = {},
 ): Promise<MockWeb> {
-  const buildDirectory = await mkdtemp(path.join(tmpdir(), `${name}-`));
+  const prebuiltDirectory = process.env.OPENSTEER_MOCK_WEB_BUILD_DIR;
+  const ownsBuild = !prebuiltDirectory;
+  const buildDirectory = prebuiltDirectory ?? (await mkdtemp(path.join(tmpdir(), `${name}-`)));
   const server = createServer((request, response) => {
     void serve(buildDirectory, request, response);
   });
   try {
-    await buildMockWeb(buildDirectory);
+    if (ownsBuild) await buildMockWeb(buildDirectory);
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const address = server.address();
@@ -87,12 +89,12 @@ export async function openMockWeb(
       async close() {
         await browser.close();
         server.close();
-        await rm(buildDirectory, { force: true, recursive: true });
+        if (ownsBuild) await rm(buildDirectory, { force: true, recursive: true });
       },
     };
   } catch (error) {
     server.close();
-    await rm(buildDirectory, { force: true, recursive: true });
+    if (ownsBuild) await rm(buildDirectory, { force: true, recursive: true });
     throw error;
   }
 }
@@ -161,7 +163,7 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function buildMockWeb(outDir: string): Promise<void> {
+export async function buildMockWeb(outDir: string): Promise<void> {
   process.env.VITE_OPENSTEER_USE_MOCK = "true";
   await build({
     build: {

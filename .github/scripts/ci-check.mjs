@@ -1,6 +1,76 @@
 import { allNativeMacTasks, lanes } from "./ci-changes.mjs";
 import { reusableLanes } from "./ci-reuse.mjs";
 const events = new Set(["pull_request", "push", "schedule", "workflow_dispatch"]);
+
+/**
+ * Dependency-free reader for the job metadata `scripts/ci-check.ts` needs from
+ * `.github/workflows/ci.yml`: each job's numeric `timeout-minutes` and static
+ * `strategy.matrix.shard` list. Verified against full YAML parsing in `ci-check.test.mjs`.
+ */
+export function parseCiWorkflow(text) {
+  const jobs = {};
+  let inJobs = false;
+  let jobName;
+  let inStrategy = false;
+  let inMatrix = false;
+  let inShardBlock = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.replace(/\s+#.*$/, "");
+    if (!line.trim()) continue;
+    const indent = line.length - line.trimStart().length;
+    const trimmed = line.trim();
+    if (indent === 0) {
+      inJobs = trimmed === "jobs:";
+      jobName = undefined;
+      inStrategy = inMatrix = inShardBlock = false;
+      continue;
+    }
+    if (!inJobs) continue;
+    if (indent === 2 && trimmed.endsWith(":")) {
+      jobName = trimmed.slice(0, -1).trim();
+      jobs[jobName] = {};
+      inStrategy = inMatrix = inShardBlock = false;
+      continue;
+    }
+    if (!jobName) continue;
+    if (indent === 4) {
+      inShardBlock = false;
+      inMatrix = false;
+      inStrategy = trimmed === "strategy:";
+      const timeout = /^timeout-minutes:\s*(\d+)$/.exec(trimmed);
+      if (timeout) jobs[jobName]["timeout-minutes"] = Number(timeout[1]);
+      continue;
+    }
+    if (inStrategy && indent === 6) {
+      inShardBlock = false;
+      inMatrix = trimmed === "matrix:";
+      continue;
+    }
+    if (inMatrix && indent === 8) {
+      const inline = /^shard:\s*\[([^\]]*)\]$/.exec(trimmed);
+      if (inline) {
+        const items = inline[1]
+          .split(",")
+          .map((item) => item.trim())
+          .filter(Boolean)
+          .map((item) => (/^\d+$/.test(item) ? Number(item) : item));
+        jobs[jobName].strategy = { matrix: { shard: items } };
+        inShardBlock = false;
+      } else if (trimmed === "shard:") {
+        jobs[jobName].strategy = { matrix: { shard: [] } };
+        inShardBlock = true;
+      } else {
+        inShardBlock = false;
+      }
+      continue;
+    }
+    if (inShardBlock && indent >= 10 && trimmed.startsWith("- ")) {
+      const value = trimmed.slice(2).trim();
+      jobs[jobName].strategy.matrix.shard.push(/^\d+$/.test(value) ? Number(value) : value);
+    }
+  }
+  return { jobs };
+}
 /**
  * GitHub reports a job that hit its `timeout-minutes` only as cancelled. A cancelled job
  * that ran to within 15 seconds of its limit timed out.

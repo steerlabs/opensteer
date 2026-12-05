@@ -18,6 +18,7 @@ export default defineConfig({
     runner: "./scripts/quarantine-runner.ts",
     restoreMocks: true,
     setupFiles: ["./tests/process-supervisor-setup.test-support.ts"],
+    teardownTimeout: 15_000,
     testTimeout: 30_000,
   },
 });

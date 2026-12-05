@@ -30,7 +30,7 @@ test("a job for a platform no release publishes does not gate", () => {
 test("Check verifies the gating jobs in a named step, then every job", () => {
   const steps = ci.jobs.Check.steps;
   const gate = steps.findIndex((step) => step.name === releaseGateStep);
-  const all = steps.findIndex((step) => /^pnpm exec tsx scripts\/ci-check\.ts \S+$/.test(step.run));
+  const all = steps.findIndex((step) => /^node scripts\/ci-check\.ts \S+$/.test(step.run));
   assert.ok(gate >= 0 && all > gate);
   assert.match(
     steps[gate].run,

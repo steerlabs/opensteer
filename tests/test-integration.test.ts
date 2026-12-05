@@ -3,10 +3,16 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { runBounded } from "../scripts/command-runner.js";
+import {
+  formatFailureSummary,
+  localReproCommand,
+} from "../scripts/ci-inventory-reporter.js";
+import { CommandTimeoutError, runBounded } from "../scripts/command-runner.js";
 import {
   integrationPrerequisites,
+  integrationSuiteTimeoutMs,
   integrationTestArguments,
+  readStillRunningFiles,
   runIntegrationTests,
   assertDockerBindSource,
 } from "../scripts/test-integration.js";
@@ -220,5 +226,103 @@ describe("integration-test launcher", () => {
       expect(script, `the launcher must build ${name}`).toBeDefined();
       expect(scripts[script!]).toMatch(/^tsup /u);
     }
+  });
+
+  it("derives a bounded suite timeout from planned work and caps it below CI job timeout", () => {
+    const root = resolve(import.meta.dirname, "..");
+    const focused = integrationSuiteTimeoutMs({
+      repositoryRoot: root,
+      environment: {},
+      vitestArguments: ["tests/browser-pool-direct-work-bounds.integration.test.ts"],
+    });
+    const shardedCi = integrationSuiteTimeoutMs({
+      repositoryRoot: root,
+      environment: { CI: "true" },
+      vitestArguments: ["--shard=1/6"],
+    });
+    const fullLocal = integrationSuiteTimeoutMs({
+      repositoryRoot: root,
+      environment: {},
+      vitestArguments: [],
+    });
+    expect(focused).toBeGreaterThanOrEqual(180_000);
+    expect(focused).toBeLessThan(shardedCi);
+    expect(shardedCi).toBeLessThanOrEqual(19 * 60_000);
+    expect(fullLocal).toBeLessThan(86_400_000);
+    expect(
+      integrationSuiteTimeoutMs({
+        repositoryRoot: root,
+        environment: { OPENSTEER_INTEGRATION_TIMEOUT_MS: "42000" },
+      }),
+    ).toBe(42_000);
+  });
+
+  it("reports still-running files and writes a repro command to step summary on launcher timeout", async () => {
+    const work = await mkdtemp(join(tmpdir(), "opensteer-timeout-diag-"));
+    ownedRoots.push(work);
+    const summaryPath = join(work, "summary.md");
+    await expect(
+      runIntegrationTests({
+        environment: {
+          OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL: "postgres://cp.example/test",
+          OPENSTEER_TEST_DATABASE_URL: "postgres://host.example/test",
+          OPENSTEER_INTEGRATION_TIMEOUT_MS: "5000",
+          GITHUB_STEP_SUMMARY: summaryPath,
+          CI_SHARD: "2",
+          CI_SHARDS: "6",
+        },
+        packageManager: "/test/pnpm.cjs",
+        repositoryRoot: resolve(import.meta.dirname, ".."),
+        runCommand: async (_command, _arguments, options) => {
+          const logPath = options?.environment?.OPENSTEER_INTEGRATION_RUNNING_LOG;
+          expect(logPath).toBeTruthy();
+          await writeFile(
+            logPath!,
+            [
+              JSON.stringify({ event: "start", file: "tests/finished.integration.test.ts", at: 1 }),
+              JSON.stringify({ event: "end", file: "tests/finished.integration.test.ts", at: 2 }),
+              JSON.stringify({
+                event: "start",
+                file: "tests/hung.integration.test.ts",
+                at: Date.now() - 4_000,
+              }),
+            ].join("\n") + "\n",
+          );
+          expect(readStillRunningFiles(logPath!).map(({ file }) => file)).toEqual([
+            "tests/hung.integration.test.ts",
+          ]);
+          throw new CommandTimeoutError("vitest exceeded its deadline (5000 ms)");
+        },
+      }),
+    ).rejects.toThrow(/tests\/hung\.integration\.test\.ts/);
+
+    const summary = await readFile(summaryPath, "utf8");
+    expect(summary).toContain("tests/hung.integration.test.ts");
+    expect(summary).toContain(
+      "OPENSTEER_LOCK_ORDER_MODE=enforce pnpm test:integration -- tests/hung.integration.test.ts",
+    );
+  });
+
+  it("formats exact local repro commands for every CI test lane", () => {
+    expect(localReproCommand("tests", ["packages/a/foo.test.ts"])).toBe(
+      "pnpm exec vitest run packages/a/foo.test.ts",
+    );
+    expect(localReproCommand("integration", ["tests/a.integration.test.ts"])).toBe(
+      "OPENSTEER_LOCK_ORDER_MODE=enforce pnpm test:integration -- tests/a.integration.test.ts",
+    );
+    expect(localReproCommand("browser", ["tests/browser-repl.test.ts"])).toBe(
+      "pnpm test:browser tests/browser-repl.test.ts",
+    );
+    expect(localReproCommand("windows", ["tests/win.windows.test.ts"])).toBe(
+      "pnpm exec vitest run --config vitest.windows.config.ts tests/win.windows.test.ts",
+    );
+    const md = formatFailureSummary({
+      lane: "tests",
+      shard: 2,
+      total: 4,
+      failedFiles: ["b.test.ts", "a.test.ts", "a.test.ts"],
+    });
+    expect(md).toContain("### Failed tests files (shard 2/4)");
+    expect(md).toContain("pnpm exec vitest run a.test.ts b.test.ts");
   });
 });

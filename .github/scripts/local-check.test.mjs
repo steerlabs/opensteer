@@ -137,3 +137,39 @@ test("a change only to the lint-ignored plugin example is format-checked and not
   assert.ok(p.commands.some((c) => c.includes("prettier") && c.includes(file)));
   assert.ok(!p.commands.some((c) => c.includes("oxlint")));
 });
+
+test("follows the import graph for unit and Node tests while keeping slow lanes out", () => {
+  const sources = new Map([
+    ["packages/a/leaf.ts", "export const x = 1;\n"],
+    ["packages/a/mid.ts", 'export { x } from "./leaf.js";\n'],
+    ["packages/a/consumer.test.ts", 'import { x } from "./mid.js";\n'],
+    ["packages/a/slow.integration.test.ts", 'import { x } from "./leaf.js";\n'],
+    ["packages/a/slow.gui.test.ts", 'import { x } from "./leaf.js";\n'],
+    [".github/scripts/helper.mjs", "export const y = 2;\n"],
+    [".github/scripts/consumer.test.mjs", 'import { y } from "./helper.mjs";\n'],
+  ]);
+  const present = [...sources.keys()];
+  const repo = { tracked: present, read: (file) => sources.get(file), readBase: () => undefined };
+  const graph = [{ name: "a", dir: "packages/a", deps: [], coverage: ["tests", "integration"] }];
+  const plan = localPlan(
+    ["packages/a/leaf.ts", ".github/scripts/helper.mjs"],
+    graph,
+    present,
+    graph,
+    "linux",
+    repo,
+  );
+  assert.deepEqual(plan.tests, ["packages/a/consumer.test.ts", ".github/scripts/consumer.test.mjs"]);
+  assert.ok(
+    plan.commands.some(
+      (c) => c.includes("vitest") && c.includes("packages/a/consumer.test.ts"),
+    ),
+  );
+  assert.ok(
+    plan.commands.some(
+      (c) => c.includes("node") && c.includes("--test") && c.includes(".github/scripts/consumer.test.mjs"),
+    ),
+  );
+  assert.ok(!plan.commands.some((c) => c[0] === "test:integration"));
+  assert.ok(!plan.commands.some((c) => c[0] === "test:vm"));
+});

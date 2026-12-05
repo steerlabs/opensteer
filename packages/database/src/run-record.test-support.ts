@@ -4,7 +4,7 @@
  * teardown's completion entry. Both write only when the launcher names an
  * attempt directory in OPENSTEER_RUN_RECORD.
  */
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type {
   Reporter,
@@ -100,6 +100,32 @@ export class RunRecordReporter {
   onTestRunStart(specifications: readonly TestSpecification[]): void | Promise<void> {
     this.#expected = specifications.map((spec) => path.relative(this.#root, spec.moduleId));
     return this.#dispatch("onTestRunStart", [specifications]);
+  }
+
+  onTestModuleStart(module: TestModule): void | Promise<void> {
+    const logPath = process.env.OPENSTEER_INTEGRATION_RUNNING_LOG;
+    if (logPath) {
+      try {
+        const file = path.relative(this.#root, module.moduleId).split(path.sep).join("/");
+        appendFileSync(logPath, `${JSON.stringify({ event: "start", file, at: Date.now() })}\n`);
+      } catch {
+        /* Diagnostics must never fail a test run. */
+      }
+    }
+    return this.#dispatch("onTestModuleStart", [module]);
+  }
+
+  onTestModuleEnd(module: TestModule): void | Promise<void> {
+    const logPath = process.env.OPENSTEER_INTEGRATION_RUNNING_LOG;
+    if (logPath) {
+      try {
+        const file = path.relative(this.#root, module.moduleId).split(path.sep).join("/");
+        appendFileSync(logPath, `${JSON.stringify({ event: "end", file, at: Date.now() })}\n`);
+      } catch {
+        /* Diagnostics must never fail a test run. */
+      }
+    }
+    return this.#dispatch("onTestModuleEnd", [module]);
   }
 
   async onTestRunEnd(
