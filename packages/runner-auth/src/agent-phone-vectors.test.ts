@@ -646,6 +646,9 @@ describe("agent phone golden vectors", () => {
     if (process.env.OPENSTEER_WRITE_AGENT_PHONE_VECTORS === "1") {
       writeFileSync(fixturePath, actual);
     }
-    expect(readFileSync(fixturePath, "utf8")).toBe(actual);
+    expect(
+      readFileSync(fixturePath, "utf8"),
+      "agent-phone-vectors.json drifted from TypeScript proofs; for an intentional wire change rerun with OPENSTEER_WRITE_AGENT_PHONE_VECTORS=1, then rerun Kotlin WireFixtureTest with OPENSTEER_WRITE_WIRE_FIXTURE=1 (serially, then both without the flags)",
+    ).toBe(actual);
   });
 });

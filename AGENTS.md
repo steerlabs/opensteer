@@ -44,5 +44,5 @@ pnpm format:check
 OPENSTEER_LOCK_ORDER_MODE=enforce pnpm test:integration [files]
 ```
 
-Procedures for builds, VMs, phones, browsers and passwords, setup and tests are skills in
-`.agents/skills` (also `.claude/skills`).
+Scripts explain themselves with `--help`. What no script can hold (physical phones, releases,
+macOS permissions, outside consoles) is in `.agents/skills` (also `.claude/skills`).

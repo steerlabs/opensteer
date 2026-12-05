@@ -68,9 +68,13 @@ function computerUseValue(name: string): unknown {
   return event.result.value;
 }
 
+const regenerateHint =
+  "For an intentional Agent Phone wire change, regenerate wire-fixture.json with: " +
+  "OPENSTEER_WRITE_WIRE_FIXTURE=1 apps/agent-phone/gradlew -p apps/agent-phone :app:testDebugUnitTest --tests '*WireFixtureTest'";
+
 describe("agent phone wire fixture", () => {
   it("is the fixture this test reads", () => {
-    expect(fixture.version).toBe(1);
+    expect(fixture.version, regenerateHint).toBe(1);
   });
 
   it("sends primary frames the Host parses, each under its own type", () => {
@@ -81,10 +85,12 @@ describe("agent phone wire fixture", () => {
       modulesReport: "runner.modules.report",
       ticketRequest: "runner.auxiliary.ticket-request",
     };
-    expect(Object.keys(fixture.primary).sort()).toEqual(Object.keys(types).sort());
+    expect(Object.keys(fixture.primary).sort(), regenerateHint).toEqual(Object.keys(types).sort());
     for (const [name, frame] of Object.entries(fixture.primary)) {
-      expect(issues(RunnerToHostMessageSchema, frame), name).toEqual([]);
-      expect(RunnerToHostMessageSchema.parse(frame).type).toBe(types[name]);
+      expect(issues(RunnerToHostMessageSchema, frame), `${name} (${regenerateHint})`).toEqual([]);
+      expect(RunnerToHostMessageSchema.parse(frame).type, `${name} (${regenerateHint})`).toBe(
+        types[name],
+      );
     }
   });
 

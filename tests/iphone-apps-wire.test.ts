@@ -1,5 +1,6 @@
 import { createPrivateKey, createPublicKey } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tokenDigest } from "../packages/core/src/crypto.js";
 
@@ -118,6 +119,12 @@ describe.runIf(process.env.OPENSTEER_IPHONE_APPS_NATIVE_TESTS === "1")(
         device,
         expected,
       };
+      if (!existsSync(vectorExecutable)) {
+        throw new Error(
+          `IphoneAppsVectors binary not found at ${vectorExecutable}. Build it first with: ` +
+            "swift build --package-path apps/mobile/modules/iphone-apps/ios --product IphoneAppsVectors",
+        );
+      }
       const output = JSON.parse(
         execFileSync(vectorExecutable, [], {
           input: JSON.stringify(input),

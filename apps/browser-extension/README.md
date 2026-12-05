@@ -11,7 +11,7 @@ pnpm --filter @opensteer/browser-extension build
 
 Writes `dist/` and `apps/web/public/browser-extension.zip` (with `INSTALL.txt`). There is no Chrome
 Web Store listing yet: unzip, open `chrome://extensions`, enable Developer mode, and **Load
-unpacked**. Checks: [browser-and-passwords skill](../../.agents/skills/browser-and-passwords/SKILL.md).
+unpacked**. Integration checks: `pnpm --filter @opensteer/browser-extension test:integration --help`.
 
 ## Limits
 

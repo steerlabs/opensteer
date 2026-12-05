@@ -21,7 +21,7 @@ Declarations: [harness-catalog.ts](../packages/core/src/harness-catalog.ts). Con
 
 ## Engine releases and new models
 
-Use the [upgrade-engines skill](../.agents/skills/upgrade-engines/SKILL.md) to bump pins, qualify real accounts, or add models.
+`pnpm engines --help` covers bumping pins, qualifying real accounts and adding models.
 
 - **Catalog authority:** never force an unlisted Claude model (runs with wrong context/output limits). Codex filters by client version; Claude compiles its list; Pi bundles a snapshot; OpenCode and installed Cursor self-discover.
 - **Own-sign-in vs shipped:** own-sign-in Codex, Claude, and Cursor accounts run the person's installed CLI so credentials and executable come from one install — never substitute shipped bytes when missing. Shared Runners use shipped engines only.

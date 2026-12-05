@@ -1,6 +1,6 @@
 # Opensteer Passwords
 
-Saved logins let agents fill websites on the personal hosting Mac's browser or type into permitted Mac/Android apps, and let the person fill/save logins in Opensteer browser pages. Saved cards work only in websites on a Personal Mac's Electron runtime (no remembered grants; 30-minute approval+fill deadline; import is passwords-only). Checks: [browser-and-passwords skill](../.agents/skills/browser-and-passwords/SKILL.md). Contracts: [passwords-broker.ts](../packages/protocol/src/passwords-broker.ts), [person-fill.ts](../packages/protocol/src/person-fill.ts), [password-sign-in.ts](../packages/protocol/src/password-sign-in.ts).
+Saved logins let agents fill websites on the personal hosting Mac's browser or type into permitted Mac/Android apps, and let the person fill/save logins in Opensteer browser pages. Saved cards work only in websites on a Personal Mac's Electron runtime (no remembered grants; 30-minute approval+fill deadline; import is passwords-only). Contracts: [passwords-broker.ts](../packages/protocol/src/passwords-broker.ts), [person-fill.ts](../packages/protocol/src/person-fill.ts), [password-sign-in.ts](../packages/protocol/src/password-sign-in.ts).
 
 ## Promise and limits
 

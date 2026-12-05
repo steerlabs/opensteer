@@ -1,6 +1,6 @@
 # Plugin accounts and OAuth
 
-Provider registration and live checks: [setup skill](../.agents/skills/setup/SKILL.md) and [plugin-accounts reference](../.agents/skills/setup/references/plugin-accounts.md). Hosted Google credential groups: [deploy/account/oauth.md](../deploy/account/oauth.md).
+Provider registration and live checks: [setup skill](../.agents/skills/setup/SKILL.md). Hosted Google credential groups: [deploy/account/oauth.md](../deploy/account/oauth.md).
 
 ## Callback URLs and registry rollout
 
