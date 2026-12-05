@@ -48,7 +48,7 @@ it("lists only current entry points as exclusions", () => {
     expect(candidates, reason).toContain(file);
 });
 
-it.concurrent.each(entries)("%s prints usage with --help", async (file) => {
+it.each(entries)("%s prints usage with --help", async (file) => {
   const extension = extname(file);
   let command = process.execPath;
   let flags: string[] = [];
@@ -63,7 +63,7 @@ it.concurrent.each(entries)("%s prints usage with --help", async (file) => {
   }
   const { stdout } = await exec(command, [...flags, file, "--help"], {
     cwd: root,
-    timeout: 15_000,
+    timeout: 4_000,
     killSignal: "SIGKILL",
   });
   expect(stdout).toMatch(/^usage\b/imu);
