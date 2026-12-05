@@ -2,7 +2,12 @@ import { AccountRuntimeOwner } from "@opensteer/client/auth";
 import { expect, it, vi } from "vitest";
 import { HostSessionExchange, type NativeOAuthManager } from "@opensteer/client/auth";
 import { DeploymentCatalogSchema } from "@opensteer/client/connections";
-import { createId, ModelSelectionSchema, personalRemoteAuthorizationScheme } from "@opensteer/core";
+import {
+  clientLoginId,
+  createId,
+  ModelSelectionSchema,
+  personalRemoteAuthorizationScheme,
+} from "@opensteer/core";
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import { expectedMutationSessionHeader } from "@opensteer/protocol";
 import { testDeploymentConnection } from "../../test-support/deployment-fixtures.js";
@@ -346,7 +351,7 @@ it("sends both PersonalRemote authorization and the Host AuthSessionId on mobile
             authorityKey: "mobile-authority",
             deploymentId,
             viewerId: viewer,
-            loginId: viewLoginId,
+            loginId: clientLoginId(viewLoginId),
           }
         : null;
     },

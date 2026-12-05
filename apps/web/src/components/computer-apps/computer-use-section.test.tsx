@@ -1,6 +1,10 @@
 // @vitest-environment happy-dom
 
-import type { ClientConnection, ClientConnectionState } from "@opensteer/client/connections";
+import {
+  clientLoginId,
+  type ClientConnection,
+  type ClientConnectionState,
+} from "@opensteer/client/connections";
 import { HostClientRequestError, type HostClient } from "@opensteer/client/host";
 import type { ComputerUseView } from "@opensteer/client/integrations";
 import type { IntegrationDefinitionSummary } from "@opensteer/integration-core/adapter";
@@ -866,7 +870,7 @@ function switchableConnection() {
   return {
     connection,
     replaceLogin() {
-      state = { ...state, scope: { ...state.scope!, loginId: "replacement" } };
+      state = { ...state, scope: { ...state.scope!, loginId: clientLoginId("replacement") } };
       for (const listener of listeners) listener();
     },
     set(ready: boolean) {

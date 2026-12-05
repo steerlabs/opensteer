@@ -1,11 +1,15 @@
-import type { ClientConnectionState, ClientScope } from "../connections/connection-controller.js";
+import {
+  clientLoginId,
+  type ClientConnectionState,
+  type ClientScope,
+} from "../connections/connection-controller.js";
 
 export function controlledClientSession() {
   const scope: ClientScope = {
     authorityKey: "verified-host",
     deploymentId: "deployment",
     viewerId: "viewer",
-    loginId: "login",
+    loginId: clientLoginId("login"),
   };
   let state: ClientConnectionState = {
     phase: "ready",
