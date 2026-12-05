@@ -21,13 +21,21 @@ export const TabIdsSchema = z
   .array(TabIdSchema)
   .min(1)
   .max(tabsMaxPerMutation)
-  .refine((ids) => new Set(ids).size === ids.length, "Tab IDs must be unique.");
-const tabId = TabIdSchema;
-const groupId = TabGroupIdSchema;
+  .refine((ids) => new Set(ids).size === ids.length, "Tab IDs must be unique.")
+  .describe("Tab ID(s) from tab_list, tab_open, or a bound computer_use handle.");
+const tabId = TabIdSchema.describe(
+  "Tab ID(s) from tab_list, tab_open, or a bound computer_use handle.",
+);
+const groupId = TabGroupIdSchema.describe("Group ID from tab_list.groups.");
 export const TabListInputSchema = z.strictObject({
   query: z.string().trim().min(1).max(200).optional(),
   kind: TabKindSchema.optional(),
-  cursor: z.string().min(1).max(512).optional(),
+  cursor: z
+    .string()
+    .min(1)
+    .max(512)
+    .optional()
+    .describe("nextCursor from tab_list; omit for the first page and keep the same filters."),
 });
 export type TabListInput = z.infer<typeof TabListInputSchema>;
 export const TabListResultSchema = z.object({
@@ -52,7 +60,7 @@ export const TabOrganizeInputSchema = z.strictObject({
     z.null(),
   ]),
   beforeTabId: TabIdSchema.optional().describe(
-    "Inside a group, inserts before that member; at root, a group's first member anchors its boundary. Whole-group moves use an outside anchor. Empty groups cannot be anchors.",
+    "Tab ID from tab_list. Inside a group, inserts before that member. At root, a group’s first member anchors its top-level boundary. Whole-group moves use an outside anchor; omit it to append the block. Empty groups cannot be anchors.",
   ),
 });
 export type TabOrganizeInput = z.infer<typeof TabOrganizeInputSchema>;

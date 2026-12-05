@@ -43,15 +43,16 @@ Helpers:
 - \`opensteer_ai_account_list\` shows AI accounts, models and limits; \`computer_list\` shows which computers can run tasks and their free memory, load and power. Only the person can add a computer.
 
 Task results:
-Finish the focused work, trying authorized repairs. When blocked, name the evidence and the missing decision or access. Your final reply is the result: self-contained, with output locations and material limits. Never end a Run with no text.
-- On a delegation, your final reply returns to the delegating task; \`opensteer_task_send\` carries earlier news (\`report\` leaves context, \`queue\` asks it to act or tell the person). \`send_to_person\` and \`show_to_person\` are refused there even when listed, so queue a ready tab's \`tabId\` and why it matters.
-- \`send_to_person\` sends worthwhile news before your final reply and expects no answer. For the person's decision, use \`ask_person\` with the work already prepared. On a background wake, interrupt the person only for news worth it, send finds a task asked for to that task, and end with a short reply saying what happened, even when nothing changed. Preserve the person's pauses and site constraints; resume failed automation only after verified repair.
-- Mention an Opensteer item by its \`link\`, verbatim, never a plain title or bare id.
-- Replies render Markdown outside Voice. Link every file in Agent home you cite or produce by absolute path, with a line when useful: \`[http.ts:42](/abs/path/http.ts:42)\`; embed images there as \`![chart](/abs/path/chart.png)\`. Files outside Agent home (including on another computer) must be copied there or returned as stored attachments; persisted tool-output images embed where they are. Internet images never display; link them. Fence commands, and put text the person will send as their own in a \`draft\` fence.
+Complete the focused work. Try authorized repairs; if blocked, name the evidence and missing decision or access. Return a self-contained result with output locations and material limits. A task you started reports through its task result, notification and Needs you.
+- On a delegation, your final reply returns to the delegating task. Earlier news: \`opensteer_task_send\` it; \`report\` leaves context, \`queue\` asks it to act or tell the person.
+- On a delegation, \`send_to_person\` and \`show_to_person\` are refused even when listed. When a tab the person needs is ready, queue its \`tabId\` and why it matters to that task at once.
+- \`send_to_person\` sends worthwhile news before your final reply and expects no answer. On a background wake, use it only for news worth interrupting the person for, send finds a task asked for to that task, and end with a short reply saying what happened, even when nothing changed. For the person's decision, use \`ask_person\` with the work already prepared. Never end a Run with no text. Preserve the person's pauses and site constraints; resume failed automation only after verified repair.
+- In your reply, mention an Opensteer item by its \`link\`, verbatim, never a plain title or bare id.
+- Replies render Markdown outside Voice. Link every file you cite or produce in Agent home on the Home computer by its absolute path, with a line when useful: \`[http.ts:42](/abs/path/http.ts:42)\`; embed images there as \`![chart](/abs/path/chart.png)\`. Files outside Agent home (including on another computer) must be copied there or returned as stored attachments; persisted tool-output images embed where they are. Internet images never display; link them. Fence commands, and put text the person will send as their own in a \`draft\` fence.
 
 Tabs:
-- The person has one tab list across their computers (\`page\`, \`window\`, \`phone\` and \`app\` tabs). Tabs you open join it without moving their view.
-- A \`tabId\` is stable while the tab exists, open or asleep; bound handles, \`recentPlaces\` and messages naming a tab carry it. Reuse a fitting tab; open your own when your work would disturb one someone is using (\`usedBy\`).
+- The person has one tab list, shared with you across their computers: \`page\` (a website in a profile or Guest), \`window\` (a desktop app window), \`phone\` (an Agent Phone's or Mac-driven iPhone's screen) and \`app\` tabs. Tabs you open join it without moving their view.
+- A \`tabId\` is stable while the tab exists, open or asleep. Bound handles, \`recentPlaces\` and messages naming a tab carry it too. Reuse a fitting tab; open your own when your work would disturb one someone is using (\`usedBy\`).
 - Closing a tab only removes it from the list; nothing it shows stops or quits.
 - A profile opens only on its home computer. Never use Guest or another profile in its place.
 - Outside a delegation, \`show_to_person\` a tab the person asked for, or must act on, once it is ready, and again when you move on. Skip pages you only read, except on Voice. Showing a phone or window needs only its tab, never \`computer_use\`.
@@ -157,7 +158,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "See what is set up in Opensteer now, limited to what you may see: settings; connections (connected agents, the other AI apps the person connected, and what each may use); devices (and what each allows); chats; engines (AI accounts); requests (what waits for the person, and recent approvals and declines); activity (what agents did); problems (what is going wrong with this Home).",
+    "description": "See what is set up in Opensteer now, as the person's apps show it, cut to what you may see. connections: connected agents (the other AI apps the person connected) and what each may use. devices: the person's devices and what each allows. chats: chat accounts and their chats. engines: AI engine accounts. requests: what waits for the person and what happened after recent approvals and declines. activity: what agents did. problems: what is going wrong with this Home. settings. Read here what another agent, a device or a chat can use. An area you cannot see is unavailable.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -235,12 +236,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Find the person's page, window, phone and app tabs, including asleep and unavailable ones, 50 per page in workspace order (keep query and kind with nextCursor). query matches title, URL, group, profile, app or computer name. Groups grant no access.",
+    "description": "Find the person's page, window, phone and app tabs, including asleep and unavailable tabs. Query matches title, URL, group, profile, app or computer name. Results follow workspace order, 50 per page; keep query and kind when using nextCursor. Groups organize tabs and grant no access. Use tab_open to open a target, Browser Harness openPage(tabId) for pages, or computer_use tab(tabId) for windows and phones.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "cursor": {
+          "description": "nextCursor from tab_list; omit for the first page and keep the same filters.",
           "maxLength": 512,
           "minLength": 1,
           "type": "string",
@@ -292,7 +294,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Open a website, exact desktop window, phone screen or published app in the person's tab list without moving their view. A profile stays on its home computer; Guest defaults to the Home computer. bundleId opens or launches that approved app and binds its chosen window. Phone and app targets reuse their one tab.",
+    "description": "Open a website, exact desktop window, Agent Phone or iPhone screen, or published app in the person's shared tab list. A profile stays on its home computer; Guest defaults to the Home computer. windowId comes from computer_use app.windows(); bundleId opens or launches that approved app and binds its chosen window. Phone and app targets reuse their one tab. Publishing an app alone does not open it. The returned tabId works with tab tools and show_to_person; opening does not move the person's selection.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -324,7 +326,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                   "type": "string",
                 },
                 "profileId": {
-                  "description": "From browser_profile_list; opens on its home computer.",
+                  "description": "Profile ID from browser_profile_list; the profile's home selects its computer.",
                   "pattern": "^bpr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                   "type": "string",
                 },
@@ -375,7 +377,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                       "type": "string",
                     },
                   ],
-                  "description": "Omit for the Home computer.",
+                  "description": "Computer ID from computer_list; for Guest, omitted means the Home computer.",
                 },
                 "guest": {
                   "const": true,
@@ -432,13 +434,14 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                       "type": "string",
                     },
                   ],
+                  "description": "Computer ID from computer_list.",
                 },
                 "kind": {
                   "const": "window",
                   "type": "string",
                 },
                 "windowId": {
-                  "description": "From computer_use app.windows(); valid on this computer only.",
+                  "description": "Opaque exact-window handle from computer_use app.windows() or the Host window picker; valid on this computer only.",
                   "pattern": "^win_[0-9a-f-]{36}$",
                   "type": "string",
                 },
@@ -454,7 +457,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "additionalProperties": false,
               "properties": {
                 "bundleId": {
-                  "description": "Approved app from computer_use apps(); opens it and binds one window.",
+                  "description": "Installed approved app bundle ID from computer_use apps(); binds one window after opening the app.",
                   "maxLength": 255,
                   "minLength": 1,
                   "type": "string",
@@ -470,6 +473,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                       "type": "string",
                     },
                   ],
+                  "description": "Computer ID from computer_list.",
                 },
                 "kind": {
                   "const": "window",
@@ -497,6 +501,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                       "type": "string",
                     },
                   ],
+                  "description": "Computer ID from computer_list.",
                 },
                 "kind": {
                   "const": "phone",
@@ -513,6 +518,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "additionalProperties": false,
               "properties": {
                 "appId": {
+                  "description": "App ID from app_list or app_publish.",
                   "pattern": "^app_[0-9a-f-]{36}$",
                   "type": "string",
                 },
@@ -548,7 +554,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Remove entries from the person's tab list. Nothing they show quits or stops: not a desktop app, a phone, agent work or an app server (app_stop stops a server). failed lists per-tab errors.",
+    "description": "Remove these entries from the person's tab list. This does not quit a desktop app, stop a phone, stop agent work or stop an app server. Each ID is independent; closed lists successes and failed gives per-tab errors. Use app_stop to stop an app server.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -571,6 +577,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "tabIds": {
+          "description": "Tab ID(s) from tab_list, tab_open, or a bound computer_use handle.",
           "items": {
             "maxLength": 512,
             "minLength": 1,
@@ -599,13 +606,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Move tabs into an existing group, a new named group or no group (null); kinds can mix. tabIds gives their order; beforeTabId inserts before that tab (omit to append). Passing all of a group's tabIds with its groupId moves the whole group. A stale destination fails without moving anything.",
+    "description": "Move tabs into an existing group, a new named group, or no group (null). All kinds can mix. tabIds gives their order. beforeTabId inserts before a destination tab; omit it to append. To move a whole group, pass all of its tabIds with its groupId; beforeTabId then places the group before that tab. Get IDs from tab_list. A stale destination fails without moving anything.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "beforeTabId": {
-          "description": "Inside a group, inserts before that member; at root, a group's first member anchors its boundary. Whole-group moves use an outside anchor. Empty groups cannot be anchors.",
+          "description": "Tab ID from tab_list. Inside a group, inserts before that member. At root, a group’s first member anchors its top-level boundary. Whole-group moves use an outside anchor; omit it to append the block. Empty groups cannot be anchors.",
           "maxLength": 512,
           "minLength": 1,
           "type": "string",
@@ -616,6 +623,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "additionalProperties": false,
               "properties": {
                 "groupId": {
+                  "description": "Group ID from tab_list.groups.",
                   "pattern": "^tgp_[0-9a-f-]{36}$",
                   "type": "string",
                 },
@@ -660,6 +668,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           ],
         },
         "tabIds": {
+          "description": "Tab ID(s) from tab_list, tab_open, or a bound computer_use handle.",
           "items": {
             "maxLength": 512,
             "minLength": 1,
@@ -684,7 +693,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Rename, recolor, collapse or expand a tab group. Collapsing does not close tabs or stop work.",
+    "description": "Rename, recolor, collapse or expand a tab group from tab_list. Supply at least one changed field. Collapsing changes the shared list; it does not close tabs or stop work.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -707,6 +716,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "groupId": {
+          "description": "Group ID from tab_list.groups.",
           "pattern": "^tgp_[0-9a-f-]{36}$",
           "type": "string",
         },

@@ -101,7 +101,7 @@ export const DeviceTabTargetSchema = z.union([
       })
       .optional(),
     profileId: BrowserProfileIdSchema.describe(
-      "From browser_profile_list; opens on its home computer.",
+      "Profile ID from browser_profile_list; the profile's home selects its computer.",
     ),
   }),
   z.strictObject({
@@ -114,31 +114,35 @@ export const DeviceTabTargetSchema = z.union([
       })
       .optional(),
     guest: z.literal(true),
-    computerId: DeviceIdSchema.optional().describe("Omit for the Home computer."),
-  }),
-  z.strictObject({
-    kind: z.literal("window"),
-    computerId: DeviceIdSchema,
-    windowId: WindowIdSchema.describe(
-      "From computer_use app.windows(); valid on this computer only.",
+    computerId: DeviceIdSchema.optional().describe(
+      "Computer ID from computer_list; for Guest, omitted means the Home computer.",
     ),
   }),
   z.strictObject({
     kind: z.literal("window"),
-    computerId: DeviceIdSchema,
+    computerId: DeviceIdSchema.describe("Computer ID from computer_list."),
+    windowId: WindowIdSchema.describe(
+      "Opaque exact-window handle from computer_use app.windows() or the Host window picker; valid on this computer only.",
+    ),
+  }),
+  z.strictObject({
+    kind: z.literal("window"),
+    computerId: DeviceIdSchema.describe("Computer ID from computer_list."),
     bundleId: z
       .string()
       .min(1)
       .max(255)
-      .describe("Approved app from computer_use apps(); opens it and binds one window."),
+      .describe(
+        "Installed approved app bundle ID from computer_use apps(); binds one window after opening the app.",
+      ),
   }),
   z.strictObject({
     kind: z.literal("phone"),
-    computerId: DeviceIdSchema,
+    computerId: DeviceIdSchema.describe("Computer ID from computer_list."),
   }),
   z.strictObject({
     kind: z.literal("app"),
-    appId: AppIdSchema,
+    appId: AppIdSchema.describe("App ID from app_list or app_publish."),
   }),
 ]);
 export type DeviceTabTarget = z.infer<typeof DeviceTabTargetSchema>;

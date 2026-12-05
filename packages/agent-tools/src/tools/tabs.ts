@@ -49,7 +49,7 @@ export const tab_list = defineAgentTool({
   name: "tab_list",
   title: "List tabs",
   description:
-    "Find the person's page, window, phone and app tabs, including asleep and unavailable ones, 50 per page in workspace order (keep query and kind with nextCursor). query matches title, URL, group, profile, app or computer name. Groups grant no access.",
+    "Find the person's page, window, phone and app tabs, including asleep and unavailable tabs. Query matches title, URL, group, profile, app or computer name. Results follow workspace order, 50 per page; keep query and kind when using nextCursor. Groups organize tabs and grant no access. Use tab_open to open a target, Browser Harness openPage(tabId) for pages, or computer_use tab(tabId) for windows and phones.",
   input: TabListInputSchema.extend(directInput),
   output: TabListResultSchema.partial().extend({
     ...directOutput,
@@ -63,7 +63,7 @@ export const tab_open = defineAgentTool({
   name: "tab_open",
   title: "Open a tab",
   description:
-    "Open a website, exact desktop window, phone screen or published app in the person's tab list without moving their view. A profile stays on its home computer; Guest defaults to the Home computer. bundleId opens or launches that approved app and binds its chosen window. Phone and app targets reuse their one tab.",
+    "Open a website, exact desktop window, Agent Phone or iPhone screen, or published app in the person's shared tab list. A profile stays on its home computer; Guest defaults to the Home computer. windowId comes from computer_use app.windows(); bundleId opens or launches that approved app and binds its chosen window. Phone and app targets reuse their one tab. Publishing an app alone does not open it. The returned tabId works with tab tools and show_to_person; opening does not move the person's selection.",
   input: TabOpenInputSchema.extend(directInput),
   output: TabOpenResultSchema.partial().extend({ ...directOutput, tab: AgentTabSchema.optional() }),
   access: "write",
@@ -74,7 +74,7 @@ export const tab_close = defineAgentTool({
   name: "tab_close",
   title: "Close tabs",
   description:
-    "Remove entries from the person's tab list. Nothing they show quits or stops: not a desktop app, a phone, agent work or an app server (app_stop stops a server). failed lists per-tab errors.",
+    "Remove these entries from the person's tab list. This does not quit a desktop app, stop a phone, stop agent work or stop an app server. Each ID is independent; closed lists successes and failed gives per-tab errors. Use app_stop to stop an app server.",
   input: TabCloseInputSchema.extend(directInput),
   output: TabCloseResultSchema.partial().extend(directOutput),
   access: "write",
@@ -85,7 +85,7 @@ export const tab_organize = defineAgentTool({
   name: "tab_organize",
   title: "Organize tabs",
   description:
-    "Move tabs into an existing group, a new named group or no group (null); kinds can mix. tabIds gives their order; beforeTabId inserts before that tab (omit to append). Passing all of a group's tabIds with its groupId moves the whole group. A stale destination fails without moving anything.",
+    "Move tabs into an existing group, a new named group, or no group (null). All kinds can mix. tabIds gives their order. beforeTabId inserts before a destination tab; omit it to append. To move a whole group, pass all of its tabIds with its groupId; beforeTabId then places the group before that tab. Get IDs from tab_list. A stale destination fails without moving anything.",
   input: TabOrganizeInputSchema,
   output: TabOrganizeResultSchema,
   access: "write",
@@ -96,7 +96,7 @@ export const tab_group_update = defineAgentTool({
   name: "tab_group_update",
   title: "Update a tab group",
   description:
-    "Rename, recolor, collapse or expand a tab group. Collapsing does not close tabs or stop work.",
+    "Rename, recolor, collapse or expand a tab group from tab_list. Supply at least one changed field. Collapsing changes the shared list; it does not close tabs or stop work.",
   input: TabGroupUpdateInputSchema,
   output: TabGroupUpdateResultSchema,
   access: "write",
