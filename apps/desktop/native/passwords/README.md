@@ -9,7 +9,9 @@ in [Passwords](../../../../docs/passwords.md); wire shapes are in
 
 ## Testing
 
-Use the [browser-and-passwords skill](../../../../.agents/skills/browser-and-passwords/SKILL.md).
+Run `pnpm --filter @opensteer/desktop build:passwords-broker --help` for build, Swift test, and wire
+fixture commands; signed hardware qualification lives in the
+[mac-gui skill](../../../../.agents/skills/mac-gui/SKILL.md).
 
 Every card use needs approval and a later commit, with no remembered grant. Filled values can
 be read by page scripts, so agents must never read back, print, log, copy or save them.

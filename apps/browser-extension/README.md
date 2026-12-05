@@ -9,8 +9,8 @@ in [Chrome sign-ins](../../docs/browser-sessions.md#chrome-sign-ins).
 
 `pnpm --filter @opensteer/browser-extension build` writes `dist/` and
 `apps/web/public/browser-extension.zip` (with `INSTALL.txt`). There is no Chrome Web Store listing
-yet: unzip, open `chrome://extensions`, turn on Developer mode and Load unpacked. Checks live in the
-[browser-and-passwords skill](../../.agents/skills/browser-and-passwords/SKILL.md).
+yet: unzip, open `chrome://extensions`, turn on Developer mode and Load unpacked. Run
+`pnpm --filter @opensteer/browser-extension test:integration --help` for integration checks.
 
 The manifest's public `key` fixes the extension ID to `opensteerChromeExtensionId` in
 `@opensteer/protocol/browser-sources`, and the build fails if they disagree. Web pages detect the
