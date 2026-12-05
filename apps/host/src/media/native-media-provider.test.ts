@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { createId } from "@opensteer/core";
+import { createId, OpensteerError } from "@opensteer/core";
+import type { MediaDisplaySource } from "@opensteer/media";
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DeviceAccessRefusal } from "../administration/device-access.js";
 import { fakeNativeMedia, windowId } from "./native-media-provider.test-support.js";
 
 describe("NativeMediaProvider", () => {
@@ -341,4 +343,198 @@ describe("NativeMediaProvider", () => {
     expect(await f.provider.readStill(f.ownerId, tab.id, undefined)).toBeNull();
     expect(f.provider.capture(auth.targetKey)).toBeNull();
   });
+
+  it("re-checks a live alias's authority and exact target without resolving its window again", async () => {
+    const f = setup();
+    const a = f.makeTab(windowId());
+    f.current(a.windowId);
+    const tab = { kind: "tab", tabId: a.id } as const;
+    const auth = await f.authorize(tab);
+    if (!auth.allowed) throw new Error("Missing tab authorization");
+    await f.attach(auth, 1);
+    await f.attach(await f.authorize(f.owner), 1, { start: false });
+    await keepPoster(f, auth.targetKey, 1);
+    // A helper that would now time out or refuse is never asked by a re-check.
+    f.resolveDisplay.mockClear();
+    f.resolveDisplay.mockRejectedValue(new Error("display.resolve timed out"));
+    const recheck = (source: MediaDisplaySource) =>
+      f.provider.authorizeViewer({
+        userId: f.ownerId,
+        authSessionId: "person",
+        mode: "watch",
+        target: { kind: "display", source },
+        reauthorize: true,
+        currentTargetKey: auth.targetKey,
+      });
+    for (const source of [tab, f.task, f.owner])
+      expect(await recheck(source)).toMatchObject({ allowed: true, targetKey: auth.targetKey });
+    expect(f.resolveDisplay).not.toHaveBeenCalled();
+    expect(f.endDisplaySource).not.toHaveBeenCalled();
+    expect(await f.provider.readStill(f.ownerId, a.id, undefined)).toMatchObject({ width: 6 });
+
+    // A real authority refusal still ends the alias for good.
+    f.authorizeDisplay.mockRejectedValueOnce(new Error("Grant revoked"));
+    expect(await recheck(f.task)).toMatchObject({ allowed: false, code: 4003 });
+    f.authorizeOwner.mockRejectedValueOnce(new Error("View ended"));
+    expect(await recheck(f.owner)).toMatchObject({ allowed: false, code: 4003 });
+
+    // The tab's task moved to another window: asleep under another target, so the live alias
+    // ends retryably.
+    f.current(f.makeTab(windowId()).windowId);
+    const switched = await recheck(tab);
+    expect(switched).toMatchObject({
+      allowed: true,
+      producerId: null,
+      state: "asleep",
+      reason: "no-current-session",
+    });
+    expect(switched.allowed && switched.targetKey).not.toBe(auth.targetKey);
+    expect(f.resolveDisplay).not.toHaveBeenCalled();
+    expect(f.endDisplaySource).not.toHaveBeenCalled();
+  });
+
+  it("keeps a window's still past a normal capture end and purges it when the producer is lost", async () => {
+    const f = setup();
+    const a = f.makeTab(windowId());
+    f.current(a.windowId);
+    const auth = await f.authorize({ kind: "tab", tabId: a.id });
+    if (!auth.allowed) throw new Error("Missing tab authorization");
+    const viewer = await f.attach(auth, 1);
+    await keepPoster(f, auth.targetKey, 1);
+    f.current(null);
+    viewer.detach();
+    await vi.waitFor(() =>
+      expect(f.media.retireStream).toHaveBeenCalledExactlyOnceWith(1, "no-viewers"),
+    );
+    expect(await f.provider.readStill(f.ownerId, a.id, undefined)).toMatchObject({ width: 6 });
+    f.disconnect();
+    expect(await f.stills.read(a.id, undefined)).toBeNull();
+
+    const g = setup();
+    const b = g.makeTab(windowId());
+    g.current(b.windowId);
+    const bAuth = await g.authorize({ kind: "tab", tabId: b.id });
+    if (!bAuth.allowed) throw new Error("Missing tab authorization");
+    await g.attach(bAuth, 1);
+    await keepPoster(g, bAuth.targetKey, 1);
+    g.provider.handleEvent(g.computerId, {
+      ...g.fence,
+      type: "runner.integrations.media.stopped",
+      streamId: g.starts()[0]!.streamId,
+    });
+    expect(g.media.retireStream).toHaveBeenCalledExactlyOnceWith(1, "producer-lost");
+    expect(await g.provider.readStill(g.ownerId, b.id, undefined)).toBeNull();
+  });
+
+  it("sleeps the person's own window tab on an offline or switched-off Mac", async () => {
+    const f = setup();
+    const a = f.makeTab(windowId());
+    f.current(a.windowId);
+    const tab = { kind: "tab", tabId: a.id } as const;
+    const auth = await f.authorize(tab);
+    if (!auth.allowed) throw new Error("Missing tab authorization");
+    await f.attach(auth, 1);
+    await keepPoster(f, auth.targetKey, 1);
+    f.resolveDisplay.mockClear();
+    for (const reason of ["device-offline", "device-access-off"] as const) {
+      f.windowStateFails(new DeviceAccessRefusal(reason, f.computerId, "apps"));
+      expect(await f.authorize(tab)).toMatchObject({
+        allowed: true,
+        producerId: null,
+        state: "asleep",
+        reason: "no-current-session",
+      });
+    }
+    expect(f.resolveDisplay).not.toHaveBeenCalled();
+    f.windowStateFails(new OpensteerError({ code: "not_found", message: "Computer not found" }));
+    expect(await f.authorize(tab)).toMatchObject({ allowed: false, reason: "Display not found" });
+
+    const g = setup();
+    const b = g.makeTab(windowId());
+    g.current(b.windowId);
+    const bAuth = await g.authorize({ kind: "tab", tabId: b.id });
+    if (!bAuth.allowed) throw new Error("Missing tab authorization");
+    await g.attach(bAuth, 1);
+    await keepPoster(g, bAuth.targetKey, 1);
+    g.windowStateFails(new Error("connection refused"));
+    await expect(g.provider.readStill(g.ownerId, b.id, undefined)).resolves.toBeNull();
+  });
+
+  it("sends an unanswered stop again with backoff until the Runner reports it stopped", async () => {
+    const f = setup();
+    const a = f.makeTab(windowId());
+    f.current(a.windowId);
+    const viewer = await f.attach(await f.authorize({ kind: "tab", tabId: a.id }), 1);
+    const first = f.starts()[0]!;
+    const stops = () =>
+      f.messages.filter(
+        (message) =>
+          message.type === "host.integrations.media.stop" && message.streamId === first.streamId,
+      ).length;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      f.current(null);
+      viewer.detach();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stops()).toBe(1);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(stops()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stops()).toBe(2);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(stops()).toBe(3);
+      await vi.advanceTimersByTimeAsync(4_000 + 8_000 + 15_000);
+      expect(stops()).toBe(6);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(stops()).toBe(7);
+      f.provider.handleEvent(f.computerId, {
+        ...f.fence,
+        type: "runner.integrations.media.stopped",
+        streamId: first.streamId,
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(stops()).toBe(7);
+    } finally {
+      vi.useRealTimers();
+    }
+    const b = f.makeTab(windowId());
+    const c = f.makeTab(windowId());
+    f.current(b.windowId);
+    await f.attach(await f.authorize({ kind: "tab", tabId: b.id }), 2);
+    f.current(c.windowId);
+    await f.attach(await f.authorize({ kind: "tab", tabId: c.id }), 3);
+    expect(f.starts().map(({ stream }) => stream)).toEqual([1, 2, 3]);
+  });
+
+  it("closes the remaining viewers retryably before demand empties and retires the capture", async () => {
+    const f = setup();
+    const a = f.makeTab(windowId());
+    f.current(a.windowId);
+    const viewer = await f.attach(await f.authorize({ kind: "tab", tabId: a.id }), 1);
+    f.current(null);
+    f.provider.handleEvent(f.computerId, {
+      ...f.fence,
+      type: "runner.integrations.display.source-changed",
+      streamId: f.starts()[0]!.streamId,
+      source: f.owner,
+    });
+    expect(viewer.close).toHaveBeenCalledExactlyOnceWith("window-not-current", 1013);
+    expect(f.media.retireStream).toHaveBeenCalledExactlyOnceWith(1, "no-viewers");
+    expect(viewer.close.mock.invocationCallOrder[0]!).toBeLessThan(
+      f.media.retireStream.mock.invocationCallOrder[0]!,
+    );
+  });
 });
+
+async function keepPoster(
+  f: ReturnType<typeof fakeNativeMedia>,
+  targetKey: string,
+  stream: number,
+): Promise<void> {
+  const identity = { stream, targetKey, target: { kind: "display", source: f.task } } as const;
+  const payload = await sharp({ create: { width: 6, height: 6, channels: 3, background: "black" } })
+    .jpeg()
+    .toBuffer();
+  f.provider.onProducerState(identity, { state: "live", epoch: 1 });
+  f.provider.onPoster({ ...identity, payload, width: 6, height: 6, documentId: null });
+}

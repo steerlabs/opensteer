@@ -183,6 +183,12 @@ export interface MediaViewerRequest extends MediaViewerIdentity {
   readonly target: MediaSubscribeTarget;
   readonly mode: "control" | "watch";
   readonly reauthorize?: boolean;
+  /**
+   * A display alias's periodic re-check while its stream has a producer: the stream's target.
+   * The provider re-checks authority and that this exact target is still current, never
+   * resolving it again.
+   */
+  readonly currentTargetKey?: string;
 }
 
 export interface MediaStreamPoster extends MediaStreamIdentity {
@@ -780,6 +786,9 @@ export class MediaHub {
         target: request.target,
         mode: request.mode,
         reauthorize: true,
+        ...(request.target.kind === "display" && stream.producerId !== null
+          ? { currentTargetKey: stream.targetKey }
+          : {}),
       });
     } catch {
       if (request.target.kind === "browser") return;

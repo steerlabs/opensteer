@@ -58,6 +58,7 @@ export function fakeNativeMedia(input?: {
   let current: WindowId | null = null;
   let routeLive = true;
   let liveFence = fence;
+  let windowStateError: Error | null = null;
   const sendDisplay = vi.fn(async (_fence: typeof fence, message: HostIntegrationsOperation) => {
     messages.push(message);
     return true;
@@ -130,7 +131,12 @@ export function fakeNativeMedia(input?: {
             row.windowId === target.windowId,
         ) ?? null,
     },
-    nativeTabs: { windowState: async () => ({ state: "open", usedBy: [] }) },
+    nativeTabs: {
+      windowState: async () => {
+        if (windowStateError) throw windowStateError;
+        return { state: "open", usedBy: [] };
+      },
+    },
     stills,
   });
   const makeTab = (id: WindowId, owner = ownerId): TabRecord => {
@@ -192,6 +198,7 @@ export function fakeNativeMedia(input?: {
     computerId,
     fence,
     provider,
+    stills,
     messages,
     makeTab,
     task,
@@ -203,6 +210,10 @@ export function fakeNativeMedia(input?: {
     authorize,
     attach,
     resolveDisplay,
+    /** The device-access check before the tab's window state throws this, or passes again. */
+    windowStateFails: (error: Error | null) => {
+      windowStateError = error;
+    },
     current: (id: WindowId | null) => {
       current = id;
     },

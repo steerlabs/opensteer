@@ -20,6 +20,7 @@ import {
   type DisplayStreamReason,
   type HostIntegrationsMediaDemand,
 } from "@opensteer/protocol";
+import { DeviceAccessRefusal } from "../administration/device-access.js";
 import type { TabStills } from "../browser/tab-stills.js";
 import {
   routeTarget,
@@ -29,7 +30,11 @@ import {
 } from "../computer-apps/computer-app-hub.js";
 import type { ComputerUseService } from "../computer-use/computer-use-service.js";
 import type { ComputerViewService } from "../computer-use/computer-view-service.js";
-import { sameDeviceDriver, type DeviceDriverRoute } from "../computer-use/device-drivers.js";
+import {
+  sameDeviceDriver,
+  type DeviceDisplayAuthorization,
+  type DeviceDriverRoute,
+} from "../computer-use/device-drivers.js";
 import type { NativeTabTargets } from "../computer-use/native-tab-targets.js";
 import {
   mediaCloseCodes,
@@ -92,6 +97,8 @@ interface Capture {
   warmUntil: number;
   warmTimer: ReturnType<typeof setTimeout> | null;
   stopFence: NativeCaptureTarget["fence"] | null;
+  stopTimer: ReturnType<typeof setTimeout> | null;
+  stopDelayMs: number;
 }
 
 interface StillWitness {
@@ -125,10 +132,19 @@ interface Options {
 }
 
 const capacityWaitMs = 2_000;
+/** A stop the Runner has not answered is sent again on the same fence, 1 s doubling to 15 s. */
+const stopResendMs = 1_000;
+const stopResendMaxMs = 15_000;
 const refused: MediaViewerAuthorization = {
   allowed: false,
   code: mediaCloseCodes.accessEnded,
   reason: "Display not found",
+};
+/** The live target is no longer current: the alias ends retryably and subscribes again. */
+const notCurrent: MediaViewerAuthorization = {
+  allowed: false,
+  code: mediaCloseCodes.tryAgain,
+  reason: "window-not-current",
 };
 
 function isWindowTab(tab: TabRecord | null): tab is WindowTab {
@@ -189,8 +205,11 @@ export class NativeMediaProvider
     let candidate: DisplayProducerSource;
     try {
       if (requested.kind === "tab") {
-        tab = await this.#tab(ownerId, requested.tabId);
-        if (!tab) return refused;
+        const found = await this.#tab(ownerId, requested.tabId);
+        if (!found) return refused;
+        tab = found.tab;
+        // The person's own tab on a Mac that is offline or switched off sleeps with its still.
+        if (!found.reachable) return this.#asleep(tab, "no-current-session");
         const source = this.#tabSource(tab);
         if (!source) return this.#asleep(tab, "no-current-session");
         candidate = source;
@@ -202,6 +221,8 @@ export class NativeMediaProvider
       const authority = await this.#authorizeSource(ownerId, candidate);
       if (tab && (authority.deviceId !== tab.computerId || !this.#holdsTab(tab, candidate)))
         return this.#asleep(tab, "window-not-current");
+      if (input.currentTargetKey !== undefined)
+        return await this.#reaffirm(ownerId, candidate, authority, tab, input.currentTargetKey);
       const live = this.#mac(authority.deviceId);
       if (!live || !sameRoute(authority.route, live.route)) return refused;
       const resolved = await this.#resolve(
@@ -247,6 +268,44 @@ export class NativeMediaProvider
       if (tab) this.#forgetStill(tab.id);
       return refused;
     }
+  }
+
+  /**
+   * The periodic re-check of a live alias: authority still holds and its exact target is still
+   * current, with no helper round trip. A target no longer current ends the alias retryably.
+   */
+  async #reaffirm(
+    ownerId: UserId,
+    source: DisplayProducerSource,
+    authority: DeviceDisplayAuthorization,
+    tab: WindowTab | null,
+    targetKey: string,
+  ): Promise<MediaViewerAuthorization> {
+    const window = [...this.#groups.values()].find(
+      (group) => group.window.targetKey === targetKey,
+    )?.window;
+    if (
+      !window ||
+      window.runnerId !== authority.deviceId ||
+      !sameRoute(authority.route, window.route) ||
+      !this.#current(window) ||
+      !this.#sourceLive(ownerId, source, window.runnerId)
+    )
+      return notCurrent;
+    if (tab) {
+      const current = await this.#options.tabs.get(ownerId, tab.id);
+      if (!isWindowTab(current) || current.generation !== tab.generation || this.#closed)
+        return refused;
+      if (current.windowId !== window.windowId || !this.#holdsTab(current, source))
+        return this.#asleep(current, "window-not-current");
+    }
+    return {
+      allowed: true,
+      targetKey,
+      producerId: `${window.fence.runnerId}:integrations`,
+      state: "live",
+      warmPolicy: "provider",
+    };
   }
 
   async resolve(input: {
@@ -391,21 +450,36 @@ export class NativeMediaProvider
     );
   }
 
-  async #tab(ownerId: UserId, tabId: TabId): Promise<WindowTab | null> {
+  /**
+   * The person's own open window tab. `reachable` is false when its Mac is offline, asleep,
+   * stopped or its apps switch is off: the tab is still theirs, but nothing can serve it now.
+   */
+  async #tab(
+    ownerId: UserId,
+    tabId: TabId,
+  ): Promise<{ readonly tab: WindowTab; readonly reachable: boolean } | null> {
     const tab = await this.#options.tabs.get(ownerId, tabId);
     if (!isWindowTab(tab) || !tab.windowApp || this.#closed) return null;
-    const state = await this.#options.nativeTabs.windowState(
-      ownerId,
-      tab.computerId,
-      tab.windowId,
-      tab.windowApp,
-    );
+    let state: Awaited<ReturnType<Options["nativeTabs"]["windowState"]>>;
+    try {
+      state = await this.#options.nativeTabs.windowState(
+        ownerId,
+        tab.computerId,
+        tab.windowId,
+        tab.windowApp,
+      );
+    } catch (error) {
+      if (error instanceof DeviceAccessRefusal) return { tab, reachable: false };
+      throw error;
+    }
     if (state.state === "unavailable") {
       this.#forgetStill(tab.id);
       return null;
     }
     const current = await this.#options.tabs.get(ownerId, tabId);
-    return isWindowTab(current) && current.generation === tab.generation ? current : null;
+    return isWindowTab(current) && current.generation === tab.generation
+      ? { tab: current, reachable: true }
+      : null;
   }
 
   async #singleton(ownerId: UserId, window: ResolvedWindow): Promise<WindowTab | null> {
@@ -518,6 +592,8 @@ export class NativeMediaProvider
       warmUntil: 0,
       warmTimer: null,
       stopFence: null,
+      stopTimer: null,
+      stopDelayMs: stopResendMs,
     };
     group.capture = capture;
     this.#captures.set(capture.streamId, capture);
@@ -594,7 +670,8 @@ export class NativeMediaProvider
     if (this.#targets.get(group.window.targetKey) === capture)
       this.#targets.delete(group.window.targetKey);
     this.#clearWarm(capture);
-    this.#purge(capture);
+    // A normal end keeps the window's still; a lost producer or a Home stopping does not.
+    if (reason === "producer-lost" || reason === "host-shutdown") this.#purge(capture);
     this.#publish(capture);
     this.#options.media.retireStream(group.handle, reason);
     if (!confirmed) this.#sendStop(capture);
@@ -618,6 +695,13 @@ export class NativeMediaProvider
     )
       return;
     capture.stopFence = fence;
+    capture.stopDelayMs = stopResendMs;
+    this.#stop(capture, fence);
+  }
+
+  /** Sends the stop, then again with backoff while the capture stays retiring on this fence. */
+  #stop(capture: Capture, fence: NativeCaptureTarget["fence"]): void {
+    if (capture.stopTimer) clearTimeout(capture.stopTimer);
     void this.#options.computerApps
       .sendIntegrationsMediaControl({
         ...fence,
@@ -625,6 +709,20 @@ export class NativeMediaProvider
         streamId: capture.streamId,
       })
       .catch(() => undefined);
+    capture.stopTimer = setTimeout(() => {
+      capture.stopTimer = null;
+      const current = this.#options.computerApps.integrationsMediaFence(fence.runnerId);
+      if (
+        this.#captures.get(capture.streamId) !== capture ||
+        capture.stopFence !== fence ||
+        !current ||
+        !sameRunnerAuxiliaryFence(current, fence)
+      )
+        return;
+      capture.stopDelayMs = Math.min(stopResendMaxMs, capture.stopDelayMs * 2);
+      this.#stop(capture, fence);
+    }, capture.stopDelayMs);
+    capture.stopTimer.unref();
   }
 
   #demand(capture: Capture): void {
@@ -652,6 +750,9 @@ export class NativeMediaProvider
         capture.witnesses.filter((witness) => this.#witnessCurrent(witness)),
       );
       if (!warm.length) {
+        // Members whose source stopped being current re-subscribe; only then does it retire.
+        for (const { request } of group.members)
+          request.close("window-not-current", mediaCloseCodes.tryAgain);
         this.#retire(capture, "no-viewers");
         return;
       }
@@ -698,6 +799,11 @@ export class NativeMediaProvider
     capture.warmTimer = null;
   }
 
+  #clearStop(capture: Capture): void {
+    if (capture.stopTimer) clearTimeout(capture.stopTimer);
+    capture.stopTimer = null;
+  }
+
   handleEvent(
     runnerId: ComputerTargetId,
     event: Exclude<NativeMediaEvent, { type: "runner.integrations.media.uplink.request" }>,
@@ -709,6 +815,7 @@ export class NativeMediaProvider
       if (!sameRunnerAuxiliaryFence(expectedFence, event)) return;
       this.#retire(capture, "producer-lost", true);
       this.#captures.delete(event.streamId);
+      this.#clearStop(capture);
       capture.stopped.resolve();
       return;
     }
@@ -758,6 +865,10 @@ export class NativeMediaProvider
       if (capture.phase === "retiring") this.#sendStop(capture);
       else if (!this.#current(capture.group.window)) this.#retire(capture, "producer-lost");
     }
+    // Stills kept past a normal capture end go with their route.
+    for (const [tabId, { window }] of this.#stills) {
+      if (window.fence.runnerId === runnerId && !this.#current(window)) this.#forgetStill(tabId);
+    }
     this.sourcesChanged();
   }
 
@@ -781,12 +892,6 @@ export class NativeMediaProvider
       }
       this.#options.media.reauthorizeDisplays();
     });
-  }
-
-  hasCaptureForDevice(deviceId: DeviceId): boolean {
-    return [...this.#captures.values()].some(
-      ({ group: { window } }) => (window.route?.deviceId ?? window.runnerId) === deviceId,
-    );
   }
 
   onProducerState(stream: MediaStreamIdentity, state: MediaStateBody): void {
@@ -870,29 +975,36 @@ export class NativeMediaProvider
   async readStill(ownerId: UserId, tabId: TabId, have: string | undefined) {
     const witness = this.#stills.get(tabId);
     if (!witness || witness.tab.ownerId !== ownerId) return null;
-    const tab = await this.#tab(ownerId, tabId);
-    if (
-      !tab ||
-      tab.generation !== witness.tab.generation ||
-      !this.#current(witness.window) ||
-      this.#stills.get(tabId) !== witness
-    )
+    try {
+      const found = await this.#tab(ownerId, tabId);
+      if (
+        !found ||
+        found.tab.generation !== witness.tab.generation ||
+        !this.#current(witness.window) ||
+        this.#stills.get(tabId) !== witness
+      )
+        return null;
+      const still = await this.#options.stills.read(tabId, have, witness.key);
+      const current = await this.#options.tabs.get(ownerId, tabId);
+      return isWindowTab(current) &&
+        current.generation === found.tab.generation &&
+        this.#current(witness.window) &&
+        this.#stills.get(tabId) === witness
+        ? still
+        : null;
+    } catch {
       return null;
-    const still = await this.#options.stills.read(tabId, have, witness.key);
-    const current = await this.#options.tabs.get(ownerId, tabId);
-    return isWindowTab(current) &&
-      current.generation === tab.generation &&
-      this.#current(witness.window) &&
-      this.#stills.get(tabId) === witness
-      ? still
-      : null;
+    }
   }
 
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
     for (const capture of this.#captures.values()) this.#retire(capture, "host-shutdown");
-    for (const capture of this.#captures.values()) capture.stopped.resolve();
+    for (const capture of this.#captures.values()) {
+      this.#clearStop(capture);
+      capture.stopped.resolve();
+    }
     this.#captures.clear();
     this.#readyFences.clear();
     this.#groups.clear();

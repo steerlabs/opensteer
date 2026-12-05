@@ -2162,14 +2162,6 @@ export class ComputerUseService {
     return tracked;
   }
 
-  /**
-   * A passive read of what the session's agent is working in: one app
-   * window it observed on a Mac, or the phone's screen. It neither opens nor
-   * renews a session, and on a phone it never replaces the observation the
-   * agent's next act cites. One read runs per computer at a time, at most one
-   * every `computerUseCaptureMinIntervalMs`, and every viewer of the session
-   * shares it. A session that is gone, stopped or replaced reads as ended.
-   */
   /** The exact current Mac window of a confirmed session holding this owner's tab. */
   currentDisplaySourceForTab(
     ownerId: UserId,
