@@ -1,14 +1,19 @@
 import type { ClientIssue } from "../feedback/client-issue.js";
+import { computerReasonWords } from "../integrations/computer-reasons.js";
 import type { BrowserWatchState } from "./browser-watch.js";
 
 /**
- * A view's media subscription to one tab as its platform's media viewer reports it. The web decode
- * worker and the native media surfaces report the same four facts, and `readBrowserPicture` is the
- * one reading of them, so web and mobile cannot read a report differently.
+ * A view's media subscription to one target — a browser tab, a Mac window or a phone screen — as
+ * its platform's media viewer reports it. The web decode worker and the native media surfaces
+ * report the same four facts, and `readMediaPicture` is the one reading of them, so web and mobile
+ * cannot read a report differently.
  */
-export interface BrowserPictureReport {
-  readonly phase: "connecting" | "live" | "failed";
-  /** Why, when `failed`: the Host's reason or the viewer's own (`readBrowserPicture` says which matter). */
+export interface MediaPictureReport {
+  readonly phase: "connecting" | "live" | "protected" | "failed";
+  /**
+   * Why, when `failed` (the Host's reason or the viewer's own; `readMediaPicture` says which
+   * matter) or `protected` (the Host's reason).
+   */
   readonly reason?: string | undefined;
   /** No frame received on the current subscription has been decoded yet. */
   readonly stale: boolean;
@@ -17,18 +22,21 @@ export interface BrowserPictureReport {
 }
 
 /**
- * A view's media subscription to one tab, as the view rules read it. `live` means a frame received
- * on the current subscription has been decoded; until then the subscription is `connecting`, and
- * anything drawn (a poster, the view's last picture) is from before it. `asleep` means the Home
- * says the tab sleeps: the same subscription goes live once selecting the tab wakes it.
+ * A view's media subscription to one target, as the view rules read it. `live` means a frame
+ * received on the current subscription has been decoded; until then the subscription is
+ * `connecting`, and anything drawn (a poster, the view's last picture) is from before it.
+ * `asleep` means the Home says the target sleeps: a tab selecting it wakes it, and a window or
+ * phone tab shows its still until its live source is back. `protected` means the producer
+ * withholds the picture (a minimized window, a locked screen, …): nothing is shown, and it is no
+ * error.
  */
-export interface BrowserPictureStatus {
-  readonly state: "connecting" | "live" | "asleep" | "failed";
+export interface MediaPictureStatus {
+  readonly state: "connecting" | "live" | "asleep" | "protected" | "failed";
   /** The picture on screen is from before the current subscription. */
   readonly stale: boolean;
   /** There is a picture to show while stale: the stream's poster or the view's last picture. */
   readonly hasPicture: boolean;
-  /** Why the Host or the viewer gave up on a picture (`no-picture`, …), when `failed`. */
+  /** Why the Host or the viewer gave up on a picture (`no-picture`, …) or withholds it. */
   readonly reason?: string | undefined;
 }
 
@@ -41,17 +49,102 @@ const updateRequiredReason = "update-required";
 
 /**
  * Reads a viewer's report. Two failures the media link reports are not failures to the person:
- * - `asleep`: the tab sleeps, and selecting it wakes it (docs/browser-sessions.md);
+ * - `asleep`: the target sleeps (docs/browser-sessions.md), or has no live source now;
  * - `auth-expired`: the media credential expired; the app refreshes it and the link reconnects by
  *   itself, so the picture is only late.
+ * A protected picture is never shown, whatever the viewer still holds.
  */
-export function readBrowserPicture(report: BrowserPictureReport): BrowserPictureStatus {
+export function readMediaPicture(report: MediaPictureReport): MediaPictureStatus {
   const { hasPicture, stale } = report;
+  if (report.phase === "protected")
+    return { state: "protected", stale, hasPicture: false, reason: report.reason ?? "protected" };
   if (report.phase === "failed" && report.reason === "asleep")
     return { state: "asleep", stale, hasPicture };
   if (report.phase === "failed" && report.reason !== "auth-expired")
     return { state: "failed", stale, hasPicture, reason: report.reason ?? "failed" };
   return { state: report.phase === "live" && !stale ? "live" : "connecting", stale, hasPicture };
+}
+
+/** What one view's picture area shows, for any media target. */
+export interface MediaPictureView {
+  /** The picture shown is not the target as it is now. */
+  readonly stale: boolean;
+  /**
+   * Only `last-picture` is dimmed and labelled as the last picture. A `picture` is the target as
+   * it is now and is never dimmed. A protected picture shows `nothing`.
+   */
+  readonly shows: "picture" | "last-picture" | "nothing";
+  /** The Home says the target sleeps or has no live source now: never an error. */
+  readonly asleep: boolean;
+  /** Why the producer withholds the picture, when it does: words, never an error or Retry. */
+  readonly protectedReason: string | null;
+  /** The picture failed and subscribing again can help: offer Retry. */
+  readonly retry: boolean;
+  /** This device cannot play the picture, and why: say so, with no Retry, which cannot help. */
+  readonly unplayable: string | null;
+}
+
+/**
+ * Whether Retry, which subscribes again, can help a picture: only one that failed for a reason a
+ * new subscription can change. Never a sleeping target, a protected one, a late picture, an app
+ * that needs an update or a device that cannot play the picture.
+ */
+export function mediaPictureRetry(picture: MediaPictureStatus | null): boolean {
+  return (
+    picture?.state === "failed" &&
+    picture.reason !== updateRequiredReason &&
+    !unplayableReasons.has(picture.reason ?? "")
+  );
+}
+
+/**
+ * The picture rules every media view shares (docs/browser-streaming.md, Viewer): stale until a
+ * frame of the current subscription is decoded; failed with its reason and Retry where Retry can
+ * help; asleep and protected are no errors, and a protected picture leaves the screen.
+ */
+export function mediaPictureView(picture: MediaPictureStatus | null): MediaPictureView {
+  const stale = picture === null || picture.state !== "live" || picture.stale;
+  const failed = picture?.state === "failed";
+  const protectedReason = picture?.state === "protected" ? (picture.reason ?? "protected") : null;
+  return {
+    stale,
+    shows:
+      protectedReason !== null
+        ? "nothing"
+        : !stale
+          ? "picture"
+          : picture?.hasPicture
+            ? "last-picture"
+            : "nothing",
+    asleep: picture?.state === "asleep",
+    protectedReason,
+    retry: mediaPictureRetry(picture),
+    unplayable:
+      failed && unplayableReasons.has(picture.reason ?? "") ? (picture.reason ?? null) : null,
+  };
+}
+
+/**
+ * What a Mac window's or phone screen's view says over or instead of its picture, in the same
+ * words as every other view of a computer's app or phone (`computerReasonWords`): why the
+ * producer withholds it, why it failed or that this device cannot play it. Null while there is
+ * nothing to say: a current, late or sleeping picture.
+ */
+export function displayPictureWords(
+  picture: MediaPictureStatus | null,
+  names: { readonly target: string; readonly machine: string; readonly phone: boolean },
+): string | null {
+  const view = mediaPictureView(picture);
+  if (view.protectedReason !== null)
+    return computerReasonWords(
+      // The capture's word for a locked Mac or phone is the computer's `locked`.
+      view.protectedReason === "locked-screen" ? "locked" : view.protectedReason,
+      names,
+    );
+  if (view.unplayable !== null) return computerReasonWords("decoder-unsupported", names);
+  if (picture?.state === "failed" && picture.reason !== updateRequiredReason)
+    return computerReasonWords(picture.reason ?? "failed", names);
+  return null;
 }
 
 /** What one browser view shows the person and which input it takes. */
@@ -84,60 +177,46 @@ export interface BrowserViewState {
 }
 
 /**
- * Whether Retry, which subscribes again, can help a picture: only one that failed for a reason a
- * new subscription can change. Never a sleeping tab, a late picture, an app that needs an update
- * or a device that cannot play the picture.
- */
-export function browserPictureRetry(picture: BrowserPictureStatus | null): boolean {
-  return (
-    picture?.state === "failed" &&
-    picture.reason !== updateRequiredReason &&
-    !unplayableReasons.has(picture.reason ?? "")
-  );
-}
-
-/**
- * The browser view rules (docs/browser-streaming.md, Viewer and Input): input never waits on a
- * picture except a pointer, which waits only while the picture is stale; the picture deadline
- * bounds that wait by turning it into `failed`, which offers Retry where Retry can help.
+ * The browser view rules (docs/browser-streaming.md, Viewer and Input): the shared picture rules
+ * (`mediaPictureView`), and input never waits on a picture except a pointer, which waits only
+ * while the picture is stale; the picture deadline bounds that wait by turning it into `failed`,
+ * which offers Retry where Retry can help.
  */
 export function browserViewState(
   control: BrowserWatchState,
-  picture: BrowserPictureStatus | null,
+  picture: MediaPictureStatus | null,
   mode: "control" | "watch",
 ): BrowserViewState {
   const admitted = control.admitted === true && control.status === "live";
-  const stale = picture === null || picture.state !== "live" || picture.stale;
+  const view = mediaPictureView(picture);
   const keyboard = mode === "control" && admitted;
   const failed = picture?.state === "failed";
-  const unplayable =
-    failed && unplayableReasons.has(picture.reason ?? "") ? (picture.reason ?? null) : null;
   return {
     connection:
       control.status === "unavailable"
         ? "unavailable"
         : failed
           ? "failed"
-          : control.status === "connecting" || stale
+          : control.status === "connecting" || view.stale
             ? "connecting"
             : "live",
-    stale,
-    shows: !stale ? "picture" : picture?.hasPicture ? "last-picture" : "nothing",
-    waking: mode === "control" && picture?.state === "asleep",
+    stale: view.stale,
+    shows: view.shows,
+    waking: mode === "control" && view.asleep,
     keyboard,
-    pointer: keyboard && !stale,
-    retry: browserPictureRetry(picture) && control.status !== "unavailable",
-    unplayable: control.status === "unavailable" ? null : unplayable,
+    pointer: keyboard && !view.stale,
+    retry: view.retry && control.status !== "unavailable",
+    unplayable: control.status === "unavailable" ? null : view.unplayable,
     error:
       control.status === "unavailable"
         ? control.error
-        : failed && unplayable === null
+        : failed && view.unplayable === null
           ? pictureIssue(picture)
           : null,
   };
 }
 
-function pictureIssue(picture: BrowserPictureStatus): ClientIssue {
+function pictureIssue(picture: MediaPictureStatus): ClientIssue {
   if (picture.reason === updateRequiredReason) return { code: "update-app" };
   return {
     code: "open-failed",

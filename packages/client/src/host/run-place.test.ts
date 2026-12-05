@@ -9,12 +9,7 @@ import {
 import type { MachineSummary } from "@opensteer/protocol";
 import { expect, it, vi } from "vitest";
 import { runPlaceActing } from "./run-page.js";
-import {
-  runPlaceDestination,
-  runPlacePictureSession,
-  runPlaceSessionId,
-  RunPlaceStore,
-} from "./run-place.js";
+import { runPlaceDestination, RunPlaceStore } from "./run-place.js";
 
 const threadId = createId("thread");
 const runId = createId("run");
@@ -31,7 +26,7 @@ function entered(sequence: string, id = runId) {
   });
 }
 
-it("names a listed tab and reads the Run's own session at a phone, never a closed tab", () => {
+it("names a listed tab, never a closed tab", () => {
   const machineId = DeviceIdSchema.parse(createId("runner"));
   const tabId = TabIdSchema.parse("phone-tab");
   const entry = { runId, data: { tabId } };
@@ -45,14 +40,11 @@ it("names a listed tab and reads the Run's own session at a phone, never a close
   });
   const held = source([{ runId, display: true, sessionId: "cus_held", apps: [] }]);
   expect(runPlaceDestination(entry, held)).toEqual({ kind: "tab", tabId });
-  expect(runPlaceSessionId(entry, held)).toBe("cus_held");
-  // A Run that let go of the phone still names its tab; only its session is gone.
+  // A Run that let go of the phone still names its tab.
   const released = source([]);
   expect(runPlaceDestination(entry, released)).toEqual({ kind: "tab", tabId });
-  expect(runPlaceSessionId(entry, released)).toBeNull();
   const closed = source([{ runId, display: true, sessionId: "cus_held", apps: [] }], false);
   expect(runPlaceDestination(entry, closed)).toBeNull();
-  expect(runPlaceSessionId(entry, closed)).toBeNull();
 });
 
 it("seeds by Run, accepts only newer sequences and fences terminal Runs against stale seeds", () => {
@@ -134,9 +126,9 @@ it("places a task's Runs from its queue rows with no transcript loaded", () => {
   store.dispose();
 });
 
-// Failure mode: a Run in Notes window B shows as acting in, and pictures under, window A's tab,
+// Failure mode: a Run in Notes window B shows as acting in window A's tab,
 // because both windows belong to the app the Run's session holds.
-it("knows a Run acts in, and pictures, one window of an app by its exact tab", () => {
+it("knows a Run acts in one window of an app by its exact tab", () => {
   const machineId = DeviceIdSchema.parse(createId("runner"));
   const tab = (id: string) =>
     tabFixture({
@@ -173,14 +165,6 @@ it("knows a Run acts in, and pictures, one window of an app by its exact tab", (
   const inB = [{ runId, threadId }];
   // The Run acts in B: A's tab has no activity of its own.
   expect(runPlaceActing(entryA, snapshot, [], threadId)).toBe(false);
-  expect(runPlacePictureSession("window", runPlaceSessionId(entryA, snapshot), runId, [])).toBe(
-    null,
-  );
-  // Back in A, A's own activity names it, and its picture is the session's.
+  // Back in A, A's own activity names it.
   expect(runPlaceActing(entryA, snapshot, inB, threadId)).toBe(true);
-  expect(runPlacePictureSession("window", runPlaceSessionId(entryA, snapshot), runId, inB)).toBe(
-    "cus_notes",
-  );
-  // A page's picture is its own tab's, whoever acts.
-  expect(runPlacePictureSession("page", "bsn_page", runId, [])).toBe("bsn_page");
 });

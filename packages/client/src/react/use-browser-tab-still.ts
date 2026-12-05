@@ -105,7 +105,8 @@ function enqueue(hostClient: HostClient, cache: ClientStillCache, still: Still):
 }
 
 /**
- * A small still of a page tab, as the Home last carried it: read when a card first shows it and
+ * A small still of a page, window or phone tab, as the Home last carried it (a page's last
+ * picture, a window's or phone's last poster): read when a card first shows it and
  * again whenever `stamp` changes (whatever the card knows that says the page may look different
  * now), and shared by every card of the tab. Null until one arrives, and for a tab the Home
  * holds no picture of. Asking never streams, wakes the tab or marks it used, and an answer that

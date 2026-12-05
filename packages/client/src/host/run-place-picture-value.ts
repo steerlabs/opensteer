@@ -11,8 +11,8 @@ export type RunPlacePictureReport =
       readonly width: number;
       readonly height: number;
       /**
-       * A page's view shows a picture from before its current media subscription (a poster, its
-       * last picture or the tab's still), not the page as it is now.
+       * The place's view shows a picture from before its current media subscription (a poster,
+       * its last picture or the tab's still), not the page, window or screen as it is now.
        */
       readonly stale?: boolean;
     }

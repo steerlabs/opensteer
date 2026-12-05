@@ -1,10 +1,10 @@
 import { useMemo } from "react";
 import type { TabKind } from "@opensteer/core";
+import type { MediaSubscribeTarget } from "@opensteer/media";
 import type { RunPlace } from "../host/run-place.js";
-import { computerAppIdentityKey } from "@opensteer/protocol";
 import type { HostClient } from "../host/client.js";
+import { mediaTargetForTab } from "../host/media-targets.js";
 import { runPlaceActing } from "../host/run-page.js";
-import { runPlacePictureSession } from "../host/run-place.js";
 import type { TabDestination } from "../host/surfaces.js";
 import { useHostSelector } from "./use-host-snapshot.js";
 import { usePlaceActivity, useRunPlace, useRunPlaceBinding } from "./use-places.js";
@@ -14,13 +14,14 @@ export interface RunPlaceView {
   readonly placeKey: string;
   readonly destination: TabDestination | null;
   readonly binding?: TabDestination | null;
-  /** The Run's session at a window or phone, whose picture the tile shows. */
-  readonly sessionId?: string | null;
   /** The page session this device's view of a page tab is bound to. */
   readonly pageSession?: string | null;
-  /** The computer of a window or phone, and a window's app key in the Run's session. */
-  readonly machineId?: string | null;
-  readonly appKey?: string | null;
+  /**
+   * What the place's view subscribes to on the media plane, for every place kind
+   * (`mediaTargetForTab`): a page's browser target, a window's or phone's tab source. Null while
+   * a page is not bound to this device, and for a tab that is gone.
+   */
+  readonly target: MediaSubscribeTarget | null;
   readonly title: string;
   readonly site: string | null;
   readonly kind: TabKind;
@@ -37,25 +38,16 @@ export function useRunPlaceView(
   readonly place: RunPlaceView | null;
 } {
   const entry = useRunPlace(hostClient, runId);
-  const { destination, binding, sessionId } = useRunPlaceBinding(hostClient, entry);
+  const { destination, binding } = useRunPlaceBinding(hostClient, entry);
   const tabId = entry?.data.tabId ?? null;
   const tab = useTab(hostClient, tabId);
   const activity = usePlaceActivity(hostClient, tabId ?? "");
   const acting = useHostSelector(hostClient, (snapshot) =>
     entry === null ? false : runPlaceActing(entry, snapshot, activity, threadId),
   );
-  const pageSession = useHostSelector(hostClient, () => {
-    const viewer = tabId === null ? null : hostClient.tabViewer(tabId);
-    return viewer?.kind === "page" ? viewer.sessionId : null;
-  });
-  const appKey =
-    tab?.kind === "window" && tab.bundleId
-      ? computerAppIdentityKey({
-          bundleId: tab.bundleId,
-          displayName: tab.appName ?? tab.title,
-          teamId: null,
-        })
-      : null;
+  const viewer = useHostSelector(hostClient, () =>
+    tabId === null ? null : hostClient.tabViewer(tabId),
+  );
   const place = useMemo<RunPlaceView | null>(
     () =>
       entry === null
@@ -64,15 +56,13 @@ export function useRunPlaceView(
             placeKey: entry.data.tabId,
             destination,
             binding,
-            sessionId: runPlacePictureSession(tab?.kind, sessionId, entry.runId, activity),
-            pageSession,
-            machineId: tab?.computer.computerId ?? null,
-            appKey,
+            pageSession: viewer?.kind === "page" ? viewer.sessionId : null,
+            target: tab ? mediaTargetForTab(tab, viewer) : null,
             kind: tab?.kind ?? (entry.data.site === null ? "window" : "page"),
             title: entry.data.title,
             site: entry.data.site,
           },
-    [activity, appKey, binding, destination, entry, pageSession, sessionId, tab],
+    [binding, destination, entry, tab, viewer],
   );
   return { acting, entry, place };
 }

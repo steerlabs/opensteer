@@ -49,7 +49,10 @@ describe("moving mock workspace", () => {
       expect(updates).toHaveBeenCalled();
       const releaseA = client.retainBrowserWatch(sessionId, tabId);
       const releaseB = client.retainBrowserWatch(sessionId, tabId);
-      expect(client.mockBrowserPicture(sessionId, tabId)?.geometry.surfaceId).toBe(tabId);
+      expect(
+        client.mockMediaPicture({ kind: "browser", sessionId, surfaceId: tabId })?.geometry
+          .surfaceId,
+      ).toBe(tabId);
       // A page given a new size draws in new geometry, and its agents' pointers follow it.
       client.sendBrowserCommand(sessionId, {
         type: "viewport.follow",
@@ -58,13 +61,19 @@ describe("moving mock workspace", () => {
         height: 500,
       });
       vi.advanceTimersByTime(250);
-      const resized = client.mockBrowserPicture(sessionId, tabId)!.geometry;
+      const resized = client.mockMediaPicture({
+        kind: "browser",
+        sessionId,
+        surfaceId: tabId,
+      })!.geometry;
       expect(resized.geometryRevision).toBeGreaterThan(1);
       expect(client.placeActivity(browser.key)[0]?.geometryRevision).toBe(resized.geometryRevision);
       releaseA();
-      expect(client.mockBrowserPicture(sessionId, tabId)).not.toBeNull();
+      expect(
+        client.mockMediaPicture({ kind: "browser", sessionId, surfaceId: tabId }),
+      ).not.toBeNull();
       releaseB();
-      expect(client.mockBrowserPicture(sessionId, tabId)).toBeNull();
+      expect(client.mockMediaPicture({ kind: "browser", sessionId, surfaceId: tabId })).toBeNull();
       vi.advanceTimersByTime(8000);
       expect(placeList(client.getSnapshot()).map((place) => place.key)).not.toEqual(
         places.map((place) => place.key),
@@ -84,18 +93,20 @@ describe("moving mock workspace", () => {
       const [one] = placeList(client.getSnapshot()).filter((place) => place.kind === "page");
       const { sessionId, tabId } = await pageSession(client, one!.key);
       const release = client.retainBrowserWatch(sessionId, tabId);
-      const shown = client.mockBrowserPicture(sessionId, tabId);
+      const shown = client.mockMediaPicture({ kind: "browser", sessionId, surfaceId: tabId });
       expect(client.browserWatchState(sessionId, tabId)).toMatchObject({ status: "live" });
       // The world moving on draws nothing new for a page that did not change.
       vi.advanceTimersByTime(1_000);
-      expect(client.mockBrowserPicture(sessionId, tabId)).toBe(shown);
+      expect(client.mockMediaPicture({ kind: "browser", sessionId, surfaceId: tabId })).toBe(shown);
       client.sendBrowserCommand(sessionId, {
         type: "viewport.follow",
         surfaceId: BrowserSurfaceIdSchema.parse(tabId),
         width: 640,
         height: 480,
       });
-      expect(client.mockBrowserPicture(sessionId, tabId)).not.toBe(shown);
+      expect(client.mockMediaPicture({ kind: "browser", sessionId, surfaceId: tabId })).not.toBe(
+        shown,
+      );
       release();
     } finally {
       client.dispose();
@@ -166,7 +177,9 @@ describe("moving mock workspace", () => {
       ]);
       const release = client.retainBrowserWatch(sessionId, tabId);
       script.crop(sessionId, tabId, { width: 480, height: 600 });
-      expect(client.mockBrowserPicture(sessionId, tabId)?.geometry.capture).toMatchObject({
+      expect(
+        client.mockMediaPicture({ kind: "browser", sessionId, surfaceId: tabId })?.geometry.capture,
+      ).toMatchObject({
         width: 480,
         height: 600,
       });
@@ -227,6 +240,50 @@ it("moves a mixed list of page, window, phone and app tabs through the tab comma
     expect(order().at(-1)).toBe(opened.tabId);
     expect((await client.openTab({ kind: "app", appId: app.appId })).tabId).toBe(opened.tabId);
     expect(await client.activateTab(opened.tabId)).toEqual({ kind: "app", appId: app.appId });
+  } finally {
+    client.dispose();
+  }
+});
+
+// Failure mode: the mock draws no picture or still of a window or phone tab, so mock mode cannot
+// show a Run page at a Mac app or phone the way a real Home's media plane does.
+it("draws a window or phone tab by its tab source while it is open, and serves its still", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  try {
+    const tabs = client.getSnapshot().tabs;
+    for (const kind of ["window", "phone"] as const) {
+      const tab = [...tabs.rows.values()].find((row) => row.kind === kind)!;
+      const target = { kind: "display", source: { kind: "tab", tabId: tab.tabId } } as const;
+      const picture = client.mockMediaPicture(target);
+      expect(picture?.geometry).toMatchObject({ rasterWidth: 960, rasterHeight: 600 });
+      expect(client.mockMediaPicture(target)).toBe(picture);
+      expect((await client.readBrowserTabStill(tab.tabId)).still).toMatchObject({
+        width: 960,
+        height: 600,
+      });
+      const changed = vi.fn();
+      const stop = client.subscribeMockMedia(target, changed);
+      // Asleep, the Home has no live source: no picture, and the still stands in.
+      tabs.replaceRows(
+        [...tabs.rows.values()].map((row) =>
+          row.tabId === tab.tabId ? { ...row, state: "asleep" as const } : row,
+        ),
+        true,
+      );
+      expect(changed).toHaveBeenCalled();
+      expect(client.mockMediaPicture(target)).toBeNull();
+      expect((await client.readBrowserTabStill(tab.tabId)).still).not.toBeNull();
+      stop();
+    }
+    // A task's Watch and a Take over keep their display sockets in the mock.
+    expect(
+      client.mockMediaPicture({
+        kind: "display",
+        source: { kind: "task-session", sessionId: "cus_1" },
+      }),
+    ).toBeNull();
+    const app = [...tabs.rows.values()].find((row) => row.kind === "app")!;
+    expect((await client.readBrowserTabStill(app.tabId)).still).toBeNull();
   } finally {
     client.dispose();
   }

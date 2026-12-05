@@ -1,9 +1,4 @@
-import {
-  compareSequence,
-  type Sequence,
-  type TabKind,
-  type PlaceEnteredEventView,
-} from "@opensteer/core";
+import { compareSequence, type Sequence, type PlaceEnteredEventView } from "@opensteer/core";
 import type { HostSnapshot } from "./client.js";
 import type { TabDestination } from "./surfaces.js";
 
@@ -115,39 +110,4 @@ export function runPlaceDestination(
   snapshot: Pick<HostSnapshot, "tabs">,
 ): TabDestination | null {
   return snapshot.tabs.get(entry.data.tabId) ? { kind: "tab", tabId: entry.data.tabId } : null;
-}
-
-/** The Run's own session at a window or phone tab, which a picture of its work reads. */
-export function runPlaceSessionId(
-  entry: { readonly runId: string; readonly data: Pick<PlaceEnteredEventView["data"], "tabId"> },
-  snapshot: Pick<HostSnapshot, "tabs" | "machines">,
-): string | null {
-  const tab = snapshot.tabs.get(entry.data.tabId);
-  if (!tab || (tab.kind !== "window" && tab.kind !== "phone")) return null;
-  const session = snapshot.machines
-    .find((machine) => machine.id === tab.computer.computerId)
-    ?.computerUse?.sessions.find(
-      (session) =>
-        session.runId === entry.runId &&
-        (tab.kind === "phone"
-          ? session.display
-          : session.apps.some((app) => app.bundleId === tab.bundleId)),
-    );
-  return session?.sessionId ?? null;
-}
-
-/**
- * The session whose picture shows a Run's place. A window or phone session
- * shows its app's current window, which is this tab's only while the Host's
- * activity for this exact tab is the Run's latest: that record moves with the
- * Run between windows, so another window's picture never shows under this tab.
- */
-export function runPlacePictureSession(
-  kind: TabKind | undefined,
-  sessionId: string | null,
-  runId: string,
-  activity: readonly { readonly runId: string }[],
-): string | null {
-  if (kind !== "window" && kind !== "phone") return sessionId;
-  return activity.some((record) => record.runId === runId) ? sessionId : null;
 }
