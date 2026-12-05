@@ -4,6 +4,37 @@ Verified against `feat/thin-platform` at `66ded82cb3f11b409488b4e3e83ee007e09a38
 point to that tree. The [target design](plugins-and-custom-ui.md) defines the product. The
 [architecture](architecture.md) governs admission, handoff and cleanup.
 
+## Orchestrator decisions (these override the rest of this plan)
+
+The plan below is verified against the code; these decisions narrow it to the thin target. Where a
+later section disagrees, these win.
+
+1. **No legacy delegation path.** Drop item 6 of "Authority and effect ownership" (version-bound
+   legacy delegations, method allowlists, `consent_source` values for migrated app access). The
+   migration gives every app whose **active** version had Read or Read & work a person-owned plugin
+   connection with grant `everything` and mode **Supervised**: reads keep working, every effect asks
+   the person through the normal mode ask. Versions that were never approved get no connection.
+   There is no second authority mechanism in `resource-access.ts`.
+2. **No callback channel from code on a device.** Only the page bridge acts as the plugin's
+   connection, server-side on the Home. Sandbox code, server parts and attach transports get no
+   Home callback channel, local IPC endpoint or token in this overhaul. Drop that part of item 4.
+3. **One level of delegation.** A plugin's connection has either no parent (published by the
+   person or the person's own agents) or one MCP parent connection. A plugin principal can't
+   publish plugins with connections, create connections, or delegate further. Standing joins at most
+   one parent row in the same statement (no recursion), intersecting the child's stored grant with
+   the parent's live grant and mode using `agentGrantAccess` semantics. No frozen ceilings: the
+   child's stored grant, never wider than the parent's at creation, is its ceiling. Parent
+   Disconnect revokes the child in the same transaction and waits for its cleanup.
+4. **No part keys in grants.** A named plugin grant (`installed{pluginId}`) covers the whole plugin.
+   Migrated local-server grants become named grants of their plugin. Only the covering `device`
+   resource is part-scoped, internally: it reaches the server-part tools of plugins placed on that
+   device, never their sandbox tools or pages. Grant JSON gets no `part` field.
+5. **Schedules.** Removing the engine schedule `approvalMode` tap in favor of mode admission (item 8) belongs to stage 3, and may stay as-is only if moving it would need more than the mode
+   admission the plan already adds. Say so in the stage report if so.
+6. **Scope discipline.** Build nothing this plan or the design doesn't need: no extra settings, no
+   new approval surfaces, no speculative extension points. Adapters that exist only to keep old
+   entry points working between stages are deleted in stage 5.
+
 ## Corrections to the design
 
 | Finding in the current code                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Resolution                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
