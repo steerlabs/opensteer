@@ -198,6 +198,7 @@ import type { AgentPhoneUpdateRelease } from "../agent-phone/update-release.js";
 import { RunToolTokenService } from "../agents/run-tool-tokens.js";
 import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { AgentCallerResolver } from "../mcp/agent-caller.js";
+import { PlacePresence } from "./place-presence.js";
 import { ConnectedAgentActivityTracker } from "../mcp/connected-agent-activity.js";
 import { ProductToolHandlers } from "../mcp/handlers/product.js";
 import { TriggerToolHandlers } from "../mcp/handlers/triggers.js";
@@ -1070,6 +1071,10 @@ export async function createHostRuntime(
     // The service is built from the hub and the hub tells it when a stream is
     // lost, so one of the two is bound after the other exists.
     let computerUse: ComputerUseService | undefined;
+    // Presence each owner was told, told again as a socket attaches; on the clock it expires by.
+    const placePresence = new PlacePresence(
+      () => options.browserActivityClock?.now() ?? Date.now(),
+    );
     let computerViews: ComputerViewService | undefined;
     let nativeTabs: NativeTabTargets | undefined;
     let displayStreams: DisplayStreamHub | undefined;
@@ -1353,28 +1358,29 @@ export async function createHostRuntime(
         record: (runId, deviceId) =>
           store.recordComputerUseStop({ runId, deviceId: DeviceIdSchema.parse(deviceId) }),
       },
+      // Told by tab id once the tab row exists: no read per call.
       onPlaceActivity: (input) => {
-        if (!input.ended) personalTelemetry?.emitFeature("computer_use");
-        void (async () => {
-          const deviceId = DeviceIdSchema.parse(input.place.machineId);
-          let query = database
-            .selectFrom("personalTabs")
-            .select(["id", "title"])
-            .where("ownerId", "=", input.ownerId)
-            .where("computerId", "=", deviceId)
-            .where("closedAt", "is", null);
-          if (input.place.kind === "phone") query = query.where("kind", "=", "phone");
-          else if (input.windowId) query = query.where("windowId", "=", input.windowId);
-          else return;
-          const row = await query.executeTakeFirst();
-          if (!row) return;
-          browser.noteTabActivity({ ...input, tabId: row.id, title: row.title });
-          if (!input.ended)
-            browser.beginRunTabPlace(
-              input.runId,
-              input.generation,
-            )({ tabId: row.id, title: row.title, site: null });
-        })().catch((error) => reportComputerUseSweepError(error));
+        browser.noteTabActivity(input);
+        if (input.ended) return;
+        personalTelemetry?.emitFeature("computer_use");
+        browser.beginRunTabPlace(
+          input.runId,
+          input.generation,
+        )({ tabId: input.tabId, title: input.title, site: null });
+      },
+      // Read once as a session's target moves to a window (or phone screen) it has no tab for.
+      findPlaceTab: async ({ ownerId, deviceId, windowId }) => {
+        let query = database
+          .selectFrom("personalTabs")
+          .select(["id as tabId", "title"])
+          .where("ownerId", "=", ownerId)
+          .where("computerId", "=", DeviceIdSchema.parse(deviceId))
+          .where("closedAt", "is", null);
+        query =
+          windowId === null
+            ? query.where("kind", "=", "phone")
+            : query.where("windowId", "=", windowId);
+        return (await query.executeTakeFirst()) ?? null;
       },
       resolveActor: (runId, ownerId) =>
         store.resolvePlaceActor({ agentBindingId: `run:${runId}`, ownerId }),
@@ -1507,7 +1513,10 @@ export async function createHostRuntime(
           personalTelemetry?.emitFeature("browser");
           return store.recordRunTabPlace(input);
         },
-        notice: (owner, notice) => realtime.sendToUsers([owner], notice),
+        notice: (owner, notice) => {
+          placePresence.note(owner, notice);
+          realtime.sendToUsers([owner], notice);
+        },
       },
       onSessionsChanged: (_sessionIds, options) =>
         announceResources(
@@ -1938,7 +1947,10 @@ export async function createHostRuntime(
       deniedRows: deniedTabRows,
       onError: (error) => reportBrowserUsageError(error),
       // A closed tab is no longer where any connected agent works (late: the sessions come later).
-      closed: (ownerId, tabId) => agentSessionsLate?.liveWork.forgetTab(ownerId, tabId),
+      closed: (ownerId, tabId) => {
+        agentSessionsLate?.liveWork.forgetTab(ownerId, tabId);
+        placePresence.forgetTab(ownerId, tabId);
+      },
     });
     // A connection gaining authority settles Requests targeting the hosting
     // computer and resumes their agents. The reaction is bound once the platform
@@ -2342,11 +2354,20 @@ export async function createHostRuntime(
       computerUse,
       nativeTabs,
       tabs,
-      onTabUsed: (claims, tabId, title) =>
+      onTabUsed: (claims, tabId, title, target) => {
         browser.beginRunTabPlace(
           claims.runId,
           claims.bindingGeneration,
-        )({ tabId, title, site: null }),
+        )({ tabId, title, site: null });
+        computerUse?.placeTabBound({
+          runId: claims.runId,
+          bindingGeneration: claims.bindingGeneration,
+          deviceId: target.deviceId,
+          windowId: target.windowId,
+          tabId,
+          title,
+        });
+      },
       nativeTabTarget: async (owner, id) => {
         const row = await tabStore.get(owner, id);
         if (!row || (row.kind !== "window" && row.kind !== "phone"))
@@ -4309,6 +4330,7 @@ export async function createHostRuntime(
         connectionEffects: { stopLineage: driveConnectionCleanups },
         agentOperations: agentSessions,
         connectedAgentActivity,
+        placePresence,
         passkeys: config.passkeys === true,
         ...(notificationPreviews ? { notificationPreviews } : {}),
         attachments,
