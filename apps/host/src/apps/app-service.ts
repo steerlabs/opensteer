@@ -2176,14 +2176,15 @@ export class AppService {
         code: "conflict",
         message: "The app changed before its server could start. Check app_list before retrying.",
       });
-    await this.#admit(actor, lifetime, command ? { command } : { runnerId });
+    const placement = command && actor.kind !== "person" ? { command } : { runnerId };
+    await this.#admit(actor, lifetime, placement);
     const { connection } = computer;
     if (
       !(await this.#options.apps.beginServerLaunch(
         spec.appId,
         spec.generation,
         spec.snapshotDigest,
-        this.#authorize(actor, lifetime, "read-write", command ? { command } : { runnerId }),
+        this.#authorize(actor, lifetime, "read-write", placement),
       ))
     )
       throw new OpensteerError({
@@ -2242,7 +2243,17 @@ export class AppService {
     try {
       await this.#options.apps.fenceUnconfirmedServerLaunches(computerId);
       const deleting = await this.#options.apps.deleting(computerId);
-      const apps = await this.#options.apps.runtimeSet(computerId);
+      const candidates = await this.#options.apps.runtimeSet(computerId);
+      const admitted = new Set<UserId>();
+      for (const ownerUserId of new Set(candidates.map((app) => app.ownerId))) {
+        const placement = await admitServerPlacement(
+          this.#options.apps.database,
+          { actor: "person", ownerUserId, agentConnection: null, mode: "full-access" },
+          computerId,
+        );
+        if (placement.answer === "now") admitted.add(ownerUserId);
+      }
+      const apps = candidates.filter((app) => admitted.has(app.ownerId));
       const specs = await Promise.all(apps.map((app) => this.#spec(app)));
       const result = await this.#options.tunnels.sync(
         computerId,
