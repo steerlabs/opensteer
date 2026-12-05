@@ -1,20 +1,32 @@
 import {
-  DisplayAckSchema,
-  displayMaxEnvelopeBytes,
-  displaySourceKey,
-  macDisplayMaxWindows,
-  decodeDisplayMediaFrame,
-  displayFirstFrameTimeoutMs,
+  MediaCodec,
+  MediaFrameFlags,
+  MediaPosterMime,
+  MediaRecordType,
+  decodeMediaRecord,
+  encodeControlRecord,
+  encodeFrameRecord,
+  encodePosterRecord,
+  type MediaControlRecord,
+} from "@opensteer/media";
+import {
+  decodeMacVideoAttachmentRecord,
   displayInputPatienceMs,
+  displayMaxMaxLongSide,
+  displayMinMaxLongSide,
+  displaySourceKey,
   macOwnerInputViewerReplyMs,
+  type DisplayInputRefusal,
   type DisplayInputResult,
+  type DisplayProducerSource,
+  type DisplayStreamId,
   type HostIntegrationsOperation,
   type IntegrationsModuleEvent,
-  type DisplayStreamId,
-  type DisplaySource,
-  type DisplayInputRefusal,
+  type RunnerAuxiliaryFrameFence,
+  type MacDisplayWarmSchema,
+  type MacWindowVideoStateSchema,
 } from "@opensteer/protocol";
-import { runnerWebSocketTransport, type RunnerTransportPolicy } from "@opensteer/runner-client";
+import type { z } from "zod";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
 import { WebSocket } from "ws";
 import type { ComputerUseHandler } from "./computer-use-handler.js";
@@ -28,12 +40,10 @@ type VideoOperation = Extract<
       | "host.integrations.mac-owner.input-reset"
       | "host.integrations.mac-owner.input"
       | "host.integrations.display.resolve"
-      | "host.integrations.display.start"
-      | "host.integrations.display.demand"
-      | "host.integrations.display.refresh"
-      | "host.integrations.display.stop"
-      | "host.integrations.display.input-reset"
-      | "host.integrations.display.input";
+      | "host.integrations.media.start"
+      | "host.integrations.media.demand"
+      | "host.integrations.media.refresh"
+      | "host.integrations.media.stop";
   }
 >;
 type VideoEvent = Extract<
@@ -42,25 +52,78 @@ type VideoEvent = Extract<
     type:
       | "runner.integrations.mac-owner.event"
       | "runner.integrations.display.resolved"
-      | "runner.integrations.display.state"
       | "runner.integrations.display.source-ended"
-      | "runner.integrations.display.source-changed";
+      | "runner.integrations.display.source-changed"
+      | "runner.integrations.media.stopped";
   }
 >;
 export type MacVideoEvent = VideoEvent extends infer Event
   ? Event extends VideoEvent
-    ? Omit<Event, keyof import("@opensteer/protocol").RunnerAuxiliaryFrameFence>
+    ? Omit<Event, keyof RunnerAuxiliaryFrameFence>
     : never
   : never;
+type MediaStart = Extract<VideoOperation, { type: "host.integrations.media.start" }>;
+
+/** The integrations module's own media uplink, as the relay uses it (`MediaUplink`). */
+export interface MacVideoUplink {
+  readonly connected: boolean;
+  sendRecord(record: Uint8Array): boolean;
+  registerLocalStream(stream: number, onHostControl: (record: Uint8Array) => void): () => void;
+  onDisconnected(listener: () => void): () => void;
+}
+
+/** The helper calls the relay makes, on this Mac's computer use. */
+export type MacVideoHelper = Pick<
+  ComputerUseHandler,
+  | "videoRequest"
+  | "openVideoAttachment"
+  | "onVideoEvent"
+  | "onReadinessChanged"
+  | "onGrantsChanged"
+  | "revalidateReadiness"
+>;
+
+/** One helper frame whose ordered credit is still owed back to the helper. */
+interface Credit {
+  readonly epoch: number;
+  readonly sequence: number;
+  acked: boolean;
+}
+interface Demand {
+  /** The Home's last demand revision; an older one is stale. */
+  homeRevision: number;
+  /** The relay's own helper demand revision: Home demands and RATE share it. */
+  revision: number;
+  sources: DisplayProducerSource[];
+  warm: z.infer<typeof MacDisplayWarmSchema> | undefined;
+  maxLongSide: number;
+  maxBitrate: number | null;
+  dirty: boolean;
+  inFlight: boolean;
+}
 interface Entry {
   readonly id: DisplayStreamId;
+  /** The Home's media handle for this capture on the integrations uplink. */
+  readonly handle: number;
   readonly deadline: number;
-  readonly displayProfile: boolean;
-  sources: readonly DisplaySource[];
-  data: WebSocket | null;
+  /** Who may give owner input: the demanded sources and any warm ones. */
+  sources: readonly DisplayProducerSource[];
   media: WebSocket | null;
+  started: boolean;
   closed: boolean;
   terminal: boolean;
+  /** Records go on the uplink connection this capture started on, and on no later one. */
+  published: boolean;
+  unregister: () => void;
+  /** The helper generation now published (media epoch), 0 before the first. */
+  generation: number;
+  /** The frame size the published CONFIG states for `generation`. */
+  config: { readonly width: number; readonly height: number } | null;
+  /** The latest forwarded key of `generation`; null withholds deltas until the next key. */
+  keySequence: number | null;
+  refreshOwed: boolean;
+  credits: Credit[];
+  readonly demand: Demand;
   endLogged?: boolean;
   /** This stream's owner input, relayed to the helper one batch at a time in arrival order. */
   readonly input: OrderedInputLane<OwnerInput>;
@@ -81,29 +144,57 @@ const ownerInputLane = {
   maxReleaseBytes: 64 * 1_024,
   maxAgeMs: displayInputPatienceMs - macOwnerInputViewerReplyMs,
 } as const;
+/** The helper bounds its own settled stop to 3 s; this end waits a little longer. */
+const stopRequestMs = 5_000;
+/** An unconfirmed stop is asked again this often, a bounded number of times. */
+const stopRetryBaseMs = 250;
+const stopRetryMaxMs = 2_000;
+const stopAttempts = 8;
+const helperRequestMs = 5_000;
+/** Remembers this many stopped captures so each is reported stopped exactly once. */
+const stoppedMemory = 256;
+const mediaMinBitrate = 150_000;
+const mediaMaxBitrate = 20_000_000;
 
-/** Binary media never enters the integrations or Desktop JSON request queues. */
+/**
+ * Publishes this Mac's window captures on the integrations module's media uplink. The helper's
+ * attachment records become media-wire records under the Home's handle; binary media never
+ * enters the integrations or Desktop JSON request queues.
+ */
 export class MacWindowVideoRelay {
-  readonly #computerUse: ComputerUseHandler;
-  readonly #transport: RunnerTransportPolicy;
+  readonly #computerUse: MacVideoHelper;
+  readonly #uplink: MacVideoUplink;
   readonly #emit: (event: MacVideoEvent) => Promise<void>;
   readonly #streams = new Map<DisplayStreamId, Entry>();
+  /** Stops waiting for the helper to settle, joined by a repeated stop. */
+  readonly #stopping = new Map<DisplayStreamId, Promise<void>>();
+  readonly #stopped = new Set<DisplayStreamId>();
   readonly #detach: () => void;
   readonly #detachReadiness: () => void;
   readonly #detachGrants: () => void;
-  #demandAccepted: Promise<void> = Promise.resolve();
+  readonly #detachUplink: () => void;
+  /** Stops and demands the helper has not answered: a start waits for them to free its slot. */
+  #settled: Promise<void>;
   #closed = false;
   readonly #log: (event: string, fields: Readonly<Record<string, string>>) => void;
   constructor(
-    computerUse: ComputerUseHandler,
-    transport: RunnerTransportPolicy,
+    computerUse: MacVideoHelper,
+    uplink: MacVideoUplink,
     emit: (event: MacVideoEvent) => Promise<void>,
-    log: (event: string, fields: Readonly<Record<string, string>>) => void = () => undefined,
+    options: {
+      readonly log?: (event: string, fields: Readonly<Record<string, string>>) => void;
+      /** The previous relay's teardown on this helper, which a first start waits for. */
+      readonly settled?: Promise<void>;
+    } = {},
   ) {
     this.#computerUse = computerUse;
-    this.#log = log;
-    this.#transport = transport;
+    this.#uplink = uplink;
+    this.#log = options.log ?? (() => undefined);
+    this.#settled = options.settled ?? Promise.resolve();
     this.#emit = emit;
+    this.#detachUplink = uplink.onDisconnected(() => {
+      for (const entry of this.#streams.values()) this.#unpublish(entry);
+    });
     this.#detachReadiness = computerUse.onReadinessChanged((reason) =>
       this.#invalidateOwners(reason),
     );
@@ -126,178 +217,168 @@ export class MacWindowVideoRelay {
         )
           return;
         void this.#emit({ type: "runner.integrations.mac-owner.event", ...event.params }).catch(
-          () => this.#close(entry, "event-send-failed"),
+          () => this.#stop(entry, "event-send-failed"),
         );
       } else if (event.event === "display.state") {
-        if (event.params.state === "failed" || event.params.state === "stopped") {
-          this.#ended(entry, event.params.reason ?? event.params.state);
-          entry.terminal = true;
-        }
-        void this.#emit({
-          type: "runner.integrations.display.state",
-          display: "main",
-          rotation: 0,
-          ...event.params,
-        }).catch(() => this.#close(entry, "event-send-failed"));
+        this.#state(entry, event.params);
       } else if (event.event === "display.source-ended") {
         void this.#emit({
           type: "runner.integrations.display.source-ended",
           display: "main",
           ...event.params,
-        }).catch(() => this.#close(entry, "event-send-failed"));
+        }).catch(() => this.#stop(entry, "event-send-failed"));
       } else {
         void this.#emit({
           type: "runner.integrations.display.source-changed",
           streamId: event.params.streamId,
           source: event.params.source,
-        }).catch(() => this.#close(entry, "event-send-failed"));
+        }).catch(() => this.#stop(entry, "event-send-failed"));
       }
     });
   }
 
   handle(message: VideoOperation): void {
     if (this.#closed) return;
-    if (message.type === "host.integrations.display.resolve") {
-      void this.#computerUse
-        .videoRequest(
-          "display.resolve",
-          {
-            source: message.source,
-            ...(message.ownerInputVersion === 2 ? { ownerInputVersion: 2 } : {}),
-          },
-          Date.now() + message.timeoutMs,
-        )
-        .then(
-          (result) =>
-            this.#emit({
-              type: "runner.integrations.display.resolved",
-              requestId: message.requestId,
-              target: result.target,
-            }),
-          () =>
-            this.#emit({
-              type: "runner.integrations.display.resolved",
-              requestId: message.requestId,
-              target: null,
-              reason: "target-unavailable",
-            }),
-        )
-        .catch(() => undefined);
-      return;
-    }
-    if (message.type === "host.integrations.display.start") {
-      if (
-        !message.target ||
-        message.timeoutMs === undefined ||
-        this.#streams.has(message.streamId) ||
-        this.#streams.size >= macDisplayMaxWindows
-      )
+    switch (message.type) {
+      case "host.integrations.display.resolve":
+        this.#resolve(message);
         return;
-      const entry: Entry = {
-        id: message.streamId,
-        displayProfile: message.displayProfile === 1,
-        deadline: Date.now() + message.timeoutMs,
-        sources: message.sources,
-        data: null,
-        media: null,
-        closed: false,
-        terminal: false,
-        input: this.#ownerInputLane(message.streamId),
-      };
-      this.#streams.set(entry.id, entry);
-      const released = this.#demandAccepted;
-      void released
-        .then(() => this.#start(entry, message))
-        .catch((error: unknown) =>
-          this.#fail(
-            entry,
-            Date.now() >= entry.deadline
-              ? "capture-timeout"
-              : error instanceof ComputerUseBridgeError && error.code === "busy"
-                ? "capacity"
-                : "capture-failed",
-          ),
-        );
-      return;
-    }
-    if (
-      message.type === "host.integrations.mac-owner.input-reset" ||
-      message.type === "host.integrations.mac-owner.input"
-    ) {
-      const entry = this.#streams.get(message.streamId);
-      if (!entry || entry.closed || entry.terminal) return;
-      if (
-        !entry.sources.some(
-          (source) => displaySourceKey(source) === displaySourceKey(message.source),
-        )
-      )
+      case "host.integrations.media.start":
+        this.#begin(message);
         return;
-      if (message.type === "host.integrations.mac-owner.input-reset")
-        entry.input.reset(displaySourceKey(message.source));
-      else if (
-        !entry.input.input({
-          source: displaySourceKey(message.source),
-          bytes: inputBytes(message.events),
-          value: {
-            ...message,
-            inputDeadline:
-              performance.now() +
-              (message.timeoutMs ?? displayInputPatienceMs - macOwnerInputViewerReplyMs),
-          },
-          release: releaseOnly(message.events),
-        })
-      ) {
-        entry.input.reset(displaySourceKey(message.source));
-        this.#answerOwnerInput(entry, message, "unavailable");
+      case "host.integrations.media.stop": {
+        const entry = this.#streams.get(message.streamId);
+        if (entry) this.#stop(entry);
+        else this.#settle(message.streamId);
+        return;
       }
-      return;
+      case "host.integrations.mac-owner.input-reset":
+      case "host.integrations.mac-owner.input":
+        this.#ownerInput(message);
+        return;
     }
-    if (
-      message.type === "host.integrations.display.input-reset" ||
-      message.type === "host.integrations.display.input"
-    )
-      return;
     const entry = this.#streams.get(message.streamId);
-    if (!entry || entry.closed) return;
-    if (message.type === "host.integrations.display.stop") {
-      this.#close(entry, "host-stop");
+    if (!entry || entry.closed || entry.terminal) return;
+    if (message.type === "host.integrations.media.refresh") {
+      this.#refresh(entry);
       return;
     }
-    if (message.type === "host.integrations.display.demand")
-      entry.sources = [...message.sources, ...(message.warm?.sources ?? [])];
-    const work =
-      message.type === "host.integrations.display.demand"
-        ? this.#computerUse.videoRequest(
-            "display.demand",
-            {
-              streamId: entry.id,
-              revision: message.revision,
-              ...(entry.displayProfile &&
-              this.#computerUse.videoProfile() === 1 &&
-              message.maxBitrate !== undefined
-                ? { maxBitrate: message.maxBitrate }
-                : {}),
-              sources: message.sources,
-              ...(message.warm ? { warm: message.warm } : {}),
-              ...(message.maxLongSide ? { maxLongSide: message.maxLongSide } : {}),
-            },
-            Date.now() + 5_000,
-          )
-        : this.#computerUse.videoRequest(
-            "display.refresh",
-            { streamId: entry.id },
-            Date.now() + displayFirstFrameTimeoutMs,
-          );
-    if (message.type === "host.integrations.display.demand")
-      this.#demandAccepted = Promise.allSettled([this.#demandAccepted, work]).then(() => undefined);
-    void work.catch(() => this.#fail(entry, "capture-failed"));
+    const demand = entry.demand;
+    if (message.revision <= demand.homeRevision) return;
+    demand.homeRevision = message.revision;
+    demand.sources = message.sources;
+    demand.warm = message.warm;
+    if (message.maxLongSide !== undefined) demand.maxLongSide = message.maxLongSide;
+    if (message.maxBitrate !== undefined) demand.maxBitrate = message.maxBitrate;
+    entry.sources = [...message.sources, ...(message.warm?.sources ?? [])];
+    this.#demand(entry);
   }
 
-  async #start(
-    entry: Entry,
-    message: Extract<VideoOperation, { type: "host.integrations.display.start" }>,
-  ): Promise<void> {
-    if (!message.target || entry.closed || entry.terminal) return;
+  #resolve(message: Extract<VideoOperation, { type: "host.integrations.display.resolve" }>): void {
+    const expected =
+      message.expectedWindowId !== undefined && message.source.kind === "task-session";
+    void this.#computerUse
+      .videoRequest(
+        "display.resolve",
+        {
+          source: message.source,
+          ...(message.ownerInputVersion === 2 ? { ownerInputVersion: 2 } : {}),
+          ...(message.expectedWindowId !== undefined
+            ? { expectedWindowId: message.expectedWindowId }
+            : {}),
+        },
+        Date.now() + message.timeoutMs,
+      )
+      .then(
+        (result) =>
+          this.#emit({
+            type: "runner.integrations.display.resolved",
+            requestId: message.requestId,
+            target: result.target,
+            windowId: result.windowId,
+          }),
+        (error: unknown) =>
+          this.#emit({
+            type: "runner.integrations.display.resolved",
+            requestId: message.requestId,
+            target: null,
+            // The helper refuses a session whose current window is another one as stale.
+            reason:
+              expected &&
+              error instanceof ComputerUseBridgeError &&
+              error.code === "stale-observation"
+                ? "window-not-current"
+                : "target-unavailable",
+          }),
+      )
+      .catch(() => undefined);
+  }
+
+  #begin(message: MediaStart): void {
+    if (
+      this.#streams.has(message.streamId) ||
+      this.#stopping.has(message.streamId) ||
+      this.#stopped.has(message.streamId)
+    )
+      return;
+    // A capture publishes on the connection it started on; with none it has nothing to hold.
+    if (!this.#uplink.connected) {
+      this.#reportStopped(message.streamId);
+      return;
+    }
+    const entry: Entry = {
+      id: message.streamId,
+      handle: message.stream,
+      deadline: Date.now() + message.timeoutMs,
+      sources: message.sources,
+      media: null,
+      started: false,
+      closed: false,
+      terminal: false,
+      published: true,
+      unregister: () => undefined,
+      generation: 0,
+      config: null,
+      keySequence: null,
+      refreshOwed: false,
+      credits: [],
+      demand: {
+        homeRevision: 0,
+        revision: 0,
+        sources: message.sources,
+        warm: undefined,
+        maxLongSide: message.maxLongSide,
+        maxBitrate: message.maxBitrate,
+        dirty: false,
+        inFlight: false,
+      },
+      input: this.#ownerInputLane(message.streamId),
+    };
+    this.#streams.set(entry.id, entry);
+    entry.unregister = this.#uplink.registerLocalStream(entry.handle, (record) =>
+      this.#hostRecord(entry, record),
+    );
+    this.#publish(entry, {
+      type: MediaRecordType.OPEN,
+      stream: entry.handle,
+      body: { codec: MediaCodec.H264_ANNEX_B },
+    });
+    void this.#settled
+      .then(() => this.#start(entry, message))
+      .catch((error: unknown) =>
+        this.#fail(
+          entry,
+          Date.now() >= entry.deadline
+            ? "capture-timeout"
+            : error instanceof ComputerUseBridgeError && error.code === "busy"
+              ? "capacity"
+              : "capture-failed",
+        ),
+      );
+  }
+
+  async #start(entry: Entry, message: MediaStart): Promise<void> {
+    if (entry.closed || entry.terminal) return;
     if (Date.now() >= entry.deadline) {
       this.#fail(entry, "capture-timeout");
       return;
@@ -308,73 +389,13 @@ export class MacWindowVideoRelay {
         streamId: entry.id,
         target: message.target,
         sources: message.sources,
-        maxLongSide: Math.min(1920, message.maxLongSide),
-        maxFps: Math.min(
-          entry.displayProfile && this.#computerUse.videoProfile() === 1 ? 60 : 30,
-          message.maxFps,
-        ),
-        ...(entry.displayProfile &&
-        this.#computerUse.videoProfile() === 1 &&
-        message.maxBitrate !== undefined
-          ? { maxBitrate: message.maxBitrate }
-          : {}),
+        maxLongSide: message.maxLongSide,
+        maxFps: message.maxFps,
+        maxBitrate: message.maxBitrate,
       },
       entry.deadline,
     );
-    if (entry.closed || entry.terminal || Date.now() >= entry.deadline) {
-      void this.#computerUse
-        .videoRequest("display.stop", { streamId: entry.id }, Date.now() + 5_000)
-        .catch(() => undefined);
-      if (!entry.closed && !entry.terminal) this.#fail(entry, "capture-timeout");
-      return;
-    }
-    const transport = await runnerWebSocketTransport(
-      this.#transport,
-      "/internal/v1/computer-use/display",
-    );
-    if (entry.closed || entry.terminal) return;
-    if (Date.now() >= entry.deadline) {
-      this.#fail(entry, "capture-timeout");
-      return;
-    }
-    const data = new WebSocket(transport.url, {
-      headers: { authorization: `Bearer ${message.dataTicket}` },
-      ...(transport.ca ? { ca: transport.ca } : {}),
-      rejectUnauthorized: true,
-      perMessageDeflate: false,
-      followRedirects: false,
-      maxPayload: 16 * 1_024,
-    });
-    entry.data = data;
-    data.on("error", () => this.#close(entry, "data-socket-error"));
-    data.on("close", () => this.#close(entry, "data-socket-close"));
-    data.on("message", (raw, binary) => {
-      try {
-        if (binary) throw Error("JSON display credit required");
-        const ack = DisplayAckSchema.parse(JSON.parse(rawDataBuffer(raw).toString("utf8")));
-        if (entry.media?.readyState === WebSocket.OPEN) entry.media.send(JSON.stringify(ack));
-      } catch {
-        this.#fail(entry, "capture-failed");
-      }
-    });
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(Error("Data attachment timed out")),
-        Math.max(1, entry.deadline - Date.now()),
-      );
-      data.once("open", () => {
-        clearTimeout(timer);
-        resolve();
-      });
-      data.once("error", (error) => {
-        clearTimeout(timer);
-        reject(error);
-      });
-      data.once("close", () => {
-        clearTimeout(timer);
-        reject(Error("Data attachment ended"));
-      });
-    });
+    // A stop sent meanwhile reaches the helper after this start, on the same connection.
     if (entry.closed || entry.terminal) return;
     if (Date.now() >= entry.deadline) {
       this.#fail(entry, "capture-timeout");
@@ -382,13 +403,14 @@ export class MacWindowVideoRelay {
     }
     const media = this.#computerUse.openVideoAttachment(started.attachmentToken);
     entry.media = media;
+    entry.started = true;
     const mediaEnded = (reason: string) => {
       this.#ended(entry, reason);
       if (entry.terminal || entry.closed) return;
       // The native final state and media close use separate sockets. A control
       // round trip observes any earlier native state before classifying this close.
       void this.#computerUse
-        .videoRequest("display.refresh", { streamId: entry.id }, Date.now() + 5_000)
+        .videoRequest("display.refresh", { streamId: entry.id }, Date.now() + helperRequestMs)
         .catch(() => undefined)
         .then(() => {
           this.#fail(entry, Date.now() >= entry.deadline ? "capture-timeout" : "capture-failed");
@@ -397,29 +419,260 @@ export class MacWindowVideoRelay {
     media.on("error", () => mediaEnded("media-socket-error"));
     media.on("close", () => mediaEnded("media-socket-close"));
     media.on("message", (raw, binary) => {
-      try {
-        if (!binary) throw Error("Binary window media required");
-        const bytes = rawDataBuffer(raw);
-        const frame = decodeDisplayMediaFrame(bytes);
-        if (frame.header.streamId !== entry.id || entry.closed || entry.terminal) return;
-        if (
-          data.readyState !== WebSocket.OPEN ||
-          data.bufferedAmount + bytes.byteLength > displayMaxEnvelopeBytes
-        ) {
-          this.#ended(
-            entry,
-            data.readyState !== WebSocket.OPEN ? "data-socket-not-open" : "buffer-limit",
-          );
-          this.#fail(entry, "capture-failed");
-          return;
-        }
-        data.send(bytes, { binary: true }, (error) => {
-          if (error) this.#close(entry, "data-send-error");
-        });
-      } catch {
+      if (!binary) {
         this.#fail(entry, "capture-failed");
+        return;
       }
+      this.#attachmentRecord(entry, rawDataBuffer(raw));
     });
+    if (entry.demand.dirty) this.#demand(entry);
+  }
+
+  /** One helper attachment record: a frame or the quiet poster of a generation. */
+  #attachmentRecord(entry: Entry, bytes: Uint8Array): void {
+    if (entry.closed || entry.terminal) return;
+    let record: ReturnType<typeof decodeMacVideoAttachmentRecord>;
+    try {
+      record = decodeMacVideoAttachmentRecord(bytes);
+    } catch {
+      this.#fail(entry, "capture-failed");
+      return;
+    }
+    if (record.header.streamId !== entry.id) return;
+    // Unpublished, the helper's credit is withheld: it idles until the Home stops it.
+    if (!entry.published) return;
+    if (record.kind === "poster") {
+      const { generation, width, height } = record.header;
+      if (generation !== entry.generation || entry.config === null) return;
+      this.#publishBytes(entry, () =>
+        encodePosterRecord(
+          { mime: MediaPosterMime.JPEG, stream: entry.handle, epoch: generation, width, height },
+          record.payload,
+        ),
+      );
+      return;
+    }
+    const header = record.header;
+    const credit: Credit = { epoch: header.generation, sequence: header.sequence, acked: false };
+    entry.credits.push(credit);
+    if (header.generation < entry.generation) {
+      this.#release(entry, credit);
+      return;
+    }
+    if (header.generation > entry.generation) {
+      entry.generation = header.generation;
+      entry.config = null;
+      entry.keySequence = null;
+    }
+    if (!header.key && entry.keySequence === null) {
+      this.#release(entry, credit);
+      this.#owesKey(entry);
+      return;
+    }
+    if (
+      header.key &&
+      (entry.config?.width !== header.width || entry.config.height !== header.height)
+    ) {
+      // One CONFIG states each generation's picture before its first key.
+      if (
+        !this.#publish(entry, {
+          type: MediaRecordType.CONFIG,
+          stream: entry.handle,
+          body: {
+            epoch: header.generation,
+            codec: MediaCodec.H264_ANNEX_B,
+            viewportWidth: header.width,
+            viewportHeight: header.height,
+            captureWidth: header.width,
+            captureHeight: header.height,
+            deviceScaleFactor: 1,
+            geometryRevision: header.generation,
+            displayWindow: true,
+          },
+        })
+      ) {
+        this.#release(entry, credit);
+        this.#owesKey(entry);
+        return;
+      }
+      entry.config = { width: header.width, height: header.height };
+    }
+    const keySequence = header.key ? header.sequence : entry.keySequence!;
+    const sent = this.#publishBytes(entry, () =>
+      encodeFrameRecord(
+        {
+          flags: header.key ? MediaFrameFlags.KEY : MediaFrameFlags.NONE,
+          codec: MediaCodec.H264_ANNEX_B,
+          stream: entry.handle,
+          epoch: header.generation,
+          sequence: header.sequence,
+          keySequence,
+          ptsMicros: header.ptsUs,
+          width: header.width,
+          height: header.height,
+        },
+        record.payload,
+      ),
+    );
+    if (!sent) {
+      // Never handed to the Home: release its credit here and start again from a key.
+      this.#release(entry, credit);
+      this.#owesKey(entry);
+      return;
+    }
+    if (header.key) {
+      entry.keySequence = keySequence;
+      entry.refreshOwed = false;
+    }
+  }
+
+  /** A record the Home sent for this capture's handle on the uplink. */
+  #hostRecord(entry: Entry, raw: Uint8Array): void {
+    if (!entry.published || entry.closed) return;
+    let record: ReturnType<typeof decodeMediaRecord>;
+    try {
+      record = decodeMediaRecord(raw);
+    } catch {
+      return;
+    }
+    switch (record.type) {
+      case MediaRecordType.ACK: {
+        const credit = entry.credits.find(
+          (each) => !each.acked && each.epoch === record.epoch && each.sequence === record.sequence,
+        );
+        if (credit) this.#release(entry, credit);
+        return;
+      }
+      case MediaRecordType.KEYREQ:
+        if (!entry.terminal) this.#refresh(entry);
+        return;
+      case MediaRecordType.RATE: {
+        if (entry.terminal) return;
+        const demand = entry.demand;
+        const maxLongSide =
+          record.maxLongSide > 0
+            ? Math.min(displayMaxMaxLongSide, Math.max(displayMinMaxLongSide, record.maxLongSide))
+            : demand.maxLongSide;
+        const maxBitrate =
+          record.maxBitrateBps <= 0
+            ? demand.maxBitrate
+            : record.maxBitrateBps >= mediaMaxBitrate
+              ? null
+              : Math.max(mediaMinBitrate, record.maxBitrateBps);
+        if (maxLongSide === demand.maxLongSide && maxBitrate === demand.maxBitrate) return;
+        demand.maxLongSide = maxLongSide;
+        demand.maxBitrate = maxBitrate;
+        this.#demand(entry);
+        return;
+      }
+      case MediaRecordType.CLOSE:
+        // The Home no longer holds this handle; the capture stays until it is stopped.
+        this.#unpublish(entry);
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** Pays the helper's ordered credit for every frame up to the first one still owed. */
+  #release(entry: Entry, credit: Credit): void {
+    credit.acked = true;
+    while (entry.credits[0]?.acked) {
+      const { sequence } = entry.credits.shift()!;
+      if (entry.media?.readyState === WebSocket.OPEN)
+        entry.media.send(JSON.stringify({ type: "display.ack", sequence }));
+    }
+  }
+
+  #owesKey(entry: Entry): void {
+    entry.keySequence = null;
+    if (entry.refreshOwed) return;
+    entry.refreshOwed = true;
+    this.#refresh(entry);
+  }
+
+  #refresh(entry: Entry): void {
+    if (!entry.started) return;
+    void this.#computerUse
+      .videoRequest("display.refresh", { streamId: entry.id }, Date.now() + helperRequestMs)
+      .catch(() => this.#fail(entry, "capture-failed"));
+  }
+
+  /** Sends the latest coalesced demand: one helper demand at a time, each a new revision. */
+  #demand(entry: Entry): void {
+    const demand = entry.demand;
+    demand.dirty = true;
+    if (!entry.started || demand.inFlight || entry.closed || entry.terminal) return;
+    demand.inFlight = true;
+    const pump = async () => {
+      while (demand.dirty && !entry.closed && !entry.terminal) {
+        demand.dirty = false;
+        demand.revision += 1;
+        const work = this.#computerUse.videoRequest(
+          "display.demand",
+          {
+            streamId: entry.id,
+            revision: demand.revision,
+            sources: demand.sources,
+            ...(demand.warm ? { warm: demand.warm } : {}),
+            maxLongSide: demand.maxLongSide,
+            maxBitrate: demand.maxBitrate,
+          },
+          Date.now() + helperRequestMs,
+        );
+        this.#after(work);
+        await work;
+      }
+    };
+    void pump()
+      .catch(() => this.#fail(entry, "capture-failed"))
+      .finally(() => {
+        demand.inFlight = false;
+      });
+  }
+
+  #state(entry: Entry, params: z.infer<typeof MacWindowVideoStateSchema>): void {
+    if (entry.terminal) return;
+    const epoch = params.generation;
+    switch (params.state) {
+      case "starting":
+      case "live":
+        this.#publish(entry, {
+          type: MediaRecordType.STATE,
+          stream: entry.handle,
+          body: { state: params.state, epoch },
+        });
+        return;
+      case "protected":
+      case "screen-off":
+        this.#publish(entry, {
+          type: MediaRecordType.STATE,
+          stream: entry.handle,
+          body: {
+            state: "protected",
+            epoch,
+            reason: params.reason ?? (params.state === "screen-off" ? "screen-off" : "paused"),
+          },
+        });
+        return;
+      case "warming":
+        // Warm with no viewers: nothing for the Home to show.
+        return;
+      case "failed":
+        this.#fail(entry, params.reason ?? "capture-failed", epoch);
+        return;
+      case "stopped":
+        // The capture ended for good (window closed, session ended): the stream ends with it.
+        this.#ended(entry, params.reason ?? "stopped");
+        entry.terminal = true;
+        this.#publish(entry, {
+          type: MediaRecordType.CLOSE,
+          stream: entry.handle,
+          body: { reason: params.reason ?? "capture-stopped" },
+        });
+        this.#stop(entry);
+        return;
+    }
   }
 
   #invalidateOwners(reason: string): void {
@@ -432,32 +685,83 @@ export class MacWindowVideoRelay {
           streamId: entry.id,
           source,
         }).catch(() => undefined);
-      this.#close(entry, reason);
+      this.#stop(entry, reason);
     }
   }
 
-  #fail(entry: Entry, reason: "capacity" | "capture-failed" | "capture-timeout"): void {
+  /**
+   * The capture cannot give pictures: viewers are told why while the Home decides what next,
+   * and the helper is stopped so its slot settles.
+   */
+  #fail(entry: Entry, reason: string, epoch = entry.generation): void {
     if (entry.closed || entry.terminal) return;
     this.#ended(entry, reason);
     entry.terminal = true;
-    // Keep the Host socket until its terminal-state handler sends stop. Closing
-    // it here would race the state into the transport-loss reconnect path.
-    void this.#emit({
-      type: "runner.integrations.display.state",
-      display: "main",
-      streamId: entry.id,
-      state: "failed",
-      reason,
-      generation: Number.MAX_SAFE_INTEGER,
-      width: 0,
-      height: 0,
-      rotation: 0,
-    }).catch(() => this.#close(entry));
-    entry.media?.terminate();
-    void this.#computerUse
-      .videoRequest("display.stop", { streamId: entry.id }, Date.now() + 5_000)
-      .catch(() => undefined);
+    this.#publish(entry, {
+      type: MediaRecordType.STATE,
+      stream: entry.handle,
+      body: { state: "failed", epoch, reason },
+    });
+    this.#stop(entry);
   }
+
+  /** Encodes and sends one control record for `entry`; false when it was not handed on. */
+  #publish(entry: Entry, record: MediaControlRecord): boolean {
+    return this.#publishBytes(entry, () => encodeControlRecord(record));
+  }
+
+  #publishBytes(entry: Entry, encode: () => Uint8Array): boolean {
+    if (!entry.published) return false;
+    let bytes: Uint8Array;
+    try {
+      bytes = encode();
+    } catch {
+      this.#fail(entry, "capture-failed");
+      return false;
+    }
+    return this.#uplink.sendRecord(bytes);
+  }
+
+  /** Nothing more for this capture reaches the Home; credit owed through the Home is dropped. */
+  #unpublish(entry: Entry): void {
+    if (!entry.published) return;
+    entry.published = false;
+    entry.unregister();
+    entry.credits = [];
+  }
+
+  #ownerInput(
+    message: Extract<
+      VideoOperation,
+      { type: "host.integrations.mac-owner.input" | "host.integrations.mac-owner.input-reset" }
+    >,
+  ): void {
+    const entry = this.#streams.get(message.streamId);
+    if (!entry || entry.closed || entry.terminal) return;
+    if (
+      !entry.sources.some((source) => displaySourceKey(source) === displaySourceKey(message.source))
+    )
+      return;
+    if (message.type === "host.integrations.mac-owner.input-reset")
+      entry.input.reset(displaySourceKey(message.source));
+    else if (
+      !entry.input.input({
+        source: displaySourceKey(message.source),
+        bytes: inputBytes(message.events),
+        value: {
+          ...message,
+          inputDeadline:
+            performance.now() +
+            (message.timeoutMs ?? displayInputPatienceMs - macOwnerInputViewerReplyMs),
+        },
+        release: releaseOnly(message.events),
+      })
+    ) {
+      entry.input.reset(displaySourceKey(message.source));
+      this.#answerOwnerInput(entry, message, "unavailable");
+    }
+  }
+
   #ownerInputLane(streamId: DisplayStreamId): OrderedInputLane<OwnerInput> {
     const entry = () => this.#streams.get(streamId);
     return new OrderedInputLane<OwnerInput>({
@@ -518,13 +822,13 @@ export class MacWindowVideoRelay {
           message: result,
         }).catch(() => {
           const current = entry();
-          if (current) this.#close(current, "owner-input-failed");
+          if (current) this.#stop(current, "owner-input-failed");
         });
       },
       reset: async (source) => {
         const current = entry();
         const held = current?.sources.find(
-          (each): each is Extract<DisplaySource, { kind: "owner-view" }> =>
+          (each): each is Extract<DisplayProducerSource, { kind: "owner-view" }> =>
             each.kind === "owner-view" && displaySourceKey(each) === source,
         );
         if (!current || !held) return;
@@ -532,9 +836,9 @@ export class MacWindowVideoRelay {
           .videoRequest(
             "display.input-reset",
             { streamId: current.id, source: held },
-            Date.now() + 5_000,
+            Date.now() + helperRequestMs,
           )
-          .catch(() => this.#close(current, "owner-input-reset-failed"));
+          .catch(() => this.#stop(current, "owner-input-reset-failed"));
       },
       notSent: (message, expired) => {
         const current = entry();
@@ -556,7 +860,7 @@ export class MacWindowVideoRelay {
         outcome: "refused",
         reason,
       },
-    }).catch(() => this.#close(entry, "owner-input-failed"));
+    }).catch(() => this.#stop(entry, "owner-input-failed"));
   }
   #ended(entry: Entry, reason: string): void {
     entry.input.end();
@@ -568,26 +872,91 @@ export class MacWindowVideoRelay {
       /* Diagnostics cannot interrupt relay teardown. */
     }
   }
-  #close(entry: Entry, reason = "owner-gone"): void {
+
+  /**
+   * Ends a capture: nothing more is published for it, the helper is stopped, and the Home is
+   * told `stopped` once the helper settled. `closeReason` ends a capture the Home did not stop,
+   * so its stream ends for viewers too.
+   */
+  #stop(entry: Entry, closeReason?: string): void {
     if (entry.closed) return;
-    this.#ended(entry, reason);
+    this.#ended(entry, closeReason ?? "host-stop");
     entry.closed = true;
     this.#streams.delete(entry.id);
+    if (closeReason !== undefined && !entry.terminal)
+      this.#publish(entry, {
+        type: MediaRecordType.CLOSE,
+        stream: entry.handle,
+        body: { reason: closeReason },
+      });
+    entry.terminal = true;
+    this.#unpublish(entry);
     entry.media?.terminate();
-    entry.data?.terminate();
-    const released = this.#computerUse
-      .videoRequest("display.stop", { streamId: entry.id }, Date.now() + 5_000)
-      .catch(() => undefined);
-    this.#demandAccepted = Promise.allSettled([this.#demandAccepted, released]).then(
-      () => undefined,
-    );
+    this.#settle(entry.id);
   }
-  close(): void {
-    this.#closed = true;
-    this.#detach();
-    this.#detachReadiness();
-    this.#detachGrants();
-    for (const entry of this.#streams.values()) this.#close(entry);
+
+  /** Stops the helper's capture `streamId` and says `stopped` once, after it settled. */
+  #settle(streamId: DisplayStreamId): void {
+    if (this.#stopping.has(streamId) || this.#stopped.has(streamId)) return;
+    const settled = this.#settled
+      .then(() => this.#stopHelper(streamId))
+      .then((confirmed) => {
+        if (confirmed) this.#reportStopped(streamId);
+      })
+      .finally(() => {
+        this.#stopping.delete(streamId);
+      });
+    this.#stopping.set(streamId, settled);
+    this.#after(settled);
+  }
+
+  /**
+   * The helper answers a stop once the capture's resources settled, and also when the capture is
+   * already gone. An unconfirmed stop is asked again, a bounded number of times.
+   */
+  async #stopHelper(streamId: DisplayStreamId): Promise<boolean> {
+    for (let attempt = 0; attempt < stopAttempts; attempt += 1) {
+      try {
+        await this.#computerUse.videoRequest(
+          "display.stop",
+          { streamId },
+          Date.now() + stopRequestMs,
+        );
+        return true;
+      } catch (error) {
+        if (!(error instanceof ComputerUseBridgeError) || error.code !== "outcome-unknown")
+          return false;
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.min(stopRetryMaxMs, stopRetryBaseMs * 2 ** attempt)).unref(),
+        );
+      }
+    }
+    return false;
+  }
+
+  #reportStopped(streamId: DisplayStreamId): void {
+    if (this.#stopped.has(streamId)) return;
+    this.#stopped.add(streamId);
+    if (this.#stopped.size > stoppedMemory)
+      this.#stopped.delete(this.#stopped.values().next().value!);
+    void this.#emit({ type: "runner.integrations.media.stopped", streamId }).catch(() => undefined);
+  }
+
+  #after(work: Promise<unknown>): void {
+    this.#settled = Promise.allSettled([this.#settled, work]).then(() => undefined);
+  }
+
+  /** Ends every capture; resolves once the helper answered every stop. */
+  close(): Promise<void> {
+    if (!this.#closed) {
+      this.#closed = true;
+      this.#detach();
+      this.#detachReadiness();
+      this.#detachGrants();
+      this.#detachUplink();
+      for (const entry of this.#streams.values()) this.#stop(entry);
+    }
+    return this.#settled;
   }
 }
 
