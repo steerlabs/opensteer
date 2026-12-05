@@ -43,7 +43,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
@@ -522,6 +522,50 @@ async function shoot(page, name, selector = null) {
   else await page.screenshot({ path: file, animations: "disabled" });
   shots.push(file);
 }
+
+const extensionTimeoutMs =
+  Number.isInteger(Number(process.env.OPENSTEER_EXTENSION_TIMEOUT_MS)) &&
+  Number(process.env.OPENSTEER_EXTENSION_TIMEOUT_MS) > 0
+    ? Number(process.env.OPENSTEER_EXTENSION_TIMEOUT_MS)
+    : 300_000;
+
+async function appendReproSummary(reason) {
+  const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+  if (!summaryPath) return;
+  const lastCheck = checks.at(-1) ?? "(before first check)";
+  await appendFile(
+    summaryPath,
+    [
+      "### Failed browser extension integration journey",
+      "",
+      `- Reason: ${reason}`,
+      `- Last completed check (${checks.length} passed): ${lastCheck}`,
+      "",
+      "Reproduce locally:",
+      "```sh",
+      "pnpm --filter @opensteer/browser-extension build && pnpm --filter @opensteer/browser-extension test:integration",
+      "```",
+      "",
+    ].join("\n"),
+  ).catch(() => undefined);
+}
+
+const scriptTimer = setTimeout(() => {
+  const lastCheck = checks.at(-1) ?? "(before first check)";
+  const message = `Browser extension integration journey exceeded its ${Math.round(extensionTimeoutMs / 1000)} s bound after ${checks.length} checks (last: ${lastCheck}).`;
+  console.error(message);
+  void appendReproSummary(message)
+    .then(async () => {
+      for (const client of sockets.clients) client.terminate();
+      await context?.close().catch(() => undefined);
+      sockets.close();
+      loopbackServer.close();
+      remoteServer.close();
+      await rm(profile, { recursive: true, force: true }).catch(() => undefined);
+    })
+    .finally(() => process.exit(1));
+}, extensionTimeoutMs);
+scriptTimer.unref();
 
 try {
   context = await chromium.launchPersistentContext(profile, {
@@ -1459,7 +1503,11 @@ try {
     )}\n`,
   );
   console.log(`Chrome extension journey passed (${checks.length} checks). Report: ${reportPath}`);
+} catch (error) {
+  await appendReproSummary(error instanceof Error ? error.message : String(error));
+  throw error;
 } finally {
+  clearTimeout(scriptTimer);
   for (const client of sockets.clients) client.terminate();
   if (context) await context.close();
   sockets.close();

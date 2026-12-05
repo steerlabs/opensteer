@@ -16,5 +16,6 @@ export default defineConfig({
     fileParallelism: false,
     pool: "forks",
     restoreMocks: true,
+    teardownTimeout: 30_000,
   },
 });

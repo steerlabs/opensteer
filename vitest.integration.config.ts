@@ -54,6 +54,7 @@ export default defineConfig({
     // same budget as the tests they set up.
     hookTimeout: 30_000,
     restoreMocks: true,
+    teardownTimeout: 30_000,
     testTimeout: 30_000,
   },
 });

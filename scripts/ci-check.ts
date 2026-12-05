@@ -1,9 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, matchesGlob } from "node:path";
-import { parse } from "yaml";
 import { darwinTask } from "../.github/scripts/ci-changes.mjs";
-import { timedOutLanes, validateResults } from "../.github/scripts/ci-check.mjs";
+import { parseCiWorkflow, timedOutLanes, validateResults } from "../.github/scripts/ci-check.mjs";
 import { checkInventories } from "../.github/scripts/ci-inventories.mjs";
 import { notReleaseGating } from "../.github/scripts/ci-release-gate.mjs";
 import { verifyReuse } from "../.github/scripts/ci-reuse.mjs";
@@ -12,8 +11,8 @@ import {
   realBrowserTests,
   windowsTestInclude,
 } from "../.github/scripts/ci-test-files.mjs";
-import { webJourneys } from "../apps/web/scripts/journeys.js";
-import { mergeLockGraphs, writeLockGraph } from "./ci-lock-merge.js";
+import { webJourneys } from "../apps/web/scripts/journeys-data.mjs";
+import { mergeLockGraphs, writeLockGraph } from "./ci-lock-merge.mjs";
 const directory = process.argv[2]!;
 // Each artifact downloads into its own folder, and each file is read only from the job that
 // owns it: test code writes into its own lane's evidence, so a merged folder would let it
@@ -49,7 +48,7 @@ if (plan.reused) {
 /** Lanes this run attempt cut at their time limit; an unreadable API only loses the detail. */
 async function timeouts() {
   try {
-    const workflow = parse(readFileSync(".github/workflows/ci.yml", "utf8")) as {
+    const workflow = parseCiWorkflow(readFileSync(".github/workflows/ci.yml", "utf8")) as {
       jobs: Record<string, { "timeout-minutes"?: unknown }>;
     };
     const limits: Record<string, number> = {};
@@ -88,7 +87,7 @@ for (const lane of ["tests", "integration"] as const) {
 }
 // The browser lane's shards ran every real-browser file and every listed web journey.
 if (verifies("browser-journeys")) {
-  const workflow = parse(readFileSync(".github/workflows/ci.yml", "utf8")) as {
+  const workflow = parseCiWorkflow(readFileSync(".github/workflows/ci.yml", "utf8")) as {
     jobs: Record<string, { strategy: { matrix: { shard: number[] } } }>;
   };
   const count = workflow.jobs["browser-journeys"]!.strategy.matrix.shard.length;
