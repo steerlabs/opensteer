@@ -63,11 +63,9 @@ import {
   readPersonalRuntimeRelease,
 } from "../src/releases/personal-runtime-release.js";
 import { personalRuntimeLayout } from "./personal-runtime-layout.js";
-import {
-  pluginEngineBuildPlugin,
-  pluginEngineExternals,
-} from "../../../scripts/plugin-engine/node-build.js";
+import { pluginEngineExternals } from "../../../scripts/plugin-engine/node-build.js";
 import { stagePluginEngineRuntime } from "../../../scripts/plugin-engine/stage-runtime.js";
+import { hostBundlePlugins } from "../../host/build-plugins.js";
 import { hostProcessEntries } from "../../host/src/process-entries.js";
 import { postgresReleaseVersion } from "./postgres-release-version.js";
 
@@ -627,7 +625,7 @@ export async function bundleNodeService(
       config: false,
       entry: { [service]: entry, ...workers },
       external: [...unbundledOptionalDependencies, ...unbundled],
-      esbuildPlugins: service === "host" ? [pluginEngineBuildPlugin] : [],
+      esbuildPlugins: service === "host" ? [...hostBundlePlugins] : [],
       format: ["esm"],
       noExternal: [
         unbundled.length ? new RegExp(`^(?!(?:${unbundled.join("|")})(?:$|/)).*`, "u") : /.*/u,

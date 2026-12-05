@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, writeFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
 import { z } from "zod";
 import { expect, it } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -11,7 +12,12 @@ import {
   stageWorkerdWindowsLibraries,
 } from "../apps/desktop/scripts/build-personal-runtime.js";
 import type { ComputerReplResult } from "../apps/host/src/computer-use/computer-repl/computer-repl-service.js";
-import { hostProcessEntries } from "../apps/host/src/process-entries.js";
+import {
+  FromWorkerSchema,
+  type FromWorker,
+  type ToWorker,
+} from "../apps/host/src/computer-use/computer-repl/messages.js";
+import { hostProcessEntries, hostWorkerUrl } from "../apps/host/src/process-entries.js";
 
 it("omits debugger maps while retaining runnable script code and runtime metadata within the manifest budget", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "runtime-script-"));
@@ -41,12 +47,43 @@ it("omits debugger maps while retaining runnable script code and runtime metadat
   }
 });
 
-it("starts the Host's computer worker from the desktop runtime bundle", async () => {
+/** Runs `code` in a browser context of the bundled Host's REPL worker beside `script`. */
+async function browserWorkerOutput(
+  script: string,
+  code: string,
+): Promise<{ readonly error: unknown; readonly text: string }> {
+  const worker = new Worker(hostWorkerUrl("computer-repl-worker", pathToFileURL(script).href), {
+    workerData: "browser",
+  });
+  try {
+    const text: string[] = [];
+    const done = await new Promise<Extract<FromWorker, { type: "done" }>>((resolve, reject) => {
+      worker.once("error", reject);
+      worker.on("message", (input: unknown) => {
+        const message = FromWorkerSchema.parse(input);
+        if (message.type === "text") text.push(message.text);
+        if (message.type === "done") resolve(message);
+      });
+      worker.postMessage({
+        type: "execute",
+        context: "context_bundle",
+        callId: "call_bundle",
+        code,
+      } satisfies ToWorker);
+    });
+    return { error: done.error, text: text.join("") };
+  } finally {
+    await worker.terminate();
+  }
+}
+
+it("runs the Host's computer and browser workers from the desktop runtime bundle with no checkout beside it", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "runtime-host-"));
   const hostDirectory = path.join(import.meta.dirname, "../apps/host");
   try {
     // A stand-in for the Host's main module: the real service, bundled the way
-    // the runtime bundles the Host, so it locates its worker from host.mjs.
+    // the runtime bundles the Host, so it locates its worker from host.mjs. The
+    // worker must carry, not read from the checkout, whatever it loads.
     const main = path.join(root, "main.ts");
     const service = path.join(
       hostDirectory,
@@ -64,7 +101,8 @@ export async function run(code) {
   }
 }`,
     );
-    const script = path.join(root, "services", "host.mjs");
+    const services = path.join(root, "services");
+    const script = path.join(services, "host.mjs");
     await bundleNodeService(
       script,
       "host",
@@ -76,6 +114,12 @@ export async function run(code) {
         ]),
       ),
     );
+    // The packaged app has no checkout: nothing may resolve through the source tree.
+    expect(path.relative(import.meta.dirname, services).startsWith("..")).toBe(true);
+    // A browser context loads the Browser Harness guest modules when it starts.
+    const browser = withTimeout(browserWorkerOutput(script, "print(typeof openPage)"), 2_000, {
+      timeoutError: () => new Error("The bundled Host's browser call never finished"),
+    });
     const bundled = z
       .object({ run: z.function() })
       .parse(await import(pathToFileURL(script).href)) as {
@@ -86,6 +130,7 @@ export async function run(code) {
     });
     expect(result.content).toEqual([{ type: "text", text: "42" }]);
     expect(result.isError).toBeFalsy();
+    expect(await browser).toEqual({ error: undefined, text: "function" });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
