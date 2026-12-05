@@ -4,11 +4,7 @@ import {
   appFrameScheme,
 } from "@opensteer/shared/appFrame";
 import type { DesktopHostTransport } from "../connections/host-transport.js";
-import {
-  desktopAppOrigin,
-  desktopHomeUiOrigin,
-  type DesktopProtocolRegistrar,
-} from "./app-protocol.js";
+import { desktopAppOrigin, type DesktopProtocolRegistrar } from "./app-protocol.js";
 
 export function isPublishedAppUrl(value: string): boolean {
   try {
@@ -43,6 +39,8 @@ function appPath(url: URL): string | null {
 
 export function createPublishedAppProtocolHandler(
   transport: Pick<DesktopHostTransport, "streamApp">,
+  /** The Home's own UI origin the window may show now, which may frame the Home's apps too. */
+  homeUiOrigin: () => string | null = () => null,
 ) {
   return async (request: Request): Promise<Response> => {
     let path: string | null = null;
@@ -80,9 +78,10 @@ export function createPublishedAppProtocolHandler(
       for (const [name, value] of Object.entries(appFrameHeaders()))
         if (name !== "content-type") responseHeaders.set(name, value);
       // Here the Mac app frames it, and only the Mac app may (M3): its window UI's origins, no other.
+      const ancestors = [desktopAppOrigin, homeUiOrigin()].filter(Boolean).join(" ");
       responseHeaders.set(
         "content-security-policy",
-        `${appFrameContentSecurityPolicy}; frame-ancestors ${desktopAppOrigin} ${desktopHomeUiOrigin}`,
+        `${appFrameContentSecurityPolicy}; frame-ancestors ${ancestors}`,
       );
       responseHeaders.delete("x-frame-options");
       const location = responseHeaders.get("location");
@@ -101,7 +100,8 @@ export function createPublishedAppProtocolHandler(
 export function installPublishedAppProtocol(
   protocol: DesktopProtocolRegistrar,
   transport: Pick<DesktopHostTransport, "streamApp">,
+  homeUiOrigin?: () => string | null,
 ): () => void {
-  protocol.handle(appFrameScheme, createPublishedAppProtocolHandler(transport));
+  protocol.handle(appFrameScheme, createPublishedAppProtocolHandler(transport, homeUiOrigin));
   return () => protocol.unhandle(appFrameScheme);
 }

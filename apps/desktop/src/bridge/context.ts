@@ -29,6 +29,7 @@ import type { LocalRunnerService } from "../supervisor/local-runner-service.js";
 import type { ComputerUsePermissions } from "@opensteer/protocol";
 import type { ComputerUseRunnerTargetResult } from "../supervisor/local-runner-authority.js";
 
+import { desktopHomeUiDeploymentId } from "@opensteer/protocol/desktop";
 import { DesktopSystemUiRequiredError } from "./desktop-bridge-tiers.js";
 
 export interface BridgeEnvelope {
@@ -80,6 +81,13 @@ export interface DesktopBridgeOptions {
   readonly relaunchApp?: () => void;
   /** Shows Opensteer's own UI in the window at `path`, in place of the Home's own UI. */
   readonly openStandardUi?: (path: string | undefined) => void | Promise<void>;
+  /** The Home's own UI the window shows; without it no Home's own UI is admitted. */
+  readonly homeUi?: {
+    /** Whether the Home's own UI at `origin` is the one the window may show now. */
+    readonly admits: (origin: string) => boolean;
+    /** A document of the Home's own UI at `origin` started, as the stock app's boot does. */
+    readonly booted: (origin: string) => void;
+  };
   readonly log?: (
     event: string,
     fields: Readonly<Record<string, string | number | boolean>>,
@@ -296,34 +304,44 @@ export function assertAuthorizedRenderer(
   } catch {
     throw new Error("Desktop bridge sender URL is invalid.");
   }
+  const homeUi = desktopHomeUiDeploymentId(`app://${senderUrl.hostname}`) !== null;
   if (
     senderUrl.protocol !== "app:" ||
-    (senderUrl.hostname !== "opensteer" && senderUrl.hostname !== "home-ui") ||
+    (senderUrl.hostname !== "opensteer" && !homeUi) ||
     senderUrl.port ||
     senderUrl.username ||
     senderUrl.password
   ) {
     throw new Error("Desktop bridge sender is not the bundled Opensteer application.");
   }
-  // The Home's own UI holds the Home's authority and no more.
-  if (senderUrl.hostname === "home-ui" && !context.homeTierCalls.has(event))
-    throw new DesktopSystemUiRequiredError();
+  if (!homeUi) return;
+  // A Home's own UI holds that Home's authority and no more, and only while it is the
+  // UI the window shows: a document left over from another Home or build holds none.
+  if (!context.options.homeUi?.admits(`app://${senderUrl.hostname}`))
+    throw new Error("Desktop bridge sender is not the Home's UI this window shows.");
+  if (!context.homeTierCalls.has(event)) throw new DesktopSystemUiRequiredError();
 }
 
-/** The call came from a frame of the Home's own UI (`app://home-ui`). */
-export function senderIsHomeUi(event: Pick<IpcMainInvokeEvent, "senderFrame">): boolean {
+/** The Home's own UI origin the call came from, or null when it came from elsewhere. */
+export function homeUiOriginOf(event: Pick<IpcMainInvokeEvent, "senderFrame">): string | null {
   try {
     const url = new URL(event.senderFrame?.url ?? "");
-    return url.protocol === "app:" && url.hostname === "home-ui";
+    const origin = `${url.protocol}//${url.host}`;
+    return desktopHomeUiDeploymentId(origin) !== null ? origin : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
+/**
+ * Pushes `sender` receives while the document that asked is the one it shows:
+ * a main-frame document that replaces it (Opensteer's own UI giving way to a
+ * Home's own UI, or a reload) asks again for what it wants.
+ */
 export function trackRenderer(senders: Set<WebContents>, sender: WebContents): void {
   if (senders.has(sender)) return;
   senders.add(sender);
-  sender.once("destroyed", () => senders.delete(sender));
+  bindToDocument(sender, () => senders.delete(sender));
 }
 
 export function trackLocalExecutionRenderer(
@@ -333,5 +351,21 @@ export function trackLocalExecutionRenderer(
 ): void {
   const tracked = senders.has(sender);
   senders.set(sender, deploymentId);
-  if (!tracked) sender.once("destroyed", () => senders.delete(sender));
+  if (!tracked) bindToDocument(sender, () => senders.delete(sender));
+}
+
+/** Calls `forget` once, when `sender`'s main-frame document is replaced or it goes away. */
+export function bindToDocument(
+  sender: Pick<WebContents, "once" | "removeListener">,
+  forget: () => void,
+): void {
+  const end = () => {
+    sender.removeListener("did-navigate", end);
+    sender.removeListener("destroyed", end);
+    forget();
+  };
+  // Not did-start-loading: Electron fires that for every route change and iframe; did-navigate
+  // is a committed main-frame document, never a blocked or same-document navigation.
+  sender.once("did-navigate", end);
+  sender.once("destroyed", end);
 }

@@ -11,6 +11,7 @@ import {
 import { desktopBridgeChannels } from "../desktop-bridge-channels.js";
 import {
   assertAuthorizedRenderer,
+  bindToDocument,
   type DesktopBridgeContext,
   type DesktopBridgeHandler,
 } from "../context.js";
@@ -102,7 +103,8 @@ export const handleCloseHostWebSocket =
 function trackHostSender(context: DesktopBridgeContext, sender: WebContents): void {
   if (context.trackedHostSenders.has(sender.id)) return;
   context.trackedHostSenders.add(sender.id);
-  sender.once("destroyed", () => {
+  // A document's sockets end with it: the next document opens its own.
+  bindToDocument(sender, () => {
     context.trackedHostSenders.delete(sender.id);
     context.options.hostTransport.closeSocketsForOwner(sender.id);
   });

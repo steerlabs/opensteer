@@ -2,6 +2,7 @@ import type { DeploymentId } from "@opensteer/core";
 import {
   desktopAppEntryUrl,
   desktopAppOrigin,
+  desktopHomeUiDeploymentId,
   desktopHomeUiOrigin,
   type DesktopHomeUiFiles,
 } from "../app/app-protocol.js";
@@ -27,7 +28,7 @@ export interface HomeUiWindow {
 }
 
 export interface DesktopHomeUiState {
-  /** The attached Home has a build of its own this computer can show. */
+  /** The attached Home has a build of its own this computer can show, or the window shows one. */
   readonly available: boolean;
   /** The window shows Opensteer's own UI although the Home has its own. */
   readonly standard: boolean;
@@ -35,13 +36,27 @@ export interface DesktopHomeUiState {
 
 type Log = (event: string, fields: Readonly<Record<string, string | number | boolean>>) => void;
 
+/** What the window shows when Opensteer's own UI cannot load: nothing, and no Home's code. */
+const emptyPage = "about:blank";
+
+/** The page is a Home's own UI (`app://home-ui-<Home>`). */
+export function isHomeUiUrl(url: string): boolean {
+  return desktopHomeUiDeploymentId(originOf(url)) !== null;
+}
+
 /**
  * Which UI the main window shows for the attached Home: the Home's own build
- * (`app://home-ui`), when it has an active compatible web build that is fully
- * on this computer and the person has not chosen Opensteer's own UI; otherwise
- * Opensteer's own (`app://opensteer`). A build changes what the window shows
- * only at a safe moment — attaching, the window gaining focus, or the person
- * asking — never while they type. Anything that fails leaves Opensteer's own UI.
+ * (`app://home-ui-<Home>`, an origin per Home), when it has an active
+ * compatible web build that is fully on this computer and the person has not
+ * chosen Opensteer's own UI; otherwise Opensteer's own (`app://opensteer`).
+ *
+ * A Home's own UI holds authority only while it is the build served for the
+ * attached Home: the moment it stops being that, its origin reaches no Host,
+ * bridge or file, and the window is replaced. What a check finds changes the
+ * window only at a safe moment — a new attachment, the window gaining focus or
+ * opening, or the person asking — never while they type. A build that does not
+ * load, or does not start within `bootTimeoutMs`, is not shown again this
+ * session, and anything that fails leaves Opensteer's own UI.
  */
 export class DesktopHomeUi {
   readonly #cache: Pick<HomeUiBuildCache, "load" | "store">;
@@ -50,6 +65,7 @@ export class DesktopHomeUi {
   readonly #log: Log;
   readonly #now: () => number;
   readonly #checkIntervalMs: number;
+  readonly #bootTimeoutMs: number;
   readonly #listeners = new Set<(state: DesktopHomeUiState) => void>();
   /** Builds that failed on this computer this session; never shown again until relaunch. */
   readonly #failed = new Set<UiBuildId>();
@@ -58,8 +74,14 @@ export class DesktopHomeUi {
   #attached: DeploymentId | null = null;
   /** The attached Home's build to show, once found and fully cached. */
   #ready: HomeUiCachedBuild | null = null;
-  /** The build `app://home-ui` serves now: changes only when the window is switched. */
-  #served: HomeUiCachedBuild | null = null;
+  /** The build a Home's own UI origin serves now, and whose Home: changes only when the window does. */
+  #served: { readonly home: DeploymentId; readonly build: HomeUiCachedBuild } | null = null;
+  /** A served build's document that has not started yet. */
+  #booting: {
+    readonly origin: string;
+    readonly build: HomeUiCachedBuild;
+    readonly timer: ReturnType<typeof setTimeout>;
+  } | null = null;
   /** Opensteer's own UI was opened for a system screen; holds until the next attachment. */
   #standardForNow = false;
   /** The person chose Opensteer's own UI for the attached Home (View → Standard Opensteer). */
@@ -76,6 +98,7 @@ export class DesktopHomeUi {
     readonly log?: Log;
     readonly now?: () => number;
     readonly checkIntervalMs?: number;
+    readonly bootTimeoutMs?: number;
   }) {
     this.#cache = options.cache;
     this.#preferencesFile = options.preferences;
@@ -83,17 +106,35 @@ export class DesktopHomeUi {
     this.#log = options.log ?? (() => undefined);
     this.#now = options.now ?? Date.now;
     this.#checkIntervalMs = options.checkIntervalMs ?? 60_000;
+    this.#bootTimeoutMs = options.bootTimeoutMs ?? 15_000;
     this.#preferences = options.preferences.read();
   }
 
-  /** What the app protocol serves at `app://home-ui`, or null to send the page to the stock UI. */
-  files(): DesktopHomeUiFiles | null {
-    return this.#served;
+  /** What `deploymentId`'s own UI origin serves now, or null: its pages then open in the stock UI. */
+  files(deploymentId: DeploymentId): DesktopHomeUiFiles | null {
+    return this.#served?.home === deploymentId ? this.#served.build : null;
+  }
+
+  /** The Home's own UI origin that holds its Home's authority now, or null for none. */
+  servedOrigin(): string | null {
+    return this.#served ? desktopHomeUiOrigin(this.#served.home) : null;
+  }
+
+  /** Whether a Home's own UI at `origin` holds that Home's authority now. */
+  admits(origin: string): boolean {
+    return origin === this.servedOrigin();
+  }
+
+  /** A document of a Home's own UI started: it read the window's place, as the stock app does. */
+  booted(origin: string): void {
+    if (this.#booting?.origin !== origin) return;
+    clearTimeout(this.#booting.timer);
+    this.#booting = null;
   }
 
   state(): DesktopHomeUiState {
     return {
-      available: this.#ready !== null,
+      available: this.#ready !== null || this.#served !== null,
       standard: this.#ready !== null && !this.#wantsHomeUi(),
     };
   }
@@ -116,37 +157,40 @@ export class DesktopHomeUi {
   async entryUrl(): Promise<string> {
     await this.#restoring;
     const build = this.#desired();
-    this.#served = build;
-    return build ? `${desktopHomeUiOrigin}/` : desktopAppEntryUrl;
+    this.#serve(build);
+    if (!build || !this.#served) return desktopAppEntryUrl;
+    const origin = desktopHomeUiOrigin(this.#served.home);
+    this.#awaitBoot(origin, build);
+    return `${origin}/`;
   }
 
   /** A new main window could not open the Home's UI: that build is not used again. */
   entryFailed(url: string, error: unknown): string {
-    if (originOf(url) === desktopHomeUiOrigin) this.#fail(this.#served, error);
-    this.#served = null;
+    if (isHomeUiUrl(url)) this.#fail(this.#served?.build ?? null, error);
+    this.#serve(null);
     return desktopAppEntryUrl;
   }
 
-  /** The window is attached to `deploymentId` (null: to none). A safe moment to switch. */
+  /**
+   * The window is attached to `deploymentId` (null: to none). Another Home's UI loses its
+   * authority now and the window shows what this computer has for the new one; what the
+   * check then finds waits for the next safe moment.
+   */
   async attach(deploymentId: DeploymentId | null): Promise<void> {
     if (this.#disposed) return;
-    const changed = deploymentId !== this.#attached;
-    if (changed) {
+    if (deploymentId !== this.#attached) {
       this.#checking?.controller.abort();
       this.#checking = null;
       this.#attached = deploymentId;
       this.#standardForNow = false;
       this.#ready = null;
+      if (this.#served && this.#served.home !== deploymentId) this.#serve(null);
       this.#restoring = deploymentId ? this.#restore(deploymentId) : Promise.resolve();
       await this.#restoring;
       this.#emit();
-    }
-    if (deploymentId === null) {
       await this.#apply("attach");
-      return;
     }
-    await this.#check();
-    await this.#apply("attach");
+    if (deploymentId !== null) await this.#check();
   }
 
   /**
@@ -161,7 +205,7 @@ export class DesktopHomeUi {
     await Promise.all([applied, checked]);
   }
 
-  /** The person asked: look now and show what is current. */
+  /** The person asked (View → Reload Opensteer): look now and load what is current. */
   async reload(): Promise<void> {
     await this.#check();
     await this.#apply("reload", true);
@@ -192,16 +236,18 @@ export class DesktopHomeUi {
   /** Opensteer's own UI at `path`, for something the Home's UI may not do. */
   async openStandard(pathname: string | undefined): Promise<void> {
     this.#standardForNow = true;
+    this.#serve(null);
     this.#emit();
     const window = this.#window;
     if (!window) return;
-    this.#served = null;
     await this.#load(window, `${desktopAppOrigin}${pathname ?? pathOf(window.url())}`);
   }
 
   dispose(): void {
     this.#disposed = true;
     this.#checking?.controller.abort();
+    if (this.#booting) clearTimeout(this.#booting.timer);
+    this.#booting = null;
     this.#listeners.clear();
   }
 
@@ -211,6 +257,16 @@ export class DesktopHomeUi {
 
   #desired(): HomeUiCachedBuild | null {
     return this.#ready && this.#wantsHomeUi() ? this.#ready : null;
+  }
+
+  /** What a Home's own UI origin serves from now on: `build` of the attached Home, or nothing. */
+  #serve(build: HomeUiCachedBuild | null): void {
+    const home = this.#attached;
+    this.#served = build && home ? { home, build } : null;
+    if (this.#booting && this.#booting.build !== this.#served?.build) {
+      clearTimeout(this.#booting.timer);
+      this.#booting = null;
+    }
   }
 
   async #restore(deploymentId: DeploymentId): Promise<void> {
@@ -262,7 +318,7 @@ export class DesktopHomeUi {
                 (file, fileSignal) => source.file(build.buildId, file, fileSignal),
                 {
                   signal,
-                  pinned: [this.#served?.buildId, this.#ready?.buildId].filter(
+                  pinned: [this.#served?.build.buildId, this.#ready?.buildId].filter(
                     (id): id is UiBuildId => id !== undefined,
                   ),
                 },
@@ -313,34 +369,68 @@ export class DesktopHomeUi {
     const desired = this.#desired();
     const url = window.url();
     const origin = originOf(url);
-    if (origin !== desktopAppOrigin && origin !== desktopHomeUiOrigin) return;
-    const showing = origin === desktopHomeUiOrigin ? this.#served : null;
-    if (!force && showing?.buildId === desired?.buildId) return;
-    if (force && showing === null && desired === null) return;
-    this.#log("desktop.home-ui.switch", {
-      reason,
-      to: desired ? desired.buildId : "standard",
-    });
-    this.#served = desired;
-    await this.#load(window, `${desired ? desktopHomeUiOrigin : desktopAppOrigin}${pathOf(url)}`);
+    // What the window shows: the stock UI, the build served now, or nothing it should keep
+    // (another Home's or build's UI, or the empty page).
+    let showing: UiBuildId | "standard" | null;
+    if (origin === desktopAppOrigin) showing = "standard";
+    else if (this.#served && origin === desktopHomeUiOrigin(this.#served.home))
+      showing = this.#served.build.buildId;
+    else if (isHomeUiUrl(url) || url === emptyPage) showing = null;
+    else return;
+    const target = desired?.buildId ?? "standard";
+    if (!force && showing === target) return;
+    this.#log("desktop.home-ui.switch", { reason, to: target });
+    this.#serve(desired);
+    const place = url === emptyPage ? "/" : pathOf(url);
+    const served = this.#served;
+    await this.#load(
+      window,
+      `${served ? desktopHomeUiOrigin(served.home) : desktopAppOrigin}${place}`,
+    );
   }
 
   async #load(window: HomeUiWindow, url: string): Promise<void> {
+    const served = this.#served;
+    const homeUi = served !== null && originOf(url) === desktopHomeUiOrigin(served.home);
+    if (homeUi) this.#awaitBoot(desktopHomeUiOrigin(served.home), served.build);
     try {
       await window.load(url);
     } catch (error) {
-      if (originOf(url) !== desktopHomeUiOrigin) {
-        this.#log("desktop.home-ui.standard-load-failed", fields(error));
+      if (!homeUi) {
+        await this.#standardFailed(window, error);
         return;
       }
-      this.#fail(this.#served, error);
-      this.#served = null;
+      this.#fail(served.build, error);
+      this.#serve(null);
       await window
         .load(`${desktopAppOrigin}${pathOf(url)}`)
-        .catch((fallback: unknown) =>
-          this.#log("desktop.home-ui.standard-load-failed", fields(fallback)),
-        );
+        .catch((fallback: unknown) => this.#standardFailed(window, fallback));
     }
+  }
+
+  /** Opensteer's own UI did not load: the window keeps nothing of a Home's UI, and focus tries again. */
+  async #standardFailed(window: HomeUiWindow, error: unknown): Promise<void> {
+    this.#log("desktop.home-ui.standard-load-failed", fields(error));
+    if (!isHomeUiUrl(window.url())) return;
+    await window
+      .load(emptyPage)
+      .catch((cleared: unknown) => this.#log("desktop.home-ui.clear-failed", fields(cleared)));
+  }
+
+  /** A served build's document has `bootTimeoutMs` to start, or the window shows the stock UI. */
+  #awaitBoot(origin: string, build: HomeUiCachedBuild): void {
+    if (this.#booting) clearTimeout(this.#booting.timer);
+    const timer = setTimeout(() => {
+      if (this.#booting?.timer !== timer) return;
+      this.#booting = null;
+      if (this.#served?.build !== build) return;
+      this.#fail(build, new Error("The Home's UI did not start."));
+      this.#serve(null);
+      const window = this.#window;
+      if (!window || originOf(window.url()) !== origin) return;
+      void this.#load(window, `${desktopAppOrigin}${pathOf(window.url())}`);
+    }, this.#bootTimeoutMs);
+    this.#booting = { origin, build, timer };
   }
 
   #fail(build: HomeUiCachedBuild | null, error: unknown): void {

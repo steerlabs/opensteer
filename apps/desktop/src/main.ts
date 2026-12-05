@@ -89,11 +89,7 @@ import { DeploymentIdSchema } from "@opensteer/core";
 import { AccountDeploymentDirectoryService } from "@opensteer/client/connections";
 import { AccountDirectoryRefreshService } from "@opensteer/client/connections";
 import { installPublishedAppProtocol } from "./app/published-app-protocol.js";
-import {
-  desktopHomeUiEntryUrl,
-  installDesktopAppProtocol,
-  registerDesktopAppScheme,
-} from "./app/app-protocol.js";
+import { installDesktopAppProtocol, registerDesktopAppScheme } from "./app/app-protocol.js";
 import {
   desktopApplicationName,
   desktopNativeHelperPlatform,
@@ -131,7 +127,7 @@ import {
   showDesktopHomeUiMenu,
   showDesktopUpdateMenuItem,
 } from "./app/application-menu.js";
-import { DesktopHomeUi } from "./home-ui/desktop-home-ui.js";
+import { DesktopHomeUi, isHomeUiUrl } from "./home-ui/desktop-home-ui.js";
 import { HomeUiBuildCache } from "./home-ui/home-ui-cache.js";
 import { HomeUiPreferencesFile } from "./home-ui/home-ui-preferences.js";
 import { forwardedHomeUiSource } from "./home-ui/home-ui-source.js";
@@ -460,7 +456,7 @@ async function runDesktop(
     {
       host: (request) => forwardHostRoute(request, hostTransport),
       media: (request) => forwardMedia(request, (id) => hostTransport.mediaTransport(id)),
-      homeUi: () => homeUi?.files() ?? null,
+      homeUi: (deploymentId) => homeUi?.files(deploymentId) ?? null,
     },
   );
   let onUpdateFailure: ((failure: DesktopUpdateFailureReport) => void) | undefined;
@@ -1024,7 +1020,11 @@ async function runDesktop(
     deploymentUpdates.set(deploymentId, created);
     return created;
   };
-  const uninstallPublishedAppProtocol = installPublishedAppProtocol(protocol, hostTransport);
+  const uninstallPublishedAppProtocol = installPublishedAppProtocol(
+    protocol,
+    hostTransport,
+    () => homeUi?.servedOrigin() ?? null,
+  );
   const nativePasskeys = createMacosNativePasskeys();
   const browserPresentation = new DesktopBrowserPresentationManager({
     transport: hostTransport,
@@ -1687,6 +1687,10 @@ async function runDesktop(
     mcpAuthorizationLinks,
     isWorkspaceContents: (sender) => sender === workspaceContents,
     openStandardUi: (pathname) => desktopHomeUi.openStandard(pathname),
+    homeUi: {
+      admits: (origin) => desktopHomeUi.admits(origin),
+      booted: (origin) => desktopHomeUi.booted(origin),
+    },
     passkeys,
     localVisibility,
     access,
@@ -1861,7 +1865,7 @@ async function runDesktop(
           if (contents.isDestroyed()) return;
           // Consent to an agent connection is Opensteer's own screen: the Home's own UI gives
           // way, and the stock page receives the target when it has loaded.
-          if (contents.getURL().startsWith(desktopHomeUiEntryUrl)) {
+          if (isHomeUiUrl(contents.getURL())) {
             void desktopHomeUi
               .openStandard(undefined)
               .catch((error: unknown) => reportNonFatal("desktop.home-ui.consent-failed", error));

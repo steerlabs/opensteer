@@ -2,9 +2,11 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DeploymentId } from "@opensteer/core";
 import {
   createDesktopAppProtocolHandler,
   desktopAppEntryUrl,
+  desktopHomeUiOrigin,
   registerDesktopAppScheme,
 } from "./app-protocol.js";
 
@@ -151,7 +153,13 @@ it("dispatches media before static lookup and excludes its capability from slow-
   }
 });
 
-describe("the Home's own UI origin", () => {
+describe("a Home's own UI origin", () => {
+  const homeId = "dep_00000000-0000-4000-8000-00000000000a" as DeploymentId;
+  const otherId = "dep_00000000-0000-4000-8000-00000000000b" as DeploymentId;
+  const home = desktopHomeUiOrigin(homeId);
+  const initiated = (url: string, initiatorOrigin: string) =>
+    Object.assign(new Request(url), { initiatorOrigin });
+
   it("serves the Home's build with the stock CSP, SPA fallback and the same Host routes", async () => {
     const root = await temporaryDirectory("opensteer-home-ui-stock-");
     await writeFile(path.join(root, "index.html"), "stock");
@@ -177,14 +185,13 @@ describe("the Home's own UI origin", () => {
     };
     const host = vi.fn(async () => new Response("host"));
     const media = vi.fn(async () => new Response("media"));
-    const handle = createDesktopAppProtocolHandler(root, undefined, {
-      host,
-      media,
-      homeUi: () => ({ file: (name) => files[name] ?? null }),
-    });
+    const homeUi = vi.fn((deploymentId: DeploymentId) =>
+      deploymentId === homeId ? { file: (name: string) => files[name] ?? null } : null,
+    );
+    const handle = createDesktopAppProtocolHandler(root, undefined, { host, media, homeUi });
     const stock = await handle(new Request(desktopAppEntryUrl));
 
-    const document = await handle(new Request("app://home-ui/workspaces/one"));
+    const document = await handle(new Request(`${home}/workspaces/one`));
     expect(document.status).toBe(200);
     expect(await document.text()).toContain("id=home");
     expect(document.headers.get("content-security-policy")).toBe(
@@ -193,22 +200,60 @@ describe("the Home's own UI origin", () => {
     expect(document.headers.get("permissions-policy")).toContain("usb=()");
     expect(document.headers.get("permissions-policy")).toContain("microphone=(self)");
     expect(stock.headers.get("permissions-policy")).toContain("usb=(self)");
-    const script = await handle(new Request("app://home-ui/assets/app.js"));
+    const script = await handle(new Request(`${home}/assets/app.js`));
     expect(script.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     expect(await script.text()).toBe("export const home = 1;");
-    expect((await handle(new Request("app://home-ui/assets/missing.js"))).status).toBe(404);
-    expect((await handle(new Request("app://home-ui/assets/huge.js"))).status).toBe(404);
-    expect((await handle(new Request("app://home-ui/../index.html"))).status).toBe(200);
-    expect((await handle(new Request("app://home-ui/", { method: "POST" }))).status).toBe(405);
+    expect((await handle(new Request(`${home}/assets/missing.js`))).status).toBe(404);
+    expect((await handle(new Request(`${home}/assets/huge.js`))).status).toBe(404);
+    expect((await handle(new Request(`${home}/../index.html`))).status).toBe(200);
+    expect((await handle(new Request(`${home}/`, { method: "POST" }))).status).toBe(405);
+    expect((await handle(new Request("app://home-ui/"))).status).toBe(404);
 
-    expect(await (await handle(new Request("app://home-ui/host/dep/v1/rpc/x"))).text()).toBe(
+    expect(await (await handle(new Request(`${home}/host/${homeId}/v1/rpc/x`))).text()).toBe(
       "host",
     );
-    expect(await (await handle(new Request("app://home-ui/media/dep/token/a.png"))).text()).toBe(
+    expect(
+      await (
+        await handle(new Request(`${home}/host/error/00000000-0000-4000-8000-000000000001`))
+      ).text(),
+    ).toBe("host");
+    expect(await (await handle(new Request(`${home}/media/${homeId}/token/a.png`))).text()).toBe(
       "media",
     );
-    expect(host).toHaveBeenCalledOnce();
+    expect(host).toHaveBeenCalledTimes(2);
     expect(media).toHaveBeenCalledOnce();
+  });
+
+  it("reaches only its own Home, only while it is served, and never through the stock routes", async () => {
+    const root = await temporaryDirectory("opensteer-home-ui-routes-");
+    const host = vi.fn(async () => new Response("host"));
+    const media = vi.fn(async () => new Response("media"));
+    let served: DeploymentId | null = homeId;
+    const handle = createDesktopAppProtocolHandler(root, undefined, {
+      host,
+      media,
+      homeUi: (deploymentId) => (deploymentId === served ? { file: () => null } : null),
+    });
+    const refused = [
+      new Request(`${home}/host/${otherId}/v1/rpc/x`),
+      new Request(`${home}/media/${otherId}/token/a.png`),
+      new Request(`${home}/host`),
+      initiated(`app://opensteer/host/${homeId}/v1/rpc/x`, home),
+      initiated(`app://opensteer/media/${homeId}/token/a.png`, home),
+      new Request(`${desktopHomeUiOrigin(otherId)}/host/${otherId}/v1/rpc/x`),
+    ];
+    for (const request of refused) expect((await handle(request)).status, request.url).toBe(403);
+    served = null;
+    expect((await handle(new Request(`${home}/host/${homeId}/v1/rpc/x`))).status).toBe(403);
+    expect((await handle(new Request(`${home}/media/${homeId}/token/a.png`))).status).toBe(403);
+    expect(host).not.toHaveBeenCalled();
+    expect(media).not.toHaveBeenCalled();
+    // Opensteer's own UI keeps its routes.
+    expect(
+      await (
+        await handle(initiated(`app://opensteer/host/${homeId}/v1/rpc/x`, "app://opensteer"))
+      ).text(),
+    ).toBe("host");
   });
 
   it("sends a page to Opensteer's own UI while no Home build is served, never a blank window", async () => {
@@ -216,7 +261,7 @@ describe("the Home's own UI origin", () => {
     await writeFile(path.join(root, "index.html"), "stock");
     for (const routes of [{}, { homeUi: () => null }]) {
       const handle = createDesktopAppProtocolHandler(root, undefined, routes);
-      const result = await handle(new Request("app://home-ui/settings/account?tab=1"));
+      const result = await handle(new Request(`${home}/settings/account?tab=1`));
       expect(result.status).toBe(307);
       expect(result.headers.get("location")).toBe("app://opensteer/settings/account?tab=1");
     }

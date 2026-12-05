@@ -1261,15 +1261,28 @@ function boundedUtf8String(minimumBytes: number, maximumBytes: number) {
  */
 export const desktopHostRouteOrigin = "app://opensteer";
 /**
- * Where the desktop serves the attached Home's own build of the UI. Its pages
- * reach the Home through the same `/host/` and `/media/` routes, but the
+ * Where the desktop serves one Home's own build of the UI: an origin per Home,
+ * so its storage, Host routes and bridge authority are that Home's alone. Its
+ * pages reach the Home through the same `/host/` and `/media/` routes, but the
  * desktop bridge admits only the methods that stay within the Home's authority.
  */
-export const desktopHomeUiOrigin = "app://home-ui";
-const desktopUiHosts: readonly string[] = ["opensteer", "home-ui"];
-/** The two origins a desktop window's UI runs at: the stock app and the Home's own UI. */
+export function desktopHomeUiOrigin(deploymentId: DeploymentId): string {
+  return `app://${desktopHomeUiHostPrefix}${deploymentId.slice("dep_".length).toLowerCase()}`;
+}
+const desktopHomeUiHostPrefix = "home-ui-";
+const desktopHomeUiHostPattern =
+  /^home-ui-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/u;
+/** The Home whose own UI runs at `origin`, or null when it is not a Home's own UI. */
+export function desktopHomeUiDeploymentId(origin: unknown): DeploymentId | null {
+  if (typeof origin !== "string" || !origin.startsWith("app://")) return null;
+  const match = desktopHomeUiHostPattern.exec(origin.slice("app://".length));
+  if (!match) return null;
+  const deploymentId = DeploymentIdSchema.safeParse(`dep_${match[1]}`);
+  return deploymentId.success ? deploymentId.data : null;
+}
+/** The origins a desktop window's UI runs at: the stock app and each Home's own UI. */
 export function isDesktopUiOrigin(value: unknown): value is string {
-  return value === desktopHostRouteOrigin || value === desktopHomeUiOrigin;
+  return value === desktopHostRouteOrigin || desktopHomeUiDeploymentId(value) !== null;
 }
 /** This page's own desktop UI origin, or the stock one where the page is not a desktop UI. */
 export function desktopPageOrigin(): string {
@@ -1336,7 +1349,7 @@ export function parseDesktopHostStreamErrorRoute(value: string): string | null {
   }
   if (
     url.protocol !== "app:" ||
-    !desktopUiHosts.includes(url.host) ||
+    !isDesktopUiOrigin(`app://${url.host}`) ||
     url.username ||
     url.password ||
     url.search ||
@@ -1361,7 +1374,7 @@ export function parseDesktopHostRoute(
   // Only Chromium knows `app` as a standard scheme; elsewhere its origin reads as opaque.
   if (
     url.protocol !== "app:" ||
-    !desktopUiHosts.includes(url.host) ||
+    !isDesktopUiOrigin(`app://${url.host}`) ||
     url.username ||
     url.password ||
     url.hash
