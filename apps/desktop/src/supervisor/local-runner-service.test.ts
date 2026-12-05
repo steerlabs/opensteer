@@ -1623,6 +1623,9 @@ describe("LocalRunnerService", () => {
     const starting = running.service.start(startInput(target.deploymentId));
     await eventually(() => running.children.length === 1);
     const first = childAt(running.children, 0);
+    // Local-stop mode travels over typed IPC, never as an empty env var Chromium would strip.
+    expect(first.environment).not.toHaveProperty("OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE");
+    expect(RunnerWorkerSecretsMessageSchema.parse(first.messages[0]).agentsStoppedSince).toBeNull();
     connect(first);
     await starting;
 
@@ -1637,6 +1640,10 @@ describe("LocalRunnerService", () => {
     first.emit("exit", 0);
     await eventually(() => running.children.length === 2);
     const replacement = childAt(running.children, 1);
+    expect(replacement.environment).not.toHaveProperty("OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE");
+    expect(RunnerWorkerSecretsMessageSchema.parse(replacement.messages[0]).agentsStoppedSince).toBe(
+      stoppedSince,
+    );
     replacement.emit("message", {
       type: "runner.worker.ready",
       control: {

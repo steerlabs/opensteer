@@ -3,6 +3,7 @@ import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFil
 import { networkCredentialSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
 import {
   confirmRunnerShutdown,
+  runnerAgentsRunningSentinel,
   RunnerShutdownProofSchema,
   DesktopRunnerReadySchema,
   holdDesktopRunnerIdle,
@@ -1702,7 +1703,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
             ...spec,
             environment: {
               ...spec.environment,
-              OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE: mode ?? "",
+              OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE: mode ?? runnerAgentsRunningSentinel,
               OPENSTEER_RUNNER_SHUTDOWN_RECEIPT: runnerReceipt.file,
             },
           }

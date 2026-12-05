@@ -23,11 +23,10 @@ import { DesktopIntegrationAuthorizations } from "./app/integration-authorizatio
 import { desktopBridgeChannels } from "./bridge/desktop-bridge-channels.js";
 import { McpAuthorizationLinks } from "./app/mcp-authorization-links.js";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
-import { autoUpdater } from "electron-updater";
 import { loadDesktopUpdatePreference } from "./app/desktop-update-preference.js";
 import { existsSync } from "node:fs";
 import { HostTelemetryPayloadSchema } from "@opensteer/control-plane-protocol/telemetry";
-import { DesktopUpdater } from "./app/desktop-updater.js";
+import { DesktopUpdater, handOffDesktopUpdate } from "./app/desktop-updater.js";
 import { consumeCrashMarker, writeCrashMarkerSync } from "./telemetry/crash-marker.js";
 import { DesktopTelemetryService } from "./telemetry/desktop-telemetry.js";
 import {
@@ -454,7 +453,11 @@ async function runDesktop(
     updates: loaded.config.updates,
     log: reportEvent,
     onFailure: (failure) => onUpdateFailure?.(failure),
-    preference: await loadDesktopUpdatePreference(loaded.config.dataDirectory, reportEvent),
+    preference: await loadDesktopUpdatePreference(
+      loaded.config.dataDirectory,
+      reportEvent,
+      resolveDesktopAppBranding(app.getVersion()).track,
+    ),
   });
   const downloads = new DesktopDownloads({
     directory: () => loaded.config.trial?.downloads ?? app.getPath("downloads"),
@@ -1854,13 +1857,15 @@ async function runDesktop(
     quit: () => quitRouting.actions.hide(),
   });
   let updateReady = false;
-  const installUpdate = () => {
-    if (!updateReady) throw new Error("The desktop update is no longer ready.");
-    for (const window of BaseWindow.getAllWindows()) window.destroy();
-    autoUpdater.quitAndInstall();
-  };
+  const installUpdate = (controls: { readonly markArmed: () => void }) =>
+    handOffDesktopUpdate({
+      isReady: () => updateReady,
+      destroyWindows: () => {
+        for (const window of BaseWindow.getAllWindows()) window.destroy();
+      },
+      controls,
+    });
   shutdown.setUpdateRecovery(() => {
-    autoUpdater.autoInstallOnAppQuit = false;
     app.relaunch();
   });
   const hiddenRelaunchPath = path.join(loaded.config.dataDirectory, "relaunch-hidden.json");
@@ -1898,8 +1903,9 @@ async function runDesktop(
   };
   const checkForUpdates = async () => {
     const state = await updater.check();
-    // The window's update button carries an offer from here.
-    if (state.status === "available") return mainProcess.activate();
+    // The window's update button carries an offer or ready restart from here.
+    if (state.status === "available" || state.status === "downloaded")
+      return mainProcess.activate();
     const name = app.getName();
     const result =
       state.status === "ahead"

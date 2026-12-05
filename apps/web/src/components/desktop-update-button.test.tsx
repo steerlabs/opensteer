@@ -85,7 +85,8 @@ it("offers the download, its progress and the restart, and confirms a download f
   expect(container.querySelector("button.sidebar__update")).toBeNull();
   show({ status: "ahead", latestVersion: "0.1.390", availableVersion: null });
   expect(container.textContent).toContain("Updates resume after Stable passes it");
-  expect(button().getAttribute("aria-label")).toContain("latest is 0.1.390");
+  // Ahead is informational in Settings; the sidebar never shows a permanent disabled button.
+  expect(container.querySelector("button.sidebar__update")).toBeNull();
   const selector = () =>
     container.querySelector<HTMLInputElement>(
       'input[role="switch"][aria-label="Get Beta updates"]',
@@ -98,8 +99,9 @@ it("offers the download, its progress and the restart, and confirms a download f
   expect(container.textContent).toContain("Couldn't check for updates");
   show({ status: "downloading" });
   expect(selector().disabled).toBe(true);
+  // Downloaded updates are not armed with Squirrel yet, so switching channels stays available.
   show({ status: "downloaded" });
-  expect(selector().disabled).toBe(true);
+  expect(selector().disabled).toBe(false);
   show({ status: "unavailable", channel: "beta" });
   expect(selector().disabled).toBe(false);
   expect(selector().checked).toBe(true);

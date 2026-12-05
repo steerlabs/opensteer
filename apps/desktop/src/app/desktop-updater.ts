@@ -6,10 +6,45 @@ import {
   type DesktopUpdateState,
 } from "@opensteer/protocol/desktop";
 import type { DesktopUpdates } from "../config.js";
-import type { ShutdownLog } from "./desktop-shutdown.js";
+import type { DesktopUpdateHandoffControls, ShutdownLog } from "./desktop-shutdown.js";
 import { z } from "zod";
 
-export const desktopUpdateReadinessMs = 5 * 60_000;
+/**
+ * Hands a locally downloaded update to Squirrel.Mac after clean desktop shutdown.
+ * Registers `update-downloaded` before `quitAndInstall()` so `markArmed()` runs
+ * before MacUpdater invokes Squirrel's quit-and-install.
+ */
+export function handOffDesktopUpdate(options: {
+  readonly isReady: () => boolean;
+  readonly destroyWindows: () => void;
+  readonly controls: DesktopUpdateHandoffControls;
+}): Promise<void> {
+  return new Promise<void>((_resolve, reject) => {
+    if (!options.isReady()) {
+      reject(new Error("The desktop update is no longer ready."));
+      return;
+    }
+    options.destroyWindows();
+    const onError = (error: unknown) => {
+      nativeUpdater.off("update-downloaded", onArmed);
+      reject(error instanceof Error ? error : new Error("Native update handoff failed."));
+    };
+    const onArmed = () => {
+      nativeUpdater.off("error", onError);
+      options.controls.markArmed();
+    };
+    nativeUpdater.once("error", onError);
+    nativeUpdater.once("update-downloaded", onArmed);
+    try {
+      autoUpdater.quitAndInstall();
+    } catch (error) {
+      nativeUpdater.off("error", onError);
+      nativeUpdater.off("update-downloaded", onArmed);
+      reject(error);
+    }
+  });
+}
+
 export interface DesktopUpdateAction {
   check(): Promise<DesktopUpdateState>;
   setChannel(channel: DesktopUpdateChannel): Promise<DesktopUpdateState>;
@@ -43,26 +78,21 @@ function updateFailureReason(error: unknown): "downgrade" | "other" | "signature
 
 /**
  * Checks on its own; downloads and restarts only when the person asks.
- * `downloaded` waits for Squirrel to stage and verify the bundle, and ends
- * checking until the restart: the next release is found right after it.
+ * Downloads stay local until an explicit restart-to-update handoff succeeds, so
+ * plain quits never install, newer releases can supersede a stale download, and
+ * channel switching stays available until shutdown begins.
  */
 export class DesktopUpdater {
   readonly #enabled: boolean;
   readonly #log: ShutdownLog;
-  readonly #onFailure:
-    | ((failure: {
-        readonly reason: "downgrade" | "other" | "signature";
-        readonly phase: "check" | "download";
-      }) => void)
-    | undefined;
   readonly #listeners = new Set<(state: DesktopUpdateState) => void>();
   #state: DesktopUpdateState;
   #operation: Promise<void> | null = null;
   #stopped = false;
   #lastCheckAt: number | null = null;
   #reservation: { owner: "local" | "remote"; done: Promise<void>; release(): void } | null = null;
-  #readiness: Promise<void> | null = null;
-  #staged = false;
+  /** The zip MacUpdater's loopback server currently holds ready to hand to Squirrel. */
+  #downloaded: { readonly channel: DesktopUpdateChannel; readonly version: string } | null = null;
   readonly #preference: {
     channel: DesktopUpdateChannel;
     save(channel: DesktopUpdateChannel): Promise<void>;
@@ -81,7 +111,6 @@ export class DesktopUpdater {
     readonly log: ShutdownLog;
   }) {
     this.#log = options.log;
-    this.#onFailure = options.onFailure;
     this.#preference = options.preference ?? { channel: "stable", save: async () => undefined };
     this.#enabled =
       app.isPackaged &&
@@ -104,9 +133,9 @@ export class DesktopUpdater {
     autoUpdater.logger = null;
     this.#applyChannel();
     autoUpdater.autoDownload = false;
-    // On macOS this hands each finished download to Squirrel at once, which
-    // verifies and stages it; it also installs a staged bundle on quit.
-    autoUpdater.autoInstallOnAppQuit = true;
+    // Keep Squirrel.Mac unarmed until clean shutdown succeeds inside quitAndInstall(),
+    // so ordinary quits never install and failed shutdowns can relaunch without racing ShipIt.
+    autoUpdater.autoInstallOnAppQuit = false;
     // Every check, download and native failure passes through here exactly once.
     autoUpdater.on("error", (error: unknown) => {
       const reason = updateFailureReason(error);
@@ -122,16 +151,9 @@ export class DesktopUpdater {
       const percent = Math.min(100, Math.max(0, Math.floor(progress.percent)));
       if (percent !== this.#state.downloadPercent) this.#set({ downloadPercent: percent });
     });
-    nativeUpdater.on("update-downloaded", () => {
-      this.#staged = true;
-      this.#log("desktop.update.downloaded", {});
-      this.#set({ status: "downloaded", downloadPercent: null, failed: null });
-    });
-    // Squirrel refuses a bad signature or a downgrade after the download
-    // resolved; a failure after staging leaves nothing safe to install.
-    nativeUpdater.on("error", () => {
-      if (this.#state.status === "downloading" || this.#state.status === "downloaded")
-        this.#failDownload();
+    autoUpdater.on("update-downloaded", () => {
+      if (this.#state.status !== "downloading") return;
+      this.#markDownloaded();
     });
   }
 
@@ -214,11 +236,13 @@ export class DesktopUpdater {
     const { status, failed } = this.#state;
     if (this.#stopped || !(status === "available" || (status === "error" && failed === "download")))
       return;
+    this.#downloaded = null;
     this.#log("desktop.update.downloading", {});
     this.#set({ status: "downloading", downloadPercent: 0, failed: null });
     await this.#exclusive(async () => {
       try {
         await autoUpdater.downloadUpdate();
+        if (this.#state.status === "downloading") this.#markDownloaded();
       } catch {
         if (this.#state.status === "downloading") this.#failDownload();
       }
@@ -229,8 +253,8 @@ export class DesktopUpdater {
   async #setChannel(value: DesktopUpdateChannel): Promise<DesktopUpdateState> {
     const channel = DesktopUpdateChannelSchema.parse(value);
     const assertSwitchable = () => {
-      if (this.#state.status === "downloading" || this.#staged)
-        throw new Error("Restart before changing update channel.");
+      if (this.#state.status === "downloading")
+        throw new Error("Wait for the current download to finish before changing update channel.");
       if (this.#stopped) throw new Error("The app is shutting down.");
     };
     assertSwitchable();
@@ -261,25 +285,18 @@ export class DesktopUpdater {
   }
 
   setChannel(channel: DesktopUpdateChannel): Promise<DesktopUpdateState> {
-    if (this.#state.status === "downloading" || this.#staged)
-      return Promise.reject(new Error("Restart before changing update channel."));
+    if (this.#state.status === "downloading")
+      return Promise.reject(
+        new Error("Wait for the current download to finish before changing update channel."),
+      );
     return this.#reserve("local", () => this.#setChannel(channel));
   }
 
   async download(): Promise<void> {
-    await this.#reserve(
-      "local",
-      async () => {
-        if (!this.#state.availableVersion) return;
-        const ready = this.#nativeReadiness();
-        this.#readiness = ready.settled;
-        // Local Download returns after transfer; keep its reservation through native verification.
-        void ready.settled.catch(() => {});
-        await this.#download();
-        ready.startDeadline();
-      },
-      true,
-    );
+    await this.#reserve("local", async () => {
+      if (!this.#state.availableVersion) return;
+      await this.#download();
+    });
   }
 
   restart(install: () => Promise<void>): Promise<void> {
@@ -295,11 +312,9 @@ export class DesktopUpdater {
           if (this.#state.availableVersion !== target)
             throw new Error("The desktop update offer changed.");
           if (this.#state.status === "downloaded") return;
-          const ready = this.#nativeReadiness();
-          void ready.settled.catch(() => {});
           await this.#download();
-          ready.startDeadline();
-          await ready.settled;
+          if (this.state().status !== "downloaded")
+            throw new Error("The desktop update could not be downloaded.");
         },
         restart: (install) => this.#restart(install),
       }),
@@ -316,11 +331,7 @@ export class DesktopUpdater {
     return this.#reservation?.owner === "remote";
   }
 
-  async #reserve<T>(
-    owner: "local" | "remote",
-    run: () => Promise<T>,
-    holdReadiness = false,
-  ): Promise<T> {
+  async #reserve<T>(owner: "local" | "remote", run: () => Promise<T>): Promise<T> {
     if (this.#reservedRemotely()) throw new Error("A remote desktop update is in progress.");
     while (this.#reservation) {
       if (owner === "remote") throw new Error("A local desktop update action is in progress.");
@@ -341,49 +352,12 @@ export class DesktopUpdater {
     try {
       return await run();
     } finally {
-      const finish = () => {
-        if (this.#reservation !== reservation) return;
+      if (this.#reservation === reservation) {
         this.#reservation = null;
         if (owner === "remote") this.#set({ reservedBy: null });
         reservation.release();
-      };
-      if (holdReadiness && this.#readiness) {
-        void this.#readiness.then(finish, finish);
-        this.#readiness = null;
-      } else finish();
+      }
     }
-  }
-
-  /** The deadline covers Squirrel's verification only: transfer time depends on the link. */
-  #nativeReadiness(): { settled: Promise<void>; startDeadline(): void } {
-    if (this.#state.status === "downloaded")
-      return { settled: Promise.resolve(), startDeadline: () => {} };
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let done = false;
-    const settled = new Promise<void>((resolve, reject) => {
-      const finish = (failed: boolean) => {
-        done = true;
-        clearTimeout(timer);
-        unsubscribe();
-        if (failed) reject(new Error("The desktop update could not be staged."));
-        else resolve();
-      };
-      const unsubscribe = this.subscribe((state) => {
-        if (state.status === "downloaded") finish(false);
-        else if (state.status === "error") finish(true);
-      });
-    });
-    return {
-      settled,
-      startDeadline: () => {
-        if (done) return;
-        timer = setTimeout(() => {
-          this.#onFailure?.({ reason: "other", phase: "download" });
-          this.#failDownload();
-        }, desktopUpdateReadinessMs);
-        timer.unref?.();
-      },
-    };
   }
 
   #applyChannel(): void {
@@ -394,9 +368,7 @@ export class DesktopUpdater {
   }
 
   #checkable(): boolean {
-    return (
-      !this.#stopped && !this.#staged && !["downloading", "downloaded"].includes(this.#state.status)
-    );
+    return !this.#stopped && this.#state.status !== "downloading";
   }
 
   async #check(manual: boolean): Promise<void> {
@@ -405,6 +377,8 @@ export class DesktopUpdater {
 
   async #performCheck(manual: boolean): Promise<void> {
     this.#lastCheckAt = Date.now();
+    const downloadedForChannel =
+      this.#downloaded?.channel === this.#state.channel ? this.#downloaded.version : null;
     if (manual)
       this.#set({ status: "checking", availableVersion: null, latestVersion: null, failed: null });
     this.#log("desktop.update.checking", {});
@@ -413,13 +387,22 @@ export class DesktopUpdater {
       const result = await autoUpdater.checkForUpdates();
       const latestVersion = result?.updateInfo.version ?? null;
       if (result?.isUpdateAvailable) {
-        this.#log("desktop.update.available", {});
-        this.#set({
-          status: "available",
-          availableVersion: latestVersion,
-          latestVersion,
-          failed: null,
-        });
+        if (downloadedForChannel && latestVersion === downloadedForChannel) {
+          this.#set({
+            status: "downloaded",
+            availableVersion: downloadedForChannel,
+            latestVersion,
+            failed: null,
+          });
+        } else {
+          this.#log("desktop.update.available", {});
+          this.#set({
+            status: "available",
+            availableVersion: latestVersion,
+            latestVersion,
+            failed: null,
+          });
+        }
       } else {
         this.#log("desktop.update.not-available", {});
         this.#set({
@@ -433,15 +416,32 @@ export class DesktopUpdater {
       }
     } catch {
       if (manual) {
-        // A background failure keeps what the person last saw.
-        this.#set({
-          status: "error",
-          availableVersion: null,
-          latestVersion: null,
-          failed: "check",
-        });
+        // Keep an already-downloaded update ready on the same channel if a check fails offline.
+        if (downloadedForChannel) {
+          this.#set({
+            status: "downloaded",
+            availableVersion: downloadedForChannel,
+            latestVersion: downloadedForChannel,
+            failed: null,
+          });
+        } else {
+          // A background failure keeps what the person last saw.
+          this.#set({
+            status: "error",
+            availableVersion: null,
+            latestVersion: null,
+            failed: "check",
+          });
+        }
       }
     }
+  }
+
+  #markDownloaded(): void {
+    const version = this.#state.availableVersion;
+    if (version) this.#downloaded = { channel: this.#state.channel, version };
+    this.#log("desktop.update.downloaded", {});
+    this.#set({ status: "downloaded", downloadPercent: null, failed: null });
   }
 
   async #exclusive(run: () => Promise<void>): Promise<void> {

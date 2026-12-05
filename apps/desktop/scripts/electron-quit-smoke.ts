@@ -371,6 +371,7 @@ async function run(): Promise<void> {
     key: "isolated-quit-proof",
   };
   const localRunners = new LocalRunnerService(config, {
+    agentsStoppedSince: () => null,
     log,
     fork: (modulePath, args, options) => {
       const child = electronUtilityProcessFork(utilityProcess.fork)(modulePath, args, {

@@ -7,7 +7,12 @@ import {
   shippedHarnessKinds,
 } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
-import { consumeRunnerApplicationConfig, parseAgentExecutionConfig } from "./app-config.js";
+import {
+  consumeRunnerApplicationConfig,
+  parseAgentExecutionConfig,
+  parseRunnerApplicationConfig,
+  runnerAgentsRunningSentinel,
+} from "./app-config.js";
 
 describe("Runner application configuration", () => {
   it("defaults to existing packaged harness executables", async () => {
@@ -74,5 +79,23 @@ describe("Runner application configuration", () => {
     expect(() => consumeRunnerApplicationConfig(environment)).toThrow();
     expect(environment).not.toHaveProperty("OPENSTEER_NATIVE_MODEL_API_KEY");
     expect(environment).not.toHaveProperty("OPENSTEER_NATIVE_MODEL_API_KEY_FILE");
+  });
+
+  it("parses explicit local-stop env values and rejects empty string", () => {
+    expect(parseRunnerApplicationConfig({}).agentsStoppedSince).toBeUndefined();
+    expect(
+      parseRunnerApplicationConfig({
+        OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE: runnerAgentsRunningSentinel,
+      }).agentsStoppedSince,
+    ).toBeNull();
+    const stoppedAt = "2026-12-05T14:00:00.000Z";
+    expect(
+      parseRunnerApplicationConfig({
+        OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE: stoppedAt,
+      }).agentsStoppedSince,
+    ).toBe(stoppedAt);
+    expect(() =>
+      parseRunnerApplicationConfig({ OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE: "" }),
+    ).toThrow();
   });
 });

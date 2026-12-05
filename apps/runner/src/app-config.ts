@@ -20,6 +20,9 @@ const defaultBrowserHarnessExecutable = fileURLToPath(
   new URL("../browser-harness/browser-harness.mjs", import.meta.url),
 );
 
+/** Explicit non-empty token for `OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE` when agents are running. */
+export const runnerAgentsRunningSentinel = "running";
+
 /**
  * What every Runner shape needs. The assets only an agents Runner starts are
  * parsed separately by {@link parseAgentExecutionConfig}, so a reach-only
@@ -39,7 +42,9 @@ const RunnerApplicationEnvironmentSchema = z.object({
     .min(1)
     .refine(isAbsolute, "OPENSTEER_RUNNER_READINESS_PATH must be an absolute path")
     .optional(),
-  OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE: z.union([z.iso.datetime(), z.literal("")]).optional(),
+  OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE: z
+    .union([z.iso.datetime(), z.literal(runnerAgentsRunningSentinel)])
+    .optional(),
 });
 
 export interface RunnerApplicationConfig {
@@ -61,7 +66,12 @@ export function parseRunnerApplicationConfig(
       : {}),
     ...(parsed.OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE === undefined
       ? {}
-      : { agentsStoppedSince: parsed.OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE || null }),
+      : {
+          agentsStoppedSince:
+            parsed.OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE === runnerAgentsRunningSentinel
+              ? null
+              : parsed.OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE,
+        }),
   };
 }
 
