@@ -1,3 +1,4 @@
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import { describe, expect, it } from "vitest";
 import {
   createHomeUiUpdates,
@@ -266,7 +267,9 @@ describe("the way back to the standard interface", () => {
       return new Promise<Response>((resolve) => (answer = resolve));
     });
     homeUi.follow("dep_a", a.client);
-    await credentialAsked;
+    await withTimeout(credentialAsked, 1000, {
+      timeoutError: () => new Error("The phone never asked the Home for its update key."),
+    });
     await homeUi.useStandard();
     answer(keyResponse("https://a.example", buildId));
     await homeUi.idle();
