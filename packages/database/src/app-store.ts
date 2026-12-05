@@ -480,6 +480,7 @@ export class AppStore {
         }
         const ids = (await live.orderBy("id").forNoKeyUpdate().execute()).map((row) => row.id);
         if (!ids.length) return { revoked: [] };
+        await lockPluginAccess(tx, ids);
         await tx
           .updateTable("appAccess")
           .set({ revokedAt: new Date() })
@@ -1234,32 +1235,40 @@ export class AppStore {
     return withPersonalReadTransaction(this.database, async (tx) => {
       await requireOwner(tx, ownerId);
       const app = await tx
-        .selectFrom("apps")
-        .select(["id", "latestVersion", "activeVersion", "activeVersionBase", "deleting"])
+        .selectFrom("pluginRegistryPlugins")
+        .select(["id", "activeVersion", "deleting"])
         .where("id", "=", id)
         .where("ownerId", "=", ownerId)
         .executeTakeFirst();
-      if (!app || app.deleting || app.latestVersion === 0) throw missing();
-      const activeVersion = effectiveActiveVersion(
-        app.latestVersion,
-        app.activeVersion,
-        app.activeVersionBase,
-      );
+      if (!app || app.deleting || app.activeVersion === null) throw missing();
+      const activeVersion = app.activeVersion;
       const rows = await tx
-        .selectFrom("appVersions")
-        .select(["version", "sha256", "sizeBytes", "bundle", "apiAccess", "server", "createdAt"])
-        .where("appId", "=", app.id)
-        .where("prunedAt", "is", null)
-        .orderBy("version", "desc")
+        .selectFrom("pluginRegistryVersions as version")
+        // Stage 5 drops the app API tier projection.
+        .innerJoin("appVersions as legacy", (join) =>
+          join
+            .onRef("legacy.appId", "=", "version.pluginId")
+            .onRef("legacy.version", "=", "version.version"),
+        )
+        .select([
+          "version.version",
+          "version.pages",
+          "version.server",
+          "legacy.apiAccess",
+          "version.createdAt",
+        ])
+        .where("version.pluginId", "=", app.id)
+        .where("version.prunedAt", "is", null)
+        .orderBy("version.version", "desc")
         .limit(200)
         .execute();
       return rows.map((row) => {
-        const fileCount = row.bundle ? Object.keys(row.bundle).length : undefined;
+        const fileCount = row.pages?.bundle ? Object.keys(row.pages.bundle).length : undefined;
         return {
           version: row.version,
           kind: row.server ? "server" : "html",
           ...(fileCount !== undefined ? { fileCount } : {}),
-          sizeBytes: row.sizeBytes === null ? null : Number(row.sizeBytes),
+          sizeBytes: row.pages?.sizeBytes ?? null,
           createdAt: row.createdAt.toISOString(),
           active: row.version === activeVersion,
           approvedAccess: row.apiAccess ?? "none",
@@ -1904,13 +1913,26 @@ async function revokeAllAccess(
     query = query.where("externalLink", "is not", null);
   }
   const ids = (await query.orderBy("id").forNoKeyUpdate().execute()).map((row) => row.id);
-  if (ids.length)
+  if (ids.length) {
+    await lockPluginAccess(tx, ids);
     await tx
       .updateTable("appAccess")
       .set({ revokedAt: new Date() })
       .where("id", "in", ids)
       .execute();
+  }
   return ids;
+}
+
+/** Stage 5 removes the paired lock when the legacy access table goes away. */
+async function lockPluginAccess(tx: Transaction<DatabaseSchema>, ids: string[]) {
+  await tx
+    .selectFrom("pluginAccess")
+    .select("id")
+    .where("id", "in", ids)
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
 }
 
 function parseAppId(appId: string): AppId {

@@ -40,6 +40,8 @@ import {
   temporaryComputersMigrationName,
 } from "./temporary-computers-migration.js";
 export { temporaryComputersMigrationName } from "./temporary-computers-migration.js";
+import { applyPluginRegistry, pluginRegistryMigrationName } from "./plugin-registry-migration.js";
+export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1308,6 +1310,7 @@ export function migrationProvider(options?: {
                   await sql.raw(TEMPORARY_COMPUTERS_SQL).execute(database);
                 },
               },
+              [pluginRegistryMigrationName]: { up: applyPluginRegistry },
             }
           : {}),
       };

@@ -97,8 +97,9 @@ export class PluginStore {
     const [rows, settings] = await Promise.all([
       this.database
         .selectFrom("plugins")
-        .innerJoin("pluginVersions", "pluginVersions.id", "plugins.currentVersionId")
-        .select(["plugins.id", "plugins.name", "pluginVersions.digest", "pluginVersions.manifest"])
+        // Stage 5 drops the legacy package ID and the fan-out projection.
+        .innerJoin("pluginRegistryActivePackages as current", "current.id", "plugins.id")
+        .select(["plugins.id", "plugins.name", "current.digest", "current.manifest"])
         .execute(),
       this.database
         .selectFrom("pluginOwnerSettings")

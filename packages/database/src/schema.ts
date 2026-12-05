@@ -1909,6 +1909,72 @@ interface ComputerAppSetupRequestTable {
   expiresAt: Timestamp;
 }
 
+export interface PluginRegistryPluginTable {
+  id: string;
+  ownerId: UserId;
+  name: string;
+  namespace: string | null;
+  description: string | null;
+  source: JsonColumn<Readonly<Record<string, unknown>>>;
+  threadId: ThreadId | null;
+  runId: RunId | null;
+  creationKey: string | null;
+  originConnectionId: string | null;
+  latestVersion: Generated<number>;
+  activeVersion: number | null;
+  activeVersionBase: number | null;
+  deleting: Generated<boolean>;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface PluginRegistryVersionTable {
+  pluginId: string;
+  version: number;
+  sandbox: JsonColumn<{
+    readonly deploymentId: string;
+    readonly buildId: string;
+    readonly sourceRef: string;
+    readonly sourceCommit: string | null;
+    readonly hasPage: boolean | null;
+  } | null>;
+  pages: JsonColumn<{
+    readonly sha256?: string;
+    readonly bundle?: import("@opensteer/core").AppBundleManifest;
+    readonly sizeBytes: number;
+  } | null>;
+  server: JsonColumn<
+    | {
+        readonly kind: "http";
+        readonly source: "in-place";
+        readonly page: true;
+        readonly spec: import("@opensteer/core").AppServerSpec;
+      }
+    | {
+        readonly kind: "stdio" | "attach";
+        readonly source: "package";
+        readonly page: false;
+        readonly launch: import("@opensteer/integration-core/local-mcp").LocalMcpLaunch;
+        readonly dataKey: string | null;
+        readonly computerId: RunnerId | null;
+        readonly serverName: string;
+        readonly backendServerId: IntegrationServerId;
+        readonly installationId: IntegrationInstallationId;
+        readonly snapshotDigest: string | null;
+      }
+    | null
+  >;
+  pageSource: "sandbox" | "pages" | "server" | null;
+  packageDigest: string | null;
+  packageFormat: string | null;
+  packageManifest: JsonColumn<Readonly<Record<string, unknown>> | null>;
+  createdByRun: RunId | null;
+  publishCallerKey: string | null;
+  publishKey: string | null;
+  prunedAt: NullableTimestamp;
+  createdAt: Timestamp;
+}
+
 export interface AppVersionTable {
   appId: string;
   version: number;
@@ -2225,6 +2291,67 @@ export interface DatabaseSchema {
   appHostedCleanupQueue: AppHostedCleanupQueueTable;
   appServers: AppServerTable;
   appVersions: AppVersionTable;
+  pluginRegistryPlugins: PluginRegistryPluginTable;
+  pluginRegistryVersions: PluginRegistryVersionTable;
+  pluginRegistryIds: {
+    kind: "app" | "engine" | "package" | "local-server";
+    legacyId: string;
+    pluginId: string;
+    packageId: string | null;
+  };
+  pluginRegistryVersionIds: {
+    pluginId: string;
+    legacyVersionId: string;
+    version: number;
+  };
+  pluginRegistryActivePackages: {
+    id: string;
+    digest: string;
+    manifest: Readonly<Record<string, unknown>>;
+  };
+  pluginServers: Omit<AppServerTable, "appId" | "port"> & {
+    pluginId: string;
+    version: number | null;
+    port: number | null;
+    updatedAt: Timestamp;
+  };
+  pluginServerSecrets: Omit<IntegrationServerSecretTable, "serverId" | "runnerId"> & {
+    pluginId: string;
+    computerId: RunnerId;
+    sealedRecordId: string;
+  };
+  pluginServerTools: Omit<IntegrationToolTable, "serverId" | "connectionId" | "id"> & {
+    id: string;
+    pluginId: string;
+    version: number;
+    generation: number;
+  };
+  pluginServerToolDefinitions: Omit<
+    IntegrationToolDefinitionsTable,
+    "serverId" | "connectionId"
+  > & {
+    pluginId: string;
+    version: number;
+    generation: number;
+  };
+  pluginAccess: Omit<AppAccessTable, "appId"> & {
+    pluginId: string;
+    target: "home-pages" | "hosted";
+  };
+  pluginKv: Omit<AppKvTable, "appId"> & { pluginId: string };
+  pluginHostedDeployments: Omit<AppHostedDeploymentTable, "appId"> & {
+    pluginId: string;
+    liveSourceDigest: string | null;
+    operationSourceDigest: string | null;
+    operationId: string | null;
+    operationConnectionId: string | null;
+    failureSourceDigest: string | null;
+  };
+  pluginHostedCleanupQueue: Omit<AppHostedCleanupQueueTable, "appId"> & {
+    pluginId: string;
+    deploymentId: string | null;
+    operationId: string | null;
+  };
   attachments: AttachmentTable;
   computerUsePolicies: ComputerUsePolicyTable;
   computerUseStops: ComputerUseStopTable;

@@ -614,6 +614,14 @@ async function functionLocks(client: Client, fingerprint: string): Promise<Funct
   for (const [table, procedure, deferrable] of triggerRows) {
     if (deferrable) {
       for (const target of functions.get(procedure) ?? []) deferredTables.add(target);
+      // An app's locked legacy identity serializes its registry projection. The migration
+      // explicitly locks existing versions in numeric order when it prunes several at once.
+      if (procedure === "mirror_registry_app") {
+        const sync = byName.get("registry_sync_app") ?? "";
+        if (!/order\s+by\s+source\.version\s+loop\s+perform\s+registry_app_version/iu.test(sync))
+          throw new Error("App registry flush no longer orders existing version rows");
+        orderedDeferredTables.add("plugin_registry_versions");
+      }
       // This cursor is the generation-row ordering contract in migration 0078.
       // Check the installed body so a changed implementation cannot retain the ordering claim.
       if (procedure === "opensteer_flush_integration_authority") {
