@@ -36,7 +36,6 @@ const tracks = {
     "google-analytics-rest": "analytics",
     "google-bigquery-rest": "analytics",
     "google-youtube-rest": "media",
-    "google-ads-rest": "analytics",
   },
   "3": {
     "google-gmail-restricted-mcp": "communication",
@@ -44,8 +43,11 @@ const tracks = {
     "google-drive-restricted-write-mcp": "productivity",
     "google-chat-restricted-mcp": "communication",
   },
+  qualification: {
+    "google-ads-rest": "analytics",
+  },
 } as const;
-type Track = keyof typeof tracks;
+type Track = Exclude<keyof typeof tracks, "qualification">;
 
 const manifestSchema = Schema.fromJsonString(
   Schema.Struct({
@@ -119,7 +121,7 @@ export async function exportCatalogEntries({
     throw new Error("The staged tracks and connector directories must match exactly.");
 
   const validated = await Promise.all(
-    (Object.keys(tracks) as Track[]).map(async (stage) => ({
+    (Object.keys(tracks) as (keyof typeof tracks)[]).map(async (stage) => ({
       stage,
       bundles: await Promise.all(
         Object.entries(tracks[stage]).map(([id, category]) => bundle(id, category)),
