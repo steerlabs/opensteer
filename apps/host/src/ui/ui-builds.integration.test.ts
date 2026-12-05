@@ -279,7 +279,10 @@ it("refuses invalid bundles, accepts mobile metadata, and prunes unreferenced bl
         idempotencyKey: randomUUID(),
         ...(runtimeVersions ? { runtimeVersions } : {}),
       }).then(unwrapRpcResult);
-    await expect(putMobile()).rejects.toThrow(/runtime version/u);
+    await expect(putMobile()).rejects.toMatchObject({
+      code: "bad_request",
+      message: "Invalid input for commands.dispatch.",
+    });
     await writeFile(
       join(mobile, "metadata.json"),
       JSON.stringify({

@@ -159,6 +159,7 @@ export class UiBuildService {
         const result = await withAdministrationTransaction(this.#database, identity, async (tx) => {
           await requirePersonalOwner(tx, actor.userId);
           const { platform, buildId } = command;
+          await this.#lockPlatform(tx, platform);
           const row =
             buildId === null
               ? null
@@ -192,6 +193,7 @@ export class UiBuildService {
         const result = await withAdministrationTransaction(this.#database, identity, async (tx) => {
           await requirePersonalOwner(tx, actor.userId);
           readSignal.throwIfAborted();
+          await this.#lockPlatform(tx, row.platform);
           await tx
             .insertInto("uiBuilds")
             .values({
@@ -350,6 +352,17 @@ export class UiBuildService {
     } catch {
       throw invalid("metadata.json must be valid Expo export metadata");
     }
+  }
+
+  async #lockPlatform(tx: Kysely<DatabaseSchema>, platform: UiPlatform) {
+    // Activation and pruning can touch the same builds in different orders.
+    await tx
+      .selectFrom("uiBuilds")
+      .select("buildId")
+      .where("platform", "=", platform)
+      .orderBy("buildId")
+      .forUpdate()
+      .execute();
   }
 
   async #setActive(tx: Kysely<DatabaseSchema>, platform: UiPlatform, buildId: string | null) {

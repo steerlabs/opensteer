@@ -20,10 +20,9 @@
 }
 
 {$OPENSTEER_SITE_ADDRESS::80} {
-	@immutable_assets path /assets/*
-	encode @immutable_assets zstd gzip
-
 	@outside_apps not path /v1/apps/*
+	encode @outside_apps zstd gzip
+
 	header @outside_apps {
 		-Server
 		# Ignored by browsers on plain-HTTP transports (RFC 6797 §8.1), so this

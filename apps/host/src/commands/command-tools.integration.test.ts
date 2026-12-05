@@ -541,6 +541,12 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
         status: "done",
         sentence: expect.stringMatching(/^Commands agent renamed an AI engine account/u),
       }),
+      expect.objectContaining({
+        type: "ui.activate",
+        sentence: "Commands agent switched the active interface",
+        status: "done",
+        requestId: null,
+      }),
     ]);
     const reviewed = await connect({ scope: "everything" }, "Reviewed agent");
     await host.store.database
