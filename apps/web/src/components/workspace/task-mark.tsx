@@ -2,7 +2,6 @@ import { defaultTaskSymbol } from "@opensteer/core";
 import { memo, type CSSProperties } from "react";
 import {
   markColorPaint,
-  threadInDirectory,
   type HostSnapshot,
   type TaskMark as ResolvedTaskMark,
   type TaskTone,
@@ -160,16 +159,22 @@ export const opensteerCursorPaint = "#a46149";
 
 /**
  * Whether a cursor is Opensteer's own: Voice's and what it started, so the
- * cursor that leaves the pill keeps its color on the page it opened.
+ * cursor that leaves the pill keeps its color on the page it opened. What Voice
+ * starts is a top-level task with no parent: Voice's delegation ties it back,
+ * held while a call observes Voice's Thread.
  */
 export function ownCursor(
   threadId: string,
-  snapshot: Parameters<typeof threadInDirectory>[1] & Pick<HostSnapshot, "voiceThreadId">,
+  snapshot: Pick<HostSnapshot, "assignments" | "voiceThreadId">,
 ): boolean {
   const voice = snapshot.voiceThreadId;
   return (
     voice !== null &&
-    (threadId === voice || threadInDirectory(threadId, snapshot)?.parentThreadId === voice)
+    (threadId === voice ||
+      Object.values(snapshot.assignments).some(
+        ({ parentThreadId, workerThread }) =>
+          parentThreadId === voice && workerThread.id === threadId,
+      ))
   );
 }
 

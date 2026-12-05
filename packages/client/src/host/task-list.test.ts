@@ -468,7 +468,7 @@ describe("listedRowThreadId", () => {
 
   it("stands a helper's nearest listed ancestor in for it", () => {
     const snapshot = held([
-      thread(task, chat, true),
+      thread(task, null, true),
       thread(helper, task, false),
       thread(inner, helper, false),
     ]);
@@ -478,12 +478,19 @@ describe("listedRowThreadId", () => {
     expect(
       listedRowThreadId(held([thread(chat, null, true), thread(helper, chat, false)]), helper),
     ).toBe(chat);
+    // A task delegated with `topLevel` (or from Voice) has no parent: it is its own row.
+    expect(listedRowThreadId(held([thread(helper, null, true)]), helper)).toBe(helper);
     expect(listedRowThreadId(snapshot, chat)).toBe(chat);
   });
 
   it("leaves the Thread itself where the chain cannot be followed", () => {
     expect(listedRowThreadId(held([thread(helper, task, false)]), helper)).toBe(helper);
-    expect(listedRowThreadId(held([thread(helper, null, false)]), helper)).toBe(helper);
+    expect(
+      listedRowThreadId(
+        held([{ ...thread(helper, null, false), purpose: "background-job" }]),
+        helper,
+      ),
+    ).toBe(helper);
     expect(
       listedRowThreadId(held([thread(helper, inner, false), thread(inner, helper, false)]), helper),
     ).toBe(helper);
@@ -514,6 +521,7 @@ describe("threadRequester", () => {
   const thread = (id: string, title: string, parentThreadId: string | null) => ({
     ...template,
     id,
+    listed: parentThreadId === null,
     parentThreadId,
     title,
   });
@@ -522,12 +530,14 @@ describe("threadRequester", () => {
   it("leads back to where it lives, by the name the reader knows, as the sidebar does", () => {
     const tasks = [
       thread(chat, "Trip planning", null),
-      { ...thread(task, "Plan Tokyo trip", chat), listed: true },
-      { ...thread(helper, "Check fares", task), listed: false },
+      thread(task, "Plan Tokyo trip", null),
+      thread(helper, "Check fares", task),
     ];
-    expect(threadRequester(snapshot(tasks), task)).toEqual({
-      threadId: chat,
-      title: "Trip planning",
+    // A sidebar task lives in the sidebar: it has no way back.
+    expect(threadRequester(snapshot(tasks), task)).toBeNull();
+    expect(threadRequester(snapshot(tasks), helper)).toEqual({
+      threadId: task,
+      title: "Plan Tokyo trip",
     });
     // An automation on the parent task retasks the helper; it still lives under the trip.
     const retasked = snapshot(tasks, {
@@ -544,7 +554,7 @@ describe("threadRequester", () => {
   it("names its task's requester only when the Thread itself is not held", () => {
     expect(
       threadRequester(
-        snapshot([thread(task, "Plan Tokyo trip", chat)], {
+        snapshot([thread(task, "Plan Tokyo trip", null)], {
           [assignment.id]: {
             ...assignment,
             parentThreadId: ThreadIdSchema.parse(task),

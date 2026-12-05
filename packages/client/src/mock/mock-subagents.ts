@@ -141,6 +141,8 @@ export function seedMockSubagents<Snapshot extends TranscriptFixtureSnapshot>(
     id: workerId,
     purpose: "task" as const,
     parentThreadId: threadId,
+    // Nested under the task that delegated it, so out of the sidebar.
+    listed: false,
     title: "Review the release notes",
     pendingRequests: 0,
     status: "idle" as const,
@@ -223,7 +225,9 @@ export function seedMockSubagents<Snapshot extends TranscriptFixtureSnapshot>(
   const openWorker = {
     ...worker,
     id: openWorkerId,
-    parentThreadId: base.id,
+    // Delegated to the top (`topLevel`): one of the person's tasks, still working for `base`.
+    parentThreadId: null,
+    listed: true,
     title: "Book a table for Friday",
     status: "waiting" as const,
     pendingRequests: 1,

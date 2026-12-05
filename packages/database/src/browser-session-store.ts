@@ -69,6 +69,7 @@ import { databaseOperationOptions } from "./operation-budget.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
 import { executionEnvironmentAdmitted } from "./resource-access.js";
 import { type DatabaseSchema } from "./schema.js";
+import { sidebarTaskSql } from "./sidebar-task.js";
 import {
   findCommandByIdempotency,
   idempotencyConflict,
@@ -1054,7 +1055,7 @@ export async function resolvePlaceActors(
       array(select l2.thread_id from lineage l2 where l2.run_id = l.run_id order by l2.depth) as lineage_thread_ids
     from lineage l join threads t on t.id = l.thread_id
     join personal_settings p on p.owner_id = t.created_by join users u on u.id = p.owner_id and u.disabled_at is null
-    where (t.listed or t.purpose = 'voice') and t.created_by in (${sql.join(input.ownerIds)}) order by l.run_id, l.depth
+    where (${sidebarTaskSql("t")} or t.purpose = 'voice') and t.created_by in (${sql.join(input.ownerIds)}) order by l.run_id, l.depth
   `.execute(database, databaseOperationOptions());
   return lineage.rows.map((row) => ({ ...row, agentBindingId: `run:${row.runId}` }));
 }

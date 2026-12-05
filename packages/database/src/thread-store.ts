@@ -363,6 +363,12 @@ export interface DelegateThreadRequest {
       };
   readonly task: readonly ContentPart[];
   readonly threadId?: ThreadId;
+  /**
+   * Place the task at the top, one of the person's sidebar tasks, instead of inside the
+   * delegator's; its result still returns to the delegator. A reused task inside another moves to
+   * the top. Delegation from Voice is always at the top.
+   */
+  readonly topLevel?: boolean;
   readonly title: string;
   readonly titleSource?: ThreadTitleSource;
 }
@@ -1299,10 +1305,6 @@ export async function createThread(
 export async function createThreadInTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: CreateThreadInput,
-  prepared?: {
-    readonly insertThread?: Awaited<ReturnType<typeof prepareThreadInsertion>>;
-    readonly unlisted?: true;
-  },
 ): Promise<ThreadCreationResult> {
   await requirePersonalOwner(transaction, input.createdBy);
   await lockCommandIdempotency(transaction, input.createdBy, input.idempotencyKey);
@@ -1332,17 +1334,15 @@ export async function createThreadInTransaction(
   const existing = await findExistingThreadCreation(transaction, resolvedInput, requestPayload);
   if (existing) return existing;
   const id = input.id ?? createId("thread");
-  const insertThread =
-    prepared?.insertThread ??
-    (await prepareThreadInsertion(
-      transaction,
-      {
-        createdBy: input.createdBy,
-        environmentId: input.environmentId,
-        harnessInstanceId: input.harnessInstanceId,
-      },
-      input.expectedHarnessRevision,
-    ));
+  const insertThread = await prepareThreadInsertion(
+    transaction,
+    {
+      createdBy: input.createdBy,
+      environmentId: input.environmentId,
+      harnessInstanceId: input.harnessInstanceId,
+    },
+    input.expectedHarnessRevision,
+  );
   const parent = input.parentThreadId
     ? await transaction
         .selectFrom("threads")
@@ -1363,7 +1363,6 @@ export async function createThreadInTransaction(
     createdByPrincipalId: actorPrincipalId,
     id,
     lineageRootThreadId: parent?.lineageRootThreadId ?? id,
-    listed: !prepared?.unlisted && purpose === "task" && parent === null,
     modelSelection: jsonValue(ModelSelectionSchema.parse(input.modelSelection)),
     parentThreadId: input.parentThreadId ?? null,
     purpose,

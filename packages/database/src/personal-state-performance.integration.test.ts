@@ -284,7 +284,8 @@ async function measure(events: number) {
       (await sql`explain(analyze,buffers,format json) ${query}`.execute(target)).rows;
     const plans = {
       tasks:
-        await explain(sql`select id,title from threads where listed and removed_at is null and done_at is null
+        await explain(sql`select id,title from threads where purpose='task' and parent_thread_id is null
+        and removed_at is null and done_at is null
         and status<>'archived' order by asked_at desc,id desc limit 26`),
       detail: await explain(sql`select id,position,revision,view from transcript_items
         where visible and thread_id=${run.threadId} and node_id is null order by position desc,id desc limit 101`),
@@ -311,10 +312,12 @@ async function measure(events: number) {
         and addressed_to_user_id is null order by sequence desc limit 1`),
       // Task-list counts read only the owner's partial index, bounded however long the history.
       doneCount: await explain(sql`select count(*) from (select id from threads
-        where created_by=${run.userId} and listed and removed_at is null and done_at is not null
+        where created_by=${run.userId} and purpose='task' and parent_thread_id is null and removed_at is null
+        and done_at is not null
         and status<>'archived' order by done_at desc,id desc limit 10000) listed`),
       settledCount: await explain(sql`select count(*) from (select id from threads
-        where created_by=${run.userId} and listed and removed_at is null and done_at is null
+        where created_by=${run.userId} and purpose='task' and parent_thread_id is null and removed_at is null
+        and done_at is null
         and status not in ('archived','running','waiting') order by asked_at desc,id desc limit 10000) listed`),
       toolCard: await explain(
         sql`select id from transcript_items where tool_call_id=(select id from tool_calls limit 1)`,

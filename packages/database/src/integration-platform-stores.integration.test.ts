@@ -569,11 +569,11 @@ integration.sequential("PostgreSQL computer app connections", () => {
       insert into threads (
         id, workspace_id, parent_thread_id, title, environment_id, harness_instance_id,
         created_by, inherits_main, created_by_principal_id, model_selection,
-        access_mode, lineage_root_thread_id, listed, color
+        access_mode, lineage_root_thread_id, color
       )
       select ${id}, workspace_id, ${parentThreadId}, ${`Lineage ${id}`}, environment_id,
         harness_instance_id, created_by, ${parentThreadId ? sql`(select inherits_main from threads where id = ${parentThreadId})` : sql`false`}, created_by_principal_id, model_selection,
-        access_mode, ${lineageRoot}, ${parentThreadId === null}, color
+        access_mode, ${lineageRoot}, color
       from threads where id = ${sibling}
     `.execute(database);
       return id;

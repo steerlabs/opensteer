@@ -13,6 +13,7 @@ import { sql, type Kysely } from "kysely";
 import { readAttentionKeys } from "./personal-attention-store.js";
 import { authorizedSyncState, withPersonalSyncRead } from "./personal-sync-store.js";
 import { requestFromRow } from "./request-persistence.js";
+import { sidebarTaskSql } from "./sidebar-task.js";
 import type { DatabaseSchema } from "./schema.js";
 import {
   boundedWindowBytes,
@@ -59,7 +60,7 @@ export function needsYouPage(
       select request.id as request_id, origin.id, origin.title, origin.purpose,
         coalesce(held.parent_thread_id, origin.parent_thread_id) as next_thread_id,
         held.parent_assignment_id as next_assignment_id,
-        (not origin.listed or held.id is not null) as roll_up,
+        (not ${sidebarTaskSql("origin")} or held.id is not null) as roll_up,
         array[origin.id] as seen, 0 as depth
       from requests request join threads origin on origin.id = request.originating_thread_id
       left join runs origin_run on origin_run.id = request.originating_run_id
@@ -68,7 +69,7 @@ export function needsYouPage(
       union all
       select navigation.request_id, parent.id, parent.title, parent.purpose,
         coalesce(ancestor.parent_thread_id, parent.parent_thread_id), ancestor.parent_assignment_id,
-        not parent.listed, navigation.seen || parent.id, navigation.depth + 1
+        not ${sidebarTaskSql("parent")}, navigation.seen || parent.id, navigation.depth + 1
       from navigation join threads parent on parent.id = navigation.next_thread_id
       left join delegations ancestor on ancestor.id = navigation.next_assignment_id
       where navigation.roll_up and not parent.id = any(navigation.seen)

@@ -91,18 +91,20 @@ export function mockScopedTask(
   };
 }
 
-/** Every listed task as a row; the client sorts its lists from the rows themselves. */
+/**
+ * Every listed task as a row, and nothing else: a nested Thread is never in the shell, even while
+ * it is the one selected. The client sorts its lists from the rows themselves.
+ */
 export function mockScopedShell(
   snapshot: MockTranscriptSnapshot,
   toThread: (summary: ThreadSummary) => Thread,
-  selected?: string,
   revision = String(snapshot.revision),
 ) {
   const recent = (snapshot.tasks?.entries ?? []).slice(0, 25);
   const active = snapshot.activeTasks;
   const threads = new Map([...recent, ...active].map((entry) => [entry.thread.id, entry]));
   for (const thread of snapshot.threads)
-    if ((thread.listed || thread.id === selected) && !threads.has(thread.id))
+    if (thread.listed && !threads.has(thread.id))
       threads.set(thread.id, { thread, lastReply: null, failure: null });
   const tasks = [...threads.values()]
     .slice(0, 256)

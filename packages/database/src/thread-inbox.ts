@@ -164,8 +164,10 @@ import { requireThreadWriteAuthority } from "./task-done.js";
 import {
   assertDelegationDepth,
   descendsByParentLink,
-  nearestListedThread,
+  threadsAbove,
+  topLevelThread,
 } from "./thread-lineage.js";
+import { isSidebarTask } from "./sidebar-task.js";
 import {
   revokeRunGrants,
   runHasActiveGrant,
@@ -2667,7 +2669,7 @@ export async function enqueueThreadInputInTransaction(
   const preconditions = prepared ?? (await lockThreadInputPreconditions(transaction, request));
   const { executionValid, prelockedActiveRunId } = preconditions;
   let thread = preconditions.thread;
-  if (request.requireListed && !thread.listed) {
+  if (request.requireListed && !isSidebarTask(thread)) {
     throw new OpensteerError({ code: "not_found", message: "Task not found." });
   }
   if (request.requireAccessMode && thread.accessMode !== request.requireAccessMode) {
@@ -5180,6 +5182,7 @@ function canonicalDelegateThreadRequest(
         }
       : {}),
     title: input.title,
+    ...(input.topLevel ? { topLevel: true } : {}),
     ...(input.titleSource && input.titleSource !== "chosen"
       ? {
           titleSource: input.titleSource,
@@ -5190,15 +5193,15 @@ function canonicalDelegateThreadRequest(
 }
 /**
  * An automation's notice goes where its owner finds it: its anchor, or the
- * nearest listed task above an anchor that runs in its own linked task.
+ * task at the top above an anchor that runs in its own linked task.
  */
 async function assertAutomationNoticeDestination(
   transaction: Transaction<DatabaseSchema>,
   anchorThreadId: ThreadId,
   targetThreadId: ThreadId,
 ): Promise<void> {
-  if ((await nearestListedThread(transaction, anchorThreadId))?.threadId === targetThreadId) return;
-  // An anchor above may have become listed since the notice was addressed; the
+  if ((await topLevelThread(transaction, anchorThreadId))?.threadId === targetThreadId) return;
+  // A task above may have moved to the top since the notice was addressed; the
   // sender reads the destination again.
   if (await descendsByParentLink(transaction, anchorThreadId, targetThreadId))
     throw new OpensteerError({
@@ -5212,7 +5215,9 @@ async function assertAutomationNoticeDestination(
 /**
  * Work that may reopen a Done task without the person: an automation's notice
  * addressed to it, or queued work from a task linked under it, such as a
- * monitor that runs in its own task and reports what it found.
+ * monitor that runs in its own task and reports what it found. A task at the
+ * top is the person's own: marking its delegator Done ended the delegation it
+ * worked, so it reaches a Done task as any other does.
  */
 async function sourceReopensDoneTask(
   transaction: Transaction<DatabaseSchema>,
@@ -5767,19 +5772,19 @@ export async function delegateThreadInTransaction(
     : null;
   if (reusedRow) {
     await assertLineageCompatibleReuse(transaction, parent.id, reusedRow.id);
+    // Delegation never loops: a task above this one is waiting on it, not free to work for it.
+    if ((await threadsAbove(transaction, parent.id)).includes(reusedRow.id))
+      throw new OpensteerError({
+        code: "conflict",
+        message: `Task ${reusedRow.id} is above this task. Send to it with opensteer_task_send instead.`,
+      });
   }
-  const listed = await delegationListsThread(transaction, parent.purpose, input.origin);
-  // Delegation can promote a task; only a migration can take it off the list.
-  const managedAnchor = reusedRow
-    ? await transaction
-        .selectFrom("triggers")
-        .select("id")
-        .where("anchorThreadId", "=", reusedRow.id)
-        .where("systemRole", "is not", null)
-        .executeTakeFirst()
-    : null;
-  const listedNow = reusedRow !== null && !reusedRow.listed && listed && !managedAnchor;
-  const unreadBeforeListing = listedNow ? await unreadTaskContribution(transaction, threadId) : 0;
+  // Voice's work goes to the top: a task inside the hidden Voice Thread is out of reach. Either
+  // way the delegation below returns its result to the delegator.
+  const topLevel = parent.purpose === "voice" || input.topLevel === true;
+  // A delegation can move a task inside another to the top; nothing moves one back.
+  const promoted = reusedRow !== null && reusedRow.parentThreadId !== null && topLevel;
+  const unreadBeforePromotion = promoted ? await unreadTaskContribution(transaction, threadId) : 0;
   const normalizedFolder =
     input.folder !== undefined ? normalizeThreadFolder(input.folder) : undefined;
   if (input.folder !== undefined && !normalizedFolder) {
@@ -5789,11 +5794,11 @@ export async function delegateThreadInTransaction(
     });
   }
   const threadRow = reusedRow
-    ? listedNow
+    ? promoted
       ? await transaction
           .updateTable("threads")
           .set({
-            listed: true,
+            parentThreadId: null,
           })
           .where("id", "=", threadId)
           .returningAll()
@@ -5806,9 +5811,8 @@ export async function delegateThreadInTransaction(
         createdByPrincipalId: actorPrincipalId,
         id: threadId,
         lineageRootThreadId: parent.lineageRootThreadId,
-        listed,
         modelSelection: jsonValue(ModelSelectionSchema.parse(input.modelSelection)),
-        parentThreadId: input.origin.parentThreadId,
+        parentThreadId: topLevel ? null : input.origin.parentThreadId,
         status: deriveThreadStatus({
           earliestActiveRunStatus: null,
           inputQueuePaused: false,
@@ -5867,16 +5871,16 @@ export async function delegateThreadInTransaction(
     providerSessionId: selectedSession.id,
     pendingRequests: threadRow.pendingRequestCount,
   });
-  if (listedNow) {
+  if (promoted) {
     await commitPersonalMutation(transaction, async (tx, mutation) => {
       mutation.count(
         "unreadTaskCount",
-        (await unreadTaskContribution(tx, threadId)) - unreadBeforeListing,
+        (await unreadTaskContribution(tx, threadId)) - unreadBeforePromotion,
       );
     });
-    await republishPendingRequestsShowing(transaction, threadId, "listing");
+    await republishPendingRequestsShowing(transaction, threadId, "placement");
   }
-  if (reusedRow === null || listedNow) {
+  if (reusedRow === null || promoted) {
     await publishThreadSummary(transaction, threadId);
   }
   const queued = await enqueueThreadInputInTransaction(transaction, {
@@ -5978,22 +5982,6 @@ export async function delegateThreadInTransaction(
     run: runFromRow(assignedRun),
     thread,
   };
-}
-
-/** Work delegated from Voice belongs in the person's task list. */
-async function delegationListsThread(
-  transaction: Transaction<DatabaseSchema>,
-  parentPurpose: string,
-  origin: DelegateThreadRequest["origin"],
-): Promise<boolean> {
-  if (parentPurpose !== "voice" || origin.kind !== "run") return false;
-  const seed = await transaction
-    .selectFrom("runs")
-    .innerJoin("messages", "messages.id", "runs.seedInputId")
-    .select(["messages.author", "runs.voiceSessionId"])
-    .where("runs.id", "=", origin.parentRunId)
-    .executeTakeFirstOrThrow();
-  return seed.voiceSessionId !== null || MessageAuthorSchema.parse(seed.author).kind === "human";
 }
 
 /**

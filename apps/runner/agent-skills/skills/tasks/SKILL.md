@@ -15,6 +15,6 @@ A task is private durable work with its own history; a Run is one turn. A delega
 
 Runs and programs get a delegation's final result automatically unless they read it first through `opensteer_delegation_status` or a settled wait. Waits (`opensteer_delegation_wait`, `opensteer_task_wait`, `opensteer_task_delegate` mode `wait`) last at most 100 seconds, and a timeout or disconnect stops nothing. An empty result still settles the delegation. Connections get no delegation: they wait on `taskId`.
 
-Delegation preserves the access ceiling. On a delegation, `send_to_person` and `show_to_person` are refused even when listed: send what the person should hear or see to the delegating task.
+Delegation preserves the access ceiling. A delegated task sits inside the delegating task unless you pass `topLevel: true`, which puts it in the person's task list; Voice's tasks are always there. Either way its result returns to you. `ask_person`, `send_to_person` and `show_to_person` work from any task, but on a delegation report to the delegating task unless told to notify, ask or show the person directly.
 
 Read [coordination](references/coordination.md) to pick a target, message, delegate or forward places; [lifecycle](references/lifecycle.md) for results, blockers and cancelling; [show](references/show.md) to show a tab or task; use `opensteer_task_read` `query`, `cursor` and `itemId` to search and page earlier context; [apps](references/apps.md) to build, publish or use an app; [customize](references/customize.md) for themes, naming and folders.

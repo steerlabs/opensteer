@@ -1712,24 +1712,20 @@ export class HttpHostClient {
       const row = state.snapshot?.thread;
       if (row && row !== previousThread) {
         previousThread = row;
-        const detailSummary = row.thread
-          ? toThreadSummary(row.thread, this.#snapshot.environments, this.#snapshot.harnesses)
-          : compactThread(row);
+        // A detail row always carries its whole Thread, nested or listed: never a shell row's.
         const thread = this.#threadState.reconcile(
           {
-            ...detailSummary,
+            ...toThreadSummary(row.thread, this.#snapshot.environments, this.#snapshot.harnesses),
             // The published revision: an open connected agent's task reads its activity again
             // when it moves, as for an operation refused with nothing sent.
             revision: row.revision,
             agentSessionId: row.agentSessionId ?? null,
             externalWork: row.externalWork ?? null,
-            ...(row.thread ? { endedOrigin: row.endedOrigin ?? null } : {}),
+            endedOrigin: row.endedOrigin ?? null,
             ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
             ...(row.retry === undefined ? {} : { retry: row.retry }),
           },
           SequenceSchema.parse(row.revision),
-          undefined,
-          row.thread ? undefined : row,
         );
         const threads = upsertThread(this.#snapshot.threads, thread);
         if (threads !== this.#snapshot.threads) this.#update({ ...this.#snapshot, threads });
@@ -2162,6 +2158,14 @@ export class HttpHostClient {
     const visitsChanged = old?.visits !== state.visits;
     const taskChanges = state.taskChanges.length > 0 && old?.taskChanges !== state.taskChanges;
     const doneMoves: DoneMove[] = [];
+    // Held copies of a nested Thread whose task row now stands in the sidebar: promoted.
+    const promoted = new Set(
+      tasksChanged || taskChanges
+        ? this.#snapshot.threads
+            .filter((thread) => !thread.listed || thread.parentThreadId !== null)
+            .flatMap(({ id }) => (state.tasks.has(id) ? [id] : []))
+        : [],
+    );
     const removedUsage = new Set<string>();
     if (replaced && old?.tasks) {
       for (const id of old.tasks.keys()) {
@@ -2270,6 +2274,15 @@ export class HttpHostClient {
           connectionInterrupted: attached ? false : this.#snapshot.connectionInterrupted,
           ...taskLists,
           ...browserUsageDrop,
+          ...(promoted.size
+            ? {
+                threads: this.#snapshot.threads.map((thread) =>
+                  promoted.has(thread.id)
+                    ? { ...thread, listed: true, parentThreadId: null }
+                    : thread,
+                ),
+              }
+            : {}),
           ...(attentionChanged
             ? {
                 attentionSummaries: [...state.attention.values()],
@@ -5759,6 +5772,10 @@ function mergeResourceRows<T>(held: readonly T[], page: readonly T[], id: (row: 
   return [...rows.values()];
 }
 
+/**
+ * A shell task row as a Thread. The shell carries only sidebar tasks, and a sidebar task is a
+ * parentless `task` Thread, so `listed` and `parentThreadId` hold by contract.
+ */
 function compactThread(
   row: NonNullable<ReturnType<PersonalShellStore["getSnapshot"]>["snapshot"]>["tasks"][number],
 ): ThreadSummary {

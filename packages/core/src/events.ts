@@ -277,9 +277,10 @@ const eventDataSchemas = {
   }),
   "thread.execution-updated": z.object({ thread: ThreadSchema }),
   /**
-   * A conversation gave an unlisted Thread work of its own, so it is now one
-   * of its person's tasks. It carries the whole Thread because a client that
-   * listed only tasks has never held it.
+   * A Thread became one of its person's sidebar tasks: a delegation moved a task linked under
+   * another to the top. `listed` is derived (a task with no parent); this event says only that it
+   * changed to true. It carries the whole Thread because a client that listed only tasks has
+   * never held it.
    */
   "thread.listed": z.object({
     thread: ThreadSchema,
