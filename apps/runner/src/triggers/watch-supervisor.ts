@@ -35,8 +35,8 @@ import { z } from "zod";
 import type { RunnerMessageSink } from "../runtime/runtime.js";
 import type { AgentHomeAccess, AgentHomeWorkspace } from "../folders/agent-home.js";
 import { startProgramEndpoints, type ProgramEndpointSet } from "../agent/program-endpoints.js";
+import type { OpensteerCli } from "../agent/opensteer-cli.js";
 import {
-  resolveAutomationCliPaths,
   resolveInterpreterExecutable,
   type ProgramLaunchPlanner,
 } from "../agent/script-executor.js";
@@ -79,8 +79,8 @@ interface ActiveWatch {
 }
 
 export interface WatchSupervisorOptions {
-  readonly cliBinDirectory?: string;
-  readonly cliScriptPath?: string;
+  /** The Runner's installed `opensteer` command. */
+  readonly cli: OpensteerCli;
   readonly environmentId: EnvironmentId;
   /** True while the Watch's anchor task has an unconfirmed Stop on this Runner (W3). */
   readonly isAnchorHeld?: (anchorThreadId: ThreadId) => boolean;
@@ -119,8 +119,7 @@ export function watchRestartBackoffMs(restartCount: number): number {
 }
 
 export class WatchSupervisor {
-  readonly #cliBinDirectory: string;
-  readonly #cliScriptPath: string;
+  readonly #cli: OpensteerCli;
   readonly #environmentId: EnvironmentId;
   readonly #isAnchorHeld?: WatchSupervisorOptions["isAnchorHeld"];
   readonly #nodeExecutable: string;
@@ -141,9 +140,7 @@ export class WatchSupervisor {
   #reconcileTail: Promise<void> = Promise.resolve();
 
   constructor(options: WatchSupervisorOptions) {
-    const cliDefaults = resolveAutomationCliPaths(import.meta.url, process.env);
-    this.#cliBinDirectory = resolve(options.cliBinDirectory ?? cliDefaults.cliBinDirectory);
-    this.#cliScriptPath = resolve(options.cliScriptPath ?? cliDefaults.cliScriptPath);
+    this.#cli = options.cli;
     this.#environmentId = options.environmentId;
     this.#isAnchorHeld = options.isAnchorHeld;
     this.#nodeExecutable = options.nodeExecutable;
@@ -708,7 +705,7 @@ export class WatchSupervisor {
     const absolutePathEntries = (environment.PATH ?? "")
       .split(delimiter)
       .filter((entry) => entry.length > 0 && isAbsolute(entry));
-    environment.PATH = [this.#cliBinDirectory, ...absolutePathEntries].join(delimiter);
+    environment.PATH = [this.#cli.directory, ...absolutePathEntries].join(delimiter);
     if (Object.keys(secrets).length > 0) {
       assertAutomationSecretsWithinBounds(secrets);
       for (const [name, value] of Object.entries(secrets)) {
@@ -718,7 +715,7 @@ export class WatchSupervisor {
     }
     environment.OPENSTEER_ACTIVATION_ID = active.desired.activationId;
     environment.OPENSTEER_AUTOMATION_ID = active.desired.triggerId;
-    environment.OPENSTEER_CLI = this.#cliScriptPath;
+    environment.OPENSTEER_CLI = this.#cli.scriptPath;
     environment.OPENSTEER_EVENT = eventFile;
     environment.OPENSTEER_NODE = this.#nodeExecutable;
     environment.OPENSTEER_TRIGGER_ID = active.desired.triggerId;

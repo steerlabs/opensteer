@@ -650,6 +650,65 @@ integration.sequential("Shared task Done", () => {
     expect((await report(monitorRun, "own-task-report")).input.state).toBe("pending");
     expect(await isDone()).toBe(false);
   });
+  it("lets queued work reopen a Done delegator from a task inside it, not from one at the top", async () => {
+    const f = await fixture("placed-report");
+    const parentRun = await running(f, "placed-report");
+    const inside = await delegate(f, parentRun.id, "placed-report-inside");
+    const top = await delegate(f, parentRun.id, "placed-report-top", true);
+    expect(inside.thread.parentThreadId).toBe(f.thread.id);
+    expect(top.thread.parentThreadId).toBeNull();
+    await finish(f, parentRun.id);
+    // Done ends both delegations; only placement still relates the tasks.
+    await setDone(f, true, "placed-report-done");
+    expect(
+      await database
+        .selectFrom("delegations")
+        .select("status")
+        .where("parentThreadId", "=", f.thread.id)
+        .where("status", "=", "open")
+        .execute(),
+    ).toEqual([]);
+    // Work may queue to a task only at no lower an access mode than that task's.
+    await database
+      .updateTable("threads")
+      .set({ accessMode: f.thread.accessMode })
+      .where("id", "in", [inside.thread.id, top.thread.id])
+      .execute();
+    // Later work in each task, as the person asks for it there.
+    const later = async (threadId: typeof f.thread.id, key: string) => {
+      const sent = await store.enqueueThreadInput({
+        content: [{ type: "text", text: key }],
+        idempotencyKey: key,
+        policy: "queue",
+        requestedBy: f.userId,
+        source: { kind: "human" },
+        threadId,
+      });
+      await database
+        .updateTable("runs")
+        .set({ status: "running" })
+        .where("id", "=", sent.run!.id)
+        .execute();
+      return sent.run!.id;
+    };
+    const insideRun = await later(inside.thread.id, "placed-report-inside-work");
+    const topRun = await later(top.thread.id, "placed-report-top-work");
+    const report = (runId: RunId, key: string) =>
+      store.enqueueThreadInput({
+        content: [{ type: "text", text: "Found a deal" }],
+        idempotencyKey: key,
+        policy: "queue",
+        requestedBy: f.userId,
+        source: { kind: "agent", runId },
+        threadId: f.thread.id,
+      });
+    await expect(report(topRun, "placed-report-top-queue")).rejects.toMatchObject({
+      code: "conflict",
+      message: "This task is Done. Reopen it first.",
+    });
+    expect((await report(insideRun, "placed-report-inside-queue")).input.state).toBe("pending");
+    expect((await store.getThreadForOwner(f.thread.id, f.userId))?.doneAt).toBeNull();
+  });
   it("delivers a completed child's return to a Done parent as a report", async () => {
     const f = await fixture("return");
     const parentRun = await running(f, "return");
@@ -721,8 +780,9 @@ integration.sequential("Shared task Done", () => {
       reports,
     };
   });
-  function delegate(f: Fixture, parentRunId: RunId, key: string) {
+  function delegate(f: Fixture, parentRunId: RunId, key: string, topLevel?: true) {
     return store.delegateThread({
+      ...(topLevel ? { topLevel } : {}),
       accessMode: "auto",
       createdBy: f.userId,
       environmentId: f.environmentId,

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { memoryPassScript } from "../apps/host/src/agents/memory-pass-script.js";
+import { installOpensteerCli } from "../apps/runner/src/agent/opensteer-cli.js";
 import { startProgramEndpoints } from "../apps/runner/src/agent/program-endpoints.js";
 import { AutomationScriptExecutor } from "../apps/runner/src/agent/script-executor.js";
 import { scriptEventFromTriggerEvent } from "../apps/runner/src/runtime/runtime.js";
@@ -109,6 +110,7 @@ describe("memoryPassScript real execution (AA1)", () => {
       transport: { mode: "development" },
     });
     const executor = new AutomationScriptExecutor({
+      cli: installOpensteerCli(join(privateDirectory, "opensteer-cli")),
       nativeFsHelperBinary,
       nodeExecutable: process.execPath,
       privateDirectory,

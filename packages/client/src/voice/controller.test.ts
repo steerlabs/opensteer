@@ -330,17 +330,30 @@ describe("VoiceController", () => {
     const f = setup();
     await f.controller.start();
     const { threadId } = f.call.identity;
-    const task = (parentThreadId: string) => ({
-      failure: null,
-      lastReply: null,
-      thread: { id: createId("thread"), parentThreadId },
-    });
+    // Voice's tasks stand at the top level, parentless: its open delegations tie them to it.
+    const delegation = (parentThreadId: string, status = "open") => {
+      const id = createId("delegation");
+      return [
+        id,
+        {
+          id,
+          parentThreadId,
+          status,
+          createdAt: "2026-11-10T14:00:00.000Z",
+          workerThread: { id: createId("thread") },
+        },
+      ];
+    };
     const waiting = (id: string) => ({
       assignments: [],
       request: { id, originatingThreadId: threadId, status: "pending" },
     });
     f.publish({
-      activeTasks: [task(threadId), task(createId("thread"))] as never,
+      assignments: Object.fromEntries([
+        delegation(threadId),
+        delegation(threadId, "completed"),
+        delegation(createId("thread")),
+      ]) as never,
       waitingRequests: [waiting("first"), waiting("second")] as never,
     });
     expect(f.controller.getSnapshot()).toMatchObject({
@@ -353,7 +366,7 @@ describe("VoiceController", () => {
     const held = f.controller.getSnapshot();
     f.publish({ network: "online" } as never);
     expect(f.controller.getSnapshot()).toBe(held);
-    f.publish({ activeTasks: [], waitingRequests: [] });
+    f.publish({ assignments: {}, waitingRequests: [] });
     expect(f.controller.getSnapshot()).toMatchObject({ tasks: 0, ask: null });
     f.dispose();
   });

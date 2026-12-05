@@ -67,7 +67,7 @@ describe("mobile retained attachment over HTTP and WebSocket", () => {
             generation: message.generation,
             throughSequence,
           };
-          const snapshot = { ...mock.scopedShell(undefined, throughSequence), deploymentId: id };
+          const snapshot = { ...mock.scopedShell(throughSequence), deploymentId: id };
           socket.send(JSON.stringify({ ...address, type: "host.snapshot", snapshot }));
           socket.send(JSON.stringify({ ...address, type: "host.synchronized" }));
         });

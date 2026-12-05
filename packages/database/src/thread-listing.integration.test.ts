@@ -1,28 +1,35 @@
-import { createId, type MessageAuthor, type ThreadId } from "@opensteer/core";
+import {
+  agentDelegationMaxDepth,
+  createId,
+  type MessageAuthor,
+  type RunId,
+  type ThreadId,
+  type UserId,
+} from "@opensteer/core";
+import { sql } from "kysely";
 import { expect } from "vitest";
+import { startPersonalQueuedRunFixture } from "./personal-run-fixture.test-support.js";
+import { readPersonalDetailSnapshot, readPersonalShellSnapshot } from "./snapshot-store.js";
 import { jsonValue } from "./store-primitives.js";
-import { describeStore, testModelSelection } from "./store.integration.test-support.js";
-describeStore("person-asked Thread listing", (it) => {
-  it("lists only human-seeded Voice delegations and promotes on re-task", async ({
-    storeFixture,
-  }) => {
-    const { startRunFixture, store, database } = storeFixture;
-    const f = await startRunFixture("listing");
-    await database
-      .updateTable("threads")
-      .set({
-        purpose: "voice",
-      })
-      .where("id", "=", f.thread.id)
-      .execute();
-    const human = (
-      await database
-        .selectFrom("messages")
-        .select("author")
-        .where("id", "=", f.run.seedInputId)
-        .executeTakeFirstOrThrow()
-    ).author;
-    const delegate = (key: string, threadId?: ThreadId) =>
+import {
+  type createStoreFixture,
+  describeStore,
+  pendingEvent,
+  testModelSelection,
+} from "./store.integration.test-support.js";
+import { delegationAbove, delegationDepth, threadsAbove } from "./thread-lineage.js";
+
+type StoreFixture = Awaited<ReturnType<typeof createStoreFixture>>;
+type RunFixture = Awaited<ReturnType<StoreFixture["createRunFixture"]>>;
+
+describeStore("sidebar tasks are tasks with no parent", (it) => {
+  /** Delegates from a running Run of `parentThreadId`. */
+  function delegator({ store }: Pick<StoreFixture, "store">, f: RunFixture) {
+    return (
+      from: { readonly runId: RunId; readonly threadId: ThreadId },
+      key: string,
+      options: { readonly threadId?: ThreadId; readonly topLevel?: boolean } = {},
+    ) =>
       store.delegateThread({
         accessMode: "auto",
         createdBy: f.userId,
@@ -30,61 +37,152 @@ describeStore("person-asked Thread listing", (it) => {
         harnessInstanceId: f.harnessInstance.id,
         idempotencyKey: key,
         modelSelection: testModelSelection,
-        origin: {
-          kind: "run",
-          parentRunId: f.run.id,
-          parentThreadId: f.thread.id,
-        },
-        task: [
-          {
-            type: "text",
-            text: key,
-          },
-        ],
+        origin: { kind: "run", parentRunId: from.runId, parentThreadId: from.threadId },
+        task: [{ type: "text", text: key }],
         title: key,
-        ...(threadId
-          ? {
-              threadId,
-            }
-          : {}),
+        ...(options.threadId ? { threadId: options.threadId } : {}),
+        ...(options.topLevel !== undefined ? { topLevel: options.topLevel } : {}),
       });
-    const asked = await delegate("asked");
+  }
+  async function shellTaskIds(
+    { database }: Pick<StoreFixture, "database">,
+    viewerId: UserId,
+    selectedThreadId?: ThreadId,
+  ) {
+    const shell = await readPersonalShellSnapshot(database, {
+      viewerId,
+      ...(selectedThreadId ? { selectedThreadId } : {}),
+    });
+    if (shell.kind !== "snapshot") throw new Error("Expected a shell snapshot");
+    return shell.snapshot.tasks.map(({ id }) => id);
+  }
+  function shellUpserts({ database }: Pick<StoreFixture, "database">, threadId: ThreadId) {
+    return database
+      .selectFrom("clientChanges")
+      .select("payload")
+      .where("scopeKey", "=", "shell")
+      .where("entityKind", "=", "task")
+      .where("entityId", "=", threadId)
+      .where("operation", "=", "upsert")
+      .execute();
+  }
+  function syncState({ database }: Pick<StoreFixture, "database">) {
+    return database
+      .selectFrom("clientSyncState")
+      .select(["sequence", "unreadTaskCount", "pendingRequestsRevision"])
+      .executeTakeFirstOrThrow();
+  }
+  /** The unread tasks by the rule, counted again from the rows. */
+  async function recountUnread({ database }: Pick<StoreFixture, "database">) {
+    const {
+      rows: [row],
+    } = await sql<{ count: number }>`select count(*)::int as count from threads t
+      left join thread_visits v on v.thread_id=t.id and v.user_id=t.created_by
+      where t.purpose='task' and t.parent_thread_id is null and t.status<>'archived'
+        and t.removed_at is null and t.latest_run_completed_at is not null
+        and (v.last_visited_at is null or t.latest_run_completed_at>v.last_visited_at)`.execute(
+      database,
+    );
+    return row!.count;
+  }
+  async function placement({ database }: Pick<StoreFixture, "database">, threadId: ThreadId) {
+    return database
+      .selectFrom("threads")
+      .select(["parentThreadId", "lineageRootThreadId", "purpose"])
+      .where("id", "=", threadId)
+      .executeTakeFirstOrThrow();
+  }
+  async function startDelegatedRun(
+    fixture: StoreFixture,
+    run: { readonly id: RunId; readonly threadId: ThreadId },
+  ) {
+    await startPersonalQueuedRunFixture(fixture.store, run.id, `boot-${run.id}`);
+    return { runId: run.id, threadId: run.threadId };
+  }
+
+  it("lists a person's top-level task and keeps a task they create inside one out", async ({
+    storeFixture,
+  }) => {
+    const { createRunFixture, store } = storeFixture;
+    const f = await createRunFixture("person-tasks");
+    expect(f.thread.listed).toBe(true);
+    expect(await shellTaskIds(storeFixture, f.userId)).toContain(f.thread.id);
+    expect(await shellUpserts(storeFixture, f.thread.id)).toMatchObject([
+      { payload: { id: f.thread.id } },
+    ]);
+    const inside = await store.createThread({
+      createdBy: f.userId,
+      environmentId: f.environmentId,
+      harnessInstanceId: f.harnessInstance.id,
+      idempotencyKey: "inside",
+      modelSelection: testModelSelection,
+      parentThreadId: f.thread.id,
+      title: "Inside",
+    });
+    expect(inside.thread.listed).toBe(false);
+    expect(await placement(storeFixture, inside.thread.id)).toEqual({
+      parentThreadId: f.thread.id,
+      lineageRootThreadId: f.thread.lineageRootThreadId,
+      purpose: "task",
+    });
+    expect(await shellTaskIds(storeFixture, f.userId)).not.toContain(inside.thread.id);
+    expect(await shellUpserts(storeFixture, inside.thread.id)).toEqual([]);
+  });
+
+  it("keeps a delegated task inside its delegator: off the shell, never unread there, listed false", async ({
+    storeFixture,
+  }) => {
+    const { startRunFixture, database } = storeFixture;
+    const f = await startRunFixture("nested-child");
+    const delegate = delegator(storeFixture, f);
+    const child = await delegate({ runId: f.run.id, threadId: f.thread.id }, "nested");
+    expect(child.thread.listed).toBe(false);
+    expect(child.thread.parentThreadId).toBe(f.thread.id);
+    expect(await shellTaskIds(storeFixture, f.userId)).not.toContain(child.thread.id);
+    expect(await shellUpserts(storeFixture, child.thread.id)).toEqual([]);
+    // News in the child is never unread in the shell: only sidebar tasks count.
+    const before = await syncState(storeFixture);
+    await database
+      .updateTable("threads")
+      .set({ latestRunCompletedAt: new Date() })
+      .where("id", "=", child.thread.id)
+      .execute();
+    expect(await recountUnread(storeFixture)).toBe(before.unreadTaskCount);
+  });
+
+  it("places Voice's delegated work at the top, whatever seeded the Run, and returns its result to Voice", async ({
+    storeFixture,
+  }) => {
+    const { startRunFixture, database, runDelegatedTurn, store } = storeFixture;
+    const f = await startRunFixture("voice");
+    await database
+      .updateTable("threads")
+      .set({ purpose: "voice" })
+      .where("id", "=", f.thread.id)
+      .execute();
+    expect(await shellTaskIds(storeFixture, f.userId)).not.toContain(f.thread.id);
+    const delegate = delegator(storeFixture, f);
+    const voice = { runId: f.run.id, threadId: f.thread.id };
+    const asked = await delegate(voice, "asked");
     expect(asked.thread.listed).toBe(true);
-    const listedChanges = (threadId: ThreadId) =>
-      database
-        .selectFrom("clientChanges")
-        .select("payload")
-        .where("scopeKey", "=", "shell")
-        .where("entityKind", "=", "task")
-        .where("entityId", "=", threadId)
-        .where("operation", "=", "upsert")
-        .execute();
-    expect(await listedChanges(asked.thread.id)).toMatchObject([
+    expect(await placement(storeFixture, asked.thread.id)).toEqual({
+      parentThreadId: null,
+      lineageRootThreadId: f.thread.lineageRootThreadId,
+      purpose: "task",
+    });
+    expect(await shellTaskIds(storeFixture, f.userId)).toContain(asked.thread.id);
+    expect(await shellUpserts(storeFixture, asked.thread.id)).toMatchObject([
       { payload: { id: asked.thread.id, title: asked.thread.title } },
     ]);
+    // Nothing about who seeded the Voice Run nests the work under the hidden Voice Thread.
     const authors: MessageAuthor[] = [
-      {
-        kind: "platform",
-        cause: "assignment-result",
-      },
-      {
-        kind: "agent",
-        displayName: "Worker",
-        runId: f.run.id,
-        threadId: f.thread.id,
-      },
+      { kind: "platform", cause: "assignment-result" },
+      { kind: "agent", displayName: "Worker", runId: f.run.id, threadId: f.thread.id },
       {
         kind: "trigger",
         displayName: "Schedule",
         occurrenceId: createId("triggerOccurrence"),
         source: "schedule",
-        triggerId: createId("trigger"),
-      },
-      {
-        kind: "watch",
-        displayName: "Watch",
-        activationId: createId("triggerWatchActivation"),
-        revisionId: createId("triggerRevision"),
         triggerId: createId("trigger"),
       },
     ];
@@ -97,168 +195,432 @@ describeStore("person-asked Thread listing", (it) => {
         })
         .where("id", "=", f.run.seedInputId)
         .execute();
-      expect((await delegate(`seed-${author.kind}`)).thread.listed).toBe(false);
+      const seeded = await delegate(voice, `seed-${author.kind}`);
+      expect(seeded.thread).toMatchObject({ listed: true, parentThreadId: null });
     }
-    await database
-      .updateTable("messages")
-      .set({
-        author: jsonValue(human),
-        kind: "input",
-      })
-      .where("id", "=", f.run.seedInputId)
-      .execute();
-    await database
-      .updateTable("threads")
-      .set({
-        purpose: "task",
-      })
-      .where("id", "=", f.thread.id)
-      .execute();
-    const helper = await delegate("helper");
-    expect(helper.thread.listed).toBe(false);
-    // Complete the worker's current task before handing it another one.
+    // The delegation still returns the result to Voice.
+    expect(asked.assignment).toMatchObject({ parentThreadId: f.thread.id, status: "open" });
+    await runDelegatedTurn(f, asked.run, {
+      end: "completed",
+      replies: ["Flights compared"],
+      suffix: "voice-asked",
+    });
+    await store.drainAssignmentReturn(asked.assignment.id);
+    await expect(
+      database
+        .selectFrom("delegations")
+        .select(["parentThreadId", "resultStatus"])
+        .where("id", "=", asked.assignment.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ parentThreadId: f.thread.id, resultStatus: "delivered" });
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select("threadId")
+        .where("idempotencyKey", "=", `assignment-return:${asked.assignment.id}`)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ threadId: f.thread.id });
+  });
+
+  it("places a topLevel delegation at the top and still returns its result to the delegator", async ({
+    storeFixture,
+  }) => {
+    const { startRunFixture, database, runDelegatedTurn, store } = storeFixture;
+    const f = await startRunFixture("top-level");
+    const delegate = delegator(storeFixture, f);
+    const from = { runId: f.run.id, threadId: f.thread.id };
+    const top = await delegate(from, "top", { topLevel: true });
+    expect(top.thread).toMatchObject({
+      listed: true,
+      parentThreadId: null,
+      lineageRootThreadId: f.thread.lineageRootThreadId,
+    });
+    expect(await shellTaskIds(storeFixture, f.userId)).toContain(top.thread.id);
+    // A retried identical call is the same delegation; `topLevel: false` is no delegation at the top.
+    const replay = await delegate(from, "top", { topLevel: true });
+    expect(replay).toMatchObject({ wasDuplicate: true, assignment: { id: top.assignment.id } });
+    await expect(delegate(from, "top")).rejects.toMatchObject({ code: "conflict" });
+    const nested = await delegate(from, "nested", { topLevel: false });
+    expect(nested.thread).toMatchObject({ listed: false, parentThreadId: f.thread.id });
+    await runDelegatedTurn(f, top.run, {
+      end: "completed",
+      replies: ["Done at the top"],
+      suffix: "top-level",
+    });
+    await store.drainAssignmentReturn(top.assignment.id);
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select("threadId")
+        .where("idempotencyKey", "=", `assignment-return:${top.assignment.id}`)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ threadId: f.thread.id });
+  });
+
+  it("promotes a reused task inside another to the top once, moving its unread and Requests", async ({
+    storeFixture,
+  }) => {
+    const { startRunFixture, store, openLiveRequest, enqueueHumanTrigger } = storeFixture;
+    const f = await startRunFixture("promote");
+    const delegate = delegator(storeFixture, f);
+    const from = { runId: f.run.id, threadId: f.thread.id };
+    const helper = await delegate(from, "helper");
+    expect(helper.thread.parentThreadId).toBe(f.thread.id);
     await store.cancelAssignment({
       assignmentId: helper.assignment.id,
       requestedBy: f.userId,
       idempotencyKey: "cancel-helper",
     });
-    await database
+    // A pending Request inside the helper: its row names the helper (`via`) while it is inside.
+    const inner = await store.createThread({
+      createdBy: f.userId,
+      environmentId: f.environmentId,
+      harnessInstanceId: f.harnessInstance.id,
+      idempotencyKey: "inner",
+      modelSelection: testModelSelection,
+      parentThreadId: helper.thread.id,
+      title: "Inner",
+    });
+    const innerTurn = await enqueueHumanTrigger({
+      content: [{ type: "text", text: "Ask something" }],
+      idempotencyKey: "inner-turn",
+      requestedBy: f.userId,
+      threadId: inner.thread.id,
+    });
+    const innerRun = await startPersonalQueuedRunFixture(store, innerTurn.run.id, "inner-boot");
+    await openLiveRequest(
+      {
+        ...f,
+        run: innerRun.run,
+        threadId: inner.thread.id,
+        thread: inner.thread,
+        bindingGeneration: innerRun.bindingGeneration,
+        runnerBootId: innerRun.runnerBootId,
+      },
+      createId("request"),
+    );
+    // News in the helper does not count while it is inside.
+    await storeFixture.database
       .updateTable("threads")
-      .set({
-        purpose: "voice",
-      })
-      .where("id", "=", f.thread.id)
+      .set({ latestRunCompletedAt: new Date() })
+      .where("id", "=", helper.thread.id)
       .execute();
-    const promoted = await delegate("promote", helper.thread.id);
-    expect(promoted.thread.listed).toBe(true);
-    expect(await listedChanges(promoted.thread.id)).toMatchObject([
-      { payload: { id: helper.thread.id } },
-    ]);
-  });
-  it("keeps a person's child inside its parent, including Voice", async ({ storeFixture }) => {
-    const { createRunFixture, database, store } = storeFixture;
-    const f = await createRunFixture("person-child");
-    const create = (key: string) =>
-      store.createThread({
-        createdBy: f.userId,
-        environmentId: f.environmentId,
-        harnessInstanceId: f.harnessInstance.id,
-        idempotencyKey: key,
-        modelSelection: testModelSelection,
-        parentThreadId: f.thread.id,
-        title: key,
-      });
-    expect((await create("inside-task")).thread.listed).toBe(false);
-    await database
-      .updateTable("threads")
-      .set({
-        purpose: "voice",
-      })
-      .where("id", "=", f.thread.id)
-      .execute();
-    expect((await create("from-voice")).thread.listed).toBe(false);
-  });
-  for (const kind of ["trigger", "watch"] as const) {
-    it(`keeps ${kind} work unlisted, including a re-tasked helper`, async ({ storeFixture }) => {
-      const { startRunFixture, startTriggerOccurrence, store, triggers, database } = storeFixture;
-      const f = await startRunFixture(`automation-${kind}`);
-      const base = {
-        accessMode: "auto" as const,
-        createdBy: f.userId,
-        environmentId: f.environmentId,
-        harnessInstanceId: f.harnessInstance.id,
-        modelSelection: testModelSelection,
-        task: [
-          {
-            type: "text" as const,
-            text: "Work",
-          },
-        ],
-        title: "Worker",
-      };
-      const helper = await store.delegateThread({
-        ...base,
-        idempotencyKey: "helper",
-        origin: {
-          kind: "run",
-          parentRunId: f.run.id,
-          parentThreadId: f.thread.id,
-        },
-      });
-      expect(helper.thread.listed).toBe(false);
-      await store.cancelAssignment({
-        assignmentId: helper.assignment.id,
-        requestedBy: f.userId,
-        idempotencyKey: "stop-helper",
-      });
-      const occurrence = await startTriggerOccurrence(f, kind);
-      const watch =
-        kind === "watch"
-          ? await triggers.create({
-              actorThreadId: null,
-              anchorThreadId: f.thread.id,
-              createdBy: f.userId,
-              idempotencyKey: "watch",
-              name: "Watch",
-              script: {
-                interpreter: null,
+    const before = await syncState(storeFixture);
+    expect(before.unreadTaskCount).toBe(await recountUnread(storeFixture));
+    expect(await shellUpserts(storeFixture, helper.thread.id)).toEqual([]);
 
-                text: "console.log('ok')",
-              },
-              source: {
-                kind: "watch",
-              },
-            })
-          : null;
-      const watches = watch
-        ? await triggers.reconcileWatchesForRunner({
-            environmentId: f.environmentId,
-            leaseExpiresAt: new Date(Date.now() + 60000),
-            runnerBootId: "watch-listing",
-            runnerConnectionGeneration: 1,
-            runnerId: f.runnerId,
-          })
-        : null;
-      const activation = watches?.activations[0]?.activation;
-      if (kind === "watch") expect(activation).toBeDefined();
-      const origin =
-        watch && activation
-          ? {
-              kind: "watch" as const,
-              activationId: activation.id,
-              observationId: "listing",
-              revisionId: watch.revision.id,
-              triggerId: watch.trigger.id,
-              parentThreadId: f.thread.id,
-            }
-          : {
-              kind: "trigger" as const,
-              occurrenceId: occurrence.id,
-              parentThreadId: f.thread.id,
-            };
-      for (const threadId of [undefined, helper.thread.id]) {
-        const result = await store.delegateThread({
-          ...base,
-          idempotencyKey: `automation-${threadId ?? "new"}`,
-          origin,
-          ...(threadId
-            ? {
-                threadId,
-              }
-            : {}),
+    const promoted = await delegate(from, "promote", {
+      threadId: helper.thread.id,
+      topLevel: true,
+    });
+    expect(promoted.thread).toMatchObject({ listed: true, parentThreadId: null });
+    expect(await placement(storeFixture, helper.thread.id)).toEqual({
+      parentThreadId: null,
+      lineageRootThreadId: f.thread.lineageRootThreadId,
+      purpose: "task",
+    });
+    expect(await shellTaskIds(storeFixture, f.userId)).toContain(helper.thread.id);
+    const upserts = await shellUpserts(storeFixture, helper.thread.id);
+    expect(upserts.length).toBeGreaterThan(0);
+    expect(upserts[0]).toMatchObject({ payload: { id: helper.thread.id } });
+    const after = await syncState(storeFixture);
+    expect(after.unreadTaskCount).toBe(await recountUnread(storeFixture));
+    expect(BigInt(after.pendingRequestsRevision)).toBeGreaterThan(
+      BigInt(before.pendingRequestsRevision),
+    );
+
+    // A second delegation at the top finds it there already: nothing moves again.
+    await store.cancelAssignment({
+      assignmentId: promoted.assignment.id,
+      requestedBy: f.userId,
+      idempotencyKey: "cancel-promoted",
+    });
+    const settled = await syncState(storeFixture);
+    const again = await delegate(from, "promote-again", {
+      threadId: helper.thread.id,
+      topLevel: true,
+    });
+    expect(again.thread).toMatchObject({ listed: true, parentThreadId: null });
+    const later = await syncState(storeFixture);
+    expect(later.pendingRequestsRevision).toBe(settled.pendingRequestsRevision);
+    expect(later.unreadTaskCount).toBe(await recountUnread(storeFixture));
+  });
+
+  it("never moves a task at the top back inside, whatever a later delegation asks", async ({
+    storeFixture,
+  }) => {
+    const { startRunFixture, store } = storeFixture;
+    const f = await startRunFixture("no-demotion");
+    const delegate = delegator(storeFixture, f);
+    const from = { runId: f.run.id, threadId: f.thread.id };
+    const top = await delegate(from, "top", { topLevel: true });
+    await store.cancelAssignment({
+      assignmentId: top.assignment.id,
+      requestedBy: f.userId,
+      idempotencyKey: "cancel-top",
+    });
+    const reused = await delegate(from, "reuse", { threadId: top.thread.id });
+    expect(reused.thread).toMatchObject({ listed: true, parentThreadId: null });
+    expect(await shellTaskIds(storeFixture, f.userId)).toContain(top.thread.id);
+  });
+
+  it("never shows Voice or a background job in the shell", async ({ storeFixture }) => {
+    const { createRunFixture, store } = storeFixture;
+    const f = await createRunFixture("hidden-purposes");
+    const created = await Promise.all(
+      (["voice", "background-job"] as const).map((purpose) =>
+        store.createThread({
+          createdBy: f.userId,
+          environmentId: f.environmentId,
+          harnessInstanceId: f.harnessInstance.id,
+          idempotencyKey: `hidden-${purpose}`,
+          modelSelection: testModelSelection,
+          purpose,
+          title: purpose,
+        }),
+      ),
+    );
+    for (const { thread } of created) {
+      expect(thread).toMatchObject({ listed: false, parentThreadId: null });
+      expect(await shellUpserts(storeFixture, thread.id)).toEqual([]);
+      expect(await shellTaskIds(storeFixture, f.userId, thread.id)).not.toContain(thread.id);
+    }
+  });
+
+  it("keeps a selected task inside another out of the shell, served by its own scope", async ({
+    storeFixture,
+  }) => {
+    const { startRunFixture, database } = storeFixture;
+    const f = await startRunFixture("selected-nested");
+    const child = await delegator(storeFixture, f)(
+      { runId: f.run.id, threadId: f.thread.id },
+      "selected",
+    );
+    const shell = await shellTaskIds(storeFixture, f.userId, child.thread.id);
+    expect(shell).toContain(f.thread.id);
+    expect(shell).not.toContain(child.thread.id);
+    const detail = await readPersonalDetailSnapshot(database, {
+      viewerId: f.userId,
+      scope: { kind: "thread", threadId: child.thread.id },
+    });
+    if (detail.kind !== "snapshot") throw new Error("Expected a detail snapshot");
+    expect(detail.snapshot.thread.thread).toMatchObject({
+      id: child.thread.id,
+      listed: false,
+      parentThreadId: f.thread.id,
+    });
+  });
+
+  it("counts delegators above a task at the top while its delegation is open, to the same limit", async ({
+    storeFixture,
+  }) => {
+    const { startRunFixture, database, store } = storeFixture;
+    const f = await startRunFixture("depth");
+    const delegate = delegator(storeFixture, f);
+    expect(await delegationDepth(database, f.thread.id)).toBe(0);
+    // A chain of delegations at the top, each Thread with no parent.
+    let from = { runId: f.run.id, threadId: f.thread.id };
+    const chain: ThreadId[] = [];
+    for (let level = 1; level <= agentDelegationMaxDepth; level++) {
+      const next = await delegate(from, `top-${level}`, { topLevel: true });
+      expect(next.thread.parentThreadId).toBeNull();
+      expect(await delegationDepth(database, next.thread.id)).toBe(level);
+      chain.push(next.thread.id);
+      from = await startDelegatedRun(storeFixture, next.run);
+    }
+    await expect(delegate(from, "too-deep", { topLevel: true })).rejects.toMatchObject({
+      code: "conflict",
+      details: { maxDelegationDepth: agentDelegationMaxDepth },
+    });
+    await expect(delegate(from, "too-deep-nested")).rejects.toMatchObject({
+      code: "conflict",
+      details: { maxDelegationDepth: agentDelegationMaxDepth },
+    });
+
+    // A closed delegation no longer puts its delegator above.
+    const first = await database
+      .selectFrom("delegations")
+      .select("id")
+      .where("childThreadId", "=", chain[0]!)
+      .executeTakeFirstOrThrow();
+    await store.cancelAssignment({
+      assignmentId: first.id,
+      requestedBy: f.userId,
+      idempotencyKey: "close-first",
+    });
+    expect(await delegationDepth(database, chain[0]!)).toBe(0);
+  });
+
+  it("counts a mixed chain of tasks inside and at the top alike", async ({ storeFixture }) => {
+    const { startRunFixture, database } = storeFixture;
+    const f = await startRunFixture("depth-mixed");
+    const delegate = delegator(storeFixture, f);
+    let from = { runId: f.run.id, threadId: f.thread.id };
+    const above: ThreadId[] = [f.thread.id];
+    for (let level = 1; level <= agentDelegationMaxDepth; level++) {
+      const next = await delegate(from, `mixed-${level}`, { topLevel: level % 2 === 0 });
+      expect(next.thread.parentThreadId).toBe(level % 2 === 0 ? null : from.threadId);
+      expect(await delegationDepth(database, next.thread.id)).toBe(level);
+      // Nearest first, by parent or by open delegation alike, never the Thread itself.
+      expect(await threadsAbove(database, next.thread.id)).toEqual(above);
+      above.unshift(next.thread.id);
+      from = await startDelegatedRun(storeFixture, next.run);
+    }
+    await expect(delegate(from, "mixed-too-deep")).rejects.toMatchObject({
+      code: "conflict",
+      details: { maxDelegationDepth: agentDelegationMaxDepth },
+    });
+  });
+
+  it("counts a reused task by the delegator it works for, not only the task it sits in", async ({
+    storeFixture,
+  }) => {
+    const { startRunFixture, database, store } = storeFixture;
+    const f = await startRunFixture("depth-reused");
+    const delegate = delegator(storeFixture, f);
+    const top = { runId: f.run.id, threadId: f.thread.id };
+    // A finished helper sitting inside the top task.
+    const helper = await delegate(top, "helper");
+    await store.cancelAssignment({
+      assignmentId: helper.assignment.id,
+      requestedBy: f.userId,
+      idempotencyKey: "finish-helper",
+    });
+    expect(await delegationDepth(database, helper.thread.id)).toBe(1);
+    // A deeper task gives it new work: it is now as deep as that delegator makes it.
+    let from = top;
+    for (let level = 1; level < agentDelegationMaxDepth; level++) {
+      const next = await delegate(from, `deep-${level}`);
+      from = await startDelegatedRun(storeFixture, next.run);
+    }
+    const reused = await delegate(from, "reuse-helper", { threadId: helper.thread.id });
+    expect(reused.thread.parentThreadId).toBe(f.thread.id);
+    const above = await delegationAbove(database, helper.thread.id);
+    expect(above.depth).toBe(agentDelegationMaxDepth);
+    expect(new Set(above.threadIds).size).toBe(above.threadIds.length);
+    expect(above.threadIds).toEqual(expect.arrayContaining([f.thread.id, from.threadId]));
+    expect(above.threadIds).toHaveLength(agentDelegationMaxDepth);
+    expect(above.runIds).toContain(from.runId);
+    const working = await startDelegatedRun(storeFixture, reused.run);
+    await expect(delegate(working, "reused-too-deep")).rejects.toMatchObject({
+      code: "conflict",
+      details: { maxDelegationDepth: agentDelegationMaxDepth },
+    });
+  });
+
+  for (const topLevel of [false, true]) {
+    it(`refuses a task delegating back to an idle task above it (${topLevel ? "at the top" : "inside"}), so no loop forms`, async ({
+      storeFixture,
+    }) => {
+      const { startRunFixture, database, store } = storeFixture;
+      const f = await startRunFixture(`no-loop-${topLevel}`);
+      // A and B share an access mode, so B could otherwise reuse A (`assertLineageCompatibleReuse`).
+      await database
+        .updateTable("threads")
+        .set({ accessMode: "auto" })
+        .where("id", "=", f.thread.id)
+        .execute();
+      const delegate = delegator(storeFixture, f);
+      const a = { runId: f.run.id, threadId: f.thread.id };
+      const b = await delegate(a, "b", { topLevel });
+      expect(b.thread.parentThreadId).toBe(topLevel ? null : a.threadId);
+      const fromB = await startDelegatedRun(storeFixture, b.run);
+      // A's Run ends while B still works for it: A is idle, its delegation to B open.
+      const { nextRunnerOrdinal } = await database
+        .selectFrom("runs")
+        .select("nextRunnerOrdinal")
+        .where("id", "=", a.runId)
+        .executeTakeFirstOrThrow();
+      await store.commitRunnerEvent({
+        environmentId: f.environmentId,
+        event: pendingEvent({
+          bindingGeneration: f.bindingGeneration,
+          data: { status: "completed" },
+          environmentId: f.environmentId,
+          ordinal: nextRunnerOrdinal,
+          runId: a.runId,
+          threadId: a.threadId,
+          type: "run.completed",
+        }),
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+      });
+      expect(
+        await database
+          .selectFrom("runs")
+          .select("status")
+          .where("id", "=", a.runId)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ status: "completed" });
+      expect(b.assignment).toMatchObject({ parentThreadId: a.threadId, status: "open" });
+
+      for (const options of [{ threadId: a.threadId }, { threadId: a.threadId, topLevel: true }]) {
+        await expect(
+          delegate(fromB, `loop-${options.topLevel ?? false}`, options),
+        ).rejects.toMatchObject({
+          code: "conflict",
+          message: `Task ${a.threadId} is above this task. Send to it with opensteer_task_send instead.`,
         });
-        expect(result.thread.listed).toBe(false);
-        expect(
-          await database
-            .selectFrom("clientChanges")
-            .select("entityId")
-            .where("scopeKey", "=", "shell")
-            .where("entityKind", "=", "task")
-            .where("operation", "=", "upsert")
-            .where("entityId", "=", result.thread.id)
-            .execute(),
-        ).toEqual([]);
       }
+      // Nothing was written: A stays where it was, and the lineage still reads.
+      expect(await placement(storeFixture, a.threadId)).toMatchObject({ parentThreadId: null });
+      expect(await threadsAbove(database, a.threadId)).toEqual([]);
+      expect(await delegationDepth(database, a.threadId)).toBe(0);
+      expect(await threadsAbove(database, b.thread.id)).toEqual([a.threadId]);
+      expect(await delegationDepth(database, b.thread.id)).toBe(1);
+      await expect(
+        database
+          .selectFrom("delegations")
+          .select("id")
+          .where("childThreadId", "=", a.threadId)
+          .execute(),
+      ).resolves.toEqual([]);
     });
   }
+
+  it("refuses an automation's own task below a task at the deepest level, by delegation", async ({
+    storeFixture,
+  }) => {
+    const { startRunFixture, database, triggers } = storeFixture;
+    const f = await startRunFixture("depth-trigger");
+    const delegate = delegator(storeFixture, f);
+    const levels = [{ runId: f.run.id, threadId: f.thread.id }];
+    for (let level = 1; level <= agentDelegationMaxDepth; level++) {
+      const next = await delegate(levels.at(-1)!, `anchor-${level}`, { topLevel: true });
+      levels.push(await startDelegatedRun(storeFixture, next.run));
+    }
+    await database
+      .updateTable("threads")
+      .set({ accessMode: "full-access" })
+      .where(
+        "id",
+        "in",
+        levels.map(({ threadId }) => threadId),
+      )
+      .execute();
+    const ownTask = (anchorThreadId: ThreadId) =>
+      triggers.create({
+        actorThreadId: anchorThreadId,
+        anchorThreadId,
+        createdBy: f.userId,
+        idempotencyKey: `own-task-${anchorThreadId}`,
+        name: "Monitor",
+        ownTask: true,
+        script: { interpreter: null, text: "console.log('ok')" },
+        source: {
+          kind: "schedule",
+          schedule: { expression: "*/30 * * * *", kind: "cron", timezone: "UTC" },
+        },
+      });
+    await expect(ownTask(levels.at(-1)!.threadId)).rejects.toMatchObject({
+      code: "conflict",
+      details: { maxDelegationDepth: agentDelegationMaxDepth },
+    });
+    // One level up, the same automation gets its own task, inside its anchor.
+    const created = await ownTask(levels.at(-2)!.threadId);
+    expect(await placement(storeFixture, created.trigger.anchorThreadId)).toMatchObject({
+      parentThreadId: levels.at(-2)!.threadId,
+      purpose: "task",
+    });
+  });
 });

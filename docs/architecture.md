@@ -297,6 +297,22 @@ attempts, automations, their occurrences and attempts, Watch activations, and pl
   claimed, and when a Run starts.
 - When a connection is revoked or expires, everything descended from it has no authority.
 
+### Where a delegated task sits
+
+The person's sidebar tasks are the tasks with no parent (`isSidebarTask`,
+`packages/database/src/sidebar-task.ts`). A delegated task is placed inside its delegating task
+(`threads.parent_thread_id`) unless the delegation passes `topLevel` or comes from Voice; then it is
+in the person's task list. Placement never decides where a result returns: that is the
+`delegations` row, so a task at the top still returns to its delegator, and every delegated task
+keeps its delegator's `lineage_root_thread_id`. The Threads above a task are its parent, or the
+delegator of its open delegation, followed up (`threadsAbove`); delegation depth counts them.
+
+A Run in any task, inside another or not, may `ask_person`, `send_to_person` and `show_to_person`.
+Only the guide steers a delegated Run to report to its delegating task unless told to reach the
+person. An explicit `send_to_person` notifies from any task but a background job, while a nested
+task's routine replies notify nobody; a show names the Threads above the Run (`aboveThreadIds`), so
+a device showing any of them acts on it.
+
 ## Direct work
 
 A connected agent can also act itself, with the same general primitives the person's own agents

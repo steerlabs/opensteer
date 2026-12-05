@@ -85,26 +85,20 @@ async function ensureVoiceThread(
       reason: "voice-account-unavailable",
       message: "Voice model unavailable.",
     });
-  const created = await createThreadInTransaction(
-    tx,
-    {
-      createdBy: input.ownerId,
-      environmentId: input.environmentId,
-      harnessInstanceId: input.harnessInstanceId,
-      ...(input.accessMode
-        ? {
-            accessMode: input.accessMode,
-          }
-        : {}),
-      idempotencyKey: `voice-thread:${input.ownerId}`,
-      modelSelection,
-      title: "Voice",
-      purpose: "voice",
-    },
-    {
-      unlisted: true,
-    },
-  );
+  const created = await createThreadInTransaction(tx, {
+    createdBy: input.ownerId,
+    environmentId: input.environmentId,
+    harnessInstanceId: input.harnessInstanceId,
+    ...(input.accessMode
+      ? {
+          accessMode: input.accessMode,
+        }
+      : {}),
+    idempotencyKey: `voice-thread:${input.ownerId}`,
+    modelSelection,
+    title: "Voice",
+    purpose: "voice",
+  });
   return {
     threadId: created.thread.id,
     environmentId: input.environmentId,

@@ -39,6 +39,7 @@ import type {
   ThreadInputTable,
 } from "./schema.js";
 import { latestRunCompletion } from "./thread-visits.js";
+import { isSidebarTask } from "./sidebar-task.js";
 export const threadVisitSelection = sql<Date | null>`(
   select last_visited_at from thread_visits
   where thread_id = threads.id and user_id = (select owner_id from personal_settings)
@@ -78,7 +79,6 @@ type ThreadReadRow = {
   readonly id: ThreadId;
   readonly lineageRootThreadId: ThreadId;
   readonly parentThreadId: ThreadId | null;
-  readonly listed: boolean;
   readonly title: string;
   readonly icon: Thread["icon"];
   readonly color: NonNullable<Thread["color"]>;
@@ -110,6 +110,8 @@ function threadValueFromRow(row: ThreadReadRow) {
     doneReason: row.doneReason ?? null,
     ...(row.doneBy === undefined ? {} : { doneBy: row.doneBy }),
     ...(row.folder === undefined ? {} : { folder: row.folder }),
+    // Derived here and nowhere else: whether this Thread is one of the person's sidebar tasks.
+    listed: isSidebarTask(row),
     pendingRequests: row.pendingRequests,
     ...(startedByOther ? { startedByOther: true } : {}),
     updatedAt: row.updatedAt.toISOString(),

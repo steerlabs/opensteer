@@ -399,7 +399,6 @@ integration.sequential("Trigger failure auto-pause", () => {
       environmentId: f.environmentId,
       harnessInstanceId: f.harnessInstanceId,
       lineageRootThreadId: f.threadId,
-      listed: false,
       modelSelection,
       purpose: "task",
       title: "Price monitor",

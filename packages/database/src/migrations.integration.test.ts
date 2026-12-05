@@ -37,6 +37,7 @@ import { agentGrantsMigrationName } from "./agent-grants-migration.js";
 import { agentSessionsMigrationName } from "./agent-sessions-migration.js";
 import { toolStepsMigrationName } from "./tool-steps-migration.js";
 import { runsWithoutACountMigrationName } from "./runs-without-a-count-migration.js";
+import { sidebarTaskMigrationName } from "./sidebar-task-migration.js";
 import { AccountDirectoryStore } from "./account-directory-store.js";
 import { resolvePersonalReferences } from "./reference-store.js";
 import { connectionAttempts, outstandingAttempts } from "./connection-disconnect.js";
@@ -2042,6 +2043,93 @@ it("releases every Run and task held as waiting-for-run and drops the Run count 
   }
   expect(await runnerColumn()).toEqual([]);
   // Clients that cached the hold read again.
+  const after = await epoch();
+  expect(after).toHaveLength(before.length);
+  for (const [index, row] of after.entries()) expect(row.epoch).not.toBe(before[index]?.epoch);
+});
+
+it("moves a listed task inside another to the top and drops `listed` for the parentless rule (0146)", async () => {
+  await migrateToLatest(database, migrationsBefore(sidebarTaskMigrationName));
+  const person = await seedPersonalFixture(database, "/tmp/opensteer-sidebar-task");
+  const principal = await database
+    .selectFrom("principals")
+    .select("id")
+    .where("userId", "=", person.userId)
+    .executeTakeFirstOrThrow();
+  await sql`insert into harness_instances(id,environment_id,driver_kind,name,config,runtime_revision,state_kind,enabled,is_default,source_id)
+    values('harness',${person.environmentId},'codex','Codex','{}',1,'isolated',true,true,'codex')`.execute(
+    database,
+  );
+  // Rows as the last release wrote them: Voice, a task it delegated that was listed under it, a
+  // task a delegation promoted while it stayed inside its delegator, one still inside, a task.
+  const thread = (
+    id: string,
+    purpose: string,
+    parent: string | null,
+    root: string,
+    listed: boolean,
+  ) =>
+    sql`insert into threads(id,lineage_root_thread_id,parent_thread_id,purpose,listed,title,icon_source,color,environment_id,harness_instance_id,model_selection,created_by,created_by_principal_id)
+      values(${id},${root},${parent},${purpose},${listed},${id},'provisional','blue',${person.environmentId},'harness','{}',${person.userId},${principal.id})`.execute(
+      database,
+    );
+  await thread("thr_voice", "voice", null, "thr_voice", false);
+  await thread("thr_voice_child", "task", "thr_voice", "thr_voice", true);
+  await thread("thr_task", "task", null, "thr_task", true);
+  await thread("thr_promoted", "task", "thr_task", "thr_task", true);
+  await thread("thr_inside", "task", "thr_promoted", "thr_task", false);
+  const epoch = async () =>
+    (await sql<{ epoch: string }>`select epoch::text from client_sync_state`.execute(database))
+      .rows;
+  const before = await epoch();
+  expect(before.length).toBeGreaterThan(0);
+
+  await migrateToLatest(database);
+
+  expect(
+    await database
+      .selectFrom("threads")
+      .select(["id", "parentThreadId", "lineageRootThreadId"])
+      .where("id", "like", "thr_%" as never)
+      .orderBy("id")
+      .execute(),
+  ).toEqual([
+    { id: "thr_inside", parentThreadId: "thr_promoted", lineageRootThreadId: "thr_task" },
+    { id: "thr_promoted", parentThreadId: null, lineageRootThreadId: "thr_task" },
+    { id: "thr_task", parentThreadId: null, lineageRootThreadId: "thr_task" },
+    { id: "thr_voice", parentThreadId: null, lineageRootThreadId: "thr_voice" },
+    { id: "thr_voice_child", parentThreadId: null, lineageRootThreadId: "thr_voice" },
+  ]);
+  expect(
+    (
+      await sql<{ name: string }>`select attname as name from pg_attribute
+        where attrelid = 'threads'::regclass and attname = 'listed' and not attisdropped`.execute(
+        database,
+      )
+    ).rows,
+  ).toEqual([]);
+  // The task windows' partial indexes read the new rule, under their own names.
+  const indexes = (
+    await sql<{ name: string; definition: string }>`select indexname as name, indexdef as definition
+      from pg_indexes where tablename = 'threads' and indexname like 'threads_current_%'
+      order by indexname`.execute(database)
+  ).rows;
+  expect(indexes.map(({ name }) => name)).toEqual([
+    "threads_current_active",
+    "threads_current_done",
+    "threads_current_recent",
+  ]);
+  for (const { definition } of indexes) {
+    expect(definition).toContain("(purpose = 'task'::text)");
+    expect(definition).toContain("(parent_thread_id IS NULL)");
+  }
+  expect(
+    (
+      await sql<{ count: number }>`select count(*)::int as count from pg_indexes
+        where tablename = 'threads' and indexdef like '%listed%'`.execute(database)
+    ).rows,
+  ).toEqual([{ count: 0 }]);
+  // Clients that cached a Thread with its old parent read again.
   const after = await epoch();
   expect(after).toHaveLength(before.length);
   for (const [index, row] of after.entries()) expect(row.epoch).not.toBe(before[index]?.epoch);

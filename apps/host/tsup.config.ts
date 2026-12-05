@@ -3,11 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "tsup";
 import { nodeApp } from "../../scripts/tsup-node-app.js";
-import { pluginEngineBuildPlugin } from "../../scripts/plugin-engine/node-build.js";
-import {
-  browserGuestModuleNames,
-  readBrowserGuestModules,
-} from "./src/browser-use/browser-guest-source.js";
+import { hostBuildPlugins } from "../../scripts/host-build-options.js";
+import { browserGuestModuleNames } from "./src/browser-use/browser-guest-source.js";
 import { hostProcessEntries } from "./src/process-entries.js";
 
 export default defineConfig((options) => {
@@ -41,23 +38,7 @@ export default defineConfig((options) => {
       "zod",
     ],
     esbuildPlugins: [
-      pluginEngineBuildPlugin,
-      {
-        name: "browser-guest-source",
-        setup(build) {
-          const source = JSON.stringify(readBrowserGuestModules());
-          build.initialOptions.define = {
-            ...build.initialOptions.define,
-            __OPENSTEER_BROWSER_GUEST_MODULES__: source,
-          };
-          build.onEnd((result) => {
-            if (result.errors.length === 0 && source !== JSON.stringify(readBrowserGuestModules()))
-              return {
-                errors: [{ text: "Browser harness source changed during the Host build." }],
-              };
-          });
-        },
-      },
+      ...hostBuildPlugins,
       {
         name: "repl-worker-inputs",
         setup(build) {

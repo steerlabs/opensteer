@@ -16,6 +16,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunnerMessageSink } from "../runtime/runtime.js";
 import type { AgentHomeAccess } from "../folders/agent-home.js";
+import { installOpensteerCli } from "../agent/opensteer-cli.js";
 import { WatchSupervisor, watchRestartBackoffMs } from "./watch-supervisor.js";
 
 describe("WatchSupervisor", () => {
@@ -97,6 +98,7 @@ describe("WatchSupervisor", () => {
       { mode: 0o600 },
     );
     const supervisor = new WatchSupervisor({
+      cli: installOpensteerCli(join(root, "opensteer-cli")),
       environmentId,
       nodeExecutable: process.execPath,
       planLaunch: async () => (launch) => launch,
@@ -315,6 +317,7 @@ describe("WatchSupervisor", () => {
       },
     };
     const supervisor = new WatchSupervisor({
+      cli: installOpensteerCli(join(root, "opensteer-cli")),
       agentHome: {
         folder: async ({ path }) => path,
         prepare: async () => ({ instructions: undefined, path: workspace }),
@@ -714,6 +717,7 @@ setInterval(() => {
     };
     const restartBackoffMs = vi.fn(() => 20);
     const supervisor = new WatchSupervisor({
+      cli: installOpensteerCli(join(root, "opensteer-cli")),
       environmentId,
       isAnchorHeld: (threadId) => anchorHeld && threadId === anchorThreadId,
       nodeExecutable: process.execPath,
@@ -855,6 +859,7 @@ async function watchHarness(
     folder: async ({ path }) => path,
   };
   const supervisor = new WatchSupervisor({
+    cli: installOpensteerCli(join(root, "opensteer-cli")),
     environmentId,
     nodeExecutable: process.execPath,
     planLaunch: async () => (launch) => launch,

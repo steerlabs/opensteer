@@ -34,6 +34,8 @@ describe("integration Runner build freshness", () => {
       "tsconfig.base.json": '{"compilerOptions":{"target":"ES2024"}}\n',
       "scripts/tsup-node-app.ts": "export const nodeApp = (value: object) => value;\n",
       "scripts/runner-build-options.ts": "export const runnerExternals = [];\n",
+      "scripts/embed-source.ts": "export const embedSource = () => ({});\n",
+      "apps/runner/cli/opensteer-cli.mjs": "console.log('opensteer');\n",
       "packages/fixture/package.json": '{"name":"fixture","type":"module"}\n',
       "packages/fixture/src/dependency.ts": 'export { value } from "./transitive.js";\n',
       "packages/fixture/src/transitive.ts": 'export { value } from "dual-entry";\n',
@@ -134,6 +136,8 @@ describe("integration Runner build freshness", () => {
     "apps/runner/tsconfig.json",
     "apps/runner/tsup.integration.config.ts",
     "scripts/tsup-node-app.ts",
+    "scripts/embed-source.ts",
+    "apps/runner/cli/opensteer-cli.mjs",
     "pnpm-lock.yaml",
     "apps/runner/dist-integration/recovery-runner.test-support.js",
   ])("refuses changed build input/output %s", async (file) => {

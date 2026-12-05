@@ -6,6 +6,7 @@ import {
   type PersonalMutationTransaction,
 } from "./personal-mutation.js";
 import type { PersonalAttentionTable } from "./personal-state-schema.js";
+import { sidebarTaskSql } from "./sidebar-task.js";
 import { publishThreadSummary } from "./thread-status.js";
 
 type Tx = PersonalMutationTransaction;
@@ -131,16 +132,16 @@ export async function republishAskerAttention(
 }
 
 /**
- * A task's title or listing changed. The Waiting Requests list shows, for each pending Request,
- * the title of every worker task in the delegation chain it holds up, and, when it sits outside any
- * listed task, the title of the task just below the nearest listed one (`via`). So a rename moves
- * the list only if this task is one of those, and a listing change only if this task lies on a
- * pending Request's way up to its nearest listed task. Walks up from pending Requests only.
+ * A task's title or placement changed. The Waiting Requests list shows, for each pending Request,
+ * the title of every worker task in the delegation chain it holds up, and, when it sits inside a
+ * task, the title of the task just below the top one (`via`). So a rename moves the list only if
+ * this task is one of those, and a move to the top only if this task lies on a pending Request's
+ * way up by parent link. Walks up from pending Requests only.
  */
 export async function republishPendingRequestsShowing(
   tx: Tx,
   threadId: ThreadId,
-  change: "title" | "listing",
+  change: "title" | "placement",
 ) {
   const shown = await sql<{ shown: boolean }>`
     with recursive pending as materialized (
@@ -162,16 +163,16 @@ export async function republishPendingRequestsShowing(
         order by links.depth desc limit 1
       ), pending.originating_thread_id) as thread_id
       from pending
-    ), lineage(request_id, thread_id, listed, parent_id, depth) as (
-      select outermost.request_id, t.id, t.listed, t.parent_thread_id, 0
+    ), lineage(request_id, thread_id, parent_id, depth) as (
+      select outermost.request_id, t.id, t.parent_thread_id, 0
       from outermost join threads t on t.id=outermost.thread_id
       union all
-      select lineage.request_id, t.id, t.listed, t.parent_thread_id, lineage.depth + 1
+      select lineage.request_id, t.id, t.parent_thread_id, lineage.depth + 1
       from lineage join threads t on t.id=lineage.parent_id
-      where not lineage.listed and lineage.depth < 64
+      where lineage.depth < 64
     ), stops as (
       select request_id, min(depth) as depth from lineage
-      where listed or parent_id is null group by request_id
+      where parent_id is null group by request_id
     ), via as (
       select lineage.thread_id from lineage join stops using (request_id)
       where lineage.depth = stops.depth - 1
@@ -261,7 +262,7 @@ export async function refreshRequestAttention(
   });
 }
 
-export const unreadTaskSql = sql<boolean>`(select listed and purpose='task' and status<>'archived'
+export const unreadTaskSql = sql<boolean>`(select ${sidebarTaskSql("t")} and status<>'archived'
     and removed_at is null and latest_run_completed_at is not null
     and (last_visited_at is null or latest_run_completed_at>last_visited_at)
   from threads t left join thread_visits v on v.thread_id=t.id and v.user_id=t.created_by

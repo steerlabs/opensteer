@@ -1192,6 +1192,95 @@ integration("notification decision boundary", () => {
       await appendRunFailed(fixture, "Something failed.");
       expect((await decideCommitted(fixture)).decided).toEqual([]);
     });
+    it("tells the person what a delegated task addresses to them, inside its delegator or at the top, and nothing of its routine replies", async ({
+      storeFixture,
+    }) => {
+      const {
+        createFixture,
+        store,
+        database,
+        markRunning,
+        text,
+        appendReply,
+        appendCompletedReply,
+        recordAddressedReply,
+        decideCommitted,
+        observedViews,
+      } = storeFixture;
+      const fixture = await createFixture("addressed-delegated");
+      await store.recordHarnessCatalogs({
+        catalogs: [
+          HarnessInstanceCatalogSchema.parse({
+            continuationIdentity: {
+              continuationKey: "runner:v1:gloDaTsWIkNBQ7kNDmrhYJ4LgXV9NgDqGfcuVjZ08-Y",
+              driverKind: HarnessIdSchema.parse("native"),
+            },
+            driverKind: "native",
+            harnessInstanceId: fixture.harnessInstance.id,
+            models: [
+              {
+                displayName: "GPT-5.6 Sol",
+                isDefault: true,
+                modelId: modelSelection.modelId,
+                options: [],
+                providerId: modelSelection.providerId,
+              },
+            ],
+            status: "ready",
+          }),
+        ],
+        environmentId: fixture.environmentId,
+        expectedRevisions: new Map([
+          [fixture.harnessInstance.id, fixture.harnessInstance.runtimeRevision],
+        ]),
+      });
+      await markRunning(fixture);
+      for (const topLevel of [false, true]) {
+        const delegated = await store.delegateThread({
+          accessMode: "auto",
+          createdBy: fixture.ownerId,
+          environmentId: fixture.environmentId,
+          harnessInstanceId: fixture.harnessInstance.id,
+          idempotencyKey: `addressed-${topLevel}`,
+          modelSelection,
+          origin: { kind: "run", parentRunId: fixture.runId, parentThreadId: fixture.threadId },
+          task: text("Watch the vendors"),
+          title: `Vendor watch ${topLevel}`,
+          ...(topLevel ? { topLevel: true } : {}),
+        });
+        expect(delegated.thread.parentThreadId).toBe(topLevel ? null : fixture.threadId);
+        const task = { runId: delegated.run.id, threadId: delegated.thread.id };
+        // `send_to_person`: a message the Run addresses to its requester.
+        const addressed = await appendReply(fixture, text("Vendor B dropped its price."), task);
+        await database
+          .updateTable("messages")
+          .set({ addressedToUserId: fixture.ownerId })
+          .where("id", "=", addressed.id)
+          .executeTakeFirstOrThrow();
+        recordAddressedReply({
+          type: "replyPublished",
+          messageId: addressed.id,
+          addressedToUserId: fixture.ownerId,
+          runId: task.runId,
+          threadId: task.threadId,
+        });
+        // The routine reply returns to the delegator and is not the person's news.
+        const routine = await appendCompletedReply(fixture, text("Watched all vendors."), task);
+        await decideCommitted(fixture);
+        const views = await observedViews();
+        expect(views).toContainEqual(
+          expect.objectContaining({
+            kind: "reply-published",
+            messageId: addressed.id,
+            runId: task.runId,
+            threadId: task.threadId,
+            userId: fixture.ownerId,
+          }),
+        );
+        expect(views.filter((view) => view.threadId === task.threadId)).toHaveLength(1);
+        expect(views.filter((view) => view.messageId === routine.id)).toEqual([]);
+      }
+    });
     it("alerts only for the Voice relay of delegated work, never the task's own reply or failure", async ({
       storeFixture,
     }) => {

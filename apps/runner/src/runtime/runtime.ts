@@ -159,6 +159,7 @@ import { type MemoryKills } from "./memory-kills.js";
 import { startProgramEndpoints, type ProgramEndpointSet } from "../agent/program-endpoints.js";
 import { AutomationScriptExecutor, type AutomationScriptEvent } from "../agent/script-executor.js";
 import { WatchSupervisor } from "../triggers/watch-supervisor.js";
+import { installOpensteerCli, type OpensteerCli } from "../agent/opensteer-cli.js";
 import {
   isMachineAccessRoutes,
   isMachineAccessSetup,
@@ -827,12 +828,15 @@ export class RunnerRuntime {
     this.#voice = new VoiceCalls(join(this.#privateStateDirectory, "voice"));
     this.#modelServerHome = options.modelServerHome;
     this.#projectContinuationIdentity = options.projectContinuationIdentity;
+    // Scripts reach Opensteer through this Runner's own `opensteer` command.
+    const cli = installOpensteerCli(join(this.#privateStateDirectory, "opensteer-cli"));
     this.#scriptExecutor =
-      options.scriptExecutor ?? scriptExecutorFor(options, this.#privateStateDirectory);
+      options.scriptExecutor ?? scriptExecutorFor(options, this.#privateStateDirectory, cli);
     this.#agentHome = options.agentHome;
     this.#watchSupervisor =
       options.watchSupervisor ??
       new WatchSupervisor({
+        cli,
         environmentId: options.environmentId,
         isAnchorHeld: (anchorThreadId) => this.#uncontainedThreads.has(anchorThreadId),
         nodeExecutable: options.nodeExecutable ?? process.execPath,
@@ -5342,6 +5346,7 @@ export function scriptEventFromTriggerEvent(
 function scriptExecutorFor(
   options: Pick<RunnerRuntimeOptions, "nativeFsHelperBinary" | "nodeExecutable">,
   privateStateDirectory: string,
+  cli: OpensteerCli,
 ): AutomationScriptExecutor {
   if (!options.nodeExecutable || !options.nativeFsHelperBinary) {
     throw new TypeError(
@@ -5349,6 +5354,7 @@ function scriptExecutorFor(
     );
   }
   return new AutomationScriptExecutor({
+    cli,
     nativeFsHelperBinary: options.nativeFsHelperBinary,
     nodeExecutable: options.nodeExecutable,
     privateDirectory: resolve(privateStateDirectory, "automation-scripts"),

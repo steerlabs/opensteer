@@ -9,6 +9,7 @@ import {
 } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
+import { isSidebarTask, sidebarTaskSql } from "./sidebar-task.js";
 
 export async function compactionIsEligible(
   database: Kysely<DatabaseSchema>,
@@ -24,9 +25,7 @@ export async function compactionIsEligible(
     .executeTakeFirst();
   if (
     !thread ||
-    !thread.listed ||
-    thread.parentThreadId ||
-    thread.purpose !== "task" ||
+    !isSidebarTask(thread) ||
     thread.status === "archived" ||
     thread.doneAt ||
     thread.inputQueuePaused
@@ -171,8 +170,7 @@ export async function compactionReturnHints(
     .select(["thread.id as threadId", "session.id", "session.contextSnapshot"])
     .select(
       sql<boolean>`coalesce(
-      thread.listed and thread.parent_thread_id is null and thread.team_id is null
-      and thread.purpose = 'task' and thread.status <> 'archived'
+      ${sidebarTaskSql("thread")} and thread.team_id is null and thread.status <> 'archived'
       and thread.done_at is null and not thread.input_queue_paused
       and exists (select 1 from personal_settings p where p.owner_id = thread.created_by
         and p.idle_compaction_policy->>'mode' <> 'off')
