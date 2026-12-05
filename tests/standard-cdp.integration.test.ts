@@ -1,3 +1,5 @@
+import { MediaHub } from "../apps/host/src/media/media-hub.js";
+import { mediaRouter } from "../apps/host/src/media/media-service.js";
 import {
   BrowserRuntime,
   BrowserRuntimeServer,
@@ -159,7 +161,9 @@ async function startRelayFixture(
   };
   hub.attach(peer, stream);
   const tabs = workspaceTabs ? new TabStore(database) : undefined;
+  const mediaHub: MediaHub = new MediaHub(mediaRouter((): BrowserService => browser));
   const browser = new BrowserService({
+    media: mediaHub,
     ...(tabs ? { tabs, tabPlaces: { write: async () => false, notice: () => {} } } : {}),
     repository: personalBrowserRepository(store),
     deploymentId: first.deploymentId,
@@ -173,7 +177,7 @@ async function startRelayFixture(
   const home = await createHostServer(
     hostServerTestDependencies({
       browser,
-      mediaHub: browser.media,
+      mediaHub,
       store,
       discovery: signHostDiscovery(key, {
         canonicalOrigin: "http://127.0.0.1",
