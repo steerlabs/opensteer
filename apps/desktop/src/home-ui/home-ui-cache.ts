@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -18,7 +19,7 @@ const BuildRecordSchema = z.object({
 });
 type BuildRecord = z.infer<typeof BuildRecordSchema>;
 
-/** One build whose every file is on this computer, verified when it was fetched. */
+/** One build whose every file is on this computer, verified when it was fetched and loaded. */
 export class HomeUiCachedBuild implements DesktopHomeUiFiles {
   readonly buildId: UiBuildId;
   readonly #files: ReadonlyMap<string, UiBuildFile>;
@@ -85,11 +86,15 @@ export class HomeUiBuildCache {
     this.#now = options.now ?? Date.now;
   }
 
-  /** The build when all of its files are here; null otherwise. Marks it used. */
+  /**
+   * The build when every one of its files is here and still matches its sha256; null
+   * otherwise, and a file that no longer matches is removed for the next store to fetch.
+   * Marks it used.
+   */
   load(buildId: UiBuildId): Promise<HomeUiCachedBuild | null> {
     return this.#serially(async () => {
       const record = await this.#record(buildId);
-      if (!record || !(await this.#complete(record.files))) return null;
+      if (!record || !(await this.#verified(record.files))) return null;
       await this.#writeRecord({ ...record, usedAt: this.#now() });
       return new HomeUiCachedBuild(buildId, record.files, this.#blobs);
     });
@@ -187,8 +192,15 @@ export class HomeUiBuildCache {
     await atomicWrite(path.join(this.#builds, `${record.buildId}.json`), JSON.stringify(record));
   }
 
-  async #complete(files: readonly UiBuildFile[]): Promise<boolean> {
-    for (const file of files) if (!(await this.#hasBlob(file))) return false;
+  async #verified(files: readonly UiBuildFile[]): Promise<boolean> {
+    const unique = new Map(files.map((file) => [file.sha256, file]));
+    for (const file of unique.values()) {
+      if (!(await this.#hasBlob(file))) return false;
+      const blob = path.join(this.#blobs, file.sha256);
+      if ((await sha256Of(blob).catch(() => null)) === file.sha256) continue;
+      await rm(blob, { force: true });
+      return false;
+    }
     return true;
   }
 
@@ -200,6 +212,12 @@ export class HomeUiBuildCache {
       return false;
     }
   }
+}
+
+async function sha256Of(filePath: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk as Buffer);
+  return hash.digest("hex");
 }
 
 async function atomicWrite(target: string, data: Uint8Array | string): Promise<void> {
