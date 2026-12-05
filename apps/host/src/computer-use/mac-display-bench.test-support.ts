@@ -73,6 +73,7 @@ export async function macHub(
   const hub = new DisplayStreamHub({
     authenticator,
     computerApps: apps,
+    nativeCaptures: { resolve: async () => null, capture: () => null, subscribe: () => () => {} },
     computerUse: {} as never,
     computerViews: {
       authorizeDisplay: async () => runnerId,

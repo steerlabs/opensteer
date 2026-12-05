@@ -344,7 +344,6 @@
     "apps/host/src/computer-use/computer-use-service.ts",
     "apps/host/src/computer-use/computer-view-service.ts",
     "apps/host/src/computer-use/device-drivers.ts",
-    "apps/host/src/computer-use/display-link-rate.ts",
     "apps/host/src/computer-use/display-stream-hub.ts",
     "apps/host/src/computer-use/display-viewer-bitrate.ts",
     "apps/host/src/computer-use/native-tab-targets.ts",

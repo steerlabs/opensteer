@@ -13,15 +13,15 @@ import { createId, OpensteerError } from "@opensteer/core";
 import type { RunnerAuxiliaryStream } from "@opensteer/orchestration";
 import {
   decodeDisplayViewerFrame,
-  decodeDisplayMediaFrame,
   encodeDisplayMediaFrame,
   mintComputerUseSessionId,
   DisplayStreamIdSchema,
+  type DisplayInputResult,
+  type DisplayProducerSource,
   type DisplayStreamReason,
   RunnerAuxiliaryFrameFenceSchema,
   type HostIntegrationsOperation,
   type HostIntegrationsDisplayStart,
-  macDisplayProfileHysteresisMs,
   macWindowVideoParams,
 } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -30,7 +30,7 @@ import WebSocket from "ws";
 import { normalizeHostError } from "../server/http-errors.js";
 import { RunnerAuthenticator } from "../agents/runner-authenticator.js";
 import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
-import { DisplayLinkRate, macLinkRate } from "./display-link-rate.js";
+import type { NativeCapture, NativeCaptures } from "../media/native-captures.js";
 import { DisplayViewerBitrate } from "./display-viewer-bitrate.js";
 import { DisplayStreamHub } from "./display-stream-hub.js";
 import { ComputerUseError } from "./computer-use-service.js";
@@ -208,19 +208,38 @@ async function fixture(
     close: () => undefined,
     send: async (message: HostIntegrationsOperation) => {
       sent.push(message);
-      if (mac && message.type === "host.integrations.display.resolve")
-        queueMicrotask(() => {
-          void apps.handleMessage(peer, stream, {
-            ...fence,
-            type: "runner.integrations.display.resolved",
-            requestId: message.requestId,
-            target:
-              message.ownerInputVersion === 2 && macHelperInput
-                ? macTarget
-                : { kind: "mac-window", bindingId: macTarget.bindingId },
-          });
-        });
     },
+  };
+  // The media plane's side of a Mac window: the exact target a source resolves to, and the
+  // capture of it that is live. Display control only reads and follows these.
+  const captureKey = `${runnerId}:${JSON.stringify(fence)}:${macTarget.bindingId}`;
+  const resolves: DisplayProducerSource[] = [];
+  const captureListeners = new Set<(targetKey: string) => void>();
+  let resolvable = true;
+  let liveCapture: NativeCapture | null = null;
+  const nativeCaptures: NativeCaptures = {
+    resolve: async ({ source }) => {
+      resolves.push(source);
+      if (!resolvable) return null;
+      return {
+        targetKey: captureKey,
+        runnerId,
+        fence,
+        target:
+          macOwnerInput && macHelperInput
+            ? macTarget
+            : { kind: "mac-window", bindingId: macTarget.bindingId },
+      };
+    },
+    capture: (targetKey) => (targetKey === captureKey ? liveCapture : null),
+    subscribe: (listener) => {
+      captureListeners.add(listener);
+      return () => captureListeners.delete(listener);
+    },
+  };
+  const setCapture = (next: NativeCapture | null) => {
+    liveCapture = next;
+    for (const listener of captureListeners) listener(captureKey);
   };
   const keys = generateKeyPairSync("ed25519");
   const authenticator = new RunnerAuthenticator({
@@ -254,6 +273,7 @@ async function fixture(
   const hub = new DisplayStreamHub({
     authenticator,
     computerApps: apps,
+    nativeCaptures,
     computerUse: service,
     computerViews: {
       authorizeDisplay: async () => {
@@ -383,6 +403,63 @@ async function fixture(
     setMacHelperInput: (supported: boolean) => {
       macHelperInput = supported;
     },
+    resolves,
+    setResolvable: (value: boolean) => {
+      resolvable = value;
+    },
+    /**
+     * Makes the window's capture live at a picture generation (null: no picture yet). The same
+     * capture keeps its stream unless `restart` begins a new incarnation.
+     */
+    capture: (
+      generation: number | null = 1,
+      {
+        restart = false,
+        sources = [macSource],
+      }: { restart?: boolean; sources?: DisplayProducerSource[] } = {},
+    ) => {
+      setCapture({
+        targetKey: captureKey,
+        runnerId,
+        fence,
+        target: macTarget,
+        streamId:
+          liveCapture && !restart
+            ? liveCapture.streamId
+            : DisplayStreamIdSchema.parse(`dsp_${randomUUID()}`),
+        sources,
+        generation,
+      });
+      return liveCapture!.streamId;
+    },
+    endCapture: () => setCapture(null),
+    captureStreamId: () => liveCapture!.streamId,
+    /** What the helper says of the live capture, on the integrations control lane. */
+    macState: (
+      state: "live" | "protected" | "failed" | "stopped",
+      generation: number,
+      reason?: DisplayStreamReason,
+    ) =>
+      apps.handleMessage(peer, stream, {
+        ...fence,
+        type: "runner.integrations.display.state",
+        display: "main",
+        streamId: liveCapture!.streamId,
+        state,
+        generation,
+        width: 1_512,
+        height: 982,
+        rotation: 0,
+        ...(reason === undefined ? {} : { reason }),
+      }),
+    macEvent: (message: DisplayInputResult) =>
+      apps.handleMessage(peer, stream, {
+        ...fence,
+        type: "runner.integrations.mac-owner.event",
+        streamId: liveCapture!.streamId,
+        source: macSource,
+        message,
+      }),
     app,
     base,
     macSource,
@@ -487,7 +564,7 @@ describe("phone display Host sockets", () => {
   it("spends replies owed while a Mac viewer had no approval, so they never use up its room", async () => {
     const f = await fixture(true, { mac: true });
     const viewer = await f.macViewer(true);
-    await f.state();
+    f.capture();
     await viewer.roundTrip();
     const projected = () =>
       viewer
@@ -508,13 +585,7 @@ describe("phone display Host sockets", () => {
     f.hub.sweep();
     await until(() => projected() === undefined);
     for (let sequence = 0; sequence < 128; sequence++)
-      await f.apps.handleMessage(f.peer, f.stream, {
-        ...f.fence,
-        type: "runner.integrations.mac-owner.event",
-        streamId: f.start().streamId,
-        source: f.macSource,
-        message: { type: "display.input.result", sequence, outcome: "dispatched" },
-      });
+      await f.macEvent({ type: "display.input.result", sequence, outcome: "dispatched" });
     f.inputAuthorization(true);
     f.advance(5001);
     f.hub.sweep();
@@ -2953,15 +3024,280 @@ describe("phone display Host sockets", () => {
   );
 });
 
-describe("Mac owner input over authenticated display sockets", () => {
+describe("Mac window control over authenticated display sockets", () => {
+  const lastState = (viewer: { json: () => Record<string, unknown>[] }) =>
+    viewer
+      .json()
+      .filter((m) => m.type === "display.state")
+      .at(-1);
+  const pictureOrCapture = (m: HostIntegrationsOperation) =>
+    m.type === "host.integrations.display.start" ||
+    m.type === "host.integrations.display.demand" ||
+    m.type === "host.integrations.display.refresh" ||
+    m.type === "host.integrations.display.stop";
+
+  it("never starts, demands, refreshes or stops a capture and sends no picture", async () => {
+    const f = await fixture(true, { mac: true });
+    const owner = await f.macViewer(true, false, true);
+    const watch = await f.viewer();
+    await until(() => lastState(owner) !== undefined && lastState(watch) !== undefined);
+    expect(f.resolves).toHaveLength(2);
+    expect(f.resolves).toEqual(
+      expect.arrayContaining([f.macSource, { kind: "task-session", sessionId: f.sessionId }]),
+    );
+    expect(lastState(owner)).toMatchObject({ state: "starting", generation: 0 });
+    for (const message of [
+      { type: "display.viewport", maxLongSide: 640 },
+      { type: "display.keyframe" },
+      { type: "display.ack", sequence: 0 },
+    ])
+      owner.send(message);
+    await owner.roundTrip();
+    f.capture(7);
+    await until(() => lastState(owner)?.state === "live" && lastState(watch)?.state === "live");
+    expect(lastState(owner)).toMatchObject({ generation: 7, sharedInput: 1, editingVersion: 1 });
+    expect(lastState(watch)).toMatchObject({ generation: 7 });
+    expect(lastState(watch)?.sharedInput).toBeUndefined();
+    owner.send({ type: "display.keyframe" });
+    owner.send({ type: "display.viewport", maxLongSide: 320 });
+    await owner.roundTrip();
+    owner.socket.close();
+    watch.socket.close();
+    await Promise.all([owner.closed, watch.closed]);
+    f.hub.sweep();
+    expect(f.sent.filter(pictureOrCapture)).toEqual([]);
+    expect([...owner.media(), ...watch.media()]).toEqual([]);
+    expect(f.sent.some((m) => m.type === "host.integrations.display.resolve")).toBe(false);
+  });
+
+  it("forwards input to the live capture's stream at the generation of its picture", async () => {
+    const f = await fixture(true, { mac: true });
+    const viewer = await f.macViewer(true);
+    const streamId = f.capture(5);
+    await until(() => lastState(viewer)?.state === "live");
+    viewer.send({
+      type: "display.input",
+      geometry: 5,
+      sequence: 1,
+      events: [{ kind: "text", insert: "a" }],
+    });
+    await viewer.roundTrip();
+    expect(f.sent.filter((m) => m.type === "host.integrations.mac-owner.input")).toMatchObject([
+      { streamId, geometry: 5, sequence: 0, source: f.macSource },
+    ]);
+    await f.macEvent({ type: "display.input.result", sequence: 0, outcome: "dispatched" });
+    await viewer.roundTrip();
+    expect(viewer.json()).toContainEqual({
+      type: "display.input.result",
+      sequence: 1,
+      outcome: "dispatched",
+    });
+  });
+
+  it("answers input at another generation stale and keeps the socket open", async () => {
+    const f = await fixture(true, { mac: true });
+    const viewer = await f.macViewer(true);
+    f.capture(5);
+    await until(() => lastState(viewer)?.state === "live");
+    const text = (sequence: number, geometry: number) =>
+      viewer.send({
+        type: "display.input",
+        geometry,
+        sequence,
+        events: [{ kind: "text", insert: "a" }],
+      });
+    text(1, 4);
+    await viewer.roundTrip();
+    expect(viewer.json()).toContainEqual({
+      type: "display.input.result",
+      sequence: 1,
+      outcome: "stale",
+      reason: "stale",
+    });
+    // A resize is a new generation of the same capture: viewers hear it, old input is stale.
+    const streamId = f.capture(6);
+    await until(() => lastState(viewer)?.generation === 6);
+    expect(lastState(viewer)).toMatchObject({ state: "live", sharedInput: 1 });
+    text(2, 5);
+    text(3, 6);
+    await viewer.roundTrip();
+    expect(viewer.json()).toContainEqual({
+      type: "display.input.result",
+      sequence: 2,
+      outcome: "stale",
+      reason: "stale",
+    });
+    expect(f.sent.filter((m) => m.type === "host.integrations.mac-owner.input")).toMatchObject([
+      { streamId, geometry: 6 },
+    ]);
+    expect(viewer.socket.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it("refuses input while no capture is live and keeps the socket open", async () => {
+    const f = await fixture(true, { mac: true });
+    const viewer = await f.macViewer(true);
+    await viewer.roundTrip();
+    viewer.send({
+      type: "display.input",
+      geometry: 1,
+      sequence: 1,
+      events: [{ kind: "text", insert: "a" }],
+    });
+    // A capture with no picture yet takes no input either.
+    f.capture(null);
+    await viewer.roundTrip();
+    viewer.send({
+      type: "display.input",
+      geometry: 1,
+      sequence: 2,
+      events: [{ kind: "text", insert: "b" }],
+    });
+    await viewer.roundTrip();
+    expect(viewer.json().filter((m) => m.type === "display.input.result")).toEqual([
+      { type: "display.input.result", sequence: 1, outcome: "refused", reason: "unavailable" },
+      { type: "display.input.result", sequence: 2, outcome: "refused", reason: "unavailable" },
+    ]);
+    expect(lastState(viewer)).toMatchObject({ state: "starting" });
+    expect(f.sent.some((m) => m.type === "host.integrations.mac-owner.input")).toBe(false);
+    expect(viewer.socket.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it("refuses input for a source the live capture does not serve", async () => {
+    const f = await fixture(true, { mac: true });
+    const viewer = await f.macViewer(true);
+    f.capture(1, { sources: [{ kind: "task-session", sessionId: f.sessionId }] });
+    await until(() => lastState(viewer)?.state === "live");
+    viewer.send({
+      type: "display.input",
+      geometry: 1,
+      sequence: 1,
+      events: [{ kind: "text", insert: "a" }],
+    });
+    await viewer.roundTrip();
+    expect(viewer.json()).toContainEqual({
+      type: "display.input.result",
+      sequence: 1,
+      outcome: "refused",
+      reason: "unavailable",
+    });
+    expect(f.sent.some((m) => m.type === "host.integrations.mac-owner.input")).toBe(false);
+  });
+
+  it("releases held input to the ended capture and addresses the next capture afresh", async () => {
+    const f = await fixture(true, { mac: true });
+    const viewer = await f.macViewer(true);
+    const first = f.capture(3);
+    await until(() => lastState(viewer)?.state === "live");
+    const down = { kind: "mouse", phase: "down", button: "left", modifiers: [], x: 0.5, y: 0.5 };
+    viewer.send({ type: "display.input", geometry: 3, sequence: 1, events: [down] });
+    await viewer.roundTrip();
+    f.endCapture();
+    await until(() => lastState(viewer)?.state === "starting");
+    expect(f.sent.filter((m) => m.type === "host.integrations.mac-owner.input-reset")).toEqual([
+      expect.objectContaining({ streamId: first, source: f.macSource }),
+    ]);
+    expect(viewer.socket.readyState).toBe(WebSocket.OPEN);
+    const second = f.capture(4, { restart: true });
+    await until(() => lastState(viewer)?.generation === 4);
+    viewer.send({ type: "display.input", geometry: 4, sequence: 2, events: [down] });
+    await viewer.roundTrip();
+    expect(
+      f.sent.filter((m) => m.type === "host.integrations.mac-owner.input").map((m) => m.streamId),
+    ).toEqual([first, second]);
+  });
+
+  it("releases held input when the capture's generation changes", async () => {
+    const f = await fixture(true, { mac: true });
+    const viewer = await f.macViewer(true);
+    const streamId = f.capture(1);
+    await until(() => lastState(viewer)?.state === "live");
+    const shift = { kind: "key", code: "ShiftLeft", key: "Shift" };
+    viewer.send({
+      type: "display.input",
+      geometry: 1,
+      sequence: 1,
+      events: [{ ...shift, action: "down", modifiers: ["shift"] }],
+    });
+    await viewer.roundTrip();
+    f.capture(2);
+    await until(() => lastState(viewer)?.generation === 2);
+    expect(f.sent.filter((m) => m.type === "host.integrations.mac-owner.input-reset")).toEqual([
+      expect.objectContaining({ streamId, source: f.macSource }),
+    ]);
+  });
+
+  it("follows the helper's word that its capture is protected until a newer picture", async () => {
+    const f = await fixture(true, { mac: true });
+    const viewer = await f.macViewer(true);
+    f.capture(2);
+    await until(() => lastState(viewer)?.state === "live");
+    await f.macState("protected", 2, "minimized");
+    await until(() => lastState(viewer)?.state === "protected");
+    expect(lastState(viewer)).toMatchObject({ reason: "minimized", generation: 2 });
+    viewer.send({
+      type: "display.input",
+      geometry: 2,
+      sequence: 1,
+      events: [{ kind: "text", insert: "a" }],
+    });
+    await viewer.roundTrip();
+    expect(viewer.json()).toContainEqual({
+      type: "display.input.result",
+      sequence: 1,
+      outcome: "refused",
+      reason: "unavailable",
+    });
+    f.capture(3);
+    await until(() => lastState(viewer)?.state === "live");
+    expect(lastState(viewer)).toMatchObject({ generation: 3 });
+    // When the capture ends, viewers learn why if the helper said so, and keep their socket.
+    await f.macState("failed", 3, "window-closed");
+    f.endCapture();
+    await until(() => lastState(viewer)?.state === "failed");
+    expect(lastState(viewer)).toMatchObject({ reason: "window-closed" });
+    expect(viewer.socket.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it("tells a viewer its window is unavailable when its source resolves to no target", async () => {
+    const f = await fixture(true, { mac: true });
+    f.setResolvable(false);
+    const viewer = await f.macViewer(true);
+    expect(await viewer.closed).toBe(1000);
+    expect(lastState(viewer)).toMatchObject({ state: "failed", reason: "target-unavailable" });
+  });
+
+  it("keeps a task-session viewer of a Mac window control-only without input", async () => {
+    const f = await fixture(true, { mac: true });
+    const watch = await f.viewer(true);
+    f.capture(1, { sources: [{ kind: "task-session", sessionId: f.sessionId }] });
+    await until(() => lastState(watch)?.state === "live");
+    expect(lastState(watch)?.sharedInput).toBeUndefined();
+    watch.send({
+      type: "display.input",
+      geometry: 1,
+      sequence: 1,
+      events: [{ kind: "text", insert: "a" }],
+    });
+    await watch.roundTrip();
+    expect(watch.json()).toContainEqual({
+      type: "display.input.result",
+      sequence: 1,
+      outcome: "refused",
+      reason: "unavailable",
+    });
+    f.end();
+    expect(await watch.closed).toBe(1000);
+    expect(f.sent.filter((m) => m.type.startsWith("host.integrations.display."))).toEqual([]);
+    expect(f.sent.filter((m) => m.type.startsWith("host.integrations.mac-owner."))).toEqual([]);
+  });
+
   it("never answers a forwarded paste stale when the window hides before its receipt (rule 4)", async () => {
     // Review finding 7: the paste reached the Mac; its receipt will not come. The viewer
     // ends it as unknown on the state change, never as "The field changed. Try again."
     const f = await fixture(true, { mac: true, macOwnerInput: true, macHelperInput: true });
     const viewer = await f.macViewer(true);
-    const data = await f.phone();
-    data.socket.send(f.frame(1, true));
-    await viewer.received(() => viewer.media().length === 1);
+    f.capture(1);
+    await until(() => lastState(viewer)?.state === "live");
     viewer.send({
       type: "display.input",
       geometry: 1,
@@ -2970,40 +3306,40 @@ describe("Mac owner input over authenticated display sockets", () => {
     });
     await viewer.roundTrip();
     expect(f.sent.filter((m) => m.type === "host.integrations.mac-owner.input")).toHaveLength(1);
-    await f.state("protected", 1, "target-unavailable");
+    await f.macState("protected", 1, "target-unavailable");
     await viewer.roundTrip();
     expect(
       viewer.json().filter((m) => m.type === "display.input.result" && m.sequence === 4),
     ).toEqual([]);
-    expect(
-      viewer
-        .json()
-        .filter((m) => m.type === "display.state")
-        .at(-1),
-    ).toMatchObject({ state: "protected" });
+    expect(lastState(viewer)).toMatchObject({ state: "protected" });
   });
 
-  it("re-resolves the same binding after readiness loss and ignores a legacy Take over", async () => {
+  it("re-resolves after its source moves and ignores a legacy Take over", async () => {
     const negotiation = { mac: true, macOwnerInput: true, macHelperInput: true };
     const f = await fixture(true, negotiation);
     const viewer = await f.macViewer(true);
-    const data = await f.phone();
-    data.socket.send(f.frame(1, true));
-    await viewer.received(() => viewer.media().length === 1);
+    f.capture(1);
+    await until(() => lastState(viewer)?.state === "live");
     expect(viewer.json().some((message) => message.editingVersion === 1)).toBe(true);
     f.setMacHelperInput(false);
     await f.apps.handleMessage(f.peer, f.stream, {
       ...f.fence,
       type: "runner.integrations.display.source-changed",
-      streamId: f.start().streamId,
+      streamId: f.captureStreamId(),
       source: f.macSource,
     });
-    await viewer.closed;
+    expect(await viewer.closed).toBe(1013);
     const passive = await f.macViewer(true);
     await passive.roundTrip();
+    expect(f.resolves).toHaveLength(2);
     expect(passive.json().every((message) => message.editingVersion === undefined)).toBe(true);
     passive.send({ type: "display.control", action: "acquire" });
     await passive.roundTrip();
+    expect(passive.json()).toContainEqual({
+      type: "display.control",
+      state: "refused",
+      reason: "released-by-owner",
+    });
     expect(
       f.sent.filter((message) => message.type === "host.integrations.mac-owner.input"),
     ).toHaveLength(0);
@@ -3017,14 +3353,9 @@ describe("Mac owner input over authenticated display sockets", () => {
       `/v1/computer-use/views/${f.macSource.viewId}/1/display`,
       "owner",
     );
-    await f.state();
+    f.capture();
     await Promise.all([a.roundTrip(), b.roundTrip(), baseline.roundTrip()]);
-    expect(
-      a
-        .json()
-        .filter((m) => m.type === "display.state")
-        .at(-1).sharedInput,
-    ).toBe(1);
+    expect(lastState(a)?.sharedInput).toBe(1);
     expect(baseline.json().at(-1).sharedInput).toBeUndefined();
     a.send({
       type: "display.input",
@@ -3035,13 +3366,7 @@ describe("Mac owner input over authenticated display sockets", () => {
     await a.roundTrip();
     const input = f.sent.findLast((m) => m.type === "host.integrations.mac-owner.input")!;
     expect(input.sequence).toBe(0);
-    await f.apps.handleMessage(f.peer, f.stream, {
-      ...f.fence,
-      type: "runner.integrations.mac-owner.event",
-      streamId: f.start().streamId,
-      source: f.macSource,
-      message: { type: "display.input.result", sequence: 0, outcome: "dispatched" },
-    });
+    await f.macEvent({ type: "display.input.result", sequence: 0, outcome: "dispatched" });
     await Promise.all([a.roundTrip(), b.roundTrip()]);
     expect(a.json()).toContainEqual({
       type: "display.input.result",
@@ -3052,27 +3377,30 @@ describe("Mac owner input over authenticated display sockets", () => {
     f.inputAuthorization(false);
     f.advance(5001);
     f.hub.sweep();
-    await until(
-      () =>
-        a
-          .json()
-          .filter((m) => m.type === "display.state")
-          .at(-1).sharedInput === undefined,
-    );
+    await until(() => lastState(a)?.sharedInput === undefined);
     expect(a.socket.readyState).toBe(WebSocket.OPEN);
     expect(f.sent.filter((m) => m.type === "host.integrations.mac-owner.input-reset")).toHaveLength(
       1,
     );
+    // Revoked input ends at the Home: nothing more reaches the window.
+    a.send({
+      type: "display.input",
+      geometry: 1,
+      sequence: 8,
+      events: [{ kind: "mouse", phase: "up", button: "left", modifiers: [], x: 0.5, y: 0.5 }],
+    });
+    await a.roundTrip();
+    expect(a.json()).toContainEqual({
+      type: "display.input.result",
+      sequence: 8,
+      outcome: "refused",
+      reason: "unavailable",
+    });
+    expect(f.sent.filter((m) => m.type === "host.integrations.mac-owner.input")).toHaveLength(1);
     f.inputAuthorization(true);
     f.advance(5001);
     f.hub.sweep();
-    await until(
-      () =>
-        a
-          .json()
-          .filter((m) => m.type === "display.state")
-          .at(-1).sharedInput === 1,
-    );
+    await until(() => lastState(a)?.sharedInput === 1);
   });
 
   it.each(["watcher", "legacy helper"] as const)(
@@ -3081,14 +3409,9 @@ describe("Mac owner input over authenticated display sockets", () => {
       const f = await fixture(true, { mac: true, macHelperInput: kind !== "legacy helper" });
       if (kind === "watcher") f.inputAuthorization(false);
       const viewer = await f.macViewer(true);
-      await f.state();
+      f.capture();
       await viewer.roundTrip();
-      expect(
-        viewer
-          .json()
-          .filter((m) => m.type === "display.state")
-          .at(-1)?.sharedInput,
-      ).toBeUndefined();
+      expect(lastState(viewer)?.sharedInput).toBeUndefined();
       viewer.send({ type: "display.input-reset" });
       await viewer.roundTrip();
       expect(
@@ -3101,7 +3424,7 @@ describe("Mac owner input over authenticated display sockets", () => {
     const f = await fixture(true, { mac: true });
     const a = await f.macViewer(true);
     const b = await f.macViewer(true);
-    await f.state();
+    f.capture();
     await Promise.all([a.roundTrip(), b.roundTrip()]);
     const send = (viewer: typeof a, sequence: number, events: unknown[]) =>
       viewer.send({ type: "display.input", geometry: 1, sequence, events });
@@ -3135,7 +3458,7 @@ describe("Mac owner input over authenticated display sockets", () => {
   it("keeps the holder when Home refuses a release before forwarding", async () => {
     const f = await fixture(true, { mac: true });
     const viewer = await f.macViewer(true);
-    await f.state();
+    const streamId = f.capture();
     await viewer.roundTrip();
     const shift = { kind: "key", code: "ShiftLeft", key: "Shift" };
     viewer.send({
@@ -3163,7 +3486,7 @@ describe("Mac owner input over authenticated display sockets", () => {
     await viewer.roundTrip();
     expect(
       f.sent.filter((m) => m.type === "host.integrations.mac-owner.input-reset"),
-    ).toMatchObject([{ source: f.macSource }]);
+    ).toMatchObject([{ source: f.macSource, streamId }]);
   });
 
   it("forwards a relative input budget under clock skew and answers after a late clipboard", async () => {
@@ -3173,7 +3496,7 @@ describe("Mac owner input over authenticated display sockets", () => {
       const f = await fixture(true, { mac: true });
       f.advance(9_000);
       const viewer = await f.macViewer(true);
-      await f.state();
+      f.capture();
       await viewer.roundTrip();
       viewer.send({
         type: "display.input",
@@ -3194,7 +3517,7 @@ describe("Mac owner input over authenticated display sockets", () => {
         await f.apps.handleMessage(f.peer, f.stream, {
           ...f.fence,
           type: "runner.integrations.mac-owner.event",
-          streamId: f.start().streamId,
+          streamId: f.captureStreamId(),
           source: f.macSource,
           message,
         });
@@ -3212,29 +3535,23 @@ describe("Mac owner input over authenticated display sockets", () => {
   it("counts producer-returned refusals in viewer removal diagnostics", async () => {
     const f = await fixture(true, { mac: true });
     const viewer = await f.macViewer(true);
-    await f.state();
+    f.capture();
+    await viewer.roundTrip();
     const click = [{ kind: "mouse", phase: "down", button: "left", modifiers: [], x: 0.5, y: 0.5 }];
     viewer.send({ type: "display.input", geometry: 1, sequence: 10, events: click });
     viewer.send({ type: "display.input", geometry: 1, sequence: 11, events: click });
     await viewer.roundTrip();
-    await f.apps.handleMessage(f.peer, f.stream, {
-      ...f.fence,
-      type: "runner.integrations.mac-owner.event",
-      streamId: f.start().streamId,
-      source: f.macSource,
-      message: {
-        type: "display.input.result",
-        sequence: 0,
-        outcome: "refused",
-        reason: "contended",
-      },
+    await f.macEvent({
+      type: "display.input.result",
+      sequence: 0,
+      outcome: "refused",
+      reason: "contended",
     });
-    await f.apps.handleMessage(f.peer, f.stream, {
-      ...f.fence,
-      type: "runner.integrations.mac-owner.event",
-      streamId: f.start().streamId,
-      source: f.macSource,
-      message: { type: "display.input.result", sequence: 1, outcome: "stale", reason: "stale" },
+    await f.macEvent({
+      type: "display.input.result",
+      sequence: 1,
+      outcome: "stale",
+      reason: "stale",
     });
     await viewer.roundTrip();
     const removed = once(f.serverViewers[0]!, "close", { signal: AbortSignal.timeout(3_000) });
@@ -3252,7 +3569,8 @@ describe("Mac owner input over authenticated display sockets", () => {
     async (end) => {
       const f = await fixture(true, { mac: true });
       const viewer = await f.macViewer(true);
-      await f.state();
+      f.capture();
+      await viewer.roundTrip();
       const shift = { kind: "key", code: "ShiftLeft", key: "Shift" };
       viewer.send({
         type: "display.input",
@@ -3282,13 +3600,9 @@ describe("Mac owner input over authenticated display sockets", () => {
     const f = await fixture(true, { mac: true });
     f.inputAuthorization(false);
     const idle = await f.macViewer(true);
-    await f.state();
+    f.capture();
     await idle.roundTrip();
-    const projected = () =>
-      idle
-        .json()
-        .filter((m) => m.type === "display.state")
-        .at(-1)?.sharedInput;
+    const projected = () => lastState(idle)?.sharedInput;
     expect(projected()).toBeUndefined();
     // The viewer never sent input: approval alone must make it usable.
     f.inputAuthorization(true);
@@ -3306,26 +3620,15 @@ describe("Mac owner input over authenticated display sockets", () => {
     { macOwnerInput: false, macHelperInput: false },
     { macOwnerInput: false, macHelperInput: true },
     { macOwnerInput: true, macHelperInput: false },
-  ])("keeps viewing passive when a Mac hop has not negotiated input: %j", async (negotiation) => {
+  ])("keeps control passive when a Mac hop has not negotiated input: %j", async (negotiation) => {
     const f = await fixture(true, { mac: true, ...negotiation });
     const viewer = await f.macViewer(true);
-    const data = await f.phone();
-    const binary = f.frame(1, true);
-    data.socket.send(binary);
-    await viewer.received(() => viewer.media().length === 1);
-    const original = decodeDisplayMediaFrame(binary);
-    const { streamId: _streamId, ...header } = original.header;
-    expect(viewer.media()[0]!.header).toEqual(header);
-    expect(Array.from(viewer.media()[0]!.payload)).toEqual(Array.from(original.payload));
+    f.capture();
+    await until(() => lastState(viewer)?.state === "live");
     expect(viewer.json().every((message) => message.editingVersion === undefined)).toBe(true);
     viewer.send({ type: "display.control", action: "acquire" });
-    await viewer.roundTrip();
-    expect(
-      f.sent.filter((message) => message.type === "host.integrations.mac-owner.input"),
-    ).toHaveLength(0);
     viewer.send({
       type: "display.input",
-
       geometry: 1,
       sequence: 0,
       events: [{ kind: "copy", contextId: "00000000-0000-4000-8000-000000000001" }],
@@ -3334,36 +3637,6 @@ describe("Mac owner input over authenticated display sockets", () => {
     expect(
       f.sent.filter((message) => message.type === "host.integrations.mac-owner.input"),
     ).toHaveLength(0);
-    const resolves = f.sent.filter(
-      (message) => message.type === "host.integrations.display.resolve",
-    );
-    expect(resolves.length).toBeGreaterThan(0);
-    expect(
-      resolves.every((message) => (message.ownerInputVersion === 2) === negotiation.macOwnerInput),
-    ).toBe(true);
-    const out = process.env.OPENSTEER_MAC_INPUT_ARTIFACT_DIR;
-    if (out) {
-      await mkdir(out, { recursive: true });
-      await writeFile(
-        path.join(
-          out,
-          `host-display-negotiation-${Number(negotiation.macOwnerInput)}-${Number(negotiation.macHelperInput)}.json`,
-        ),
-        JSON.stringify(
-          {
-            passed: true,
-            boundary: "real Host sockets with scripted Mac peer",
-            negotiation,
-            frames: viewer.json(),
-            commands: f.sent,
-            mediaHeader: viewer.media()[0]!.header,
-            payloadHex: Buffer.from(viewer.media()[0]!.payload).toString("hex"),
-          },
-          null,
-          2,
-        ),
-      );
-    }
   });
 
   it("delivers a 200-character burst through the Home against a slow device without hitting the 128-batch bound", async () => {
@@ -3416,8 +3689,7 @@ describe("Mac owner input over authenticated display sockets", () => {
       streams.dispose();
       for (const socket of sockets) socket.terminate();
     });
-    await until(() => f.sent.some((message) => message.type === "host.integrations.display.start"));
-    await f.state();
+    f.capture();
     await until(() => lease.getSnapshot().input === "available");
     editing.setGeometry(1);
 
@@ -3611,8 +3883,7 @@ describe("Mac owner input over authenticated display sockets", () => {
       streams.dispose();
       for (const socket of sockets) socket.terminate();
     });
-    await until(() => f.sent.some((message) => message.type === "host.integrations.display.start"));
-    await f.state();
+    f.capture();
     await until(() => lease.getSnapshot().input === "available");
     editing.setGeometry(1);
     return { editing, receivedKeys, receivedPastes, batchKinds, maxWireBytes };
@@ -3894,177 +4165,6 @@ describe("viewer-driven phone bitrate", () => {
     } finally {
       ack.mockRestore();
     }
-  });
-  it.each([false, true])(
-    "negotiates Mac video profile %s without phone-only capabilities",
-    async (profile) => {
-      const f = await fixture(true, {
-        mac: true,
-        displayProfile: profile,
-        sharedInput: true,
-        displayCut: true,
-        phoneOwnerControl: true,
-      });
-      await f.viewer(false, false, true);
-      expect(f.start()).toMatchObject({ maxFps: profile ? 60 : 30 });
-      // An unmeasured Mac viewer starts moderate rather than flooding a cellular link.
-      if (profile)
-        expect(f.start()).toMatchObject({
-          displayProfile: 1,
-          maxBitrate: macLinkRate.initialBitrate,
-        });
-      else expect(f.start()).not.toHaveProperty("maxBitrate");
-      expect(f.start()).not.toHaveProperty("sharedInput");
-      expect(f.start()).not.toHaveProperty("displayCut");
-      expect(f.start()).not.toHaveProperty("phoneOwnerControl");
-    },
-  );
-  it("keeps the original Mac budget while a viewer that cannot report its link watches", async () => {
-    // The reporting viewer's link has measured room for 8 Mbps.
-    const ack = vi.spyOn(DisplayLinkRate.prototype, "ack").mockImplementation(function (
-      this: DisplayLinkRate,
-    ) {
-      this.cap = 8_000_000;
-    });
-    try {
-      const f = await fixture(true, { mac: true, displayProfile: true });
-      const caps = () =>
-        f.sent
-          .filter((m) => m.type === "host.integrations.display.demand")
-          .map((m) => m.maxBitrate);
-      const reporting = await f.viewer(false, false, true);
-      const legacy = await f.viewer();
-      const mac = await f.phone();
-      await f.state();
-      let sequence = 0;
-      const deliver = async () => {
-        sequence++;
-        mac.socket.send(f.frame(sequence, sequence === 1));
-        await reporting.received(() => reporting.media().length === sequence);
-        reporting.send({ type: "display.ack", sequence });
-        await reporting.roundTrip();
-      };
-      f.advance(2_000);
-      await deliver();
-      expect(caps().at(-1) ?? macLinkRate.initialBitrate).toBe(2_500_000);
-      // The server confirms the close once it has dropped the viewer.
-      await new Promise((resolve) => {
-        legacy.socket.once("close", resolve);
-        legacy.socket.close();
-      });
-      // Lifting the cap is an increase, which waits out the update interval.
-      f.advance(2_000);
-      await deliver();
-      await until(() => caps().at(-1) === 8_000_000);
-    } finally {
-      ack.mockRestore();
-    }
-  });
-  it("lets the person driving a Mac window set its budget over a slower spectator", async () => {
-    // Only the driver acknowledges, and its link has measured room for 8 Mbps;
-    // the spectator stays at the unmeasured start.
-    const ack = vi.spyOn(DisplayLinkRate.prototype, "ack").mockImplementation(function (
-      this: DisplayLinkRate,
-    ) {
-      this.cap = 8_000_000;
-    });
-    try {
-      const f = await fixture(true, { mac: true, displayProfile: true });
-      const caps = () =>
-        f.sent
-          .filter((m) => m.type === "host.integrations.display.demand")
-          .map((m) => m.maxBitrate);
-      const driver = await f.macViewer(true, false, true);
-      await f.macViewer(false, false, true);
-      const mac = await f.phone();
-      await f.state();
-      let sequence = 0;
-      const deliver = async () => {
-        sequence++;
-        mac.socket.send(f.frame(sequence, sequence === 1));
-        await driver.received(() => driver.media().length === sequence);
-        driver.send({ type: "display.ack", sequence });
-        await driver.roundTrip();
-      };
-      f.advance(2_000);
-      await deliver();
-      expect(caps().at(-1) ?? macLinkRate.initialBitrate).toBe(macLinkRate.initialBitrate);
-      driver.send({
-        type: "display.input",
-        geometry: 1,
-        sequence: 1,
-        events: [{ kind: "mouse", phase: "down", button: "left", modifiers: [], x: 0.5, y: 0.5 }],
-      });
-      await driver.roundTrip();
-      expect(driver.json().filter((m) => m.type === "display.input.result")).toEqual([]);
-      f.advance(2_000);
-      await deliver();
-      await until(() => caps().at(-1) === 8_000_000);
-    } finally {
-      ack.mockRestore();
-    }
-  });
-  it("shrinks a Mac capture to what a low budget keeps legible and restores it", async () => {
-    let cap: number | null = 300_000;
-    const ack = vi.spyOn(DisplayLinkRate.prototype, "ack").mockImplementation(function (
-      this: DisplayLinkRate,
-    ) {
-      this.cap = cap;
-    });
-    try {
-      const f = await fixture(true, { mac: true, displayProfile: true });
-      const sides = () =>
-        f.sent
-          .filter((m) => m.type === "host.integrations.display.demand")
-          .map((m) => m.maxLongSide);
-      const viewer = await f.viewer(false, false, true);
-      const mac = await f.phone();
-      await f.state();
-      let sequence = 0;
-      const deliver = async () => {
-        sequence++;
-        mac.socket.send(f.frame(sequence, sequence === 1));
-        await viewer.received(() => viewer.media().length === sequence);
-        viewer.send({ type: "display.ack", sequence });
-        await viewer.roundTrip();
-      };
-      await deliver();
-      // 300 kbps keeps about 1,000 pixels of a 360x640 window's long side legible.
-      f.advance(macDisplayProfileHysteresisMs);
-      f.hub.sweep();
-      expect(sides().at(-1)).toBe(1_024);
-      cap = null;
-      f.advance(2_000);
-      await deliver();
-      f.advance(macDisplayProfileHysteresisMs);
-      f.hub.sweep();
-      expect(sides().at(-1)).toBe(1_280);
-    } finally {
-      ack.mockRestore();
-    }
-  });
-  it("replays a Mac join from an unmeasured link only when the chain is short", async () => {
-    const f = await fixture(true, { mac: true, displayProfile: true });
-    await f.viewer(false, false, true);
-    const mac = await f.phone();
-    await f.state();
-    const refreshes = () => f.sent.filter((m) => m.type === "host.integrations.display.refresh");
-    // Both replayed frames fit an unmeasured link's in-flight credit.
-    const chunk = new Uint8Array(60_000);
-    mac.socket.send(f.frame(1, true, 1, chunk));
-    mac.socket.send(f.frame(2, false, 1, chunk));
-    await mac.received(() => mac.json().length === 2);
-    const short = await f.viewer(false, false, true);
-    await until(() => short.media().length === 2);
-    expect(refreshes()).toHaveLength(0);
-    // Keys come only on demand, so a long chain would take seconds on a slow link.
-    for (let sequence = 3; sequence <= 9; sequence++)
-      mac.socket.send(f.frame(sequence, false, 1, chunk));
-    await mac.received(() => mac.json().length === 9);
-    const long = await f.viewer(false, false, true);
-    await until(() => refreshes().length === 1);
-    await long.roundTrip();
-    expect(long.media()).toHaveLength(0);
   });
   it.each([650, 1_200])(
     "does not cap a %i ms receiver pause through credit age, sweep or the late ACK burst",
