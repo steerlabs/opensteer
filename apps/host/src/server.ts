@@ -958,9 +958,8 @@ export async function createHostServer(
     sessions: dependencies.authenticator.identity,
     requireOwner: (userId) => requirePersonalOwner(dependencies.store.database, userId),
     signingKey: dependencies.secretDigestKey,
-    // The one place the Home's mobile build store plugs in: until it does, the stock UI is the
-    // only mobile UI there is, and every phone is told to run it.
-    builds: stockMobileUi,
+    // Without a build store the stock UI is the only mobile UI, and every phone is told to run it.
+    builds: dependencies.ui?.mobileUpdates() ?? stockMobileUi,
   });
   /**
    * A route that sends one of the person's commands: signed in as for any change, then the one

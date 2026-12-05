@@ -24,7 +24,7 @@ Use `ui.activate` with an older `buildId` to roll back or `buildId: null` for th
 interface. Open `/?safe-mode=1` to use the standard interface in this browser and
 `/?safe-mode=0` to leave safe mode.
 
-Mobile publishing is described separately.
+To build and publish your own phone interface, read [customize mobile](customize-mobile.md).
 
 ## Settings (`<Agent home>/settings.json`)
 

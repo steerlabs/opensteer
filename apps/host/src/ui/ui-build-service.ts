@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { appBundleMaxBytes, OpensteerError, raisedBeforeEffect } from "@opensteer/core";
@@ -28,7 +29,7 @@ import { forEachBoundedResponseChunk } from "@opensteer/shared/boundedJson";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { syncDirectory } from "@opensteer/shared/privateFiles";
 import { sql, type Kysely, type Selectable } from "kysely";
-import { z } from "zod";
+import { mobileExportProblem, type MobileUiBuildSource } from "./expo-updates.js";
 import { staticBundleFiles } from "../apps/static-bundle-files.js";
 import type { Actor } from "../commands/actor.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
@@ -46,12 +47,8 @@ const retainedBuilds = 10;
 const stagingStepMs = 60_000;
 const stagingTimeoutMs = (sizeBytes: number) =>
   stagingStepMs * Math.max(1, Math.ceil(sizeBytes / appBundleMaxBytes));
-const ExpoMetadataSchema = z.object({
-  fileMetadata: z.object({
-    ios: z.object({ bundle: z.string() }).optional(),
-    android: z.object({ bundle: z.string() }).optional(),
-  }),
-});
+/** What `expo export` writes beside the bundles, and the app config the agent exports with it. */
+const mobileExportFiles = ["metadata.json", "expoConfig.json"];
 const invalid = (message: string) => new OpensteerError({ code: "bad_request", message });
 const notFound = () =>
   new OpensteerError({ code: "not_found", message: "That item is unavailable." });
@@ -143,6 +140,32 @@ export class UiBuildService {
 
   blobPath(sha256: string): string {
     return join(this.#directory, sha256);
+  }
+
+  /**
+   * What the phone's updater serves: the active mobile build while this Home accepts it. The
+   * update routes admit only the owner before asking.
+   */
+  mobileUpdates(): MobileUiBuildSource {
+    return {
+      active: async () => {
+        const row = await this.#database
+          .selectFrom("uiBuilds")
+          .select(["buildId", "createdAt", "runtimeVersions", "files", "hostApiVersion"])
+          .where("platform", "=", "mobile")
+          .where("active", "=", true)
+          .executeTakeFirst();
+        if (!row || row.hostApiVersion < minimumHostApiVersion) return null;
+        const { ios, android } = row.runtimeVersions ?? {};
+        return {
+          buildId: row.buildId,
+          createdAt: row.createdAt.toISOString(),
+          runtimeVersions: { ...(ios ? { ios } : {}), ...(android ? { android } : {}) },
+          files: row.files,
+        };
+      },
+      open: (file) => createReadStream(this.blobPath(file.sha256)),
+    };
   }
 
   async command(
@@ -308,8 +331,9 @@ export class UiBuildService {
     });
     const paths = new Set(files.map((file) => file.relPath));
     if (paths.size !== files.length) throw invalid("Interface build has duplicate file names");
-    const required = platform === "web" ? "index.html" : "metadata.json";
-    if (!paths.has(required)) throw invalid(`Interface build must contain ${required} at its root`);
+    for (const required of platform === "web" ? ["index.html"] : mobileExportFiles)
+      if (!paths.has(required))
+        throw invalid(`Interface build must contain ${required} at its root`);
     const sizeBytes = files.reduce((total, file) => total + file.sizeBytes, 0);
     if (sizeBytes > uiBuildMaximumBytes)
       throw invalid("Interface build exceeds the 256 MiB total limit");
@@ -317,7 +341,7 @@ export class UiBuildService {
 
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
     const manifest: UiBuildFile[] = [];
-    let metadataPath: string | undefined;
+    const exported = new Map<string, string>();
     // Pipeline a few transfers through the Runner, waiting for them before pruning any blobs.
     for (let offset = 0; offset < files.length; offset += 8) {
       const batch = await Promise.allSettled(
@@ -326,18 +350,17 @@ export class UiBuildService {
       for (const result of batch) {
         if (result.status === "rejected") throw result.reason;
         manifest.push(result.value.file);
-        if (result.value.file.path === "metadata.json") metadataPath = result.value.partial;
+        if (runtimeVersions && mobileExportFiles.includes(result.value.file.path))
+          exported.set(result.value.file.path, result.value.partial);
       }
     }
 
     if (runtimeVersions) {
-      const metadata = await expoMetadata(metadataPath!);
-      for (const os of ["ios", "android"] as const) {
-        if (!runtimeVersions[os]) continue;
-        const bundle = metadata.fileMetadata[os]?.bundle;
-        if (!bundle || !paths.has(bundle))
-          throw invalid(`metadata.json must name an existing ${os} bundle`);
-      }
+      const [metadata, expoConfig] = await Promise.all(
+        mobileExportFiles.map((path) => readJson(exported.get(path)!)),
+      );
+      const problem = mobileExportProblem({ metadata, expoConfig }, paths, runtimeVersions);
+      if (problem) throw invalid(problem);
     }
     return {
       buildId: `uib_${randomUUID()}`,
@@ -469,12 +492,12 @@ export class UiBuildService {
   }
 }
 
-async function expoMetadata(path: string) {
-  // Expo's metadata is JSON, separate from the bundle and assets it names.
+/** A staged JSON file, or undefined when it is not JSON; the export check says what is wrong. */
+async function readJson(path: string): Promise<unknown> {
   try {
-    return ExpoMetadataSchema.parse(JSON.parse(await readFile(path, "utf8")));
+    return JSON.parse(await readFile(path, "utf8")) as unknown;
   } catch {
-    throw invalid("metadata.json must be valid Expo export metadata");
+    return undefined;
   }
 }
 

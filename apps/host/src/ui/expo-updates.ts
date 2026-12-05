@@ -157,6 +157,31 @@ const ExportMetadataSchema = z.object({
   }),
 });
 
+/**
+ * Why an Expo export cannot be served for these runtime versions, or null when it can. Publishing
+ * refuses what serving would skip, so a published mobile build always reaches the phone.
+ */
+export function mobileExportProblem(
+  export_: { readonly metadata: unknown; readonly expoConfig: unknown },
+  paths: ReadonlySet<string>,
+  runtimeVersions: { readonly ios?: string | undefined; readonly android?: string | undefined },
+): string | null {
+  const metadata = ExportMetadataSchema.safeParse(export_.metadata);
+  if (!metadata.success) return "metadata.json must be the metadata `expo export` writes";
+  const config = export_.expoConfig;
+  if (config === null || typeof config !== "object" || Array.isArray(config))
+    return "expoConfig.json must hold the public app config (`expo config --type public --json`)";
+  for (const os of ["ios", "android"] as const) {
+    if (!runtimeVersions[os]) continue;
+    const exported = metadata.data.fileMetadata[os];
+    if (!exported || !paths.has(exported.bundle))
+      return `metadata.json must name an existing ${os} bundle`;
+    const missing = exported.assets.find(({ path }) => !paths.has(path));
+    if (missing) return `metadata.json names an ${os} asset the build lacks: ${missing.path}`;
+  }
+  return null;
+}
+
 interface ManifestAsset {
   readonly hash: string;
   readonly key: string;

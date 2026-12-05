@@ -336,20 +336,127 @@ it("refuses invalid bundles, accepts mobile metadata, and prunes unreferenced bl
     });
     expect(missingVersions.statusCode).toBe(400);
     expect(missingVersions.json()).toMatchObject({ ok: false, error: { code: "bad_request" } });
-    await writeFile(
-      join(mobile, "metadata.json"),
-      JSON.stringify({
-        fileMetadata: { ios: { bundle: "ios.hbc" } },
-      }),
-    );
+    const metadata = (ios: object) =>
+      writeFile(
+        join(mobile, "metadata.json"),
+        JSON.stringify({ version: 0, bundler: "metro", fileMetadata: { ios } }),
+      );
+    await metadata({ bundle: "ios.hbc", assets: [] });
+    await expect(putMobile({ ios: "1" })).rejects.toThrow(/contain expoConfig\.json/u);
+    await writeFile(join(mobile, "expoConfig.json"), JSON.stringify({ name: "Mine" }));
     await expect(putMobile({ ios: "1" })).rejects.toThrow(/existing ios bundle/u);
     await writeFile(join(mobile, "ios.hbc"), "bundle");
+    await metadata({ bundle: "ios.hbc", assets: [{ path: "assets/font", ext: "ttf" }] });
+    await expect(putMobile({ ios: "1" })).rejects.toThrow(/asset the build lacks: assets\/font/u);
+    await writeFile(join(mobile, "metadata.json"), JSON.stringify({ fileMetadata: {} }));
+    await expect(putMobile({ ios: "1" })).rejects.toThrow(/metadata `expo export` writes/u);
+    await writeFile(join(mobile, "expoConfig.json"), "[]");
+    await metadata({ bundle: "ios.hbc", assets: [] });
+    await expect(putMobile({ ios: "1" })).rejects.toThrow(/public app config/u);
+    await writeFile(join(mobile, "expoConfig.json"), JSON.stringify({ name: "Mine" }));
     const mobileBuild = await putMobile({ ios: "1" });
     expect(mobileBuild).toMatchObject({
       type: "ui.publish",
-      build: { runtimeVersions: { ios: "1" }, fileCount: 2 },
+      build: { runtimeVersions: { ios: "1" }, fileCount: 3 },
     });
     await expect(putMobile({ ios: "1", android: "1" })).rejects.toThrow(/existing android bundle/u);
+  });
+});
+
+it("updates the phone to the active mobile build and back to the stock UI", async () => {
+  await withHome(async (host, home) => {
+    const app = host.host.app;
+    const credential = await app.inject({
+      method: "GET",
+      url: "/v1/ui/mobile/expo/credential",
+      headers: { cookie: host.sessionCookie },
+    });
+    expect(credential.statusCode).toBe(200);
+    const key = credential.json<{ requestHeaders: Record<string, string> }>().requestHeaders;
+    const runtimeVersion = "a-binary";
+    const ask = (currentUpdateId = "0f8e2b1c-6a4d-4e3f-8b2a-9c1d7e5f3a20") =>
+      app.inject({
+        method: "GET",
+        url: "/v1/ui/mobile/expo",
+        headers: {
+          ...key,
+          accept: "multipart/mixed,application/expo+json,application/json",
+          "expo-platform": "ios",
+          "expo-protocol-version": "1",
+          "expo-runtime-version": runtimeVersion,
+          "expo-embedded-update-id": "0f8e2b1c-6a4d-4e3f-8b2a-9c1d7e5f3a20",
+          "expo-current-update-id": currentUpdateId,
+        },
+      });
+    const part = (body: string, name: string) => {
+      const marker = `content-disposition: form-data; name="${name}"`;
+      const at = body.toLowerCase().indexOf(marker);
+      expect(at).toBeGreaterThan(-1);
+      const start = body.indexOf("\r\n\r\n", at) + 4;
+      return JSON.parse(body.slice(start, body.indexOf("\r\n--", start))) as Record<
+        string,
+        unknown
+      >;
+    };
+
+    const exported = join(home, "export");
+    await mkdir(join(exported, "assets"), { recursive: true });
+    await writeFile(join(exported, "ios.hbc"), "a custom ios bundle");
+    await writeFile(join(exported, "assets", "picture"), "a picture");
+    await writeFile(
+      join(exported, "metadata.json"),
+      JSON.stringify({
+        version: 0,
+        bundler: "metro",
+        fileMetadata: {
+          ios: { bundle: "ios.hbc", assets: [{ path: "assets/picture", ext: "png" }] },
+        },
+      }),
+    );
+    await writeFile(join(exported, "expoConfig.json"), JSON.stringify({ name: "Mine" }));
+    const published = unwrapRpcResult(
+      await host.api["commands.dispatch"]({
+        type: "ui.publish",
+        platform: "mobile",
+        path: "export",
+        runtimeVersions: { ios: runtimeVersion },
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    if (published.type !== "ui.publish") throw new Error("Expected a publication receipt");
+    const { buildId } = published.build;
+
+    const update = await ask();
+    expect(update.statusCode).toBe(200);
+    const manifest = part(update.body, "manifest");
+    expect(manifest["runtimeVersion"]).toBe(runtimeVersion);
+    const launch = manifest["launchAsset"] as { url: string; hash: string };
+    expect(launch.url).toBe(`/v1/ui/mobile/expo/files/${buildId}/ios.hbc`);
+    const bundle = await app.inject({ method: "GET", url: launch.url, headers: key });
+    expect(bundle.statusCode).toBe(200);
+    expect(bundle.body).toBe("a custom ios bundle");
+    expect(createHash("sha256").update(bundle.rawPayload).digest("base64url")).toBe(launch.hash);
+    const [asset] = manifest["assets"] as { url: string }[];
+    expect((await app.inject({ method: "GET", url: asset!.url, headers: key })).body).toBe(
+      "a picture",
+    );
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: launch.url,
+          headers: { cookie: host.sessionCookie },
+        })
+      ).statusCode,
+    ).toBe(401);
+
+    expect(await activate(host, null, "mobile")).toBeNull();
+    const stock = await ask(manifest["id"] as string);
+    expect(stock.statusCode).toBe(200);
+    expect(part(stock.body, "directive")["type"]).toBe("rollBackToEmbedded");
+    expect((await app.inject({ method: "GET", url: launch.url, headers: key })).statusCode).toBe(
+      404,
+    );
   });
 });
 

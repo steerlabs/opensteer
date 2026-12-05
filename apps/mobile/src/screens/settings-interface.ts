@@ -1,5 +1,6 @@
-import type { HostClient } from "@opensteer/client/host";
+import { mutationIdempotencyKey, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
 import { useCallback, useEffect, useState } from "react";
+import { Platform } from "react-native";
 import type { ExpoUpdatesPort } from "../platform/home-ui-updates.js";
 import { notDone, settingsFooter, useScreenAction } from "../ui/client-feedback.js";
 import type { InterfaceSetting } from "./settings-form.types.js";
@@ -27,6 +28,33 @@ const sources = new WeakMap<object, MobileInterfaceSource>();
 
 export function registerMobileInterfaceSource(client: object, source: MobileInterfaceSource): void {
   sources.set(client, source);
+}
+
+/** The attached Home's mobile interface, read with `ui.get` and changed with `ui.activate`. */
+export function homeMobileInterfaceSource(client: HostClient): MobileInterfaceSource {
+  return {
+    async read() {
+      const state = unwrapRpcResult(await client.rpc["ui.get"]({}));
+      const active = state.platforms.mobile.active;
+      // An incompatible build is never served: the phone runs the standard interface.
+      if (!active?.compatible) return null;
+      const platform = Platform.OS === "android" ? "android" : "ios";
+      return {
+        buildId: active.buildId,
+        createdAt: active.createdAt,
+        author: active.author.label ?? null,
+        runtimeVersion: active.runtimeVersions?.[platform] ?? null,
+      };
+    },
+    async useStandard() {
+      await client.dispatch({
+        type: "ui.activate",
+        idempotencyKey: mutationIdempotencyKey("ui-activate-mobile"),
+        platform: "mobile",
+        buildId: null,
+      });
+    },
+  };
 }
 
 type RunningUi = Pick<
