@@ -200,10 +200,14 @@ export const databaseLockOrder = [
   "app_servers",
   // Written under its app's row, which serializes grants and revokes.
   "app_access",
+  "plugin_access",
   "app_kv",
+  "plugin_kv",
   "ui_surfaces",
   "app_hosted_deployments",
+  "plugin_hosted_deployments",
   "app_hosted_cleanup_queue",
+  "plugin_hosted_cleanup_queue",
   "bridge_deliveries",
   "bridge_link_codes",
   // Computer approvals and integration Grants precede Request settlement.
@@ -288,6 +292,16 @@ export const databaseLockOrder = [
   "client_changes",
   // The deferred integration trigger writes generations at COMMIT, after Personal projections.
   "integration_authority_generations",
+  // Stage 1 mirrors legacy mutations before commit. Canonical writers take identity,
+  // version and placement in that order before dependent data.
+  "plugin_registry_ids",
+  "plugin_registry_plugins",
+  "plugin_registry_versions",
+  "plugin_registry_version_ids",
+  "plugin_servers",
+  "plugin_server_secrets",
+  "plugin_server_tools",
+  "plugin_server_tool_definitions",
   // Account-service tables are separate physical resources from identically named Host tables.
   "control-plane:auth_accounts",
   "control-plane:auth_jwks",

@@ -14,6 +14,8 @@ import {
   previewOutput,
 } from "./engine-detail.js";
 import {
+  recordEnginePageDeclaration,
+  unknownEnginePageDeclarations,
   backgroundResourceChanges,
   engineOAuthAttempt,
   scheduledRunPage,
@@ -556,6 +558,26 @@ export async function startEngine(
         yield* Deferred.succeed(ready, engine);
         phase("recovery");
         yield* engine[RepositoryHost].recover;
+        // Reconcile existing retained source metadata without loading plugin code.
+        yield* Effect.forEach(
+          yield* unknownEnginePageDeclarations(sql),
+          ({ id, deployment }) =>
+            engine.apps
+              .source({ app: AppId.make(id), owner, version: VersionId.make(deployment) })
+              .pipe(
+                Effect.matchEffect({
+                  onFailure: () => Effect.void,
+                  onSuccess: ({ files }) =>
+                    recordEnginePageDeclaration(
+                      sql,
+                      id,
+                      deployment,
+                      files.some((file) => file.path === "ui/index.html"),
+                    ),
+                }),
+              ),
+          { discard: true },
+        );
         yield* Effect.forkScoped(
           engine[RepositoryHost].recover.pipe(
             Effect.catch(() => Effect.void),
@@ -816,6 +838,18 @@ export async function startEngine(
           ),
         });
       });
+    const reconcileEnginePage = (app: AppId, version: VersionId) =>
+      Effect.gen(function* () {
+        const pending = yield* unknownEnginePageDeclarations(composed.sql, app, version);
+        if (pending.length === 0) return;
+        const source = yield* engine.apps.source({ app, version, owner });
+        yield* recordEnginePageDeclaration(
+          composed.sql,
+          app,
+          version,
+          source.files.some((file) => file.path === "ui/index.html"),
+        );
+      }).pipe(Effect.ignore);
     const publishTools = (app: AppId) =>
       Effect.gen(function* () {
         const accounts = yield* accountAdapter.accounts(app);
@@ -1078,7 +1112,11 @@ export async function startEngine(
               input.kind,
             );
             const result = operations.install.output.parse(JSON.parse(JSON.stringify(installed)));
-            if (result.status === "installed") yield* publishTools(AppId.make(result.plugin.id));
+            if (result.status === "installed") {
+              const app = AppId.make(result.plugin.id);
+              yield* reconcileEnginePage(app, VersionId.make(result.version.id));
+              yield* publishTools(app);
+            }
             return result.status === "installed"
               ? {
                   ...result,
@@ -1218,6 +1256,7 @@ export async function startEngine(
               version: VersionId.make(input.version),
               owner,
             });
+            yield* reconcileEnginePage(app, VersionId.make(input.version));
             yield* publishTools(app);
             return activated;
           }

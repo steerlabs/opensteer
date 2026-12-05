@@ -483,34 +483,36 @@ async function publishPage(
   await writeFile(join(directory, sha256), bytes, { mode: 0o600 });
   const appId = `app_${randomUUID()}`;
   const now = new Date();
-  await database
-    .insertInto("apps")
-    .values({
-      id: appId as never,
-      ownerId: owner.ownerId,
-      computerId: owner.agentHomeComputerId as never,
-      threadId: null,
-      runId: null,
-      name,
-      creationKey: null,
-      latestVersion: 1,
-      createdAt: now,
-      updatedAt: now,
-    })
-    .execute();
-  await database
-    .insertInto("appVersions")
-    .values({
-      appId,
-      version: 1,
-      sha256,
-      sizeBytes: bytes.byteLength,
-      server: null,
-      createdByRun: null,
-      publishKey: `publish-${randomUUID()}`,
-      createdAt: now,
-    })
-    .execute();
+  await database.transaction().execute(async (tx) => {
+    await tx
+      .insertInto("apps")
+      .values({
+        id: appId as never,
+        ownerId: owner.ownerId,
+        computerId: owner.agentHomeComputerId as never,
+        threadId: null,
+        runId: null,
+        name,
+        creationKey: null,
+        latestVersion: 1,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    await tx
+      .insertInto("appVersions")
+      .values({
+        appId,
+        version: 1,
+        sha256,
+        sizeBytes: bytes.byteLength,
+        server: null,
+        createdByRun: null,
+        publishKey: `publish-${randomUUID()}`,
+        createdAt: now,
+      })
+      .execute();
+  });
   return appId;
 }
 

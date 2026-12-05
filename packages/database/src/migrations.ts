@@ -43,6 +43,8 @@ import {
 export { temporaryComputersMigrationName } from "./temporary-computers-migration.js";
 import { SIDEBAR_TASK_SQL, sidebarTaskMigrationName } from "./sidebar-task-migration.js";
 export { sidebarTaskMigrationName } from "./sidebar-task-migration.js";
+import { applyPluginRegistry, pluginRegistryMigrationName } from "./plugin-registry-migration.js";
+export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1321,6 +1323,7 @@ export function migrationProvider(options?: {
                   await sql.raw(UI_BUILDS_SQL).execute(database);
                 },
               },
+              [pluginRegistryMigrationName]: { up: applyPluginRegistry },
             }
           : {}),
       };

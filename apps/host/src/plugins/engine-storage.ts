@@ -56,6 +56,9 @@ export async function engineDemand(databaseUrl: string): Promise<EngineDemand> {
   });
 }
 
+const registryPresent =
+  "SELECT to_regclass('public.plugin_registry_plugins') IS NOT NULL AS present";
+
 const inventoryTables = {
   apps: "plugin_engine.plugin_engine_apps",
   accounts: "plugin_engine.plugin_engine_accounts",
@@ -74,6 +77,18 @@ export function engineInventoryEmpty(
       [table],
     );
     if (relation.rows[0]?.present === false) return true;
+    if (
+      kind === "apps" &&
+      owner === pluginOwnerId &&
+      (await client.query<{ present: boolean }>(registryPresent)).rows[0]?.present
+    ) {
+      const { rows } = await client.query<{ empty: boolean }>(
+        `select not exists (select 1 from public.plugin_registry_ids mapping
+          join public.plugin_registry_plugins plugin on plugin.id = mapping.plugin_id
+          where mapping.kind = 'engine' and not plugin.deleting) as empty`,
+      );
+      return rows[0]?.empty === true;
+    }
     const result = await client.query<{ empty: boolean }>(
       `SELECT NOT EXISTS (SELECT 1 FROM ${table} WHERE owner = $1) AS empty`,
       [owner],
@@ -101,8 +116,17 @@ export async function engineActiveVersions(
 ): Promise<ReadonlyMap<string, string>> {
   return readEngineState(databaseUrl, async (client) => {
     if (!(await client.query<{ present: boolean }>(present)).rows[0]?.present) return new Map();
+    // The embedded engine also has isolated fixtures without a Host schema.
+    const registered = (await client.query<{ present: boolean }>(registryPresent)).rows[0]?.present;
     const rows = await client.query<{ id: string; active_deployment: string | null }>(
-      "SELECT id, active_deployment FROM plugin_engine.plugin_engine_apps WHERE active_deployment IS NOT NULL",
+      registered
+        ? `select plugin.id, version.sandbox->>'deploymentId' as active_deployment
+           from public.plugin_registry_ids mapping
+           join public.plugin_registry_plugins plugin on plugin.id = mapping.plugin_id
+           join public.plugin_registry_versions version
+             on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
+           where mapping.kind = 'engine' and version.sandbox is not null and not plugin.deleting`
+        : "SELECT id, active_deployment FROM plugin_engine.plugin_engine_apps WHERE active_deployment IS NOT NULL",
     );
     return new Map(
       rows.rows.flatMap((row) => (row.active_deployment ? [[row.id, row.active_deployment]] : [])),
@@ -292,7 +316,48 @@ export const migrateEngineProduct = (sql: SqlClient.SqlClient) =>
     scope text NOT NULL, consent text NOT NULL, owner_user_id text, local_attempt text, account_binding jsonb
   )`),
       ),
+      Effect.andThen(
+        sql.unsafe(`do $$
+        begin
+          if to_regprocedure('public.install_engine_plugin_registry_adapter()') is not null then
+            perform public.install_engine_plugin_registry_adapter();
+          end if;
+        end $$`),
+      ),
     );
+
+export const unknownEnginePageDeclarations = (
+  sql: SqlClient.SqlClient,
+  plugin?: string,
+  deployment?: string,
+) =>
+  Effect.gen(function* () {
+    const [schema] = yield* sql<{ present: boolean }>`
+      select to_regclass('public.plugin_registry_versions') is not null as present`;
+    if (!schema?.present) return [];
+    return yield* sql<{ id: string; deployment: string }>`
+      select version.plugin_id as id, version.sandbox->>'deploymentId' as deployment
+      from public.plugin_registry_versions version
+      join public.plugin_registry_plugins plugin
+        on (plugin.id, plugin.active_version) = (version.plugin_id, version.version)
+      where version.sandbox->'hasPage' = 'null'::jsonb
+        and (${plugin ?? null}::text is null or version.plugin_id = ${plugin ?? null})
+        and (${deployment ?? null}::text is null or version.sandbox->>'deploymentId' = ${deployment ?? null})`;
+  });
+
+export const recordEnginePageDeclaration = (
+  sql: SqlClient.SqlClient,
+  plugin: string,
+  deployment: string,
+  hasPage: boolean,
+) => sql`
+  update public.plugin_registry_versions version
+    set sandbox = jsonb_set(version.sandbox, '{hasPage}', to_jsonb(${hasPage}::boolean)),
+      page_source = (case when ${hasPage}::boolean then 'sandbox' else null end)
+  from public.plugin_registry_version_ids backend
+  where backend.plugin_id = ${plugin} and backend.legacy_version_id = ${deployment}
+    and (version.plugin_id, version.version) = (backend.plugin_id, backend.version)
+    and version.sandbox->'hasPage' = 'null'::jsonb`;
 
 const engineStorageColumns = {
   plugin_engine_apps: ["id", "active_deployment"],

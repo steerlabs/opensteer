@@ -34,7 +34,7 @@ import {
   type PluginToolView,
   type PluginVersionView,
 } from "@opensteer/protocol";
-import type { PluginAgentStore } from "@opensteer/database";
+import type { PluginAgentStore, PluginRegistryStore } from "@opensteer/database";
 import { requireSession } from "../server/rpc-context.js";
 import {
   PluginServiceError,
@@ -80,6 +80,7 @@ type Service = Pick<
 
 export interface PluginOwnerApiOptions {
   readonly service: Service;
+  readonly registry?: Pick<PluginRegistryStore, "enginePage">;
   /**
    * Reads plugin source from a folder inside Agent home, as today's install tool does: an install
    * your own agent proposed from its folder runs it once the person approves.
@@ -460,12 +461,17 @@ export class PluginOwnerApi {
       this.#call(service.detail({ plugin: pluginId }, owner, signal)),
       this.#call(service.accounts({}, owner, signal)),
     ]);
-    const settings = await this.#settings(userId, [
-      { pluginId, version: detail.plugin.activeVersion },
-      ...z
-        .array(z.object({ id: z.string() }))
-        .parse(detail.versions)
-        .map(({ id }) => ({ pluginId, version: id })),
+    const [settings, hasPage] = await Promise.all([
+      this.#settings(userId, [
+        { pluginId, version: detail.plugin.activeVersion },
+        ...z
+          .array(z.object({ id: z.string() }))
+          .parse(detail.versions)
+          .map(({ id }) => ({ pluginId, version: id })),
+      ]),
+      detail.plugin.activeVersion
+        ? this.#options.registry?.enginePage(userId, pluginId, detail.plugin.activeVersion)
+        : undefined,
     ]);
     const row = settings.find((entry) => entry.pluginId === pluginId);
     const plugin = detail.plugin;
@@ -556,17 +562,18 @@ export class PluginOwnerApi {
       webhookUnavailable: await this.#webhookIssue(
         detail.webhooks.map((webhook) => webhook.callbackUrl),
       ),
-      page: detail.hasPage
-        ? {
-            reference: { kind: "plugin", pluginId },
-            unavailable:
-              row?.access === "off"
-                ? "Turn this plugin on to open its page."
-                : this.pages
-                  ? null
-                  : "Plugin pages are unavailable on this Host.",
-          }
-        : null,
+      page:
+        (hasPage ?? detail.hasPage)
+          ? {
+              reference: { kind: "plugin", pluginId },
+              unavailable:
+                row?.access === "off"
+                  ? "Turn this plugin on to open its page."
+                  : this.pages
+                    ? null
+                    : "Plugin pages are unavailable on this Host.",
+            }
+          : null,
     };
     return pluginReads["plugins.get"].output.parse(view);
   }

@@ -1,0 +1,687 @@
+import { randomUUID } from "node:crypto";
+import { AppIdSchema, createId, type AgentGrant, type AppBundleManifest } from "@opensteer/core";
+import { createIntegrationId } from "@opensteer/integration-core/ids";
+import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
+import { sql, type Kysely } from "kysely";
+import { beforeEach, expect, it } from "vitest";
+import { AgentConnectionStore } from "./agent-connection-store.js";
+import { AppStore } from "./app-store.js";
+import { createDatabase } from "./connection.js";
+import { getSelfDeviceId } from "./device-inventory-store.js";
+import { migrateToLatest, migrationProvider, pluginRegistryMigrationName } from "./migrations.js";
+import { PluginRegistryStore } from "./plugin-registry-store.js";
+import { PluginStore } from "./plugin-store.js";
+import { seedPrivatePublisher } from "./private-publisher.test-support.js";
+import { emptyPublicSchema } from "./released-home.test-support.js";
+import type { DatabaseSchema } from "./schema.js";
+import { jsonValue } from "./store-primitives.js";
+import { cloneTestDatabase } from "./test-database.test-support.js";
+
+const appId = () => AppIdSchema.parse(`app_${randomUUID()}`);
+const sha = "a".repeat(64);
+const otherSha = "b".repeat(64);
+const archivedAt = new Date("2026-10-02T00:00:00Z");
+const publishedAt = new Date("2026-10-03T00:00:00Z");
+
+let database: Kysely<DatabaseSchema>;
+let home: Awaited<ReturnType<typeof seedPrivatePublisher>>;
+
+beforeEach(async (context) => {
+  const clone = await cloneTestDatabase("host");
+  database = createDatabase({ connectionString: clone.url });
+  context.onTestFinished(async () => {
+    try {
+      await database.destroy();
+    } finally {
+      await clone.drop();
+    }
+  });
+  await sql.raw(emptyPublicSchema()).execute(database);
+  await migrateToLatest(database, {
+    async getMigrations() {
+      return Object.fromEntries(
+        Object.entries(await migrationProvider().getMigrations()).filter(
+          ([name]) => name < pluginRegistryMigrationName,
+        ),
+      );
+    },
+  });
+  home = await seedPrivatePublisher(database);
+});
+
+async function legacyApp(
+  id: ReturnType<typeof appId>,
+  latestVersion: number,
+  activeVersion?: number,
+) {
+  await database
+    .insertInto("apps")
+    .values({
+      id,
+      ownerId: home.userId,
+      threadId: home.threadId,
+      runId: home.runId,
+      computerId: home.runnerId,
+      name: "Duplicate app name",
+      creationKey: `create:${id}`,
+      latestVersion,
+      activeVersion: activeVersion ?? null,
+      activeVersionBase: activeVersion ? latestVersion : null,
+      createdAt: publishedAt,
+      updatedAt: publishedAt,
+    })
+    .execute();
+}
+
+async function engineSchema() {
+  // These are the persistent catalogue tables the published SDK uses. Version and
+  // code IDs belong to the engine, while the registry uses integers per plugin.
+  await sql`
+    create schema plugin_engine;
+    create table plugin_engine.plugin_engine_deployments (
+      id varchar(255) primary key, code varchar(255) not null, owner varchar(255) not null,
+      build varchar(255) not null, requirements jsonb not null default '{}',
+      source_commit varchar(40), file_count integer not null default 1,
+      created_at timestamp not null, unique(id, code)
+    );
+    create table plugin_engine.plugin_engine_apps (
+      id varchar(255) primary key, owner varchar(255) not null, code varchar(255) not null,
+      slug varchar(63) not null, name varchar(255) not null, active_deployment varchar(255),
+      repository varchar(255), copied_from jsonb, deploy_sequence int not null default 0,
+      activated_sequence int not null default 0, created_at timestamp not null,
+      unique(owner, name), unique(owner, slug)
+    );
+    create table plugin_engine.opensteer_resource_creations (
+      owner text not null, key text not null, kind text not null, result jsonb not null,
+      primary key(owner, key, kind)
+    );
+  `.execute(database);
+}
+
+async function legacyPackage(name: string) {
+  const id = createIntegrationId("installation");
+  const currentVersionId = randomUUID();
+  const archivedVersionId = randomUUID();
+  const manifest = { name, version: "2.0", skills: [{ name: "notes", digest: sha }] };
+  await database
+    .insertInto("plugins")
+    .values({
+      id,
+      name,
+      installedBy: home.userId,
+      scope: "deployment",
+      currentVersionId: null,
+      source: { directory: `packages/${name}` },
+      setupThreadId: home.threadId,
+      createdAt: archivedAt,
+      updatedAt: publishedAt,
+    })
+    .execute();
+  await database
+    .insertInto("pluginVersions")
+    .values([
+      {
+        id: currentVersionId,
+        pluginId: id,
+        digest: sha,
+        packageFormat: "opensteer.plugin-package/2",
+        manifest: jsonValue(manifest),
+        createdAt: publishedAt,
+      },
+      {
+        id: archivedVersionId,
+        pluginId: id,
+        digest: otherSha,
+        packageFormat: null,
+        manifest: jsonValue({ ...manifest, version: "1.0" }),
+        createdAt: archivedAt,
+      },
+    ])
+    .execute();
+  await database.updateTable("plugins").set({ currentVersionId }).where("id", "=", id).execute();
+  return { id, currentVersionId, archivedVersionId, manifest };
+}
+
+async function legacyInstallation(packageId: string) {
+  const id = createIntegrationId("installation");
+  await database
+    .insertInto("integrationInstallations")
+    .values({
+      id,
+      pluginId: packageId,
+      name: id,
+      title: "Machine tools",
+      description: "MCP tools",
+      version: null,
+      sourceKind: "plugin",
+      trust: "administrator-approved",
+      manifest: {},
+      provenance: { snapshotDigest: sha },
+      status: "active",
+      revision: 1,
+      createdBy: home.userId,
+      updatedBy: home.userId,
+      createdAt: publishedAt,
+      updatedAt: publishedAt,
+    })
+    .execute();
+  return id;
+}
+
+async function legacyServer(
+  installationId: Awaited<ReturnType<typeof legacyInstallation>>,
+  packageId: string,
+  state: "approved" | "waiting" | "stale",
+) {
+  const id = createIntegrationId("server");
+  const launch =
+    state === "approved"
+      ? {
+          type: "stdio",
+          command: "node",
+          args: ["serve.mjs"],
+          cwd: "${PLUGIN_ROOT}",
+          env: { PLUGIN_DATA: "${PLUGIN_DATA}", UNICODE: "é", "𐀀": "astral", "\uE000": "bmp" },
+          secrets: [{ name: "TOKEN", title: "Token" }],
+          pluginId: packageId,
+          packageDigest: sha,
+        }
+      : {
+          type: "streamable-http",
+          url: "http://127.0.0.1:4100/mcp",
+          headers: {},
+          pluginId: packageId,
+          packageDigest: sha,
+        };
+  await database
+    .insertInto("integrationServers")
+    .values({
+      id,
+      installationId,
+      name: state,
+      connectionRequirement: { kind: "none" },
+      transport: jsonValue({ type: "runner", launch, runnerId: home.runnerId }),
+      status: "needs-attention",
+      statusDetail: state,
+      toolGeneration: 4,
+      approvedLaunchDigest:
+        state === "approved"
+          ? localMcpLaunchDigest(launch)
+          : state === "stale"
+            ? "previous-launch"
+            : null,
+      createdAt: publishedAt,
+      updatedAt: publishedAt,
+    })
+    .execute();
+  return { id, launch };
+}
+
+it("preserves app, engine and runner estates and their backend identities across two starts", async () => {
+  const html = appId();
+  const bundle = appId();
+  const server = appId();
+  const reserved = appId();
+  const engine = appId();
+  const spec = {
+    folder: { computerId: home.runnerId, path: "/tmp/private-publisher/server" },
+    command: "node serve.mjs",
+  };
+  const assets = {
+    "index.html": { sha256: sha, sizeBytes: 20, contentType: "text/html" },
+  } satisfies AppBundleManifest;
+
+  await legacyApp(html, 3, 1);
+  await legacyApp(bundle, 1);
+  await legacyApp(server, 1);
+  await legacyApp(reserved, 0);
+  await sql`insert into app_versions
+    (app_id, version, sha256, size_bytes, bundle, server, api_access, created_by_run, publish_key, pruned_at, created_at)
+    values
+    (${html}, 1, ${sha}, 20, null, null, 'read', ${home.runId}, 'html-one', null, ${archivedAt}),
+    (${html}, 2, null, null, null, null, null, ${home.runId}, 'html-two', ${publishedAt}, ${archivedAt}),
+    (${html}, 3, ${otherSha}, 40, null, null, null, ${home.runId}, 'html-three', null, ${publishedAt}),
+    (${bundle}, 1, null, 20, ${jsonValue(assets)}::jsonb, null, null, ${home.runId}, 'bundle', null, ${publishedAt}),
+    (${server}, 1, null, null, null, ${jsonValue(spec)}::jsonb, null, ${home.runId}, 'server', null, ${publishedAt})
+  `.execute(database);
+  await sql`insert into app_servers (app_id, computer_id, port, desired_state, generation, last_error)
+    values (${server}, ${home.runnerId}, 50000, 'stopped', 3, 'Stopped by the owner'),
+           (${reserved}, ${home.runnerId}, 50001, 'stopped', 1, null)`.execute(database);
+  await sql`insert into app_kv (app_id, key, value, size_bytes)
+    values (${html}, 'counter', '{"value":2}', 11)`.execute(database);
+  const deploymentId = `had_${randomUUID()}`;
+  const hostedLink = "https://visitor.example.invalid/share/retained";
+  await sql`insert into app_hosted_deployments
+    (app_id, deployment_id, url, persistent_data, env_keys, live_version, deployed_at, operation_stage,
+     operation_version, operation_started_at, failure_stage, failure_version, failure_message, failed_at)
+    values (${server}, ${deploymentId}, 'https://retained.example.invalid', true, '["KEY"]', 1, ${archivedAt},
+      'building', 1, ${publishedAt}, 'starting', 1, 'Exited', ${archivedAt})`.execute(database);
+  await sql`insert into app_hosted_cleanup_queue (app_id, created_at) values (${appId()}, ${publishedAt})`.execute(
+    database,
+  );
+  const homeLinkId = randomUUID();
+  const hostedLinkId = randomUUID();
+  await sql`insert into app_access (id, app_id, kind, granted_by, created_at, last_used_at, external_link)
+    values (${homeLinkId}, ${html}, 'link', '{"kind":"user-session"}', ${archivedAt}, ${publishedAt}, null),
+      (${hostedLinkId}, ${server}, 'link', '{"kind":"user-session"}', ${archivedAt}, null, ${hostedLink})`.execute(
+    database,
+  );
+  const deviceId = await getSelfDeviceId(database, home.runnerId);
+  expect(deviceId).not.toBeNull();
+  const openTab = createId("tab");
+  const closedTab = createId("tab");
+  await sql`insert into personal_tabs (id, owner_id, kind, computer_id, title, app_id, opened_by, generation, closed_at)
+    values (${openTab}, ${home.userId}, 'app', ${deviceId}, 'HTML', ${html}, '"person"', 1, null),
+      (${closedTab}, ${home.userId}, 'app', ${deviceId}, 'Hosted', ${server}, '"person"', 4, ${publishedAt})`.execute(
+    database,
+  );
+  await sql`insert into transcript_items (id, thread_id, run_id, kind, position, visible, is_turn_start, created_at, app_id, view)
+    values ('app:' || ${html}, ${home.threadId}, ${home.runId}, 'app', 11, true, false, ${publishedAt},
+      ${html}, '{"title":"Retained card","version":1}')`.execute(database);
+
+  await engineSchema();
+  await sql`insert into plugin_engine.plugin_engine_deployments (id, code, owner, build, source_commit, created_at)
+    values ('dpl_second', 'code_owner', 'personal', 'build2', ${sha.slice(0, 40)}, ${publishedAt}),
+           ('dpl_first', 'code_owner', 'personal', 'build1', null, ${archivedAt}),
+           ('dpl_foreign', 'code_owner', 'other', 'foreign_build', null, ${archivedAt})`.execute(
+    database,
+  );
+  await sql`insert into plugin_engine.plugin_engine_apps (id, owner, code, slug, name, active_deployment, created_at)
+    values (${engine}, 'personal', 'code_owner', 'notes', 'Notes', 'dpl_first', ${archivedAt})`.execute(
+    database,
+  );
+  await sql`insert into plugin_engine.opensteer_resource_creations
+    values ('personal', 'engine-key', 'plugin', jsonb_build_object('status','installed','origin','catalog',
+      'plugin',jsonb_build_object('id',${engine}::text),'version',jsonb_build_object('id','dpl_first')))`.execute(
+    database,
+  );
+  await sql`insert into plugin_agent_settings (owner_user_id, plugin_id, access, author, version_authors)
+    values (${home.userId}, ${engine}, 'all', 'catalog', '{"dpl_first":"catalog","dpl_second":"agent"}')`.execute(
+    database,
+  );
+
+  const multi = await legacyPackage("package-multi");
+  const single = await legacyPackage("package-single");
+  const skills = await legacyPackage("skills-only");
+  const multiInstallation = await legacyInstallation(multi.id);
+  const singleInstallation = await legacyInstallation(single.id);
+  const approved = await legacyServer(multiInstallation, multi.id, "approved");
+  const waiting = await legacyServer(multiInstallation, multi.id, "waiting");
+  const stale = await legacyServer(singleInstallation, single.id, "stale");
+  const missing = createIntegrationId("server");
+  const tool = createIntegrationId("tool");
+  await sql`insert into integration_tools
+    (id, server_id, name, title, description, input_schema, annotations, schema_digest, definition_names, status)
+    values (${tool}, ${approved.id}, 'read', 'Read', 'Read notes',
+      '{"type":"object"}', '{"readOnlyHint":true}', 'retained-digest', array['fixture'], 'active')`.execute(
+    database,
+  );
+  await sql`insert into integration_tool_definitions (server_id, definitions)
+    values (${approved.id}, '{"fixture":{"type":"string"}}')`.execute(database);
+  const encrypted = Buffer.from("sealed-fixture");
+  await sql`insert into integration_server_secrets (server_id, runner_id, encrypted_payload) values
+    (${approved.id}, ${home.runnerId}, ${encrypted})`.execute(database);
+  await sql`insert into plugin_owner_settings values
+    (${home.userId}, ${JSON.stringify(["plugin", skills.id])},
+      ${jsonValue({ kind: "plugin", pluginId: skills.id })}::jsonb, false, 2)`.execute(database);
+
+  const grant: AgentGrant = {
+    scope: "selected",
+    tasks: true,
+    resources: [
+      { kind: "plugin", access: "read", target: { kind: "local-server", serverId: approved.id } },
+      {
+        kind: "plugin",
+        access: "read-write",
+        target: { kind: "local-server", serverId: waiting.id },
+      },
+      { kind: "plugin", access: "read", target: { kind: "local-server", serverId: missing } },
+    ],
+  };
+  const connectionId = `mcn_${randomUUID()}`;
+  await new AgentConnectionStore(database).createToken({
+    userId: home.userId,
+    connectionId,
+    label: "Registry fixture",
+    accessMode: "approval-required",
+    grant,
+    tokenHash: sha,
+  });
+  await database
+    .updateTable("agentConnections")
+    .set({ revokedAt: publishedAt, grantRevision: 4 })
+    .where("id", "=", connectionId)
+    .execute();
+
+  const result = await migrateToLatest(database);
+  expect(result.results).toEqual([
+    { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
+  ]);
+  const registry = new PluginRegistryStore(database);
+  const all = database.selectFrom("pluginRegistryPlugins").selectAll().orderBy("id");
+  const inventory = await all.execute();
+  expect(inventory).toHaveLength(9);
+  expect(inventory.every((plugin) => plugin.ownerId === home.userId)).toBe(true);
+  expect(await registry.get(home.userId, html)).toMatchObject({
+    id: html,
+    activeVersion: 1,
+    latestVersion: 3,
+    activeVersionBase: 3,
+    threadId: home.threadId,
+    runId: home.runId,
+    creationKey: `create:${html}`,
+    createdAt: publishedAt,
+  });
+  expect(await registry.get(home.userId, reserved)).toMatchObject({
+    activeVersion: null,
+    latestVersion: 0,
+  });
+  expect(await registry.versions(home.userId, html)).toMatchObject([
+    { version: 3, pageSource: "pages", pages: { sha256: otherSha, sizeBytes: 40 } },
+    { version: 2, publishKey: "html-two", prunedAt: publishedAt, pages: null, pageSource: null },
+    { version: 1, pageSource: "pages", pages: { sha256: sha, sizeBytes: 20 } },
+  ]);
+  expect(await registry.versions(home.userId, bundle)).toMatchObject([
+    { pages: { bundle: assets, sizeBytes: 20 } },
+  ]);
+  expect(await registry.versions(home.userId, server)).toMatchObject([
+    { pageSource: "server", server: { kind: "http", source: "in-place", spec } },
+  ]);
+  expect(await new AppStore(database).get(home.userId, html)).toMatchObject({
+    version: { version: 1, apiAccess: "read", sha256: sha },
+  });
+  expect(await database.selectFrom("pluginKv").selectAll().execute()).toMatchObject([
+    { pluginId: html, key: "counter", value: { value: 2 }, sizeBytes: 11 },
+  ]);
+  expect(
+    await database.selectFrom("pluginAccess").selectAll().orderBy("target").execute(),
+  ).toMatchObject([
+    { id: homeLinkId, pluginId: html, target: "home-pages", lastUsedAt: publishedAt },
+    { id: hostedLinkId, pluginId: server, target: "hosted", externalLink: hostedLink },
+  ]);
+  expect(await database.selectFrom("pluginHostedDeployments").selectAll().execute()).toMatchObject([
+    {
+      pluginId: server,
+      deploymentId,
+      envKeys: ["KEY"],
+      persistentData: true,
+      liveVersion: 1,
+      operationVersion: 1,
+      operationStage: "building",
+      failureVersion: 1,
+      failureMessage: "Exited",
+      liveSourceDigest: null,
+    },
+  ]);
+  expect(await database.selectFrom("pluginHostedCleanupQueue").selectAll().execute()).toHaveLength(
+    1,
+  );
+  expect(
+    (
+      await sql`select id, plugin_id, generation, closed_at from personal_tabs order by generation`.execute(
+        database,
+      )
+    ).rows,
+  ).toEqual([
+    { id: openTab, pluginId: html, generation: "1", closedAt: null },
+    { id: closedTab, pluginId: server, generation: "4", closedAt: publishedAt },
+  ]);
+  expect(
+    (
+      await sql`select id, plugin_id, position, view from transcript_items where plugin_id is not null`.execute(
+        database,
+      )
+    ).rows,
+  ).toEqual([
+    {
+      id: `app:${html}`,
+      pluginId: html,
+      position: "11",
+      view: { title: "Retained card", version: 1 },
+    },
+  ]);
+
+  expect(await registry.get(home.userId, engine)).toMatchObject({
+    namespace: "notes",
+    activeVersion: 1,
+    latestVersion: 2,
+    source: { kind: "catalog" },
+  });
+  expect(await registry.versions(home.userId, engine)).toMatchObject([
+    {
+      version: 2,
+      sandbox: { deploymentId: "dpl_second", sourceRef: "deployments/dpl_second/source.json" },
+    },
+    {
+      version: 1,
+      sandbox: { deploymentId: "dpl_first", buildId: "build1" },
+      publishKey: "engine-key",
+    },
+  ]);
+  expect(
+    await database
+      .selectFrom("pluginAgentSettings")
+      .select("versionAuthors")
+      .where("pluginId", "=", engine)
+      .executeTakeFirst(),
+  ).toEqual({
+    versionAuthors: { dpl_first: "catalog", dpl_second: "agent" },
+  });
+
+  const mappings = await database.selectFrom("pluginRegistryIds").selectAll().execute();
+  const canonical = (id: string) => mappings.find((mapping) => mapping.legacyId === id)!.pluginId;
+  expect(new Set(mappings.map((mapping) => mapping.pluginId)).size).toBe(mappings.length);
+  const approvedPlugin = canonical(approved.id);
+  const waitingPlugin = canonical(waiting.id);
+  expect(await registry.versions(home.userId, approvedPlugin)).toMatchObject([
+    {
+      version: 2,
+      packageDigest: sha,
+      packageFormat: "opensteer.plugin-package/2",
+      packageManifest: multi.manifest,
+      server: {
+        kind: "stdio",
+        launch: approved.launch,
+        dataKey: multi.id,
+        snapshotDigest: sha,
+        computerId: home.runnerId,
+      },
+    },
+    { version: 1, packageDigest: otherSha, packageFormat: null, server: null },
+  ]);
+  expect(await registry.versions(home.userId, waitingPlugin)).toMatchObject([
+    {
+      version: 2,
+      packageDigest: sha,
+      server: { kind: "attach", launch: waiting.launch, dataKey: multi.id },
+    },
+    { version: 1, packageDigest: otherSha, server: null },
+  ]);
+  expect(await registry.versions(home.userId, canonical(skills.id))).toMatchObject([
+    { version: 2, packageManifest: skills.manifest, sandbox: null, pages: null, server: null },
+    { version: 1, packageDigest: otherSha, server: null },
+  ]);
+  expect(
+    await database
+      .selectFrom("pluginRegistryVersionIds")
+      .selectAll()
+      .where("pluginId", "=", approvedPlugin)
+      .orderBy("version")
+      .execute(),
+  ).toEqual([
+    { pluginId: approvedPlugin, legacyVersionId: multi.archivedVersionId, version: 1 },
+    { pluginId: approvedPlugin, legacyVersionId: multi.currentVersionId, version: 2 },
+  ]);
+  const placements = await database.selectFrom("pluginServers").selectAll().execute();
+  expect(placements).toHaveLength(5);
+  expect(placements).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ pluginId: reserved, version: null, port: 50001 }),
+      expect.objectContaining({
+        pluginId: server,
+        version: 1,
+        port: 50000,
+        generation: "3",
+        desiredState: "stopped",
+      }),
+      expect.objectContaining({
+        pluginId: approvedPlugin,
+        version: 2,
+        generation: "4",
+        desiredState: "running",
+        port: null,
+      }),
+      expect.objectContaining({ pluginId: waitingPlugin, desiredState: "stopped" }),
+      expect.objectContaining({ pluginId: canonical(stale.id), desiredState: "stopped" }),
+    ]),
+  );
+  expect(await database.selectFrom("pluginServerSecrets").selectAll().execute()).toMatchObject([
+    {
+      pluginId: approvedPlugin,
+      computerId: home.runnerId,
+      sealedRecordId: approved.id,
+      encryptedPayload: encrypted,
+    },
+  ]);
+  expect(await database.selectFrom("pluginServerTools").selectAll().execute()).toMatchObject([
+    {
+      id: tool,
+      pluginId: approvedPlugin,
+      version: 2,
+      generation: "4",
+      name: "read",
+      definitionNames: ["fixture"],
+    },
+  ]);
+  expect(
+    await database.selectFrom("pluginServerToolDefinitions").selectAll().execute(),
+  ).toMatchObject([
+    {
+      pluginId: approvedPlugin,
+      version: 2,
+      generation: "4",
+      definitions: { fixture: { type: "string" } },
+    },
+  ]);
+  expect(
+    await database
+      .selectFrom("agentConnections")
+      .select(["accessMode", "grantRevision", "revokedAt"])
+      .where("id", "=", connectionId)
+      .executeTakeFirst(),
+  ).toEqual({
+    accessMode: "approval-required",
+    grantRevision: 4,
+    revokedAt: publishedAt,
+  });
+  expect(await registry.canonicalGrant(grant)).toEqual({
+    ...grant,
+    resources: [
+      { kind: "plugin", access: "read", target: { kind: "installed", pluginId: approvedPlugin } },
+      {
+        kind: "plugin",
+        access: "read-write",
+        target: { kind: "installed", pluginId: waitingPlugin },
+      },
+      {
+        kind: "plugin",
+        access: "read",
+        target: { kind: "installed", pluginId: canonical(missing) },
+      },
+    ],
+  });
+  expect(await registry.get(home.userId, canonical(missing))).toBeUndefined();
+  expect((await new PluginStore(database).current(home.userId)).map(({ id }) => id).sort()).toEqual(
+    [multi.id, single.id].sort(),
+  );
+
+  expect((await migrateToLatest(database)).results).toEqual([]);
+  expect(await all.execute()).toEqual(inventory);
+  await sql`update plugin_engine.plugin_engine_apps set active_deployment = 'dpl_second' where id = ${engine}`.execute(
+    database,
+  );
+  expect(await registry.get(home.userId, engine)).toMatchObject({
+    activeVersion: 2,
+    latestVersion: 2,
+  });
+  await database.updateTable("apps").set({ name: "Renamed" }).where("id", "=", html).execute();
+  expect(await new AppStore(database).get(home.userId, html)).toMatchObject({ name: "Renamed" });
+  expect(await registry.get(home.userId, html)).toMatchObject({ name: "Renamed" });
+
+  // A discovery publishes its tool rows and generation in the same legacy transaction.
+  await database.transaction().execute(async (tx) => {
+    await tx
+      .selectFrom("integrationServers")
+      .select("id")
+      .where("id", "=", approved.id)
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
+    await tx
+      .updateTable("integrationTools")
+      .set({ description: "Updated notes" })
+      .where("id", "=", tool)
+      .execute();
+    await tx
+      .updateTable("integrationServers")
+      .set({ toolGeneration: 5 })
+      .where("id", "=", approved.id)
+      .execute();
+  });
+  expect(await database.selectFrom("pluginServerTools").selectAll().execute()).toMatchObject([
+    {
+      id: tool,
+      pluginId: approvedPlugin,
+      version: 2,
+      generation: "5",
+      description: "Updated notes",
+    },
+  ]);
+  expect(
+    await database.selectFrom("pluginServerToolDefinitions").selectAll().execute(),
+  ).toMatchObject([
+    {
+      pluginId: approvedPlugin,
+      version: 2,
+      generation: "5",
+      definitions: { fixture: { type: "string" } },
+    },
+  ]);
+});
+
+it("rolls back the migration when a published app's active version is absent", async () => {
+  const id = appId();
+  await legacyApp(id, 1);
+  await expect(migrateToLatest(database)).rejects.toMatchObject({
+    cause: expect.objectContaining({ code: "23503" }),
+  });
+  expect(
+    (await sql`select to_regclass('public.plugin_registry_plugins') as registry`.execute(database))
+      .rows,
+  ).toEqual([{ registry: null }]);
+  expect(await database.selectFrom("apps").select("id").execute()).toEqual([{ id }]);
+});
+
+it("rolls back on an active engine version owned by a different principal", async () => {
+  const id = appId();
+  await engineSchema();
+  await sql`insert into plugin_engine.plugin_engine_deployments (id, code, owner, build, created_at)
+    values ('foreign_deployment', 'code_owner', 'other', 'build', ${publishedAt})`.execute(
+    database,
+  );
+  await sql`insert into plugin_engine.plugin_engine_apps (id, owner, code, slug, name, active_deployment, created_at)
+    values (${id}, 'personal', 'code_owner', 'notes', 'Notes', 'foreign_deployment', ${archivedAt})`.execute(
+    database,
+  );
+  await expect(migrateToLatest(database)).rejects.toMatchObject({
+    cause: expect.objectContaining({
+      message: expect.stringContaining("foreign or missing active deployment"),
+    }),
+  });
+  expect(
+    (
+      await sql`select id, active_deployment from plugin_engine.plugin_engine_apps`.execute(
+        database,
+      )
+    ).rows,
+  ).toEqual([{ id, activeDeployment: "foreign_deployment" }]);
+});

@@ -36,7 +36,7 @@ import { PluginOAuthService } from "../plugins/plugin-oauth-service.js";
 import { PluginOAuthStore } from "../plugins/plugin-oauth-store.js";
 import { PluginAuthority } from "../plugins/plugin-authority.js";
 import { PluginExecutions } from "../plugins/plugin-executions.js";
-import { PluginAgentStore, requirePersonalOwner } from "@opensteer/database";
+import { PluginAgentStore, PluginRegistryStore, requirePersonalOwner } from "@opensteer/database";
 import { PluginToolHandlers } from "../mcp/handlers/plugins.js";
 import { LocalProviders } from "../plugins/local-providers.js";
 import { LocalServerRegistry } from "../local-servers/local-server-registry.js";
@@ -3963,6 +3963,7 @@ export async function createHostRuntime(
     });
     const pluginOwnerApi = new PluginOwnerApi({
       service: pluginService,
+      registry: new PluginRegistryStore(database),
       folder: (directory) =>
         withFolderPluginPackage({ directory, files, install: pluginSourceFiles }),
       pages: pluginPages,

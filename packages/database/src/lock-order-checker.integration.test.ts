@@ -25,6 +25,39 @@ integration("PostgreSQL global lock order checker", () => {
     if (inheritedMode === undefined) delete process.env.OPENSTEER_LOCK_ORDER_MODE;
     else process.env.OPENSTEER_LOCK_ORDER_MODE = inheritedMode;
   });
+  it("rejects placement acquired before the canonical version", async () => {
+    await client.query("create temporary table plugin_registry_versions (id text primary key)");
+    await client.query("create temporary table plugin_servers (id text primary key)");
+    await client.query("insert into plugin_registry_versions values ('a')");
+    await client.query("insert into plugin_servers values ('a')");
+    await client.query("begin");
+    try {
+      await client.query("select * from plugin_servers where id='a' for no key update");
+      await expect(
+        client.query("select * from plugin_registry_versions where id='a' for no key update"),
+      ).rejects.toThrow(/lock order.*plugin_servers.*plugin_registry_versions/is);
+    } finally {
+      await client.query("rollback");
+    }
+  });
+
+  it("ranks canonical identity, version and placement before plugin payload data", () => {
+    const resources = [
+      "agent_connections",
+      "plugin_registry_ids",
+      "plugin_registry_plugins",
+      "plugin_registry_versions",
+      "plugin_registry_version_ids",
+      "plugin_servers",
+      "plugin_server_secrets",
+      "plugin_server_tools",
+      "plugin_server_tool_definitions",
+    ];
+    const ranks = resources.map(lockOrder.databaseLockRank);
+    expect(ranks).not.toContain(-1);
+    expect(ranks).toEqual([...new Set(ranks)].sort((left, right) => left - right));
+  });
+
   it.each([
     "select * from client_sync_state for update",
     "select * from client_sync_state for no key update",

@@ -96,9 +96,10 @@ export class PluginSettingsStore {
         .execute(),
       this.database
         .selectFrom("plugins")
-        .innerJoin("pluginVersions", "pluginVersions.id", "plugins.currentVersionId")
+        // Stage 5 replaces this package selector with one entry per canonical plugin.
+        .innerJoin("pluginRegistryActivePackages as current", "current.id", "plugins.id")
         .selectAll("plugins")
-        .select("pluginVersions.manifest")
+        .select("current.manifest")
         .where(({ not, exists, selectFrom }) =>
           not(
             exists(
