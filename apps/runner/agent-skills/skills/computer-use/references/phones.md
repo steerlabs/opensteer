@@ -26,14 +26,14 @@ Not screens: Opensteer mobile app on Android lends only its browser (`opensteer:
 
 Re-check an approved iPhone when the person says they unlocked/woke it. An unreadable display state is uncertain even when lock state is known; do not repeat unchanged checks. An iPhone whose Mac was disconnected shows Not connected until the person sets it up again on a Mac. Only the person can add/attach/set up a phone.
 
-| Reason                                                                                                     | Ask the person to                                      |
-| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `locked`                                                                                                   | unlock the iPhone                                      |
-| `not-connected`                                                                                            | connect iPhone to its Mac via cable or join same Wi‑Fi |
-| `driver-offline`                                                                                           | wake the driving Mac and open Opensteer                |
-| `trust-required`, `developer-mode-required`, `setup-required`, `permission-required`, `helper-unavailable` | finish setup in Opensteer on the named Mac             |
-| `driver-update-required`                                                                                   | update Opensteer on the named Mac                      |
-| `paused`, `protected`                                                                                      | resume the phone or leave the protected screen         |
-| `access-off`                                                                                               | allow Apps (`computer_access_request`, once)           |
+Underlying reasons, and what to ask the person:
+
+- `locked`: unlock the iPhone
+- `not-connected`: connect iPhone to its Mac via cable or join same Wi‑Fi
+- `driver-offline`: wake the driving Mac and open Opensteer
+- `trust-required`, `developer-mode-required`, `setup-required`, `permission-required`, `helper-unavailable`: finish setup in Opensteer on the named Mac
+- `driver-update-required`: update Opensteer on the named Mac
+- `paused`, `protected`: resume the phone or leave the protected screen
+- `access-off`: allow Apps (`computer_access_request`, once)
 
 One task holds a phone at a time: call `await p.release()` when done. On `outcome-unknown`, observe first; on ended-before-sent, nothing ran (rebind/observe). Sensitive screens may omit picture/tree — say what you could not see.
