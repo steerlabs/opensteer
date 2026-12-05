@@ -1,6 +1,7 @@
 /**
- * A browser Runner's persistent binary media uplink (`/internal/v1/media`): the Runner's, and the
- * standalone Browser Runtime relay's.
+ * One producing module's persistent binary media uplink (`/internal/v1/media`): a Runner keeps one
+ * for its browser module and one for its integrations module (Mac window pictures), and the
+ * standalone Browser Runtime relay keeps one for its browser.
  *
  * Bridges binary 40-byte `media-wire` records from local producers directly
  * to the Host's `MediaHub`:
@@ -77,6 +78,7 @@ export class MediaUplink {
   #reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   #ticketWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
   #generation = 0;
+  readonly #disconnectListeners = new Set<() => void>();
 
   constructor(options: MediaUplinkOptions) {
     this.#transport = options.transport;
@@ -93,13 +95,38 @@ export class MediaUplink {
     return this.#streams.size;
   }
 
-  /** Called when the browser auxiliary module attaches; enables automatic reconnect. */
+  /** Called when the owning module attaches; enables automatic reconnect. */
   activate(): void {
     this.#active = true;
     this.#reconnectAttempts = 0;
   }
 
-  /** Called when the browser auxiliary module detaches or Runner shuts down. */
+  /**
+   * Asks for a ticket now, for a module whose Home does not send one unasked, with the same
+   * watchdog and backoff as a reconnect when none arrives.
+   */
+  requestTicket(): void {
+    if (!this.#active || this.connected || this.#connecting) return;
+    if (this.#reconnectTimer) {
+      clearTimeout(this.#reconnectTimer);
+      this.#reconnectTimer = null;
+    }
+    this.#sendTicketRequest();
+  }
+
+  /**
+   * Hears every loss of the current connection: closed, replaced or deactivated. The Home
+   * restarts a producer's streams on its next connection, so nothing sent for a stream before
+   * the loss continues on the next one.
+   */
+  onDisconnected(listener: () => void): () => void {
+    this.#disconnectListeners.add(listener);
+    return () => {
+      this.#disconnectListeners.delete(listener);
+    };
+  }
+
+  /** Called when the owning module detaches or Runner shuts down. */
   deactivate(): void {
     this.#active = false;
     this.#generation += 1;
@@ -108,7 +135,7 @@ export class MediaUplink {
       this.#reconnectTimer = null;
     }
     this.#clearTicketWatchdog();
-    this.#closeSocket(1000, "Browser module detached");
+    this.#closeSocket(1000, "Media module detached");
     this.#runtimePipe?.close();
     this.#runtimePipe = null;
     for (const entry of Array.from(this.#streams.values())) {
@@ -177,6 +204,7 @@ export class MediaUplink {
         if (this.#socket !== ws) return;
         this.#socket = null;
         this.#connecting = false;
+        this.#notifyDisconnected();
         this.#scheduleReconnect();
       };
       ws.once("close", onLost);
@@ -305,6 +333,17 @@ export class MediaUplink {
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
       ws.close(code, reason);
     }
+    if (ws) this.#notifyDisconnected();
+  }
+
+  #notifyDisconnected(): void {
+    for (const listener of Array.from(this.#disconnectListeners)) {
+      try {
+        listener();
+      } catch {
+        // A listener's failure never interrupts the uplink's own teardown.
+      }
+    }
   }
 
   #clearTicketWatchdog(): void {
@@ -324,21 +363,25 @@ export class MediaUplink {
     this.#reconnectTimer = setTimeout(() => {
       this.#reconnectTimer = null;
       if (!this.#active) return;
-      this.#clearTicketWatchdog();
-      // If `requestTicket()` resolves without a ticket ever arriving, retry automatically.
-      this.#ticketWatchdogTimer = setTimeout(() => {
-        this.#ticketWatchdogTimer = null;
-        if (this.#active && !this.connected && !this.#connecting) {
-          this.#scheduleReconnect();
-        }
-      }, ticketWatchdogMs);
-      this.#ticketWatchdogTimer.unref();
-      void this.#requestTicket().catch(() => {
-        this.#clearTicketWatchdog();
-        this.#scheduleReconnect();
-      });
+      this.#sendTicketRequest();
     }, delay);
     this.#reconnectTimer.unref();
+  }
+
+  #sendTicketRequest(): void {
+    this.#clearTicketWatchdog();
+    // If `requestTicket()` resolves without a ticket ever arriving, retry automatically.
+    this.#ticketWatchdogTimer = setTimeout(() => {
+      this.#ticketWatchdogTimer = null;
+      if (this.#active && !this.connected && !this.#connecting) {
+        this.#scheduleReconnect();
+      }
+    }, ticketWatchdogMs);
+    this.#ticketWatchdogTimer.unref();
+    void this.#requestTicket().catch(() => {
+      this.#clearTicketWatchdog();
+      this.#scheduleReconnect();
+    });
   }
 }
 
