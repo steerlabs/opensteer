@@ -106,6 +106,23 @@ const config: ExpoConfig = {
   // React Native 0.86 dropped the legacy renderer, so the flag was removed from
   // the config type along with it.
   assetBundlePatterns: ["**/*"],
+  // The attached Home is this app's update server for its own mobile UI (the Expo Updates
+  // protocol at `/v1/ui/mobile/expo`). The embedded bundle is the stock UI. Nothing is checked at
+  // launch and there is no Expo server: `src/platform/home-ui-updates.ts` points expo-updates at
+  // the Home with `setUpdateURLAndRequestHeadersOverride` after first render, which needs
+  // `disableAntiBrickingMeasures`. The URL below is only the build-time value that override
+  // replaces; `.invalid` never resolves (RFC 2606).
+  //
+  // The runtime version is the fingerprint of everything native, so a build can only run on
+  // the binary it was built for. `apps/runner/agent-skills/skills/tasks/references/customize-mobile.md`
+  // gives the command an agent runs to compute the same value from its checkout;
+  // `fingerprint.config.cjs` keeps that value the same with or without a native build.
+  runtimeVersion: { policy: "fingerprint" },
+  updates: {
+    url: "https://home-ui.invalid/v1/ui/mobile/expo",
+    checkAutomatically: "NEVER",
+    disableAntiBrickingMeasures: true,
+  },
   ios: {
     bundleIdentifier: iosBundleIdentifier,
     ...(iosBuildNumber === undefined ? {} : { buildNumber: iosBuildNumber }),
