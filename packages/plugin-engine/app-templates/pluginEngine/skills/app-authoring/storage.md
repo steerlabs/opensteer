@@ -1,20 +1,20 @@
 ## App data
 
-An app with SQL files in `migrations/` owns a SQLite database. Handlers read and
-write it with plain SQL through `ctx.sql`. The migrations are the schema: the
-host applies new ones when you deploy. Declare requirements once and derive
-`QueryContext<typeof requirements>` and `MutationContext<typeof requirements>`.
+An app with SQL files in `migrations/` owns a per-installation SQLite database
+(persisted across versions) accessed synchronously through `ctx.sql` (see
+`framework.describe("Sql")`). Without `migrations/`, the app has no database and
+every SQL call fails.
 
 ```ts
 import {
-  query,
-  mutation,
-  type QueryContext,
-  type MutationContext,
   defineApp,
+  mutation,
   object,
-  string,
+  query,
   router,
+  string,
+  type MutationContext,
+  type QueryContext,
 } from "apps";
 
 const requirements = {};
@@ -30,6 +30,7 @@ const list = query(
       )
       .toArray(),
 );
+
 const add = mutation(
   { input: object({ mailbox: string(), subject: string() }) },
   async ({ sql }: MutationContext<typeof requirements>, message) =>
@@ -43,10 +44,11 @@ const add = mutation(
       )
       .one(),
 );
+
 export default defineApp(requirements, { tools: router({ list, add }) });
 ```
 
-`migrations/0001_messages.sql` creates the table:
+`migrations/0001_messages.sql`:
 
 ```sql
 CREATE TABLE messages (
@@ -58,150 +60,93 @@ CREATE TABLE messages (
 CREATE INDEX messages_mailbox ON messages (mailbox, created_at);
 ```
 
-Queries and mutations in the app's `tools` router are available to the agent by
-their router path, such as `list` or `issues.list`. Use `tools.search` to get
-their exact callable expressions; do not write another tool wrapper. Add
-`description` and optionally `title` to improve discovery. Each configured app
-has its own database, kept across versions.
+## Durable Object SQLite semantics
 
-## `ctx.sql`
+`ctx.sql` mirrors Cloudflare Durable Object `SqlStorage` on every host, local
+included:
 
-`ctx.sql` mirrors Cloudflare's Durable Object `SqlStorage`.
-
-- `exec(query, ...bindings)` runs a statement and returns a cursor whose rows
-  are already read: `toArray()`, `one()` (exactly one row, or it throws),
-  iteration, `columnNames`, `rowsRead` and `rowsWritten`. Bind values with `?`;
-  never build SQL from input strings. JavaScript numbers bind as SQLite REAL,
-  even whole ones: an INTEGER column stores `5` as `5`, but in an expression
-  `? / 10` gives `0.5` and `'acct-' || ?` gives `'acct-5.0'`. Write
-  `CAST(? AS INTEGER)` where a bound number must stay an integer.
-- Outside a transaction, every statement commits on its own.
-- `transaction(work)` runs `work` synchronously in one SQLite transaction and
-  returns its value. Throwing rolls everything in it back. It cannot be nested.
-- Queries receive read-only SQL: each runs in a transaction that is always
-  rolled back, and one that changes rows fails. Mutations, webhook handlers and
-  scheduled tools can write.
-- Without migrations the app has no database, and every statement fails with an
-  error saying so.
-
-A transaction cannot `await`, so no transaction stays open while the app waits
-on anything else. Calls to the same app run concurrently, so a slow `fetch` in
-one call never holds up the app's other calls, including a provider's
-verification callback into a webhook.
-
-### Writes around outside calls
-
-Nothing rolls back a `fetch` or a provider write. Order the work so a failure
-leaves a state you can recover from:
+- **Bound numbers are `REAL`**: JavaScript numbers bind as SQLite `REAL`, even
+  whole integers. An `INTEGER` column still stores `5` as `5`, but in
+  expressions `? / 10` evaluates to `0.5` and `'acct-' || ?` evaluates to
+  `'acct-5.0'`. Use `CAST(? AS INTEGER)` when integer semantics matter. Always
+  bind inputs with `?`; never interpolate values into SQL.
+- **Cursor materialization**: `exec(query, ...bindings)` returns already-read
+  rows (`toArray()`, `one()`, iteration, `columnNames`, `rowsRead`,
+  `rowsWritten`). `one()` throws unless exactly one row was returned.
+- **`rowsWritten` counts index writes**: updating an indexed column on one row
+  reports `rowsWritten === 2`. Check `rowsWritten > 0`, never `=== 1`, for
+  conditional updates:
 
 ```ts
-const send = mutation({ input }, async (ctx, input) => {
-  const id = crypto.randomUUID();
-  // 1. Reserve: commits on its own, so the outgoing message can carry the ID.
-  ctx.sql.exec(
-    "INSERT INTO requests (id, status, created_at) VALUES (?, 'sending', ?)",
-    id,
-    Date.now(),
-  );
-  try {
-    // 2. The outside call, with no transaction open.
-    const messageId = await post(ctx, id, input);
-    // 3. Publish.
-    ctx.sql.exec("UPDATE requests SET status = 'sent', message_id = ? WHERE id = ?", messageId, id);
-  } catch (error) {
-    ctx.sql.exec("UPDATE requests SET status = 'failed' WHERE id = ?", id);
-    throw error;
-  }
-  return { id };
-});
+import { mutation, object, string, type MutationContext } from "apps";
+
+export const cancel = mutation(
+  { input: object({ id: string() }) },
+  async ({ sql }: MutationContext<Record<string, never>>, { id }) =>
+    sql.exec("UPDATE requests SET status = 'cancelled' WHERE id = ? AND status = 'pending'", id)
+      .rowsWritten > 0,
+);
 ```
 
-A crash between steps 2 and 3 leaves a `sending` row; a scheduled cleanup can
-mark old ones `failed`.
+- **Transactions**: outside `transaction(work)`, every statement auto-commits.
+  `transaction(work)` runs synchronously (cannot `await`, cannot nest), prevents
+  interleaving with concurrent calls, and rolls back the entire transaction if
+  any statement throws—even if you catch its error.
+- **Read-only queries**: `query` tools run inside a transaction that is always
+  rolled back and fail on any write. Mutations, webhooks, and scheduled tools
+  can write.
+- **Outside calls**: because transactions cannot `await` and external `fetch`
+  calls cannot be rolled back, split external mutations into reserve
+  (`INSERT ... 'sending'`) → `await fetch(...)` → publish (`UPDATE ... 'sent'`
+  or `'failed'`), with a scheduled cleanup for rows stranded in `'sending'`.
 
-### Concurrent writes
+## Migrations and reserved tables
 
-Two calls can change the same row at once. Make the change conditional and check
-that it happened:
+- Place SQL files directly in `migrations/` with numeric ordering prefixes
+  (`0001_messages.sql`, `0002_add_status.sql`). Comments may appear anywhere,
+  including after the last statement.
+- Deploy applies unseen migrations in numeric order inside one transaction; any
+  failure aborts the deploy without applying migrations or replacing the active
+  version. Rolling back to an older version does not undo applied migrations.
+- Applied migrations are hash-checked and immutable: renaming, editing, or
+  deleting an applied file fails deploy. Schema changes require a new migration.
+- `_plugin_engine_*` tables belong to the host (applied migrations, workflow
+  step receipts, and `_plugin_engine_legacy_rows (table_name, id, body)` from
+  pre-`apps@0.0.1-beta.38` document apps; see
+  [upgrades/0.0.1-beta.38.md](upgrades/0.0.1-beta.38.md)). Reading them is
+  allowed; modifying them breaks deploys or replays workflow steps.
+
+## Limits and deadlines
+
+- **100 bound parameters per statement**: pass longer lists as one JSON array
+  and unpack with `json_each`:
 
 ```ts
-const won =
-  ctx.sql.exec("UPDATE requests SET status = 'cancelled' WHERE id = ? AND status = 'pending'", id)
-    .rowsWritten > 0;
+import { array, object, query, string, type QueryContext } from "apps";
+
+export const byIds = query(
+  { input: object({ ids: array(string()) }) },
+  async ({ sql }: QueryContext<Record<string, never>>, { ids }) =>
+    sql
+      .exec<{ id: string; subject: string }>(
+        "SELECT id, subject FROM messages WHERE id IN (SELECT value FROM json_each(?))",
+        JSON.stringify(ids),
+      )
+      .toArray(),
+);
 ```
 
-Compare `rowsWritten` with `0`, not `1`. As in Cloudflare's billing count, it
-includes every index row the statement wrote, so updating an indexed column of
-one row reports `2`.
-
-Read-then-write logic belongs in one `transaction`, which no other call can
-interleave with.
-
-## Migrations
-
-Migrations are SQL files directly in `migrations/`, named with a number that
-orders them and a name: `0001_messages.sql`, `0002_add_status.sql`. A file can
-hold several statements. Write them by hand; there is no generator.
-
-When you deploy, the host applies the migrations the database has not seen, in
-number order, all in one transaction. If one fails, the deploy fails with
-SQLite's error and the file name, nothing is applied, and the previous
-version stays active. Rolling back to an older version does not undo
-migrations.
-
-Applied migrations cannot change. The host records each one's name and a hash
-of its contents; a deploy whose `migrations/` renames, edits or removes an
-applied file fails and says which. To change the schema, add a new migration.
-
-Comments can go anywhere in a migration, including after its last statement.
-
-## PluginEngine's tables
-
-Tables named `_plugin_engine_*` belong to PluginEngine: applied migrations, workflow step
-receipts, and `_plugin_engine_legacy_rows (table_name, id, body)`, the rows an app
-stored with the document API before `apps@0.0.1-beta.38` (JSON bodies). Read
-them, but do not change them: changing the migration records fails the next
-deploy, and deleting a step receipt lets that workflow step run again. See
-[upgrades/0.0.1-beta.38.md](upgrades/0.0.1-beta.38.md) to copy old rows into
-your own tables.
-
-## Limits
-
-App SQL is Cloudflare's Durable Object SQLite on every host, local included,
-with its limits:
-
-- A statement binds at most 100 values. Bind a long list as one JSON array and
-  read it with `json_each`:
-
-  ```ts
-  ctx.sql
-    .exec<Message>(
-      "SELECT id, subject FROM messages WHERE id IN (SELECT value FROM json_each(?))",
-      JSON.stringify(ids),
-    )
-    .toArray();
-  ```
-
-- A statement is at most 100 KB; a string, BLOB or row at most 2 MB; a table
-  has at most 100 columns. Each migration file runs as one SQL string, so the
-  100 KB limit applies to the whole file, however small its statements: split a
-  large seed into several files, or insert it from a workflow.
-- A compound `SELECT` has at most 5 terms (`UNION`, `UNION ALL`, `INTERSECT`,
-  `EXCEPT`), and a `LIKE` or `GLOB` pattern is at most 50 bytes.
-
-There is no row budget. Every other call to the app waits while one statement
-runs, so add an index or a `LIMIT` to keep statements short, and split large
-work into batches: a workflow loop calling a mutation that handles one batch per
-step (see [workflows.md](workflows.md)). Inside `transaction`, any statement that
-fails rolls the whole transaction back, even if you catch its error.
-
-A call has no deadline of its own; the caller's deadline bounds it:
-
-- An MCP `execute` program has 5 minutes, shared by every call it makes. Time
-  waiting for an approval or an answer does not count. Local's
-  `PLUGIN_ENGINE_MCP_TIMEOUT_MS` changes it.
-- A workflow step has its `timeout`, 10 minutes by default.
-- A webhook handler has 45 seconds, and an account check 15 seconds.
-
-The app cache has its own limits; see "Cache and lazy operation sources" in
-[tools.md](tools.md).
+- **100 KB SQL limit**: applies to any statement AND to each entire migration
+  file (each migration executes as one SQL string). Split large seeds across
+  multiple migration files or insert via a workflow.
+- **Other SQLite bounds**: 2 MB max string, BLOB, or row; 100 columns per table;
+  5 terms per compound `SELECT` (`UNION`/`INTERSECT`/`EXCEPT`); 50 bytes max
+  `LIKE`/`GLOB` pattern.
+- **Concurrency**: no per-call row budget, but all other calls to the app wait
+  while one SQL statement executes. Index queries, use `LIMIT`, and batch large
+  work through a workflow calling one mutation per batch
+  ([workflows.md](workflows.md)).
+- **Caller deadlines**: MCP `execute` shares 5 minutes across all calls
+  (excluding user wait; local `PLUGIN_ENGINE_MCP_TIMEOUT_MS` overrides it);
+  workflow steps default to 10 minutes; webhook handlers have 45 s; account
+  checks have 15 s. App cache limits are in [tools.md](tools.md).

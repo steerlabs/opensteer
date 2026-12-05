@@ -1,6 +1,23 @@
 #!/bin/bash
 set -euo pipefail
-[[ -f "$HOME/.opensteer-test-guest" || ( "$HOME" == /Users/admin && -d "$HOME/opensteer-job" ) ]] || { echo 'Use pnpm test:vm'; exit 2; }
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+  cat <<'EOF'
+Usage (inside pnpm test:vm, starting in apps/desktop):
+  pnpm test:vm -- --mobile bash scripts/test-macos-journeys.sh windows
+  pnpm test:vm -- --mobile env OPENSTEER_WINDOW_GROUP_CASES=members,focus bash scripts/test-computer-use-window-groups.sh
+
+Environment variables:
+  OPENSTEER_WINDOW_GROUP_CASES  Comma-separated cases (default: current,settle,cancellation,video,members,focus,receipt-switch,read-only;
+                                the registered `windows` journey runs current,settle,cancellation,video,receipt-switch,read-only;
+                                select members and focus explicitly when needed)
+  OPENSTEER_JOURNEY_OUT         Output directory (writes runner.log, per-case exit-code.txt and seconds.txt)
+
+Host-fake unit coverage for AX recovery, Stop/deadline gates and Tab receipts:
+  swift test --package-path apps/desktop/native/computer-use --filter FoldedWindowReviewTests
+EOF
+  exit 0
+fi
+[[ -f "$HOME/.opensteer-test-guest" || ( "$HOME" == /Users/admin && -d "$HOME/opensteer-job" ) ]] || { echo 'Use pnpm test:vm (or pass --help)'; exit 2; }
 out="${OPENSTEER_JOURNEY_OUT:-$HOME/opensteer-job/artifacts/window-groups}"
 mkdir -p "$out"
 # A crashed journey can leave app children holding stdout. A tee pipe would

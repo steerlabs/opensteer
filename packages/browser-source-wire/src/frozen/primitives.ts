@@ -1,5 +1,5 @@
 /**
- * Frozen while wire-4 extensions are supported (docs/browser-sessions.md#chrome-sign-ins):
+ * Frozen while wire-4 extensions are supported:
  * exact copies of the `@opensteer/core` and `@opensteer/shared` definitions the
  * shipped documents and frames are checked with. Never change them here; a
  * change in core does not change what a shipped extension accepts.

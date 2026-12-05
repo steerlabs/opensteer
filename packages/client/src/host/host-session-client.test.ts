@@ -1,4 +1,4 @@
-import { createId } from "@opensteer/core";
+import { clientLoginId, createId } from "@opensteer/core";
 import { createClientAction } from "../actions/client-action.js";
 import { expectedMutationSessionHeader, unsupportedVersionCloseCode } from "@opensteer/protocol";
 import type { ClientLifecycle, ClientNetworkState } from "./lifecycle.js";
@@ -258,7 +258,7 @@ describe("personal connection admission", () => {
 describe("mutation session fencing", () => {
   it("sends the Host AuthSessionId rather than a mobile viewLoginId in x-opensteer-expected-session", async () => {
     const host = new MockPersonalHost();
-    const viewLoginId = crypto.randomUUID();
+    const viewLoginId = clientLoginId(crypto.randomUUID());
     const sentDispatches: { readonly type: string; readonly session: string | null }[] = [];
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
@@ -339,7 +339,7 @@ describe("mutation session fencing", () => {
             modelSelection,
             title: "Stale task",
           },
-          { ...scope!, loginId: crypto.randomUUID() },
+          { ...scope!, loginId: clientLoginId(crypto.randomUUID()) },
         ),
       ).rejects.toMatchObject({ failure: { reason: "session-changed" } });
       expect(sentDispatches).toHaveLength(dispatchedBeforeStale);
@@ -352,7 +352,7 @@ describe("mutation session fencing", () => {
 
   it("expires the session when the Host reports session-changed for the active AuthSessionId", async () => {
     const host = new MockPersonalHost();
-    const viewLoginId = crypto.randomUUID();
+    const viewLoginId = clientLoginId(crypto.randomUUID());
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.pathname.endsWith("/commands.dispatch")) {
@@ -425,7 +425,7 @@ describe("mutation session fencing", () => {
       authorityKey: "mobile-authority",
       deploymentId: "dep_0192f4a1-4444-4000-8000-000000000004",
       viewerId: "usr_0192f4a1-4444-4000-8000-000000000001",
-      loginId: crypto.randomUUID(),
+      loginId: clientLoginId(crypto.randomUUID()),
     };
     vi.spyOn(client.connection, "getSnapshot").mockReturnValue({
       ...client.connection.getSnapshot(),
@@ -749,7 +749,7 @@ describe("mutation session fencing", () => {
       await expect(
         client.dispatch(
           { type: "thread.icon.set", threadId, icon: "star", idempotencyKey: "icon_stale" },
-          { expectedLogin: { ...scope, loginId: crypto.randomUUID() } },
+          { expectedLogin: { ...scope, loginId: clientLoginId(crypto.randomUUID()) } },
         ),
       ).rejects.toMatchObject({ failure: { reason: "session-changed" } });
       expect(sent).toEqual([]);

@@ -5,6 +5,34 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { z } from "zod";
 
+const usage = `Usage: pnpm exec tsx apps/mobile/modules/remote-text-input/tests/native/serve-journey.ts [--help]
+
+Local protocol-fixture coordinator for the custom Expo client native editing journey
+(tests/native/journey.tsx). Proxies Metro on 127.0.0.1:18767 through 127.0.0.1:18766
+and records events.jsonl under OPENSTEER_NATIVE_JOURNEY_EVIDENCE_DIR (default $TMPDIR).
+Qualifies no real Host, phone producer or decoder; stop both servers after the job.
+
+Open on device/simulator:
+  com.opensteer.mobile://expo-development-client/?url=<encoded coordinator URL>
+
+iOS VM journey:
+  pnpm test:vm -- --mobile bash -c 'cd ../mobile; bash modules/remote-text-input/tests/native/run-ios.sh'
+
+Android journey (under shared Android emulator lock, with coordinator + Metro running):
+  apps/mobile/android/gradlew -p apps/mobile/android -I "$PWD/apps/mobile/modules/remote-text-input/tests/native/app-journey.gradle" :app:assembleDebug :app:assembleDebugAndroidTest
+  adb -s <serial> shell am instrument -w -e class com.opensteer.remotetextinput.RemoteEditingJourneyTest com.opensteer.mobile.test/androidx.test.runner.AndroidJUnitRunner
+
+Android keyboard recordings (:remote-text-input:assembleDebugAndroidTest):
+  Launch com.opensteer.remotetextinput.NativeKeyboardRecorderActivity with --es case <name>
+  (writes files/<name>.jsonl; NativeKeyboardControlActivity is a plain EditText control,
+  boolean extra 'standard' drops NO_PERSONALIZED_LEARNING). Force-stop between cases.
+`;
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  process.stdout.write(usage);
+  process.exit(0);
+}
+
 const base = process.env.OPENSTEER_NATIVE_JOURNEY_EVIDENCE_DIR ?? tmpdir();
 mkdirSync(base, { recursive: true });
 const directory = mkdtempSync(path.join(base, "native-viewer-"));

@@ -3,6 +3,12 @@
 # that names them, for `install.sh --local-images --manifest MANIFEST.json HOSTNAME`.
 set -euo pipefail
 umask 077
+if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+  echo 'Usage: sudo bash deploy/home/build-images.sh MANIFEST.json'
+  echo 'Builds the six Home images for this host architecture and writes a local release manifest.'
+  echo 'Optional: OPENSTEER_SOURCE_REVISION=<40-hex commit> when building outside a git checkout.'
+  exit 0
+fi
 [[ $# == 1 ]] || { echo 'Usage: sudo bash deploy/home/build-images.sh MANIFEST.json' >&2; exit 2; }
 fail() { echo "$*" >&2; exit 1; }
 # The manifest goes where it was asked for, relative to where this was run.

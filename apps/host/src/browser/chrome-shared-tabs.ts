@@ -760,7 +760,7 @@ export class ChromeSharedTabs {
       check();
       if (group.attempt?.finishing) throw unavailable();
       // A new attachment knows this Home's addresses as they are now (D2).
-      source.router.setHomeAddresses(this.#home().toJSON());
+      await source.router.setHomeAddresses(this.#home().toJSON());
       const client = source.router.openStandardClient(group.sessionId, {
         wholeContext: false,
         ...(connection ? { connection: true } : {}),

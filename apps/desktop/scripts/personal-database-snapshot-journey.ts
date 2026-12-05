@@ -31,8 +31,36 @@ import {
   retainedDatabaseSnapshots,
 } from "../src/supervisor/personal-database-snapshot.js";
 
+const usage = `Usage:
+  OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE=<reviewed PostgreSQL 17 dir> \\
+    pnpm --filter @opensteer/desktop exec tsx scripts/personal-database-snapshot-journey.ts
+
+Runs the Personal pre-update database snapshot and restore journey on a disposable deployment.
+Environment variables:
+  OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE  Required. PostgreSQL 17 binary directory
+  OPENSTEER_PERSONAL_SNAPSHOT_EVIDENCE_DIR    Optional evidence output dir (writes journey.json)
+
+Manual restore of a complete snapshot (<deploymentRoot>/snapshots/<UTC>-<fromVersion>/
+containing snapshot.json; newest three retained):
+  1. Quit Opensteer so PostgreSQL stops.
+  2. Rename the PostgreSQL data directory to <data>.before-restore.
+  3. cp -cRp <snapshot>/postgres <data>
+  4. Set the Personal deployment manifest's release to fromRelease from snapshot.json.
+  5. Start the older release.
+Snapshots exclude native browser storage and are not a complete plugin backup (which must
+back up PostgreSQL, the Host plugins directory and Host credential key together while stopped).
+`;
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  process.stdout.write(usage);
+  process.exit(0);
+}
+
 const postgresSource = process.env.OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE;
-if (!postgresSource) throw new Error("OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE is required.");
+if (!postgresSource)
+  throw new Error(
+    "OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE is required (run with --help for details).",
+  );
 const evidenceDirectory =
   process.env.OPENSTEER_PERSONAL_SNAPSHOT_EVIDENCE_DIR ??
   path.join(tmpdir(), "opensteer-personal-snapshot");

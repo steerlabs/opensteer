@@ -15,6 +15,18 @@ import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { verifyServed } from "./served.ts";
 
+const usage = `Usage:
+  pnpm catalog:verify --feed <index.json URL> --manifest <manifest.json>
+                      [--previous <manifest.json>] [--entry <id>]... [--concurrency <n>]
+
+Options:
+  --feed <url>          Served index.json URL (no redirects followed)
+  --manifest <file>     Expected snapshot manifest.json
+  --previous <file>     Previous snapshot manifest.json (verifies retained assets)
+  --entry <id>          Catalog entry to prepare (repeatable; default: first OAuth + first key)
+  --concurrency <n>     Concurrent fetches, 1-32 (default: 8)
+  -h, --help            Show this help`;
+
 const { values } = parseArgs({
   options: {
     feed: { type: "string" },
@@ -22,10 +34,17 @@ const { values } = parseArgs({
     previous: { type: "string" },
     entry: { type: "string", multiple: true, default: [] },
     concurrency: { type: "string", default: "8" },
+    help: { type: "boolean", short: "h", default: false },
   },
 });
+if (values.help) {
+  console.log(usage);
+  process.exit(0);
+}
 if (!values.feed || !values.manifest)
-  throw new Error("--feed <index.json URL> and --manifest <manifest.json> are required");
+  throw new Error(
+    "--feed <index.json URL> and --manifest <manifest.json> are required (pass --help for usage)",
+  );
 const concurrency = Number(values.concurrency);
 if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32)
   throw new Error("--concurrency takes a whole number from 1 to 32");

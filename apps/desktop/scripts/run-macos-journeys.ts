@@ -181,9 +181,46 @@ async function flight(phase: "preflight" | "postflight") {
     return exitCode;
   }
 }
+function usage(): string {
+  const defaultJourneys = names.filter((name) => !NAMED_ONLY_JOURNEYS.includes(name));
+  const namedOnly = [...NAMED_ONLY_JOURNEYS, "mac-owner"];
+  return `Usage (inside a macOS VM guest, starting in apps/desktop):
+  pnpm test:vm -- --mobile bash scripts/test-macos-journeys.sh [JOURNEY...]
+  pnpm test:vm -- --mobile --revision <SHA> bash scripts/test-macos-journeys.sh windows saved-password
+
+Persistent guest (credential-free only; run each step separately, always run --postflight):
+  bash scripts/test-macos-journeys.sh --preflight --run-id "$id" --out "$out"
+  bash scripts/test-macos-journeys.sh --run-id "$id" --sha "$sha" --out "$out" [JOURNEY...]
+  bash scripts/test-macos-journeys.sh --postflight --run-id "$id" --out "$out"
+  (--run-id format: yyyymmddThhmmssZ-xxxxxxxx lowercase hex; nonzero pre/postflight leaves guest uncertified)
+
+Default journeys (run when none named):
+  ${defaultJourneys.join(", ")}
+
+Named-only journeys (run only when explicitly passed):
+  ${namedOnly.join(", ")}
+
+Environment variables:
+  OPENSTEER_CHROME_R0_REPEAT   Repeat count for chrome-background R0 (use 5 after typing/input changes)
+  OPENSTEER_ELECTRON_SMOKES    Space-separated subset of smokes for the electron journey
+  OPENSTEER_VM_DISPLAY         Set on host (e.g. 1600x1100pt) for 2x Retina (needed by native-browser)
+
+Notes:
+  - first-run drives Sign in -> On this Mac -> Connect your phone against real account service code
+    on PostgreSQL (settled & racing trials; records first-run/<trial>/verdict.json and tls-evidence.json;
+    MemoryConnectProvider, browser and open-url hand-off stand in; real external tunnel stays unverified).
+  - See apps/desktop/scripts/journey-command.sh for each journey's exact commands.
+`;
+}
+
 async function main() {
-  if (!guestAllowed(home)) throw Error("Use the test guest");
   const args = process.argv.slice(2);
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write(usage());
+    return 0;
+  }
+  if (!guestAllowed(home))
+    throw Error("Use the test guest (run via pnpm test:vm; pass --help for options)");
   const legacy = args.length === 0 || !args[0]!.startsWith("--");
   let phase: "preflight" | "postflight" | "run" = "run";
   while (args.length) {

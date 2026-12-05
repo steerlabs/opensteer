@@ -24,6 +24,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "generate:skills": "node scripts/generate-skills.mjs",
     "build": "node ../../../scripts/plugin-engine/build.mjs"
   }
 }

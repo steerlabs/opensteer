@@ -4,6 +4,19 @@ import { fileURLToPath } from "node:url";
 import { assertBaselineShrinks, fingerprint } from "./index.mjs";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const file = "tooling/oxlint-plugin-opensteer/baseline.json";
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    [
+      "Usage: node tooling/oxlint-plugin-opensteer/baseline.mjs [--prune]",
+      "",
+      "  (default)  Verify baseline.json only shrinks vs merge-base with origin/main.",
+      "  --prune    Re-run oxlint and remove fixed entries from baseline.json (never adds debt).",
+      "  -h, --help Show this help.",
+    ].join("\n"),
+  );
+  process.exit(0);
+}
+
 const current = JSON.parse(readFileSync(new URL("./baseline.json", import.meta.url), "utf8"));
 
 if (process.argv.includes("--prune")) {

@@ -202,24 +202,20 @@ export const AppPublishInputSchema = z.strictObject({
     .string()
     .min(1)
     .max(4096)
-    .describe(
-      "HTML file, static bundle folder (with static: true), or server folder relative to Agent home, without traversal.",
-    ),
+    .describe("HTML file, static bundle folder or server folder, relative to Agent home."),
   name: AppNameSchema,
-  appId: AppIdSchema.optional().describe("App ID from app_list or app_publish."),
+  appId: AppIdSchema.optional(),
   static: z
     .boolean()
     .optional()
-    .describe(
-      "Set true to publish a static multi-file folder containing index.html (no server process, cannot be combined with start).",
-    ),
+    .describe("A static folder with index.html; no server, not combinable with start."),
   start: z
     .string()
     .trim()
     .min(1)
     .max(16384)
     .optional()
-    .describe("Hosting-computer shell command; the server reads PORT from its environment."),
+    .describe("Shell command on the hosting computer. The server reads PORT from its environment."),
   persistentData: z
     .boolean()
     .optional()

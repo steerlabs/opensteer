@@ -16,7 +16,7 @@ import { readBrowserPicture } from "@opensteer/client/host";
 import { browserPictureStatus } from "./browser-picture.js";
 
 /**
- * The view rules over a page's media picture (docs/browser-streaming.md, Viewer and Input): one
+ * The view rules over a page's media picture (`browserViewState`): one
  * state for the person, a stale picture dimmed and named, keys never waiting on a picture, the
  * pointer waiting only while stale, and Retry where the picture failed.
  */

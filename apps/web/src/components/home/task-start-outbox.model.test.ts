@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { ClientOperationError, clientScopeKey } from "@opensteer/client/connections";
+import { clientLoginId, ClientOperationError, clientScopeKey } from "@opensteer/client/connections";
 import {
   createMessageOutbox,
   createMessageOutboxStorage,
@@ -206,7 +206,7 @@ it.each(["receipt", "completed journal"])(
   },
 );
 
-const otherScope = { ...scope, loginId: "replacement" };
+const otherScope = { ...scope, loginId: clientLoginId("replacement") };
 const accounts = [scope, otherScope] as const;
 const epoch = Date.UTC(2026, 0, 1);
 const holdMs = 100;

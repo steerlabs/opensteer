@@ -1,8 +1,7 @@
 import Foundation
 
-/// Shared editing-admission state machine (see `docs/editing-admission.md` and
-/// `packages/protocol/fixtures/editing-admission.json`, run identically in TypeScript
-/// `EditingContexts` and here in Swift `OwnerEditingContexts`).
+/// Shared editing-admission state machine (`packages/protocol/fixtures/editing-admission.json`,
+/// run identically in TypeScript `EditingContexts` and here in Swift `OwnerEditingContexts`).
 struct OwnerEditingContexts: Sendable {
   struct FieldIdentity: Equatable, Sendable {
     let id: String

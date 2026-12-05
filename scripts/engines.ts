@@ -249,8 +249,41 @@ function requestedKinds(arguments_: readonly string[]): readonly ShippedHarnessK
   });
 }
 
+const usage = `Usage:
+  pnpm engines                 Check which shipped engine pins are behind npm
+  pnpm engines verify          Execute every shipped CLI and assert its pinned --version
+  pnpm engines update [kind…]  Bump catalog pins, reinstall, and update harness-catalog.ts
+  pnpm engines --help          Show this help
+
+Update one engine per change, then qualify on real accounts (spends real capacity; use
+spending-limited OPENAI_API_KEY / ANTHROPIC_API_KEY or machine sign-ins, never log keys):
+  pnpm engines verify
+  pnpm check:changed --base origin/main
+  pnpm test:engines -- -t 'shipped <Label>'     (and 'installed <Label>' if declared)
+  OPENSTEER_ENGINE_E2E_OUTPUT=/abs/dir          Override qualification JSON artifact directory
+
+Special cases:
+  - Antigravity is downloaded, not shipped: update archive size, SHA-256 and member manifest
+    in packages/harness-antigravity/src/release.ts and run -t 'downloaded Antigravity'.
+  - Sign-in timeout: apps/host/src/browser/password-sign-in-timeout.engine.test.ts.
+  - New models: verify against the account's live engine catalog (never hardcode unlisted
+    models) and review role rankings in packages/core/src/background-models.ts.
+  - Local model servers (e.g. oMLX):
+      OPENSTEER_LOCAL_ENDPOINT_QUALIFY=1 \\
+      OPENSTEER_LOCAL_ENDPOINT_OMLX_SETTINGS="$HOME/.omlx/settings.json" \\
+      OPENSTEER_LOCAL_ENDPOINT_MODEL_ID=<native-model-id> \\
+      pnpm test:engines -- -t 'local endpoint qualification'
+    Non-oMLX endpoints set OPENSTEER_LOCAL_ENDPOINT_BASE_URL, OPENSTEER_LOCAL_ENDPOINT_API_KEY,
+    OPENSTEER_LOCAL_ENDPOINT_CONTEXT_WINDOW, and optionally OPENSTEER_LOCAL_ENDPOINT_RUNTIME,
+    OPENSTEER_LOCAL_ENDPOINT_MODEL_ID, and OPENSTEER_LOCAL_ENDPOINT_ARTIFACT_DIR.
+`;
+
 async function main(arguments_: readonly string[]): Promise<void> {
   const [command, ...rest] = arguments_[0] === "--" ? arguments_.slice(1) : arguments_;
+  if (command === "--help" || command === "-h" || rest.includes("--help") || rest.includes("-h")) {
+    process.stdout.write(usage);
+    return;
+  }
   if (command === "verify") {
     if (rest.length > 0)
       throw new Error("pnpm engines verify checks every shipped engine; no arguments expected");

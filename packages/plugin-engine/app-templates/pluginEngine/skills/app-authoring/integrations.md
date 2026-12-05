@@ -1,13 +1,10 @@
 # Connect a service
 
-Use this when the user asks you to add a service, often from a setup prompt
-copied from the dashboard. Pick the helper below, read the service's
-authentication docs, and ask the user how they sign in when it is unclear. Put
-that method in `provider.ts` ([accounts.md](accounts.md)); never put a
-credential in source. When the service has a safe current-user or account read,
-give the provider a `health` check that calls it ([accounts.md](accounts.md#check-an-account)),
-so users can validate credentials before saving and see which account they connected. For an
-MCP server, use [`mcpHealth`](#check-an-mcp-account). Look up exact helper options with `framework.describe`.
+Pick the integration helper matching the service, put its provider in
+`provider.ts` ([accounts.md](accounts.md)), and add a `health` check
+([accounts.md](accounts.md#check-an-account); for MCP use
+[`mcpHealth`](#check-an-mcp-account)). Never put credentials in source. Query
+`framework.describe` for full helper options and types.
 
 | Interface                   | Helper                                                    |
 | --------------------------- | --------------------------------------------------------- |
@@ -16,157 +13,114 @@ MCP server, use [`mcpHealth`](#check-an-mcp-account). Look up exact helper optio
 | GraphQL endpoint            | `graphqlRouter` from `apps/graphql`                       |
 | Anything else               | Queries and mutations with `fetch` ([tools.md](tools.md)) |
 
-Reach MCP servers over HTTP with `mcpRouter`. Apps cannot start local processes,
-so a stdio-only server needs an HTTP endpoint first.
+Apps cannot spawn local processes, so stdio-only MCP servers require an HTTP
+endpoint first. Subpath helpers are tree-shaken separately; peer dependencies
+must appear in `package.json` `dependencies` (a missing peer fails deploy and
+names the package).
 
 ## OAuth apps the user registers
 
-Every `oauth2` method needs an OAuth client. Before telling the user to register
-one, request the connection and call `accounts.oauthSetup` with its
-`provider.id` and the method name (Cloud and self-host). `mode: "automatic"`
-means PluginEngine can supply a client itself, registering one at sign-in if it
-needs to, and the user only signs in;
-`firstParty: { label }`, such as "PluginEngine for Google", names the host's own
-client. `client-required` means the user supplies one.
+Before telling a user to register an OAuth app, call `accounts.oauthSetup` with
+the provider ID and method name (Cloud and self-host):
 
-PluginEngine looks for a client in this order: one the user already saved, the
-host's first-party client, a client ID metadata document, then dynamic
-registration. PluginEngine Cloud has first-party clients for Google and GitHub;
-self-host has them only when its operator sets their credentials. One applies
-only when the method's authorization and token URLs are exactly its own and
-every requested scope is one it allows, so the same issuer with other endpoints
-or scopes can still need the user's client.
-
-PluginEngine gets a client itself when the authorization server advertises a
-`registration_endpoint`, or accepts client ID metadata documents and the host
-publishes one: PluginEngine Cloud does, and self-host does when its operator turns
-it on. Otherwise the method needs a client from the user: the connect page asks
-them to create an OAuth app in the service's developer settings, add
-PluginEngine's redirect URI to it, and enter its client ID and client secret.
-Public PKCE clients, declared with `tokenEndpointAuthMethod: "none"`, have no
-secret. PluginEngine saves the
-client after a successful connection and reuses it. Give the user the connect
-link as usual; never ask for a client ID or secret in chat.
-
-The redirect URI belongs to the host. The connect page shows it. On Cloud and
-self-host, `appAccounts.userConnect`, `appAccounts.appConnect` and
-`accounts.connection` also return it as `redirectUri`, so you can tell the user
-what to register before they open the link. The local server uses
-`/api/oauth/callback` on its own origin.
-
-Without a first-party client, expect to need the user's for Google, GitHub and
-Slack, which offer no registration, and for services such as Fastmail that
-accept only clients and redirect URIs registered in advance. When a service
-advertises registration but refuses it, the first connect attempt fails and the
-page opens the same client form. Client-credentials methods always take the
-user's client ([accounts.md](accounts.md#oauth-sign-in)).
+- `mode: "automatic"` means PluginEngine supplies a client (`firstParty: { label }`
+  for a host first-party client, or client ID metadata / dynamic registration).
+- `mode: "client-required"` means the user creates an OAuth app and enters its
+  client ID and secret on the connect page (public PKCE clients with
+  `tokenEndpointAuthMethod: "none"` have no secret). Never ask for a client ID
+  or secret in chat.
+- Client resolution order: saved user client → host first-party client (requires
+  exact authorization/token URL match and allowed scopes) → client ID metadata
+  document → dynamic registration (`registration_endpoint`). If dynamic
+  registration fails at sign-in, the page falls back to the manual client form.
+  Client-credentials methods always take the user's client
+  ([accounts.md](accounts.md#oauth-sign-in)).
+- `redirectUri` is returned by `appAccounts.userConnect`, `appAccounts.appConnect`,
+  and `accounts.connection` (local server uses `/api/oauth/callback` on its own
+  origin).
 
 ## Approvals for imported tools
 
-Helpers attach no approval. Wrap the router with `withApprovals` from `apps`
-and choose each tool's policy in app code. Ask before every OpenAPI and
-GraphQL mutation (non-`GET`/`HEAD` methods and GraphQL mutation fields), and
-before MCP tools whose server sets `destructiveHint: true`:
+Protocol routers attach no approvals by default. Wrap them with `withApprovals`
+from `apps` (inside the `accountRouter` callback when using accounts so per-account
+hints survive). Returning `undefined` preserves a tool's own approval.
 
 ```ts
 import { toolAnnotations, withApprovals } from "apps";
+import { mcpRouter } from "apps/mcp";
+import { liveOpenapiRouter, type OpenapiSourceOptions } from "apps/openapi";
 import { always } from "apps/operations/approval";
 
-// OpenAPI and GraphQL. liveOpenapiRouter returns the router; the other helpers return a Promise.
-withApprovals(liveOpenapiRouter(options), (tool) =>
-  tool.kind === "mutation" ? always() : undefined,
-);
-// MCP
-withApprovals(await mcpRouter(options), (tool) =>
-  toolAnnotations(tool)?.destructiveHint === true ? always() : undefined,
-);
+export const withOpenapiApprovals = (options: OpenapiSourceOptions) =>
+  withApprovals(liveOpenapiRouter(options), (tool) =>
+    tool.kind === "mutation" ? always() : undefined,
+  );
+
+export const withMcpApprovals = async (url: string, signal: AbortSignal) =>
+  withApprovals(await mcpRouter({ url, signal }), (tool) =>
+    toolAnnotations(tool)?.destructiveHint === true ? always() : undefined,
+  );
 ```
 
-To ask before every MCP tool the server does not mark read-only, including tools
-with no hints, invert the rule:
-
-```ts
-withApprovals(await mcpRouter(options), (tool) =>
-  toolAnnotations(tool)?.readOnlyHint === true ? undefined : always(),
-);
-```
-
-To classify an MCP tool yourself, pass `kinds` as `mcpRouter`'s second argument, such as
-`{ get_live_context: "query", run_script: "mutation" }`. Rules see its `readOnlyHint` from that
-classification, not the server's. Mark a tool a query only when you have checked that it reads.
-
-The callback also receives the tool's name relative to the router. Returning
-`undefined` keeps the tool's own approval. With accounts, wrap each account's
-router inside the `accountRouter` callback, so each account keeps its own
-tools' hints. Quick-add MCP apps are generated with the MCP rule above.
+- For stricter MCP gating (including tools with no hints), gate whenever
+  `toolAnnotations(tool)?.readOnlyHint !== true`.
+- Passing `kinds` as `mcpRouter`'s second argument (e.g.
+  `{ get_context: "query", run_script: "mutation" }`) overrides the server's
+  `readOnlyHint` for both approval callbacks and retry advice. Only classify a
+  tool `"query"` after verifying it is read-only.
 
 ## Remote MCP tools
 
-Import `mcpRouter` from `apps/mcp`. Add `@modelcontextprotocol/sdk` (currently
-`1.32.1`) to the app's `package.json` dependencies. The dashboard's quick add
-generates this for public and OAuth servers. A public server needs no account:
+Import `mcpRouter` from `apps/mcp` and add `@modelcontextprotocol/sdk` (`1.32.1`)
+to `package.json` `dependencies`.
 
 ```ts
 import { defineApp } from "apps";
 import { mcpRouter } from "apps/mcp";
 
 export default defineApp({}, async ({ signal }) => ({
-  tools: await mcpRouter({
-    url: "https://mcp.deepwiki.com/mcp",
-    signal,
-  }),
+  tools: await mcpRouter({ url: "https://mcp.deepwiki.com/mcp", signal }),
 }));
 ```
 
-A tool the server marks `readOnlyHint: true` is a query, but that is the
-server's claim, so PluginEngine still treats a failed call to it as one that may
-have written: the agent is told not to repeat it. A second argument, `kinds`,
-keyed by tool name, is the app's own classification: `{ search: "query" }`
-confirms a tool that only reads and keeps a read's retry advice, and
-`"mutation"` corrects a wrong hint. Confirm only tools you know do not write.
-
-Authenticated apps declare `user: { accounts: { service: provider.many() } }`,
-so each member links their own accounts, and combine discovery with
-`tools: await accountRouter(ctx.user?.accounts.service ?? [], account => mcpRouter({ ... }), { signal })`
-from `apps`. Each tool takes `{ accountId, input }`: the chosen account ID and the
-original upstream input. Same-name tools keep one name with an input schema for
-each account. No linked accounts expose no tools; the factory also runs without a
-caller for the app's background work, where `ctx.user` is undefined. The callback
-may return the router or a Promise of it, and may return a `router` of your own
-queries and mutations; `defineApp` checks their handler contexts as for any
-router.
-
-For one service account the whole team shares, declare it as the app's own,
-`app: { accounts: { service: provider } }`, and pass `ctx.app.accounts.service`
-to `mcpRouter` directly. Someone who can edit the app links the account for
-everyone; every caller uses it, and tools take the server's own input. Quick add generates the per-member
-form.
-
-Pass that callback's `account` with headers derived from it. Headers are only
-accepted together with the account they belong to.
-OAuth uses `oauth2({ discover: "https://example.com/mcp" })`
-and `Authorization: "Bearer " + account.fields.access_token`.
-API-key methods use a `secrets` field and the header the server documents,
-for example `headers: { "X-API-Key": account.fields.token }`.
-
-When quick add refuses a server, its reason names what the server answered
-without credentials. A 401 with a Bearer challenge and no OAuth metadata means
-a key sent as `Authorization: "Bearer " + ...`; confirm the header in the
-service's documentation. A 403 web page means a firewall refused PluginEngine's
-check, not that a key is needed. A public server that also offers OAuth is
-added without an account; its `provider.ts` keeps the discovered OAuth.
-The factory runs with the caller's linked accounts, so different accounts can
-expose different catalogs. Do not keep a global authenticated catalog.
+- **Accounts**: for per-member accounts, declare
+  `user: { accounts: { service: provider.many() } }` and wrap with
+  `accountRouter(ctx.user?.accounts.service ?? [], (account) => mcpRouter({ ... }), { signal })`
+  (tools take `{ accountId, input }`; `ctx.user` is `undefined` during
+  background runs). For one shared team account, declare
+  `app: { accounts: { service: provider } }` and pass `ctx.app.accounts.service`
+  directly (tools keep upstream input). Headers are accepted only alongside the
+  `account` they belong to. Never cache an authenticated catalog globally across
+  accounts.
+- **Quick-add diagnostics**: a 401 Bearer challenge without OAuth metadata
+  indicates an API key; a 403 HTML page usually indicates a firewall blocking
+  discovery rather than missing auth.
+- **Transport & results**: supports Streamable HTTP and legacy SSE; every
+  discovery or call opens and closes its own connection (no session state
+  persists across calls). Results keep `content`, `structuredContent`,
+  `isError`, and `_meta` (dropping redundant JSON text blocks that duplicate
+  `structuredContent`), validated against the server's output schema. Remote
+  `isError: true` returns as a result rather than throwing; transport errors
+  reject. Calls are never auto-retried; server-claimed `readOnlyHint: true`
+  still produces non-retryable failure advice unless confirmed in `kinds`.
+- **Interactions & limits**: upstream form elicitation and approval metadata
+  pass through automatically when tool context is preserved (never auto-select a
+  persistence grant on the user's behalf; discovery cannot prompt; input waits
+  pause the host timeout but not the server's). Remote prompts, resources,
+  sampling, and URL-mode elicitation are not exposed.
+- **Caching**: pass `cache: ctx.cache`. Catalogs cache per account scope keyed
+  only by URL (never headers), defaulting to 5 min fresh + 5 min stale.
+  `notifications/tools/list_changed` invalidates the cache, but there is no idle
+  background connection. Set `revalidate: true` only at explicit refresh
+  boundaries; failed refreshes retain the previous catalog.
+- **Multiple servers**: mount each `mcpRouter` under a key in `router({ ... })`
+  so an unreachable server fails in isolation without hiding other servers.
 
 ### Check an MCP account
 
-Give an authenticated MCP provider `mcpHealth` from `apps/mcp` as its `health`
-check. It connects to the server with the account's headers, initializes, and
-reads the first page of tools. Then it does the same without any headers, to
-show that the server needs the credentials. No tool runs. Do not check MCP accounts with the
-vendor's REST or GraphQL API: an MCP OAuth token is often valid only for the MCP
-server it was issued for. Do not import `@modelcontextprotocol/sdk` to write
-your own check.
+Use `mcpHealth` from `apps/mcp` rather than calling the vendor's REST/GraphQL
+API (MCP OAuth tokens often work only on the MCP server) or importing
+`@modelcontextprotocol/sdk` directly:
 
 ```ts
 import { defineProvider, oauth2 } from "apps";
@@ -185,289 +139,166 @@ export const provider = defineProvider({
 });
 ```
 
-Pass the check context `health` receives as the first argument. `mcpHealth`
-reads the account, `signal` and `deadline` from it: both checks share the time
-PluginEngine gives the account check and stop early enough to report a server that
-did not answer in time. Use the same `url` and `headers` in `mcpRouter`. Send
-credentials only in `headers`: the check without them uses the same `url`. Do
-not set `timeoutMs` for a longer wait: it can only shorten that time.
-
-With the account's headers, a refused token reports rejected credentials, an
-`insufficient_scope` challenge a missing permission, and 429 or 5xx an
-unavailable service. The check stops there. A server that cannot be reached, or
-answers in a way PluginEngine cannot use, means the check could not verify the
-account. The account form shows why.
-
-When the server accepts the account, the check passes only if the server
-refuses the same requests without credentials (401 or 403, while initializing or
-listing tools). Some servers answer without credentials, so a wrong key would
-pass as well. The check then could not verify the account, and the form says:
-"This MCP server answers without credentials, so PluginEngine can't check this
-account. A refused key will show up when a tool is called." It also could not
-verify the account if the requests without credentials time out or fail in any
-other way, such as 429 or 5xx; the form names that failure. MCP has no standard
-current-user request, so the check reports no account name. Quick-add OAuth apps
-are generated with this check.
-
-Streamable HTTP and legacy SSE are supported. Every discovery/call owns and
-closes its connection. Session-local workflows do not survive separate tool
-calls. Results retain MCP `content`, `structuredContent`, `isError`, and `_meta`,
-except a text block that only repeats `structuredContent` as JSON, which is dropped;
-remote tool failures are results, while transport failures reject the call.
-A tool's output type describes that whole result, with the server's output schema
-under `structuredContent`, and every result is checked against it. Read typed
-fields from `result.structuredContent` after checking `result.isError`.
-Calls are never automatically retried. Upstream form elicitation automatically
-uses the running tool context; preserve that context when wrapping generated tools.
-Request and response metadata, including approval persistence choices, pass through.
-Show approval terms from request metadata to the user. Return a persistence choice
-only when the user explicitly selects it; accepting once must not add a saved grant.
-Input waits pause the active upstream timeout; the server can impose its own deadline.
-Discovery cannot prompt. Remote prompts/resources, sampling and URL-mode elicitation
-are not exposed.
-
-The helper returns a router. Its title, description and icons come from the
-server's `serverInfo`, and its `instructions` become a skill agents can read. To
-keep several servers in one app, mount each under a key; tools become
-`<key>.<tool>` and a server that cannot be reached is reported without hiding the
-others. Here `accounts` is `ctx.app.accounts` of an app with a plain app
-requirement for each server:
-
-```ts
-const bearer = (account) => ({ Authorization: "Bearer " + account.fields.access_token });
-
-tools: router({
-  linear: await mcpRouter({
-    url: "https://mcp.linear.app/mcp",
-    account: accounts.linear,
-    headers: bearer(accounts.linear),
-    cache,
-    signal,
-  }),
-  sentry: router(
-    await mcpRouter({
-      url: "https://mcp.sentry.dev/mcp",
-      account: accounts.sentry,
-      headers: bearer(accounts.sentry),
-      cache,
-      signal,
-    }),
-    { description: "Errors and releases for the web app" },
-  ),
-}),
-```
+`mcpHealth` shares the check `signal` and `deadline` (`timeoutMs` can only
+shorten it). It connects and lists the first page of tools **with** headers
+(classifying 401/403 token refusal, `insufficient_scope`, and 429/5xx), then
+repeats **without** headers to prove the server rejects unauthenticated calls
+(401/403). If the server answers without credentials, or the unauthenticated
+probe fails/times out, the account is reported as unverified. Send credentials
+only in `headers`, never in `url`.
 
 ## OpenAPI APIs
 
-Call `liveOpenapiRouter` from `apps/openapi` with `ctx.cache`, `ctx.fetch`,
-the signal and an account: each of a `provider.many()` user requirement's
-accounts through `accountRouter`, as for MCP, or a plain app requirement's
-`ctx.app.accounts.service` for one account every caller uses. It returns the router at once, then
-downloads and compiles the definition inside the app when its tools are listed
-or called, caching each revision; no extra dependency is needed. Pass the
-settings the definition cannot be trusted to decide:
+`liveOpenapiRouter` from `apps/openapi` requires no extra peer dependency and
+compiles Swagger 2.0 and OpenAPI 3.0/3.1/3.2 lazily with revision caching (query
+`framework.describe("apps/openapi.OpenapiSourceOptions")` for every option).
+Public definitions up to 40 MB can use `source: { url }` (fetched without
+credentials; see [`Private definitions`](#private-definitions)); public APIs
+omit `accountRouter` and pass `methods: {}`, `oauth: []`.
 
-- `source`: `{ url }` for a public definition (up to 40 MB), or `{ document }`:
-  Swagger 2.0 or OpenAPI 3.0, 3.1 or 3.2. The `url` is fetched without account
-  credentials; see [private definitions](#private-definitions).
-- `allowedOrigin`: the origin that may receive credentials, or a list of a
-  service's own origins, such as its API and upload hosts. Operations on any
-  other origin are left out. `baseUrl` overrides the definition's server.
-- `securitySchemes`: usually `components.securitySchemes` from the definition.
-  A security alternative naming a scheme not listed here is ignored, so list
-  only the schemes `methods` or `oauth` fill.
-- `methods`: which account fields fill each scheme for each `secrets` method,
-  e.g. `{ apiKey: [{ scheme: "bearerAuth", field: "token", part: "value", prefix: "" }] }`.
-  Basic auth binds `username` and `password` parts.
-  An `oauth2` method can fill a scheme here too, through its `access_token`
-  field. Use this when the definition declares only an http bearer scheme:
-  `{ oauth: [{ scheme: "bearerAuth", field: "access_token", part: "value", prefix: "" }] }`.
-  List such a method in `methods` only, not in `oauth`.
-- `oauth`: names of `oauth2` provider methods, each named like the OpenAPI
-  `oauth2` scheme it fills. This fills only `oauth2` and OpenID Connect schemes.
-  Declare those methods as in [accounts.md](accounts.md#oauth-sign-in),
-  preferring `discover`.
-- Optional `fallbackSecurity` when the definition declares no security, and
-  `patches` for mistakes in a definition you do not control. Each patch is
-  `{ op: "add" | "remove" | "replace", path, value }`, with `path` a JSON
-  Pointer through objects only: every segment before the last must name an
-  existing object, so a pointer cannot index into an array. Replace the whole
-  array at its key instead. `add` creates or overwrites a key; `remove` and
-  `replace` need it to exist.
-- Optional `pathPrefix`, such as `/projects/{project}`, when the definition's
-  paths omit leading segments. It goes between the server and every path; each
-  `{name}` becomes a required path parameter of every tool.
-- Optional `kinds`, keyed by operationId, when an operation's HTTP method
-  misclassifies it as a query or mutation.
+Non-obvious behaviors and traps:
 
-Tools are grouped by the operation's first tag, or its first path segment:
-operationId `listProjects` tagged `projects` becomes
-`projects.listProjects`, and `accounts_connect` tagged `accounts`
-becomes `accounts.connect`. Both parts are camelCased from their words: tag
-`Team Members` with operationId `list_team_members` becomes
-`teamMembers.listTeamMembers`, and `GetUserByID` becomes `getUserById`.
-Without an operationId the name comes from the method and path. A fixed query
-or fragment in a declared path, as in `/search?type=items`, is not part of the
-name; the query is sent before the operation's parameters and the fragment is
-not sent. Names that
-collide, whether or not they come from operationIds, are told apart in this
-order: first the path's version segment, as in `users.v2.listUsers`; then the
-path segments that differ, so `GET /builds` and `GET /builds/{build_num}` become
-`builds.getBuilds` and `builds.getBuildsByBuildNum`; then the whole path; then
-the HTTP method; then a stable hash. Each step applies only to names that still
-collide. `kinds` still uses the original operationId. Discover the exact names
-with search, or before an account connects as below.
-
-Operations the helper cannot represent, and operations whose security needs
-another method, are left out rather than failing the app. One whose every
-security alternative names an undeclared scheme is left out with
-`auth_method`. Reading or calling a
-left-out operation's tool fails with why, such as the JSON Pointer of an
-invalid schema. When none can be imported, the router's error lists the
-operations left out and why, and the origins the operations use when none
-matches `allowedOrigin`. Both end by offering a
-[custom tool](#custom-tools-beside-generated-ones). Public APIs need no
-account: call `liveOpenapiRouter` without `accountRouter` and with
-`methods: {}` and `oauth: []`. `openapiRouter` is the lower-level helper for
-normalized metadata. Use `contentType` to choose an alternate declared request
-media type. Binary request bodies and multipart binary fields take base64
-strings. Binary responses return `{ base64, contentType }`; text and JSON
-sequences (NDJSON, JSON Lines, `json-seq`) return text. An operation that can
-answer with an event stream or another type asks for the other type; one that
-answers only with an event stream is not a tool. Success responses have
-a 16 MiB / 30-second read bound. Live SSE
-requires an authored subscription.
-
-A call resolves to the response body itself, never `{ status, body }`: parsed
-JSON, text, the binary object above, or `null` for 204 and `HEAD`. A failure
-status rejects the call instead. The output type comes from the definition's
-success responses. When one declares no content, or JSON content without a
-schema, the signature says `Promise<unknown>`. Results are not checked against
-the declared schema, so check the fields you use.
-
-OpenAPI apps return documented errors with an exact HTTP status, a required
-literal `_tag`, and either a declared string `message` or a schema description.
-Local component references and plain `anyOf` alternatives are supported. A matching JSON failure returns its
-code, status, and message in MCP's `execution.error.response`. The message comes
-from the validated response field, or static documentation when the declaration
-has no message field. Messages are limited to 4,096 characters. A body `recovery`
-object with non-empty `action` and `instructions` strings is also returned as
-`response.recovery`, and `error.message` ends with `Recovery: <action>`. A missing
-or malformed `recovery` is ignored. Other payload fields, headers, and stacks are
-not forwarded.
-Authentication and rate limits keep their existing provider-error handling.
-Unknown, malformed, oversized, or stalled error bodies use the generic failure. It
-names the operation's method and templated path, such as `GET /items/{item}`, and
-the response's status, media type, and declared length, but never its body.
-
-Inside an `execute` program's `catch`, CodeMode exposes only `error.message`.
-For these declared API errors it contains JSON with `code`, `status`,
-`message`, and an optional `recovery`; parse it with `JSON.parse`. Other failures are ordinary diagnostic
-strings, so guard that parse. A failed mutation may already have made changes;
-inspect its state before retrying.
-
-### Tool names before an account connects
-
-An account's tools are listed only once it connects. `openapiToolNames` from
-`apps/openapi` reads the definition with the router's options, minus `cache`,
-`account` and `parameterDefaults`, and resolves to `{ tools, skipped }`. Each
-tool has its `name` as `withApprovals` receives it, `method`, `path` (with any
-`pathPrefix`), `kind`, and which `methods` and `oauth` entries expose it
-(`public` when it needs no credentials). `skipped` lists only the operations the
-compiler left out, and why. An operation that no `methods` or `oauth` entry can
-authorize is missing from `tools` and not listed in `skipped`. To check the
-names an approval policy uses before deploying, keep the options and the policy
-in their own module:
-
-```ts
-// openapi.ts; index.ts imports it as "./openapi.js"
-import type { OpenapiToolNamesOptions } from "apps/openapi";
-import { always } from "apps/operations/approval";
-
-export const options = {
-  source: { url: "https://api.example.com/openapi.json" },
-  allowedOrigin: "https://api.example.com",
-  securitySchemes: {},
-  methods: {},
-  oauth: [],
-} satisfies OpenapiToolNamesOptions;
-export const approvals = new Map([["projects.deleteProject", always()]]);
-```
-
-In `index.ts`, wrap the router with
-`withApprovals(liveOpenapiRouter({ ...options, cache, fetch, signal, account }), (_, name) => approvals.get(name))`.
-After installing the app's packages as in [deploy.md](deploy.md), run this in
-the app directory with Bun. Plain `node` cannot run it once `openapi.ts`
-imports a sibling module as `./patches.js`: Node strips types but does not map
-`.js` imports to `.ts` files. On Node, use `npx tsx --input-type=module -e`
-in place of `bun -e`.
-
-```sh
-bun -e '
-import { openapiToolNames } from "apps/openapi";
-import { approvals, options } from "./openapi.ts";
-const names = new Set((await openapiToolNames(options)).tools.map((tool) => tool.name));
-const unknown = [...approvals.keys()].filter((name) => !names.has(name));
-if (unknown.length) throw new Error(`No tools named ${unknown.join(", ")}`);
-console.log([...names].join("\n"));'
-```
+- **`methods` vs. `oauth`**: `oauth` fills **only** OpenAPI `oauth2` and OpenID
+  Connect schemes. When a definition declares an HTTP `bearer` scheme for an
+  OAuth provider, bind `access_token` in `methods` instead (e.g.
+  `{ oauth: [{ scheme: "bearerAuth", field: "access_token", part: "value", prefix: "" }] }`)
+  and omit that method from `oauth`.
+- **`patches` JSON Pointers**: traverse **objects only**—cannot index into
+  arrays (replace the whole array at its key). `add` creates or overwrites;
+  `remove` and `replace` require the key to exist.
+- **Tool naming & collisions**: grouped by first tag (else first path segment),
+  both camelCased (`Team Members` + `list_team_members` →
+  `teamMembers.listTeamMembers`; fixed path queries/fragments excluded from the
+  name). Collisions disambiguate in order: path version segment → differing path
+  segments → full path → HTTP method → stable hash. `kinds` is keyed by the
+  original `operationId`. To inspect `{ tools, skipped }` from a definition
+  without a connected account, see `openapiToolNames` in `framework.describe`.
+- **Skipped operations**: unsupported operations or operations whose security
+  alternatives match no declared scheme (`auth_method`) are omitted rather than
+  failing the app. Calling a skipped tool reports the reason; if all operations
+  are skipped, the router error lists reasons and mismatched origins.
+- **Media, binary, and limits**: binary request bodies and multipart binary
+  fields take base64 strings; binary responses return `{ base64, contentType }`.
+  NDJSON/JSON Lines/`json-seq` return text. Operations returning only SSE are
+  omitted. Success responses have a **16 MiB / 30 s** read limit and resolve to
+  the body directly (`null` for 204/`HEAD`), never `{ status, body }`. Responses
+  are **not** runtime-validated against the declared output schema.
+- **Declared errors**: error responses with an exact status, required literal
+  `_tag`, and string `message` or schema description (≤4,096 chars, plus
+  optional `recovery: { action, instructions }`) surface structured JSON in
+  `execution.error.response` and in `execute`'s caught `error.message` (other
+  failures are plain diagnostic strings without upstream bodies).
 
 ### Custom tools beside generated ones
 
-Generated tools are a starting point, not a limit. When an operation is left
-out, a generated tool is modelled or gated wrongly, or the definition itself is
-wrong (such as `security: []` on calls that need a key), write a query or
-mutation for it in the same app ([tools.md](tools.md)). Return it from its own
-`accountRouter` callback, so it calls the API with the account the generated
-tools use (`accounts` is `ctx.user?.accounts.service ?? []` here):
+When an operation is omitted, mis-modeled, or has broken security metadata,
+write a custom query/mutation alongside the generated router using the same
+account (hide a replaced generated tool with `patches`):
 
 ```ts
-tools: router({
-  api: await accountRouter(
-    accounts,
-    (account) => liveOpenapiRouter({ ...options, cache, fetch, signal, account }),
-    { signal },
-  ),
-  custom: await accountRouter(
-    accounts,
-    (account) =>
-      router({
-        uploadFile: mutation(
-          { description: "Upload a file", input: object({ name: string(), base64: string() }) },
-          async ({ fetch }, input) =>
-            decodeJson(
-              await fetch("https://api.example.com/v1/files", {
-                method: "POST",
-                headers: { Authorization: `Bearer ${account.fields.token}` },
-                body: JSON.stringify(input),
-              }),
-              object({ id: string() }),
+import {
+  accountRouter,
+  decodeJson,
+  defineApp,
+  defineProvider,
+  mutation,
+  object,
+  router,
+  secrets,
+  string,
+} from "apps";
+import { liveOpenapiRouter, type OpenapiToolNamesOptions } from "apps/openapi";
+
+const service = defineProvider({
+  name: "Example",
+  hosts: ["api.example.com"],
+  auth: { apiKey: secrets({ label: "API key", fields: object({ token: string() }) }) },
+});
+const options = {
+  source: { url: "https://api.example.com/openapi.json" },
+  allowedOrigin: "https://api.example.com",
+  securitySchemes: { bearerAuth: { type: "http", scheme: "bearer" } },
+  methods: { apiKey: [{ scheme: "bearerAuth", field: "token", part: "value", prefix: "" }] },
+  oauth: [],
+} satisfies OpenapiToolNamesOptions;
+
+export default defineApp({ user: { accounts: { service: service.many() } } }, async (ctx) => {
+  const accounts = ctx.user?.accounts.service ?? [];
+  return {
+    tools: router({
+      api: await accountRouter(
+        accounts,
+        (account) =>
+          liveOpenapiRouter({
+            ...options,
+            cache: ctx.cache,
+            fetch: ctx.fetch,
+            signal: ctx.signal,
+            account,
+          }),
+        { signal: ctx.signal },
+      ),
+      custom: await accountRouter(
+        accounts,
+        (account) =>
+          router({
+            uploadFile: mutation(
+              { description: "Upload a file", input: object({ name: string(), base64: string() }) },
+              async ({ fetch }, input) =>
+                decodeJson(
+                  await fetch("https://api.example.com/v1/files", {
+                    method: "POST",
+                    headers: { Authorization: `Bearer ${account.fields.token}` },
+                    body: JSON.stringify(input),
+                  }),
+                  object({ id: string() }),
+                ),
             ),
-        ),
-      }),
-    { signal },
-  ),
-}),
+          }),
+        { signal: ctx.signal },
+      ),
+    }),
+  };
+});
 ```
 
-Give it its own `approval`. To hide the generated tool it replaces, remove that
-operation with `patches`. The same works beside `mcpRouter` and
-`graphqlRouter`, but an MCP OAuth token often works only for its MCP server:
-call the service's REST API through a provider of its own.
-
-The key renames every generated tool: `projects.listProjects` becomes
-`api.projects.listProjects`. Update skills and callers that use the old names.
+Mounting under `api` prefixes generated names (`api.projects.listProjects`).
+This pattern also works beside `mcpRouter` and `graphqlRouter`, though an MCP
+OAuth token often requires a separate REST provider.
 
 ### Private definitions
 
-When the definition itself needs the account's credentials, load it in a cache
-scoped to the account and pass it as `source: { document }`. `record(json())`
-from `apps` accepts any JSON object:
+When fetching the OpenAPI document requires account credentials, load it via
+`cache.forAccount(account)` (2 MB max per cache entry; reconnecting starts an
+empty scope) with `record(json())` and pass `source: { document }`:
 
 ```ts
-async (account) => {
+import {
+  decodeJson,
+  defineProvider,
+  json,
+  object,
+  record,
+  secrets,
+  string,
+  type AccountOf,
+  type AppCache,
+} from "apps";
+import { liveOpenapiRouter, type OpenapiToolNamesOptions } from "apps/openapi";
+
+const service = defineProvider({
+  name: "Example",
+  hosts: ["api.example.com"],
+  auth: { apiKey: secrets({ label: "API key", fields: object({ token: string() }) }) },
+});
+
+export async function loadPrivateRouter(
+  options: OpenapiToolNamesOptions,
+  ctx: { cache: AppCache; fetch: typeof fetch; signal: AbortSignal },
+  account: AccountOf<typeof service>,
+) {
   const url = "https://api.example.com/openapi.json";
-  const document = await cache.forAccount(account).get({
+  const document = await ctx.cache.forAccount(account).get({
     key: ["openapi-definition", url],
     schema: record(json()),
     freshFor: "1 hour",
@@ -477,120 +308,47 @@ async (account) => {
         record(json()),
       ),
   });
-  return liveOpenapiRouter({ ...options, source: { document }, cache, fetch, signal, account });
-};
+  return liveOpenapiRouter({ ...options, source: { document }, ...ctx, account });
+}
 ```
-
-A cache entry holds up to 2 MB. Reconnecting the account starts an empty scope.
 
 ### Session cookies
 
-For a service that exchanges a username and password for a session cookie,
-declare both as `secrets` fields with the service's `hosts`. Sign in from a
-cache loader, then pass `liveOpenapiRouter` a `fetch` that adds the cookie.
-Clear the definition's security so operations need no declared scheme:
-
-```ts
-async (account) => {
-  const sessions = cache.forAccount(account);
-  const session = () =>
-    sessions.get({
-      key: ["session"],
-      schema: string(),
-      freshFor: "20 minutes", // shorter than the service's session lifetime
-      load: async ({ fetch, signal }) => {
-        const response = await fetch("https://app.example.com/api/login", {
-          method: "POST",
-          signal,
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            username: account.fields.username,
-            password: account.fields.password,
-          }),
-        });
-        if (!response.ok) throw new Error(`Sign-in failed with status ${response.status}.`);
-        const cookies = response.headers.getSetCookie().map((cookie) => cookie.split(";")[0]);
-        if (cookies.length === 0) throw new Error("Sign-in returned no session cookie.");
-        return cookies.join("; ");
-      },
-    });
-  return liveOpenapiRouter({
-    source: { url: "https://app.example.com/openapi.json" },
-    allowedOrigin: "https://app.example.com",
-    securitySchemes: {},
-    methods: {},
-    oauth: [],
-    patches: [{ op: "add", path: "/security", value: [] }],
-    cache,
-    signal,
-    account,
-    fetch: async (input, init) => {
-      const headers = new Headers(init?.headers);
-      headers.set("cookie", await session());
-      const response = await fetch(input, { ...init, headers });
-      // An expired session signs in again on the next call.
-      if (response.status === 401) await sessions.invalidate(["session"]);
-      return response;
-    },
-  });
-};
-```
-
-The patch replaces only the document's top-level `security`; patch any
-operation that declares its own. Give the provider a `health` check that signs
-in the same way, so the account form reports refused credentials.
+For username/password login returning session cookies, declare both as `secrets`
+with `hosts`, cache the cookie string per account with a TTL shorter than the
+session lifetime, patch top-level `/security` (and any per-operation security)
+to `[]`, and pass a custom `fetch` that attaches `cookie` and invalidates the
+cache on 401. Use the same login flow in the provider's `health` check.
 
 ## GraphQL APIs
 
-Use `graphqlRouter` from `apps/graphql` with the endpoint, an account and its
-headers, and optional cancellation signal. Declare `graphql` (currently
-`16.11.0`) in the app's dependencies. Authenticated apps use a `provider.many()`
-user requirement and `accountRouter` as above, or a plain app requirement for
-one account every caller uses; public endpoints need no account.
-
-Helpers are separate subpath imports. Importing `apps` alone does not load
-MCP or GraphQL. Optional dependencies must appear in the app's manifest and
-resolve from its own installation. A missing peer fails the deploy with
-the package to add. A declared `apps` version owns its framework dependencies;
-otherwise the host supplies them.
-
-Pass `cache: ctx.cache` to `mcpRouter`. With an account, the helper keeps the
-catalog in that account's cache scope, so a token renewal keeps it and a
-reconnected account starts fresh. The helper returns a dynamic router; it lists
-metadata without compiling every tool, and resolves one executable for each
-call. Cached identity is the server URL within that scope; headers and
-credentials never enter it. Defaults are five minutes fresh plus five minutes
-stale.
-
-Set `revalidate: true` on a specific `mcpRouter` call to await a new catalog
-at a logical connection or explicit refresh boundary. Do not set it on every
-app evaluation unless every request must reload discovery. Each HTTP transport
-session is short-lived; opening that transport does not force a catalog refresh.
-A received `notifications/tools/list_changed` invalidates the retained manifest.
-There is no idle background connection, so TTL or explicit refresh covers changes
-made while disconnected. A failed explicit refresh retains the previous catalog.
-Only metadata is cached; credentials and executable handlers remain invocation-owned.
-
-GraphQL apps use the same cache policy through `graphqlRouter`:
+Use `graphqlRouter` from `apps/graphql` and add `graphql` (`16.11.0`) to
+`package.json` `dependencies`.
 
 ```ts
-await graphqlRouter({
-  url,
-  account,
-  headers: { Authorization: "Bearer " + account.fields.token },
-  cache: ctx.cache,
-  signal: ctx.signal,
+import { defineApp, defineProvider, object, secrets, string } from "apps";
+import { graphqlRouter } from "apps/graphql";
+
+const api = defineProvider({
+  name: "Acme GraphQL",
+  hosts: ["api.example.com"],
+  auth: { token: secrets({ label: "Token", fields: object({ token: string() }) }) },
 });
+
+export default defineApp({ app: { accounts: { api } } }, async ({ app, cache, signal }) => ({
+  tools: await graphqlRouter({
+    url: "https://api.example.com/graphql",
+    account: app.accounts.api,
+    headers: { Authorization: `Bearer ${app.accounts.api.fields.token}` },
+    cache,
+    signal,
+  }),
+}));
 ```
 
-The helper returns a dynamic router. One introspection request creates a
-revision of per-tool definitions. Listing reads those definitions; execution
-loads and compiles only the selected query or mutation, without reading the
-full introspection schema. The current account supplies execution credentials.
-Public endpoints take no account or headers. Omitting the cache keeps discovery
-local to the current evaluation. Keys are the URL within the account's scope.
-
-`freshFor`, `staleFor`, and `revalidate: true` have the same meanings as MCP.
-GraphQL has no standard schema-change notification, so TTL or an explicit
-refresh discovers changed fields and input types. Failed refreshes retain the
-previous revision. Cached introspection never caches query or mutation results.
+`graphqlRouter` returns a lazy dynamic router: one introspection request builds
+per-tool definitions, and calls compile only the selected operation. Caching
+follows the same per-account URL-keyed policy as `mcpRouter` (`freshFor`,
+`staleFor`, `revalidate: true`, failed refresh retains previous revision),
+except GraphQL has no schema-change notification and relies on TTL or explicit
+refresh. Cached introspection never caches query or mutation results.

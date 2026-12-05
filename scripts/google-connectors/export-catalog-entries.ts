@@ -175,14 +175,31 @@ export async function exportCatalogEntries({
   return { directory: destination, entries: additions.map(({ entry }) => entry) };
 }
 
+const usage = `Usage:
+  pnpm exec tsx scripts/google-connectors/export-catalog-entries.ts \\
+    --track <2a|2b|3|all> --out <new dir outside repo> [--base-index <index.json>]
+
+Options:
+  --track <2a|2b|3|all>  Google connector track to stage
+  --out <dir>            New output directory outside the repository
+  --base-index <file>    Existing catalog index.json to append to (fails on duplicate ID)
+  -h, --help             Show this help
+
+Upload staged source files before replacing the published index.json.`;
+
 if (import.meta.main) {
   const { values } = parseArgs({
     options: {
       out: { type: "string" },
       track: { type: "string" },
       "base-index": { type: "string" },
+      help: { type: "boolean", short: "h", default: false },
     },
   });
+  if (values.help) {
+    console.log(usage);
+    process.exit(0);
+  }
   const { out, track } = values;
   if (!out || (track !== "2a" && track !== "2b" && track !== "3" && track !== "all"))
     throw new Error(

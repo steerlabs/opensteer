@@ -139,6 +139,7 @@ export const TranscriptDeferredWorkSchema = z.object({
 });
 export type TranscriptDeferredWork = z.infer<typeof TranscriptDeferredWorkSchema>;
 
+/** Connected-agent operations live in task/connection activity, never as transcript items. */
 export const TranscriptItemSchema = z.discriminatedUnion("kind", [
   z.object({
     ...card,

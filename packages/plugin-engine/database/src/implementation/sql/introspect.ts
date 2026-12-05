@@ -2,7 +2,7 @@
  * Database introspection: read the live database into a PluginDatabase schema so the
  * migrator can diff against reality (`mode: "from-database"`).
  *
- * CONTRACT (implemented by the introspect worker; see docs/DESIGN.md).
+ * CONTRACT (implemented by the introspect worker).
  */
 import { Effect, type Schema } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";

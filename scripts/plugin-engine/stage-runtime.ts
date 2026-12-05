@@ -82,8 +82,26 @@ export async function stagePluginEngineRuntime(
   return files;
 }
 
+const usage = `Usage: pnpm exec tsx scripts/plugin-engine/stage-runtime.ts <target-node-modules-dir>
+
+Stages the selected external plugin-engine runtime files (workerd + native binary,
+typescript-5, ws, @alchemy.run/cloudflare-runtime worker assets) into <target-node-modules-dir>
+for the current OS/architecture and prints file count and unpacked byte total (excludes
+Host/engine bundles and bridge). Windows arm64 is unsupported; Windows x64 also requires
+the reviewed PostgreSQL VC runtime DLLs.
+`;
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const modules = resolve(process.argv[2]!);
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    process.stdout.write(usage);
+    process.exit(0);
+  }
+  const targetArgument = process.argv[2];
+  if (!targetArgument) {
+    process.stderr.write(usage);
+    process.exit(2);
+  }
+  const modules = resolve(targetArgument);
   const files = await stagePluginEngineRuntime(modules, process.platform, process.arch);
   // Deployment builds use this inventory to verify that native selection was not pruned.
   const bytes = await Promise.all(

@@ -11,7 +11,7 @@ import com.opensteer.phoneconnection.MediaUplink
 import com.opensteer.phoneconnection.MediaUplinkListener
 
 /**
- * This phone's media producers (docs/browser-streaming.md): one `MediaProducer` per Host stream,
+ * This phone's media producers (`packages/media`): one `MediaProducer` per Host stream,
  * each picturing one live tab over the media uplink. All of it runs on the main thread, where
  * the WebViews are drawn; nothing is taken while the uplink is down.
  */

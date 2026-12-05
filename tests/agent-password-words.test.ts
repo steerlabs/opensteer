@@ -5,7 +5,7 @@ import { cardUseConsent } from "../packages/client/src/host/cards.js";
 import { passwordSignInPrivacy } from "../packages/client/src/host/passwords.js";
 
 /*
- * AGENTS.md rule 8: never write that an agent cannot see a password or card. Opensteer fills
+ * Never write that an agent cannot see a password or card. Opensteer fills
  * it into the page and does not return it; an agent working in that page can read it. This
  * reads every client, the agents' own tool descriptions and the marketing pages for the
  * claim in the words it has taken before.
@@ -23,7 +23,6 @@ const places = [
   // The documents say what the product does, and are read as such.
   "docs",
 ];
-// AGENTS.md is left out: its rule 8 quotes the very claim, to forbid it.
 const documents = ["README.md"];
 /** A filled secret, as the claim names it. */
 const secret = String.raw`(?:passwords?|logins?|cards?|card numbers?|cvcs?|credentials?|codes?)`;

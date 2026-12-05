@@ -15,7 +15,7 @@ import {
   disposeMessageOutbox,
 } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
-import { createId } from "@opensteer/core";
+import { clientLoginId, createId } from "@opensteer/core";
 
 import {
   composerDraftKey,
@@ -147,7 +147,10 @@ it("allows a replay after lease expiry, while a delayed original still fences ta
   vi.stubGlobal("window", new EventTarget());
   const first = controlledClientSession();
   const second = controlledClientSession();
-  const scope = { ...first.connection.getSnapshot().scope!, loginId: "outstanding-send" };
+  const scope = {
+    ...first.connection.getSnapshot().scope!,
+    loginId: clientLoginId("outstanding-send"),
+  };
   for (const session of [first, second]) session.change({ scope, phase: "recovering" });
   const firstReply = Promise.withResolvers<{ messageId: string }>();
   const secondReply = Promise.withResolvers<{ messageId: string }>();
@@ -222,7 +225,10 @@ it("keeps a shared take-back fenced when one window cannot restore its copy", as
   vi.stubGlobal("window", new EventTarget());
   const first = controlledClientSession();
   const second = controlledClientSession();
-  const scope = { ...first.connection.getSnapshot().scope!, loginId: "simultaneous-edit" };
+  const scope = {
+    ...first.connection.getSnapshot().scope!,
+    loginId: clientLoginId("simultaneous-edit"),
+  };
   for (const session of [first, second]) session.change({ scope, phase: "recovering" });
   const occupied = Promise.withResolvers<"occupied">();
   const restored = Promise.withResolvers<"restored">();
@@ -271,7 +277,10 @@ it("allocates distinct send order inside IndexedDB for two writers with the same
   vi.stubGlobal("indexedDB", new IDBFactory());
   vi.stubGlobal("window", new EventTarget());
   const session = controlledClientSession();
-  const scope = { ...session.connection.getSnapshot().scope!, loginId: "simultaneous-enqueue" };
+  const scope = {
+    ...session.connection.getSnapshot().scope!,
+    loginId: clientLoginId("simultaneous-enqueue"),
+  };
   const one = createMessageOutboxStorage(browserMessageRecords());
   const two = createMessageOutboxStorage(browserMessageRecords());
   const threadId = createId("thread");
@@ -310,7 +319,9 @@ it.each(["foreground", "recovery"] as const)(
       },
     });
     const session = controlledClientSession();
-    session.change({ scope: { ...session.connection.getSnapshot().scope!, loginId: wake } });
+    session.change({
+      scope: { ...session.connection.getSnapshot().scope!, loginId: clientLoginId(wake) },
+    });
     const dispatch = vi.fn(async () => ({ messageId: "delivered" }));
     const reader = createMessageOutbox({
       session,
@@ -447,7 +458,7 @@ describe("Edit's hand-back to the composer draft", () => {
       authorityKey: "host",
       deploymentId: "deployment",
       viewerId: "viewer",
-      loginId: "login",
+      loginId: clientLoginId("login"),
     };
     const threadId = createId("thread");
     const key = composerDraftKey(

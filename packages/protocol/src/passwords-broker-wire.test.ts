@@ -35,6 +35,10 @@ const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as {
 };
 const methods = PasswordsBrokerMethodSchema.options;
 
+const regenerateHint =
+  "For an intentional broker contract change, regenerate passwords-wire.json (keeping legacy entries readable) with: " +
+  "OPENSTEER_WRITE_WIRE_FIXTURE=1 swift test --package-path apps/desktop/native/passwords --filter WireFixtureTests";
+
 describe("Passwords broker wire fixture", () => {
   it("refuses login and card shapes on each other's methods", () => {
     expect(fixture.rejected.length).toBeGreaterThan(0);
@@ -95,19 +99,25 @@ describe("Passwords broker wire fixture", () => {
   });
 
   it("covers every method in both directions", () => {
-    expect(Object.keys(fixture.requests).sort()).toEqual([...methods].sort());
-    expect(Object.keys(fixture.results).sort()).toEqual([...methods].sort());
+    expect(Object.keys(fixture.requests).sort(), regenerateHint).toEqual([...methods].sort());
+    expect(Object.keys(fixture.results).sort(), regenerateHint).toEqual([...methods].sort());
   });
 
   it.each(methods)("%s requests and results match their schemas", (method) => {
     for (const params of fixture.requests[method] ?? []) {
-      expect(passwordsBrokerRequests[method].safeParse(params).error?.issues ?? []).toEqual([]);
+      expect(
+        passwordsBrokerRequests[method].safeParse(params).error?.issues ?? [],
+        `${method} request (${regenerateHint})`,
+      ).toEqual([]);
     }
     for (const result of fixture.results[method] ?? []) {
-      expect(passwordsBrokerResults[method].safeParse(result).error?.issues ?? []).toEqual([]);
+      expect(
+        passwordsBrokerResults[method].safeParse(result).error?.issues ?? [],
+        `${method} result (${regenerateHint})`,
+      ).toEqual([]);
     }
-    expect(fixture.requests[method]?.length ?? 0).toBeGreaterThan(0);
-    expect(fixture.results[method]?.length ?? 0).toBeGreaterThan(0);
+    expect(fixture.requests[method]?.length ?? 0, regenerateHint).toBeGreaterThan(0);
+    expect(fixture.results[method]?.length ?? 0, regenerateHint).toBeGreaterThan(0);
   });
 
   it("answers each hello with the protocol version it asked for", () => {

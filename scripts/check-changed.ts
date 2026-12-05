@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { lstatSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -34,16 +34,56 @@ export function changedPlan(base: string) {
     root,
     parseDiff(git("ls-files", "--cached", "--others", "--exclude-standard", "-z")),
   );
-  return localPlan(files, readGraph(root), present, readGraph(root, ancestor));
+  const repo = {
+    tracked: present,
+    read: (file: string) => {
+      try {
+        return readFileSync(resolve(root, file), "utf8");
+      } catch {
+        return undefined;
+      }
+    },
+    readBase: (file: string) => {
+      try {
+        return git("show", `${ancestor}:${file}`);
+      } catch {
+        return undefined;
+      }
+    },
+  };
+  return localPlan(
+    files,
+    readGraph(root),
+    present,
+    readGraph(root, ancestor),
+    process.platform,
+    repo,
+  );
 }
+const usage = `Usage: pnpm check:changed [--base REF] [--dry-run] [--integration-runner PATH] [--help]
+
+Selects and runs the checks affected by changes since merge-base(HEAD, --base).
+
+Options:
+  --base REF                   Base git ref (default: origin/main)
+  --dry-run                    Print the selection plan without running commands
+  --integration-runner PATH    Custom executable for selected integration shards
+  -h, --help                   Show this help
+`;
+
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const { values } = parseArgs({
     options: {
       base: { type: "string", default: "origin/main" },
       "dry-run": { type: "boolean" },
       "integration-runner": { type: "string" },
+      help: { type: "boolean", short: "h" },
     },
   });
+  if (values.help) {
+    process.stdout.write(usage);
+    process.exit(0);
+  }
   const plan = changedPlan(values.base!);
   console.log(JSON.stringify(plan, null, 2));
   if (plan.full)

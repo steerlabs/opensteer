@@ -22,7 +22,7 @@
         ]
       }
     ],
-    "typescript/no-floating-promises": "warn",
+    "typescript/no-floating-promises": "error",
     "typescript/no-misused-promises": "error",
     "opensteer/no-real-time-wait-in-tests": "error",
     "opensteer/no-polling-loop-in-tests": "error",
@@ -58,6 +58,12 @@
       "files": ["deploy/container/opensteer-entrypoint.mjs"],
       "rules": {
         "no-restricted-imports": "off"
+      }
+    },
+    {
+      "files": ["**/*.test.mjs", "apps/desktop/native/passkeys/check-addon.cjs"],
+      "rules": {
+        "typescript/no-floating-promises": "off"
       }
     }
   ],

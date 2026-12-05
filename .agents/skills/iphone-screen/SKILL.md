@@ -1,103 +1,61 @@
 ---
 name: iphone-screen
-description: Use when building or testing the desktop iPhone bridge (`apps/desktop/iphone-bridge`) or the Mac Runner's iPhone screen driver, changing its patched go-ios copy, or qualifying a Mac-driven iPhone on real hardware over USB and the same Wi‑Fi.
+description: Physical iPhone hardware qualification (USB and Wi-Fi on iOS 27) and `third_party/go-ios` provenance for Mac-driven iPhone screen control (`apps/desktop/iphone-bridge`).
 ---
 
 # iPhone screen
 
-Procedures for a Mac driving an iPhone's screen.
+Build and synthetic test commands live in `pnpm --filter @opensteer/desktop build:iphone-bridge --help`.
+Bridge diagnostics are written to `logs/iphone-bridge.log` in desktop's data directory.
 
-## Safety rules
+## Patched `go-ios` provenance
 
-- Phones have one owner: never take another task's iPhone, Mac or VM slot.
-- Stop every desktop, Host and bridge you start by captured PID, even after a failure; never kill
-  by name.
-- Never drive the host screen: GUI and Electron checks run only in the VM (`pnpm test:vm`).
-- Never read or operate signing keys, Apple accounts or release credentials.
-- Never touch the live install. Phone reservations live in each build's own data directory
-  ([bridge-paths.ts](../../../apps/desktop/src/iphone/bridge-paths.ts)), so a source build stays
-  out of an installed app's folder; don't point `OPENSTEER_DESKTOP_DATA_DIR` at it.
-- Never type or record a passcode; the person unlocks the phone.
-- Keep UDIDs, pair records, phone content and typed text out of logs, fixtures and evidence.
-- Skipped, blocked or unrun checks are unverified, never passed. A build or a passing synthetic
-  suite proves nothing about a phone.
+`apps/desktop/iphone-bridge/third_party/go-ios` is a patched subset of MIT `go-ios`. Record every
+change and reason in `apps/desktop/iphone-bridge/third_party/go-ios/PROVENANCE.md` and keep the
+upstream licenses beside it. Never copy `pymobiledevice3` or any GPL source or tests, including
+upstream `go-ios` files derived from GPL code (`tests/third-party-notices.test.ts` checks `go.mod`
+notices, license files, and GPL headers).
 
-## Build and test
+## Privacy and build isolation
 
-Every test here is synthetic and never discovers a phone. The bridge writes scrubbed
-diagnostics to stderr, which desktop keeps in `logs/iphone-bridge.log` in its data directory;
-read it first when a phone step fails.
+- Phone reservations live per build data directory (`apps/desktop/src/iphone/bridge-paths.ts`);
+  keep `OPENSTEER_DESKTOP_DATA_DIR` away from the installed app's directory.
+- Never type or record a passcode; the person unlocks the phone. Keep UDIDs, pair records, phone
+  content, and typed text out of logs, fixtures, and evidence.
 
-```sh
-go -C apps/desktop/iphone-bridge test ./...
-go -C apps/desktop/iphone-bridge/third_party/go-ios test ./...
-pnpm --filter @opensteer/runner build:native-fs:test
-pnpm exec vitest run apps/desktop/iphone-bridge/ipc.test.ts apps/desktop/src/iphone apps/runner/src/computer-apps/iphone-screen-driver.test.ts
-```
+## Physical hardware qualification
 
-A development desktop runs the unsigned bridge from `apps/desktop/generated-native`
-(`darwin-amd64` on Intel):
+Synthetic tests never discover a phone; hardware capabilities require dedicated iPhones on iOS 27
+with Developer Mode enabled, test accounts/disposable content, and a Mac with Xcode's developer
+image installed. Record phone model, iOS build, Mac arch/macOS build, bridge revision, Xcode build,
+transport, and probe results (no identifiers).
 
-```sh
-pnpm --filter @opensteer/desktop build:iphone-bridge
-```
+1. **Setup**: missing Xcode offers App Store; Xcode without iPhone support offers Open Xcode;
+   installing support while setup stays open continues without restarting Opensteer; single-phone
+   auto-select vs multi-phone chooser; Trust deny then accept; locked phone; Developer Mode toggle
+   and restart; Fix setup without detaching; cancel during preparation; Host/Runner loss recovery;
+   cold chooser; unsupported phone reason/fix; Xcode image update during blocked preparation.
+   Nothing prompts for a developer team or passcode.
+2. **USB control**: observe, tap, long press, swipe, drag, scroll, Home/advertised buttons, and
+   installed apps/launch across two iPhone models and both Mac architectures where available; count
+   accepted-but-unapplied inputs separately.
+3. **Input authority**: 10+ minutes of authorized input without video stream or viewer; Stop, close,
+   disconnect, and desktop quit mid-gesture leave no held contact and replay nothing.
+4. **Geometry**: portrait/landscape, Display Zoom, larger text, keyboard up, sheets/alerts, edges
+   and corners match screenshot pixels.
+5. **Lock and sleep**: screen off, locked, unknown lock state, reboot, Mac sleep, Developer Mode
+   off, iOS update. Hidden content never leaks; control resumes only after fresh observe; Home
+   Screen/unnamed screens show screenshots; Opensteer's own app screen stays hidden.
+6. **Wi-Fi**: unplug after USB setup and drive 10+ minutes over the same Wi-Fi; Local Network
+   permission deny then grant, Wi-Fi toggle, access point change, two phones with the same name,
+   Mac sleep.
+7. **Transport switching**: USB↔Wi-Fi and unplug mid-action/replug after offline keep one Device,
+   refuse stale observations, and repeat no input.
+8. **Authority and coexistence**: two phones on one Mac, two Deployments, device/Runner removal,
+   owner Stop isolation; Xcode, QuickTime, camera, and calls work around sessions without Opensteer
+   stopping or unmounting resources it does not own.
+9. **Removal**: remove while Mac is offline, remove then replug, restart desktop — no self-reattach
+   and no carried approvals.
 
-A packaged desktop refuses a bridge without its `release.json` digest and Developer ID signature.
-
-## The go-ios copy
-
-`third_party/go-ios` is a patched subset of MIT go-ios, wired in by a `replace` in `go.mod`.
-Record every change and its reason in
-[PROVENANCE.md](../../../apps/desktop/iphone-bridge/third_party/go-ios/PROVENANCE.md) and keep the
-upstream licences beside it. Never copy pymobiledevice3 or any other GPL source or tests, even
-upstream go-ios files that copied GPL code. A new direct `require` in the bridge's `go.mod` needs
-its notice in `THIRD_PARTY_NOTICES.md`; [the guard](../../../tests/third-party-notices.test.ts)
-checks.
-
-## Hardware qualification
-
-Run before claiming a capability works. Use dedicated iPhones on iOS 27 with Developer Mode on,
-test accounts and disposable content, and a Mac with Xcode's developer image installed. Record
-phone model and iOS build, Mac architecture and macOS build, bridge revision, Xcode build,
-transport and each capability probe, never identifiers.
-
-1. **Setup.** Begin before connecting a phone: missing Xcode offers its App Store page; installed
-   Xcode without iPhone support offers Open Xcode. Install support while setup stays open and
-   verify it continues without restarting Opensteer. Connect one phone (automatic selection), then
-   several (explicit choice). Deny then accept Trust, try a locked phone, and turn on the revealed
-   Developer Mode switch with its restart. Setup must continue itself after each phone action,
-   through preparation and first observe, stopping for Wi-Fi and naming. Verify an existing
-   Device's Fix setup without detaching, cancellation during preparation, and recovery after a
-   dispatched attach. Lose the Host during Add and retry: the same command must complete. Lose
-   the Runner, close setup, reconnect and begin a fresh attempt. A cold chooser identifies
-   trusted phones; an unsupported phone shows its reason and fix. Update Xcode during a blocked
-   preparation and retry with its compatible image. Nothing asks for a developer team or passcode.
-2. **USB control.** Observe, tap, long press, swipe, drag, scroll, Home and other advertised
-   buttons, installed apps and launch, on at least two iPhone models and both Mac architectures
-   where available. Count accepted but unapplied inputs separately.
-3. **Input authority.** Show input works without a video stream or viewer for over ten minutes
-   while control is authorized. Stop, close, disconnect and quitting desktop mid-gesture leave
-   no held contact. Nothing is replayed.
-4. **Geometry.** Portrait and landscape, Display Zoom, larger text, keyboard up, sheets and
-   alerts, edges and corners: screenshot pixels land where they point.
-5. **Lock and sleep.** Screen off, locked, unknown lock state, reboot, Mac sleep, Developer Mode
-   off and an iOS update. Hidden content never leaks; control returns only after a fresh observe.
-   The front app is a label: check it names an ordinary app, that the Home Screen and other
-   unnamed screens still show their screenshot, and that the Opensteer app's own screen stays
-   hidden.
-6. **Wi‑Fi.** After USB setup, unplug and drive the phone over the same Wi‑Fi for over ten
-   minutes. Cover Local Network permission denied then granted, Wi‑Fi off and on, an access point
-   change, two phones with the same name and Mac sleep.
-7. **Switching.** USB to Wi‑Fi and back, unplugging during an action, and replugging after
-   offline: one Device, stale observations refused, no repeated input.
-8. **Authority.** Two phones on one Mac, two supervised Deployments, a removed iPhone Device, a
-   removed Mac Runner, a reattach and owner Stop while an agent observes or acts. Each phone stops
-   alone, and another Deployment never drives a reserved phone.
-9. **Coexistence.** Xcode, QuickTime and another controller before and after: Opensteer stops or
-   unmounts nothing it does not own. Camera and calls work around a session, and closing releases
-   it.
-10. **Removal.** Remove while the Mac is offline, remove then replug, restart desktop: only that
-    mapping goes, nothing reattaches by itself, and old approvals never reach a new Device.
-
-Typing, clearing, element-index targets, wake, person input and live video stay unavailable until
-their own qualification passes.
+Typing, clearing, element-index targets, wake, person input, and live video remain unavailable until
+each passes hardware qualification.

@@ -28,7 +28,11 @@ export default async function setup(
   const host = process.env.OPENSTEER_TEST_DATABASE_URL;
   const controlPlane = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
   if (!host || !controlPlane)
-    throw new Error("Integration tests require both Host and Control Plane database URLs.");
+    throw new Error(
+      "Integration tests require both Host and Control Plane database URLs. " +
+        "Run through `pnpm test:integration <file>` (never bare Vitest; uses Docker or caller-owned " +
+        "OPENSTEER_TEST_DATABASE_URL + OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL).",
+    );
   const urls = { host, controlPlane };
   const teardownLocks = setupLockOrder(project);
   const evidence = process.env.OPENSTEER_LOCK_ORDER_TRACE! + ".databases.json";

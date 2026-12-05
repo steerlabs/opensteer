@@ -18,14 +18,43 @@ import {
 import { prepareFixtures } from "./eu-prepare.js";
 import { journeyWorkDirectory } from "./work-directory.js";
 import { runBounded } from "../command-runner.js";
+const usage = `Usage: OPENSTEER_UPDATE_JOURNEY_DIR=/abs/dir pnpm exec tsx scripts/public-download/eu-run.ts \\
+  --draft TAG --expect-version X.Y.Z --expect-sha FULL_40_HEX_SHA --older TAG_OR_DIR
+
+Optionally certifies a release draft's actual ZIP in disposable Tart VMs without
+rebuilding N, publishing or pushing. Builds N+1 via build-next.ts on a throwaway local
+commit using Tim's local Developer ID signing file, notary profile, and
+~/.config/opensteer/install-mac-local.json.
+
+Options:
+  --draft TAG              Draft release tag (e.g. v1.2.3-insider or desktop-v1.2.3)
+  --expect-version X.Y.Z   Expected numeric release version
+  --expect-sha SHA         Expected full 40-hex source commit SHA
+  --older TAG_OR_DIR       Older release tag on the same channel, or absolute build-next.ts dir
+  -h, --help               Show this help
+
+Environment variables:
+  OPENSTEER_UPDATE_JOURNEY_DIR      Required. Absolute physical work directory outside checkout
+  OPENSTEER_UPDATE_JOURNEY_WORKERS  1 or 2 (default 2; 1 runs guests sequentially)
+
+On PASS, records certifiedZipSha256 in $OPENSTEER_UPDATE_JOURNEY_DIR/e2e/<run>/journey.json
+and prints certified_zip_sha256=<hash>. Stable publication verifies insider provenance
+rather than reading this receipt.
+`;
+
 const { values } = parseArgs({
   options: {
     draft: { type: "string" },
     "expect-version": { type: "string" },
     "expect-sha": { type: "string" },
     older: { type: "string" },
+    help: { type: "boolean", short: "h" },
   },
 });
+if (values.help) {
+  process.stdout.write(usage);
+  process.exit(0);
+}
 const expected = draftExpectation.parse({
   tag: values.draft,
   version: values["expect-version"],
