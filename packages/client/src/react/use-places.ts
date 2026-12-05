@@ -5,7 +5,7 @@ import type { HostClient, HostSnapshot } from "../host/client.js";
 import { placeList, placeByKey, type PlaceItem } from "../host/places.js";
 import { actingOccupants } from "../host/place-activity.js";
 import { placeAgents, samePlaceAgents, type PlaceAgents } from "../host/place-agents.js";
-import { runPlaceDestination, runPlaceSessionId } from "../host/run-place.js";
+import { runPlaceDestination } from "../host/run-place.js";
 import { hostSnapshotStore } from "../host/host-snapshot-store.js";
 import { useHostSelector } from "./use-host-snapshot.js";
 
@@ -144,10 +144,8 @@ export function useRunPlace(hostClient: HostClient | null, runId: string | null)
   return useSyncExternalStore(subscribe, get, get);
 }
 
-const selectSource = (snapshot: HostSnapshot) => snapshot;
 /** Catalog changes retarget a picture without subscribing the card to streaming text. */
 export function useRunPlaceBinding(hostClient: HostClient, entry: RunPlace | null) {
-  const source = useHostSelector(hostClient, selectSource, (a, b) => a.machines === b.machines);
   const tabId = entry?.data.tabId ?? null;
   const tabs = hostClient.getSnapshot().tabs;
   const subscribe = useCallback(
@@ -161,28 +159,14 @@ export function useRunPlaceBinding(hostClient: HostClient, entry: RunPlace | nul
   );
   const tab = useSyncExternalStore(subscribe, read, read);
   const destination = useMemo(
-    () => (entry ? runPlaceDestination(entry, source) : null),
+    () => (entry ? runPlaceDestination(entry, { tabs }) : null),
     // The tab row decides whether the destination is listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [entry, source, tab],
-  );
-  const sessionId = useMemo(
-    () => (entry ? runPlaceSessionId(entry, source) : null),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [entry, source, tab],
+    [entry, tabs, tab],
   );
   const key = entry ? `${entry.runId}:${entry.data.tabId}` : null;
-  const retained = useRef({ key, destination, sessionId });
-  if (retained.current.key !== key) retained.current = { key, destination, sessionId };
-  else
-    retained.current = {
-      key,
-      destination: destination ?? retained.current.destination,
-      sessionId: sessionId ?? retained.current.sessionId,
-    };
-  return {
-    destination,
-    binding: retained.current.destination,
-    sessionId: retained.current.sessionId,
-  };
+  const retained = useRef({ key, destination });
+  if (retained.current.key !== key) retained.current = { key, destination };
+  else retained.current = { key, destination: destination ?? retained.current.destination };
+  return { destination, binding: retained.current.destination };
 }

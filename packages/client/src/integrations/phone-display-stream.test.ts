@@ -329,6 +329,82 @@ describe("phone display socket", () => {
   });
 });
 
+// Failure mode: a Mac window's control socket, whose picture now travels on the media plane,
+// still asks for keyframes, says a viewport, acknowledges frames or says it failed for lack of
+// one, while its input stops working.
+describe("Mac window control socket", () => {
+  const ownerView = {
+    kind: "owner-view" as const,
+    viewId: "cvw_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    generation: 1,
+  };
+  const macTargets = [
+    ["a task's window", { scope: "mac", source: { ...source, appKey: "com.apple.textedit" } }],
+    ["an owner view of a window", { scope: "mac", source: ownerView, editing: 1 as const }],
+  ] as const;
+
+  it.each(macTargets)("carries control alone for %s", (_label, macTarget) => {
+    streams.syncDevices({
+      session: "authenticated",
+      user: { id: "usr_1" },
+      deploymentId: "dep_1",
+      machines: [
+        {
+          id: "rnr_1",
+          computerUse: {
+            sessions: [],
+            ownerViews: [{ ...ownerView, target: { kind: "app" } }],
+          },
+        },
+      ],
+    } as unknown as HostSnapshot);
+    const first = streams.retain(macTarget);
+    const frames: DisplayFrame[] = [];
+    first.onFrame((frame) => frames.push(frame));
+    first.viewport(1280);
+    const socket = sockets.at(-1)!;
+    socket.open();
+    hold(socket);
+    // A joining view, a lost decoder and a resize ask the socket for nothing.
+    const second = streams.retain(macTarget);
+    first.requestKeyframe();
+    first.viewport(640);
+    socket.frame({ sequence: 1, key: true });
+    vi.advanceTimersByTime(displayRefreshCoalescingMs * 10);
+    expect(frames).toEqual([]);
+    expect(
+      socket.sent.filter((message) =>
+        ["display.keyframe", "display.viewport", "display.ack"].includes(String(message.type)),
+      ),
+    ).toEqual([]);
+    expect(first.getSnapshot()).toMatchObject({ input: "available", keyframeFailed: false });
+    // Input names the media picture the view drew by its geometry revision.
+    expect(first.input(7, [pointer(0.5)])).toBe(true);
+    expect(socket.messages("display.input")).toEqual([
+      expect.objectContaining({ geometry: 7, sequence: 0, events: [pointer(0.5)] }),
+    ]);
+    second.release();
+    first.release();
+  });
+
+  it("keeps a phone's socket carrying its picture, keyframes, viewport and credit", () => {
+    const lease = streams.retain(target);
+    const frames: DisplayFrame[] = [];
+    lease.onFrame((frame) => frames.push(frame));
+    lease.viewport(1280);
+    const socket = opened();
+    socket.frame({ sequence: 1, key: true });
+    frames[0]!.done();
+    lease.requestKeyframe();
+    expect(socket.messages("display.viewport")).toEqual([
+      { type: "display.viewport", maxLongSide: 1280 },
+    ]);
+    expect(acks(socket)).toEqual([1]);
+    expect(socket.messages("display.keyframe")).toEqual([{ type: "display.keyframe" }]);
+    lease.release();
+  });
+});
+
 describe("frame credit", () => {
   it("acknowledges only after every receiving view is done, in stream order, once", () => {
     const a = streams.retain(target);

@@ -411,10 +411,12 @@ import {
   mockNotesServer,
   mockLocalServerInstallation,
 } from "./mock-integration-fixtures.js";
+import type { MediaSubscribeTarget } from "@opensteer/media";
 import { MockPhoneDisplaySocket } from "./mock-phone-display.js";
 import {
   MockPlaceWorld,
   seedMockPlaces,
+  type MockPagePicture,
   type MockPlaceEntry,
   type MockPlaceScript,
   type MockPlacesWorld,
@@ -4897,11 +4899,26 @@ export class MockHostClient implements HostClient {
   readonly readBrowserContextCandidate = (sessionId: string, tabId: string) =>
     this.#places.candidate(sessionId, tabId);
   /**
-   * For the app's mock mode: what the mock media link draws for a watched page. The app draws it
-   * through the same media viewer interface a real Home's pictures take.
+   * For the app's mock mode: what the mock media link draws for a media target — a watched page,
+   * or a window or phone tab named by its tab. The app draws it through the same media viewer
+   * interface a real Home's pictures take. A task's or owner view's picture is its display
+   * socket's (`connectComputerDisplay`).
    */
-  readonly mockBrowserPicture = (sessionId: string, surfaceId: string) =>
-    this.#places.picture(sessionId, surfaceId);
+  readonly mockMediaPicture = (target: MediaSubscribeTarget): MockPagePicture | null => {
+    if (target.kind === "browser") return this.#places.picture(target.sessionId, target.surfaceId);
+    if (target.source.kind !== "tab") return null;
+    return this.#places.displayPicture(this.getSnapshot().tabs.get(target.source.tabId as TabId));
+  };
+  /** Says when `mockMediaPicture(target)` may have changed. */
+  readonly subscribeMockMedia = (
+    target: MediaSubscribeTarget,
+    listener: () => void,
+  ): (() => void) => {
+    if (target.kind === "browser")
+      return this.subscribeBrowserWatch(target.sessionId, target.surfaceId, listener);
+    if (target.source.kind !== "tab") return () => undefined;
+    return this.getSnapshot().tabs.subscribeTab(target.source.tabId, listener);
+  };
   readonly browserWatchState = (sessionId: string, surfaceId: string) =>
     this.#places.watchState(sessionId, surfaceId);
   readonly #viewerStatuses = new Map<string, ReturnType<MockHostClient["browserWatchState"]>>();

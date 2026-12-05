@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
-  browserPictureRetry,
   browserViewState,
-  readBrowserPicture,
-  type BrowserPictureStatus,
+  displayPictureWords,
+  mediaPictureRetry,
+  mediaPictureView,
+  readMediaPicture,
+  type MediaPictureStatus,
 } from "./browser-view-state.js";
 import type { BrowserWatchState } from "./browser-watch.js";
 
@@ -15,8 +17,8 @@ const admitted: BrowserWatchState = {
   error: null,
 };
 const connecting: BrowserWatchState = { status: "connecting", error: null };
-const live: BrowserPictureStatus = { state: "live", stale: false, hasPicture: true };
-const joining: BrowserPictureStatus = { state: "connecting", stale: true, hasPicture: true };
+const live: MediaPictureStatus = { state: "live", stale: false, hasPicture: true };
+const joining: MediaPictureStatus = { state: "connecting", stale: true, hasPicture: true };
 
 describe("browserViewState", () => {
   it("takes keys, text and clipboard whenever the control socket is admitted, also while stale", () => {
@@ -84,7 +86,7 @@ describe("browserViewState", () => {
   });
 
   it("says a sleeping tab is waking where selecting it wakes it, never failed", () => {
-    const asleep = readBrowserPicture({
+    const asleep = readMediaPicture({
       phase: "failed",
       reason: "asleep",
       stale: true,
@@ -112,7 +114,7 @@ describe("browserViewState", () => {
     const failed = (reason: string) =>
       browserViewState(
         admitted,
-        readBrowserPicture({ phase: "failed", reason, stale: true, hasPicture: false }),
+        readMediaPicture({ phase: "failed", reason, stale: true, hasPicture: false }),
         "control",
       );
     expect(failed("Stream closed.")).toMatchObject({ connection: "failed", retry: true });
@@ -135,18 +137,18 @@ describe("browserViewState", () => {
   });
 });
 
-describe("readBrowserPicture", () => {
+describe("readMediaPicture", () => {
   it("is live only for a decoded frame of the current subscription; a poster is a picture to show", () => {
-    expect(readBrowserPicture({ phase: "live", stale: false, hasPicture: true })).toEqual(live);
-    expect(readBrowserPicture({ phase: "live", stale: true, hasPicture: true })).toEqual(joining);
+    expect(readMediaPicture({ phase: "live", stale: false, hasPicture: true })).toEqual(live);
+    expect(readMediaPicture({ phase: "live", stale: true, hasPicture: true })).toEqual(joining);
     // Only the poster is on screen: still a picture to show, never "nothing".
-    expect(readBrowserPicture({ phase: "connecting", stale: true, hasPicture: true })).toEqual(
+    expect(readMediaPicture({ phase: "connecting", stale: true, hasPicture: true })).toEqual(
       joining,
     );
   });
 
   it("reads an expired media credential as late, not failed: it is refreshed and reconnects", () => {
-    const expired = readBrowserPicture({
+    const expired = readMediaPicture({
       phase: "failed",
       reason: "auth-expired",
       stale: true,
@@ -162,9 +164,9 @@ describe("readBrowserPicture", () => {
 
   it("keeps the reason of a picture the Host or the viewer gave up on", () => {
     expect(
-      readBrowserPicture({ phase: "failed", reason: "no-picture", stale: true, hasPicture: true }),
+      readMediaPicture({ phase: "failed", reason: "no-picture", stale: true, hasPicture: true }),
     ).toEqual({ state: "failed", stale: true, hasPicture: true, reason: "no-picture" });
-    expect(readBrowserPicture({ phase: "failed", stale: true, hasPicture: false })).toEqual({
+    expect(readMediaPicture({ phase: "failed", stale: true, hasPicture: false })).toEqual({
       state: "failed",
       stale: true,
       hasPicture: false,
@@ -173,14 +175,125 @@ describe("readBrowserPicture", () => {
   });
 });
 
-describe("browserPictureRetry", () => {
+describe("mediaPictureRetry", () => {
   it("answers for a picture alone, as a view with no control socket of its own reads it", () => {
-    expect(browserPictureRetry(null)).toBe(false);
-    expect(browserPictureRetry(live)).toBe(false);
-    expect(browserPictureRetry({ ...joining, state: "asleep" })).toBe(false);
-    expect(browserPictureRetry({ ...joining, state: "failed", reason: "no-picture" })).toBe(true);
+    expect(mediaPictureRetry(null)).toBe(false);
+    expect(mediaPictureRetry(live)).toBe(false);
+    expect(mediaPictureRetry({ ...joining, state: "asleep" })).toBe(false);
+    expect(mediaPictureRetry({ ...joining, state: "failed", reason: "no-picture" })).toBe(true);
+    expect(mediaPictureRetry({ ...joining, state: "failed", reason: "decoder-unsupported" })).toBe(
+      false,
+    );
+  });
+});
+
+describe("mediaPictureView", () => {
+  it("applies the same rules to every target: stale until decoded, a poster is a last picture", () => {
+    expect(mediaPictureView(null)).toEqual({
+      stale: true,
+      shows: "nothing",
+      asleep: false,
+      protectedReason: null,
+      retry: false,
+      unplayable: null,
+    });
+    expect(mediaPictureView(joining)).toMatchObject({ stale: true, shows: "last-picture" });
+    expect(mediaPictureView(live)).toMatchObject({ stale: false, shows: "picture" });
+  });
+
+  it("reads asleep as no error, and failed with its reason and Retry", () => {
+    const asleep = readMediaPicture({
+      phase: "failed",
+      reason: "asleep",
+      stale: true,
+      hasPicture: true,
+    });
+    expect(mediaPictureView(asleep)).toMatchObject({
+      asleep: true,
+      retry: false,
+      shows: "last-picture",
+    });
+    const failed = readMediaPicture({
+      phase: "failed",
+      reason: "capture-failed",
+      stale: true,
+      hasPicture: false,
+    });
+    expect(mediaPictureView(failed)).toMatchObject({ retry: true, unplayable: null });
+  });
+
+  it("shows nothing of a protected picture, whatever the viewer still holds, and offers no Retry", () => {
+    const status = readMediaPicture({
+      phase: "protected",
+      reason: "minimized",
+      stale: true,
+      hasPicture: true,
+    });
+    expect(status).toEqual({
+      state: "protected",
+      stale: true,
+      hasPicture: false,
+      reason: "minimized",
+    });
+    expect(mediaPictureView(status)).toEqual({
+      stale: true,
+      shows: "nothing",
+      asleep: false,
+      protectedReason: "minimized",
+      retry: false,
+      unplayable: null,
+    });
+    expect(mediaPictureRetry(status)).toBe(false);
+    // A browser view of a protected picture is neither failed nor offering Retry either.
+    expect(browserViewState(admitted, status, "control")).toMatchObject({
+      connection: "connecting",
+      shows: "nothing",
+      retry: false,
+      error: null,
+      pointer: false,
+    });
+  });
+});
+
+describe("displayPictureWords", () => {
+  const names = { target: "TextEdit", machine: "Studio Mac", phone: false };
+  const report = (phase: "protected" | "failed", reason: string) =>
+    readMediaPicture({ phase, reason, stale: true, hasPicture: false });
+
+  it("says why a window's picture is withheld or failed in the computer's own words", () => {
+    expect(displayPictureWords(report("protected", "minimized"), names)).toBe(
+      "TextEdit is minimized on Studio Mac.",
+    );
+    expect(displayPictureWords(report("protected", "locked-screen"), names)).toBe(
+      "Studio Mac is locked.",
+    );
+    expect(displayPictureWords(report("protected", "opensteer-app"), names)).toBe(
+      "Open another app on Studio Mac to watch its screen.",
+    );
+    expect(displayPictureWords(report("failed", "capture-failed"), names)).toBe(
+      "TextEdit’s window couldn’t be captured.",
+    );
+    expect(displayPictureWords(report("failed", "decoder-unsupported"), names)).toBe(
+      "This browser can’t show Studio Mac’s screen.",
+    );
     expect(
-      browserPictureRetry({ ...joining, state: "failed", reason: "decoder-unsupported" }),
-    ).toBe(false);
+      displayPictureWords(report("protected", "screen-off"), {
+        target: "Pixel",
+        machine: "Pixel",
+        phone: true,
+      }),
+    ).toBe("Pixel’s screen is off.");
+  });
+
+  it("says nothing over a current, late or sleeping picture", () => {
+    expect(displayPictureWords(null, names)).toBeNull();
+    expect(displayPictureWords(live, names)).toBeNull();
+    expect(displayPictureWords(joining, names)).toBeNull();
+    expect(
+      displayPictureWords(
+        readMediaPicture({ phase: "failed", reason: "asleep", stale: true, hasPicture: true }),
+        names,
+      ),
+    ).toBeNull();
   });
 });
