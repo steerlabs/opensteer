@@ -191,6 +191,53 @@ it("runs in place with existing dependencies and data and retains PLUGIN_DATA ac
   }
 });
 
+it("keeps a portable server's data when its private package copy is replaced", async () => {
+  const root = await mkdtemp(join(tmpdir(), "opensteer-app-portable-"));
+  const data = join(root, "plugin-data");
+  const packageRoots: string[] = [];
+  const manager = new AppServerManager({
+    privateDirectory: join(root, "private"),
+    pluginDataDirectory: data,
+    resolveRoot: async () => {
+      const copy = await mkdtemp(join(root, "package-"));
+      packageRoots.push(copy);
+      await writeFile(
+        join(copy, "server.cjs"),
+        String.raw`
+        const { appendFileSync } = require('node:fs');
+        appendFileSync(process.env.PLUGIN_DATA + '/state.txt', 'started\n');
+        require('node:http').createServer((_q, response) => response.end(process.env.PLUGIN_ROOT))
+          .listen(process.env.PORT, '127.0.0.1');
+      `,
+      );
+      return { root: copy, remove: () => rm(copy, { force: true, recursive: true }) };
+    },
+    planLaunch: async () => (launch) => launch,
+    terminate: async (_id, stopEngine) => {
+      await stopEngine();
+      return "proven";
+    },
+  });
+  const spec = {
+    ...(await specFor(root, `${process.execPath} server.cjs`)),
+    targetRunnerId: createId("runner"),
+    snapshotDigest: "a".repeat(64),
+  };
+  try {
+    await manager.start(spec);
+    expect(await (await fetch(`http://127.0.0.1:${spec.port}`)).text()).toBe(packageRoots[0]);
+    await manager.stop(spec.appId, spec.generation);
+    await expect(readdir(packageRoots[0]!)).rejects.toMatchObject({ code: "ENOENT" });
+    await manager.start({ ...spec, generation: spec.generation + 1 });
+    expect(await (await fetch(`http://127.0.0.1:${spec.port}`)).text()).toBe(packageRoots[1]);
+    expect(packageRoots[1]).not.toBe(packageRoots[0]);
+    expect(await readFile(join(data, spec.appId, "state.txt"), "utf8")).toBe("started\nstarted\n");
+  } finally {
+    await manager.stopAll();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("lets Stop abort a pending start, which reports no failure and cannot run later", async () => {
   const root = await mkdtemp(join(tmpdir(), "opensteer-app-pending-"));
   const launched = Promise.withResolvers<void>();
