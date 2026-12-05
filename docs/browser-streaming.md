@@ -156,6 +156,42 @@ Input travels on the tab's control socket (`packages/client/src/host/browser-wat
   A website's own Copy is armed on every click, Enter and Space of a web viewer; a browser that
   still refuses the write without a gesture gets a one-tap Copy chip.
 
+## Mac windows
+
+A Mac window a person watches (a task's Watch, Take over, a window place on the Run page) travels
+the same media link, Host and viewers as a tab. Only its producer and its control differ.
+
+- **Subscribe.** SUBSCRIBE names a `display` target and its source: `task-session` (Watch),
+  `owner-view` (Take over) or `tab` (a window place). The Host authorizes it through the same
+  display authorization as the window's control, resolves the source to one exact window on the
+  Mac, and keys the stream by that capture: route, the integrations link and the helper's binding.
+  Every viewer of one window shares one capture (`apps/host/src/media/native-media-provider.ts`).
+- **Producer.** The Mac's computer-use helper encodes the window as H.264, and the Runner's
+  integrations module relays it as a producer of its own (`<runner>:integrations`) with its own
+  ticket (`apps/runner/src/computer-apps/mac-window-video-relay.ts`). Each geometry change is a
+  new generation, and generations only grow: a CONFIG whose geometry revision is the generation,
+  then its keyframe. The Host's keyframe request is a helper refresh; its rate is the demand.
+- **States.** `starting`, `live`, `protected` (minimized, screen locked or off, a permission
+  missing: there is no picture, and viewers are told why) and `failed` with a reason. The picture
+  deadline and stuck viewers work as for a tab. A window that is no longer the one its source
+  names ends the subscription retryably (`window-not-current`) and the viewer subscribes again.
+- **Capacity.** A Mac captures at most 2 windows at once and keeps 1 warm for 30 s after its last
+  viewer. A slot frees only when the Runner says the capture stopped. A stop it has not answered
+  is sent again, 1 s doubling to 15 s.
+- **Stills.** A window's poster is its still. A window place with no live source is `asleep` and
+  shows its still under "Not live right now."; it goes live under the same subscription when a
+  source holds the window again. A still is dropped only when its tab closes or changes route, the
+  window is protected or failed, or its producer is gone.
+- **Authority.** The media link re-checks every subscription each 5 s. A live window passes on
+  its exact capture without asking the Mac; one whose authority ended is closed like a tab's.
+- **Control.** Input, clipboard and window state stay on the display socket
+  (`apps/host/src/computer-use/display-stream-hub.ts`), which carries no Mac pictures. It follows
+  the capture (`apps/host/src/media/native-captures.ts`) and takes pointer input only at the
+  generation of the picture the viewer has drawn.
+
+Phone screens (an Android Agent Phone, an iPhone driven through a Mac) still send their pictures
+on the display socket.
+
 ## Targets
 
 | Measure                              | Target                                                                    |
@@ -169,6 +205,11 @@ Input travels on the tab's control socket (`packages/client/src/host/browser-wat
 
 ## Checks
 
-- `pnpm exec vitest run packages/media apps/host/src/media packages/browser-runtime-core/src/stream apps/desktop/src/browser/capture packages/client/src/media apps/web/src/media`
+- `pnpm exec vitest run packages/media apps/host/src/media packages/browser-runtime-core/src/stream apps/desktop/src/browser/capture packages/client/src/media apps/web/src/media apps/runner/src/computer-apps apps/host/src/computer-use/display-stream-hub.test.ts`
+- `OPENSTEER_LOCK_ORDER_MODE=enforce pnpm test:integration apps/host/src/media/native-media.integration.test.ts`:
+  Mac window pictures through the real Host with a synthetic producer.
+- `swift test --package-path apps/desktop/native/computer-use --filter ComputerUseCoreTests` and
+  `swift test --package-path apps/mobile/modules/phone-display/ios`: the helper's generations,
+  posters and stops, and the native viewer.
 - `pnpm test:vm -- pnpm test:electron-media-plane`: the real Electron capture, encoder and decoder,
   including a static page that is hidden and one that is resized.

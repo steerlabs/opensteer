@@ -711,7 +711,8 @@ and failures, steering commands,
 active automations (paused), agent sessions and operations, plugin executions, standard CDP
 connections, shared Chrome tabs, and the shells its Runs opened on other computers.
 Display streams are opened only by a person's own session (`computer-use-display-routes.ts` ->
-`DisplayStreamHub.attachViewer`), so they are not in any connection's Disconnect set.
+`DisplayStreamHub.attachViewer` for control, a `display` subscription on the media link for a Mac
+window's picture), so they are not in any connection's Disconnect set.
 
 **Nothing leaves the Home before it is in the set.** A Run is recorded before its frame is built;
 a CDP attempt before the attach ticket goes to the browser runtime; a plugin execution before the
