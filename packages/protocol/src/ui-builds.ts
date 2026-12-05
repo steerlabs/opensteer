@@ -32,7 +32,7 @@ export const UiBuildSchema = z.object({
     kind: z.enum(["person", "run", "connection", "automation"]),
     label: z.string().optional(),
   }),
-  runtimeVersions: UiRuntimeVersionsSchema.optional(),
+  runtimeVersions: UiRuntimeVersionsSchema.strip().optional(),
 });
 export type UiBuild = z.infer<typeof UiBuildSchema>;
 
