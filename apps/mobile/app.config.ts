@@ -107,11 +107,16 @@ const config: ExpoConfig = {
   // the config type along with it.
   assetBundlePatterns: ["**/*"],
   // The attached Home is this app's update server for its own mobile UI (the Expo Updates
-  // protocol at `/v1/ui/mobile/expo`). The embedded bundle is the stock UI. Nothing is checked at
-  // launch and there is no Expo server: `src/platform/home-ui-updates.ts` points expo-updates at
-  // the Home with `setUpdateURLAndRequestHeadersOverride` after first render, which needs
-  // `disableAntiBrickingMeasures`. The URL below is only the build-time value that override
-  // replaces; `.invalid` never resolves (RFC 2606).
+  // protocol at `/v1/ui/mobile/expo`). The embedded bundle is the stock UI, and there is no Expo
+  // server: `src/platform/home-ui-updates.ts` points expo-updates at the Home with
+  // `setUpdateURLAndRequestHeadersOverride`, which needs `disableAntiBrickingMeasures`. The URL
+  // below is only the build-time value that override replaces; `.invalid` never resolves
+  // (RFC 2606).
+  //
+  // expo-updates asks the Home itself at every launch (`ON_LOAD`) and launches what it already
+  // holds without waiting (`fallbackToCacheTimeout: 0`). That native check is how a phone hears
+  // the Home went back to the standard interface, or no longer knows it, whatever the running
+  // build's JavaScript does; it applies from the next launch.
   //
   // The runtime version is the fingerprint of everything native, so a build can only run on
   // the binary it was built for. `apps/runner/agent-skills/skills/tasks/references/customize-mobile.md`
@@ -120,7 +125,8 @@ const config: ExpoConfig = {
   runtimeVersion: { policy: "fingerprint" },
   updates: {
     url: "https://home-ui.invalid/v1/ui/mobile/expo",
-    checkAutomatically: "NEVER",
+    checkAutomatically: "ON_LOAD",
+    fallbackToCacheTimeout: 0,
     disableAntiBrickingMeasures: true,
   },
   ios: {

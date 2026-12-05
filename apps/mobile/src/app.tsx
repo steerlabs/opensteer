@@ -335,7 +335,7 @@ function mobileClient(): MobileRoot {
     },
     notificationPreviews: previews,
     // The attached Home's mobile UI, from the next launch on. A mock Home has none.
-    homeUi: configuration.mock ? null : createHomeUiUpdates({ updates: Updates }),
+    homeUi: configuration.mock ? null : createHomeUiUpdates({ updates: Updates, platform }),
     lifecycle,
     ...(!configuration.mock ? { savedViewStore: createExpoSavedViews(storeName) } : {}),
     portalOrigin: configuration.portalOrigin,

@@ -46,16 +46,15 @@ export function interfaceSettingModel(
 export function useInterfaceSetting(
   hostClient: HostClient | null,
   running: RunningUi,
+  /** Opens the standard interface on this phone now: `HomeUiUpdates.useStandard`. */
+  openStandard: () => Promise<void>,
 ): InterfaceSetting | null {
   const source = hostClient === null ? undefined : mobileInterfaceSource(hostClient);
   // undefined while the first read is out; the section appears once the Home has answered.
   const [active, setActive] = useState<MobileInterfaceBuild | null | undefined>(undefined);
-  const refresh = useCallback(async () => {
-    if (!source) return;
-    const next = await source.read();
-    setActive(next);
-    return next;
-  }, [source]);
+  // The Home's choice is confirmed; opening it here is this phone's part, which, should the
+  // reload fail, the next launch does instead.
+  const open = useCallback(() => openStandard().catch(() => undefined), [openStandard]);
   useEffect(() => {
     setActive(undefined);
     if (!source) return;
@@ -73,15 +72,24 @@ export function useInterfaceSetting(
     done: "switched",
     happened: "the standard interface was chosen",
     execute: async () => {
+      // The command's own receipt is the confirmation; nothing read afterwards can undo it.
       await source!.useStandard();
-      await refresh();
+      setActive(null);
+      await open();
     },
-    reconcile: async () =>
-      (await refresh()) === null ? { kind: "confirmed", value: undefined } : notDone("switched"),
+    reconcile: async () => {
+      // Only the Home's own record says whether the command took, including a build it holds
+      // active but no longer serves.
+      const held = await source!.read();
+      setActive(held);
+      if (held !== null) return notDone("switched");
+      await open();
+      return { kind: "confirmed", value: undefined };
+    },
   });
   if (!source || active === undefined) return null;
   const model = interfaceSettingModel(
-    active,
+    active?.compatible ? active : null,
     running,
     Platform.OS === "android" ? "android" : "ios",
   );

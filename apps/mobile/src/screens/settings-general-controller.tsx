@@ -6,7 +6,7 @@ import { useCallback, useRef, useState, type ReactNode } from "react";
 import { Linking } from "react-native";
 import type { NotificationPreferences } from "../notifications/push-registration.js";
 import { notDone, settingsFooter, useScreenAction, failureWords } from "../ui/client-feedback.js";
-import { useMobileState } from "../ui/mobile-client-context.js";
+import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { useMobileNotifications, usePushRegistration } from "../ui/notifications-context.js";
 import { GeneralSettingsForm } from "./settings-general-form.js";
 import type { QuietTasksSetting } from "./settings-form.types.js";
@@ -61,7 +61,9 @@ export function GeneralSettingsController(): ReactNode {
           },
         };
 
-  const interfaceSetting = useInterfaceSetting(hostClient, Updates);
+  const client = useMobileClient();
+  const openStandard = useCallback(() => client.useStandardInterface(), [client]);
+  const interfaceSetting = useInterfaceSetting(hostClient, Updates, openStandard);
   const deploymentModel = deploymentSettingsModel(selectedRow);
   const notificationModel = notificationSettingsModel(registrationState, notificationWorking);
   const runNotification = useCallback((operation: () => Promise<void>, fallback: string) => {
