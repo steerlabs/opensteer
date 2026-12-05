@@ -23,10 +23,6 @@ const notForARun: Readonly<Record<string, string>> = {
     "The Runner's own settings home, read for its engines' defaults, outside any Run.",
   "runtime/runtime.ts: await this.#scanAgentHomeSkills(workspace.path, context.bindingGeneration).catch(":
     "After a Run with personal context ends, the person's skill catalog is refreshed for the Home; nothing reaches the Run.",
-  "runtime/runtime.ts: await setAgentHomeTheme(workspace.path, theme);":
-    "Updates the person's UI theme selection in Agent home settings on a Settings RPC, never on a Run's behalf.",
-  "runtime/runtime.ts: await this.#readAgentHomeSettings(workspace.path);":
-    "Re-reads Agent home settings after a Settings UI theme update to publish the new snapshot, never on a Run's behalf.",
   "runtime/runtime.ts: ).path;":
     "The Runner's own settings home, prepared without personal context when no canonical folder is kept (`#ensureSettingsHome`).",
   'folders/agent-home.ts: if (!isAbsolute(agentHome.path) || agentHome.path.includes("\\0"))':

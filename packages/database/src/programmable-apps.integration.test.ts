@@ -1,12 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { appKvMaxKeysPerApp, appKvMaxValueBytes } from "@opensteer/core";
-import { RunnerConnectionFenceSchema } from "@opensteer/protocol";
-import {
-  readAgentHomeSettings,
-  reportAgentHomeSettings,
-  setApprovedUiThemeCssRevision,
-} from "./agent-home-settings-store.js";
+import {} from "./agent-home-settings-store.js";
 import { AppStore, appVersionRetentionLimit } from "./app-store.js";
 import { createDatabase } from "./connection.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
@@ -388,101 +383,6 @@ it("persists optional thread folder across createThread, idempotency, list, and 
     });
     expect(page.tasks.find((t) => t.id === created.thread.id)?.folder).toBe("taxes-2026/q1");
     expect(page.tasks.find((t) => t.id === defaultFolder.thread.id)?.folder).toBeNull();
-  });
-});
-
-it("persists uiTheme in agent_home_settings, preserves last valid theme on invalid settings.json, and clears on reset", async () => {
-  await withStore(async ({ database, publisher }) => {
-    const fence = {
-      ...RunnerConnectionFenceSchema.parse({
-        runnerId: publisher.runnerId,
-        bootId: `rbt_${randomUUID()}`,
-        connectionGeneration: 1,
-        connectionId: `rcn_${randomUUID()}`,
-        connectionLeaseId: `rls_${randomUUID()}`,
-      }),
-      environmentId: publisher.environmentId,
-    } as const;
-    const pink = {
-      id: "rose-pink",
-      name: "Rose Pink",
-      appearance: "light" as const,
-      canvas: "#fff0f6",
-      accent: "#e64980",
-      revision: "rev-1",
-    };
-
-    // Valid settings + active theme.
-    const changed1 = await reportAgentHomeSettings(database, fence, {
-      type: "runner.settings.report",
-      ...fence,
-      readSequence: 1,
-      readAt: new Date().toISOString(),
-      result: {
-        status: "valid",
-        settings: { theme: "rose-pink", taskTitleInstructions: "Lowercase only." },
-      },
-      themeState: {
-        active: pink,
-        available: [{ id: "rose-pink", name: "Rose Pink", appearance: "light", hasCss: false }],
-      },
-    });
-    expect(changed1).toBe(publisher.userId);
-    const state1 = await readAgentHomeSettings(database, publisher.userId);
-    expect(state1.settings.taskTitleInstructions).toBe("Lowercase only.");
-    expect(state1.uiTheme.active).toEqual(pink);
-    expect(state1.uiTheme.available).toHaveLength(1);
-    expect(state1.uiTheme.approvedCssRevision).toBeUndefined();
-
-    // Person-side approval persists approvedCssRevision; subsequent Runner reports cannot forge or clobber it.
-    await setApprovedUiThemeCssRevision(database, publisher.userId, "rev-1");
-    expect(
-      (await readAgentHomeSettings(database, publisher.userId)).uiTheme.approvedCssRevision,
-    ).toBe("rev-1");
-
-    // Invalid settings.json keeps the last valid settings and last valid uiTheme.
-    const changed2 = await reportAgentHomeSettings(database, fence, {
-      type: "runner.settings.report",
-      ...fence,
-      readSequence: 2,
-      readAt: new Date().toISOString(),
-      result: {
-        status: "invalid",
-        error: { path: "/tmp/private-publisher/settings.json", message: "Unexpected token" },
-      },
-      themeState: {
-        active: null,
-        available: [{ id: "rose-pink", name: "Rose Pink", appearance: "light", hasCss: false }],
-      },
-    });
-    expect(changed2).toBe(publisher.userId);
-    const state2 = await readAgentHomeSettings(database, publisher.userId);
-    expect(state2.file.status).toBe("invalid");
-    expect(state2.uiTheme.active).toEqual(pink);
-    expect(state2.settings.taskTitleInstructions).toBe("Lowercase only.");
-
-    // Resetting to default clears active theme cleanly.
-    const changed3 = await reportAgentHomeSettings(database, fence, {
-      type: "runner.settings.report",
-      ...fence,
-      readSequence: 3,
-      readAt: new Date().toISOString(),
-      result: { status: "valid", settings: {} },
-      themeState: {
-        active: null,
-        available: [{ id: "rose-pink", name: "Rose Pink", appearance: "light", hasCss: false }],
-      },
-    });
-    expect(changed3).toBe(publisher.userId);
-    const state3 = await readAgentHomeSettings(database, publisher.userId);
-    expect(state3.uiTheme.active).toBeNull();
-    expect(state3.uiTheme.error).toBeUndefined();
-    expect(state3.uiTheme.approvedCssRevision).toBe("rev-1");
-
-    await setApprovedUiThemeCssRevision(database, publisher.userId, null);
-    expect(
-      (await readAgentHomeSettings(database, publisher.userId)).uiTheme.approvedCssRevision,
-    ).toBeUndefined();
   });
 });
 

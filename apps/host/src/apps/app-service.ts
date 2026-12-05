@@ -1,3 +1,4 @@
+import { staticBundleFiles } from "./static-bundle-files.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, utimes } from "node:fs/promises";
 import { join, posix, win32 } from "node:path";
@@ -549,111 +550,32 @@ export class AppService {
     previous: PublishedApp | undefined,
     lifetime: AppCallLifetime,
   ) {
-    let segments: string[];
-    try {
-      segments = appFolderSegments(input.path);
-    } catch {
-      throw new OpensteerError({
-        code: "bad_request",
-        message: "Use a static bundle folder inside Agent home, without traversal",
-      });
-    }
     const signal = AbortSignal.any([
       AbortSignal.timeout(60_000),
       ...(lifetime.signal ? [lifetime.signal] : []),
     ]);
-    let rootKey = "";
-    let rootScope: string | undefined;
-    for (const name of segments) {
-      let cursor: string | undefined;
-      let found = false;
-      do {
-        const page = await this.#options.files.list(
-          {
-            parentKey: rootKey,
-            limit: 500,
-            ...(cursor ? { cursor } : {}),
-            ...(rootScope ? { expectedRootScope: rootScope } : {}),
-          },
-          signal,
-        );
-        rootScope ??= page.rootScope;
-        const entry = page.entries.find((candidate) => candidate.name === name);
-        if (entry) {
-          if (entry.kind !== "directory")
-            throw new OpensteerError({
-              code: "bad_request",
-              message: "Static bundle path must be a folder containing index.html",
-            });
-          rootKey = entry.key;
-          found = true;
-          break;
-        }
-        cursor = page.cursor ?? undefined;
-      } while (cursor);
-      if (!found) throw unavailable();
-    }
-
-    const collected: Array<{
-      readonly relPath: string;
-      readonly key: string;
-      readonly revision: string;
-      readonly contentType: string;
-    }> = [];
-    const walk = async (dirKey: string, prefix: string, depth: number): Promise<void> => {
-      if (depth > bundleMaxDepth)
-        throw new OpensteerError({
-          code: "bad_request",
-          message: `Static bundle exceeds maximum folder depth (${bundleMaxDepth})`,
-        });
-      let cursor: string | undefined;
-      do {
-        const page = await this.#options.files.list(
-          {
-            parentKey: dirKey,
-            limit: 500,
-            ...(cursor ? { cursor } : {}),
-            ...(rootScope ? { expectedRootScope: rootScope } : {}),
-          },
-          signal,
-        );
-        rootScope ??= page.rootScope;
-        for (const entry of page.entries) {
-          if (entry.name.startsWith(".")) continue;
+    const collected = (
+      await staticBundleFiles(this.#options.files, input.path, {
+        signal,
+        maximumDepth: bundleMaxDepth,
+        maximumFiles: appBundleMaxFiles,
+        include(entry, relPath, depth) {
+          if (entry.name.startsWith(".")) return false;
           if (entry.name === "node_modules" || (depth === 0 && entry.name === "package.json"))
             throw new OpensteerError({
               code: "bad_request",
               message:
                 "Publish the built static output folder (such as dist/), not a source project containing package.json or node_modules",
             });
-          const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
-          if (entry.kind === "directory") {
-            await walk(entry.key, relPath, depth + 1);
-          } else if (entry.kind === "file") {
-            if (collected.length >= appBundleMaxFiles)
-              throw new OpensteerError({
-                code: "bad_request",
-                message: `Static bundle exceeds the ${appBundleMaxFiles}-file limit`,
-              });
-            const contentType = bundleContentType(relPath);
-            if (!contentType)
-              throw new OpensteerError({
-                code: "bad_request",
-                message: `Unsupported file type in static bundle: ${relPath}`,
-              });
-            if (!entry.revision)
-              throw new OpensteerError({
-                code: "conflict",
-                reason: "unsupported-runner",
-                message: "Update the hosting computer to publish apps from Agent home.",
-              });
-            collected.push({ relPath, key: entry.key, revision: entry.revision, contentType });
-          }
-        }
-        cursor = page.cursor ?? undefined;
-      } while (cursor);
-    };
-    await walk(rootKey, "", 0);
+          if (entry.kind === "file" && !bundleContentType(relPath))
+            throw new OpensteerError({
+              code: "bad_request",
+              message: `Unsupported file type in static bundle: ${relPath}`,
+            });
+          return true;
+        },
+      })
+    ).map((file) => ({ ...file, contentType: bundleContentType(file.relPath)! }));
     if (!collected.some((file) => file.relPath === "index.html"))
       throw new OpensteerError({
         code: "bad_request",

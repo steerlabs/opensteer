@@ -50,6 +50,7 @@ export const hostApiScopes = {
   "agentPhone.target.get": "session",
   "tabs.get": "session",
   "tabs.state": "session",
+  "ui.get": "session",
   "apps.list": "session",
   "apps.get": "session",
   "apps.view": "mutation",
@@ -146,7 +147,6 @@ export const hostApiScopes = {
   "apps.surfaces.list": "session",
   "apps.surface.bind": "mutation",
   "apps.surface.reset": "mutation",
-  "ui.theme.set": "mutation",
   "apps.hosted.logs": "session",
 } satisfies Record<keyof typeof hostApi, HostApiScope>;
 

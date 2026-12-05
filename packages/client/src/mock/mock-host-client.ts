@@ -1,3 +1,4 @@
+import { hostApiVersion } from "@opensteer/deployment-authority";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { chatParityProvider } from "./chat-parity.js";
 import { ItemTextStore } from "../host/item-text-store.js";
@@ -2698,11 +2699,6 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     },
     "apps.surface.reset": async ({ slot }) =>
       rpcSuccess({ surfaces: client.resetUiSurfaceMock(slot) }),
-    "ui.theme.set": async ({ theme, approveCssRevision }) => {
-      const approvedCssRevision = theme === null ? null : (approveCssRevision ?? null);
-      client.setUiThemeMock(theme, approvedCssRevision);
-      return rpcSuccess({ theme, approvedCssRevision });
-    },
     "apps.hosted.logs": async ({ appId }) => {
       const app = client.apps.find((value) => value.appId === appId);
       if (!app?.hosted) {
@@ -2753,6 +2749,12 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         .catch(mockRefusal),
     "harness.authentication.get": async (input) =>
       rpcSuccess(await client.getHarnessAuthentication(input)),
+    "ui.get": async () =>
+      rpcSuccess({
+        sourceRevision: null,
+        hostApiVersion,
+        platforms: { web: { active: null, builds: [] }, mobile: { active: null, builds: [] } },
+      }),
     "automaticModels.get": async () => rpcSuccess(mockAutomaticModelsView(client)),
     "harness.catalog.refresh": async () => rpcSuccess({}),
     "harness.modelServers.discover": async (input) =>
@@ -5796,20 +5798,6 @@ export class MockHostClient implements HostClient {
     if (result.type !== "viewer.quietTasks.update") throw new Error("Setting command mismatch.");
   }
 
-  async setUiTheme(
-    theme: import("@opensteer/core").UiThemeId | null,
-    options?: { readonly approveCssRevision?: string | null },
-  ): Promise<void> {
-    unwrapRpcResult(
-      await this.rpc["ui.theme.set"]({
-        theme,
-        ...(options?.approveCssRevision !== undefined
-          ? { approveCssRevision: options.approveCssRevision }
-          : {}),
-      }),
-    );
-  }
-
   async rememberExecution(choice: ExecutionChoice): Promise<ExecutionPreferences> {
     const result = await this.dispatch({
       ...(choice.accessMode ? { accessMode: choice.accessMode } : {}),
@@ -7988,39 +7976,6 @@ class MockHostState {
       surfacesChanged: true,
     });
     return surfaces;
-  }
-  setUiThemeMock(
-    theme: import("@opensteer/core").UiThemeId | null,
-    approvedCssRevision: string | null = null,
-  ): void {
-    this.#requireOwner();
-    const current = this.snapshot.uiTheme ?? { active: null, available: [] };
-    const { approvedCssRevision: _previousApproval, ...rest } = current;
-    const nextUiTheme =
-      theme === null
-        ? { ...rest, active: null }
-        : (() => {
-            const found = current.available.find((item) => item.id === theme);
-            return {
-              ...rest,
-              ...(approvedCssRevision ? { approvedCssRevision } : {}),
-              active: found
-                ? {
-                    id: found.id,
-                    name: found.name,
-                    appearance: found.appearance,
-                    revision:
-                      current.active?.id === found.id
-                        ? current.active.revision
-                        : `mock-${found.id}`,
-                    ...(current.active?.id === found.id && current.active.css
-                      ? { css: current.active.css }
-                      : {}),
-                  }
-                : current.active,
-            };
-          })();
-    this.update({ ...this.snapshot, uiTheme: nextUiTheme });
   }
   publishedSnapshot(): PublicHostSnapshot {
     if (!this.#published) this.publishBrowser();

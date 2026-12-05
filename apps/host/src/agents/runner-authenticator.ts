@@ -411,7 +411,6 @@ export class RunnerAuthenticator {
       runEventsVersion,
       proofFormatVersion: runnerProofFormatVersion,
       usageWindowProviderIds: true,
-      uiThemes: true,
     });
   }
 

@@ -304,6 +304,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0143_tasks_on_every_computer",
       "0144_runs_without_a_count_contract",
       "0145_temporary_computers",
+      "0146_ui_builds_contract",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

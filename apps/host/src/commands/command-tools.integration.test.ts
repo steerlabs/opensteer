@@ -122,6 +122,47 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
 
     // Your own agent at Full access: it lists the change, reads its input, and makes it now.
     const full = await runFor("full-access", "commands-full");
+    const useStandard = { command: { type: "ui.activate", platform: "web", buildId: null } };
+    expect((await call(full, "opensteer_command", useStandard)).structuredContent).toMatchObject({
+      status: "done",
+      result: { type: "ui.activate", platform: "web", active: null },
+    });
+    await host.store.database
+      .updateTable("runs")
+      .set({ accessMode: "auto" })
+      .where("id", "=", runIds["commands-full"] as never)
+      .execute();
+    const autoUi = call(full, "opensteer_command", useStandard);
+    const uiRequest = await waitForValue(() =>
+      host.store.database
+        .selectFrom("requests")
+        .select(["id", "command"])
+        .where("status", "=", "pending")
+        .where("command", "is not", null)
+        .executeTakeFirst(),
+    );
+    expect(uiRequest.command).toMatchObject({ type: "ui.activate" });
+    const approval = await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "request.command.approve",
+        requestId: RequestIdSchema.parse(uiRequest.id),
+        idempotencyKey: randomUUID(),
+        expectedRevision: (await host.store.requests.revision(uiRequest.id))!,
+      },
+      { headers: host.ownerHeaders },
+    );
+    expect(approval).toMatchObject({
+      type: "request.command.approve",
+      outcome: { status: "done", result: { type: "ui.activate", active: null } },
+    });
+    expect((await autoUi).structuredContent).toMatchObject({ status: "fulfilled" });
+    await host.store.database
+      .updateTable("runs")
+      .set({ accessMode: "full-access" })
+      .where("id", "=", runIds["commands-full"] as never)
+      .execute();
     const families = await call(full, "opensteer_commands", {});
     expect(families.structuredContent?.families).toEqual(
       expect.arrayContaining([expect.objectContaining({ family: "engines" })]),
@@ -250,6 +291,22 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     // A connected agent with everything: through the door as the connection, recorded by the
     // store as the connection's, and no direct-work operation.
     const everything = await connect({ scope: "everything" });
+    expect(
+      (await call(everything.client, "opensteer_command", useStandard)).structuredContent,
+    ).toMatchObject({ status: "done", result: { active: null } });
+    expect(
+      (await call(everything.client, "opensteer_state", { area: "ui" })).structuredContent,
+    ).toMatchObject({
+      area: "ui",
+      view: {
+        hostApiVersion: expect.any(Number),
+        platforms: {
+          web: { active: null, builds: [] },
+          mobile: { active: null, builds: [] },
+        },
+      },
+    });
+
     const done = await call(everything.client, "opensteer_command", rename("From a connection"));
     expect(done.structuredContent).toMatchObject({ status: "done" });
     const ledger = await host.store.database
@@ -408,7 +465,10 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect(chats.isError).toBe(true);
     expect(JSON.stringify(chats.content)).toBe(JSON.stringify(nowhere.content));
     const tasksOnly = await connect({ scope: "selected", tasks: true, resources: [] });
-    for (const area of ["settings", "engines", "chats"])
+    const selectedUi = await call(tasksOnly.client, "opensteer_command", useStandard);
+    expect(selectedUi.isError).toBe(true);
+    expect(selectedUi.content).toEqual(nowhere.content);
+    for (const area of ["settings", "engines", "chats", "ui"])
       expect((await call(tasksOnly.client, "opensteer_state", { area })).isError, area).toBe(true);
     const own = await call(tasksOnly.client, "opensteer_state", { area: "activity" });
     expect(own.isError).not.toBe(true);
@@ -480,6 +540,12 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
         type: "harness.rename",
         status: "done",
         sentence: expect.stringMatching(/^Commands agent renamed an AI engine account/u),
+      }),
+      expect.objectContaining({
+        type: "ui.activate",
+        sentence: "Commands agent switched the active interface",
+        status: "done",
+        requestId: null,
       }),
     ]);
     const reviewed = await connect({ scope: "everything" }, "Reviewed agent");
@@ -1475,13 +1541,6 @@ const doorRoutes = new Map<string, DoorRoute>([
   [
     "POST /v1/rpc/thread.messages.list",
     { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
-  ],
-  [
-    "POST /v1/rpc/ui.theme.set",
-    {
-      kind: "not a Home command",
-      why: "a person-only UI theme selection and raw CSS approval from Settings; never exposed to agents",
-    },
   ],
   [
     "POST /v1/rpc/attachment.upload",

@@ -12,11 +12,9 @@ it("fences settings.json reports to the hosting Runner, keeps the last valid set
   const database = createDatabase({ connectionString: clone.url });
   try {
     const personal = await seedPersonalFixture(database, "/tmp/settings-home");
-    const emptyUiTheme = { active: null, available: [] };
     expect(await readAgentHomeSettings(database, personal.userId)).toEqual({
       settings: {},
       file: { status: "missing" },
-      uiTheme: emptyUiTheme,
     });
     const fence = {
       ...RunnerConnectionFenceSchema.parse({
@@ -44,7 +42,6 @@ it("fences settings.json reports to the hosting Runner, keeps the last valid set
     expect(await readAgentHomeSettings(database, personal.userId)).toEqual({
       settings,
       file: { status: "valid" },
-      uiTheme: emptyUiTheme,
     });
     const otherRunner = { ...fence, runnerId: createId("runner") };
     expect(
@@ -84,7 +81,6 @@ it("fences settings.json reports to the hosting Runner, keeps the last valid set
     expect(await readAgentHomeSettings(database, personal.userId)).toEqual({
       settings,
       file: { status: "invalid", error },
-      uiTheme: emptyUiTheme,
     });
     expect(
       await reportAgentHomeSettings(database, fence, {
@@ -96,7 +92,6 @@ it("fences settings.json reports to the hosting Runner, keeps the last valid set
     expect(await readAgentHomeSettings(database, personal.userId)).toEqual({
       settings: {},
       file: { status: "missing" },
-      uiTheme: emptyUiTheme,
     });
     await database
       .updateTable("runners")

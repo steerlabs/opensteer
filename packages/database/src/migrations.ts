@@ -1,3 +1,4 @@
+import { UI_BUILDS_SQL, uiBuildsMigrationName } from "./ui-builds-migration.js";
 import { DEVICE_DRIVERS_SQL, deviceDriversMigrationName } from "./device-model-migration.js";
 export { deviceDriversMigrationName } from "./device-model-migration.js";
 import {
@@ -1306,6 +1307,11 @@ export function migrationProvider(options?: {
               [temporaryComputersMigrationName]: {
                 async up(database) {
                   await sql.raw(TEMPORARY_COMPUTERS_SQL).execute(database);
+                },
+              },
+              [uiBuildsMigrationName]: {
+                async up(database) {
+                  await sql.raw(UI_BUILDS_SQL).execute(database);
                 },
               },
             }

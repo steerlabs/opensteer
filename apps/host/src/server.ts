@@ -49,14 +49,7 @@ import {
   signOutDeviceSession,
 } from "./administration/device-removal.js";
 import { RunnerLeaveRequestSchema, RunnerLeaveResponseSchema } from "@opensteer/protocol";
-import {
-  findPersonalSettings,
-  readAgentHomeSettings,
-  requirePersonalOwner,
-  needsYouPage,
-  personTaskReader,
-  setApprovedUiThemeCssRevision,
-} from "@opensteer/database";
+import { requirePersonalOwner, needsYouPage, personTaskReader } from "@opensteer/database";
 
 import { readAutomaticModelPreview } from "./agents/automatic-models.js";
 import { registerDesktopUpdateMaintenance } from "./access/personal-desktop-update-routes.js";
@@ -344,7 +337,12 @@ import { normalizeHostError } from "./server/http-errors.js";
 import { installHostHttpBoundary } from "./server/host-http-boundary.js";
 import { hostInternalRoutePaths } from "./server/internal-routes.js";
 import { registerResponseCompression } from "./server/response-compression.js";
-import type { HostStaticDistribution } from "./server/static-distribution.js";
+import {
+  registerStaticDistribution,
+  type HostStaticDistribution,
+} from "./server/static-distribution.js";
+import type { UiBuildService } from "./ui/ui-build-service.js";
+import { registerUiBuildRoutes } from "./ui/ui-build-routes.js";
 import {
   installWebSocketLiveness,
   scheduleWebSocketExpiration,
@@ -563,6 +561,7 @@ export interface HostServerDependencies {
   readonly shellControl: ShellControlStreamHandler;
   /** Present when web distribution is packaged. */
   readonly phoneUpdateRelease?: (() => AgentPhoneUpdateRelease | null) | undefined;
+  readonly ui?: UiBuildService | undefined;
   readonly staticDistribution?: { readonly service: HostStaticDistribution } | undefined;
   readonly store: OpensteerStore;
   readonly triggers: {
@@ -1648,46 +1647,6 @@ export async function createHostServer(
       ),
     "automaticModels.get": async (_input, context) =>
       rpcSuccess(await readAutomaticModelPreview(dependencies, requireRpcSession(context).user.id)),
-    "ui.theme.set": async (input, context) => {
-      const session = requireRpcSession(context);
-      const personal = await findPersonalSettings(dependencies.store.database);
-      if (!personal) {
-        throw new OpensteerError({
-          code: "conflict",
-          message: "Agent home is not configured yet",
-        });
-      }
-      const current = await readAgentHomeSettings(dependencies.store.database, session.user.id);
-      if (input.theme !== null && typeof input.approveCssRevision === "string") {
-        if (
-          current.uiTheme.active?.id !== input.theme ||
-          current.uiTheme.active.revision !== input.approveCssRevision
-        ) {
-          throw new OpensteerError({
-            code: "conflict",
-            message: "Theme changed on disk — review and enable custom CSS again",
-          });
-        }
-      }
-      const onlyUpdatingCssApproval =
-        input.theme !== null &&
-        input.approveCssRevision !== undefined &&
-        current.uiTheme.active?.id === input.theme &&
-        !current.uiTheme.error;
-      if (!onlyUpdatingCssApproval) {
-        await dependencies.runners.setUiTheme(
-          { agentHome: personal.agentHome, theme: input.theme },
-          context.signal,
-        );
-      }
-      const approvedCssRevision = input.theme === null ? null : (input.approveCssRevision ?? null);
-      await setApprovedUiThemeCssRevision(
-        dependencies.store.database,
-        session.user.id,
-        approvedCssRevision,
-      );
-      return rpcSuccess({ theme: input.theme, approvedCssRevision });
-    },
     "harness.authentication.get": async (input, context) => {
       const target = await admitHarnessAuthentication(requireRpcSession(context), input);
       const envelope = await harnessAuthenticationCoordinator.read(
@@ -1961,7 +1920,6 @@ export async function createHostServer(
     | "apps.surfaces.list"
     | "apps.surface.bind"
     | "apps.surface.reset"
-    | "ui.theme.set"
     | "attachment.get"
     | "attachment.upload"
     | "attachment.content"
@@ -3056,6 +3014,7 @@ export async function createHostServer(
       dependencies.pluginOAuth,
       dependencies.commandRequests,
       dependencies.secretDigestKey,
+      dependencies.ui,
     ),
     ...(dependencies.connections
       ? createConnectionRpcHandlers(
@@ -3544,7 +3503,9 @@ export async function createHostServer(
     },
   );
 
-  dependencies.staticDistribution?.service.register(app);
+  if (dependencies.ui) registerUiBuildRoutes(app, dependencies.authenticator, dependencies.ui);
+  if (dependencies.staticDistribution || dependencies.ui)
+    registerStaticDistribution(app, dependencies.staticDistribution?.service, dependencies.ui);
   appGateway.installUpgrades(app);
   return app;
 }

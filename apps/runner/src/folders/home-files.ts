@@ -8,6 +8,7 @@ import {
   homeFilesExportManifestMaxBytes,
   homeFilesExportMaxBytes,
   homeFilesMaxBytes,
+  uiBuildMaximumBytes,
   homeFilesMaxFrameBytes,
   runFileNameHeader,
   runFileProofHeader,
@@ -529,10 +530,13 @@ export class HomeFilesHandler {
     if (request.expectedRootScope && request.expectedRootScope !== rootScope) {
       throw new HomeFilesError("revision_mismatch", "Root identity no longer matches");
     }
-    const maxBytes = Math.min(
-      request.maxBytes ?? homeFilesMaxBytes,
-      request.purpose === "app-html" ? appMaxBytes : homeFilesMaxBytes,
-    );
+    const purposeLimit =
+      request.purpose === "ui-build"
+        ? uiBuildMaximumBytes
+        : request.purpose === "app-html"
+          ? appMaxBytes
+          : homeFilesMaxBytes;
+    const maxBytes = Math.min(request.maxBytes ?? purposeLimit, purposeLimit);
     const download = await this.#helper.filesDownload(
       {
         root,

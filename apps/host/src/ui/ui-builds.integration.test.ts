@@ -1,0 +1,340 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createId } from "@opensteer/core";
+import { unwrapRpcResult } from "@opensteer/client/host";
+import {
+  cloneTestDatabase,
+  ownTestDatabaseProducer,
+} from "@opensteer/database/test-support/database";
+import { apiVersionHeaders, minimumHostApiVersion } from "@opensteer/deployment-authority";
+import {
+  personalWebBuildId,
+  UiBuildManifestSchema,
+  uiBuildMaximumBytes,
+  uiBuildMaximumFiles,
+  uiSafeModeCookie,
+  type UiPlatform,
+} from "@opensteer/protocol";
+import { expect, it } from "vitest";
+import { writeWebDistributionManifest } from "../../../../scripts/write-web-distribution-manifest.mjs";
+import {
+  startPersonalRuntime,
+  type PersonalRuntime,
+} from "../runtime/personal-startup.test-support.js";
+
+const stockAsset = "assets/stock-12345678.js";
+const oldAsset = "assets/old-12345678.js";
+
+async function withHome(
+  run: (host: PersonalRuntime, home: string) => Promise<void>,
+  stockDist?: string,
+) {
+  const database = await cloneTestDatabase("host");
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "opensteer-ui-test-")));
+  const home = join(directory, "agent-home");
+  const stock = join(directory, "stock");
+  let runtime: PersonalRuntime | undefined;
+  try {
+    if (stockDist) {
+      await cp(stockDist, stock, { recursive: true });
+    } else {
+      await mkdir(join(stock, "assets"), { recursive: true });
+      await writeFile(
+        join(stock, "index.html"),
+        "<!doctype html><title>Standard Opensteer</title>",
+      );
+      await writeFile(
+        join(stock, stockAsset),
+        `globalThis.build=${JSON.stringify(personalWebBuildId)}`,
+      );
+    }
+    await writeWebDistributionManifest({
+      buildId: personalWebBuildId,
+      directory: stock,
+      hostVersion: "1.0.0",
+    });
+    const owned = await ownTestDatabaseProducer(database.url, async () => {
+      const runtime = await startPersonalRuntime({
+        databaseUrl: database.url,
+        agentHome: { computerId: createId("runner"), path: home },
+        webDistribution: {
+          directory: stock,
+          expectedHostVersion: "1.0.0",
+          manifestPath: join(stock, "opensteer-web.json"),
+        },
+      });
+      return { runtime, close: () => runtime.close() };
+    });
+    runtime = owned.runtime;
+    await run(runtime, home);
+  } finally {
+    try {
+      await runtime?.close();
+    } finally {
+      await database.drop();
+      await rm(directory, { force: true, recursive: true });
+    }
+  }
+}
+
+async function publish(host: PersonalRuntime, path: string, activate = true) {
+  const result = unwrapRpcResult(
+    await host.api["commands.dispatch"]({
+      type: "ui.publish",
+      platform: "web",
+      path,
+      activate,
+      idempotencyKey: randomUUID(),
+    }),
+  );
+  if (result.type !== "ui.publish") throw new Error("Expected a publication receipt");
+  return result.build;
+}
+
+async function activate(
+  host: PersonalRuntime,
+  buildId: string | null,
+  platform: UiPlatform = "web",
+) {
+  const result = unwrapRpcResult(
+    await host.api["commands.dispatch"]({
+      type: "ui.activate",
+      platform,
+      buildId,
+      idempotencyKey: randomUUID(),
+    }),
+  );
+  if (result.type !== "ui.activate") throw new Error("Expected an activation receipt");
+  return result.active;
+}
+
+function page(host: PersonalRuntime, path = "/", headers?: Record<string, string>) {
+  return fetch(new URL(path, host.hostOrigin), headers ? { headers } : undefined);
+}
+
+function digest(text: string) {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+it("publishes through Agent home, keeps asset URLs across activation, and restores standard or earlier builds", async () => {
+  await withHome(async (host, home) => {
+    const state = unwrapRpcResult(await host.api["ui.get"]({}));
+    expect(state.sourceRevision).toMatch(/^[0-9a-f]{40}$/u);
+    expect(state.platforms.web).toEqual({ active: null, builds: [] });
+    const stockResponse = await page(host);
+    expect(await stockResponse.text()).toContain("Standard Opensteer");
+
+    await mkdir(join(home, "build", "assets"), { recursive: true });
+    const firstIndex = "<!doctype html><title>First interface</title>";
+    await writeFile(join(home, "build", "index.html"), firstIndex);
+    await writeFile(join(home, "build", oldAsset), "old chunk");
+    for (const reserved of ["v1", "media", "internal", ".well-known", "healthz"]) {
+      await mkdir(join(home, "build", reserved));
+      await writeFile(join(home, "build", reserved, "shadow"), "must not shadow");
+    }
+    const a = await publish(host, "build");
+    expect(a).toMatchObject({ compatible: true, author: { kind: "person" } });
+    expect((await page(host, "/settings/general")).headers.get("content-security-policy")).toBe(
+      stockResponse.headers.get("content-security-policy"),
+    );
+    expect(await (await page(host)).text()).toBe(firstIndex);
+    for (const reserved of ["v1", "media", "internal", ".well-known", "healthz"]) {
+      const response = await page(host, `/${reserved}/shadow`, apiVersionHeaders());
+      expect(response.status).toBe(404);
+      expect(await response.text()).not.toContain("must not shadow");
+    }
+
+    const auth = { ...apiVersionHeaders(), cookie: host.sessionCookie };
+    const manifestPath = `/v1/ui/builds/${a.buildId}/manifest`;
+    expect((await page(host, manifestPath, apiVersionHeaders())).status).toBe(401);
+    const manifest = UiBuildManifestSchema.parse(
+      await (await page(host, manifestPath, auth)).json(),
+    );
+    expect(manifest.files).toContainEqual({
+      path: "index.html",
+      sha256: digest(firstIndex),
+      sizeBytes: Buffer.byteLength(firstIndex),
+      contentType: "text/html; charset=utf-8",
+    });
+    const filePath = `/v1/ui/builds/${a.buildId}/files/index.html`;
+    const file = await page(host, filePath, auth);
+    expect(file.headers.get("etag")).toBe(`"${digest(firstIndex)}"`);
+    expect(file.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+    expect(await file.text()).toBe(firstIndex);
+    expect(
+      (await page(host, filePath, { ...auth, "if-none-match": `"${digest(firstIndex)}"` })).status,
+    ).toBe(304);
+
+    await rm(join(home, "build", oldAsset));
+    await writeFile(
+      join(home, "build", "index.html"),
+      "<!doctype html><title>Second interface</title>",
+    );
+    const b = await publish(host, "build", false);
+    expect(await (await page(host)).text()).toBe(firstIndex);
+    expect(await activate(host, b.buildId)).toEqual(b);
+    expect(await (await page(host)).text()).toContain("Second interface");
+    expect(await (await page(host, `/${oldAsset}`)).text()).toBe("old chunk");
+    expect((await page(host, `/${stockAsset}`)).status).toBe(200);
+    expect((await page(host, `/${oldAsset}`, { "service-worker": "script" })).status).toBe(404);
+    expect((await page(host, "/assets/missing-12345678.js")).status).toBe(404);
+    expect(await activate(host, a.buildId)).toEqual(a);
+    expect(await (await page(host)).text()).toBe(firstIndex);
+
+    const safe = await page(host, "/?safe-mode=1");
+    expect(safe.headers.get("set-cookie")).toBe(`${uiSafeModeCookie}=1; Path=/; SameSite=Lax`);
+    expect(await safe.text()).toContain("Standard Opensteer");
+    const cookie = `${uiSafeModeCookie}=1`;
+    expect(await (await page(host, "/settings", { cookie })).text()).toContain(
+      "Standard Opensteer",
+    );
+    const unsafe = await page(host, "/?safe-mode=0", { cookie });
+    expect(unsafe.headers.get("set-cookie")).toContain("Max-Age=0");
+    expect(await unsafe.text()).toBe(firstIndex);
+
+    await host.host.store.database
+      .updateTable("uiBuilds")
+      .set({ hostApiVersion: minimumHostApiVersion - 1 })
+      .where("buildId", "=", a.buildId)
+      .execute();
+    expect(await activate(host, a.buildId)).toMatchObject({ compatible: false });
+    expect(await (await page(host)).text()).toContain("Standard Opensteer");
+    expect(unwrapRpcResult(await host.api["ui.get"]({})).platforms.web.active).toMatchObject({
+      buildId: a.buildId,
+      compatible: false,
+    });
+    expect(await activate(host, null)).toBeNull();
+    expect(await (await page(host)).text()).toContain("Standard Opensteer");
+  });
+});
+
+it("refuses invalid bundles, accepts mobile metadata, and prunes unreferenced blobs", async () => {
+  await withHome(async (host, home) => {
+    const build = join(home, "build");
+    await mkdir(build);
+    const index = join(build, "index.html");
+    const firstIndex = "first body";
+    await writeFile(index, firstIndex);
+    const invalid = async (path: string, words: RegExp) => {
+      await expect(publish(host, path)).rejects.toThrow(words);
+    };
+    await invalid("../build", /without traversal/u);
+    await invalid("/build", /without traversal/u);
+    await symlink(build, join(home, "build-link"));
+    await invalid("build-link", /must be a folder/u);
+    const link = join(build, ".hidden-link");
+    await symlink(index, link);
+    await invalid("build", /regular files or directories/u);
+    await rm(link);
+    await truncate(index, uiBuildMaximumBytes + 1);
+    await invalid("build", /256 MiB/u);
+    await writeFile(index, firstIndex);
+
+    const many = join(home, "many");
+    await mkdir(many);
+    for (let offset = 0; offset <= uiBuildMaximumFiles; offset += 128) {
+      await Promise.all(
+        Array.from({ length: Math.min(128, uiBuildMaximumFiles + 1 - offset) }, (_, i) =>
+          writeFile(join(many, String(offset + i)), ""),
+        ),
+      );
+    }
+    await invalid("many", /8192-file limit/u);
+
+    const a = await publish(host, "build");
+    for (let indexVersion = 0; indexVersion < 11; indexVersion++) {
+      await writeFile(index, `body ${indexVersion}`);
+      await publish(host, "build", false);
+    }
+    const buildsDirectory = join(host.config.dataDirectory, "ui-builds");
+    const state = () => host.api["ui.get"]({}).then(unwrapRpcResult);
+    expect((await state()).platforms.web.builds).toHaveLength(11);
+    expect((await state()).platforms.web.active).toEqual(a);
+    expect(await readdir(buildsDirectory)).toContain(digest(firstIndex));
+    expect(await readdir(buildsDirectory)).not.toContain(digest("body 0"));
+    await activate(host, null);
+    expect((await state()).platforms.web.builds).toHaveLength(10);
+    expect(await readdir(buildsDirectory)).not.toContain(digest(firstIndex));
+
+    const mobile = join(home, "export");
+    await mkdir(mobile);
+    const putMobile = (runtimeVersions?: { ios?: string; android?: string }) =>
+      host.api["commands.dispatch"]({
+        type: "ui.publish",
+        platform: "mobile",
+        path: "export",
+        idempotencyKey: randomUUID(),
+        ...(runtimeVersions ? { runtimeVersions } : {}),
+      }).then(unwrapRpcResult);
+    const missingVersions = await host.host.app.inject({
+      method: "POST",
+      url: "/v1/rpc/commands.dispatch",
+      headers: {
+        ...apiVersionHeaders(),
+        cookie: host.sessionCookie,
+        origin: host.hostOrigin.origin,
+      },
+      payload: {
+        type: "ui.publish",
+        platform: "mobile",
+        path: "export",
+        idempotencyKey: randomUUID(),
+      },
+    });
+    expect(missingVersions.statusCode).toBe(400);
+    expect(missingVersions.json()).toMatchObject({ ok: false, error: { code: "bad_request" } });
+    await writeFile(
+      join(mobile, "metadata.json"),
+      JSON.stringify({
+        fileMetadata: { ios: { bundle: "ios.hbc" } },
+      }),
+    );
+    await expect(putMobile({ ios: "1" })).rejects.toThrow(/existing ios bundle/u);
+    await writeFile(join(mobile, "ios.hbc"), "bundle");
+    const mobileBuild = await putMobile({ ios: "1" });
+    expect(mobileBuild).toMatchObject({
+      type: "ui.publish",
+      build: { runtimeVersions: { ios: "1" }, fileCount: 2 },
+    });
+    await expect(putMobile({ ios: "1", android: "1" })).rejects.toThrow(/existing android bundle/u);
+  });
+});
+
+const realWeb = process.env.OPENSTEER_TEST_PUBLISHED_UI_DIST;
+it.runIf(realWeb)(
+  "serves a modified production web build on a source Home and can escape it",
+  async () => {
+    await withHome(async (host, home) => {
+      const stock = await (await page(host)).text();
+      const build = join(home, "web-dist");
+      await cp(realWeb!, build, { recursive: true });
+      await publish(host, "web-dist");
+      expect(await (await page(host)).text()).toBe(stock);
+      const index = join(build, "index.html");
+      const modified = (await readFile(index, "utf8")).replace(
+        /<title>[^<]*<\/title>/u,
+        "<title>My Opensteer Workspace</title>",
+      );
+      expect(modified).toContain("<title>My Opensteer Workspace</title>");
+      await writeFile(index, modified);
+      await publish(host, "web-dist");
+      expect(await (await page(host)).text()).toBe(modified);
+      expect(await (await page(host, "/?safe-mode=1")).text()).toBe(stock);
+      expect(await activate(host, null)).toBeNull();
+      expect(await (await page(host)).text()).toBe(stock);
+    }, realWeb);
+  },
+);

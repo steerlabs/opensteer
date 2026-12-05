@@ -99,10 +99,12 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `integration.server.secrets.set` | a local server's secrets ← `serverId` | secret | ask | ask | ask | ask | — |  |
 | `settings.plugin.enabled.set` | a plugin target ← `target`; `false` narrow / `true` approve | narrow / approve | now/ask | ask | now/ask | now/ask | B | store takes an identity; handler does not pass it (`server.ts:1746`) |
 
-## Remote access, account link, sign-ins (7)
+## Remote access, account link, sign-ins (9)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Step | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ui.publish` | interface ← `platform` | preference | now | ask | now | nf | A | The interface uses the person’s Home session. Full access applies to Runs and connections with everything. Ask modes ask. |
+| `ui.activate` | interface ← `platform` | preference | now | ask | now | nf | A | The interface uses the person’s Home session. Full access applies to Runs and connections with everything. Ask modes ask. |
 | `personal.remoteAccess.request` | Remote access ← `intent`; on widen-other / off narrow | widen-other / narrow | now/ask | ask | now/ask | nf | B | session-bound service (`server.ts:2393`) |
 | `personal.remoteAccess.pairing.create` | a pairing code for another client | widen-other + secret | ask | ask | ask | nf | — | code never returned to an agent |
 | `personal.accountLink.approve` | the Home's link to the Opensteer account | identity | ask | ask | ask | nf | — |  |

@@ -232,14 +232,6 @@ export function prepareAppHtml(
   addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.type!=='opensteer-app:theme')return;
     const theme=e.data.theme;if(theme!=='light'&&theme!=='dark')return;
     document.documentElement.dataset.theme=theme;document.documentElement.style.colorScheme=theme;
-    const tokens=e.data.tokens;
-    if(tokens&&typeof tokens==='object'){
-      for(const k of ['--os-bg','--os-surface','--os-surface-2','--os-border','--os-text','--os-text-muted','--os-accent','--os-accent-fg']){
-        const v=tokens[k];
-        if(typeof v==='string'&&v.length>0&&v.length<=120)document.documentElement.style.setProperty(k,v);
-        else document.documentElement.style.removeProperty(k);
-      }
-    }
     dispatchEvent(new CustomEvent('opensteer:theme',{detail:{theme}}));schedule();
   });
   addEventListener('DOMContentLoaded',()=>{const observer=new ResizeObserver(schedule);observer.observe(document.body);observer.observe(document.documentElement);schedule()},{once:true});

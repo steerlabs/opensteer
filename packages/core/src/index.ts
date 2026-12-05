@@ -38,7 +38,6 @@ export * from "./agent-sessions.js";
 export * from "./agent-operation-endings.js";
 
 export * from "./background-models.js";
-export * from "./ui-theme.js";
 
 export * from "./model-selection.js";
 export * from "./model-candidates.js";

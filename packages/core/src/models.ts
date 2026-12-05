@@ -202,8 +202,6 @@ export const RunnerCapabilitySchema = z.enum([
   "runner-device-facts-v1",
   // Accepts `folder` on `run.execute` to run a task in a subfolder or directory.
   "thread-folders-v1",
-  // Accepts `host.ui-theme.set` and reports `themeState` in `runner.settings.report`.
-  "ui-themes-v1",
 ]);
 export type RunnerCapability = z.infer<typeof RunnerCapabilitySchema>;
 

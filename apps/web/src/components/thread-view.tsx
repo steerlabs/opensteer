@@ -1544,12 +1544,7 @@ const ThreadView = memo(function ThreadView({
                 ref={bodyRef}
               >
                 <div className="thread__conversation">
-                  <div
-                    className="transcript-scroll"
-                    data-slot="transcript"
-                    onScroll={handleScroll}
-                    ref={scrollRef}
-                  >
+                  <div className="transcript-scroll" onScroll={handleScroll} ref={scrollRef}>
                     <div
                       aria-live="polite"
                       className={

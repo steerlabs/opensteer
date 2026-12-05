@@ -133,9 +133,8 @@ import { cacheRunPlugins } from "../skills/plugin-cache.js";
 import { resolveSkillPlan } from "../skills/skill-plan.js";
 import { type AgentHomeSkills, discoverAgentHomeSkills } from "../skills/agent-home-skills.js";
 import {
-  type AgentHomeSettingsSnapshot,
-  readAgentHomeSettingsSnapshot,
-  setAgentHomeTheme,
+  type AgentHomeSettingsRead,
+  readAgentHomeSettings,
   watchAgentHomeSettings,
 } from "../settings/agent-home-settings.js";
 import { syncMemoryPassPrompts } from "../settings/memory-pass-prompts.js";
@@ -650,7 +649,7 @@ export class RunnerRuntime {
     await this.#skillObserver?.(bindingGeneration, scan).catch(() => undefined);
     return scan;
   }
-  #settingsObserver: ((snapshot: AgentHomeSettingsSnapshot) => Promise<void>) | undefined;
+  #settingsObserver: ((snapshot: AgentHomeSettingsRead) => Promise<void>) | undefined;
   #settingsHome: string | undefined;
   #stopSettingsWatch: (() => void) | undefined;
   #settingsReports: Promise<void> = Promise.resolve();
@@ -684,7 +683,7 @@ export class RunnerRuntime {
    * Resolves once the first read is reported.
    */
   async observeAgentHomeSettings(
-    observer: ((snapshot: AgentHomeSettingsSnapshot) => Promise<void>) | undefined,
+    observer: ((snapshot: AgentHomeSettingsRead) => Promise<void>) | undefined,
     home?: { readonly agentHome: ComputerFolder; readonly signal: AbortSignal },
   ): Promise<void> {
     this.#settingsObserver = observer;
@@ -746,24 +745,9 @@ export class RunnerRuntime {
       const home = this.#settingsHome;
       const observer = this.#settingsObserver;
       if (!home || !observer) return;
-      await observer(await readAgentHomeSettingsSnapshot(home)).catch(() => undefined);
+      await observer(await readAgentHomeSettings(home)).catch(() => undefined);
     });
     return this.#settingsReports;
-  }
-
-  /** Atomically updates `"theme"` in `<Agent home>/settings.json` and reports the refreshed state. */
-  async setUiTheme(
-    agentHome: ComputerFolder,
-    theme: import("@opensteer/core").UiThemeId | null,
-    signal: AbortSignal,
-  ): Promise<void> {
-    const workspace = await this.#agentHome.prepare({
-      workspace: { kind: "agent-home", folder: agentHome },
-      personalContext: false,
-      signal,
-    });
-    await setAgentHomeTheme(workspace.path, theme);
-    await this.#readAgentHomeSettings(workspace.path);
   }
 
   readonly #watchSupervisor: Pick<

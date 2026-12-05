@@ -1779,6 +1779,54 @@
       }
     },
     {
+      "type": "ui.publish",
+      "family": "home",
+      "governs": "interface ← `platform`",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "The interface uses the person’s Home session. Full access applies to Runs and connections with everything. Ask modes ask.",
+      "effect": {
+        "where": "outside",
+        "why": "ui-build-service.ts:163 reads the build through the hosting Runner and stores its blobs before the build row commits",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "ui.activate",
+      "family": "home",
+      "governs": "interface ← `platform`",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "The interface uses the person’s Home session. Full access applies to Runs and connections with everything. Ask modes ask.",
+      "effect": {
+        "where": "database",
+        "why": "ui-build-service.ts:140 makes the retained build active in one database transaction",
+        "ongoing": false
+      }
+    },
+    {
       "type": "personal.remoteAccess.request",
       "family": "home",
       "governs": "Remote access ← `intent`; on widen-other / off narrow",
@@ -3885,6 +3933,12 @@
     }
   ],
   "inputs": {
+    "ui.activate platform": "Selects the interface to switch.",
+    "ui.publish activate": "Selects whether the build also becomes active.",
+    "ui.publish platform": "Selects the interface build format.",
+    "ui.publish runtimeVersions": "Selects the mobile runtimes that can load this build.",
+    "ui.publish runtimeVersions.android": "Pins the Android runtime for the build.",
+    "ui.publish runtimeVersions.ios": "Pins the iOS runtime for the build.",
     "machine.access.update policy.browser": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403); omitted: keeps the stored value (machine-store.ts:360-363)",
     "machine.access.update policy.apps": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403); omitted: keeps the stored value (machine-store.ts:360-363)",
     "machine.access.update policy.agents": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts); omitted: keeps the stored value; refused off on the Home's own computer",

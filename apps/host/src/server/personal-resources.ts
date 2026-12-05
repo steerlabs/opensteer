@@ -494,18 +494,16 @@ export class PersonalResources {
     const ownerId = session.user.id;
     switch (kind) {
       case "settings": {
-        const [settings, executionPreferences, quietTaskDays, homeSettings] = await Promise.all([
+        const [settings, executionPreferences, quietTaskDays] = await Promise.all([
           findPersonalSettings(tx),
           store.getExecutionPreferences(ownerId),
           store.notificationState.quietTaskDaysFor(ownerId),
-          store.getAgentHomeSettings(ownerId),
         ]);
         return {
           kind,
           settings,
           executionPreferences,
           quietTaskDays,
-          uiTheme: homeSettings.uiTheme,
         };
       }
       case "owner-profile":

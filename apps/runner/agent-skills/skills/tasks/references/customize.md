@@ -1,32 +1,31 @@
 # Customizing Opensteer
 
-Customize Opensteer through `<Agent home>` files and Programmable Apps rather than editing Opensteer's source code unless asked to develop Opensteer itself.
+## Web interface
 
-## Themes (`<Agent home>/themes/<id>.json`)
+1. Read `opensteer_state` with `area: "ui"` for the Home's `sourceRevision`.
+2. On the Home computer, clone `https://github.com/steerlabs/opensteer` into
+   `<Agent home>/ui/opensteer`. Run `git switch -c custom <sourceRevision>` in the clone.
+3. Edit `apps/web`. From the clone root, run `pnpm install --frozen-lockfile` and
+   `pnpm --filter @opensteer/web build --outDir "$PWD/../web-dist"`.
+4. Call `opensteer_command` with `type: "ui.publish"`, `platform: "web"` and
+   `path: "ui/web-dist"`. Open the Home to verify it and check the active build in `opensteer_state`.
+5. After a Home update, fetch and rebase the branch onto the new `sourceRevision`, then rebuild
+   and publish it again.
 
-Save a JSON file at `<Agent home>/themes/<id>.json` and set `"theme": "<id>"` in `<Agent home>/settings.json`. Palette and token changes apply live; custom `css` requires the person to enable it per revision in **Settings → General → Appearance**.
+Use `ui.activate` with an older `buildId` to roll back or `buildId: null` for the standard
+interface. Open `/?safe-mode=1` to use the standard interface in this browser and
+`/?safe-mode=0` to leave safe mode.
 
-- **ID:** `^[a-z0-9][a-z0-9_-]{0,63}$` (disallowed: `default`, `stock`, `system`, `light`, `dark`).
-- **Fields:** `name` (required), `appearance` (`"dark"` | `"light"`), `canvas` (hex), `accent` (hex), `tokens` (optional map), `css` (optional, max 48 KB).
-  - Setting `canvas` and `accent` automatically derives the full palette and `--os-*` iframe tokens.
-  - Allowed `tokens` keys: `bg`, `surface`, `surface-elevated`, `surface-raised`, `surface-hover`, `surface-code`, `text`, `text-soft`, `muted`, `muted-dim`, `ember`, `ember-bright`, `ink-on-ember`, `green`, `amber`, `red`, `blue`, `line`, `line-strong`, `line-hover`, `bubble-fill`, `font-sans`, `font-display`, `font-mono`, `radius-xs`, `radius-sm`, `radius-md`, `radius-lg`.
-  - CSS cannot load external resources (`@import`, `image-set()`, `src()`, CSS backslash escapes, and `url()` outside `data:` / `#id` are rejected).
-  - Stable `[data-slot="..."]` hooks: `app-shell`, `sidebar`, `sidebar-task`, `home`, `conversation-header`, `transcript`, `message-user`, `message-assistant`, `user-bubble`, `composer`, `composer-input`, `settings`, `dialog`, `popover`, `toast`.
-- **Reset / escape hatches:** remove `"theme"` (or set `null`) in `settings.json`, use **Settings → General → Appearance**, press `Cmd+Option+Shift+T` / `Ctrl+Alt+Shift+T`, or open `/?safe-mode=1`.
+Mobile publishing is described separately.
 
 ## Settings (`<Agent home>/settings.json`)
 
 Live-watched keys:
 
-- `theme`: active theme ID or `null`.
 - `taskTitleInstructions`: optional task-naming style guidance (max 2,000 chars); output format and data fencing remain enforced.
 - `backgroundModels`: model overrides for background work.
 
 Longer instructions live as Markdown files in `<Agent home>/`: `AGENTS.md`, `memory/prompts/light.md`, `memory/prompts/nightly.md`, and `skills/<name>/SKILL.md`.
-
-## Custom Home & Sidebar UI
-
-Publish a static Programmable App (`app_publish` with `static: true`, see `references/apps.md`); the person can bind it to `home` or `sidebar` under **Apps**.
 
 ## Optional Task Working Directory (`folder`)
 

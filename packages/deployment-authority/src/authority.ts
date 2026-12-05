@@ -61,9 +61,11 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
  * device's capabilities and access policy carry its Run tasks switch, and a
  * Runner can be enrolled as temporary. No app speaking 66 was released, so this
  * too is one number, and CI admits it as its own cutover.
+ *
+ * 68 replaces configurable themes with published interface builds.
  */
-export const hostApiVersion = 67;
-export const minimumHostApiVersion = 67;
+export const hostApiVersion = 68;
+export const minimumHostApiVersion = 68;
 /**
  * A personal caller states its minimum here: a Host from before the window
  * compares it for equality, which admits exactly the Hosts this tree still

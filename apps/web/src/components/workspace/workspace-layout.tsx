@@ -176,7 +176,6 @@ export function WorkspaceLayout({
   return (
     <div
       className={classes.filter(Boolean).join(" ")}
-      data-slot="app-shell"
       ref={layoutRef}
       style={
         {

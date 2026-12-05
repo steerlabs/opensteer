@@ -1,0 +1,77 @@
+import { z } from "zod";
+
+export const uiSafeModeCookie = "opensteer-ui-safe-mode";
+export const uiBuildMaximumFiles = 8_192;
+export const uiBuildMaximumBytes = 256 * 1_024 * 1_024;
+
+export const UiPlatformSchema = z.enum(["web", "mobile"]);
+export type UiPlatform = z.infer<typeof UiPlatformSchema>;
+
+export const UiBuildIdSchema = z
+  .string()
+  .regex(/^uib_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+
+export const UiRuntimeVersionsSchema = z
+  .strictObject({
+    ios: z.string().min(1).max(128).optional(),
+    android: z.string().min(1).max(128).optional(),
+  })
+  .refine(({ ios, android }) => ios !== undefined || android !== undefined, {
+    message: "Name at least one mobile runtime version",
+  });
+
+export const UiBuildSchema = z.object({
+  buildId: UiBuildIdSchema,
+  platform: UiPlatformSchema,
+  createdAt: z.iso.datetime(),
+  hostApiVersion: z.number().int().positive(),
+  compatible: z.boolean(),
+  fileCount: z.number().int().min(1).max(uiBuildMaximumFiles),
+  sizeBytes: z.number().int().nonnegative().max(uiBuildMaximumBytes),
+  author: z.object({
+    kind: z.enum(["person", "run", "connection", "automation"]),
+    label: z.string().optional(),
+  }),
+  runtimeVersions: UiRuntimeVersionsSchema.strip().optional(),
+});
+export type UiBuild = z.infer<typeof UiBuildSchema>;
+
+export const UiPlatformStateSchema = z.object({
+  active: UiBuildSchema.nullable(),
+  builds: z.array(UiBuildSchema).max(11),
+});
+export type UiPlatformState = z.infer<typeof UiPlatformStateSchema>;
+
+export const UiStateSchema = z.object({
+  sourceRevision: z
+    .string()
+    .regex(/^[0-9a-f]{40}$/u)
+    .nullable(),
+  hostApiVersion: z.number().int().positive(),
+  platforms: z.object({ web: UiPlatformStateSchema, mobile: UiPlatformStateSchema }),
+});
+export type UiState = z.infer<typeof UiStateSchema>;
+
+export const UiBuildFileSchema = z.object({
+  path: z
+    .string()
+    .min(1)
+    .max(512)
+    .refine(
+      (value) =>
+        !value.includes("\\") &&
+        !value.includes("\0") &&
+        value.split("/").every((segment) => segment !== "" && segment !== "." && segment !== ".."),
+    ),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  sizeBytes: z.number().int().nonnegative().max(uiBuildMaximumBytes),
+  contentType: z.string().min(1),
+});
+export type UiBuildFile = z.infer<typeof UiBuildFileSchema>;
+
+export const UiBuildManifestSchema = z.object({
+  buildId: UiBuildIdSchema,
+  platform: UiPlatformSchema,
+  files: z.array(UiBuildFileSchema).max(uiBuildMaximumFiles),
+});
+export type UiBuildManifest = z.infer<typeof UiBuildManifestSchema>;
