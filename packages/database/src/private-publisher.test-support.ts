@@ -24,7 +24,14 @@ export async function seedPrivatePublisher(database: Kysely<DatabaseSchema>) {
   await sql`insert into harness_instances(id,environment_id,driver_kind,name,config,runtime_revision,state_kind,enabled,is_default,source_id) values(${harnessInstanceId},${personal.environmentId},'codex','Codex','{}',1,'ready',true,true,'native')`.execute(
     database,
   );
-  await sql`insert into threads(id,lineage_root_thread_id,purpose,parent_thread_id,listed,title,icon_source,color,environment_id,harness_instance_id,model_selection,created_by,created_by_principal_id) values(${threadId},${threadId},'task',null,true,'Publisher','default','blue',${personal.environmentId},${harnessInstanceId},${JSON.stringify(modelSelection)}::jsonb,${personal.userId},${principalId})`.execute(
+  // A database migrated only part of the way, as a migration test seeds it, still has `listed`
+  // (0146 drops it): its publisher task is listed there.
+  const listed = (
+    await sql<{ listed: boolean }>`select exists (select 1 from information_schema.columns
+      where table_schema = current_schema() and table_name = 'threads' and column_name = 'listed')
+      as listed`.execute(database)
+  ).rows[0]!.listed;
+  await sql`insert into threads(id,lineage_root_thread_id,purpose,parent_thread_id,title,icon_source,color,environment_id,harness_instance_id,model_selection,created_by,created_by_principal_id${sql.raw(listed ? ",listed" : "")}) values(${threadId},${threadId},'task',null,'Publisher','default','blue',${personal.environmentId},${harnessInstanceId},${JSON.stringify(modelSelection)}::jsonb,${personal.userId},${principalId}${sql.raw(listed ? ",true" : "")})`.execute(
     database,
   );
   await sql`insert into messages(id,thread_id,sequence,kind,actor_principal_id,author,content) values(${messageId},${threadId},1,'input',${principalId},${JSON.stringify({ kind: "human", displayName: "Alex", userId: personal.userId, principalId })}::jsonb,'[]')`.execute(

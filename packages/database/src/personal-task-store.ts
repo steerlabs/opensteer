@@ -12,6 +12,7 @@ import { personalShellSettledTasks } from "@opensteer/protocol/personal-sync";
 import type { PersonalMutationTransaction } from "./personal-mutation.js";
 import { authorizedSyncState, withPersonalSyncRead } from "./personal-sync-store.js";
 import { compactionReturnHints } from "./compaction-eligibility.js";
+import { sidebarTaskSql } from "./sidebar-task.js";
 import {
   threadContinuationIdentitySelection,
   threadPendingRequestsSelection,
@@ -34,7 +35,6 @@ const taskFields = [
   "icon",
   "color",
   "folder",
-  "listed",
   "purpose",
   "askedAt",
   "doneAt",
@@ -92,6 +92,7 @@ export const threadProviderRetry = sql<
   import("@opensteer/core").RunRetry | null
 >`(case when threads.status in ('running','waiting') then (select runs.provider_retry from runs where runs.thread_id = threads.id and runs.maintenance is null and runs.finish_intent is null and runs.status in ('starting','running','waiting') and runs.provider_retry is not null order by runs.run_ordinal asc limit 1) else null end)`;
 
+/** The viewer's live Threads, with the fields a task row shows. */
 export function currentTasks(tx: PersonalMutationTransaction, viewerId: UserId) {
   return tx
     .selectFrom("threads")
@@ -101,6 +102,11 @@ export function currentTasks(tx: PersonalMutationTransaction, viewerId: UserId) 
     .select(threadProviderRetry.as("retry"))
     .where("createdBy", "=", viewerId)
     .where("removedAt", "is", null);
+}
+
+/** The viewer's live sidebar tasks: what the shell's task windows and counts are made of. */
+function currentSidebarTasks(tx: PersonalMutationTransaction, viewerId: UserId) {
+  return currentTasks(tx, viewerId).where(sidebarTaskSql());
 }
 
 function taskWindowQuery(
@@ -114,8 +120,7 @@ function taskWindowQuery(
 ) {
   const key = input.window === "done" ? "done_at" : "asked_at";
   const date = sql.ref(key);
-  const query = currentTasks(tx, input.viewerId)
-    .where("listed", "=", true)
+  const query = currentSidebarTasks(tx, input.viewerId)
     .select(
       sql<string>`to_char(${date} at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as(
         "cursorAt",
@@ -271,8 +276,9 @@ export async function readInitialTaskWindows(
     readonly selectedThreadId?: ThreadId;
   },
 ) {
+  // A selected Thread inside a task is not a sidebar task: its own scope serves it.
   const selected = input.selectedThreadId
-    ? await currentTasks(tx, input.viewerId)
+    ? await currentSidebarTasks(tx, input.viewerId)
         .where("id", "=", input.selectedThreadId)
         .executeTakeFirst()
     : undefined;

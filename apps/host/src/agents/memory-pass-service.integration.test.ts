@@ -503,7 +503,6 @@ describeStore("managed memory passes", (it) => {
       parentThreadId: null,
       lineageRootThreadId: light.trigger.anchorThreadId,
       purpose: "background-job",
-      listed: false,
       modelSelection: base.thread.modelSelection,
     });
     expect(nightly.anchorThread?.modelSelection).toEqual(base.thread.modelSelection);
@@ -1762,7 +1761,7 @@ describeStore("managed memory passes", (it) => {
     const thread = async (
       title: string,
       patch: {
-        listed?: boolean;
+        purpose?: "voice";
       },
     ) => {
       const { thread } = await f.store.createThread({
@@ -1781,7 +1780,7 @@ describeStore("managed memory passes", (it) => {
       return thread;
     };
     const voice = await thread("Voice", {
-      listed: false,
+      purpose: "voice",
     });
     const shared = await thread("Shared channel", {});
     const first = await wake(f, light, (await tick(f, base, light)).occurrence.id, "activity-1");

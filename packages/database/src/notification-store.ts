@@ -498,7 +498,9 @@ async function failureCandidates(
 /**
  * The person a Run answers, if it answers one directly and they can still
  * open its Thread: work a person started or joined. Assigned results
- * return to the assigner; channel Runs answer where they were asked.
+ * return to the assigner; channel Runs answer where they were asked. A
+ * message the Run addressed to its requester (`send_to_person`) reaches them
+ * from any task, one inside another included; a background job's never does.
  */
 async function personAnswered(
   transaction: Transaction<DatabaseSchema>,
@@ -545,7 +547,7 @@ async function personAnswered(
     !run ||
     (!run.personWaited &&
       !run.personInput &&
-      (run.parentThreadId !== null || run.purpose === "background-job")) ||
+      ((!addressedToUserId && run.parentThreadId !== null) || run.purpose === "background-job")) ||
     (addressedToUserId
       ? run.requestedBy !== addressedToUserId
       : run.assignmentId !== null || run.replyTarget !== null)

@@ -1405,12 +1405,13 @@ describeStore("an external agent's direct work through sessions", (it) => {
     expect(first).toMatchObject({ status: "completed", items: [] });
     const task = await database
       .selectFrom("threads")
-      .select(["id", "worker", "listed", "status", "originConnectionId"])
+      .select(["id", "worker", "parentThreadId", "purpose", "status", "originConnectionId"])
       .where("id", "=", first.taskId as never)
       .executeTakeFirstOrThrow();
     expect(task).toMatchObject({
       worker: "external",
-      listed: true,
+      parentThreadId: null,
+      purpose: "task",
       status: "running",
       originConnectionId: s.agent.id,
     });

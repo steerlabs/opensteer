@@ -17,7 +17,13 @@ import { ScopedThreadReader, TranscriptBodies } from "./scoped-thread-reader.js"
 import { nodeTranscriptCard } from "./transcript-item-view.js";
 import { detailThread } from "../test-support/scoped-transcript-fixture.js";
 import { mainDoneTasks } from "./client.js";
-import { doneTaskList, taskList } from "./task-list.js";
+import {
+  doneTaskList,
+  heldThread,
+  listedRowThreadId,
+  taskList,
+  threadRequester,
+} from "./task-list.js";
 
 const deploymentId = createId("deployment");
 const viewerId = createId("user");
@@ -2537,6 +2543,64 @@ const upsert = (entityKind: string, entityId: string, value: unknown) => ({
   entityId,
   value,
 });
+
+// Failure mode: a helper promoted to the top level shows in the sidebar, but the copy this
+// client held while it was nested still names its old parent, so the sidebar highlights the
+// parent for it and its header leads back there.
+test.each(["a shell change", "a new shell cut"] as const)(
+  "a nested Thread promoted to the sidebar leaves its old parent wherever it is held, by %s",
+  async (path) => {
+    const host = scriptedHost();
+    const client = scriptedClient(host);
+    const helper = createId("thread");
+    const synchronized = (id: string) =>
+      vi.waitFor(() =>
+        expect(client.getThreadTranscript(id)?.getSnapshot().synchronized).toBe(true),
+      );
+    const helperRow = { ...task, id: helper, title: "Helper" };
+    const nested = (revision: string) => {
+      const row = detailThread(helperRow);
+      return {
+        ...row,
+        revision,
+        thread: {
+          ...row.thread,
+          listed: false,
+          parentThreadId: threadId,
+          lineageRootThreadId: threadId,
+        },
+      };
+    };
+    try {
+      client.activateThread(helper);
+      await client.load();
+      await synchronized(helper);
+      host.commit([], { threadId: helper, changes: [upsert("thread", helper, nested("2"))] });
+      await vi.waitFor(() =>
+        expect(heldThread(client.getSnapshot(), helper)?.parentThreadId).toBe(threadId),
+      );
+      // The person goes back to the parent; the helper's copy stays held but its scope is not shown.
+      client.activateThread(threadId);
+      await synchronized(threadId);
+      expect(listedRowThreadId(client.getSnapshot(), helper)).toBe(threadId);
+      // Pushed as one row, or with every sidebar row when the Host cannot replay the shell.
+      if (path === "a shell change")
+        host.commit([upsert("task", helper, { ...helperRow, revision: "3" })]);
+      else host.repairShell([task, { ...helperRow, revision: "3" }]);
+      await vi.waitFor(() =>
+        expect(taskList(client.getSnapshot()).working.map((row) => row.threadId)).toContain(helper),
+      );
+      expect(heldThread(client.getSnapshot(), helper)).toMatchObject({
+        listed: true,
+        parentThreadId: null,
+      });
+      expect(listedRowThreadId(client.getSnapshot(), helper)).toBe(helper);
+      expect(threadRequester(client.getSnapshot(), helper)).toBeNull();
+    } finally {
+      client.dispose();
+    }
+  },
+);
 
 test("a whole Run arrives as values: no resubscribe after attach and no connection change", async () => {
   const host = scriptedHost({ tasks: [{ ...task, status: "idle" }] });

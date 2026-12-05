@@ -18,12 +18,15 @@ import { expect, vi } from "vitest";
 import { sql } from "kysely";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { ownTestDatabaseProducer } from "@opensteer/database/test-support/database";
+import { startPersonalQueuedRunFixture } from "@opensteer/database/test-support/personal-run";
 import {
   createId,
   formatReferenceLink,
   MessageIdSchema,
   BrowserSurfaceIdSchema,
   type RunId,
+  type ThreadId,
+  agentDelegationMaxDepth,
   type PlaceIdentity,
   RequestKindSchema,
   PendingRequestSchema,
@@ -47,10 +50,13 @@ import {
   opensteer_task_wait,
   opensteer_request_answer,
   opensteer_ai_account_list,
+  send_to_person,
+  ask_person,
 } from "@opensteer/agent-tools/tools";
 import { ThreadReadOutputSchema } from "@opensteer/agent-tools/outputs";
 import {
   needsYouPage,
+  TriggerStore,
   dispatchNodeStop,
   TabStore,
   withDatabaseOperationSignal,
@@ -80,6 +86,7 @@ import { BrowserService } from "../browser/browser-service.js";
 import { ThreadService } from "../threads/thread-service.js";
 import { ThreadWaitService } from "../threads/thread-wait.js";
 import { ProductToolHandlers } from "./handlers/product.js";
+import { CommandTools } from "./handlers/commands.js";
 import type { AgentCaller, RunCaller } from "./agent-caller.js";
 import { TaskQuestionNotices } from "../threads/task-question-notices.js";
 import { openRequestResponse, sealRequestResponse } from "../identity/request-response-vault.js";
@@ -3080,5 +3087,314 @@ describeStore("shaped agent task tools", (it) => {
     expect(Buffer.byteLength(JSON.stringify(bulkRead.pendingRequests), "utf8")).toBeLessThanOrEqual(
       64 * 1024,
     );
+  });
+});
+
+describeStore("person tools from delegated work", (it) => {
+  async function delegation(storeFixture: StoreFixture, suffix: string) {
+    const f = await storeFixture.startRunFixture(suffix);
+    const s = setup(storeFixture, f);
+    const delegate = (caller: RunCaller, message: string, topLevel?: true) =>
+      s.product.opensteer_task_delegate({
+        caller,
+        input: opensteer_task_delegate.input.parse({ message, ...(topLevel ? { topLevel } : {}) }),
+        operationKey: randomUUID(),
+      });
+    // The delegated task's own Run, as its Runner starts it and calls tools.
+    const worker = async (task: {
+      threadId: ThreadId;
+      runId: RunId | null;
+    }): Promise<RunCaller> => {
+      const started = await startPersonalQueuedRunFixture(
+        storeFixture.store,
+        task.runId!,
+        f.runnerBootId,
+      );
+      const thread = (await storeFixture.store.getThreadForOwner(task.threadId, f.userId))!;
+      return {
+        ...s.caller,
+        key: `run:${task.runId}`,
+        thread,
+        accessMode: thread.accessMode,
+        claims: {
+          ...s.caller.claims,
+          runId: task.runId!,
+          threadId: task.threadId,
+          bindingGeneration: started.bindingGeneration,
+        },
+      };
+    };
+    const remainingDepth = async (caller: RunCaller) =>
+      (
+        await s.product.opensteer_ai_account_list({
+          caller,
+          input: opensteer_ai_account_list.input.parse({}),
+          operationKey: randomUUID(),
+        })
+      ).limits.remainingDepth;
+    return { f, s, delegate, worker, remainingDepth };
+  }
+
+  it("delegates to the person's task list with topLevel, returning to the delegator and counting depth as enforced", async ({
+    storeFixture,
+  }) => {
+    const { f, s, delegate, worker, remainingDepth } = await delegation(storeFixture, "top-level");
+    expect(await remainingDepth(s.caller)).toBe(agentDelegationMaxDepth);
+    const top = await delegate(s.caller, "Book the hotel", true);
+    // The delegation names its delegator; the task itself has no parent.
+    expect(top.parentThreadId).toBe(f.thread.id);
+    expect(await storeFixture.store.getThreadForOwner(top.threadId, f.userId)).toMatchObject({
+      parentThreadId: null,
+      listed: true,
+      lineageRootThreadId: f.thread.lineageRootThreadId,
+    });
+    expect(
+      await storeFixture.database
+        .selectFrom("delegations")
+        .select(["parentThreadId", "parentRunId", "status"])
+        .where("id", "=", top.assignmentId!)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ parentThreadId: f.thread.id, parentRunId: f.run.id, status: "open" });
+    let caller = await worker(top);
+    expect(await storeFixture.store.runAssignment(caller.claims.runId)).toEqual({
+      assignerThreadId: f.thread.id,
+      open: true,
+    });
+    // A chain at the top reports the depth the delegation itself enforces.
+    for (let level = 1; level < agentDelegationMaxDepth; level++) {
+      expect(await remainingDepth(caller)).toBe(agentDelegationMaxDepth - level);
+      caller = await worker(await delegate(caller, `Level ${level + 1}`, true));
+    }
+    expect(await remainingDepth(caller)).toBe(0);
+    await expect(delegate(caller, "Too deep", true)).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("shows to devices on any task above the Run: its parents and the delegator of a task at the top", async ({
+    storeFixture,
+  }) => {
+    const { f, s, delegate, worker } = await delegation(storeFixture, "show-above");
+    const inside = await delegate(s.caller, "Check the page");
+    const insideCaller = await worker(inside);
+    const deeper = await delegate(insideCaller, "Check the form");
+    const deeperCaller = await worker(deeper);
+    const top = await delegate(s.caller, "Pay the bill", true);
+    const topCaller = await worker(top);
+    const above = async (caller: RunCaller) => {
+      await s.show({ taskId: caller.thread.id }, caller);
+      const frame = s.frames.at(-1)!;
+      expect(frame).toMatchObject({ threadId: caller.thread.id, runId: caller.claims.runId });
+      return frame.aboveThreadIds;
+    };
+    expect(await above(s.caller)).toBeUndefined();
+    expect(await above(insideCaller)).toEqual([f.thread.id]);
+    expect(await above(deeperCaller)).toEqual([inside.threadId, f.thread.id]);
+    expect(await above(topCaller)).toEqual([f.thread.id]);
+  });
+
+  it("lets a Run inside the delegator message the person in its own task and ask them through Needs you", async ({
+    storeFixture,
+  }) => {
+    const { f, s, delegate, worker } = await delegation(storeFixture, "reach-person");
+    const inside = await delegate(s.caller, "Watch the vendors");
+    const caller = await worker(inside);
+    const sent = await s.product.send_to_person({
+      caller,
+      input: send_to_person.input.parse({ message: "Vendor B dropped its price." }),
+      operationKey: randomUUID(),
+    });
+    expect(
+      await storeFixture.database
+        .selectFrom("messages")
+        .select(["threadId", "runId", "addressedToUserId"])
+        .where("id", "=", sent.messageId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({
+      threadId: inside.threadId,
+      runId: caller.claims.runId,
+      addressedToUserId: f.userId,
+    });
+    const asked = await s.product.ask_person({
+      caller,
+      input: ask_person.input.parse({
+        title: "Switch vendors?",
+        questions: [{ question: "Switch?", options: [{ label: "Yes" }, { label: "No" }] }],
+      }),
+      operationKey: randomUUID(),
+    });
+    expect(asked.status).toBe("pending");
+    const entry = (await needsYouPage(storeFixture.database, { userId: f.userId })).entries.find(
+      ({ request }) => request.id === asked.requestId,
+    );
+    // It reaches the person under the task they find in their list.
+    expect(entry).toMatchObject({
+      originThreadId: inside.threadId,
+      navigationThreadId: f.thread.id,
+    });
+  });
+
+  it("lets an automation anchored inside a delegator message and ask the person", async ({
+    storeFixture,
+  }) => {
+    const { f, s, delegate, worker } = await delegation(storeFixture, "program-reach");
+    const inside = await delegate(s.caller, "Run the monitor");
+    const anchor = (await worker(inside)).thread;
+    const triggers = new TriggerStore(storeFixture.database);
+    const automation = await triggers.create({
+      actorThreadId: null,
+      anchorThreadId: anchor.id,
+      createdBy: f.userId,
+      idempotencyKey: randomUUID(),
+      name: "Price monitor",
+      source: {
+        kind: "schedule",
+        schedule: { kind: "cron", expression: "0 0 * * *", timezone: "UTC" },
+      },
+      script: { interpreter: null, text: "console.log('ok');" },
+    });
+    const occurrence = await triggers.enqueueManual({
+      actorThreadId: null,
+      ownerId: f.userId,
+      triggerId: automation.trigger.id,
+      idempotencyKey: randomUUID(),
+    });
+    // The program is running, as a Runner that claimed the occurrence runs it.
+    await storeFixture.database
+      .updateTable("triggerOccurrences")
+      .set({ status: "running" })
+      .where("id", "=", occurrence.id)
+      .execute();
+    const program = {
+      kind: "program",
+      key: `trigger:${occurrence.id}`,
+      userId: f.userId,
+      accessMode: anchor.accessMode,
+      anchor,
+      program: { kind: "trigger", occurrenceId: occurrence.id },
+    } as unknown as Extract<AgentCaller, { kind: "program" }>;
+    const sent = await s.product.send_to_person({
+      caller: program,
+      input: send_to_person.input.parse({ message: "Price dropped." }),
+      operationKey: randomUUID(),
+    });
+    expect(
+      await storeFixture.database
+        .selectFrom("messages")
+        .select(["threadId", "addressedToUserId"])
+        .where("id", "=", sent.messageId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ threadId: anchor.id, addressedToUserId: f.userId });
+    const asked = await s.product.ask_person({
+      caller: program,
+      input: ask_person.input.parse({
+        title: "Buy now?",
+        questions: [{ question: "Buy?", options: [{ label: "Yes" }, { label: "No" }] }],
+      }),
+      operationKey: randomUUID(),
+    });
+    expect(asked.status).toBe("pending");
+  });
+
+  it("lists a Run its whole lineage's Requests, and an automation below Full access only its anchor's and those nested in it", async ({
+    storeFixture,
+  }) => {
+    const { f, s, delegate, worker } = await delegation(storeFixture, "request-reach");
+    // A (the root) delegates B and its sibling C inside, and D to the top; B delegates E inside.
+    const b = await delegate(s.caller, "Compare the vendors");
+    const bCaller = await worker(b);
+    const c = await delegate(s.caller, "Check the budget");
+    const cCaller = await worker(c);
+    const d = await delegate(s.caller, "Pay the invoice", true);
+    const dCaller = await worker(d);
+    const e = await delegate(bCaller, "Read vendor B's terms");
+    const eCaller = await worker(e);
+    expect(await storeFixture.store.getThreadForOwner(d.threadId, f.userId)).toMatchObject({
+      parentThreadId: null,
+      lineageRootThreadId: f.thread.lineageRootThreadId,
+    });
+    // One Request raised in each task.
+    const raised = new Map<ThreadId, string>();
+    for (const caller of [s.caller, bCaller, cCaller, dCaller, eCaller]) {
+      const asked = await s.product.ask_person({
+        caller,
+        input: ask_person.input.parse({
+          title: `Question from ${caller.thread.title}`,
+          questions: [{ question: "Go ahead?", options: [{ label: "Yes" }, { label: "No" }] }],
+        }),
+        operationKey: randomUUID(),
+      });
+      raised.set(caller.thread.id, asked.requestId!);
+    }
+    // Every caller below Full access, as the Home reads its mode now.
+    await storeFixture.database
+      .updateTable("threads")
+      .set({ accessMode: "auto" })
+      .where("lineageRootThreadId", "=", f.thread.lineageRootThreadId)
+      .execute();
+    await storeFixture.database
+      .updateTable("runs")
+      .set({ accessMode: "auto" })
+      .where("threadId", "in", [...raised.keys()])
+      .execute();
+    const tools = new CommandTools({
+      database: storeFixture.database,
+      registry: {} as never,
+      requests: () => undefined,
+      administration: {} as never,
+      secretDigestKey: Buffer.alloc(32, 0x33),
+      // The person sees nothing of their own here: what each caller lists is its own page.
+      reads: () => ({ "requests.list": async () => ({ ok: true, data: { requests: [] } }) }),
+    });
+    const listed = async (caller: AgentCaller) => {
+      const state = (await tools.opensteer_state({
+        caller,
+        input: { area: "requests" },
+        operationKey: randomUUID(),
+      })) as { view: { requests: { request: { id: string } }[] } };
+      return new Set(state.view.requests.map(({ request }) => request.id));
+    };
+    const of = (...threads: ThreadId[]) => new Set(threads.map((id) => raised.get(id)!));
+
+    // A Run, wherever its task is placed, lists its whole family's Requests.
+    const family = of(f.thread.id, b.threadId, c.threadId, d.threadId, e.threadId);
+    expect(await listed(dCaller)).toEqual(family);
+    expect(await listed(cCaller)).toEqual(family);
+
+    // An automation anchored on B lists B's and E's (nested in B): never A's above it, nor its
+    // sibling C's, nor D's at the top.
+    const anchor = (await storeFixture.store.getThreadForOwner(b.threadId, f.userId))!;
+    expect(anchor.accessMode).toBe("auto");
+    const triggers = new TriggerStore(storeFixture.database);
+    const automation = await triggers.create({
+      actorThreadId: null,
+      anchorThreadId: anchor.id,
+      createdBy: f.userId,
+      idempotencyKey: randomUUID(),
+      name: "Vendor watch",
+      source: {
+        kind: "schedule",
+        schedule: { kind: "cron", expression: "0 0 * * *", timezone: "UTC" },
+      },
+      script: { interpreter: null, text: "console.log('ok');" },
+    });
+    const occurrence = await triggers.enqueueManual({
+      actorThreadId: null,
+      ownerId: f.userId,
+      triggerId: automation.trigger.id,
+      idempotencyKey: randomUUID(),
+    });
+    await storeFixture.database
+      .updateTable("triggerOccurrences")
+      .set({ status: "running" })
+      .where("id", "=", occurrence.id)
+      .execute();
+    const program = {
+      kind: "program",
+      key: `trigger:${occurrence.id}`,
+      userId: f.userId,
+      accessMode: anchor.accessMode,
+      anchor,
+      program: { kind: "trigger", occurrenceId: occurrence.id },
+    } as unknown as Extract<AgentCaller, { kind: "program" }>;
+    expect(await listed(program)).toEqual(of(b.threadId, e.threadId));
   });
 });

@@ -756,8 +756,12 @@ export interface ThreadTable {
   id: ThreadId;
   lineageRootThreadId: ThreadId;
 
+  /**
+   * Where the Thread is placed: null at the top (a sidebar task when its purpose is `task`, see
+   * `isSidebarTask`), otherwise inside that task. Never where a result returns; that is its
+   * delegation's. Only ever cleared, by a delegation that promotes it to the top.
+   */
   parentThreadId: ThreadId | null;
-  listed: boolean;
   title: string;
   titleSource: Generated<ThreadTitleSource>;
   icon: IconName | null;
