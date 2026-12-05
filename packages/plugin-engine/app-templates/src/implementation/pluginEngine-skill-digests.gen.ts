@@ -1,22 +1,22 @@
 /** SHA-256 of each file the PluginEngine app publishes as a skill, keyed by `<skill>/<file>`. */
 export const pluginEngineSkillDigests: Readonly<Record<string, string>> = {
-  "app-authoring/SKILL.md": "4d7c3330bcc76b395f7400f48a55fb56af7492b5d970f7aaff3e95bcd8d22e4e",
-  "app-authoring/accounts.md": "3b9187c26858a9acc253083185875d56a163375c67d02bf16ecdc6f68f666c8d",
-  "app-authoring/deploy.md": "9ab67fcf57968fb8c48b9039f8eff0d8a927a0ae85fbd12283db6561622e5bff",
-  "app-authoring/events.md": "dce0ac0fc87a05b41f25f0b868be1f2bc2d4545a75712329a4cf3b4a7969e8aa",
+  "app-authoring/SKILL.md": "f3edd0ec82a03b91d88d47e63881f6f39024ceff43851fdbe0ebc71f5a5b5b42",
+  "app-authoring/accounts.md": "ce8d1b1299c383f9f3221713f99e93399f453fee8856126f41fb19482b1a56a9",
+  "app-authoring/deploy.md": "749c5cde34ee3ef01a9907a1f853077d16ba71c003af4159522712a7015f891b",
+  "app-authoring/events.md": "73f226371ccfffde049c948d64cbab52c629fe1decafe9158c61a24420441b9b",
   "app-authoring/integrations.md":
-    "7c1000449d476974b37d99ba93ff44d2f8d75dd0a43a833a9f01552dc020142f",
-  "app-authoring/starter.md": "6dbe4db7f6bce404b7899e87a9e0fcea6a40bc65f26a087f70eda23a1aefc3c0",
-  "app-authoring/storage.md": "bf244dc4daf37c605c989024fa14181e10bbedf6d2c3a30d2d949629319737c0",
-  "app-authoring/tools.md": "9f74e039358619b236aafe3e099e20d4869599b59ebcf51a8a4216607e61ae94",
-  "app-authoring/ui.md": "03849fa8f8ef7e857e0b478315be99162be8aac133f3fca877a5e9e793aac0d7",
+    "27e2a255bc46c723152296606f2e8d2138ea1ee69e65044c605eacb96c72e6dc",
+  "app-authoring/starter.md": "adc61390e948b19676a5a3603c2a68a6b4f445e26df44a1874547d9f7f31c6af",
+  "app-authoring/storage.md": "afc37037dd7b118bf8639db811318ac032e1533cd5afe8baa29e2edebae0df0d",
+  "app-authoring/tools.md": "93b4d8439d854c80b844af0a0cd4039101dfffcfb211e0b8e021447a338b09d0",
+  "app-authoring/ui.md": "6733f2ca2cb14ea7eb4b72ec944ff16db660c93ab068cef9f0477916ac56cfa2",
   "app-authoring/upgrades/0.0.1-beta.38.md":
     "3eb7f9e3105d3c50eeabbc3d3d826048763da98c54400454399ed26c0cd45cfd",
   "app-authoring/upgrades/0.0.1-beta.90.md":
-    "e0ef5543ee7692d8a6243c881c2ce0dbf8048fcad58ecfa7ffae3061bc174a3c",
-  "app-authoring/webhooks.md": "4fbfeb7fedce86b420e1abaa7eb10e7cdb5fcd23aca9c25def44115eba21bed1",
-  "app-authoring/workflows.md": "03cc4b55f2d848c98b5ced7b059296264938866b2b0ac4bcab29b2fe80500703",
-  "code-mode/SKILL.md": "90af965960a1156b662f076be1bdc22ca3d0413be56e4b1e842079d7c5b2e679",
-  "pluginEngine/SKILL.md": "72ed2513d5ec4f907d33100acbac8dd12346ed2559dcdf1778ac3671ca72b1ef",
-  "pluginEngine/feedback.md": "bcf9e22920cadbc31c005fa346cff89c86b9797c3ce75a5078e87365be903898",
+    "1cee0b12bcd476bfebe5443d6a8e6d3145937802a04cd9ef76a80732b9957db4",
+  "app-authoring/webhooks.md": "753dc9c617b8ca0348c2247ad45df7816ce32cc253732bc8d6f64febd52af7df",
+  "app-authoring/workflows.md": "43dde904ccbb53e80b9a53f4b24bf6aa88d1e0b590cefe27b71186f248472bc3",
+  "code-mode/SKILL.md": "1a8c36fbbff544a6a3df81383bc92b01c306c1735892da846e47e37ba8ae6159",
+  "pluginEngine/SKILL.md": "ca89f747d6a6c08f26f9b13254e3ded636e509bd6a263f82e69c50d400c07aa8",
+  "pluginEngine/feedback.md": "dbbb7ef9300b2d7414fe3119ac38bc611e8742573ab1bce3f432899b3023b978",
 };
