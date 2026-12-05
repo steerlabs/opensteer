@@ -95,31 +95,29 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
     const deviceId = await f.store.requireSelfDeviceId(fixture.runnerId);
     const now = new Date();
     const tab = `tab-${randomUUID()}`;
-    await database
-      .insertInto("personalTabs")
-      .values({
-        id: tab as never,
-        ownerId: owner,
-        kind: "page" as never,
-        computerId: deviceId,
-        title: "A tab",
-        url: "https://example.test/",
-        profileId: profile.id as never,
-        profileName: "Holds and reach",
-        appId: null,
-        windowId: null,
-        windowApp: null,
-        pageBinding: null,
-        favicon: null,
-        iconRef: null,
-        openerTabId: null,
-        openedBy: JSON.stringify({ kind: "person" }) as never,
-        createdAt: now,
-        updatedAt: now,
-        closedAt: null,
-        closedPosition: null,
-      })
-      .execute();
+    const tabValues = {
+      id: tab as never,
+      ownerId: owner,
+      kind: "page" as const,
+      computerId: deviceId,
+      title: "A tab",
+      url: "https://example.test/",
+      profileId: profile.id as never,
+      profileName: "Holds and reach",
+      appId: null,
+      windowId: null,
+      windowApp: null,
+      pageBinding: null,
+      favicon: null,
+      iconRef: null,
+      openerTabId: null,
+      openedBy: JSON.stringify({ kind: "person" }) as never,
+      createdAt: now,
+      updatedAt: now,
+      closedAt: null,
+      closedPosition: null,
+    };
+    await database.insertInto("personalTabs").values(tabValues).execute();
     const browserSession = `bss-${randomUUID()}`;
     await database
       .insertInto("browserSessions")
@@ -569,14 +567,9 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
     // A tab group is reached only when every tab in it is (B1), and a hidden group does the same
     // work as a missing one (A6, rule 5): the same statements, the same answer.
     const guestTab = `tab-${randomUUID()}`;
-    const original = await database
-      .selectFrom("personalTabs")
-      .selectAll()
-      .where("id", "=", tab as never)
-      .executeTakeFirstOrThrow();
     await database
       .insertInto("personalTabs")
-      .values({ ...original, id: guestTab as never, profileId: null, profileName: null })
+      .values({ ...tabValues, id: guestTab as never, profileId: null, profileName: null })
       .execute();
     const mixedGroup = `tgp_${randomUUID()}`;
     await database
