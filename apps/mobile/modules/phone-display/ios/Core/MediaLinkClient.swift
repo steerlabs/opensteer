@@ -39,6 +39,10 @@ public struct MediaSubscriptionCallbacks {
 public protocol MediaSubscriptionToken: AnyObject {
   /// Call at decoder output for a frame `onFrame` delivered: acknowledges it and ends staleness.
   func decoded(_ header: MediaFrameHeader)
+  /// Call for a frame `onFrame` delivered that this view will not decode (no layer, waiting for a
+  /// keyframe, not drawn): it stops holding the acknowledgement for every other view of the same
+  /// picture. It neither ends staleness nor says a picture was drawn.
+  func released(_ header: MediaFrameHeader)
   /// The decoder lost its reference picture.
   func requestKeyframe()
   func setViewLongSide(_ longSide: Int)
@@ -161,6 +165,10 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
 
     func decoded(_ header: MediaFrameHeader) {
       owner?.decoded(for: self, header: header)
+    }
+
+    func released(_ header: MediaFrameHeader) {
+      owner?.released(for: self, header: header)
     }
 
     func requestKeyframe() {
@@ -385,12 +393,23 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     }
   }
 
+  private func released(for handle: ListenerHandle, header: MediaFrameHeader) {
+    queue.async { [weak self] in
+      self?.finishedLocked(handle, header: header, decoded: false)
+    }
+  }
+
   private func decodedLocked(_ handle: ListenerHandle, header: MediaFrameHeader) {
+    finishedLocked(handle, header: header, decoded: true)
+  }
+
+  /// A view is done with a delivered frame: it drew it (`decoded`) or will not (released).
+  private func finishedLocked(_ handle: ListenerHandle, header: MediaFrameHeader, decoded: Bool) {
     guard !handle.closed, let channel = handle.channel, !channel.closed,
       let first = handle.firstFrame, header.stream == first.stream, header.stream == channel.stream,
       first.precedes(epoch: header.epoch, sequence: header.sequence)
     else { return }
-    if handle.stale {
+    if decoded && handle.stale {
       handle.stale = false
       handle.noPicture = false
       syncWatchdogLocked(handle)
