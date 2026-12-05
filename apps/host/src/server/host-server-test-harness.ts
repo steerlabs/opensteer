@@ -52,8 +52,7 @@ export function hostServerTestDependencies(
       knownDefinitionIds: () => new Set(),
       onChanged: () => undefined,
     }),
-    // A real hub with no browser behind it: a test that serves pictures passes its browser
-    // service's own (`browser.media`).
+    // A real Home hub, with no available producers by default.
     mediaHub: new MediaHub({
       authorizeViewer: async () => ({
         allowed: false,
@@ -61,7 +60,7 @@ export function hostServerTestDependencies(
         reason: "Browser session not found",
       }),
       startProducer: async () => {
-        throw new Error("This fixture has no browser");
+        throw new Error("This fixture has no media producers");
       },
       stopProducer: async () => undefined,
     }),

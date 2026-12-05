@@ -9,6 +9,9 @@ import {
   agentSessionGuardsCapability,
   type DisplayProducerSource,
   type MacWindowTarget,
+  type DisplayStreamReason,
+  type HostIntegrationsMediaStop,
+  type HostIntegrationsMediaUplink,
 } from "@opensteer/protocol";
 import { randomUUID } from "node:crypto";
 import {
@@ -19,6 +22,7 @@ import {
   type DeviceDriverIdentity,
   type RunId,
   type RunnerId,
+  type WindowId,
 } from "@opensteer/core";
 import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
 import {
@@ -259,6 +263,27 @@ export type ComputerViewOutcome =
 
 export type ComputerTargetId = DeviceId | RunnerId;
 
+export type NativeMediaEvent = Extract<
+  IntegrationsModuleEvent,
+  {
+    type:
+      | "runner.integrations.media.stopped"
+      | "runner.integrations.media.uplink.request"
+      | "runner.integrations.display.source-changed"
+      | "runner.integrations.display.source-ended";
+  }
+>;
+
+type DisplayResolutionReply = {
+  readonly target: MacWindowTarget | null;
+  readonly windowId?: WindowId | undefined;
+  readonly reason?: DisplayStreamReason | undefined;
+};
+
+export type DisplayResolution =
+  | { readonly target: MacWindowTarget; readonly windowId: WindowId }
+  | { readonly target: null; readonly reason: DisplayStreamReason };
+
 export interface ComputerUseSendInput {
   readonly route?: DeviceDriverRoute | undefined;
   readonly requestId?: RunnerAuxiliaryRequestId;
@@ -335,6 +360,7 @@ export interface ComputerAppHubOptions {
     launch: LocalMcpLaunch,
   ) => { url: string; token: string } | undefined;
   readonly onPhoneDisplayCapability?: (status: PhoneDisplayCapabilityDiagnostic) => void;
+  readonly onNativeMediaEvent?: (runnerId: ComputerTargetId, event: NativeMediaEvent) => void;
   readonly onDisplayEvent?: (
     runnerId: ComputerTargetId,
     event: Extract<
@@ -435,7 +461,7 @@ interface AttachedIntegrations {
   displayAvailable: boolean;
   readonly displayResolutions: Map<
     RunnerAuxiliaryRequestId,
-    (target: MacWindowTarget | null) => void
+    (result: DisplayResolutionReply | null) => void
   >;
   readonly pendingWindowQueries: Map<
     RunnerAuxiliaryRequestId,
@@ -1728,7 +1754,7 @@ export class ComputerAppHub {
       return;
     }
     if (message.type === "runner.integrations.display.resolved") {
-      entry.displayResolutions.get(message.requestId)?.(message.target);
+      entry.displayResolutions.get(message.requestId)?.(message);
       return;
     }
     if (message.type === "runner.integrations.window-resolved") {
@@ -1754,16 +1780,24 @@ export class ComputerAppHub {
       message.type === "runner.integrations.display.source-ended" ||
       message.type === "runner.integrations.display.source-changed"
     ) {
-      this.#options.onDisplayEvent?.(
-        route?.deviceId ?? this.selfTarget(stream.identity.runnerId),
-        message,
-      );
+      const targetId = route?.deviceId ?? this.selfTarget(stream.identity.runnerId);
+      if (
+        message.type === "runner.integrations.display.source-changed" ||
+        message.type === "runner.integrations.display.source-ended"
+      ) {
+        this.#options.onNativeMediaEvent?.(targetId, message);
+      }
+      this.#options.onDisplayEvent?.(targetId, message);
       return;
     }
     if (
       message.type === "runner.integrations.media.stopped" ||
       message.type === "runner.integrations.media.uplink.request"
     ) {
+      this.#options.onNativeMediaEvent?.(
+        route?.deviceId ?? this.selfTarget(stream.identity.runnerId),
+        message,
+      );
       return;
     }
     const pending = entry.pending.get(message.requestId);
@@ -2405,7 +2439,20 @@ export class ComputerAppHub {
     runnerId: ComputerTargetId,
     source: DisplayProducerSource,
     timeoutMs: number,
-  ): Promise<MacWindowTarget> {
+    expectedWindowId?: WindowId,
+  ): Promise<DisplayResolution> {
+    const result = await this.#resolveDisplay(runnerId, source, timeoutMs, expectedWindowId);
+    return result?.target && result.windowId
+      ? { target: result.target, windowId: result.windowId }
+      : { target: null, reason: result?.reason ?? "target-unavailable" };
+  }
+
+  async #resolveDisplay(
+    runnerId: ComputerTargetId,
+    source: DisplayProducerSource,
+    timeoutMs: number,
+    expectedWindowId?: WindowId,
+  ): Promise<DisplayResolutionReply | null> {
     const entry = this.#targetEntry(runnerId);
     const live = this.displayStream(runnerId);
     if (
@@ -2414,16 +2461,25 @@ export class ComputerAppHub {
       live === "unsupported" ||
       !live.mac ||
       entry.displayResolutions.size >= 8
-    )
-      throw new Error("Window resolution unavailable");
+    ) {
+      return null;
+    }
     const requestId = RunnerAuxiliaryRequestIdSchema.parse(`cai:${randomUUID()}`);
-    return await new Promise<MacWindowTarget>((resolve, reject) => {
+    return await new Promise<DisplayResolutionReply | null>((resolve) => {
       const timer = setTimeout(() => finish(null), Math.max(1, timeoutMs));
-      const finish = (target: MacWindowTarget | null) => {
+      const finish = (value: DisplayResolutionReply | null) => {
         if (!entry.displayResolutions.delete(requestId)) return;
         clearTimeout(timer);
-        if (target && this.#targetEntry(runnerId) === entry) resolve(target);
-        else reject(new Error("Window resolution ended"));
+        const current = this.displayStream(runnerId);
+        resolve(
+          this.#targetEntry(runnerId) === entry &&
+            current &&
+            current !== "unsupported" &&
+            sameRunnerAuxiliaryFence(current.fence, live.fence) &&
+            current.route?.generation === live.route?.generation
+            ? value
+            : null,
+        );
       };
       entry.displayResolutions.set(requestId, finish);
       void this.#sendControl(entry, {
@@ -2432,6 +2488,7 @@ export class ComputerAppHub {
         ...(entry.stream.identity.modules.integrations?.macOwnerInputVersion === 2
           ? { ownerInputVersion: 2 as const }
           : {}),
+        ...(expectedWindowId ? { expectedWindowId } : {}),
         requestId,
         source,
         timeoutMs: Math.max(1, Math.min(30_000, timeoutMs)),
@@ -2442,6 +2499,32 @@ export class ComputerAppHub {
         () => finish(null),
       );
     });
+  }
+
+  integrationsMediaFence(
+    runnerId: RunnerId,
+  ): (RunnerAuxiliaryFrameFence & { readonly module: "integrations" }) | null {
+    const stream = this.#byRunner.get(runnerId)?.stream;
+    if (
+      !stream ||
+      stream.fence.module !== "integrations" ||
+      Date.parse(stream.streamLeaseExpiresAt) <= Date.now()
+    )
+      return null;
+    return { ...stream.fence, module: "integrations" };
+  }
+
+  async sendIntegrationsMediaControl(
+    message: HostIntegrationsMediaStop | HostIntegrationsMediaUplink,
+  ): Promise<boolean> {
+    const entry = this.#byRunner.get(message.runnerId);
+    const fence = this.integrationsMediaFence(message.runnerId);
+    return Boolean(
+      entry &&
+      fence &&
+      sameRunnerAuxiliaryFence(fence, message) &&
+      (await this.#sendControl(entry, message)),
+    );
   }
 
   async sendDisplay(

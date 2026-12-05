@@ -58,7 +58,7 @@ import {
 } from "../src/bridge/methods/host.js";
 import { viewerClipboardHandlers } from "../src/bridge/methods/viewer-clipboard.js";
 import { ElectronBrowserLauncher } from "../src/browser/electron-browser-launcher.js";
-import { MediaHub, targetKeyOf } from "../../host/src/media/media-hub.js";
+import { MediaHub, mediaCloseCodes, targetKeyOf } from "../../host/src/media/media-hub.js";
 
 if (
   !guestMarkerExists(path.join(process.env.HOME!, ".opensteer-test-guest")) &&
@@ -105,22 +105,27 @@ const token = "baseline-viewer-smoke-capability-0000000000000000";
  * (docs/browser-streaming.md), from the Electron tab capture that Desktop Main hands this
  * in-process runtime's streams, the way it hands them to the Runner.
  */
-const mediaProducerId = "baseline-viewer-runtime";
+const mediaProducerId = "baseline-viewer-runtime:browser";
 const mediaPorts = new Map<number, MessagePortMain>();
 const media = new MediaHub({
-  authorizeViewer: async ({ sessionId, surfaceId }) => ({
-    allowed: true,
-    targetKey: targetKeyOf(sessionId, surfaceId),
-    producerId: mediaProducerId,
-    state: "starting",
-    documentId: null,
-  }),
+  authorizeViewer: async ({ target }) => {
+    if (target.kind !== "browser")
+      return { allowed: false, code: mediaCloseCodes.accessEnded, reason: "Browser tab not found" };
+    return {
+      allowed: true,
+      targetKey: targetKeyOf(target.sessionId, target.surfaceId),
+      producerId: mediaProducerId,
+      state: "starting",
+      documentId: null,
+    };
+  },
   startProducer: async (request) => {
+    if (request.target.kind !== "browser") throw new Error("Expected a browser target");
     await attachment!.handle(
       JSON.stringify({
         type: "media.start",
         stream: request.stream,
-        surfaceId: request.surfaceId,
+        surfaceId: request.target.surfaceId,
         maxLongSide: request.maxLongSide,
         maxBitrateBps: request.maxBitrateBps,
         maxFps: request.maxFps,
@@ -129,8 +134,13 @@ const media = new MediaHub({
     );
   },
   stopProducer: async (request) => {
+    if (request.target.kind !== "browser") return;
     await attachment?.handle(
-      JSON.stringify({ type: "media.stop", stream: request.stream, surfaceId: request.surfaceId }),
+      JSON.stringify({
+        type: "media.stop",
+        stream: request.stream,
+        surfaceId: request.target.surfaceId,
+      }),
     );
   },
 });

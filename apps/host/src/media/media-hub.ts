@@ -41,11 +41,14 @@ import {
   readPosterRecord,
   readRateRecord,
   type MediaCodecValue,
+  type MediaStateBody,
   type MediaStreamLifecycleState,
   type MediaSubscribeBody,
+  type MediaSubscribeTarget,
   type PacedFrame,
 } from "@opensteer/media";
 import type { MediaUplinkTicketClaims } from "@opensteer/protocol/browser-relay";
+import { displayMaxMaxLongSide, displayMinMaxLongSide } from "@opensteer/protocol/display-stream";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
 import type { WebSocket } from "ws";
 import { installWebSocketLiveness } from "../server/websocket-liveness.js";
@@ -107,6 +110,7 @@ const retryableTeardownReasons = new Set([
   "producer-start-failed",
   "invalid-media-record",
   "epoch-exhausted",
+  "capacity",
 ]);
 
 function clampLongSide(value: number): number {
@@ -123,9 +127,13 @@ export type MediaViewerAuthorization =
   | {
       readonly allowed: true;
       readonly targetKey: string;
-      readonly producerId: string;
+      readonly producerId: string | null;
       readonly state: "live" | "asleep" | "starting";
       readonly documentId?: string | null;
+      readonly reason?: string;
+      readonly warmPolicy?: "provider";
+      readonly onAttached?: (attachment: MediaSubscriptionAttachment) => void;
+      readonly canWake?: () => boolean;
       /** Optional hold disposer (e.g. pooled browser viewing hold) invoked when the subscription detaches. */
       readonly onDetached?: () => void;
     }
@@ -148,11 +156,18 @@ export interface MediaProducerLink {
   detach(): void;
 }
 
-export interface MediaStartProducerRequest {
+export interface MediaSubscriptionAttachment {
+  readonly stream: number;
+  close(reason: string, code: number): void;
+}
+
+export interface MediaStreamIdentity {
   readonly stream: number;
   readonly targetKey: string;
-  readonly sessionId: string;
-  readonly surfaceId: string;
+  readonly target: MediaSubscribeTarget;
+}
+
+export interface MediaStartProducerRequest extends MediaStreamIdentity {
   readonly producerId: string;
   readonly maxLongSide: number;
   readonly maxBitrateBps: number;
@@ -160,34 +175,32 @@ export interface MediaStartProducerRequest {
   readonly minGeneration?: number;
 }
 
-export interface MediaStopProducerRequest {
-  readonly stream: number;
-  readonly targetKey: string;
-  readonly sessionId: string;
-  readonly surfaceId: string;
+export interface MediaStopProducerRequest extends MediaStreamIdentity {
   readonly producerId: string;
 }
 
+export interface MediaViewerRequest extends MediaViewerIdentity {
+  readonly target: MediaSubscribeTarget;
+  readonly mode: "control" | "watch";
+  readonly reauthorize?: boolean;
+}
+
+export interface MediaStreamPoster extends MediaStreamIdentity {
+  readonly documentId: string | null;
+  readonly payload: Uint8Array;
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface MediaHubOptions {
-  readonly authorizeViewer: (input: {
-    readonly userId: UserId;
-    readonly sessionId: string;
-    readonly surfaceId: string;
-    readonly mode: "control" | "watch";
-    readonly reauthorize?: boolean;
-  }) => Promise<MediaViewerAuthorization>;
+  readonly authorizeViewer: (input: MediaViewerRequest) => Promise<MediaViewerAuthorization>;
   readonly startProducer: (request: MediaStartProducerRequest) => Promise<void>;
   readonly stopProducer: (request: MediaStopProducerRequest) => Promise<void>;
   readonly verifyUplinkTicket?: (ticket: string) => MediaUplinkTicketClaims;
   readonly isUplinkCurrent?: (claims: MediaUplinkTicketClaims) => boolean;
-  readonly onPoster?: (input: {
-    readonly sessionId: string;
-    readonly surfaceId: string;
-    readonly documentId: string | null;
-    readonly payload: Uint8Array;
-    readonly width: number;
-    readonly height: number;
-  }) => void;
+  readonly onPoster?: (input: MediaStreamPoster) => void;
+  readonly onProducerState?: (stream: MediaStreamIdentity, state: MediaStateBody) => void;
+  readonly onProducerFailure?: (stream: MediaStreamIdentity, reason: string) => void;
   readonly onLog?: (event: string, fields?: Readonly<Record<string, unknown>>) => void;
   readonly now?: () => number;
   readonly warmLingerMs?: number;
@@ -207,21 +220,28 @@ interface ViewerConnection {
   readonly socket: WebSocket;
   readonly link: MediaLinkEstimator;
   readonly subscriptions: Map<number, ViewerSubscription>;
-  readonly pendingRequests: Set<string>;
+  readonly pendingRequests: Map<string, MediaSubscribeBody>;
+  readonly aliases: Map<string, ViewerAlias>;
   ping: { readonly payload: string; readonly atMs: number } | null;
   pingedAtMs: number;
   closed: boolean;
 }
 
+interface ViewerAlias {
+  readonly sub: ViewerSubscription;
+  readonly request: MediaSubscribeBody;
+  readonly onDetached?: (() => void) | undefined;
+  readonly canWake: (() => boolean) | undefined;
+  reauthorizing: boolean;
+}
+
 interface ViewerSubscription {
   readonly viewer: ViewerConnection;
   readonly stream: MediaStreamEntry;
-  readonly requestId: string;
-  readonly mode: "control" | "watch";
+  readonly aliases: Set<ViewerAlias>;
   readonly pacer: ViewerStreamPacer;
-  readonly onDetached?: (() => void) | undefined;
   /** The largest picture this viewer's device decodes. */
-  readonly maxLongSide: number;
+  maxLongSide: number;
   /** The long side this viewer shows now. */
   viewLongSide: number;
   lastInputAtMs: number;
@@ -232,9 +252,11 @@ interface ViewerSubscription {
 interface MediaStreamEntry {
   readonly handle: number;
   readonly targetKey: string;
-  readonly sessionId: string;
-  readonly surfaceId: string;
-  readonly producerId: string;
+  readonly target: MediaSubscribeTarget;
+  readonly producerId: string | null;
+  readonly warmPolicy: "provider" | undefined;
+  reason: string | undefined;
+  withheldThrough: number;
   documentId: string | null;
   codec: MediaCodecValue | undefined;
   state: MediaStreamLifecycleState;
@@ -334,7 +356,7 @@ export class MediaHub {
     }
 
     installWebSocketLiveness(socket);
-    const conn = this.#attachProducer(claims.runnerId, claims, {
+    const conn = this.#attachProducer(`${claims.runnerId}:${claims.module}`, claims, {
       send: (record) => this.#sendBinary(socket, record),
       close: (code, reason) => {
         if (socket.readyState === socket.OPEN || socket.readyState === socket.CONNECTING) {
@@ -393,10 +415,19 @@ export class MediaHub {
     for (const stream of Array.from(this.#streamsByHandle.values())) {
       if (stream.producerId !== producerId || !stream.producerStarted) continue;
       if (stream.subscribers.size === 0) {
-        this.#teardownStream(stream, "uplink-reconnected-no-viewers", false);
+        this.#teardownStream(
+          stream,
+          "uplink-reconnected-no-viewers",
+          stream.target.kind === "display",
+        );
         continue;
       }
-      this.#restartProducerStream(stream, attachedNow);
+      if (stream.target.kind === "display") {
+        if (stream.producerGraceUntilMs !== null) this.#startProducer(stream);
+        else this.#teardownStream(stream, "producer-lost", true);
+      } else {
+        this.#restartProducerStream(stream, attachedNow);
+      }
     }
     return conn;
   }
@@ -455,6 +486,9 @@ export class MediaHub {
         case MediaRecordType.CONFIG:
           this.#handleProducerConfig(stream, raw, now);
           return;
+        case MediaRecordType.STATE:
+          if (stream.target.kind === "display") this.#handleProducerState(stream, raw, now);
+          return;
         case MediaRecordType.POSTER:
           this.#handleProducerPoster(stream, raw);
           return;
@@ -471,7 +505,13 @@ export class MediaHub {
             rec.type === MediaRecordType.CLOSE
               ? (rec.body.reason ?? "producer-closed")
               : "producer-closed";
-          this.#teardownStream(stream, reason, false);
+          if (
+            stream.target.kind === "display" &&
+            rec.type === MediaRecordType.CLOSE &&
+            rec.body.reason
+          )
+            this.#options.onProducerFailure?.(this.#streamIdentity(stream), rec.body.reason);
+          this.#teardownStream(stream, reason, stream.target.kind === "display");
           return;
         }
         default:
@@ -500,7 +540,8 @@ export class MediaHub {
       socket,
       link: new MediaLinkEstimator(),
       subscriptions: new Map(),
-      pendingRequests: new Set(),
+      pendingRequests: new Map(),
+      aliases: new Map(),
       ping: null,
       pingedAtMs: -Infinity,
       closed: false,
@@ -530,10 +571,7 @@ export class MediaHub {
       viewer.closed = true;
       this.#viewers.delete(viewer);
       this.#viewersBySocket.delete(socket);
-      for (const sub of Array.from(viewer.subscriptions.values())) {
-        this.#removeSubscription(sub);
-      }
-      viewer.subscriptions.clear();
+      for (const alias of viewer.aliases.values()) this.#removeAlias(alias);
       viewer.pendingRequests.clear();
     };
     socket.once("close", cleanup);
@@ -625,7 +663,10 @@ export class MediaHub {
   }
 
   #dialogOpen(stream: MediaStreamEntry): boolean {
-    return this.#dialogs.get(stream.sessionId)?.has(stream.surfaceId) ?? false;
+    const { target } = stream;
+    return target.kind === "browser"
+      ? (this.#dialogs.get(target.sessionId)?.has(target.surfaceId) ?? false)
+      : false;
   }
 
   /** Ends a single target stream (e.g. tab closed) and notifies subscribed viewers. */
@@ -640,7 +681,7 @@ export class MediaHub {
   notifySessionEnded(sessionId: string, reason = "session-ended"): void {
     this.#dialogs.delete(sessionId);
     for (const stream of Array.from(this.#streamsByHandle.values())) {
-      if (stream.sessionId === sessionId) {
+      if (stream.target.kind === "browser" && stream.target.sessionId === sessionId) {
         this.#teardownStream(stream, reason, true);
       }
     }
@@ -680,7 +721,12 @@ export class MediaHub {
     if (reason === "revoked") {
       for (const stream of Array.from(this.#streamsByHandle.values())) {
         if (stream.producerId === producerId) {
-          this.#teardownStream(stream, "revoked", false, mediaCloseCodes.accessEnded);
+          this.#teardownStream(
+            stream,
+            "revoked",
+            stream.target.kind === "display",
+            mediaCloseCodes.accessEnded,
+          );
         }
       }
       return;
@@ -696,42 +742,74 @@ export class MediaHub {
     }
   }
 
-  /** Re-validates every active subscription on `socket` (called periodically by `media-routes.ts`). */
+  /** Re-validates every active subscription on a person's authenticated media link. */
   async reauthorizeViewer(socket: WebSocket): Promise<void> {
     const viewer = this.#viewersBySocket.get(socket);
     if (!viewer || viewer.closed) return;
-    const subs = Array.from(viewer.subscriptions.values());
-    for (const sub of subs) {
-      if (viewer.closed) return;
-      let auth: MediaViewerAuthorization;
-      try {
-        auth = await this.#options.authorizeViewer({
-          userId: viewer.identity.userId,
-          sessionId: sub.stream.sessionId,
-          surfaceId: sub.stream.surfaceId,
-          mode: sub.mode,
-          reauthorize: true,
-        });
-      } catch {
-        continue;
-      }
-      if (auth.allowed) {
-        auth.onDetached?.();
-        continue;
-      }
-      if (viewer.closed) return;
-      if (auth.code !== mediaCloseCodes.tryAgain) {
-        this.#sendBinary(
-          viewer.socket,
-          encodeControlRecord({
-            type: MediaRecordType.CLOSE,
-            stream: sub.stream.handle,
-            body: { reason: auth.reason, code: auth.code },
-          }),
-        );
-        this.#removeSubscription(sub);
+    const aliases = Array.from(viewer.aliases.values());
+    for (const alias of aliases) await this.#reauthorize(alias);
+  }
+
+  /** Retry sleeping native aliases whose session may now hold their window. */
+  reauthorizeDisplays(): void {
+    for (const viewer of this.#viewers) {
+      for (const alias of viewer.aliases.values()) {
+        if (alias.sub.stream.producerId === null && (alias.canWake?.() ?? true))
+          void this.#reauthorize(alias);
       }
     }
+  }
+
+  /** Retires a provider-managed warm capture. */
+  retireStream(handle: number, reason: string): void {
+    const stream = this.#streamsByHandle.get(handle);
+    if (stream) this.#teardownStream(stream, reason, true);
+  }
+
+  async #reauthorize(alias: ViewerAlias): Promise<void> {
+    const {
+      sub: { viewer, stream },
+      request,
+    } = alias;
+    if (alias.reauthorizing || viewer.closed) return;
+    alias.reauthorizing = true;
+    let auth: MediaViewerAuthorization;
+    try {
+      auth = await this.#options.authorizeViewer({
+        ...viewer.identity,
+        target: request.target,
+        mode: request.mode,
+        reauthorize: true,
+      });
+    } catch {
+      if (request.target.kind === "browser") return;
+      auth = { allowed: false, code: mediaCloseCodes.accessEnded, reason: "Display not found" };
+    } finally {
+      alias.reauthorizing = false;
+    }
+    if (
+      viewer.closed ||
+      viewer.socket.readyState !== viewer.socket.OPEN ||
+      viewer.aliases.get(request.requestId) !== alias
+    ) {
+      if (auth.allowed) auth.onDetached?.();
+      return;
+    }
+    if (!auth.allowed) {
+      if (auth.code !== mediaCloseCodes.tryAgain || request.target.kind === "display") {
+        this.#closeAlias(alias, auth.reason, auth.code);
+      }
+      return;
+    }
+    if (request.target.kind === "display" && auth.targetKey !== stream.targetKey) {
+      if (stream.producerId === null) {
+        this.#removeAlias(alias);
+        this.#join(viewer, request, auth);
+        return;
+      }
+      this.#closeAlias(alias, "window-not-current", mediaCloseCodes.tryAgain);
+    }
+    auth.onDetached?.();
   }
 
   /** Periodic 100ms sweep (also directly callable in fake-clock tests). */
@@ -753,12 +831,13 @@ export class MediaHub {
       ) {
         const owedMs = now - stream.pictureOwedSinceMs;
         if (owedMs >= pictureRestartMs) {
+          if (stream.target.kind === "display")
+            this.#options.onProducerFailure?.(this.#streamIdentity(stream), "capture-timeout");
           this.#teardownStream(stream, "no-picture", true);
           continue;
         }
         if (owedMs >= pictureDeadlineMs && stream.state !== "failed") {
-          stream.state = "failed";
-          this.#broadcast(stream, this.#stateRecord(stream));
+          this.#publishState(stream, "failed");
         }
       }
       let wantsKeyframe = false;
@@ -788,7 +867,7 @@ export class MediaHub {
       this.#timer = null;
     }
     for (const stream of Array.from(this.#streamsByHandle.values())) {
-      this.#teardownStream(stream, "host-shutdown", false);
+      this.#teardownStream(stream, "host-shutdown", stream.target.kind === "display");
     }
     for (const viewer of Array.from(this.#viewers)) {
       viewer.socket.close(mediaCloseCodes.hostShutdown, "Host stopping");
@@ -814,8 +893,15 @@ export class MediaHub {
     if (!stream.producerStarted || stream.state === "asleep") return;
 
     const header = readFrameHeader(raw);
+    const native = stream.target.kind === "display";
+    const nativeStale =
+      native &&
+      (header.epoch <= stream.withheldThrough ||
+        stream.config === null ||
+        header.epoch !== stream.configEpoch ||
+        (stream.state !== "live" && !isKeyFrame(header)));
     const staleGeneration = stream.minGeneration > 0 && header.epoch >>> 16 < stream.minGeneration;
-    if (staleGeneration || header.epoch < stream.epoch) {
+    if (nativeStale || staleGeneration || header.epoch < stream.epoch) {
       // Silently drop and ACK in-flight frames from a prior epoch/generation (e.g.
       // during a sleep->wake or Personal Desktop stream restart) so they cannot tear
       // down the restarted stream or pay a picture the restarted producer owes.
@@ -837,10 +923,10 @@ export class MediaHub {
       stream.pictureOwedSinceMs = null;
       stream.keyRequestDueAtMs = null;
       if (stream.state !== "live") {
-        stream.state = "live";
-        this.#broadcast(stream, this.#stateRecord(stream));
+        stream.reason = undefined;
+        this.#publishState(stream, "live");
       }
-      if (header.codec === MediaCodec.JPEG && this.#options.onPoster) {
+      if (!native && header.codec === MediaCodec.JPEG && this.#options.onPoster) {
         stream.still = {
           payload: raw.subarray(MEDIA_FRAME_HEADER_BYTES),
           width: header.width,
@@ -887,12 +973,26 @@ export class MediaHub {
   }
 
   #handleProducerConfig(stream: MediaStreamEntry, raw: Uint8Array, now: number): void {
-    if (!stream.producerStarted || stream.state === "asleep") return;
+    if (!stream.producerStarted || (stream.target.kind === "browser" && stream.state === "asleep"))
+      return;
     const rec = decodeMediaRecord(raw);
     if (rec.type !== MediaRecordType.CONFIG) return;
     const epoch = rec.body.epoch;
     if (epoch < stream.epoch || (stream.minGeneration > 0 && epoch >>> 16 < stream.minGeneration)) {
       return;
+    }
+    if (stream.target.kind === "display") {
+      if (
+        epoch <= stream.withheldThrough ||
+        rec.body.geometryRevision !== epoch ||
+        !rec.body.displayWindow
+      )
+        return;
+      if (epoch > stream.epoch) {
+        stream.poster = null;
+        stream.reason = undefined;
+        this.#publishState(stream, "starting", epoch);
+      }
     }
     if (epoch > stream.epoch) this.#advanceEpoch(stream, epoch, now);
     stream.codec = rec.body.codec;
@@ -915,12 +1015,49 @@ export class MediaHub {
     }
   }
 
+  #handleProducerState(stream: MediaStreamEntry, raw: Uint8Array, now: number): void {
+    const record = decodeMediaRecord(raw);
+    if (record.type !== MediaRecordType.STATE || !stream.producerStarted) return;
+    const { state, epoch, reason } = record.body;
+    if (epoch < stream.epoch || state === "live") return;
+    if (state === "protected" || state === "failed" || state === "asleep") {
+      stream.withheldThrough = Math.max(stream.withheldThrough, epoch);
+      stream.epoch = epoch;
+      stream.config = null;
+      stream.poster = null;
+      stream.still = null;
+      stream.pictureOwedSinceMs = null;
+      stream.keyRequestDueAtMs = null;
+      for (const sub of stream.subscribers) {
+        sub.delivered = false;
+        sub.pacer.onEpochChanged(epoch + 1);
+        sub.pacer.invalidateToKey();
+      }
+    } else {
+      if (epoch <= stream.withheldThrough || (epoch === stream.epoch && stream.state === "live"))
+        return;
+      stream.pictureOwedSinceMs ??= now;
+    }
+    stream.reason = reason;
+    this.#publishState(stream, state, epoch);
+    if (state === "failed")
+      this.#options.onProducerFailure?.(this.#streamIdentity(stream), reason ?? "capture-failed");
+  }
+
+  #streamIdentity(stream: MediaStreamEntry): MediaStreamIdentity {
+    return { stream: stream.handle, targetKey: stream.targetKey, target: stream.target };
+  }
+
   #handleProducerPoster(stream: MediaStreamEntry, raw: Uint8Array): void {
     const poster = readPosterRecord(raw);
+    if (
+      stream.target.kind === "display" &&
+      (!stream.producerStarted || stream.state !== "live" || poster.header.epoch !== stream.epoch)
+    )
+      return;
     stream.poster = raw;
     this.#options.onPoster?.({
-      sessionId: stream.sessionId,
-      surfaceId: stream.surfaceId,
+      ...this.#streamIdentity(stream),
       documentId: stream.documentId,
       payload: poster.payload,
       width: poster.header.width,
@@ -938,8 +1075,7 @@ export class MediaHub {
     stream.still = null;
     stream.stillAtMs = now;
     this.#options.onPoster?.({
-      sessionId: stream.sessionId,
-      surfaceId: stream.surfaceId,
+      ...this.#streamIdentity(stream),
       documentId: stream.documentId,
       ...still,
     });
@@ -1013,18 +1149,16 @@ export class MediaHub {
         case MediaRecordType.UNSUBSCRIBE: {
           const rec = decodeMediaRecord(raw);
           if (rec.type !== MediaRecordType.UNSUBSCRIBE) return;
-          if (rec.body.requestId !== undefined) {
-            viewer.pendingRequests.delete(rec.body.requestId);
-          }
-          if (rec.body.stream !== undefined) {
-            const sub = viewer.subscriptions.get(rec.body.stream);
-            if (sub && (rec.body.requestId === undefined || sub.requestId === rec.body.requestId)) {
-              this.#removeSubscription(sub);
+          const { requestId, stream } = rec.body;
+          if (requestId !== undefined) {
+            const alias = viewer.aliases.get(requestId);
+            if (stream === undefined || alias?.sub.stream.handle === stream) {
+              viewer.pendingRequests.delete(requestId);
+              if (alias) this.#removeAlias(alias);
             }
-          } else if (rec.body.requestId !== undefined) {
-            for (const sub of Array.from(viewer.subscriptions.values())) {
-              if (sub.requestId === rec.body.requestId) this.#removeSubscription(sub);
-            }
+          } else if (stream !== undefined) {
+            const sub = viewer.subscriptions.get(stream);
+            if (sub) for (const alias of sub.aliases) this.#removeAlias(alias);
           }
           return;
         }
@@ -1040,26 +1174,9 @@ export class MediaHub {
   }
 
   async #handleSubscribe(viewer: ViewerConnection, body: MediaSubscribeBody): Promise<void> {
-    const target = body.target;
-    if (target.kind !== "browser") {
-      this.#sendBinary(
-        viewer.socket,
-        encodeControlRecord({
-          type: MediaRecordType.CLOSE,
-          stream: 0,
-          body: {
-            requestId: body.requestId,
-            reason: "unsupported",
-            code: mediaCloseCodes.tryAgain,
-            tryAgain: true,
-          },
-        }),
-      );
-      return;
-    }
     if (
       viewer.pendingRequests.size >= defaultMaxPendingSubscribesPerViewer ||
-      viewer.subscriptions.size >= defaultMaxSubscriptionsPerViewer
+      viewer.aliases.size + viewer.pendingRequests.size >= defaultMaxSubscriptionsPerViewer
     ) {
       this.#sendBinary(
         viewer.socket,
@@ -1077,24 +1194,28 @@ export class MediaHub {
       return;
     }
 
-    viewer.pendingRequests.add(body.requestId);
+    viewer.pendingRequests.set(body.requestId, body);
     let auth: MediaViewerAuthorization;
     try {
       auth = await this.#options.authorizeViewer({
-        userId: viewer.identity.userId,
-        sessionId: target.sessionId,
-        surfaceId: target.surfaceId,
+        ...viewer.identity,
+        target: body.target,
         mode: body.mode,
       });
     } catch {
       auth = { allowed: false, code: mediaCloseCodes.accessEnded, reason: "Authorization failed" };
     }
 
-    if (viewer.closed || !viewer.pendingRequests.delete(body.requestId)) {
+    if (
+      viewer.closed ||
+      viewer.socket.readyState !== viewer.socket.OPEN ||
+      viewer.pendingRequests.get(body.requestId) !== body
+    ) {
       if (auth.allowed) auth.onDetached?.();
       return;
     }
 
+    viewer.pendingRequests.delete(body.requestId);
     if (!auth.allowed) {
       this.#sendBinary(
         viewer.socket,
@@ -1112,6 +1233,15 @@ export class MediaHub {
       return;
     }
 
+    this.#join(viewer, body, auth);
+  }
+
+  #join(
+    viewer: ViewerConnection,
+    body: MediaSubscribeBody,
+    auth: Extract<MediaViewerAuthorization, { allowed: true }>,
+  ): void {
+    const target = body.target;
     const now = this.#now();
     let stream = this.#streamsByTarget.get(auth.targetKey);
     if (!stream) {
@@ -1119,9 +1249,11 @@ export class MediaHub {
       stream = {
         handle,
         targetKey: auth.targetKey,
-        sessionId: target.sessionId,
-        surfaceId: target.surfaceId,
+        target,
         producerId: auth.producerId,
+        warmPolicy: auth.warmPolicy,
+        reason: auth.reason,
+        withheldThrough: -1,
         documentId: auth.documentId ?? null,
         // The producer's OPEN, CONFIG and frames say what it encodes.
         codec: undefined,
@@ -1156,45 +1288,59 @@ export class MediaHub {
       if (auth.documentId !== undefined) this.#setDocument(stream, auth.documentId);
     }
 
-    // Replace any prior subscription for this same stream on this viewer IN PLACE
-    // without triggering warm-linger or stream teardown side effects.
+    const previous = viewer.aliases.get(body.requestId);
     const existing = viewer.subscriptions.get(stream.handle);
-    if (existing) {
-      stream.subscribers.delete(existing);
-      viewer.subscriptions.delete(stream.handle);
-      viewer.link.forgetStream(stream.handle);
-      existing.onDetached?.();
-    }
-
-    const sub: ViewerSubscription = {
+    const sub: ViewerSubscription = existing ?? {
       viewer,
       stream,
-      requestId: body.requestId,
-      mode: body.mode,
+      aliases: new Set(),
       pacer: new ViewerStreamPacer(stream.handle, viewer.link),
-      ...(auth.onDetached ? { onDetached: auth.onDetached } : {}),
       maxLongSide: clampLongSide(body.maxLongSide),
       viewLongSide: clampLongSide(body.viewLongSide),
       lastInputAtMs: -Infinity,
       delivered: false,
     };
+    const alias: ViewerAlias = {
+      sub,
+      request: body,
+      onDetached: auth.onDetached,
+      canWake: auth.canWake,
+      reauthorizing: false,
+    };
+    viewer.aliases.set(body.requestId, alias);
+    sub.aliases.add(alias);
     viewer.subscriptions.set(stream.handle, sub);
     stream.subscribers.add(sub);
+    if (previous) this.#removeAlias(previous);
+    this.#updateAliasLimits(sub);
 
-    // OPEN always comes first, so everything after it belongs to this subscription.
     this.#sendBinary(
       viewer.socket,
       encodeControlRecord({
         type: MediaRecordType.OPEN,
         stream: stream.handle,
         body: {
-          sessionId: stream.sessionId,
-          surfaceId: stream.surfaceId,
+          ...(target.kind === "browser"
+            ? { sessionId: target.sessionId, surfaceId: target.surfaceId }
+            : {}),
           requestId: body.requestId,
           ...(stream.codec !== undefined ? { codec: stream.codec } : {}),
         },
       }),
     );
+    auth.onAttached?.({
+      stream: stream.handle,
+      close: (reason, code) => this.#closeAlias(alias, reason, code),
+    });
+    if (!sub.aliases.has(alias)) return;
+    if (existing && previous?.sub !== existing) {
+      if (stream.producerStarted) {
+        stream.profileAtMs = now;
+        this.#reconcileRate(stream, now);
+        this.#requestKeyframe(stream, now);
+      }
+      return;
+    }
 
     // Sleeping tab: STATE asleep + poster, and the tab is never woken.
     // Trust fresh `auth.state` when the broker says the tab is awake so a stale
@@ -1205,7 +1351,10 @@ export class MediaHub {
       if (stream.poster) this.#sendBinary(viewer.socket, stream.poster);
       return;
     }
-    if (stream.state === "asleep") stream.state = "starting";
+    if (stream.state === "asleep") {
+      stream.reason = undefined;
+      stream.state = "starting";
+    }
 
     if (stream.config) {
       this.#sendBinary(viewer.socket, stream.config);
@@ -1226,12 +1375,50 @@ export class MediaHub {
     this.#startProducer(stream);
   }
 
-  #removeSubscription(sub: ViewerSubscription): void {
+  #updateAliasLimits(sub: ViewerSubscription): void {
+    sub.maxLongSide = Math.min(
+      ...[...sub.aliases].map(({ request }) => clampLongSide(request.maxLongSide)),
+    );
+    sub.viewLongSide = Math.max(
+      ...[...sub.aliases].map(({ request }) => clampLongSide(request.viewLongSide)),
+    );
+  }
+
+  #closeAlias(alias: ViewerAlias, reason: string, code: number): void {
+    const {
+      sub: { viewer, stream },
+      request,
+    } = alias;
+    if (viewer.aliases.get(request.requestId) !== alias) return;
+    this.#sendBinary(
+      viewer.socket,
+      encodeControlRecord({
+        type: MediaRecordType.CLOSE,
+        stream: stream.handle,
+        body: {
+          requestId: request.requestId,
+          reason,
+          code,
+          tryAgain: code === mediaCloseCodes.tryAgain,
+        },
+      }),
+    );
+    this.#removeAlias(alias);
+  }
+
+  #removeAlias(alias: ViewerAlias): void {
+    const { sub, request } = alias;
     const { viewer, stream } = sub;
-    if (!stream.subscribers.delete(sub)) return;
-    viewer.subscriptions.delete(stream.handle);
-    viewer.link.forgetStream(stream.handle);
-    sub.onDetached?.();
+    if (!sub.aliases.delete(alias)) return;
+    if (viewer.aliases.get(request.requestId) === alias) viewer.aliases.delete(request.requestId);
+    alias.onDetached?.();
+    if (!sub.aliases.size) {
+      stream.subscribers.delete(sub);
+      viewer.subscriptions.delete(stream.handle);
+      viewer.link.forgetStream(stream.handle);
+    } else {
+      this.#updateAliasLimits(sub);
+    }
 
     if (stream.subscribers.size > 0) {
       const now = this.#now();
@@ -1243,17 +1430,23 @@ export class MediaHub {
     }
 
     // No viewers left: enter bounded warm linger if live/starting so returning is instantaneous.
-    if (!stream.producerStarted || this.#warmLingerMs <= 0) {
+    if (
+      !stream.producerStarted ||
+      (stream.warmPolicy === "provider"
+        ? stream.producerGraceUntilMs !== null
+        : this.#warmLingerMs <= 0)
+    ) {
       this.#teardownStream(stream, "no-viewers", true);
       return;
     }
 
-    stream.warmExpiresAtMs = this.#now() + this.#warmLingerMs;
     stream.pictureOwedSinceMs = null;
     stream.keyRequestDueAtMs = null;
     // Nobody is owed a picture now: a viewer that returns is owed one afresh, with its own
     // deadline, and never told `failed` for the one before.
-    if (stream.state === "failed") stream.state = "starting";
+    if (stream.target.kind === "browser" && stream.state === "failed") stream.state = "starting";
+    if (stream.warmPolicy === "provider") return;
+    stream.warmExpiresAtMs = this.#now() + this.#warmLingerMs;
     const warm = Array.from(this.#streamsByHandle.values())
       .filter((s) => s.producerId === stream.producerId && s.warmExpiresAtMs !== null)
       .sort((a, b) => a.warmExpiresAtMs! - b.warmExpiresAtMs!);
@@ -1277,7 +1470,7 @@ export class MediaHub {
         body: { reason: "slow-viewer", code: mediaCloseCodes.tryAgain, tryAgain: true },
       }),
     );
-    this.#removeSubscription(sub);
+    for (const alias of sub.aliases) this.#removeAlias(alias);
   }
 
   #restartProducerStream(stream: MediaStreamEntry, now: number): void {
@@ -1303,6 +1496,10 @@ export class MediaHub {
     const now = this.#now();
     for (const stream of Array.from(this.#streamsByHandle.values())) {
       if (stream.producerId !== producerId) continue;
+      if (stream.target.kind === "display") {
+        this.#teardownStream(stream, "producer-lost", true);
+        continue;
+      }
       if (this.#producerGraceMs <= 0 || stream.subscribers.size === 0) {
         this.#teardownStream(stream, reason, false);
         continue;
@@ -1323,14 +1520,17 @@ export class MediaHub {
   #startProducer(targetStream: MediaStreamEntry): void {
     // Nothing would carry pictures from a producer with no media link: it starts when one
     // attaches, and the picture deadline runs meanwhile.
-    if (!this.#producers.has(targetStream.producerId)) return;
+    const { producerId } = targetStream;
+    if (producerId === null || !this.#producers.has(producerId)) {
+      if (targetStream.target.kind === "display")
+        targetStream.producerGraceUntilMs = this.#now() + this.#producerGraceMs;
+      return;
+    }
+    targetStream.producerGraceUntilMs = null;
     void this.#options
       .startProducer({
-        stream: targetStream.handle,
-        targetKey: targetStream.targetKey,
-        sessionId: targetStream.sessionId,
-        surfaceId: targetStream.surfaceId,
-        producerId: targetStream.producerId,
+        ...this.#streamIdentity(targetStream),
+        producerId,
         maxLongSide: targetStream.maxLongSide,
         maxBitrateBps: targetStream.maxBitrateBps,
         maxFps: targetStream.maxFps,
@@ -1342,7 +1542,11 @@ export class MediaHub {
           stream: targetStream.handle,
           error: error instanceof Error ? error.message : String(error),
         });
-        this.#teardownStream(targetStream, "producer-start-failed", false);
+        const reason =
+          error instanceof Error && error.message === "capacity"
+            ? "capacity"
+            : "producer-start-failed";
+        this.#teardownStream(targetStream, reason, targetStream.target.kind === "display");
       });
   }
 
@@ -1375,7 +1579,11 @@ export class MediaHub {
     for (const sub of Array.from(stream.subscribers)) {
       sub.viewer.subscriptions.delete(stream.handle);
       sub.viewer.link.forgetStream(stream.handle);
-      sub.onDetached?.();
+      for (const alias of sub.aliases) {
+        sub.viewer.aliases.delete(alias.request.requestId);
+        alias.onDetached?.();
+      }
+      sub.aliases.clear();
       this.#sendBinary(sub.viewer.socket, closeRecord);
     }
     stream.subscribers.clear();
@@ -1392,12 +1600,10 @@ export class MediaHub {
   }
 
   #stopProducer(stream: MediaStreamEntry): void {
+    if (stream.producerId === null) return;
     void this.#options
       .stopProducer({
-        stream: stream.handle,
-        targetKey: stream.targetKey,
-        sessionId: stream.sessionId,
-        surfaceId: stream.surfaceId,
+        ...this.#streamIdentity(stream),
         producerId: stream.producerId,
       })
       .catch(() => undefined);
@@ -1412,6 +1618,7 @@ export class MediaHub {
     if (
       !stream.producerStarted ||
       stream.state === "asleep" ||
+      stream.state === "protected" ||
       stream.pictureOwedSinceMs !== null
     ) {
       return;
@@ -1425,19 +1632,38 @@ export class MediaHub {
   #sendKeyRequest(stream: MediaStreamEntry, now: number): void {
     stream.keyRequestedAtMs = now;
     stream.keyRequestDueAtMs = null;
+    if (stream.producerId === null) return;
     this.#producers
       .get(stream.producerId)
       ?.sink.send(encodeKeyReqRecord(stream.handle, stream.epoch));
   }
 
-  #stateRecord(stream: MediaStreamEntry): Uint8Array {
+  #publishState(
+    stream: MediaStreamEntry,
+    state: MediaStreamLifecycleState,
+    epoch = stream.epoch,
+  ): void {
+    stream.state = state;
+    this.#options.onProducerState?.(this.#streamIdentity(stream), {
+      state,
+      epoch,
+      ...(stream.reason ? { reason: stream.reason } : {}),
+    });
+    this.#broadcast(stream, this.#stateRecord(stream, epoch));
+  }
+
+  #stateRecord(stream: MediaStreamEntry, epoch = stream.epoch): Uint8Array {
     return encodeControlRecord({
       type: MediaRecordType.STATE,
       stream: stream.handle,
       body: {
         state: stream.state,
-        epoch: stream.epoch,
-        ...(stream.state === "failed" ? { reason: "no-picture" } : {}),
+        epoch,
+        ...(stream.reason
+          ? { reason: stream.reason }
+          : stream.state === "failed"
+            ? { reason: "no-picture" }
+            : {}),
       },
     });
   }
@@ -1459,7 +1685,9 @@ export class MediaHub {
   #targetLongSide(stream: MediaStreamEntry): number {
     const subs = [...stream.subscribers];
     if (subs.length === 0) return stream.maxLongSide;
-    const controlSubs = subs.filter((s) => s.mode === "control");
+    const controlSubs = subs.filter((s) =>
+      [...s.aliases].some(({ request }) => request.mode === "control"),
+    );
     const drivers = controlSubs.length > 0 ? controlSubs : subs;
     const view = Math.max(...drivers.map((s) => s.viewLongSide));
     const legible = legibleLongSide(
@@ -1469,7 +1697,10 @@ export class MediaHub {
       640,
       view,
     );
-    return Math.min(this.#decodableLongSide(stream), view, legible);
+    const side = Math.min(this.#decodableLongSide(stream), view, legible);
+    return stream.target.kind === "display"
+      ? Math.max(displayMinMaxLongSide, Math.min(displayMaxMaxLongSide, side))
+      : side;
   }
 
   #decodableLongSide(stream: MediaStreamEntry): number {
@@ -1523,12 +1754,12 @@ export class MediaHub {
       }
     }
 
-    if (!changed) return;
+    if (!changed || stream.producerId === null) return;
     this.#producers.get(stream.producerId)?.sink.send(
       encodeRateRecord({
         stream: stream.handle,
         maxBitrateBps: stream.maxBitrateBps,
-        maxFps: stream.maxFps,
+        maxFps: stream.target.kind === "display" ? 0 : stream.maxFps,
         maxLongSide: stream.maxLongSide,
       }),
     );

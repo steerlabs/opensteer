@@ -1,0 +1,344 @@
+import { randomUUID } from "node:crypto";
+import { createId } from "@opensteer/core";
+import sharp from "sharp";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fakeNativeMedia, windowId } from "./native-media-provider.test-support.js";
+
+describe("NativeMediaProvider", () => {
+  const fixtures: ReturnType<typeof fakeNativeMedia>[] = [];
+  const setup = () => {
+    const fixture = fakeNativeMedia();
+    fixtures.push(fixture);
+    return fixture;
+  };
+  afterEach(() => {
+    for (const { provider } of fixtures.splice(0)) provider.close();
+  });
+
+  it("shares the exact binding across tab, task session, and authorized owner view", async () => {
+    const f = setup();
+    const a = f.makeTab(windowId());
+    f.current(a.windowId);
+    const tab = { kind: "tab", tabId: a.id } as const;
+    const [one, two] = await Promise.all([f.authorize(tab), f.authorize(tab)]);
+    expect(one).toMatchObject({ allowed: true, producerId: `${f.fence.runnerId}:integrations` });
+    if (!one.allowed || !two.allowed) throw new Error("Missing tab authorization");
+    expect(two.targetKey).toBe(one.targetKey);
+    expect(f.resolveDisplay).toHaveBeenCalledExactlyOnceWith(
+      f.computerId,
+      f.task,
+      expect.any(Number),
+      a.windowId,
+    );
+    const watch = await f.authorize(f.task);
+    const owner = await f.authorize(f.owner);
+    expect(watch).toMatchObject({ allowed: true, targetKey: one.targetKey });
+    expect(owner).toMatchObject({ allowed: true, targetKey: one.targetKey });
+    expect(f.authorizeDisplay).toHaveBeenCalledWith(f.task.sessionId, f.ownerId, f.task.appKey);
+    expect(f.authorizeOwner).toHaveBeenCalledExactlyOnceWith(f.owner, f.ownerId);
+    await f.attach(one, 1);
+    await f.attach(owner, 1, { start: false });
+    expect(f.starts()).toHaveLength(1);
+    expect(f.provider.capture(one.targetKey)).toMatchObject({
+      streamId: f.starts()[0]!.streamId,
+      generation: null,
+      sources: [f.task, f.owner],
+    });
+    expect(f.messages.at(-1)).toMatchObject({
+      type: "host.integrations.media.demand",
+      sources: [f.task, f.owner],
+    });
+  });
+
+  it("publishes the exact target's capture incarnation, sources, and picture generation", async () => {
+    const f = setup();
+    const a = f.makeTab(windowId());
+    f.current(a.windowId);
+    const auth = await f.authorize(f.task);
+    const target = await f.provider.resolve({
+      ownerId: f.ownerId,
+      runnerId: f.computerId,
+      source: f.task,
+    });
+    expect(target).toEqual({
+      targetKey: auth.allowed ? auth.targetKey : undefined,
+      runnerId: f.computerId,
+      fence: f.fence,
+      target: { kind: "mac-window", bindingId: expect.any(String) },
+    });
+    if (!target) throw new Error("Missing capture target");
+    expect(f.provider.capture(target.targetKey)).toBeNull();
+    const changed = vi.fn();
+    const unsubscribe = f.provider.subscribe(changed);
+    const membership = await f.attach(auth, 1);
+    expect(changed).toHaveBeenCalledExactlyOnceWith(target.targetKey);
+    const stream = {
+      stream: 1,
+      targetKey: target.targetKey,
+      target: { kind: "display", source: f.task },
+    } as const;
+    f.provider.onProducerState(stream, { state: "live", epoch: 1 });
+    expect(f.provider.capture(target.targetKey)).toEqual({
+      ...target,
+      streamId: f.starts()[0]!.streamId,
+      sources: [f.task],
+      generation: 1,
+    });
+    expect(changed).toHaveBeenCalledTimes(2);
+    unsubscribe();
+    membership.detach();
+    expect(f.provider.capture(target.targetKey)).toBeNull();
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
+  it("answers foreign and closed tabs with the missing-tab refusal", async () => {
+    const f = setup();
+    const foreign = f.makeTab(windowId(), createId("user"));
+    const closed = f.makeTab(windowId());
+    closed.closedAt = new Date();
+    const expected = await f.authorize({ kind: "tab", tabId: createId("tab") });
+    expect(expected).toMatchObject({ allowed: false, reason: "Display not found" });
+    expect(await f.authorize({ kind: "tab", tabId: foreign.id })).toEqual(expected);
+    expect(await f.authorize({ kind: "tab", tabId: closed.id })).toEqual(expected);
+    expect(await f.authorize(f.task, createId("user"))).toEqual(expected);
+    expect(await f.authorize(f.owner, createId("user"))).toEqual(expected);
+    expect(f.resolveDisplay).not.toHaveBeenCalled();
+  });
+
+  it("closes the old tab retryably when its task moves and resolves the new window", async () => {
+    const f = setup();
+    const a = f.makeTab(windowId());
+    const b = f.makeTab(windowId());
+    f.current(a.windowId);
+    const aAuth = await f.authorize({ kind: "tab", tabId: a.id });
+    const aSubscription = await f.attach(aAuth, 1);
+    f.current(b.windowId);
+    f.provider.sourcesChanged();
+    await vi.waitFor(() =>
+      expect(aSubscription.close).toHaveBeenCalledWith("window-not-current", 1013),
+    );
+    expect(await f.authorize({ kind: "tab", tabId: a.id })).toMatchObject({
+      allowed: true,
+      state: "asleep",
+      producerId: null,
+    });
+    const bAuth = await f.authorize({ kind: "tab", tabId: b.id });
+    expect(bAuth).toMatchObject({ allowed: true, state: "starting" });
+    expect(f.resolveDisplay).toHaveBeenLastCalledWith(
+      f.computerId,
+      f.task,
+      expect.any(Number),
+      b.windowId,
+    );
+  });
+
+  it("retains a warm slot until stopped and then starts one waiting capture", async () => {
+    const f = setup();
+    const a = f.makeTab(windowId());
+    const b = f.makeTab(windowId());
+    const c = f.makeTab(windowId());
+    // Keep A warm under its owner-view witness, while its task starts on B.
+    f.current(a.windowId);
+    const authA = await f.authorize(f.owner);
+    const warm = await f.attach(authA, 1);
+    warm.detach();
+    await vi.waitFor(() =>
+      expect(f.messages.at(-1)).toMatchObject({
+        type: "host.integrations.media.demand",
+        sources: [],
+        warm: { durationMs: expect.any(Number) },
+      }),
+    );
+    const first = f.starts()[0]!;
+    f.current(b.windowId);
+    await f.attach(await f.authorize({ kind: "tab", tabId: b.id }), 2);
+    f.current(c.windowId);
+    const waiting = f.attach(await f.authorize({ kind: "tab", tabId: c.id }), 3);
+    await vi.waitFor(() =>
+      expect(f.messages.at(-1)).toMatchObject({
+        type: "host.integrations.media.stop",
+        streamId: first.streamId,
+      }),
+    );
+    const receipt = {
+      ...f.fence,
+      type: "runner.integrations.media.stopped" as const,
+      streamId: first.streamId,
+    };
+    f.provider.handleEvent(f.computerId, { ...receipt, connectionGeneration: 2 });
+    expect(f.starts()).toHaveLength(2);
+    f.provider.handleEvent(f.computerId, receipt);
+    await waiting;
+    expect(f.starts().map(({ stream }) => stream)).toEqual([1, 2, 3]);
+  });
+
+  it("drains the old capture on a same-boot reconnect before starting again", async () => {
+    const f = setup();
+    const tab = f.makeTab(windowId());
+    f.current(tab.windowId);
+    await f.attach(await f.authorize(f.task), 1);
+    const first = f.starts()[0]!;
+    f.disconnect();
+    const newFence = f.reconnect();
+    expect(f.messages.some(({ type }) => type === "host.integrations.media.stop")).toBe(false);
+    f.provider.uplinkRequested(newFence);
+    expect(f.messages.at(-1)).toMatchObject({
+      type: "host.integrations.media.stop",
+      connectionGeneration: 2,
+      streamId: first.streamId,
+    });
+    const waiting = f.attach(await f.authorize(f.task), 2);
+    f.provider.handleEvent(f.computerId, {
+      ...f.fence,
+      type: "runner.integrations.media.stopped",
+      streamId: first.streamId,
+    });
+    expect(f.starts()).toHaveLength(1);
+    f.provider.handleEvent(f.computerId, {
+      ...newFence,
+      type: "runner.integrations.media.stopped",
+      streamId: first.streamId,
+    });
+    await waiting;
+    expect(f.starts()).toHaveLength(2);
+    expect(f.starts()[1]!.streamId).not.toBe(first.streamId);
+  });
+
+  it("closes only the aliases of the changed provider source", async () => {
+    const f = setup();
+    const tab = f.makeTab(windowId());
+    f.current(tab.windowId);
+    const a = await f.attach(await f.authorize({ kind: "tab", tabId: tab.id }), 1);
+    const b = await f.attach(await f.authorize(f.task), 1, { start: false });
+    const c = await f.attach(await f.authorize(f.owner), 1, { start: false });
+    f.provider.handleEvent(f.computerId, {
+      ...f.fence,
+      type: "runner.integrations.display.source-changed",
+      streamId: f.starts()[0]!.streamId,
+      source: f.task,
+    });
+    expect(a.close).toHaveBeenCalledExactlyOnceWith("window-not-current", 1013);
+    expect(b.close).toHaveBeenCalledExactlyOnceWith("window-not-current", 1013);
+    expect(c.close).not.toHaveBeenCalled();
+    expect(f.messages.at(-1)).toMatchObject({
+      type: "host.integrations.media.demand",
+      sources: [f.owner],
+    });
+  });
+
+  it("ends owner views for resolve, capacity and capture failures while preserving route-loss handling", async () => {
+    const f = setup();
+    const a = f.makeTab(windowId());
+    const b = f.makeTab(windowId());
+    const c = f.makeTab(windowId());
+    f.current(a.windowId);
+    f.resolveDisplay.mockResolvedValueOnce({ target: null, reason: "target-unavailable" });
+    expect(await f.authorize(f.owner)).toMatchObject({ allowed: false });
+    expect(f.endDisplaySource).toHaveBeenLastCalledWith(
+      f.owner,
+      f.computerId,
+      "target-unavailable",
+    );
+
+    const aAuth = await f.authorize(f.owner);
+    await f.attach(aAuth, 1);
+    f.current(b.windowId);
+    await f.attach(await f.authorize({ kind: "tab", tabId: b.id }), 2);
+    f.current(c.windowId);
+    await expect(f.attach(await f.authorize(f.owner), 3)).rejects.toThrow("capacity");
+    expect(f.endDisplaySource).toHaveBeenLastCalledWith(f.owner, f.computerId, "capacity");
+
+    if (!aAuth.allowed) throw new Error("Missing owner view authorization");
+    const stream = {
+      stream: 1,
+      targetKey: aAuth.targetKey,
+      target: { kind: "display", source: f.owner },
+    } as const;
+    f.provider.onProducerState(stream, { state: "live", epoch: 1 });
+    f.provider.onProducerState(stream, { state: "failed", epoch: 1, reason: "encoder-failed" });
+    expect(f.provider.capture(aAuth.targetKey)?.generation).toBeNull();
+    f.provider.onProducerFailure(stream, "encoder-failed");
+    expect(f.endDisplaySource).toHaveBeenLastCalledWith(f.owner, f.computerId, "encoder-failed");
+    f.provider.onProducerFailure(stream, "window-closed");
+    expect(f.endDisplaySource).toHaveBeenLastCalledWith(f.owner, f.computerId, "window-closed");
+
+    f.endDisplaySource.mockClear();
+    f.disconnect();
+    f.provider.onProducerFailure(stream, "sharing-stopped");
+    expect(f.endDisplaySource).not.toHaveBeenCalled();
+  });
+
+  it("refuses an excess owner source without disturbing the live capture", async () => {
+    const f = setup();
+    const tab = f.makeTab(windowId());
+    f.current(tab.windowId);
+    const first = await f.authorize(f.owner);
+    if (!first.allowed) throw new Error("Missing owner view authorization");
+    await f.attach(first, 1);
+    for (let index = 1; index < 8; index++) {
+      const source = { kind: "owner-view", viewId: `cvw_${randomUUID()}`, generation: 1 } as const;
+      await f.attach(await f.authorize(source), 1, { start: false });
+    }
+    const extra = { kind: "owner-view", viewId: `cvw_${randomUUID()}`, generation: 1 } as const;
+    const rejected = await f.attach(await f.authorize(extra), 1, { start: false });
+    expect(rejected.close).toHaveBeenCalledExactlyOnceWith("capacity", 1013);
+    expect(f.endDisplaySource).toHaveBeenCalledExactlyOnceWith(extra, f.computerId, "capacity");
+    expect(f.provider.capture(first.targetKey)?.sources).toHaveLength(8);
+  });
+
+  it("releases a capture reported stopped before Home requested its stop", async () => {
+    const f = setup();
+    const a = f.makeTab(windowId());
+    f.current(a.windowId);
+    const auth = await f.authorize(f.owner);
+    if (!auth.allowed) throw new Error("Missing owner view authorization");
+    await f.attach(auth, 1);
+    const first = f.starts()[0]!;
+    f.provider.handleEvent(f.computerId, {
+      ...f.fence,
+      type: "runner.integrations.media.stopped",
+      streamId: first.streamId,
+    });
+    expect(f.provider.capture(auth.targetKey)).toBeNull();
+    expect(f.media.retireStream).toHaveBeenCalledExactlyOnceWith(1, "producer-lost");
+    expect(f.messages.some(({ type }) => type === "host.integrations.media.stop")).toBe(false);
+    expect(f.endDisplaySource).not.toHaveBeenCalled();
+    await f.attach(await f.authorize(f.owner), 2);
+    expect(f.starts()).toHaveLength(2);
+  });
+
+  it("associates Watch posters with the exact open window tab and purges upon protection", async () => {
+    const f = setup();
+    const tab = f.makeTab(windowId());
+    const other = f.makeTab(windowId());
+    f.current(tab.windowId);
+    const auth = await f.authorize(f.task);
+    if (!auth.allowed) throw new Error("Missing Watch authorization");
+    await f.attach(auth, 1);
+    const stream = {
+      stream: 1,
+      targetKey: auth.targetKey,
+      target: { kind: "display", source: f.task },
+    } as const;
+    const payload = await sharp({
+      create: { width: 6, height: 6, channels: 3, background: "black" },
+    })
+      .jpeg()
+      .toBuffer();
+    f.provider.onProducerState(stream, { state: "live", epoch: 1 });
+    f.provider.onPoster({ ...stream, payload, width: 6, height: 6, documentId: null });
+    expect(await f.provider.readStill(f.ownerId, other.id, undefined)).toBeNull();
+    expect(await f.provider.readStill(f.ownerId, tab.id, undefined)).toMatchObject({
+      width: 6,
+      height: 6,
+    });
+    f.provider.onProducerState(stream, { state: "protected", epoch: 1, reason: "minimized" });
+    expect(await f.provider.readStill(f.ownerId, tab.id, undefined)).toBeNull();
+    expect(f.provider.capture(auth.targetKey)?.generation).toBeNull();
+    f.provider.onProducerState(stream, { state: "live", epoch: 2 });
+    f.provider.onPoster({ ...stream, payload, width: 6, height: 6, documentId: null });
+    f.disconnect();
+    expect(await f.provider.readStill(f.ownerId, tab.id, undefined)).toBeNull();
+    expect(f.provider.capture(auth.targetKey)).toBeNull();
+  });
+});
