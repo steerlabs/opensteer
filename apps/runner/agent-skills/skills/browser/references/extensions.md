@@ -1,17 +1,12 @@
 # Chrome extensions
 
-A saved browser profile on a computer keeps Chrome extensions, as Chrome does: the person installs them from the Chrome Web Store, and in a Full access task you can build and load your own. Guest keeps none, and phone browsers run none.
-
-To build one, write an ordinary Manifest V3 folder (`manifest.json`, a service worker, content scripts, a popup) on the computer that hosts the profile, then load it from any handle in that profile:
+Named browser profiles on a computer persist Chrome extensions (Guest and phone browsers run none). In Full access, write a Manifest V3 folder on the profile's computer and load it from any handle in that profile:
 
 ```js
 const { id } = await cdp("Extensions.loadUnpacked", { path: "/absolute/path/to/extension" });
 ```
 
-It loads in place, like Chrome's Load unpacked, stays in the profile across restarts, and appears in the browser's Extensions menu, and in its toolbar when it has an action, where the person can remove it. Loading the same folder again reloads it under the same ID, keeping its storage: edit, load again, then reload the page you test on. `Extensions.getExtensions` lists the profile's extensions, `Extensions.triggerAction({ id })` triggers its toolbar action, and `Extensions.uninstall({ id })` removes one.
-
-Test it like any page: content scripts run in pages you open, and its own pages open as tabs (`tab_open` or navigation to `chrome-extension://<id>/popup.html` or its options page), where `cdp` and `evaluate` reach the extension's context. The `tabs`, `windows` and `action` APIs see the profile's tabs, with the tab the person is looking at as the active one. Chrome manifest permissions (`cookies`, `tabs`, `webNavigation`, `contextMenus`, `notifications`, and `host_permissions`) are enforced, so declare what your extension needs in `manifest.json`.
-
-The browser is Electron's Chromium. Use `scripting`, `storage`, `tabs`, `action`, `contextMenus`, `cookies`, `webNavigation`, `notifications`, `commands` and runtime messaging. Avoid `webRequest` (the browser's own handler takes those requests), `declarativeNetRequest`, `sidePanel`, `offscreen`, `identity` and native messaging. `runtime.onInstalled` never fires, so create menus and defaults when the service worker starts, not in `onInstalled`.
-
-An extension keeps running in the person's own browsing after your task ends. Load only what the task needs, and remove what the person did not ask to keep.
+- It loads in place and appears in the profile's Extensions menu, where the person can remove it. Loading the same path again reloads it with the same ID and storage; reload the test page afterward. Manage via `Extensions.getExtensions`, `Extensions.triggerAction({ id })`, and `Extensions.uninstall({ id })`.
+- Open extension pages via `chrome-extension://<id>/popup.html` (or options page); manifest permissions (`cookies`, `tabs`, `webNavigation`, `contextMenus`, `notifications`, `host_permissions`) are enforced. The `tabs`, `windows` and `action` APIs see the profile's tabs, with the tab the person is viewing as active.
+- Electron's Chromium supports `scripting`, `storage`, `tabs`, `action`, `contextMenus`, `cookies`, `webNavigation`, `notifications`, `commands`, and runtime messaging. Avoid `webRequest` (intercepted by browser), `declarativeNetRequest`, `sidePanel`, `offscreen`, `identity`, and native messaging. `runtime.onInstalled` never fires — initialize menus/defaults on service worker start.
+- Extensions persist in the person's browsing after the task ends; remove any they did not ask to keep.
