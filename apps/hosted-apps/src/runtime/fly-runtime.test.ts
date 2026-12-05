@@ -6,11 +6,12 @@ describe("FlyMachinesHostedAppRuntime (isolated custom networks + Flycast + volu
   it("creates per-app custom private network, allocates one-way private Flycast IPv6 (no public IP), and deletes volume when persistentData flips off", async () => {
     const calls: Array<{ method: string; url: string; body?: unknown }> = [];
     const flycastIp = "fdaa:0:1234::3";
-    let machineExists = false;
+    let machineCount = 0;
+    let pendingVisibility = true;
     let instanceId = "inst_1";
 
     const fakeFetch: typeof fetch = async (input, init) => {
-      const url = String(input);
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const method = init?.method ?? "GET";
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
       calls.push({ method, url, body });
@@ -27,11 +28,11 @@ describe("FlyMachinesHostedAppRuntime (isolated custom networks + Flycast + volu
           network: { name: "opensteer-edge", org_slug: "opensteer-apps" },
         };
         return Response.json(
-          method === "GET" ? { ips: machineExists ? [assignment] : [] } : assignment,
+          method === "GET" ? { ips: machineCount ? [assignment] : [] } : assignment,
         );
       }
       if (method === "GET" && url.endsWith("/apps/os-app-v2-abcdefghijklmnop12345678")) {
-        return machineExists
+        return machineCount
           ? Response.json({
               network: "net-abcdefghijklmnop12345678",
               organization: { slug: "opensteer-apps" },
@@ -48,8 +49,8 @@ describe("FlyMachinesHostedAppRuntime (isolated custom networks + Flycast + volu
         return new Response("", { status: 200 });
       }
       if (method === "POST" && url.endsWith("/machines")) {
-        machineExists = true;
-        return new Response(JSON.stringify({ id: "mach_1", instance_id: "inst_1" }), {
+        machineCount += 1;
+        return new Response(JSON.stringify({ id: `mach_${machineCount}`, instance_id: "inst_1" }), {
           status: 200,
         });
       }
@@ -59,11 +60,15 @@ describe("FlyMachinesHostedAppRuntime (isolated custom networks + Flycast + volu
           status: 200,
         });
       }
-      if (method === "GET" && url.endsWith("/machines/mach_1")) {
+      if (method === "GET" && /\/machines\/mach_[12]$/u.test(url)) {
+        if (url.endsWith("mach_2") && pendingVisibility) {
+          pendingVisibility = false;
+          return new Response(null, { status: 404 });
+        }
         return new Response(
           JSON.stringify({
             state: "started",
-            instance_id: instanceId,
+            instance_id: url.endsWith("mach_1") ? instanceId : "inst_1",
             checks: [{ name: "opensteer-app-ready", status: "passing" }],
           }),
           { status: 200 },
@@ -131,7 +136,6 @@ describe("FlyMachinesHostedAppRuntime (isolated custom networks + Flycast + volu
       org_slug: "opensteer-apps",
     });
 
-    // Now turn persistentData OFF: volume must be explicitly deleted!
     const replacement = {
       hostedAppId: HostedAppIdSchema.parse("had_11111111-1111-4111-8111-111111111111"),
       appKey,
@@ -149,15 +153,15 @@ describe("FlyMachinesHostedAppRuntime (isolated custom networks + Flycast + volu
         persistentData: true,
       },
     };
-    const candidate = await runtime.deploy(replacement);
-    expect(candidate.restorePrevious).toBeTypeOf("function");
-    await candidate.restorePrevious!();
+    const updated = await runtime.deploy({ ...replacement, persistentData: true });
+    expect(updated.runtimeMachineId).toBe(first.runtimeMachineId);
+    await updated.restorePrevious?.();
 
     const updates = calls.filter(
       (call) => call.method === "POST" && call.url.endsWith("/machines/mach_1"),
     );
     expect(updates.at(-2)?.body).toMatchObject({
-      config: { image: replacement.imageRef, env: { OPENSTEER_DATA_DIR: "" } },
+      config: { image: replacement.imageRef, env: { OPENSTEER_DATA_DIR: "/data" } },
     });
     expect(updates.at(-1)?.body).toMatchObject({
       config: {
@@ -167,12 +171,18 @@ describe("FlyMachinesHostedAppRuntime (isolated custom networks + Flycast + volu
       },
     });
 
-    const second = await runtime.deploy(replacement);
-    expect(second.runtimeVolumeId).toBe("vol_test1");
-    await runtime.destroyVolume(second.runtimeAppName, second.runtimeVolumeId!);
-    expect(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/volumes/vol_test1"))).toBe(
-      true,
+    const stateless = await runtime.deploy(replacement);
+    expect(stateless.runtimeMachineId).toBe("mach_2");
+    expect(stateless.runtimeVolumeId).toBeNull();
+    expect(stateless.restorePrevious).toBeUndefined();
+    expect(calls.filter((c) => c.method === "POST" && c.url.endsWith("/machines/mach_1"))).toEqual(
+      updates,
     );
+    const creation = calls.filter((c) => c.method === "POST" && c.url.endsWith("/machines")).at(-1);
+    expect(creation?.body).toMatchObject({
+      config: { image: replacement.imageRef, env: { OPENSTEER_DATA_DIR: "" } },
+    });
+    expect(creation?.body).not.toHaveProperty("config.mounts");
 
     // listApps returns only os-app-* apps (excludes edge/infra apps)
     const listed = await runtime.listApps();

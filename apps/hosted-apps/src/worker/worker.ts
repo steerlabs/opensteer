@@ -260,10 +260,8 @@ export class HostedAppsWorker {
 
     await this.drainDeletions();
 
-    for (const appId of await this.#store.listUnusedVolumes()) {
-      await this.#store
-        .deleteUnusedVolume(appId, (app, volume) => this.#runtime.destroyVolume(app, volume))
-        .catch(console.error);
+    for (const deployId of await this.#store.listRetiredFlyDeploys()) {
+      await this.#retireDeployRuntime(deployId).catch(console.error);
     }
 
     for (const artifact of await this.#store.listRetiredArtifacts()) {
@@ -316,6 +314,13 @@ export class HostedAppsWorker {
     }
   }
 
+  async #retireDeployRuntime(deployId: HostedAppDeployId): Promise<void> {
+    await this.#store.retireDeployRuntime(deployId, async (app, machine, volume) => {
+      if (machine) await this.#runtime.destroyMachine(app, machine);
+      if (volume) await this.#runtime.destroyVolume(app, volume);
+    });
+  }
+
   #launchDeploy(job: ClaimedDeployJob): void {
     const abort = new AbortController();
     const promise = this.#runServerDeploy(job, abort)
@@ -352,15 +357,20 @@ export class HostedAppsWorker {
 
     let stage: "building" | "starting" | "checking" = "building";
     let buildLogs = "";
+    const replacingMachine =
+      app.flyMachineId !== null && Boolean(app.flyVolumeId) !== deploy.persistentData;
     let provisionedAppName = app.flyAppName;
-    let provisionedMachineId = app.flyMachineId;
-    let provisionedVolumeId = app.flyVolumeId;
+    let provisionedMachineId = replacingMachine ? null : app.flyMachineId;
+    let provisionedVolumeId = replacingMachine ? null : app.flyVolumeId;
     const recordProvisioned = async () => {
-      const saved = await this.#store.recordFlyResources(app.id, deploy.id, this.#workerId, {
+      const resources = {
         flyAppName: provisionedAppName,
         flyMachineId: provisionedMachineId,
         flyVolumeId: provisionedVolumeId,
-      });
+      };
+      const saved = replacingMachine
+        ? await this.#store.recordFlyReplacement(deploy.id, this.#workerId, resources)
+        : await this.#store.recordFlyResources(app.id, deploy.id, this.#workerId, resources);
       if (!saved) throw new Error("Deploy lease expired");
     };
 
@@ -508,12 +518,6 @@ export class HostedAppsWorker {
         await deployed.restorePrevious?.();
         throw new Error("Cancelled");
       }
-
-      if (!deploy.persistentData && deployed.runtimeVolumeId) {
-        await this.#store
-          .deleteUnusedVolume(app.id, (name, volume) => this.#runtime.destroyVolume(name, volume))
-          .catch(console.error);
-      }
     } catch (error) {
       const lease = await this.#store.renewDeployLease(deploy.id, this.#workerId).catch(() => null);
       if (!lease?.held) return;
@@ -577,6 +581,9 @@ export class HostedAppsWorker {
     } finally {
       clearInterval(heartbeat);
       this.#closing.signal.removeEventListener("abort", onClosing);
+      if (replacingMachine || (app.flyVolumeId && !deploy.persistentData)) {
+        await this.#retireDeployRuntime(deploy.id).catch(console.error);
+      }
     }
   }
 }

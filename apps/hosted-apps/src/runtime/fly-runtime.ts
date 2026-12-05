@@ -1,4 +1,5 @@
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
+import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import type { HostedAppId, HostedAppKey } from "@opensteer/control-plane-protocol";
@@ -108,6 +109,12 @@ export function hostedAppFlyName(appKey: HostedAppKey): string {
 
 const maxLogsBytes = 64 * 1_024;
 
+interface MachineObservation {
+  readonly state?: string;
+  readonly instance_id?: string;
+  readonly checks?: readonly { name: string; status: string; output?: string }[];
+}
+
 function flyAuthorizationHeader(apiToken: string): string {
   const trimmed = apiToken.trim();
   if (/^(?:FlyV1|Bearer)\s+/iu.test(trimmed)) return trimmed;
@@ -204,13 +211,12 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     const flycastIp = await this.#ensurePrivateFlycastIp(appName, input.signal);
     const upstreamUrl = `http://[${flycastIp}]:8080`;
 
-    let volumeId = input.existingVolumeId;
+    let volumeId = input.persistentData ? input.existingVolumeId : null;
     if (input.persistentData && !volumeId) {
       volumeId = await this.#createVolume(appName, input.signal);
       await input.onResourcesProvisioned?.({
         runtimeAppName: appName,
         runtimeVolumeId: volumeId,
-        runtimeMachineId: input.existingMachineId,
       });
     }
 
@@ -265,10 +271,11 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
       metadata: { opensteer_hosted_app_id: input.hostedAppId },
     });
 
-    const deployMountVolumeId = input.persistentData ? volumeId : null;
-    const deployConfig = machineConfig(input.imageRef, input.env, deployMountVolumeId);
+    const deployConfig = machineConfig(input.imageRef, input.env, volumeId);
 
-    let machineId = input.existingMachineId;
+    // A Fly volume remains bound to its Machine even when a config update removes
+    // the mount. Stage a new Machine when the physical attachment changes.
+    let machineId = input.existingVolumeId === volumeId ? input.existingMachineId : null;
     let expectedInstanceId: string | undefined;
     let stage: "starting" | "checking" = "starting";
     const previous = input.rollback;
@@ -307,7 +314,7 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
         const created = await this.#requestJson<{ id: string; instance_id?: string }>(
           "POST",
           `/apps/${encodeURIComponent(appName)}/machines`,
-          { name: "app", region: this.#region, config: deployConfig },
+          { region: this.#region, config: deployConfig },
           input.signal,
         );
         machineId = created.id;
@@ -574,15 +581,9 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     let sawStarting = false;
     for (;;) {
       signal?.throwIfAborted();
-      const machine = await this.#requestJson<{ state?: string; instance_id?: string }>(
-        "GET",
-        path,
-        undefined,
-        signal,
-      );
-      state = machine.state ?? "unknown";
-      const instanceMatches =
-        !expectedInstanceId || !machine.instance_id || machine.instance_id === expectedInstanceId;
+      const machine = await this.#observeMachine(path, signal);
+      state = machine?.state ?? "unknown";
+      const instanceMatches = !expectedInstanceId || machine?.instance_id === expectedInstanceId;
       if (state === "started" && instanceMatches) return;
       if (state === "destroyed" || state === "destroying" || state === "failed") break;
       if (instanceMatches) {
@@ -616,12 +617,8 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     let last = "waiting for a health check";
     for (;;) {
       signal?.throwIfAborted();
-      const machine = await this.#requestJson<{
-        state: string;
-        instance_id?: string;
-        checks?: Array<{ name: string; status: string; output?: string }>;
-      }>("GET", path, undefined, signal);
-      if (machine.state === "started" && (!instanceId || machine.instance_id === instanceId)) {
+      const machine = await this.#observeMachine(path, signal);
+      if (machine?.state === "started" && (!instanceId || machine.instance_id === instanceId)) {
         const check = machine.checks?.find((entry) => entry.name === "opensteer-app-ready");
         if (check?.status === "passing") return;
         if (check) last = check.output || check.status;
@@ -632,6 +629,16 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     throw new Error(`The app did not answer requests (${last}).`);
   }
 
+  async #observeMachine(path: string, signal?: AbortSignal): Promise<MachineObservation | null> {
+    const response = await this.#rawRequest("GET", path, undefined, signal);
+    // The read endpoint can briefly lag a successful creation or update.
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return null;
+    }
+    return this.#readResponse<MachineObservation>(response, "GET", path);
+  }
+
   async #requestJson<T>(
     method: string,
     path: string,
@@ -639,6 +646,10 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     signal?: AbortSignal,
   ): Promise<T> {
     const response = await this.#rawRequest(method, path, body, signal);
+    return this.#readResponse<T>(response, method, path);
+  }
+
+  async #readResponse<T>(response: Response, method: string, path: string): Promise<T> {
     if (!response.ok) {
       const detail = (await response.text().catch(() => "")).slice(0, 400);
       throw new Error(
@@ -701,10 +712,12 @@ export class MemoryHostedAppRuntime implements HostedAppRuntime {
   async deploy(input: HostedAppDeployRuntimeInput): Promise<HostedAppRuntimeDeployment> {
     input.signal?.throwIfAborted();
     const appName = input.existingRuntimeAppName ?? hostedAppFlyName(input.appKey);
-    const machineId = input.existingMachineId ?? `mach_${input.appKey.slice(0, 12)}`;
     const volumeId = input.persistentData
       ? (input.existingVolumeId ?? `vol_${input.appKey.slice(0, 12)}`)
-      : input.existingVolumeId;
+      : null;
+    const machineId =
+      (input.existingVolumeId === volumeId ? input.existingMachineId : null) ??
+      `mach_${randomUUID()}`;
     await input.onResourcesProvisioned?.({
       runtimeAppName: appName,
       runtimeMachineId: machineId,
@@ -761,9 +774,9 @@ export class MemoryHostedAppRuntime implements HostedAppRuntime {
     this.deployments.delete(deployment.runtimeAppName);
   }
 
-  async destroyMachine(appName: string): Promise<void> {
+  async destroyMachine(appName: string, machineId: string): Promise<void> {
     const deployment = this.deployments.get(appName);
-    if (deployment) this.deployments.delete(appName);
+    if (deployment?.machineId === machineId) this.deployments.delete(appName);
   }
 
   async destroyVolume(appName: string, volumeId: string): Promise<void> {

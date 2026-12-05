@@ -57,6 +57,7 @@ export type EdgeAdmissionResult =
       readonly appKey: HostedAppKey;
       readonly accessId: string;
       readonly upstreamUrl: string;
+      readonly machineId: string;
       readonly edgeSecret: string;
       readonly cookieValue: string;
       readonly expiresAt: Date | null;
@@ -1024,6 +1025,31 @@ export class HostedAppsStore {
     return Number(updated.numUpdatedRows ?? 0n) > 0;
   }
 
+  async recordFlyReplacement(
+    deployId: HostedAppDeployId,
+    workerId: string,
+    resources: {
+      readonly flyAppName: string | null;
+      readonly flyMachineId: string | null;
+      readonly flyVolumeId: string | null;
+    },
+  ): Promise<boolean> {
+    // Until promotion, the deploy owns the replacement and the app owns the serving Machine.
+    const updated = await this.#database
+      .updateTable("publishedAppDeploys")
+      .set({
+        cleanupFlyAppName: resources.flyAppName,
+        cleanupFlyMachineId: resources.flyMachineId,
+        cleanupFlyVolumeId: resources.flyVolumeId,
+      })
+      .where("id", "=", deployId)
+      .where("workerId", "=", workerId)
+      .where("status", "in", ["building", "starting", "checking"])
+      .where("leaseExpiresAt", ">", this.#now())
+      .executeTakeFirst();
+    return Number(updated.numUpdatedRows ?? 0n) > 0;
+  }
+
   async markServerDeploySucceeded(input: {
     readonly deployId: HostedAppDeployId;
     readonly workerId: string;
@@ -1053,7 +1079,7 @@ export class HostedAppsStore {
     const committed = await this.#database.transaction().execute(async (tx) => {
       const app = await tx
         .selectFrom("publishedApps")
-        .select(["id", "appKey", "status"])
+        .select(["id", "appKey", "status", "flyAppName", "flyMachineId", "flyVolumeId"])
         .where("id", "=", input.hostedAppId)
         .forNoKeyUpdate()
         .executeTakeFirst();
@@ -1079,6 +1105,8 @@ export class HostedAppsStore {
         .limit(1)
         .executeTakeFirst();
 
+      const retiredMachine = app.flyMachineId === input.flyMachineId ? null : app.flyMachineId;
+      const retiredVolume = app.flyVolumeId === input.flyVolumeId ? null : app.flyVolumeId;
       await tx
         .updateTable("publishedAppDeploys")
         .set({
@@ -1086,6 +1114,9 @@ export class HostedAppsStore {
           leaseExpiresAt: null,
           buildLogs: input.buildLogs.slice(-maxStoredLogsBytes),
           finishedAt: now,
+          cleanupFlyAppName: retiredMachine || retiredVolume ? app.flyAppName : null,
+          cleanupFlyMachineId: retiredMachine,
+          cleanupFlyVolumeId: retiredVolume,
         })
         .where("id", "=", input.deployId)
         .execute();
@@ -1444,6 +1475,7 @@ export class HostedAppsStore {
         "publishedApps.status as status",
         "publishedApps.liveStaticPrefix as liveStaticPrefix",
         "publishedApps.flyUpstreamUrl as flyUpstreamUrl",
+        "publishedApps.flyMachineId as flyMachineId",
         "publishedApps.sealedEdgeSecret as sealedEdgeSecret",
         "publishedApps.sealedShareSecret as sealedShareSecret",
         "publishedAppAccess.accessId as accessId",
@@ -1488,7 +1520,7 @@ export class HostedAppsStore {
       };
     }
 
-    if (row.kind === "server" && row.flyUpstreamUrl) {
+    if (row.kind === "server" && row.flyUpstreamUrl && row.flyMachineId) {
       const edgeSecret = this.#edgeCipher.open(edgeCipherContext(row.id), row.sealedEdgeSecret);
       return {
         kind: "admitted-server",
@@ -1496,6 +1528,7 @@ export class HostedAppsStore {
         appKey: row.appKey,
         accessId: row.accessId,
         upstreamUrl: row.flyUpstreamUrl,
+        machineId: row.flyMachineId,
         edgeSecret,
         cookieValue,
         expiresAt: row.expiresAt,
@@ -1566,7 +1599,7 @@ export class HostedAppsStore {
       .execute(async (tx) => {
         const apps = await tx
           .selectFrom("publishedApps")
-          .select(["id", "appKey", "kind", "status", "liveVersion"])
+          .select(["id", "appKey", "kind", "status", "liveVersion", "persistentData"])
           .where((eb) =>
             eb.exists(
               eb
@@ -1620,6 +1653,7 @@ export class HostedAppsStore {
           if (
             deploy.errorStage !== "building" &&
             app.kind === "server" &&
+            app.persistentData === deploy.persistentData &&
             (app.status === "live" || app.status === "unshared")
           ) {
             await tx
@@ -1821,43 +1855,42 @@ export class HostedAppsStore {
       .execute();
   }
 
-  async listUnusedVolumes(): Promise<HostedAppId[]> {
+  async listRetiredFlyDeploys(): Promise<HostedAppDeployId[]> {
     const rows = await this.#database
-      .selectFrom("publishedApps")
+      .selectFrom("publishedAppDeploys")
       .select("id")
-      .where("persistentData", "=", false)
-      .where("flyVolumeId", "is not", null)
-      .where("status", "<>", "deleting")
+      .where("status", "in", ["succeeded", "failed", "cancelled"])
+      .where("cleanupFlyAppName", "is not", null)
+      .orderBy("finishedAt", "asc")
+      .limit(100)
       .execute();
     return rows.map((row) => row.id);
   }
 
-  async deleteUnusedVolume(
-    id: HostedAppId,
-    destroy: (app: string, volume: string) => Promise<void>,
+  async retireDeployRuntime(
+    deployId: HostedAppDeployId,
+    destroy: (app: string, machine: string | null, volume: string | null) => Promise<void>,
   ): Promise<void> {
     await this.#database.transaction().execute(async (tx) => {
-      const app = await tx
-        .selectFrom("publishedApps")
-        .select(["flyAppName", "flyVolumeId"])
-        .where("id", "=", id)
-        .where("persistentData", "=", false)
-        .where("status", "<>", "deleting")
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      if (!app?.flyAppName || !app.flyVolumeId) return;
-      const active = await tx
+      const retired = await tx
         .selectFrom("publishedAppDeploys")
-        .select("id")
-        .where("publishedAppId", "=", id)
-        .where("status", "in", [...activeDeployStatuses])
+        .select(["cleanupFlyAppName", "cleanupFlyMachineId", "cleanupFlyVolumeId"])
+        .where("id", "=", deployId)
+        .where("status", "in", ["succeeded", "failed", "cancelled"])
+        .where("cleanupFlyAppName", "is not", null)
+        .forNoKeyUpdate()
+        .skipLocked()
         .executeTakeFirst();
-      if (active) return;
-      await destroy(app.flyAppName, app.flyVolumeId);
+      if (!retired?.cleanupFlyAppName) return;
+      await destroy(
+        retired.cleanupFlyAppName,
+        retired.cleanupFlyMachineId,
+        retired.cleanupFlyVolumeId,
+      );
       await tx
-        .updateTable("publishedApps")
-        .set({ flyVolumeId: null })
-        .where("id", "=", id)
+        .updateTable("publishedAppDeploys")
+        .set({ cleanupFlyAppName: null, cleanupFlyMachineId: null, cleanupFlyVolumeId: null })
+        .where("id", "=", deployId)
         .execute();
     });
   }

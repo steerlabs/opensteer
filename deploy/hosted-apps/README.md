@@ -38,8 +38,13 @@ The import creates the database schema and registers restored volumes before rec
   The two AES keys are independent base64url-encoded 32-byte keys. Set an archive-bucket
   lifecycle rule to expire only the `uploads/` prefix after one day.
 - Point `publish.opensteerapp.com` at the publisher and the wildcard at edge. Configure
-  TLS on both and register the wildcard domain with the Public Suffix List. Scope the
-  publisher token to the tenant organization and keep the Account signing key on Account.
+  TLS on both. Before opening publishing, add `opensteerapp.com` to the
+  [Public Suffix List](https://github.com/publicsuffix/list/blob/main/docs/guidelines.md)
+  and verify that the entry has reached Opensteer's supported browsers and domain validator.
+  Submission requires more than two years left on the domain registration, a `_psl` TXT
+  record pointing to the submission, and abuse and security contacts that meet the
+  [submission checklist](https://github.com/publicsuffix/list/blob/main/.github/pull_request_template.md).
+  Scope the publisher token to the tenant organization and keep the Account signing key on Account.
   The Account config lives in `deploy/account/account.env`.
 
 With the default retention settings, a private server copy keeps its machine for seven days.

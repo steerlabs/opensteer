@@ -439,6 +439,7 @@ export class HostedAppsEdgeGateway {
       req.headers,
       upstreamBase.host,
       admitted.edgeSecret,
+      admitted.machineId,
       shareCookieName,
     );
 
@@ -544,6 +545,7 @@ export class HostedAppsEdgeGateway {
         req.headers,
         upstreamBase.host,
         admitted.edgeSecret,
+        admitted.machineId,
         shareCookieName,
         true,
       );
@@ -731,6 +733,7 @@ function buildUpstreamHeaders(
   incoming: IncomingMessage["headers"],
   upstreamHost: string,
   edgeSecret: string,
+  machineId: string,
   shareCookieName: string,
   keepUpgrade = false,
 ): Record<string, string | string[]> {
@@ -757,6 +760,7 @@ function buildUpstreamHeaders(
   }
   out.host = upstreamHost;
   out[edgeAuthHeader] = edgeSecret;
+  out["fly-force-instance-id"] = machineId;
   return out;
 }
 

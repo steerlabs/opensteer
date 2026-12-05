@@ -72,6 +72,9 @@ export interface PublishedAppDeployTable {
   errorStage: "building" | "starting" | "checking" | null;
   errorMessage: string | null;
   buildLogs: string | null;
+  cleanupFlyAppName: ColumnType<string | null, string | null | undefined, string | null>;
+  cleanupFlyMachineId: ColumnType<string | null, string | null | undefined, string | null>;
+  cleanupFlyVolumeId: ColumnType<string | null, string | null | undefined, string | null>;
   createdAt: Timestamp;
   startedAt: NullableTimestamp;
   finishedAt: NullableTimestamp;

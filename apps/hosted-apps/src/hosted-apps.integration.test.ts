@@ -703,67 +703,107 @@ describe("apps/hosted-apps standalone service (integration)", () => {
     }
   });
 
-  it("restores the live image when cancellation wins after the replacement passes health checks", async () => {
-    const h = await createHarness();
-    try {
-      const { token, accountId, deploymentId } = await makeToken();
-      const appId = AppIdSchema.parse(`app_${randomUUID()}`);
-      const archive = createAppArchive([{ path: "server.js", content: Buffer.from("// server") }]);
-      const metadata = {
-        kind: "server" as const,
-        appId,
-        name: "Release",
-        sourceVersion: 1,
-        sourceSha256: archive.sha256,
-        startCommand: "node server.js",
-        persistentData: true,
-      };
-      expect((await publish(h, token, metadata, archive.archive)).status).toBe(200);
-      await h.worker.idle();
-      const original = await h.store.getRow(accountId, deploymentId, appId);
-      expect(original?.liveVersion).toBe(1);
-      const runtimeName = original!.flyAppName!;
-      const commit = h.store.markServerDeploySucceeded.bind(h.store);
-      vi.spyOn(h.store, "markServerDeploySucceeded").mockImplementationOnce(async (input) => {
-        expect(h.runtime.deployments.get(runtimeName)?.imageRef).toBe(input.imageRef);
-        expect(input.imageRef).not.toBe(original?.liveImageRef);
-        const cancelled = await h.control(hostedAppCancelPath(appId), {
-          method: "POST",
-          headers: {
-            host: "publish.opensteerapp.test",
-            authorization: `Bearer ${token}`,
-            "content-type": "application/json",
-          },
-          body: "{}",
+  it.each([true, false])(
+    "keeps the committed release when cancellation wins after health checks (persistentData=%s)",
+    async (persistentData) => {
+      const h = await createHarness();
+      try {
+        const { token, accountId, deploymentId } = await makeToken();
+        const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+        const archive = createAppArchive([
+          { path: "server.js", content: Buffer.from("// server") },
+        ]);
+        const metadata = {
+          kind: "server" as const,
+          appId,
+          name: "Release",
+          sourceVersion: 1,
+          sourceSha256: archive.sha256,
+          startCommand: "node server.js",
+          persistentData: true,
+        };
+        expect((await publish(h, token, metadata, archive.archive)).status).toBe(200);
+        await h.worker.idle();
+        const original = await h.store.getRow(accountId, deploymentId, appId);
+        expect(original?.liveVersion).toBe(1);
+        const runtimeName = original!.flyAppName!;
+        const destroyMachine = vi.spyOn(h.runtime, "destroyMachine");
+        const commit = h.store.markServerDeploySucceeded.bind(h.store);
+        vi.spyOn(h.store, "markServerDeploySucceeded").mockImplementationOnce(async (input) => {
+          expect(h.runtime.deployments.get(runtimeName)?.imageRef).toBe(input.imageRef);
+          expect(input.imageRef).not.toBe(original?.liveImageRef);
+          const serving = await h.store.getRow(accountId, deploymentId, appId);
+          expect(serving?.flyMachineId).toBe(original?.flyMachineId);
+          expect(serving?.flyVolumeId).toBe(original?.flyVolumeId);
+          if (persistentData) {
+            expect(input.flyMachineId).toBe(original?.flyMachineId);
+          } else {
+            expect(input.flyMachineId).not.toBe(original?.flyMachineId);
+            expect(input.flyVolumeId).toBeNull();
+          }
+
+          const cancelled = await h.control(hostedAppCancelPath(appId), {
+            method: "POST",
+            headers: {
+              host: "publish.opensteerapp.test",
+              authorization: `Bearer ${token}`,
+              "content-type": "application/json",
+            },
+            body: "{}",
+          });
+          expect(cancelled.status).toBe(200);
+          return commit(input);
         });
-        expect(cancelled.status).toBe(200);
-        return commit(input);
-      });
-      h.nowRef.current = new Date(h.nowRef.current.getTime() + 1);
-      const replacing = await publish(
-        h,
-        token,
-        {
-          ...metadata,
-          sourceVersion: 2,
-          startCommand: "node replacement.js",
-          persistentData: false,
-        },
-        archive.archive,
-      );
-      expect(replacing.status).toBe(200);
-      await h.worker.idle();
-      expect(await h.store.getLatestDeploy(original!.id)).toMatchObject({ status: "cancelled" });
-      expect(h.runtime.deployments.get(runtimeName)).toMatchObject({
-        imageRef: original?.liveImageRef,
-        volumeId: original?.flyVolumeId,
-      });
-      expect((await h.store.getRow(accountId, deploymentId, appId))?.liveVersion).toBe(1);
-      expect(h.runtime.deletedVolumes).toEqual([]);
-    } finally {
-      await h.close();
-    }
-  });
+        h.nowRef.current = new Date(h.nowRef.current.getTime() + 1);
+        const replacing = await publish(
+          h,
+          token,
+          {
+            ...metadata,
+            sourceVersion: 2,
+            startCommand: "node replacement.js",
+            persistentData,
+          },
+          archive.archive,
+        );
+        expect(replacing.status).toBe(200);
+        await h.worker.idle();
+        expect(await h.store.getLatestDeploy(original!.id)).toMatchObject({ status: "cancelled" });
+        expect(h.runtime.deployments.get(runtimeName)).toMatchObject({
+          imageRef: original?.liveImageRef,
+          volumeId: original?.flyVolumeId,
+        });
+        expect((await h.store.getRow(accountId, deploymentId, appId))?.liveVersion).toBe(1);
+        expect(h.runtime.deletedVolumes).toEqual([]);
+        expect(destroyMachine).toHaveBeenCalledTimes(persistentData ? 0 : 1);
+        expect(destroyMachine).not.toHaveBeenCalledWith(runtimeName, original?.flyMachineId);
+
+        if (!persistentData) {
+          h.nowRef.current = new Date(h.nowRef.current.getTime() + 1);
+          expect(
+            (
+              await publish(
+                h,
+                token,
+                { ...metadata, sourceVersion: 3, persistentData },
+                archive.archive,
+              )
+            ).status,
+          ).toBe(200);
+          await h.worker.idle();
+          expect(await h.store.getRow(accountId, deploymentId, appId)).toMatchObject({
+            liveVersion: 3,
+            persistentData: false,
+            flyVolumeId: null,
+          });
+          expect(destroyMachine).toHaveBeenCalledWith(runtimeName, original?.flyMachineId);
+          expect(h.runtime.deletedVolumes).toEqual([original?.flyVolumeId]);
+        }
+      } finally {
+        await h.close();
+      }
+    },
+  );
 
   it("closes an interrupted runtime after its lease expires and preserves committed data", async () => {
     const h = await createHarness({ startWorker: false });

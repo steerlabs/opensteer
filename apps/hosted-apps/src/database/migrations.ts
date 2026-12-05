@@ -129,6 +129,18 @@ const initialMigration: Migration = {
   },
 };
 
+const flyDeploymentResourcesMigration: Migration = {
+  async up(database) {
+    await sql`alter table public.published_app_deploys
+      add column cleanup_fly_app_name text,
+      add column cleanup_fly_machine_id text,
+      add column cleanup_fly_volume_id text`.execute(database);
+    await sql`create index published_app_deploys_fly_cleanup_idx
+      on public.published_app_deploys (finished_at)
+      where cleanup_fly_app_name is not null`.execute(database);
+  },
+};
+
 export async function migrateHostedAppsDatabase(
   database: Kysely<HostedAppsDatabaseSchema>,
 ): Promise<MigrationResultSet> {
@@ -140,6 +152,7 @@ export async function migrateHostedAppsDatabase(
       async getMigrations(): Promise<Record<string, Migration>> {
         return {
           "0001_published_apps": initialMigration,
+          "0002_fly_deployment_resources": flyDeploymentResourcesMigration,
         };
       },
     },
