@@ -9,7 +9,6 @@ const exec = promisify(execFile);
 const exclusions = {
   ".github/scripts/ci-access-trace.mjs": "Node preload for recording native CI file accesses",
   ".github/scripts/run-as-standard-user.ps1": "Windows CI task scheduler adapter",
-  "scripts/verify-home-deployment.mjs": "Requires migration off the retired browser frame protocol",
 };
 
 const javascript = /\.[cm]?[jt]sx?$/u;
@@ -57,7 +56,10 @@ it.each(entries)("%s prints usage with --help", async (file) => {
       : "/bin/bash";
   } else if (extension === ".py") {
     command = "python3";
-  } else if (/^\.[cm]?tsx?$/u.test(extension)) {
+  } else if (
+    /^\.[cm]?tsx?$/u.test(extension) ||
+    /^import\b[^;]*\bfrom\s+["'][^"']+\.ts["']/mu.test(readFileSync(join(root, file), "utf8"))
+  ) {
     flags = ["--import", "tsx"];
   }
   const { stdout } = await exec(command, [...flags, file, "--help"], {
