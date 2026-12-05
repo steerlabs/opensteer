@@ -36,6 +36,41 @@ describeStore("durable Run place entries", (it) => {
       },
     };
     expect(await store.recordRunTabPlace(input)).toBe(true);
+    // The Run's queue row carries its place, published in the place's own commit and revision,
+    // so a client whose loaded transcript holds no place item still knows where the Run is.
+    const placeCommit = await database
+      .selectFrom("clientChanges")
+      .select(["sequence", "entityKind", "payload"])
+      .where("scopeKey", "=", `thread:${f.thread.id}`)
+      .where(
+        "sequence",
+        "=",
+        database
+          .selectFrom("clientChanges")
+          .select(({ fn }) => fn.max("sequence").as("sequence"))
+          .where("scopeKey", "=", `thread:${f.thread.id}`)
+          .where("entityKind", "=", "item"),
+      )
+      .execute();
+    const queueRow = placeCommit.find(({ entityKind }) => entityKind === "run-queue");
+    expect(queueRow?.payload).toMatchObject({
+      revision: queueRow?.sequence,
+      runs: [
+        {
+          id: f.run.id,
+          revision: queueRow?.sequence,
+          place: { tabId: a.surfaceId, site: input.data.site },
+        },
+      ],
+    });
+    const placed = await readPersonalDetailSnapshot(database, {
+      viewerId: f.userId,
+      scope: { kind: "thread", threadId: f.thread.id },
+    });
+    if (placed.kind !== "snapshot") throw new Error("Expected a task detail snapshot");
+    expect(placed.snapshot.queue?.runs).toMatchObject([
+      { id: f.run.id, place: { tabId: a.surfaceId, site: input.data.site } },
+    ]);
     expect(
       await store.recordRunTabPlace({
         ...input,

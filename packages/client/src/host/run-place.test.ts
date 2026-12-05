@@ -94,6 +94,46 @@ it("a resync removes ended Runs without discarding places newer than its cut", (
   expect(store.get(runId)).toBeNull();
 });
 
+// Failure mode: a long task's loaded window holds no place item, so its Run has no place, or a
+// Run that left the queue keeps a place.
+it("places a task's Runs from its queue rows with no transcript loaded", () => {
+  const store = new RunPlaceStore();
+  const changed = vi.fn();
+  store.subscribe(runId, changed);
+  const other = createId("run");
+  const row = (sequence: string, id = runId, tab = `tab-${sequence}`) => ({
+    id,
+    revision: SequenceSchema.parse(sequence),
+    place: { tabId: TabIdSchema.parse(tab), title: `Window ${sequence}`, site: null },
+  });
+  let placed = store.syncTask(new Set(), [row("10"), { ...row("4", other), place: null }], []);
+  store.flush();
+  expect(placed).toEqual(new Set([runId]));
+  expect(store.get(runId)).toMatchObject({ data: { tabId: "tab-10" } });
+  expect(store.get(other)).toBeNull();
+  expect(changed).toHaveBeenCalledTimes(1);
+  // An older place item loaded later, or an older row, never moves the Run back.
+  placed = store.syncTask(placed, [row("9")], [entered("8")]);
+  store.flush();
+  expect(store.get(runId)).toMatchObject({ sequence: "10", data: { tabId: "tab-10" } });
+  // A newer row wins, and a newer transcript item for the same Run wins over an older row.
+  placed = store.syncTask(placed, [row("12")], []);
+  expect(store.get(runId)).toMatchObject({ data: { tabId: "tab-12" } });
+  placed = store.syncTask(placed, [row("12")], [entered("13")]);
+  expect(store.get(runId)).toMatchObject({ data: { tabId: "tab-13" } });
+  // A transcript item of a Run the queue no longer lists is not a place.
+  expect(store.syncTask(new Set(), [], [entered("14", other)])).toEqual(new Set());
+  expect(store.get(other)).toBeNull();
+  // The Run ended: it left the queue, its place is cleared, and a late row cannot bring it back.
+  placed = store.syncTask(placed, [], []);
+  store.flush();
+  expect(placed).toEqual(new Set());
+  expect(store.get(runId)).toBeNull();
+  store.syncTask(placed, [row("20")], []);
+  expect(store.get(runId)).toBeNull();
+  store.dispose();
+});
+
 // Failure mode: a Run in Notes window B shows as acting in, and pictures under, window A's tab,
 // because both windows belong to the app the Run's session holds.
 it("knows a Run acts in, and pictures, one window of an app by its exact tab", () => {

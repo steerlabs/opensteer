@@ -8,6 +8,12 @@ import type { HostSnapshot } from "./client.js";
 import type { TabDestination } from "./surfaces.js";
 
 export type RunPlace = Pick<PlaceEnteredEventView, "runId" | "sequence" | "data">;
+/** A synchronized run-queue row: the Run, its revision and its latest place. */
+export interface QueueRunPlace {
+  readonly id: RunPlace["runId"];
+  readonly revision: Sequence;
+  readonly place: RunPlace["data"] | null;
+}
 
 /** Current Run places live outside every transcript window and catalog. */
 export class RunPlaceStore {
@@ -46,6 +52,34 @@ export class RunPlaceStore {
       if (compareSequence(event.sequence, sequence) <= 0 && !present.has(event.runId))
         this.end(event.runId, false);
     this.seed(events, false);
+  }
+  /**
+   * One task's places: each queue row carries its Run's latest place at the row's revision, so
+   * the store is right with no transcript loaded; loaded `place` items are the same data and
+   * newest wins. A Run that `placed` held and the queue no longer lists has ended. Returns the
+   * Runs this task places now, for the next call. Publish with `flush`.
+   */
+  syncTask(
+    placed: ReadonlySet<string>,
+    runs: readonly QueueRunPlace[],
+    transcript: readonly RunPlace[],
+  ): Set<string> {
+    const queued = new Set(runs.map(({ id }) => id as string));
+    const next = new Set<string>();
+    for (const run of runs) {
+      if (!run.place) continue;
+      next.add(run.id);
+      this.accept({ runId: run.id, sequence: run.revision, data: run.place }, false);
+    }
+    for (const event of transcript) {
+      if (!queued.has(event.runId)) continue;
+      next.add(event.runId);
+      this.accept(event, false);
+    }
+    for (const runId of placed)
+      if (!queued.has(runId)) this.end(runId, false);
+      else next.add(runId);
+    return next;
   }
   end(runId: string, notify = true): void {
     this.#ended.add(runId);

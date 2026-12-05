@@ -15,6 +15,7 @@ import {
   type DeviceDriverIdentity,
   OpensteerError,
   type RunId,
+  type TabId,
   type ThreadId,
   type UserId,
   type WindowId,
@@ -67,7 +68,6 @@ import {
   computerUseMaxSessionApps,
   computerUseMaxTimeoutMs,
   mintComputerUseSessionId,
-  type PlaceIdentity,
   type AndroidPhoneInstalledAppsParams,
   type ComputerUseErrorCode,
   type ComputerUseHelperEvent,
@@ -381,20 +381,28 @@ export interface ComputerUseServiceOptions {
   readonly onAuthorityRevoked?: (
     context: Pick<ComputerUseContext, "runId" | "bindingGeneration">,
   ) => void;
+  /**
+   * A session's agent is working in (or has left) the person's tab for its current window or
+   * phone screen. Told only once that tab's row exists: a bind names it (`placeTabBound`), or
+   * `findPlaceTab` read it once as the session's target moved there.
+   */
   readonly onPlaceActivity?: (input: {
     ownerId: UserId;
     threadId: ThreadId;
     runId: RunId;
     generation: number;
-    place: (
-      | Omit<Extract<PlaceIdentity, { kind: "phone" }>, "machineId">
-      | Omit<Extract<PlaceIdentity, { kind: "app" }>, "machineId">
-    ) & { machineId: ComputerTargetId };
-    windowId?: WindowId;
+    tabId: TabId;
+    /** The tab's title, for the Run's place. */
     title: string;
     at: number;
     ended: boolean;
   }) => void;
+  /** The person's open tab for a window (or, without one, the phone screen) on this device. */
+  readonly findPlaceTab?: (input: {
+    ownerId: UserId;
+    deviceId: ComputerTargetId;
+    windowId: WindowId | null;
+  }) => Promise<{ readonly tabId: TabId; readonly title: string } | null>;
   readonly hub: Pick<
     ComputerAppHub,
     | "acknowledgeComputerUseStop"
@@ -488,6 +496,11 @@ interface Session {
   readonly windows: Map<string, { ref: string; windowId: WindowId; title: string }>;
   readonly windowRefs: Map<string, { ref: string; windowId: WindowId; title: string }>;
   /**
+   * Where presence is told for each app (or the phone display): the person's tab for the exact
+   * window it was bound or read for. `tabId` null: that window has no tab, or its read is pending.
+   */
+  readonly placeTabs: Map<string, PlaceTab>;
+  /**
    * The display this session holds, for a phone, from the moment its first
    * call reserved it; null for a Mac's session, which holds apps instead.
    */
@@ -529,6 +542,12 @@ interface Session {
   threadTitle: string | null;
   /** Settles once the Thread's name has been read, which the first call waits for. */
   readonly titleReady: Promise<void>;
+}
+
+interface PlaceTab {
+  readonly windowId: WindowId | null;
+  tabId: TabId | null;
+  title: string;
 }
 
 function sessionKey(runId: RunId, bindingGeneration: number, deviceId: ComputerTargetId): string {
@@ -608,6 +627,7 @@ export class ComputerUseService {
   readonly #undeliveredCloses = new Set<Session>();
   readonly #closingSessions = new Map<Session, Promise<void>>();
   readonly #onPlaceActivity: ComputerUseServiceOptions["onPlaceActivity"];
+  readonly #findPlaceTab: ComputerUseServiceOptions["findPlaceTab"];
   readonly #resolveActor: ComputerUseServiceOptions["resolveActor"];
   readonly #threadTitle: ComputerUseServiceOptions["threadTitle"];
   readonly #expireSetupRequests: (() => Promise<void>) | null;
@@ -643,6 +663,7 @@ export class ComputerUseService {
       ),
     );
     this.#onPlaceActivity = options.onPlaceActivity;
+    this.#findPlaceTab = options.findPlaceTab;
     this.#resolveActor = options.resolveActor;
     this.#threadTitle = options.threadTitle;
     this.#expireSetupRequests = options.expireSetupRequests ?? null;
@@ -1241,6 +1262,7 @@ export class ComputerUseService {
       if (!addedApp || target.kind !== "app") return;
       const appKey = computerAppIdentityKey(target.app);
       this.#publishPlaceActivity(session, appKey, true);
+      session.placeTabs.delete(appKey);
       session.actedAt.delete(appKey);
       session.windows.delete(appKey);
       session.acquiredWindows.delete(appKey);
@@ -1390,6 +1412,7 @@ export class ComputerUseService {
       acquiredWindows: new Map(),
       windows: new Map(),
       windowRefs: new Map(),
+      placeTabs: new Map(),
       confirmed: false,
       display: null,
       dispatched: false,
@@ -2409,22 +2432,102 @@ export class ComputerUseService {
     this.#announceActing(session);
   }
 
+  /**
+   * A bind opened, or reauthorized, the person's open tab for the Run's current window (or its
+   * phone screen): presence there is told by this tab from now on, and at once if the agent is
+   * acting there, since what it did before the tab existed had nowhere to be told.
+   */
+  placeTabBound(input: {
+    readonly runId: RunId;
+    readonly bindingGeneration: number;
+    readonly deviceId: ComputerTargetId;
+    /** The bound window; absent for a phone screen. */
+    readonly windowId?: WindowId | undefined;
+    readonly tabId: TabId;
+    readonly title: string;
+  }): void {
+    const session = this.#sessions.get(
+      sessionKey(input.runId, input.bindingGeneration, input.deviceId),
+    );
+    if (!session) return;
+    const windowId = input.windowId ?? null;
+    const key =
+      windowId === null
+        ? session.display
+        : [...session.windows].find(([, window]) => window.windowId === windowId)?.[0];
+    // The session's current target moved on before the bind answered: its own read follows it.
+    if (!key) return;
+    const previous = session.placeTabs.get(key);
+    if (previous?.tabId && previous.tabId !== input.tabId)
+      this.#tellPlaceActivity(session, previous, true, this.#now());
+    const entry: PlaceTab = { windowId, tabId: input.tabId, title: input.title };
+    session.placeTabs.set(key, entry);
+    const at = session.actedAt.get(key);
+    if (at !== undefined && this.#now() - at < this.#actingWindowMs)
+      this.#tellPlaceActivity(session, entry, false, at);
+  }
+
+  /**
+   * Tells presence by the tab for the session's exact current window (or phone screen). A
+   * target with no known tab is read once as the session moves to it; presence before its tab
+   * exists is told when a bind names the tab (`placeTabBound`).
+   */
   #publishPlaceActivity(session: Session, key: string, ended: boolean): void {
     if (!session.actor) return;
-    const app = session.apps.find((app) => computerAppIdentityKey(app) === key);
-    const place: Parameters<NonNullable<ComputerUseServiceOptions["onPlaceActivity"]>>[0]["place"] =
-      session.display !== null
-        ? { kind: "phone", machineId: DeviceIdSchema.parse(session.deviceId), display: "main" }
-        : { kind: "app", machineId: DeviceIdSchema.parse(session.deviceId), appKey: key };
+    const known = session.placeTabs.get(key);
+    const now = this.#now();
+    if (ended) {
+      if (known?.tabId) this.#tellPlaceActivity(session, known, true, now);
+      return;
+    }
+    const windowId = session.display !== null ? null : (session.windows.get(key)?.windowId ?? null);
+    if (known && known.windowId === windowId) {
+      if (known.tabId) this.#tellPlaceActivity(session, known, false, now);
+      return;
+    }
+    // The agent left the window it was told in.
+    if (known?.tabId) this.#tellPlaceActivity(session, known, true, now);
+    if (session.display === null && windowId === null) {
+      session.placeTabs.delete(key);
+      return;
+    }
+    const entry: PlaceTab = { windowId, tabId: null, title: "" };
+    session.placeTabs.set(key, entry);
+    const find = this.#findPlaceTab;
+    if (!find) return;
+    const current = sessionKey(
+      session.runId,
+      session.authority.bindingGeneration,
+      session.deviceId,
+    );
+    void find({ ownerId: session.ownerUserId, deviceId: session.deviceId, windowId })
+      .then((found) => {
+        // A bind or a later move replaced this read, or the session ended.
+        if (
+          !found ||
+          session.placeTabs.get(key) !== entry ||
+          this.#sessions.get(current) !== session
+        )
+          return;
+        entry.tabId = found.tabId;
+        entry.title = found.title;
+        const at = session.actedAt.get(key);
+        if (at !== undefined && this.#now() - at < this.#actingWindowMs)
+          this.#tellPlaceActivity(session, entry, false, at);
+      })
+      .catch(this.#onError);
+  }
+
+  #tellPlaceActivity(session: Session, place: PlaceTab, ended: boolean, at: number): void {
+    if (!session.actor || !place.tabId) return;
     this.#onPlaceActivity?.({
       ownerId: session.ownerUserId,
       ...session.actor,
       runId: session.runId,
       generation: session.authority.bindingGeneration,
-      place,
-      ...(session.windows.get(key) ? { windowId: session.windows.get(key)!.windowId } : {}),
-      title: app?.displayName ?? session.deviceName,
-      at: this.#now(),
+      tabId: place.tabId,
+      title: place.title,
+      at,
       ended,
     });
   }

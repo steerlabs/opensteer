@@ -7,6 +7,7 @@ import {
   type BrowserPoolTargetIdentity,
 } from "./browser-pool-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
+import { publishThreadQueues } from "./personal-queue-view.js";
 import { publishThreadSummary } from "./thread-status.js";
 import { itemView } from "./personal-sync-store.js";
 import { transcriptIdentity, transcriptPreview } from "./transcript-store.js";
@@ -2542,6 +2543,8 @@ export function recordRunTabPlace(
     mutation.change({ scopeKey, entityKind: "item", entityId: item.id, operation: "upsert" }, () =>
       itemView(item),
     );
+    // The Run's queue row carries its place, so a client without this item still knows it.
+    await publishThreadQueues(tx, thread.id);
     await publishThreadSummary(tx, thread.id);
     return true;
   });
