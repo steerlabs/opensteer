@@ -4301,13 +4301,17 @@ function runnerAuxiliaryModuleDispatch(options: {
       onAttach: (stream) => {
         browserRunnerId = stream.identity.runnerId;
         browserAuxStreamId = stream.fence.auxiliaryStreamId;
-        options.mediaHub.notifyProducerAttached(browserRunnerId, browserAuxStreamId);
+        options.mediaHub.notifyProducerAttached(`${browserRunnerId}:browser`, browserAuxStreamId);
         options.browserRelay.attach(browserPeer, stream);
       },
       onDetach: (reason) => {
         options.browserRelay.detach(browserPeer, reason);
         if (browserRunnerId) {
-          options.mediaHub.notifyProducerLost(browserRunnerId, reason, browserAuxStreamId);
+          options.mediaHub.notifyProducerLost(
+            `${browserRunnerId}:browser`,
+            reason,
+            browserAuxStreamId,
+          );
         }
       },
       onMessage: (stream, message: BrowserRelayEvent) => {

@@ -200,6 +200,7 @@ describe("MediaHub + registerMediaRoutes", () => {
       verifyUplinkTicket: (ticket) =>
         ({
           runnerId: "runner-1",
+          module: "browser",
           auxiliaryStreamId: "aux-1",
           deploymentId: "dep_00000000-0000-4000-8000-000000000001",
           epoch: 1,
@@ -212,7 +213,7 @@ describe("MediaHub + registerMediaRoutes", () => {
       authorizeViewer: async ({ sessionId, surfaceId }) => ({
         allowed: true,
         targetKey: targetKeyOf(sessionId, surfaceId),
-        producerId: "runner-1",
+        producerId: "runner-1:browser",
         state: tabState,
         documentId: "doc-1",
       }),
@@ -239,7 +240,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     });
 
     const producerCloses: Array<{ code: number; reason: string }> = [];
-    const producer = hub.attachLocalProducer("runner-1", {
+    const producer = hub.attachLocalProducer("runner-1:browser", {
       send: (rec) => {
         producerOutbound.push(decodeMediaRecord(rec));
       },
@@ -937,7 +938,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     expect(wakeFrame.type === MediaRecordType.FRAME && wakeFrame.header.epoch).toBe(gen2Epoch);
 
     // Producer detaches -> enters grace -> reattaches inside 5s -> Hub re-issues startProducer(minGeneration=3).
-    h.hub.notifyProducerLost("runner-1", "uplink-closed");
+    h.hub.notifyProducerLost("runner-1:browser", "uplink-closed");
     const graceState = await v1.reader.nextRecord(1_000, "graceState");
     expect(graceState.type === MediaRecordType.STATE && graceState.body.state).toBe("starting");
 
@@ -1031,7 +1032,7 @@ describe("MediaHub + registerMediaRoutes", () => {
   it("P1-6: synchronously closes active uplink on notifyProducerLost and tears down immediately on revoked", async () => {
     const h = await createHarness();
     const uplinkUrl = new URL("/internal/v1/media", h.wsUrl);
-    h.hub.notifyProducerAttached("runner-1", "aux-1");
+    h.hub.notifyProducerAttached("runner-1:browser", "aux-1");
 
     const uplink1 = await connectWs(uplinkUrl.toString(), {
       Authorization: "Bearer uplink-revoke-1",
@@ -1043,13 +1044,13 @@ describe("MediaHub + registerMediaRoutes", () => {
     const stream = await openCold(v1, "tab_rev");
 
     // Mismatched auxiliaryStreamId is ignored: neither uplink nor stream closes.
-    h.hub.notifyProducerLost("runner-1", "revoked", "aux-stale");
+    h.hub.notifyProducerLost("runner-1:browser", "revoked", "aux-stale");
     expect(h.hub.streamCount).toBe(1);
     expect(uplink1.readyState).toBe(WebSocket.OPEN);
 
     // Matching auxiliaryStreamId with reason="revoked" synchronously closes uplink with accessEnded
     // AND tears down the stream immediately with tryAgain: false (no 5s grace window).
-    h.hub.notifyProducerLost("runner-1", "revoked", "aux-1");
+    h.hub.notifyProducerLost("runner-1:browser", "revoked", "aux-1");
     const uplinkClose = await uplink1Reader.waitClose();
     expect(uplinkClose.code).toBe(mediaCloseCodes.accessEnded);
 
@@ -1061,7 +1062,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     expect(h.hub.streamCount).toBe(0);
 
     // Non-revoked detach still closes the matching uplink synchronously while entering grace.
-    h.hub.notifyProducerAttached("runner-1", "aux-1");
+    h.hub.notifyProducerAttached("runner-1:browser", "aux-1");
     const uplink2 = await connectWs(uplinkUrl.toString(), {
       Authorization: "Bearer uplink-detach-2",
     });
@@ -1069,7 +1070,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     const uplink2Reader = makeSocketReader(uplink2);
 
     await openCold(v1, "tab_det");
-    h.hub.notifyProducerLost("runner-1", "transport-disconnected", "aux-1");
+    h.hub.notifyProducerLost("runner-1:browser", "transport-disconnected", "aux-1");
     const uplink2Close = await uplink2Reader.waitClose();
     expect(uplink2Close.code).toBe(mediaCloseCodes.tryAgain);
     const graceState = await v1.reader.nextRecord();
@@ -1169,7 +1170,7 @@ describe("MediaHub + registerMediaRoutes", () => {
 
     // A newer producer replaces the first, which is closed; the stream restarts on the newer one.
     const second: MediaRecord[] = [];
-    const secondLink = h.hub.attachLocalProducer("runner-1", {
+    const secondLink = h.hub.attachLocalProducer("runner-1:browser", {
       send: (record) => second.push(decodeMediaRecord(record)),
       close: () => undefined,
     });
@@ -1221,7 +1222,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     // picture deadline counts from the restart, not from the keyframe owed before it.
     h.advance(3_000);
     h.hub.sweep();
-    const thirdLink = h.hub.attachLocalProducer("runner-1", {
+    const thirdLink = h.hub.attachLocalProducer("runner-1:browser", {
       send: () => undefined,
       close: () => undefined,
     });
@@ -1272,7 +1273,7 @@ describe("MediaHub + registerMediaRoutes", () => {
       body: { state: "failed", epoch: 0, reason: "no-picture" },
     });
 
-    const link = h.hub.attachLocalProducer("runner-1", {
+    const link = h.hub.attachLocalProducer("runner-1:browser", {
       send: () => undefined,
       close: () => undefined,
     });

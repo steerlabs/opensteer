@@ -250,7 +250,8 @@ import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
 import { ComputerUseService } from "../computer-use/computer-use-service.js";
 import { ComputerViewService } from "../computer-use/computer-view-service.js";
 import { DisplayStreamHub } from "../computer-use/display-stream-hub.js";
-import type { MediaHub } from "../media/media-hub.js";
+import { MediaHub } from "../media/media-hub.js";
+import { browserMediaRouter } from "../media/media-service.js";
 import { PlaceContextService } from "../computer-use/place-context-service.js";
 import { HostAuthenticator } from "../identity/auth.js";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
@@ -1426,12 +1427,26 @@ export async function createHostRuntime(
     const initialPooledRunnerId = config.managedHome?.browserPool
       ? await readManagedPoolMainRunner()
       : undefined;
-    // Before the browser service: its media hub admits Runners' uplinks with this.
     const runnerAuthenticator = new RunnerAuthenticator({
       issuancePrivateKey: keys.privateKey,
       store,
       temporaryRunnerAdmitted: (runnerId, connectionGeneration) =>
         temporaryComputers.admitted(runnerId, connectionGeneration),
+    });
+    const mediaHub: MediaHub = new MediaHub({
+      ...browserMediaRouter((): BrowserService => browser),
+      verifyUplinkTicket: (ticket) => runnerAuthenticator.verifyMediaUplinkTicket(ticket),
+      isUplinkCurrent: (claims) => {
+        const live = browserRelay.stream(claims.runnerId);
+        return (
+          live !== null &&
+          live.fence.auxiliaryStreamId === claims.auxiliaryStreamId &&
+          live.fence.connectionId === claims.connectionId &&
+          live.fence.bootId === claims.bootId &&
+          live.fence.connectionGeneration === claims.connectionGeneration
+        );
+      },
+      onLog: (event, fields) => app.log.info(fields ?? {}, event),
     });
     const browser = new BrowserService({
       requireAgentAccess: async (runnerId) =>
@@ -1535,23 +1550,12 @@ export async function createHostRuntime(
           }
         : {}),
       targetResolver: runnerBrowsers,
-      media: {
-        verifyUplinkTicket: (ticket) => runnerAuthenticator.verifyMediaUplinkTicket(ticket),
-        isUplinkCurrent: (claims) => {
-          const live = browserRelay.stream(claims.runnerId);
-          return (
-            live !== null &&
-            live.fence.auxiliaryStreamId === claims.auxiliaryStreamId &&
-            live.fence.connectionId === claims.connectionId &&
-            live.fence.bootId === claims.bootId &&
-            live.fence.connectionGeneration === claims.connectionGeneration
-          );
-        },
-        onLog: (event, fields) => app.log.info(fields ?? {}, event),
-      },
+      media: mediaHub,
     });
-    const mediaHub = browser.media;
-    closeBrowserSession = (sessionId) => browser.closeAuthSession(sessionId);
+    closeBrowserSession = (sessionId) => {
+      browser.closeAuthSession(sessionId);
+      mediaHub.closeAuthSession(sessionId);
+    };
     let reportBrowserSignInError: (error: unknown) => void = () => undefined;
     let onSessionRequestClosed: AgentSessionService["requestClosed"] | undefined;
     let logBrowserSourceEvent: (event: string, fields: Record<string, unknown>) => void = () =>

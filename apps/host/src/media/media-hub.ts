@@ -334,7 +334,7 @@ export class MediaHub {
     }
 
     installWebSocketLiveness(socket);
-    const conn = this.#attachProducer(claims.runnerId, claims, {
+    const conn = this.#attachProducer(`${claims.runnerId}:${claims.module}`, claims, {
       send: (record) => this.#sendBinary(socket, record),
       close: (code, reason) => {
         if (socket.readyState === socket.OPEN || socket.readyState === socket.CONNECTING) {
