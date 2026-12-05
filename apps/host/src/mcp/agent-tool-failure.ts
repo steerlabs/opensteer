@@ -8,6 +8,7 @@ import { BrowserCdpConnectionEnded } from "../browser/browser-service.js";
 import { ComputerMcpSessionError } from "../computer-apps/computer-app-hub.js";
 import { ComputerUseError } from "../computer-use/computer-use-service.js";
 import { IntegrationAuthorizationRequiredError } from "../devices/integration-authorization-required.js";
+import { pluginTargetUnavailableReason } from "../plugins/engine-protocol.js";
 import { PluginServiceError } from "../plugins/plugin-service.js";
 
 export const internalToolFailureCode = "internal";
@@ -16,6 +17,7 @@ export const hiddenTargetRefusals: ReadonlySet<string> = new Set([
   "Parent task is unavailable",
   "Item is unavailable in this task",
   "Item is unavailable in this subagent",
+  "Plugin execution is unavailable to this caller.",
   "Plugin tool is unavailable to this caller.",
   "This tab is unavailable to this connected agent.",
   "This resource is not shared with this connected agent.",
@@ -47,6 +49,18 @@ export function agentToolFailure(
       retryable: false,
     };
   if (error instanceof ToolBlockedError) return error.blocked;
+  // A target lookup can fail in the Home's grant check or in the engine's installation lookup.
+  if (
+    connection &&
+    ((error instanceof OpensteerError &&
+      error.code === "forbidden" &&
+      error.reason === pluginTargetUnavailableReason) ||
+      (error instanceof PluginServiceError &&
+        ((error.code === "forbidden" && error.tag === pluginTargetUnavailableReason) ||
+          (error.code === "engine" &&
+            (error.tag === "AppNotFound" || error.tag === "SkillAppNotFound")))))
+  )
+    return { code: "not_found", message: "That item is unavailable.", retryable: false };
   if (error instanceof PluginServiceError)
     return {
       code:

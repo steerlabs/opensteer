@@ -8,6 +8,7 @@ import {
 import { grantAsHeld } from "@opensteer/database";
 import { describe, expect, it } from "vitest";
 import { measureMcpContext } from "../agents/agent-context-budget.test-support.js";
+import { PluginServiceError } from "../plugins/plugin-service.js";
 import { agentToolFailure, hiddenTargetRefusals } from "./agent-tool-failure.js";
 
 const full = { scope: "everything" } as const;
@@ -419,6 +420,7 @@ describe("the connection's actual MCP listing", () => {
       "Parent task is unavailable",
       "Item is unavailable in this task",
       "Item is unavailable in this subagent",
+      "Plugin execution is unavailable to this caller.",
       "Plugin tool is unavailable to this caller.",
       "This tab is unavailable to this connected agent.",
       "This resource is not shared with this connected agent.",
@@ -437,6 +439,40 @@ describe("the connection's actual MCP listing", () => {
               true,
             ),
           ).toEqual({ code: "not_found", message, retryable: false });
+  });
+
+  it("uses the same failure for a plugin outside the grant and a missing installation", () => {
+    const next = "Continue with the access currently available; the person controls plugin access.";
+    const hidden = new OpensteerError({
+      code: "forbidden",
+      message: "Plugin operation is unavailable to this caller.",
+      next,
+      reason: "plugin-target-unavailable",
+    });
+    for (const error of [
+      hidden,
+      new PluginServiceError("forbidden", "Plugin operation is not authorized", hidden.reason),
+      new PluginServiceError("engine", "Plugin engine operation failed", "AppNotFound"),
+      new PluginServiceError("engine", "Plugin engine operation failed", "SkillAppNotFound"),
+    ]) {
+      expect(agentToolFailure(error, "read", undefined, true)).toEqual({
+        code: "not_found",
+        message: "That item is unavailable.",
+        retryable: false,
+      });
+    }
+    const { code, message } = hidden;
+    expect(
+      agentToolFailure(new OpensteerError({ code, message, next }), "read", undefined, true),
+    ).toMatchObject({ code, message, next });
+    expect(
+      agentToolFailure(
+        new PluginServiceError("forbidden", "Plugin operation is not authorized"),
+        "read",
+        undefined,
+        true,
+      ),
+    ).toMatchObject({ message, next });
   });
 
   it("keeps a database permission failure private", () => {

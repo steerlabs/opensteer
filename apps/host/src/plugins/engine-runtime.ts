@@ -708,7 +708,11 @@ export async function startEngine(
                       pluginComputerStoppedMessage,
                       result.reason,
                     )
-                  : new PluginServiceError("forbidden", "Plugin operation is not authorized"),
+                  : new PluginServiceError(
+                      "forbidden",
+                      "Plugin operation is not authorized",
+                      result.reason,
+                    ),
               ),
         ),
       );

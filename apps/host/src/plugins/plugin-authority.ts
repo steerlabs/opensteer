@@ -27,6 +27,7 @@ import type { DirectOperationContext } from "../agent-sessions/agent-session-ser
 import {
   pluginComputerStoppedMessage,
   pluginComputerStoppedReason,
+  pluginTargetUnavailableReason,
   type PluginAuthorization,
   type PluginCaller,
 } from "./engine-protocol.js";
@@ -341,7 +342,8 @@ export class PluginAuthority {
       if (management.has(input.operation)) return { allowed: false };
       if (input.plugin && input.operation !== "cancel") {
         const access = ceiling.access(input.plugin);
-        if (access === null || (input.write && access !== "read-write")) return { allowed: false };
+        if (access === null) return { allowed: false, reason: pluginTargetUnavailableReason };
+        if (input.write && access !== "read-write") return { allowed: false };
       }
       grants = await ceiling.grants(grants);
     }
@@ -476,6 +478,7 @@ export class PluginAuthority {
         code: "forbidden",
         message: "Plugin operation is unavailable to this caller.",
         next: "Continue with the access currently available; the person controls plugin access.",
+        ...(result.reason ? { reason: result.reason } : {}),
       });
   }
 }
