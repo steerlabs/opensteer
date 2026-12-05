@@ -24,9 +24,14 @@ const repositoryRoot = path.resolve(import.meta.dirname, "..");
  *
  * History: three picture systems (legacy control-socket JPEG frames, #762 video
  * frames, and #788 `/v1/media` behind capability fallbacks) accumulated on main
- * and were collapsed back to one path in #794. These guards fail if a second
- * picture path, a control-socket picture frame, or a media capability fallback
- * is reintroduced.
+ * and were collapsed back to one path in #794. These guards fail if one of those
+ * shapes comes back under the names they used: a frame, video, picture, poster or
+ * screencast message type or payload field in the control-socket wire schemas
+ * (read from the schemas themselves, not their source text), a browser media
+ * capability, or a versioned media or video route. They are deny-lists, so a
+ * picture variant under a new name (`browser.tile` with a `png` string) or a
+ * route under another path passes; the control schemas change too often to pin
+ * their message types, and clipboard parts legitimately carry image bytes.
  */
 
 /** Files that must name `mediaPlaneVersion`, and why none of them branch on it. */
