@@ -24,6 +24,7 @@ import {
   targetKeyOf,
   type MediaHubOptions,
   type MediaSubscriptionAttachment,
+  type MediaViewerRequest,
 } from "./media-hub.js";
 import { registerMediaRoutes } from "./media-routes.js";
 
@@ -319,11 +320,14 @@ describe("MediaHub + registerMediaRoutes", () => {
     const stopProducer = vi.fn(async () => {});
     const onPoster = vi.fn();
     const onProducerFailure = vi.fn();
+    const requests: MediaViewerRequest[] = [];
     const h = await createHarness({
       warmLingerMs: 1,
       maxWarmPerProducer: 0,
       handlers: {
-        authorizeViewer: async ({ target }) => {
+        authorizeViewer: async (input) => {
+          requests.push(input);
+          const { target } = input;
           if (target.kind !== "display") throw new Error("Expected a display target");
           const key = target.source.kind;
           return {
@@ -375,6 +379,10 @@ describe("MediaHub + registerMediaRoutes", () => {
       stopProducer,
       onPoster,
       onProducerFailure,
+      requests,
+      sleep: () => {
+        asleep = true;
+      },
       wake: () => {
         asleep = false;
         h.hub.reauthorizeDisplays();
@@ -535,6 +543,57 @@ describe("MediaHub + registerMediaRoutes", () => {
     h.hub.retireStream(stream, "warm-expired");
     expect(h.hub.streamCount).toBe(0);
     expect(h.stopProducer).toHaveBeenCalledOnce();
+  });
+
+  it("re-checks a live native alias against its stream's target and closes it retryably when that target is no longer current", async () => {
+    const rechecks: Array<() => void> = [];
+    const setInterval = globalThis.setInterval;
+    const spy = vi.spyOn(globalThis, "setInterval").mockImplementation(((
+      callback: () => void,
+      ms?: number,
+    ) => {
+      if (ms === 5_000) rechecks.push(callback);
+      return setInterval(callback, ms);
+    }) as typeof globalThis.setInterval);
+    cleanups.push(() => spy.mockRestore());
+    const live = await nativeHarness();
+    const sleeping = await nativeHarness(true);
+    expect(rechecks).toHaveLength(2);
+    const [liveRecheck, sleepingRecheck] = rechecks as [() => void, () => void];
+
+    sleeping.request("tab", { kind: "tab", tabId: "tab" });
+    await sleeping.v.reader.nextRecord(); // OPEN
+    await sleeping.v.reader.nextRecord(); // asleep
+    sleepingRecheck();
+    await vi.waitFor(() => expect(sleeping.requests).toHaveLength(2));
+    expect(sleeping.requests[1]).toMatchObject({ reauthorize: true });
+    expect(sleeping.requests[1]).not.toHaveProperty("currentTargetKey");
+
+    live.request("tab", { kind: "tab", tabId: "tab" });
+    const open = await live.v.reader.nextRecord();
+    if (open.type !== MediaRecordType.OPEN) throw new Error("Expected OPEN");
+    await live.v.reader.nextRecord(); // starting
+    liveRecheck();
+    await vi.waitFor(() => expect(live.requests).toHaveLength(2));
+    expect(live.requests[1]).toMatchObject({ reauthorize: true, currentTargetKey: "one-window" });
+    // The re-check is answered (its hold released) and the alias stays: the next record on the
+    // link is a new alias's OPEN, not a CLOSE.
+    await vi.waitFor(() => expect(live.aliases.has("tab")).toBe(false));
+    live.request("watch", { kind: "task-session", sessionId: "session", appKey: "app" });
+    expect(await live.v.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.OPEN,
+      stream: open.stream,
+      body: { requestId: "watch" },
+    });
+
+    live.sleep();
+    liveRecheck();
+    for (const requestId of ["tab", "watch"])
+      expect(await live.v.reader.nextRecord()).toMatchObject({
+        type: MediaRecordType.CLOSE,
+        stream: open.stream,
+        body: { requestId, reason: "window-not-current", code: 1013, tryAgain: true },
+      });
   });
 
   it("promotes a sleeping native alias by request ID without starting or owing a sleeping picture", async () => {

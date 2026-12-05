@@ -1094,8 +1094,7 @@ export async function createHostRuntime(
       drivers: deviceDrivers,
       hasActiveDeviceWork: (deviceId, options) =>
         (computerUse?.hasActiveWorkForDevice(deviceId, options) ?? false) ||
-        (displayStreams?.hasStreamForDevice(deviceId) ?? false) ||
-        (nativeMedia?.hasCaptureForDevice(deviceId) ?? false),
+        (displayStreams?.hasStreamForDevice(deviceId) ?? false),
       onDeviceIdentityHash: (route, identityHash) => {
         if (identityBackfilled.has(route.deviceId)) return;
         identityBackfilled.add(route.deviceId);
@@ -1218,9 +1217,6 @@ export async function createHostRuntime(
       onPluginDataRemoved: (runnerId, pluginId) =>
         integrationPlatformStore.plugins.confirmDataRemoval(runnerId, pluginId),
       onRunnerAttached: (runnerId) => {
-        const fence = computerApps.integrationsMediaFence(runnerId);
-        if (fence)
-          mediaHub.notifyProducerAttached(`${runnerId}:integrations`, fence.auxiliaryStreamId);
         nativeTabs?.forgetComputer(runnerId);
         tabs?.changed();
         announceResources("tab");
