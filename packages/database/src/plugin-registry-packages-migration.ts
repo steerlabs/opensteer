@@ -86,6 +86,7 @@ declare
   descriptor jsonb;
   selected_version integer;
   launch_digest text;
+  refresh_tools boolean;
 begin
   select s.*, i.plugin_id as package_key, i.title, i.description, i.provenance,
     i.status as installation_status, i.created_by, p.installed_by, p.setup_thread_id, p.source,
@@ -170,6 +171,10 @@ begin
     update plugin_registry_plugins set active_version = selected_version where id = registered_id;
   end if;
 
+  refresh_tools := not exists (
+    select 1 from plugin_servers placement where placement.plugin_id = registered_id
+      and placement.version = selected_version and placement.generation = legacy.tool_generation
+  );
   if exists (select 1 from runners where id = runner_key) then
     insert into plugin_servers (plugin_id, version, computer_id, desired_state, generation, last_error, updated_at)
     values (registered_id, selected_version, runner_key,
@@ -195,17 +200,10 @@ begin
     delete from plugin_servers where plugin_id = registered_id;
   end if;
 
-  -- Retag current declarations at the legacy server's committed generation.
-  update plugin_server_tools set version = selected_version, generation = legacy.tool_generation
-    where plugin_id = registered_id
-      and (version, generation) is distinct from (selected_version, legacy.tool_generation);
-  delete from plugin_server_tool_definitions where plugin_id = registered_id
-    and (version, generation) is distinct from (selected_version, legacy.tool_generation);
-  insert into plugin_server_tool_definitions
-    select registered_id, selected_version, legacy.tool_generation, definitions, updated_at
-    from integration_tool_definitions where server_id = server_key and connection_id is null
-    on conflict (plugin_id, version, generation) do update set definitions = excluded.definitions,
-      updated_at = excluded.updated_at;
+  perform registry_local_secret(server_key);
+  if refresh_tools then
+    perform registry_local_tool_catalog(server_key, registered_id, selected_version, legacy.tool_generation);
+  end if;
 end $$;
 
 create function registry_local_package(package_key text) returns void language plpgsql as $$
@@ -277,70 +275,72 @@ begin
   return null;
 end $$;
 
-create function registry_local_tool(tool_key text) returns void language sql as $$
+-- The Runner's discovery writes its complete catalogue before incrementing the
+-- legacy server generation. Project that same generation under ordered tool locks.
+create function registry_local_tool_catalog(
+  server_key text, canonical_id text, selected_version integer, selected_generation bigint
+) returns void language plpgsql as $$
+declare
+  tool_key text;
+begin
+  for tool_key in
+    select id from plugin_server_tools where plugin_id = canonical_id
+    order by id for update
+  loop
+    if exists (select 1 from integration_tools where id = tool_key and server_id = server_key
+        and connection_id is null) then
+      -- A new active tool can take the name of an old declaration in the same discovery.
+      update plugin_server_tools set status = 'disabled' where id = tool_key and status <> 'disabled';
+    else
+      delete from plugin_server_tools where id = tool_key;
+    end if;
+  end loop;
   insert into plugin_server_tools
-  select tool.id, plugin.id, plugin.active_version, server.tool_generation, tool.name, tool.title,
+  select tool.id, canonical_id, selected_version, selected_generation, tool.name, tool.title,
     tool.description, tool.input_schema, tool.output_schema, tool.annotations, tool.schema_digest,
     tool.definition_names, tool.target, tool.status, tool.created_at, tool.updated_at
-  from integration_tools tool
-  join integration_servers server on server.id = tool.server_id and server.transport->>'type' = 'runner'
-  join plugin_registry_ids mapping on mapping.kind = 'local-server' and mapping.legacy_id = server.id
-  join plugin_registry_plugins plugin on plugin.id = mapping.plugin_id
-  where tool.id = tool_key and tool.connection_id is null
+  from integration_tools tool where tool.server_id = server_key and tool.connection_id is null
+  order by tool.id
   on conflict (id) do update set version = excluded.version, generation = excluded.generation,
     name = excluded.name, title = excluded.title, description = excluded.description, input_schema = excluded.input_schema,
     output_schema = excluded.output_schema, annotations = excluded.annotations, schema_digest = excluded.schema_digest,
-    definition_names = excluded.definition_names, target = excluded.target, status = excluded.status, updated_at = excluded.updated_at
-$$;
+    definition_names = excluded.definition_names, target = excluded.target, status = excluded.status, updated_at = excluded.updated_at;
+
+  delete from plugin_server_tool_definitions where plugin_id = canonical_id
+    and (version, generation) is distinct from (selected_version, selected_generation);
+  insert into plugin_server_tool_definitions
+    select canonical_id, selected_version, selected_generation, definitions, updated_at
+    from integration_tool_definitions where server_id = server_key and connection_id is null
+    on conflict (plugin_id, version, generation) do update set definitions = excluded.definitions,
+      updated_at = excluded.updated_at;
+end $$;
 
 create function registry_local_secret(server_key text) returns void language sql as $$
+  delete from plugin_server_secrets secret where sealed_record_id = server_key and not exists (
+    select 1 from integration_server_secrets legacy
+    where legacy.server_id = server_key and legacy.runner_id = secret.computer_id
+  );
   insert into plugin_server_secrets
   select plugin.id, secret.runner_id, secret.server_id, secret.encrypted_payload, secret.updated_at
   from integration_server_secrets secret
   join plugin_registry_ids mapping on mapping.kind = 'local-server' and mapping.legacy_id = secret.server_id
   join plugin_registry_plugins plugin on plugin.id = mapping.plugin_id
-  where secret.server_id = server_key
+  left join plugin_server_secrets current on current.plugin_id = plugin.id and current.computer_id = secret.runner_id
+  where secret.server_id = server_key and (current.encrypted_payload, current.updated_at)
+    is distinct from (secret.encrypted_payload, secret.updated_at)
   on conflict (plugin_id, computer_id) do update set encrypted_payload = excluded.encrypted_payload,
     updated_at = excluded.updated_at
 $$;
 
-create function mirror_registry_local_data() returns trigger language plpgsql as $$
+create function mirror_registry_local_secret() returns trigger language plpgsql as $$
 begin
-  case tg_table_name
-  when 'integration_tools' then
-    if tg_op = 'DELETE' then delete from plugin_server_tools where id = old.id;
-    else perform registry_local_tool(new.id); end if;
-  when 'integration_server_secrets' then
-    if tg_op in ('DELETE', 'UPDATE') then
-      delete from plugin_server_secrets where sealed_record_id = old.server_id and computer_id = old.runner_id;
-    end if;
-    if tg_op <> 'DELETE' then perform registry_local_secret(new.server_id); end if;
-  when 'integration_tool_definitions' then
-    if tg_op = 'DELETE' then
-      delete from plugin_server_tool_definitions definitions using plugin_registry_ids mapping
-        where mapping.kind = 'local-server' and mapping.legacy_id = old.server_id
-          and definitions.plugin_id = mapping.plugin_id and old.connection_id is null;
-    elsif new.connection_id is null then
-      insert into plugin_server_tool_definitions
-      select plugin.id, plugin.active_version, server.tool_generation, new.definitions, new.updated_at
-      from integration_servers server
-      join plugin_registry_ids mapping on mapping.kind = 'local-server' and mapping.legacy_id = server.id
-      join plugin_registry_plugins plugin on plugin.id = mapping.plugin_id
-      where server.id = new.server_id
-      on conflict (plugin_id, version, generation) do update set definitions = excluded.definitions,
-        updated_at = excluded.updated_at;
-    end if;
-  end case;
+  perform registry_local_secret(case when tg_op = 'DELETE' then old.server_id else new.server_id end);
   return null;
 end $$;
 
 select registry_local_package(id) from plugins order by id;
 select registry_local_server(s.id) from integration_servers s join integration_installations i
   on i.id = s.installation_id where s.transport->>'type' = 'runner' and i.plugin_id is null order by s.id;
-select registry_local_tool(t.id) from integration_tools t join integration_servers s on s.id = t.server_id
-  where s.transport->>'type' = 'runner' and t.connection_id is null order by t.id;
-select registry_local_secret(server_id) from integration_server_secrets order by server_id;
-
 -- Refuse a current version pointing to another package. The legacy FK checks only existence.
 do $$
 begin
@@ -375,10 +375,6 @@ create constraint trigger mirror_registry_local_source after insert or update or
   deferrable initially deferred for each row execute function mirror_registry_local_source();
 create constraint trigger mirror_registry_local_source after insert or update or delete on integration_servers
   deferrable initially deferred for each row execute function mirror_registry_local_source();
-create constraint trigger mirror_registry_local_data after insert or update or delete on integration_tools
-  deferrable initially deferred for each row execute function mirror_registry_local_data();
-create constraint trigger mirror_registry_local_data after insert or update or delete on integration_server_secrets
-  deferrable initially deferred for each row execute function mirror_registry_local_data();
-create constraint trigger mirror_registry_local_data after insert or update or delete on integration_tool_definitions
-  deferrable initially deferred for each row execute function mirror_registry_local_data();
+create constraint trigger mirror_registry_local_secret after insert or update or delete on integration_server_secrets
+  deferrable initially deferred for each row execute function mirror_registry_local_secret();
 `;

@@ -601,6 +601,40 @@ it("preserves app, engine and runner estates and their backend identities across
   });
   await database.updateTable("apps").set({ name: "Renamed" }).where("id", "=", html).execute();
   expect(await new AppStore(database).get(home.userId, html)).toMatchObject({ name: "Renamed" });
+  expect(await registry.get(home.userId, html)).toMatchObject({ name: "Renamed" });
+
+  // A discovery publishes its tool rows and generation in the same legacy transaction.
+  await database.transaction().execute(async (tx) => {
+    await tx
+      .updateTable("integrationTools")
+      .set({ description: "Updated notes" })
+      .where("id", "=", tool)
+      .execute();
+    await tx
+      .updateTable("integrationServers")
+      .set({ toolGeneration: 5 })
+      .where("id", "=", approved.id)
+      .execute();
+  });
+  expect(await database.selectFrom("pluginServerTools").selectAll().execute()).toMatchObject([
+    {
+      id: tool,
+      pluginId: approvedPlugin,
+      version: 2,
+      generation: "5",
+      description: "Updated notes",
+    },
+  ]);
+  expect(
+    await database.selectFrom("pluginServerToolDefinitions").selectAll().execute(),
+  ).toMatchObject([
+    {
+      pluginId: approvedPlugin,
+      version: 2,
+      generation: "5",
+      definitions: { fixture: { type: "string" } },
+    },
+  ]);
 });
 
 it("rolls back the migration when a published app's active version is absent", async () => {

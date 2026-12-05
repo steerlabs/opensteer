@@ -622,6 +622,16 @@ async function functionLocks(client: Client, fingerprint: string): Promise<Funct
           throw new Error("App registry flush no longer orders existing version rows");
         orderedDeferredTables.add("plugin_registry_versions");
       }
+      if (procedure === "mirror_registry_local_source") {
+        const sync = byName.get("registry_local_tool_catalog") ?? "";
+        if (
+          !/select\s+id\s+from\s+plugin_server_tools[\s\S]*?order\s+by\s+id\s+for\s+update\s+loop/iu.test(
+            sync,
+          )
+        )
+          throw new Error("Local plugin registry flush no longer orders tool rows");
+        orderedDeferredTables.add("plugin_server_tools");
+      }
       // This cursor is the generation-row ordering contract in migration 0078.
       // Check the installed body so a changed implementation cannot retain the ordering claim.
       if (procedure === "opensteer_flush_integration_authority") {
