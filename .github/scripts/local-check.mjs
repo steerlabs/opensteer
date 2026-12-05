@@ -1,17 +1,16 @@
-import { importEdges, importers, reverseEdges } from "./ci-imports.mjs";
-import { darwinOnlyTests, realBrowserTests, testExtraInputs } from "./ci-test-files.mjs";
+import { darwinOnlyTests, realBrowserTests } from "./ci-test-files.mjs";
 import { decide } from "./ci-changes.mjs";
 
-const under = (file, prefix) => file === prefix || file.startsWith(`${prefix}/`);
 const slowSuffix = /\.(integration|gui|engine|device|soak|windows|vm)\.test\./;
-
 /**
  * The changed-file slice of CI. A global or unknown input still makes CI run
  * everything (`full`), but locally it only widens typecheck to every workspace:
  * GitHub `Check` owns builds and full suites, so repeating them here only delays
- * a push. When `repo` is provided, unit and Node script tests follow the same
- * import graph as CI while keeping slow lanes (integration, real browser, GUI,
- * Windows) scoped to direct or same-stem edits.
+ * a push. With `repo` (the tracked files and their contents), it also runs the unit
+ * tests CI's import graph selects, unless CI would run the whole unit suite; slow
+ * lanes (integration, real browser, GUI, Windows) still run only for a test file
+ * changed directly or by its same-stem source.
+ * @param {{ tracked: string[], read: (file: string) => string | undefined, readBase: (file: string) => string | undefined }} [repo]
  */
 export function localPlan(
   files,
@@ -21,43 +20,18 @@ export function localPlan(
   platform = process.platform,
   repo,
 ) {
-  const plan = decide(
-    files,
-    graph,
-    baseGraph,
-    repo ? { event: "pull_request", repo } : undefined,
-  );
+  const plan = decide(files, graph, baseGraph, repo ? { event: "pull_request", repo } : undefined);
   const presentSet = new Set(present);
   const code = present.filter((p) => /\.[cm]?[jt]sx?$/.test(p));
-  const selected = new Set(
-    present.filter(
-      (p) =>
-        /\.test\.[cm]?[jt]sx?$/.test(p) &&
+  const selected = new Set(plan.whole.tests ? [] : plan.files.tests);
+  const tests = present.filter(
+    (p) =>
+      selected.has(p) ||
+      (/\.test\.[cm]?[jt]sx?$/.test(p) &&
         (files.includes(p) ||
           // Any extension: a data file such as tests/quarantine.json selects its validator.
-          files.some((f) => p.startsWith(f.replace(/\.[^./]+$/, "") + "."))),
-    ),
+          files.some((f) => p.startsWith(f.replace(/\.[^./]+$/, "") + ".")))),
   );
-  if (repo?.tracked?.length) {
-    const isFastTest = (p) =>
-      presentSet.has(p) &&
-      /\.test\.[cm]?[jt]sx?$/.test(p) &&
-      !realBrowserTests.includes(p) &&
-      !slowSuffix.test(p) &&
-      (platform === "darwin" || !darwinOnlyTests.includes(p));
-    const edges = importEdges(repo.tracked, repo.read);
-    const reverse = reverseEdges(edges.files);
-    for (const file of files) {
-      for (const importer of importers(file, reverse)) {
-        if (isFastTest(importer)) selected.add(importer);
-      }
-    }
-    for (const [testFile, inputs] of Object.entries(testExtraInputs)) {
-      if (isFastTest(testFile) && files.some((file) => inputs.some((input) => under(file, input))))
-        selected.add(testFile);
-    }
-  }
-  const tests = present.filter((p) => selected.has(p));
   const existing = files.filter((p) => presentSet.has(p));
   const commands = [];
   if (existing.length)

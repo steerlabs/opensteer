@@ -51,7 +51,14 @@ export function changedPlan(base: string) {
       }
     },
   };
-  return localPlan(files, readGraph(root), present, readGraph(root, ancestor), process.platform, repo);
+  return localPlan(
+    files,
+    readGraph(root),
+    present,
+    readGraph(root, ancestor),
+    process.platform,
+    repo,
+  );
 }
 const usage = `Usage: pnpm check:changed [--base REF] [--dry-run] [--integration-runner PATH] [--help]
 
