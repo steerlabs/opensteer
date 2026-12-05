@@ -5,13 +5,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { encodeDisplayViewerFrame } from "@opensteer/protocol";
-import { HostClientRequestError, PlaceActivityStore, RunPlaceStore } from "@opensteer/client/host";
+import { HostClientRequestError, PlaceActivityStore } from "@opensteer/client/host";
 import { mockDeviceMachine } from "@opensteer/client/mock";
 import type { MachineSummary, TabViewer } from "@opensteer/protocol";
 import { tabFixture, tabStoreFixture } from "@opensteer/client/test-support";
-import { createId, TabIdSchema, PlaceEnteredEventViewSchema } from "@opensteer/core";
-import { FoldedPage } from "../thread/folded-page.js";
-import { useHostSelector, useRunPlacePicture } from "@opensteer/client/react";
+import { createId, TabIdSchema } from "@opensteer/core";
+import { useHostSelector } from "@opensteer/client/react";
 import type {
   ComputerViewRemovedListener,
   HostClient,
@@ -314,27 +313,12 @@ async function setup(
     threadId = createId("thread");
   const liveMachine = DeviceIdSchema.parse(createId("runner"));
   const machineId = screen === "live" || screen === "reconnect" ? liveMachine : "machine";
-  const runPlaces = new RunPlaceStore();
-  // The phone's tab, which a live Run's place names.
   const phoneTab = tabFixture({
     tabId: TabIdSchema.parse("tab_phone"),
     kind: "phone",
     title: "Phone",
     computer: { computerId: liveMachine, name: "Phone" },
   });
-  if (screen === "live")
-    runPlaces.accept(
-      PlaceEnteredEventViewSchema.parse({
-        eventId: createId("event"),
-        environmentId: createId("environment"),
-        threadId,
-        runId,
-        type: "place.entered",
-        sequence: "1",
-        createdAt: "2026-11-02T12:00:00.000Z",
-        data: { tabId: phoneTab.tabId, title: "Phone", site: null },
-      }),
-    );
   const machine = {
     id: machineId,
     status: "online",
@@ -349,10 +333,12 @@ async function setup(
               viewId: "owner-view",
               generation: 1,
               state: "ready",
-              target: {
-                kind: "app",
-                app: { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null },
-              },
+              target: phone
+                ? { kind: "phone", display: "main" }
+                : {
+                    kind: "app",
+                    app: { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null },
+                  },
               expiresAt: "2099-01-01T00:00:00.000Z",
             },
           ]
@@ -389,29 +375,10 @@ async function setup(
     listeners.forEach((listener) => listener());
   };
   const activity = new PlaceActivityStore();
-  // As the Host does, the Run's activity in the phone's tab comes with its entry.
-  if (screen === "live")
-    activity.apply({
-      type: "host.place-activity",
-      activity: {
-        tabId: phoneTab.tabId,
-        threadId,
-        runId,
-        generation: 1,
-        seq: 1,
-        order: 1,
-        at: Date.parse("2026-11-02T12:00:00.000Z"),
-        expiresAt: Date.parse("2026-11-02T12:00:15.000Z"),
-        pointer: null,
-        geometryRevision: 0,
-      },
-    });
   const client = {
-    getSnapshot: () => snapshot,
-    runPlace: runPlaces.get,
-    subscribeRunPlace: runPlaces.subscribe,
     placeActivity: activity.get,
     subscribePlaceActivity: activity.subscribe,
+    getSnapshot: () => snapshot,
     tabViewer: () => null,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
@@ -530,17 +497,15 @@ async function setup(
     act(async () =>
       root!.render(
         screen === "live" ? (
-          <>
-            <HeldRunPlace client={client} runId={runId} threadId={threadId} />
-            <FoldedPage
-              hostClient={client}
-              onOpen={noop}
-              onUnfold={noop}
-              room
-              runId={runId}
-              threadId={threadId}
-            />
-          </>
+          <ComputerDisplay
+            active={active}
+            hostClient={client}
+            label="Phone"
+            machineId={machineId}
+            phone
+            preserveLastFrame
+            source={{ kind: "task-session", sessionId }}
+          />
         ) : screen === "reconnect" ? (
           <ReopeningWindow active={active} />
         ) : screen === "task" ? (
@@ -1439,15 +1404,6 @@ it("revokes picture input and requests a key when the decoder loses its picture"
 });
 
 function noop(): void {}
-
-function HeldRunPlace(props: {
-  readonly client: HostClient;
-  readonly runId: string;
-  readonly threadId: string;
-}): null {
-  useRunPlacePicture(props.client, props.threadId, props.runId, true, true);
-  return null;
-}
 
 it("keeps passive native decoded pixels while the session binding is missing or offline and clears authority while released", async () => {
   const view = await setup(true, "android", false, false, "live");

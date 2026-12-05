@@ -39,7 +39,6 @@ import { useGutter, useLayout } from "../ui/screen.js";
 import { Symbol } from "../ui/symbol.js";
 import {
   ActingRing,
-  displayCapable,
   PictureCover,
   PlaceSurface,
   pictureRadius,
@@ -126,7 +125,6 @@ function PanePage(
     threadId,
     runId,
     paneVisible: props.active,
-    displayCapable: displayCapable(place),
     visible: props.active && foreground,
     typing: keyboard || yielding,
     scrolledUp: props.scrolledUp,
@@ -195,7 +193,6 @@ function BesideRow(props: SlotProps): ReactNode {
     threadId,
     entry?.runId ?? null,
     shown && props.active,
-    displayCapable(place),
   );
   useEffect(() => {
     if (!shown) onInset(0);

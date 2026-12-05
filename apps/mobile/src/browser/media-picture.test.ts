@@ -1,8 +1,4 @@
-import {
-  browserViewState,
-  readBrowserPicture,
-  type BrowserWatchState,
-} from "@opensteer/client/host";
+import { browserViewState, readMediaPicture, type BrowserWatchState } from "@opensteer/client/host";
 import { describe, expect, it } from "vitest";
 import type { NativeMediaStatePayload } from "../computers/phone-display-native.js";
 import { mediaPictureGeometry, mediaPictureStatus } from "./media-picture.js";
@@ -115,7 +111,7 @@ describe("mediaPictureStatus", () => {
       { phase: "failed", reason: "update-required", stale: true, hasPicture: false },
     ];
     for (const report of reports)
-      expect(mediaPictureStatus(report, false)).toEqual(readBrowserPicture(report));
+      expect(mediaPictureStatus(report, false)).toEqual(readMediaPicture(report));
   });
 });
 

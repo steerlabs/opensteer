@@ -5,14 +5,12 @@ import {
   type RunPlacePicture,
   type RunPlacePictureReport,
 } from "@opensteer/client/host";
-import { useRunPlaceDisplay, useTabStill, type RunPlaceView } from "@opensteer/client/react";
+import { useTabStill, type RunPlaceView } from "@opensteer/client/react";
 import type { TabKind } from "@opensteer/core";
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Image, StyleSheet, View } from "react-native";
 import Animated from "react-native-reanimated";
 import { BrowserStream } from "../browser/browser-stream.js";
-import { ComputerDisplay } from "../computers/phone-display.js";
-import { macWindowVideoSupported } from "../computers/phone-display-native.js";
 import { color, radius, space } from "../theme.js";
 import { appear, dim, exit } from "../ui/motion.js";
 import { LastPictureChip } from "../ui/last-picture-chip.js";
@@ -44,11 +42,6 @@ const surfaces: Record<TabKind, (props: SurfaceProps) => ReactNode> = {
   phone: ComputerSurface,
   app: () => null,
 };
-
-/** Whether this binary can decode the place's picture; every binary decodes a phone's. */
-export function displayCapable(place: RunPlaceView | null): boolean {
-  return place?.kind !== "window" || macWindowVideoSupported();
-}
 
 /** The live picture of the place a conversation's Run is in, by the kind of place. */
 export function PlaceSurface(props: SurfaceProps): ReactNode {
@@ -102,35 +95,28 @@ function BrowserSurface(props: SurfaceProps): ReactNode {
   );
 }
 
-function ComputerSurface(props: SurfaceProps): ReactNode {
-  const { place, hostClient, onPainted, threadId } = props;
-  const sessionId = place.sessionId ?? null;
-  const placeKey = place.placeKey;
-  const display = useRunPlaceDisplay(hostClient, threadId, placeKey);
-  const report = useCallback(
-    (picture: RunPlacePictureReport) => {
-      onPainted(picture.kind === "drawn");
-      reportRunPlacePicture(hostClient, threadId, placeKey, picture);
-    },
-    [hostClient, onPainted, placeKey, threadId],
-  );
-  if (sessionId === null || !place.machineId) return null;
-  return (
-    <ComputerDisplay
-      active={props.active}
-      hostClient={hostClient}
-      label={place.title}
-      machineId={place.machineId}
-      phone={place.kind === "phone"}
-      preserveLastFrame
-      runPlace={{ display, report }}
-      source={{
-        kind: "task-session",
-        sessionId,
-        ...(place.kind === "window" && place.appKey ? { appKey: place.appKey } : {}),
-      }}
+function ComputerSurface({ place, hostClient, onPainted, threadId }: SurfaceProps): ReactNode {
+  const tabId = place.placeKey;
+  const still = useTabStill(hostClient, tabId, place.title);
+  useEffect(() => {
+    onPainted(still !== null);
+    reportRunPlacePicture(
+      hostClient,
+      threadId,
+      tabId,
+      still
+        ? { kind: "drawn", width: still.width, height: still.height, stale: true }
+        : { kind: "cleared" },
+    );
+  }, [hostClient, onPainted, still, tabId, threadId]);
+  return still ? (
+    <Image
+      accessibilityIgnoresInvertColors
+      fadeDuration={0}
+      source={{ uri: still.uri }}
+      style={StyleSheet.absoluteFill}
     />
-  );
+  ) : null;
 }
 
 /**
