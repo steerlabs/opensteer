@@ -15,6 +15,27 @@ function frame(epoch: number, sequence: number, key: boolean, bytes = 10_000): P
   return { epoch, sequence, key, bytes };
 }
 
+/**
+ * A link measured on another stream: its round trip, its bottleneck, and the latest
+ * delivery (an application-limited sample when lower). The samples land by `3 * rttMs`.
+ */
+function measuredLink(
+  rttMs: number,
+  bytesPerMs: number,
+  latestBytesPerMs = bytesPerMs,
+): MediaLinkEstimator {
+  const link = new MediaLinkEstimator();
+  link.roundTrip(rttMs, 0);
+  const deliver = (sequence: number, bytes: number, sentAtMs: number) => {
+    link.sent(99, sequence, bytes, sentAtMs);
+    link.ack(99, sequence, sentAtMs + rttMs);
+  };
+  deliver(1, 1_000, 0);
+  deliver(2, bytesPerMs * rttMs, rttMs);
+  deliver(3, latestBytesPerMs * rttMs, 2 * rttMs);
+  return link;
+}
+
 describe("ViewerStreamPacer", () => {
   it("admits nothing before the first keyframe", () => {
     const pacer = new ViewerStreamPacer(1, new MediaLinkEstimator(), limits);
@@ -101,5 +122,81 @@ describe("ViewerStreamPacer", () => {
     pacer.onAck(2, 2, 160);
     expect(pacer.outstandingCount).toBe(0);
     expect(pacer.bytesInFlight).toBe(0);
+  });
+
+  it("keeps a round trip of frames in flight at 60 fps", () => {
+    const pacer = new ViewerStreamPacer(1, measuredLink(107, 1_000));
+    expect(pacer.admit(frame(1, 1, true), 400, false)).toBe(true);
+    // Twelve frames span 183 ms, under the 107 ms round trip plus the age slack.
+    for (let sequence = 2; sequence <= 12; sequence += 1) {
+      expect(
+        pacer.admit(frame(1, sequence, false, 2_000), 400 + (sequence - 1) * 16.7, false),
+      ).toBe(true);
+    }
+    expect(pacer.outstandingCount).toBe(12);
+  });
+
+  it("takes the deltas after a keyframe larger than its credit when the link delivers it in time", () => {
+    // A 4G link that recently sent little: 125,600 bytes of credit, 357,000 deliverable in the age budget.
+    const link = measuredLink(107, 1_000, 200);
+    expect(link.creditBytes(400, 1_048_576)).toBe(125_600);
+    const pacer = new ViewerStreamPacer(1, link);
+    expect(pacer.admit(frame(1, 1, true, 151_942), 400, false)).toBe(true);
+    // The deltas are charged only for themselves: four fit, the fifth does not.
+    for (let sequence = 2; sequence <= 5; sequence += 1) {
+      expect(pacer.admit(frame(1, sequence, false, 29_796), 400 + (sequence - 1) * 33, false)).toBe(
+        true,
+      );
+    }
+    expect(pacer.admit(frame(1, 6, false, 29_796), 565, false)).toBe(false);
+    expect(pacer.waitingForKey).toBe(true);
+  });
+
+  it("takes the next keyframe while a large one the link delivers in time is in flight", () => {
+    // Another viewer joined or reset: the producer's keyframe reaches this viewer mid-stream.
+    const pacer = new ViewerStreamPacer(1, measuredLink(107, 1_000, 200));
+    expect(pacer.admit(frame(1, 1, true, 151_942), 400, false)).toBe(true);
+    expect(pacer.admit(frame(1, 2, false, 20_000), 433, false)).toBe(true);
+    expect(pacer.admit(frame(1, 3, true, 151_942), 450, false)).toBe(true);
+    expect(pacer.waitingForKey).toBe(false);
+  });
+
+  it("charges the deltas for a keyframe the link cannot deliver within the age budget", () => {
+    // A weak cell: 90,000 bytes of credit, 65,000 deliverable within 400 ms plus the slack.
+    const slow = new ViewerStreamPacer(1, measuredLink(400, 100));
+    expect(slow.admit(frame(1, 1, true, 80_000), 1_300, false)).toBe(true);
+    expect(slow.admit(frame(1, 2, false, 15_000), 1_366, false)).toBe(false);
+
+    const fits = new ViewerStreamPacer(1, measuredLink(400, 100));
+    expect(fits.admit(frame(1, 1, true, 60_000), 1_300, false)).toBe(true);
+    expect(fits.admit(frame(1, 2, false, 35_000), 1_366, false)).toBe(true);
+  });
+
+  it("bounds an all-keyframe stream by its byte credit", () => {
+    // Unmeasured: 128 KiB. A JPEG may overdraw it once, never twice.
+    const pacer = new ViewerStreamPacer(1, new MediaLinkEstimator());
+    expect(pacer.admit(frame(1, 1, true, 100_000), 0, false)).toBe(true);
+    expect(pacer.admit(frame(1, 2, true, 100_000), 33, false)).toBe(true);
+    expect(pacer.admit(frame(1, 3, true, 100_000), 66, false)).toBe(false);
+    expect(pacer.onAck(1, 1, 120)).toBe(true);
+    expect(pacer.admit(frame(1, 4, true, 100_000), 133, false)).toBe(true);
+  });
+
+  it("stops exempting a keyframe once it is acknowledged or from an older epoch", () => {
+    const acked = measuredLink(107, 1_000, 200);
+    const pacer = new ViewerStreamPacer(1, acked);
+    expect(pacer.admit(frame(1, 1, true, 151_942), 400, false)).toBe(true);
+    expect(pacer.onAck(1, 1, 500)).toBe(true);
+    const credit = acked.creditBytes(510, 1_048_576);
+    expect(pacer.admit(frame(1, 2, false, credit - 10_000), 510, false)).toBe(true);
+    expect(pacer.admit(frame(1, 3, false, 20_000), 520, false)).toBe(false);
+
+    const restarted = new ViewerStreamPacer(1, measuredLink(107, 1_000, 200));
+    expect(restarted.admit(frame(1, 1, true, 151_942), 400, false)).toBe(true);
+    restarted.onEpochChanged(2);
+    expect(restarted.admit(frame(2, 1, true, 10_000), 410, false)).toBe(true);
+    expect(restarted.admit(frame(2, 2, false, 100_000), 420, false)).toBe(true);
+    // 100,000 + 30,000 of deltas exceed the 125,600 of credit; the old epoch's key is gone.
+    expect(restarted.admit(frame(2, 3, false, 30_000), 430, false)).toBe(false);
   });
 });

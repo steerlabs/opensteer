@@ -10,11 +10,15 @@ import {
   encodePosterRecord,
   readFrameHeader,
   type MediaFrameHeader,
+  type MediaCloseBody,
+  type MediaConfigBody,
   type MediaRecord,
   type MediaStreamLifecycleState,
+  type MediaSubscribeTarget,
 } from "@opensteer/media";
 import {
   MediaLinkClient,
+  mediaTargetKey,
   type BinaryMediaTransport,
   type BinaryMediaTransportCallbacks,
   type MediaSubscriptionCallbacks,
@@ -74,11 +78,24 @@ function harness() {
 function view() {
   const states: MediaViewState[] = [];
   const frames: MediaFrameHeader[] = [];
+  const configs: MediaConfigBody[] = [];
+  let posters = 0;
   const callbacks: MediaSubscriptionCallbacks = {
     onState: (state) => states.push(state),
     onFrame: (header) => frames.push(header),
+    onConfig: (body) => configs.push(body),
+    onPoster: () => (posters += 1),
   };
-  return { states, frames, callbacks, last: () => states.at(-1) };
+  return {
+    states,
+    frames,
+    configs,
+    callbacks,
+    last: () => states.at(-1),
+    get posters() {
+      return posters;
+    },
+  };
 }
 
 const open = (stream: number, requestId: string) =>
@@ -89,7 +106,7 @@ const state = (stream: number, value: MediaStreamLifecycleState, reason?: string
     stream,
     body: { state: value, epoch: 1, ...(reason ? { reason } : {}) },
   });
-const config = (stream: number) =>
+const config = (stream: number, displayWindow = false) =>
   encodeControlRecord({
     type: MediaRecordType.CONFIG,
     stream,
@@ -102,8 +119,19 @@ const config = (stream: number) =>
       captureHeight: 800,
       deviceScaleFactor: 1,
       geometryRevision: 1,
+      ...(displayWindow ? { displayWindow: true as const } : {}),
     },
   });
+const close = (stream: number, body: MediaCloseBody) =>
+  encodeControlRecord({ type: MediaRecordType.CLOSE, stream, body });
+const tabTarget = (tabId: string): MediaSubscribeTarget => ({
+  kind: "display",
+  source: { kind: "tab", tabId },
+});
+const taskTarget = (sessionId: string, appKey?: string): MediaSubscribeTarget => ({
+  kind: "display",
+  source: { kind: "task-session", sessionId, ...(appKey ? { appKey } : {}) },
+});
 const poster = (stream: number) =>
   encodePosterRecord(
     { mime: MediaPosterMime.JPEG, stream, epoch: 1, width: 64, height: 40 },
@@ -148,16 +176,14 @@ describe("MediaLinkClient", () => {
     const a = view();
     const b = view();
     h.client.subscribe({
-      sessionId: "bsn_1",
-      surfaceId: "tab_a",
+      target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_a" },
       mode: "control",
       viewLongSide: 1920,
       callbacks: a.callbacks,
     });
     h.open();
     h.client.subscribe({
-      sessionId: "bsn_1",
-      surfaceId: "tab_b",
+      target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_b" },
       mode: "watch",
       viewLongSide: 320,
       callbacks: b.callbacks,
@@ -165,13 +191,13 @@ describe("MediaLinkClient", () => {
     const subscribes = h.of(MediaRecordType.SUBSCRIBE);
     expect(subscribes.map((r) => r.body)).toEqual([
       expect.objectContaining({
-        surfaceId: "tab_a",
+        target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_a" },
         mode: "control",
         maxLongSide: 4096,
         viewLongSide: 1920,
       }),
       expect.objectContaining({
-        surfaceId: "tab_b",
+        target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_b" },
         mode: "watch",
         maxLongSide: 4096,
         viewLongSide: 320,
@@ -182,8 +208,7 @@ describe("MediaLinkClient", () => {
     const raw = frame(2, 1, true);
     let payload: Uint8Array | null = null;
     h.client.subscribe({
-      sessionId: "bsn_1",
-      surfaceId: "tab_b",
+      target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_b" },
       mode: "watch",
       viewLongSide: 320,
       callbacks: { onFrame: (_header, bytes) => (payload = bytes) },
@@ -211,8 +236,7 @@ describe("MediaLinkClient", () => {
         const v = view();
         let decodable: MediaFrameHeader | null = null;
         const handle = h.client.subscribe({
-          sessionId: "bsn_1",
-          surfaceId: "tab_1",
+          target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" },
           mode: "control",
           viewLongSide: 1280,
           callbacks: { ...v.callbacks, onFrame: (header) => (decodable = header) },
@@ -250,8 +274,7 @@ describe("MediaLinkClient", () => {
     const h = harness();
     const v = view();
     const handle = h.client.subscribe({
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
+      target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" },
       mode: "watch",
       viewLongSide: 1280,
       callbacks: v.callbacks,
@@ -267,8 +290,7 @@ describe("MediaLinkClient", () => {
     // frames of the old subscription still in the decoder come out after the new OPEN and
     // count for nothing.
     h.client.subscribe({
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
+      target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" },
       mode: "control",
       viewLongSide: 1920,
       callbacks: {},
@@ -300,8 +322,7 @@ describe("MediaLinkClient", () => {
     const h = harness();
     const v = view();
     const handle = h.client.subscribe({
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
+      target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" },
       mode: "control",
       viewLongSide: 1280,
       callbacks: v.callbacks,
@@ -346,8 +367,7 @@ describe("MediaLinkClient", () => {
     const h = harness();
     const v = view();
     const handle = h.client.subscribe({
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
+      target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" },
       mode: "control",
       viewLongSide: 1280,
       callbacks: v.callbacks,
@@ -376,8 +396,7 @@ describe("MediaLinkClient", () => {
     expect(v.last()).toEqual({ phase: "failed", reason: "asleep", stale: false });
     const remounted = view();
     h.client.subscribe({
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
+      target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" },
       mode: "control",
       viewLongSide: 1280,
       callbacks: remounted.callbacks,
@@ -391,8 +410,7 @@ describe("MediaLinkClient", () => {
     const h = harness();
     const v = view();
     const handle = h.client.subscribe({
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
+      target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" },
       mode: "control",
       viewLongSide: 1280,
       callbacks: v.callbacks,
@@ -412,8 +430,7 @@ describe("MediaLinkClient", () => {
     const main = view();
     const thumb = view();
     const mainHandle = h.client.subscribe({
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
+      target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" },
       mode: "control",
       viewLongSide: 1920,
       callbacks: main.callbacks,
@@ -425,8 +442,7 @@ describe("MediaLinkClient", () => {
     mainHandle.decoded(main.frames[0]!);
 
     const thumbHandle = h.client.subscribe({
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
+      target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" },
       mode: "control",
       viewLongSide: 256,
       callbacks: thumb.callbacks,
@@ -445,7 +461,8 @@ describe("MediaLinkClient", () => {
     // The thumbnail skipped delta 2 and decodes keyframe 3.
     thumbHandle.decoded(thumb.frames[1]!);
     expect(thumb.last()).toEqual({ phase: "live", stale: false });
-    expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1, 2, 3, 3]);
+    // Each frame is acknowledged once, after every view finished or skipped it.
+    expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1, 2, 3]);
 
     // A retryable CLOSE keeps both views and resubscribes once.
     h.deliver(
@@ -469,8 +486,7 @@ describe("MediaLinkClient", () => {
     const h = harness();
     const v = view();
     h.client.subscribe({
-      sessionId: "bsn_1",
-      surfaceId: "tab_missing",
+      target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_missing" },
       mode: "control",
       viewLongSide: 1280,
       callbacks: v.callbacks,
@@ -492,8 +508,7 @@ describe("MediaLinkClient", () => {
     const h = harness();
     const v = view();
     h.client.subscribe({
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
+      target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" },
       mode: "watch",
       viewLongSide: 1280,
       callbacks: v.callbacks,
@@ -508,8 +523,7 @@ describe("MediaLinkClient", () => {
   it("re-sends SUBSCRIBE when the effective mode upgrades on join and downgrades on leave", () => {
     const h = harness();
     const watchSub = h.client.subscribe({
-      sessionId: "bsn_mode",
-      surfaceId: "tab_mode",
+      target: { kind: "browser", sessionId: "bsn_mode", surfaceId: "tab_mode" },
       mode: "watch",
       viewLongSide: 320,
       callbacks: {},
@@ -517,8 +531,7 @@ describe("MediaLinkClient", () => {
     h.open();
     h.deliver(open(4, h.lastRequestId()));
     const controlSub = h.client.subscribe({
-      sessionId: "bsn_mode",
-      surfaceId: "tab_mode",
+      target: { kind: "browser", sessionId: "bsn_mode", surfaceId: "tab_mode" },
       mode: "control",
       viewLongSide: 1920,
       callbacks: {},
@@ -540,8 +553,7 @@ describe("MediaLinkClient", () => {
     const h = harness();
     const v = view();
     const handle = h.client.subscribe({
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
+      target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" },
       mode: "control",
       viewLongSide: 1280,
       callbacks: v.callbacks,
@@ -560,5 +572,303 @@ describe("MediaLinkClient", () => {
     expect(h.of(MediaRecordType.SUBSCRIBE)).toHaveLength(2);
     vi.advanceTimersByTime(6_000);
     expect(v.last()).toEqual({ phase: "failed", reason: "no-picture", stale: true });
+  });
+
+  describe("display targets and aliases", () => {
+    it("subscribes a display source, keyed by its source, and passes displayWindow through", () => {
+      const h = harness();
+      const a = view();
+      const b = view();
+      const handleA = h.client.subscribe({
+        target: tabTarget("tab_w"),
+        mode: "watch",
+        viewLongSide: 800,
+        callbacks: a.callbacks,
+      });
+      h.open();
+      // Another view of the same tab shares the Host subscription; another source does not.
+      h.client.subscribe({
+        target: tabTarget("tab_w"),
+        mode: "watch",
+        viewLongSide: 400,
+        callbacks: b.callbacks,
+      });
+      h.client.subscribe({
+        target: taskTarget("cus_1", "app"),
+        mode: "watch",
+        viewLongSide: 400,
+        callbacks: {},
+      });
+      expect(h.of(MediaRecordType.SUBSCRIBE).map((r) => r.body.target)).toEqual([
+        { kind: "display", source: { kind: "tab", tabId: "tab_w" } },
+        { kind: "display", source: { kind: "task-session", sessionId: "cus_1", appKey: "app" } },
+      ]);
+      expect(mediaTargetKey(tabTarget("tab_w"))).toBe("display:tab:tab_w");
+      expect(mediaTargetKey(taskTarget("cus_1"))).toBe("display:task:cus_1:phone");
+      expect(
+        mediaTargetKey({
+          kind: "display",
+          source: { kind: "owner-view", viewId: "cvw_1", generation: 2 },
+        }),
+      ).toBe("display:owner:cvw_1:2");
+      expect(mediaTargetKey({ kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" })).toBe(
+        "bsn_1:tab_1",
+      );
+      h.deliver(open(7, h.of(MediaRecordType.SUBSCRIBE)[0]!.body.requestId));
+      h.deliver(config(7, true));
+      expect(a.configs).toEqual([expect.objectContaining({ displayWindow: true })]);
+      expect(b.configs).toEqual([expect.objectContaining({ displayWindow: true })]);
+      h.deliver(frame(7, 1, true));
+      handleA.decoded(a.frames[0]!);
+      expect(a.last()).toEqual({ phase: "connecting", stale: false });
+    });
+
+    it("attaches an OPEN on a handle already open as another consumer, sharing its frames and state", () => {
+      const h = harness();
+      const tab = view();
+      const task = view();
+      const tabHandle = h.client.subscribe({
+        target: tabTarget("tab_w"),
+        mode: "watch",
+        viewLongSide: 800,
+        callbacks: tab.callbacks,
+      });
+      h.open();
+      const tabRequest = h.lastRequestId();
+      h.deliver(open(7, tabRequest));
+      h.deliver(config(7, true));
+      h.deliver(state(7, "live"));
+      h.deliver(poster(7));
+      h.deliver(frame(7, 1, true));
+      tabHandle.decoded(tab.frames[0]!);
+      expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1]);
+
+      // Watch reaches the same window by its task session: the Home answers on handle 7.
+      const taskHandle = h.client.subscribe({
+        target: taskTarget("cus_1", "app"),
+        mode: "watch",
+        viewLongSide: 1600,
+        callbacks: task.callbacks,
+      });
+      const taskRequest = h.lastRequestId();
+      expect(taskRequest).not.toBe(tabRequest);
+      h.deliver(open(7, taskRequest));
+      expect(taskHandle.stream).toBe(7);
+      // The handle's CONFIG, STATE and poster stand for the alias, a keyframe paints it, and the
+      // handle is asked once for the larger view.
+      expect(task.configs).toEqual([expect.objectContaining({ displayWindow: true })]);
+      expect(task.posters).toBe(1);
+      expect(task.last()).toEqual({ phase: "live", stale: true });
+      expect(h.of(MediaRecordType.KEYREQ)).toEqual([
+        { type: MediaRecordType.KEYREQ, stream: 7, epoch: 1 },
+      ]);
+      expect(h.of(MediaRecordType.RATE)).toEqual([
+        expect.objectContaining({ stream: 7, maxLongSide: 1600 }),
+      ]);
+      expect(tab.last()).toEqual({ phase: "live", stale: false });
+
+      // Every frame reaches both consumers once, and is acknowledged once, after both.
+      h.deliver(frame(7, 2, true));
+      expect(tab.frames.map((f) => f.sequence)).toEqual([1, 2]);
+      expect(task.frames.map((f) => f.sequence)).toEqual([2]);
+      taskHandle.decoded(task.frames[0]!);
+      expect(task.last()).toEqual({ phase: "live", stale: false });
+      expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1]);
+      tabHandle.decoded(tab.frames[1]!);
+      expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1, 2]);
+      tabHandle.decoded(tab.frames[1]!);
+      taskHandle.decoded(task.frames[0]!);
+      expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1, 2]);
+
+      // STATE and posters reach every consumer.
+      h.deliver(state(7, "starting"));
+      expect(tab.last()).toEqual({ phase: "connecting", stale: false });
+      expect(task.last()).toEqual({ phase: "connecting", stale: false });
+      h.deliver(poster(7));
+      expect([tab.posters, task.posters]).toEqual([2, 2]);
+
+      // The Home ends the task alias alone: the tab keeps its picture and its frames.
+      h.deliver(
+        close(7, {
+          requestId: taskRequest,
+          reason: "window-not-current",
+          code: 1013,
+          tryAgain: true,
+        }),
+      );
+      expect(task.last()).toEqual({ phase: "connecting", stale: true });
+      expect(tab.last()).toEqual({ phase: "connecting", stale: false });
+      h.deliver(frame(7, 3));
+      expect(tab.frames.map((f) => f.sequence)).toEqual([1, 2, 3]);
+      expect(task.frames.map((f) => f.sequence)).toEqual([2]);
+      // Only the ended consumer could hold frame 3 back: the tab's word acknowledges it.
+      tabHandle.decoded(tab.frames[2]!);
+      expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1, 2, 3]);
+      // It subscribes again by its own source, and the Home resolves it again.
+      vi.advanceTimersByTime(250);
+      expect(h.of(MediaRecordType.SUBSCRIBE).at(-1)?.body.target).toEqual(
+        taskTarget("cus_1", "app"),
+      );
+      expect(h.of(MediaRecordType.UNSUBSCRIBE)).toEqual([]);
+      h.deliver(open(7, h.lastRequestId()));
+
+      // Unsubscribing one consumer ends its request id alone; the handle stays for the other.
+      tabHandle.unsubscribe();
+      expect(h.of(MediaRecordType.UNSUBSCRIBE)).toEqual([
+        {
+          type: MediaRecordType.UNSUBSCRIBE,
+          stream: 7,
+          body: { stream: 7, requestId: tabRequest },
+        },
+      ]);
+      h.deliver(frame(7, 4, true));
+      expect(task.frames.map((f) => f.sequence)).toEqual([2, 4]);
+      expect(tab.frames.map((f) => f.sequence)).toEqual([1, 2, 3]);
+      taskHandle.decoded(task.frames[1]!);
+      expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1, 2, 3, 4]);
+
+      // The handle's state goes with its last consumer: a later subscription opened on the same
+      // handle number replays nothing of it.
+      taskHandle.unsubscribe();
+      const later = view();
+      h.client.subscribe({
+        target: tabTarget("tab_other"),
+        mode: "watch",
+        viewLongSide: 800,
+        callbacks: later.callbacks,
+      });
+      h.open();
+      h.deliver(open(7, h.lastRequestId()));
+      expect(later.configs).toEqual([]);
+      expect(later.posters).toBe(0);
+      expect(later.last()).toEqual({ phase: "connecting", stale: true });
+    });
+
+    it("ends every consumer of a handle on a CLOSE that names only the handle", () => {
+      const h = harness();
+      const a = view();
+      const b = view();
+      h.client.subscribe({
+        target: tabTarget("tab_w"),
+        mode: "watch",
+        viewLongSide: 800,
+        callbacks: a.callbacks,
+      });
+      h.open();
+      h.deliver(open(7, h.lastRequestId()));
+      h.client.subscribe({
+        target: taskTarget("cus_1", "app"),
+        mode: "watch",
+        viewLongSide: 800,
+        callbacks: b.callbacks,
+      });
+      h.deliver(open(7, h.lastRequestId()));
+      h.deliver(close(7, { reason: "producer-gone", code: 4004 }));
+      expect(a.last()).toEqual({ phase: "failed", reason: "producer-gone", stale: true });
+      expect(b.last()).toEqual({ phase: "failed", reason: "producer-gone", stale: true });
+      h.deliver(frame(7, 1, true));
+      expect([a.frames, b.frames]).toEqual([[], []]);
+    });
+
+    it("reads protected as no picture and no error: poster purged, no watchdog, no Retry", () => {
+      const h = harness();
+      const v = view();
+      const handle = h.client.subscribe({
+        target: tabTarget("tab_w"),
+        mode: "watch",
+        viewLongSide: 800,
+        callbacks: v.callbacks,
+      });
+      h.open();
+      h.deliver(open(7, h.lastRequestId()));
+      h.deliver(state(7, "live"));
+      h.deliver(poster(7));
+      h.deliver(frame(7, 1, true));
+      handle.decoded(v.frames[0]!);
+      expect(v.last()).toEqual({ phase: "live", stale: false });
+
+      h.deliver(state(7, "protected", "minimized"));
+      // The picture on screen may not be shown any more: the view is stale and clears it.
+      expect(v.last()).toEqual({ phase: "protected", reason: "minimized", stale: true });
+      vi.advanceTimersByTime(60_000);
+      expect(v.last()).toEqual({ phase: "protected", reason: "minimized", stale: true });
+      expect(h.of(MediaRecordType.KEYREQ)).toEqual([]);
+      // A view mounted onto it gets no poster and subscribes nothing again.
+      const joined = view();
+      h.client.subscribe({
+        target: tabTarget("tab_w"),
+        mode: "watch",
+        viewLongSide: 800,
+        callbacks: joined.callbacks,
+      });
+      expect(joined.posters).toBe(0);
+      expect(joined.last()).toEqual({ phase: "protected", reason: "minimized", stale: true });
+      expect(h.of(MediaRecordType.SUBSCRIBE)).toHaveLength(1);
+
+      // The window is back: the next decoded frame shows it.
+      h.deliver(state(7, "live"));
+      expect(v.last()).toEqual({ phase: "live", stale: true });
+      h.deliver(frame(7, 2, true));
+      handle.decoded(v.frames[1]!);
+      expect(v.last()).toEqual({ phase: "live", stale: false });
+    });
+
+    it("reads a display's asleep reasons as asleep, never as another failure", () => {
+      const h = harness();
+      const v = view();
+      h.client.subscribe({
+        target: tabTarget("tab_w"),
+        mode: "watch",
+        viewLongSide: 800,
+        callbacks: v.callbacks,
+      });
+      h.open();
+      h.deliver(open(7, h.lastRequestId()));
+      h.deliver(state(7, "asleep", "window-not-current"));
+      expect(v.last()).toEqual({ phase: "failed", reason: "asleep", stale: true });
+    });
+
+    it("asks for a view's new size once the Home opens the subscription it resized during", () => {
+      const h = harness();
+      const handle = h.client.subscribe({
+        target: tabTarget("tab_w"),
+        mode: "watch",
+        viewLongSide: 800,
+        callbacks: {},
+      });
+      h.open();
+      handle.setViewLongSide(1200);
+      expect(h.of(MediaRecordType.RATE)).toEqual([]);
+      h.deliver(open(7, h.lastRequestId()));
+      expect(h.of(MediaRecordType.RATE)).toEqual([
+        expect.objectContaining({ stream: 7, maxLongSide: 1200 }),
+      ]);
+    });
+
+    it("ends the request the Home still holds before subscribing again in place", () => {
+      const h = harness();
+      h.client.subscribe({
+        target: tabTarget("tab_w"),
+        mode: "watch",
+        viewLongSide: 800,
+        callbacks: {},
+      });
+      h.open();
+      const first = h.lastRequestId();
+      h.deliver(open(7, first));
+      h.client.subscribe({
+        target: tabTarget("tab_w"),
+        mode: "control",
+        viewLongSide: 800,
+        callbacks: {},
+      });
+      expect(h.sent.slice(-2)).toEqual([
+        { type: MediaRecordType.UNSUBSCRIBE, stream: 7, body: { stream: 7, requestId: first } },
+        expect.objectContaining({
+          type: MediaRecordType.SUBSCRIBE,
+          body: expect.objectContaining({ mode: "control" }),
+        }),
+      ]);
+    });
   });
 });

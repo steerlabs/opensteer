@@ -46,6 +46,9 @@ it("names a listed tab and reads the Run's own session at a phone, never a close
   const held = source([{ runId, display: true, sessionId: "cus_held", apps: [] }]);
   expect(runPlaceDestination(entry, held)).toEqual({ kind: "tab", tabId });
   expect(runPlaceSessionId(entry, held)).toBe("cus_held");
+  // A phone's picture is the session's only while this tab's activity is the Run's latest.
+  expect(runPlacePictureSession("cus_held", runId, [])).toBeNull();
+  expect(runPlacePictureSession("cus_held", runId, [{ runId }])).toBe("cus_held");
   // A Run that let go of the phone still names its tab; only its session is gone.
   const released = source([]);
   expect(runPlaceDestination(entry, released)).toEqual({ kind: "tab", tabId });
@@ -94,9 +97,49 @@ it("a resync removes ended Runs without discarding places newer than its cut", (
   expect(store.get(runId)).toBeNull();
 });
 
-// Failure mode: a Run in Notes window B shows as acting in, and pictures under, window A's tab,
+// Failure mode: a long task's loaded window holds no place item, so its Run has no place, or a
+// Run that left the queue keeps a place.
+it("places a task's Runs from its queue rows with no transcript loaded", () => {
+  const store = new RunPlaceStore();
+  const changed = vi.fn();
+  store.subscribe(runId, changed);
+  const other = createId("run");
+  const row = (sequence: string, id = runId, tab = `tab-${sequence}`) => ({
+    id,
+    revision: SequenceSchema.parse(sequence),
+    place: { tabId: TabIdSchema.parse(tab), title: `Window ${sequence}`, site: null },
+  });
+  let placed = store.syncTask(new Set(), [row("10"), { ...row("4", other), place: null }], []);
+  store.flush();
+  expect(placed).toEqual(new Set([runId]));
+  expect(store.get(runId)).toMatchObject({ data: { tabId: "tab-10" } });
+  expect(store.get(other)).toBeNull();
+  expect(changed).toHaveBeenCalledTimes(1);
+  // An older place item loaded later, or an older row, never moves the Run back.
+  placed = store.syncTask(placed, [row("9")], [entered("8")]);
+  store.flush();
+  expect(store.get(runId)).toMatchObject({ sequence: "10", data: { tabId: "tab-10" } });
+  // A newer row wins, and a newer transcript item for the same Run wins over an older row.
+  placed = store.syncTask(placed, [row("12")], []);
+  expect(store.get(runId)).toMatchObject({ data: { tabId: "tab-12" } });
+  placed = store.syncTask(placed, [row("12")], [entered("13")]);
+  expect(store.get(runId)).toMatchObject({ data: { tabId: "tab-13" } });
+  // A transcript item of a Run the queue no longer lists is not a place.
+  expect(store.syncTask(new Set(), [], [entered("14", other)])).toEqual(new Set());
+  expect(store.get(other)).toBeNull();
+  // The Run ended: it left the queue, its place is cleared, and a late row cannot bring it back.
+  placed = store.syncTask(placed, [], []);
+  store.flush();
+  expect(placed).toEqual(new Set());
+  expect(store.get(runId)).toBeNull();
+  store.syncTask(placed, [row("20")], []);
+  expect(store.get(runId)).toBeNull();
+  store.dispose();
+});
+
+// Failure mode: a Run in Notes window B shows as acting in window A's tab,
 // because both windows belong to the app the Run's session holds.
-it("knows a Run acts in, and pictures, one window of an app by its exact tab", () => {
+it("knows a Run acts in one window of an app by its exact tab", () => {
   const machineId = DeviceIdSchema.parse(createId("runner"));
   const tab = (id: string) =>
     tabFixture({
@@ -133,14 +176,8 @@ it("knows a Run acts in, and pictures, one window of an app by its exact tab", (
   const inB = [{ runId, threadId }];
   // The Run acts in B: A's tab has no activity of its own.
   expect(runPlaceActing(entryA, snapshot, [], threadId)).toBe(false);
-  expect(runPlacePictureSession("window", runPlaceSessionId(entryA, snapshot), runId, [])).toBe(
-    null,
-  );
-  // Back in A, A's own activity names it, and its picture is the session's.
+  // Back in A, A's own activity names it.
   expect(runPlaceActing(entryA, snapshot, inB, threadId)).toBe(true);
-  expect(runPlacePictureSession("window", runPlaceSessionId(entryA, snapshot), runId, inB)).toBe(
-    "cus_notes",
-  );
-  // A page's picture is its own tab's, whoever acts.
-  expect(runPlacePictureSession("page", "bsn_page", runId, [])).toBe("bsn_page");
+  // A window's picture is its tab's media target, never the session's display stream.
+  expect(runPlaceSessionId(entryA, snapshot)).toBeNull();
 });

@@ -1380,16 +1380,22 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     let restarted: Awaited<ReturnType<typeof createHostRuntime>> | null = null;
     const world = await createWorld(database, {
       ownerUserId: host.ownerId,
-      onPlaceActivity: (input) => {
-        if (!nativeTabId) return;
-        host.runtime.browser.noteTabActivity({ ...input, tabId: nativeTabId, title: "Groceries" });
-      },
-      onTabUsed: (claims, tabId, title) => {
+      // As the runtime wires it: presence is told by the tab the bind opened, never before.
+      onPlaceActivity: (input) => host.runtime.browser.noteTabActivity(input),
+      onTabUsed: (claims, tabId, title, target) => {
         nativeTabId = tabId;
         host.runtime.browser.beginRunTabPlace(
           claims.runId,
           claims.bindingGeneration,
         )({ tabId, title, site: null });
+        world.computerUse.placeTabBound({
+          runId: claims.runId,
+          bindingGeneration: claims.bindingGeneration,
+          deviceId: target.deviceId,
+          windowId: target.windowId,
+          tabId,
+          title,
+        });
       },
     });
     try {
@@ -1411,6 +1417,15 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
           })
         ).isError,
       ).toBeUndefined();
+      // The first bind's presence is told by its new tab, not dropped before the row existed.
+      expect(nativeTabId).toBeDefined();
+      expect(
+        notices.mock.calls.some(
+          ([, notice]) =>
+            notice.type === "host.place-activity" && notice.activity.tabId === nativeTabId,
+        ),
+      ).toBe(true);
+      notices.mockClear();
       const store = new OpensteerStore(database);
       const started: PendingAgentEvent = {
         bindingGeneration: run.claims.bindingGeneration,

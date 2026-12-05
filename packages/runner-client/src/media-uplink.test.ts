@@ -9,6 +9,7 @@ import {
   decodeMediaRecord,
   encodeAckRecord,
   encodeFrameRecord,
+  encodeKeyReqRecord,
 } from "@opensteer/media";
 import {
   MediaUplink,
@@ -132,6 +133,94 @@ describe("MediaUplink", () => {
     await vi.waitFor(() => {
       expect(ticketRequests).toBeGreaterThanOrEqual(1);
     });
+  });
+
+  it("keeps each module's uplink independent: one's loss or detach never ends the other", async () => {
+    const sockets = new Map<string, import("ws").WebSocket>();
+    const arrived: string[] = [];
+    const server = createServer();
+    const wss = new WebSocketServer({ server, path: "/internal/v1/media" });
+    wss.on("connection", (ws, req) => {
+      const ticket = req.headers.authorization ?? "";
+      sockets.set(ticket, ws);
+      ws.on("message", () => arrived.push(ticket));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as { port: number };
+    cleanups.push(async () => {
+      wss.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const transport = {
+      hostOrigin: new URL(`http://127.0.0.1:${addr.port}`),
+      mode: "development" as const,
+    };
+    const requests = { browser: 0, integrations: 0 };
+    const lost = { browser: 0, integrations: 0 };
+    const make = (module: "browser" | "integrations") => {
+      const uplink = new MediaUplink({
+        transport,
+        requestTicket: async () => {
+          requests[module] += 1;
+        },
+      });
+      uplink.onDisconnected(() => {
+        lost[module] += 1;
+      });
+      cleanups.push(() => uplink.deactivate());
+      return uplink;
+    };
+    const browser = make("browser");
+    const integrations = make("integrations");
+
+    // The integrations module asks for its ticket when it attaches; the browser's arrives unasked.
+    browser.activate();
+    integrations.activate();
+    integrations.requestTicket();
+    expect(requests).toEqual({ browser: 0, integrations: 1 });
+    await browser.connectWithTicket("browser-ticket");
+    await integrations.connectWithTicket("integrations-ticket");
+    await vi.waitFor(() => {
+      expect(browser.connected && integrations.connected).toBe(true);
+    });
+    // Connected: asking again is a no-op.
+    integrations.requestTicket();
+    expect(requests.integrations).toBe(1);
+
+    // The browser module detaches: only its uplink ends.
+    browser.deactivate();
+    expect(lost).toEqual({ browser: 1, integrations: 0 });
+    await vi.waitFor(() => {
+      expect(sockets.get("Bearer browser-ticket")?.readyState).toBe(3);
+    });
+    expect(integrations.sendRecord(encodeKeyReqRecord(1, 0))).toBe(true);
+    await vi.waitFor(() => {
+      expect(arrived).toEqual(["Bearer integrations-ticket"]);
+    });
+
+    // The Home drops the integrations uplink: it reconnects with a ticket of its own.
+    browser.activate();
+    await browser.connectWithTicket("browser-ticket-2");
+    await vi.waitFor(() => {
+      expect(browser.connected).toBe(true);
+    });
+    sockets.get("Bearer integrations-ticket")!.close();
+    await vi.waitFor(() => {
+      expect(lost.integrations).toBe(1);
+      expect(requests.integrations).toBe(2);
+    });
+    expect(browser.connected).toBe(true);
+    expect(lost.browser).toBe(1);
+    expect(requests.browser).toBe(0);
+
+    // The integrations module detaches: the browser's uplink stays.
+    integrations.deactivate();
+    expect(lost.browser).toBe(1);
+    expect(browser.sendRecord(encodeKeyReqRecord(1, 0))).toBe(true);
+    await vi.waitFor(() => {
+      expect(arrived.at(-1)).toBe("Bearer browser-ticket-2");
+    });
+    expect(browser.connected).toBe(true);
   });
 });
 

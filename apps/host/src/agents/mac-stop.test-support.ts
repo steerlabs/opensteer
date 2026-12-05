@@ -12,8 +12,15 @@ import {
   macWindowVideoParams,
   DisplayViewerServerMessageSchema,
 } from "@opensteer/protocol";
-import type { ComputerViewId } from "@opensteer/core";
+import { WindowIdSchema, type ComputerViewId } from "@opensteer/core";
+import {
+  decodeMediaRecord,
+  encodeControlRecord,
+  MediaRecordType,
+  type MediaRecord,
+} from "@opensteer/media";
 import type { z } from "zod";
+import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { createWebSocketStream, WebSocket, WebSocketServer } from "ws";
 
@@ -24,6 +31,7 @@ export async function startStopBrowser() {
   const displayStarts: string[] = [];
   const nativeRequests: string[] = [];
   const bindingId = randomUUID();
+  const windowId = WindowIdSchema.parse(`win_${randomUUID()}`);
   const sockets = new WebSocketServer({ noServer: true });
   const server = createServer((_request, response) => {
     response.setHeader("content-type", "application/json");
@@ -52,7 +60,7 @@ export async function startStopBrowser() {
                 videoProfile: 1,
               };
             else if (method === "display.resolve")
-              result = { target: { kind: "mac-window", bindingId } };
+              result = { target: { kind: "mac-window", bindingId }, windowId };
             else if (method === "display.start") {
               displayStarts.push(macWindowVideoParams["display.start"].parse(params).streamId);
               result = { attachmentToken: randomUUID() };
@@ -234,15 +242,55 @@ export function stopShellData() {
   };
 }
 
+/**
+ * A person's owner view (generation 1) as the apps open it: its control socket, and its window's
+ * picture as a `display` subscription on the person's media link.
+ */
 export function fixtureOwnerView(origin: URL, cookie: string, viewId: ComputerViewId) {
+  const headers = { cookie, origin: origin.origin };
   const url = new URL(`/v1/computer-use/views/${viewId}/1/display`, origin);
   url.protocol = "ws:";
-  const socket = new WebSocket(url, { headers: { cookie, origin: origin.origin } });
+  const socket = new WebSocket(url, { headers });
   const frames: z.infer<typeof DisplayViewerServerMessageSchema>[] = [];
   socket.on("message", (raw, binary) => {
     if (!binary) frames.push(DisplayViewerServerMessageSchema.parse(JSON.parse(String(raw))));
   });
   const closed = once(socket, "close");
   void closed.catch(() => undefined);
-  return { socket, frames, closed };
+
+  const mediaUrl = new URL("/v1/media", origin);
+  mediaUrl.protocol = "ws:";
+  const mediaSocket = new WebSocket(mediaUrl, { headers });
+  const requestId = `req_${randomUUID()}`;
+  const records: MediaRecord[] = [];
+  mediaSocket.on("open", () =>
+    mediaSocket.send(
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: {
+          requestId,
+          target: { kind: "display", source: { kind: "owner-view", viewId, generation: 1 } },
+          mode: "control",
+          maxLongSide: 2048,
+          viewLongSide: 1280,
+        },
+      }),
+    ),
+  );
+  mediaSocket.on("message", (raw, binary) => {
+    if (binary) records.push(decodeMediaRecord(rawDataBuffer(raw)));
+  });
+  const mediaClosed = once(mediaSocket, "close");
+  void mediaClosed.catch(() => undefined);
+  return {
+    socket,
+    frames,
+    closed,
+    media: { socket: mediaSocket, requestId, records, closed: mediaClosed },
+    terminate() {
+      socket.terminate();
+      mediaSocket.terminate();
+    },
+  };
 }

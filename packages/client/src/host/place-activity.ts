@@ -11,6 +11,12 @@ const empty: readonly PlaceActivity[] = [];
 const ledgerLimit = 4096;
 
 /**
+ * Whether a place's presence may stand: `true` listed and ready, `false` listed and not, or
+ * `undefined` not listed (yet).
+ */
+export type PlaceActivityAllowed = (key: string) => boolean | undefined;
+
+/**
  * Agents present in each tab, keyed by tab ID. A record stays until a clear notice, a newer
  * record for its thread there, the same Run acting in another place,
  * `reconcile` or `clear`: an agent that is thinking is still there. High-
@@ -26,6 +32,16 @@ export class PlaceActivityStore {
    * carries its ancestor's thread id while it works in a place of its own.
    */
   readonly #runPlaces = new Map<string, { placeKey: string; order: number }>();
+  /**
+   * Until when (this device's clock) each record waits for its tab to be listed. A notice can
+   * outrun the tab list that names its new tab; it is held for its own acting window, then let go
+   * only if the tab is still not listed.
+   */
+  readonly #listedBy = new WeakMap<PlaceActivity, number>();
+  readonly #now: () => number;
+  constructor(now: () => number = Date.now) {
+    this.#now = now;
+  }
   readonly get = (key: string): readonly PlaceActivity[] => this.#values.get(key) ?? empty;
   readonly subscribe = (key: string, listener: () => void): (() => void) => {
     const listeners = this.#listeners.get(key) ?? new Set();
@@ -78,13 +94,34 @@ export class PlaceActivityStore {
         activity.runId !== value.runId &&
         (message.type !== "host.place-activity" || activity.threadId !== message.activity.threadId),
     );
-    if (message.type === "host.place-activity") held.push({ ...message.activity, placeKey: key });
+    if (message.type === "host.place-activity") {
+      const record = { ...message.activity, placeKey: key };
+      this.#listedBy.set(
+        record,
+        this.#now() + Math.max(0, message.activity.expiresAt - message.activity.at),
+      );
+      held.push(record);
+    }
     this.#set(key, held);
   }
-  reconcile(allowedPlaces: ReadonlySet<string> | ((key: string) => boolean)): void {
-    const allowed =
+  /**
+   * Drops presence in places that are unavailable, and in places still not listed once each
+   * record's wait for its tab is over; a record whose tab is not listed yet stays.
+   */
+  reconcile(allowedPlaces: ReadonlySet<string> | PlaceActivityAllowed): void {
+    const allowed: PlaceActivityAllowed =
       typeof allowedPlaces === "function" ? allowedPlaces : (key: string) => allowedPlaces.has(key);
-    for (const key of this.#values.keys()) if (!allowed(key)) this.#set(key, []);
+    const now = this.#now();
+    for (const [key, records] of this.#values) {
+      const verdict = allowed(key);
+      if (verdict === true) continue;
+      this.#set(
+        key,
+        verdict === false
+          ? []
+          : records.filter((record) => (this.#listedBy.get(record) ?? 0) > now),
+      );
+    }
   }
   clear(): void {
     for (const key of this.#values.keys()) this.#set(key, []);

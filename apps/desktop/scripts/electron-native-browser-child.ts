@@ -769,8 +769,14 @@ async function main(): Promise<void> {
           } else if (socketPath === "/v1/media") {
             // Pictures are asked for only here, on the media link.
             const record = decodeMediaRecord(data);
-            if (record.type === MediaRecordType.SUBSCRIBE) {
-              const subscribed = { type: "media.subscribe", surfaceId: record.body.surfaceId };
+            if (
+              record.type === MediaRecordType.SUBSCRIBE &&
+              record.body.target.kind === "browser"
+            ) {
+              const subscribed = {
+                type: "media.subscribe",
+                surfaceId: record.body.target.surfaceId,
+              };
               outgoing.push({ owner: kit.shell?.webContents.id ?? -1, ...subscribed });
               artifacts.event("host.outgoing", subscribed);
             }

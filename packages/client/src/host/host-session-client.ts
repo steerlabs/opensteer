@@ -111,7 +111,7 @@ import {
 } from "@opensteer/core";
 import { apiVersionQueryParameter } from "@opensteer/deployment-authority";
 import {
-  DisplaySourceSchema,
+  DisplayProducerSourceSchema,
   HostToClientMessageSchema,
   browserUsageRunBatchSize,
   includeDeviceAccessRequests,
@@ -155,7 +155,7 @@ import { browserProfileHomeCommand } from "./browser-access.js";
 import type { ExecutionChoice, ExecutionSelection } from "./execution-preferences.js";
 import { createHttpHostApiClient } from "./host-api-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
-import { RunPlaceStore } from "./run-place.js";
+import { RunPlaceStore, type RunPlace } from "./run-place.js";
 import { heldThread } from "./task-list.js";
 import {
   browserViewerGraceMs,
@@ -577,7 +577,7 @@ export class HttpHostClient {
     options?: { readonly editing?: 1 },
   ): WebSocketClient => {
     if (this.#disposed) throw new Error("The Host client is disposed.");
-    const ref = DisplaySourceSchema.parse(source);
+    const ref = DisplayProducerSourceSchema.parse(source);
     const path =
       ref.kind === "task-session"
         ? `/v1/computer-use/sessions/${encodeURIComponent(ref.sessionId)}/display`
@@ -1760,28 +1760,37 @@ export class HttpHostClient {
       if (placeItems !== state.items || placeQueue !== state.snapshot?.queue) {
         placeItems = state.items;
         placeQueue = state.snapshot?.queue;
-        const next = new Set<RunId>();
-        const runIds = new Set(placeQueue?.runs.map(({ id }) => id));
-        for (let i = state.ids.length - 1; i >= 0 && next.size < runIds.size; i--) {
+        const runs = placeQueue?.runs ?? [];
+        const runIds = new Set(runs.map(({ id }) => id));
+        // Only the newest loaded place item of each queued Run; the queue rows carry the rest.
+        const seen = new Set<RunId>();
+        const transcript: RunPlace[] = [];
+        for (let i = state.ids.length - 1; i >= 0 && seen.size < runIds.size; i--) {
           const item = state.items.get(state.ids[i]!);
           if (
             item?.kind !== "place" ||
             !item.place ||
             !item.runId ||
             !runIds.has(item.runId) ||
-            next.has(item.runId)
+            seen.has(item.runId)
           )
             continue;
-          next.add(item.runId);
-          this.#runPlaces.accept(
-            { runId: item.runId, sequence: SequenceSchema.parse(item.revision), data: item.place },
-            false,
-          );
+          seen.add(item.runId);
+          transcript.push({
+            runId: item.runId,
+            sequence: SequenceSchema.parse(item.revision),
+            data: item.place,
+          });
         }
-        for (const runId of placedRuns) {
-          if (!runIds.has(runId)) this.#runPlaces.end(runId, false);
-          else next.add(runId);
-        }
+        const next = this.#runPlaces.syncTask(
+          placedRuns,
+          runs.map(({ id, revision, place }) => ({
+            id,
+            revision: SequenceSchema.parse(revision),
+            place: place ?? null,
+          })),
+          transcript,
+        ) as Set<RunId>;
         placedRuns = next;
         this.#runPlaces.flush();
       }
@@ -5507,7 +5516,8 @@ export class HttpHostClient {
       this.#targetedWatch.clear();
       this.#targetedControl.clear();
     } else {
-      // Activity arrives only over realtime, so none of it stands through a reconnect.
+      // Activity arrives only over realtime, so none of it stands through a reconnect; the Home
+      // tells what is unexpired again as the socket attaches.
       if (snapshot.connection !== "connected") this.#placeActivity.clear();
       if (
         snapshot.browserSessions !== this.#snapshot.browserSessions ||
@@ -5523,9 +5533,11 @@ export class HttpHostClient {
           this.#browserTargetAllowed(sessionId, surfaceId, asleep);
         reconcileBrowserTargets = () => {
           if (this.#snapshot.connection === "connected")
-            this.#placeActivity.reconcile(
-              (key) => placeByKey(this.#snapshot, key)?.availability === "ready",
-            );
+            // A notice for a tab the list has not caught up with is held, not discarded.
+            this.#placeActivity.reconcile((key) => {
+              const place = placeByKey(this.#snapshot, key);
+              return place ? place.availability === "ready" : undefined;
+            });
           this.#targetedWatch.reconcile(allowed, authorized);
           this.#targetedControl.reconcile(allowed, authorized);
         };

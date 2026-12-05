@@ -206,8 +206,22 @@ function computerAppModuleHandler(
   config: Pick<RunnerConfig, "hostUrl" | "controlCaPath" | "mode">,
   port?: RunFilePort,
   stopped = false,
-): RunnerModuleHandler {
-  const handler = new ComputerAppModuleHandler({
+): RunnerModuleHandler & { readonly mediaUplink: MediaUplink | undefined } {
+  const transport = {
+    hostOrigin: config.hostUrl,
+    mode: config.mode,
+    ...(config.controlCaPath ? { controlCaPath: config.controlCaPath } : {}),
+  };
+  // Mac window pictures ride the integrations module's own uplink, independent of the browser's.
+  const mediaUplink = integrations.computerUse
+    ? new MediaUplink({
+        transport,
+        requestTicket: async () => await handler.requestMediaUplinkTicket(),
+        onLog: (event, fields) => logger.info(event, fields),
+      })
+    : undefined;
+  const handler: ComputerAppModuleHandler = new ComputerAppModuleHandler({
+    ...(mediaUplink ? { mediaUplink } : {}),
     stopped,
     ...(integrations.files
       ? {
@@ -227,13 +241,10 @@ function computerAppModuleHandler(
     localMcp: integrations.localMcp,
     logger,
     providers: integrations.providers,
-    videoTransport: {
-      hostOrigin: config.hostUrl,
-      mode: config.mode,
-      ...(config.controlCaPath ? { controlCaPath: config.controlCaPath } : {}),
-    },
+    videoTransport: transport,
   });
   return {
+    mediaUplink,
     attach: (stream) => handler.attach(stream),
     detach: () => handler.detach(),
     handleFrame: (frame, isBinary) => handler.handleFrame(frame, isBinary),
@@ -352,7 +363,7 @@ export class ReconnectingHostConnection {
    * until provider promises actually settle, including providers that ignore an
    * abort when their old stream is detached.
    */
-  readonly #integrationsHandler: RunnerModuleHandler | undefined;
+  readonly #integrationsHandler: ReturnType<typeof computerAppModuleHandler> | undefined;
   readonly #messagingDescriptor: PreparedMessagingModule["descriptor"] | undefined;
   readonly #messagingHandler: RunnerModuleHandler | undefined;
   readonly #logger: RunnerLogger;
@@ -614,6 +625,7 @@ export class ReconnectingHostConnection {
 
   close(): void {
     this.#mediaUplink.deactivate();
+    this.#integrationsHandler?.mediaUplink?.deactivate();
     const socket = this.#socket;
     if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1001, "Runner shutting down");
   }

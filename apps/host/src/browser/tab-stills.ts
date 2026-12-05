@@ -76,14 +76,20 @@ export class TabStills {
    * The tab's still, null where there is none, or `"unchanged"` where the reader already holds
    * this revision.
    */
-  async read(tabId: string, have: string | undefined): Promise<TabStill | "unchanged" | null> {
+  async read(
+    tabId: string,
+    have: string | undefined,
+    documentId?: string,
+  ): Promise<TabStill | "unchanged" | null> {
     const entry = this.#entries.get(tabId);
-    if (!entry) return null;
+    if (!entry || (documentId !== undefined && entry.documentId !== documentId)) return null;
     if (entry.revision === have) return "unchanged";
     entry.still ??= encode(entry).catch(() => null);
     const still = await entry.still;
     // A picture that cannot be read is no picture: the next one carried replaces it.
-    if (still === null && this.#entries.get(tabId) === entry) this.#forget(tabId);
+    const current = this.#entries.get(tabId);
+    if (documentId !== undefined && current !== entry) return null;
+    if (still === null && current === entry) this.#forget(tabId);
     return still;
   }
 

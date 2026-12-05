@@ -1,6 +1,7 @@
 import { requireNativeView, requireOptionalNativeModule } from "expo";
 import type { ComponentType, Ref } from "react";
-import { Platform, type ViewProps } from "react-native";
+import type { MediaSubscribeTarget } from "@opensteer/media";
+import { type ViewProps } from "react-native";
 import { viewFunctionsOf, viewTagModule } from "../platform/view-functions.js";
 
 /** One encoded video frame, labelled with the decoder epoch it was queued under. */
@@ -33,7 +34,7 @@ export const NativeDisplay = requireNativeView<
 /** What the native media surface reports, the same on iOS and Android (`media-picture.ts` reads it). */
 export interface NativeMediaStatePayload {
   /** The view's media subscription, as its media link client says. */
-  readonly phase: "connecting" | "live" | "failed";
+  readonly phase: "connecting" | "live" | "protected" | "failed";
   /** Why it failed: `no-picture`, `asleep`, `update-required`, `auth-expired`, or the Host's reason. */
   readonly reason?: string;
   /** No frame received on the current subscription has been decoded: what shows is older. */
@@ -47,6 +48,9 @@ export interface NativeMediaStatePayload {
   readonly captureWidth?: number;
   readonly captureHeight?: number;
   readonly captureRevision?: number;
+  readonly displayWindow?: true;
+  readonly posterWidth?: number;
+  readonly posterHeight?: number;
   readonly cropWidth?: number;
   readonly cropHeight?: number;
 }
@@ -56,8 +60,7 @@ export type NativeMediaSurfaceView = ComponentType<
     readonly endpointUrl: string;
     readonly authHeader: string;
     readonly apiVersion: string;
-    readonly sessionId: string;
-    readonly surfaceId: string;
+    readonly target: MediaSubscribeTarget | null;
     readonly mode: "control" | "watch";
     readonly active: boolean;
     readonly preserve?: boolean;
@@ -80,20 +83,10 @@ export function phoneDisplayBinary(): boolean {
 }
 
 let mediaSurfaceView: NativeMediaSurfaceView | null = null;
-/** The native `/v1/media` browser surface: pictures never cross the JavaScript bridge. */
+/** The native `/v1/media` surface: pictures never cross the JavaScript bridge. */
 export function nativeMediaSurfaceView(): NativeMediaSurfaceView {
   mediaSurfaceView ??= requireNativeView("PhoneDisplay", "PhoneMediaSurface");
   return mediaSurfaceView;
-}
-
-/** An OTA update cannot enable Mac video on an iOS decoder without recovery. */
-export function macWindowVideoSupported(): boolean {
-  return (
-    Platform.OS === "android" ||
-    (Platform.OS === "ios" &&
-      (requireOptionalNativeModule<{ decoderRecoveryVersion?: number }>("PhoneDisplay")
-        ?.decoderRecoveryVersion ?? 0) >= 1)
-  );
 }
 
 /**

@@ -2,10 +2,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { browserScriptHousekeepingMethod } from "../browser-use/browser-repl-messages.js";
 import { StandardCdpProfileLeases } from "./standard-cdp-profile-leases.js";
 import {
-  MediaHub,
+  type MediaHub,
   mediaCloseCodes,
   targetKeyOf,
-  type MediaHubOptions,
   type MediaStartProducerRequest,
   type MediaStopProducerRequest,
   type MediaViewerAuthorization,
@@ -1033,8 +1032,13 @@ interface BrowserServiceOptions {
   readonly pooledOnly?: boolean;
   /** New sessions' ids (a random one each by default); a search derives them from its seed. */
   readonly newSessionId?: () => BrowserSessionId;
-  /** How the service's media hub admits Runners' uplinks, and where it logs. */
-  readonly media?: Pick<MediaHubOptions, "verifyUplinkTicket" | "isUplinkCurrent" | "onLog">;
+  readonly media?: MediaHub;
+  readonly tabStills?: TabStills;
+  readonly readWindowStill?: (
+    ownerId: UserId,
+    tabId: TabId,
+    have: string | undefined,
+  ) => ReturnType<TabStills["read"]>;
 }
 
 /**
@@ -1110,9 +1114,15 @@ export class BrowserService {
   readonly #historyTails = new Map<BrowserProfileId, Promise<unknown>>();
   readonly #onHistoryChanged: NonNullable<BrowserServiceOptions["onHistoryChanged"]>;
   readonly #workspaceTabs: TabStore | undefined;
-  readonly #tabStills = new TabStills();
+  readonly #tabStills: TabStills;
+  readonly #readWindowStill: BrowserServiceOptions["readWindowStill"];
   /** Every picture of this service's tabs reaches viewers through this hub (`/v1/media`). */
-  readonly media: MediaHub;
+  readonly #media: MediaHub | undefined;
+
+  get media(): MediaHub {
+    if (!this.#media) throw new Error("Browser service has no Home media hub.");
+    return this.#media;
+  }
   readonly #onTabsChanged: NonNullable<BrowserServiceOptions["onTabsChanged"]>;
   /**
    * Pages whose saved URL is a destination their runtime has not committed yet (an intended
@@ -1331,14 +1341,9 @@ export class BrowserService {
   #operationTail = Promise.resolve();
 
   constructor(options: BrowserServiceOptions) {
-    this.media = new MediaHub({
-      ...options.media,
-      authorizeViewer: (input) => this.authorizeMediaViewer(input),
-      startProducer: (request) => this.startMediaStream(request),
-      stopProducer: (request) => this.stopMediaStream(request),
-      onPoster: ({ surfaceId, documentId, payload }) =>
-        this.keepTabPoster(surfaceId, documentId, payload),
-    });
+    this.#media = options.media;
+    this.#tabStills = options.tabStills ?? new TabStills();
+    this.#readWindowStill = options.readWindowStill;
     this.#pools = new Map(options.pools ?? []);
     this.#newSessionId = options.newSessionId ?? createBrowserSessionId;
     // A Home given a pool is a pooled computer, its coordinator here or not later (W11).
@@ -2105,15 +2110,16 @@ export class BrowserService {
           this.#tabStills.keep(surfaceId, documentId, { kind: "capture", base64 }),
         onTabDocument: (surfaceId, documentId, state) => {
           this.#tabStills.settle(surfaceId, documentId);
-          this.media.setTargetDocument(sessionId, surfaceId, documentId);
-          if (state === "asleep") this.media.notifyTargetAsleep(sessionId, surfaceId);
-          else if (state === "live") this.media.notifyTargetAwake(sessionId, surfaceId);
-          else if (state === "removed") this.media.notifyTargetClosed(sessionId, surfaceId);
+          this.#media?.setTargetDocument(sessionId, surfaceId, documentId);
+          if (state === "asleep") this.#media?.notifyTargetAsleep(sessionId, surfaceId);
+          else if (state === "live") this.#media?.notifyTargetAwake(sessionId, surfaceId);
+          else if (state === "removed") this.#media?.notifyTargetClosed(sessionId, surfaceId);
         },
         onViewerInput: (userId, surfaceId) => {
-          this.media.markViewerInput(userId, sessionId, surfaceId);
+          this.#media?.markViewerInput(userId, sessionId, surfaceId);
         },
-        onTabDialog: (surfaceId, open) => this.media.notifyTargetDialog(sessionId, surfaceId, open),
+        onTabDialog: (surfaceId, open) =>
+          this.#media?.notifyTargetDialog(sessionId, surfaceId, open),
         onTabsChanged: (structural) => {
           if (structural) void this.#flushTabDescriptors(sessionId).catch(this.#onError);
           else this.#queueTabDescriptors(sessionId);
@@ -2158,7 +2164,7 @@ export class BrowserService {
         onTerminal: () => {
           if (this.#brokers.get(sessionId) === broker) {
             this.#brokers.delete(sessionId);
-            this.media.notifySessionEnded(sessionId);
+            this.#media?.notifySessionEnded(sessionId);
             this.#dropSessionHolds(sessionId);
             this.#sessionProfiles.delete(sessionId);
           }
@@ -2709,16 +2715,21 @@ export class BrowserService {
   }
 
   /**
-   * A small still of one of the person's own page tabs, from a picture this Home already
+   * A small still of one of the person's own page or window tabs, from a picture this Home already
    * carried (`TabStills`). It reaches no runtime, starts no stream, and neither wakes the tab nor
    * marks it used. A tab that is not this person's reads as one with no still.
    */
   async readTabStill(ownerId: UserId, input: BrowserTabStillInput): Promise<BrowserTabStillResult> {
     if (!this.#workspaceTabs) return { still: null };
     const { rows } = await this.#workspaceTabs.snapshot(ownerId);
-    if (!rows.some((row) => row.kind === "page" && row.id === input.tabId)) return { still: null };
-    const still = await this.#tabStills.read(input.tabId, input.have);
-    return still === "unchanged" ? { still: null, unchanged: true } : { still };
+    const tab = rows.find(({ id }) => id === input.tabId);
+    const still =
+      tab?.kind === "page"
+        ? await this.#tabStills.read(input.tabId, input.have)
+        : tab?.kind === "window"
+          ? await this.#readWindowStill?.(ownerId, input.tabId, input.have)
+          : null;
+    return still === "unchanged" ? { still: null, unchanged: true } : { still: still ?? null };
   }
 
   async readContextCandidate(
@@ -9201,7 +9212,7 @@ export class BrowserService {
       return {
         allowed: true,
         targetKey: targetKeyOf(parsedSession.data, parsedSurface.data),
-        producerId: persisted.runnerId,
+        producerId: `${persisted.runnerId}:browser`,
         state: info.asleep ? "asleep" : "starting",
         documentId: info.documentId,
         ...(onDetached ? { onDetached } : {}),
@@ -9211,7 +9222,9 @@ export class BrowserService {
     }
   }
 
-  async startMediaStream(request: MediaStartProducerRequest): Promise<void> {
+  async startMediaStream(
+    request: MediaStartProducerRequest & { readonly sessionId: string; readonly surfaceId: string },
+  ): Promise<void> {
     const parsedSession = BrowserSessionIdSchema.parse(request.sessionId);
     const parsedSurface = BrowserSurfaceIdSchema.parse(request.surfaceId);
     const broker = this.#brokers.get(parsedSession);
@@ -9229,7 +9242,9 @@ export class BrowserService {
     });
   }
 
-  async stopMediaStream(request: MediaStopProducerRequest): Promise<void> {
+  async stopMediaStream(
+    request: MediaStopProducerRequest & { readonly sessionId: string; readonly surfaceId: string },
+  ): Promise<void> {
     const parsedSession = BrowserSessionIdSchema.safeParse(request.sessionId);
     const parsedSurface = BrowserSurfaceIdSchema.safeParse(request.surfaceId);
     if (!parsedSession.success || !parsedSurface.success) return;
@@ -9251,7 +9266,6 @@ export class BrowserService {
       peer.close(browserViewerCloseCodes.loginEnded, "Browser login ended");
     }
     this.#authConsumers.delete(sessionId);
-    this.media.closeAuthSession(sessionId);
   }
 
   stop(ownerId: UserId, sessionId: BrowserSessionId): Promise<void> {
@@ -9409,7 +9423,7 @@ export class BrowserService {
     if (!broker) return;
     this.#endPersonUse(broker.groupId);
     this.#brokers.delete(sessionId);
-    this.media.notifySessionEnded(sessionId);
+    this.#media?.notifySessionEnded(sessionId);
     this.#taskPageOpens.delete(sessionId);
     this.#dropSessionHolds(sessionId);
     void broker.stop().then(
@@ -9425,7 +9439,6 @@ export class BrowserService {
     if (this.#closePromise) return this.#closePromise;
     this.#closed = true;
     this.#closing.abort(unavailable("The Host browser service is shutting down."));
-    this.media.close();
     this.standardCdpTickets.revokePooled(() => true);
     this.#onTabsChanged();
     this.#authorityGeneration++;
@@ -9969,16 +9982,16 @@ export class BrowserService {
               this.#tabStills.keep(surfaceId, documentId, { kind: "capture", base64 }),
             onTabDocument: (surfaceId, documentId, state) => {
               this.#tabStills.settle(surfaceId, documentId);
-              this.media.setTargetDocument(sessionId, surfaceId, documentId);
-              if (state === "asleep") this.media.notifyTargetAsleep(sessionId, surfaceId);
-              else if (state === "live") this.media.notifyTargetAwake(sessionId, surfaceId);
-              else if (state === "removed") this.media.notifyTargetClosed(sessionId, surfaceId);
+              this.#media?.setTargetDocument(sessionId, surfaceId, documentId);
+              if (state === "asleep") this.#media?.notifyTargetAsleep(sessionId, surfaceId);
+              else if (state === "live") this.#media?.notifyTargetAwake(sessionId, surfaceId);
+              else if (state === "removed") this.#media?.notifyTargetClosed(sessionId, surfaceId);
             },
             onViewerInput: (userId, surfaceId) => {
-              this.media.markViewerInput(userId, sessionId, surfaceId);
+              this.#media?.markViewerInput(userId, sessionId, surfaceId);
             },
             onTabDialog: (surfaceId, open) =>
-              this.media.notifyTargetDialog(sessionId, surfaceId, open),
+              this.#media?.notifyTargetDialog(sessionId, surfaceId, open),
             ...(this.#workspaceTabs
               ? {
                   personTabGeneration: async (surfaceId: BrowserSurfaceId) => {
@@ -10086,7 +10099,7 @@ export class BrowserService {
               this.#forgetActing(sessionId);
               this.#announcePresence(sessionId);
               this.#brokers.delete(sessionId);
-              this.media.notifySessionEnded(sessionId);
+              this.#media?.notifySessionEnded(sessionId);
               this.#taskPageOpens.delete(sessionId);
               this.#shadows.get(sessionId)?.stop();
               this.#shadows.delete(sessionId);
@@ -10136,7 +10149,7 @@ export class BrowserService {
           return { session, wasExisting: false };
         } catch (error) {
           this.#brokers.delete(sessionId);
-          this.media.notifySessionEnded(sessionId);
+          this.#media?.notifySessionEnded(sessionId);
           this.#taskPageOpens.delete(sessionId);
           this.#dropSessionHolds(sessionId);
           await broker.abort(`The session failed during ${stage}.`).catch(() => undefined);

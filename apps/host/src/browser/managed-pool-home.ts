@@ -142,7 +142,7 @@ export function linkPooledMediaPipe(input: {
     onPipe: (opened) => {
       producer?.detach();
       producer = opened
-        ? input.mediaHub.attachLocalProducer(input.runnerId, {
+        ? input.mediaHub.attachLocalProducer(`${input.runnerId}:browser`, {
             send: (record) => opened.send(record),
             close: (code) => {
               if (endsMediaProducer(code)) pipe.close();

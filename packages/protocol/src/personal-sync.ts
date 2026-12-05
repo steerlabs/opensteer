@@ -41,6 +41,7 @@ import {
   TranscriptItemIdSchema,
   TranscriptItemSchema,
   TranscriptOrderCursorViewSchema,
+  TranscriptPlaceSchema,
 } from "./transcript.js";
 
 export const scopedPersonalApiVersion = 67;
@@ -283,6 +284,8 @@ const queue = z.object({
         startHoldReason: RunStartHoldReasonSchema.nullable().optional(),
         createdAt: z.iso.datetime().optional(),
         runOrdinal: z.int().nonnegative().optional(),
+        /** Where the Run is now (its latest place), as of this row's revision. */
+        place: z.object(TranscriptPlaceSchema.shape).nullable().optional(),
       }),
     )
     .max(2),

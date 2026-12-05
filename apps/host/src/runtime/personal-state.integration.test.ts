@@ -373,7 +373,10 @@ it("runs no PostgreSQL queries from idle queue and execution owners for five min
       { timeoutError: () => new Error("Idle owners did not finish their startup reads") },
     );
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    display = new DisplayStreamHub({} as DisplayStreamHubOptions);
+    // An idle hub only follows the native captures; it holds no timer and reads nothing.
+    display = new DisplayStreamHub({
+      nativeCaptures: { subscribe: () => () => undefined },
+    } as unknown as DisplayStreamHubOptions);
     coordinator.start();
     channels.start();
     continuations.start();

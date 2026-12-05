@@ -10,6 +10,7 @@ import {
   type MediaConfigBody,
   type MediaFrameHeader,
   type MediaRecord,
+  type MediaSubscribeTarget,
 } from "@opensteer/media";
 import { BrowserSurfaceIdSchema } from "@opensteer/core";
 import type { HostClient } from "@opensteer/client/host";
@@ -20,19 +21,21 @@ import {
   type MediaSubscriptionHandle,
 } from "@opensteer/client/media";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mediaSnapshotToFrameView } from "./browser-frame-layout.js";
+import { viewerPictureStatus } from "../components/browser/browser-picture.js";
+import { drawnMediaPicture, mediaSnapshotToFrameView } from "./browser-frame-layout.js";
 import { WebMediaViewerClient } from "./media-viewer-client.js";
 import { acquireWebMediaViewer, disposeWebMediaViewer } from "./media-viewer-registry.js";
 import { StreamCanvasDecoder, type ViewerSurfaceSnapshot } from "./media-viewer.worker.js";
 
 function makeFakeCanvas() {
   const drawImage = vi.fn();
+  const clearRect = vi.fn();
   const canvas = {
     width: 0,
     height: 0,
-    getContext: vi.fn(() => ({ drawImage })),
+    getContext: vi.fn(() => ({ drawImage, clearRect })),
   };
-  return { canvas: canvas as unknown as OffscreenCanvas, drawImage };
+  return { canvas: canvas as unknown as OffscreenCanvas, drawImage, clearRect };
 }
 
 /** A stand-in subscription: records what the decoder tells the link. */
@@ -305,7 +308,10 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
 });
 
 /** A real `MediaLinkClient` over an in-memory socket, feeding one decoder as the worker does. */
-function workerSurface(stubs: ReturnType<typeof stubWebCodecs>) {
+function workerSurface(
+  stubs: ReturnType<typeof stubWebCodecs>,
+  target: MediaSubscribeTarget = { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" },
+) {
   const sent: MediaRecord[] = [];
   let transport: BinaryMediaTransportCallbacks | null = null;
   const client = new MediaLinkClient(
@@ -320,15 +326,14 @@ function workerSurface(stubs: ReturnType<typeof stubWebCodecs>) {
     { maxLongSide: 4096 },
   );
   const snapshots: ViewerSurfaceSnapshot[] = [];
-  const { canvas } = makeFakeCanvas();
+  const { canvas, clearRect, drawImage } = makeFakeCanvas();
   const decoder = new StreamCanvasDecoder(
     "surface",
     canvas,
     (snap) => snapshots.push(snap),
     (callbacks, viewLongSide) =>
       client.subscribe({
-        sessionId: "bsn_1",
-        surfaceId: "tab_1",
+        target,
         mode: "control",
         viewLongSide,
         callbacks,
@@ -373,6 +378,8 @@ function workerSurface(stubs: ReturnType<typeof stubWebCodecs>) {
   };
   return {
     client,
+    clearRect,
+    drawImage,
     decoder,
     sent,
     snapshots,
@@ -531,6 +538,112 @@ describe("a browser that cannot decode the stream", () => {
   });
 });
 
+describe("a worker surface of a Mac window's display target", () => {
+  const target: MediaSubscribeTarget = {
+    kind: "display",
+    source: { kind: "owner-view", viewId: "cvw_1", generation: 2 },
+  };
+  const windowConfig: MediaConfigBody = {
+    epoch: 5,
+    codec: MediaCodec.H264_ANNEX_B,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+    captureWidth: 1440,
+    captureHeight: 900,
+    deviceScaleFactor: 1,
+    geometryRevision: 5,
+    displayWindow: true,
+  };
+  const control = (type: (typeof MediaRecordType)["CONFIG" | "STATE"], body: unknown) =>
+    encodeControlRecord({ type, stream: 7, body } as Parameters<typeof encodeControlRecord>[0]);
+  const keyframe = (sequence: number) =>
+    encodeFrameRecord(
+      { ...h264Header(sequence, true, 5), stream: 7 },
+      new Uint8Array([0, 0, 0, 1, 0x65]),
+    );
+  function drawnWindow(stubs: ReturnType<typeof stubWebCodecs>) {
+    const s = workerSurface(stubs, target);
+    s.show();
+    s.deliver(s.record.open());
+    s.deliver(control(MediaRecordType.CONFIG, windowConfig));
+    s.deliver(control(MediaRecordType.STATE, { state: "live", epoch: 5 }));
+    s.deliver(keyframe(1));
+    s.output();
+    stubs.rafQueue.at(-1)!();
+    return s;
+  }
+
+  it("subscribes the display target and reports the drawn picture's CONFIG geometry", () => {
+    const stubs = stubWebCodecs();
+    const s = drawnWindow(stubs);
+    expect(s.sent.find((r) => r.type === MediaRecordType.SUBSCRIBE)).toMatchObject({
+      body: { target, mode: "control", viewLongSide: 1280 },
+    });
+    expect(s.snapshots.at(-1)).toMatchObject({ phase: "live", stale: false, picture: "frame" });
+    // Input is mapped onto the window's size and names its geometry revision.
+    expect(drawnMediaPicture(s.snapshots.at(-1)!)).toEqual({
+      width: 1440,
+      height: 900,
+      geometryRevision: 5,
+    });
+    s.decoder.dispose();
+  });
+
+  it("clears the canvas when the picture is protected and draws nothing more until it is live", async () => {
+    stubImageBitmaps();
+    const stubs = stubWebCodecs();
+    const s = drawnWindow(stubs);
+    s.deliver(
+      control(MediaRecordType.STATE, { state: "protected", epoch: 5, reason: "minimized" }),
+    );
+    expect(s.clearRect).toHaveBeenCalled();
+    expect(s.snapshots.at(-1)).toMatchObject({
+      phase: "protected",
+      reason: "minimized",
+      picture: "none",
+      displayedGeometryRevision: null,
+    });
+    expect(drawnMediaPicture(s.snapshots.at(-1)!)).toBeNull();
+    expect(viewerPictureStatus(s.snapshots.at(-1)!)).toMatchObject({
+      state: "protected",
+      hasPicture: false,
+      reason: "minimized",
+    });
+    // Neither a poster nor a frame still in flight is shown; the frame is acknowledged unseen.
+    const drawn = s.drawImage.mock.calls.length;
+    const decoded = stubs.decoders.at(-1)!.decoded.length;
+    s.deliver(s.record.poster());
+    s.deliver(keyframe(2));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(s.drawImage.mock.calls.length).toBe(drawn);
+    expect(stubs.decoders.at(-1)!.decoded.length).toBe(decoded);
+    expect(s.sent.filter((r) => r.type === MediaRecordType.ACK).at(-1)).toMatchObject({
+      sequence: 2,
+    });
+    expect(s.snapshots.at(-1)?.picture).toBe("none");
+    // Live again, the next keyframe draws.
+    s.deliver(control(MediaRecordType.STATE, { state: "live", epoch: 5 }));
+    s.deliver(keyframe(3));
+    s.output();
+    stubs.rafQueue.at(-1)!();
+    expect(s.snapshots.at(-1)).toMatchObject({ phase: "live", picture: "frame" });
+    s.decoder.dispose();
+  });
+
+  it("reads a sleeping window as asleep, never an error", () => {
+    const stubs = stubWebCodecs();
+    const s = workerSurface(stubs, target);
+    s.show();
+    s.deliver(s.record.open());
+    s.deliver(
+      control(MediaRecordType.STATE, { state: "asleep", epoch: 0, reason: "window-not-current" }),
+    );
+    expect(viewerPictureStatus(s.snapshots.at(-1)!)).toMatchObject({ state: "asleep" });
+    s.decoder.dispose();
+  });
+});
+
 describe("acquireWebMediaViewer", () => {
   it("returns null when Worker construction throws and reports an async worker.onerror", async () => {
     vi.stubGlobal("HTMLCanvasElement", {
@@ -572,8 +685,7 @@ describe("acquireWebMediaViewer", () => {
       transferControlToOffscreen: () => ({}),
     } as unknown as HTMLCanvasElement;
     const attachment = client.attachCanvas(fakeDomCanvas, {
-      sessionId: "bsn_1",
-      surfaceId: "tab_1",
+      target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" },
       mode: "control",
       viewLongSide: 1280,
       visible: true,
@@ -588,8 +700,7 @@ describe("acquireWebMediaViewer", () => {
 
     const lateReceived: ViewerSurfaceSnapshot[] = [];
     client.attachCanvas(fakeDomCanvas, {
-      sessionId: "bsn_1",
-      surfaceId: "tab_2",
+      target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_2" },
       mode: "watch",
       viewLongSide: 640,
       visible: true,

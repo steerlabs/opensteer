@@ -36,6 +36,24 @@ describeStore("durable Run place entries", (it) => {
       },
     };
     expect(await store.recordRunTabPlace(input)).toBe(true);
+    // A task opened later reads the Run's place on its queue row, at the Run's revision (the
+    // place item's), even when its loaded transcript holds no place item. Live, the place item
+    // itself tells it; the place costs the bind no queue publish (personal hot paths).
+    const placed = await readPersonalDetailSnapshot(database, {
+      viewerId: f.userId,
+      scope: { kind: "thread", threadId: f.thread.id },
+    });
+    if (placed.kind !== "snapshot") throw new Error("Expected a task detail snapshot");
+    const placeItem = await database
+      .selectFrom("transcriptItems")
+      .select("revision")
+      .where("runId", "=", f.run.id)
+      .where("kind", "=", "place")
+      .executeTakeFirstOrThrow();
+    expect(placed.snapshot.queue?.runs).toMatchObject([
+      { id: f.run.id, place: { tabId: a.surfaceId, site: input.data.site } },
+    ]);
+    expect(String(placed.snapshot.queue?.runs[0]?.revision)).toBe(String(placeItem.revision));
     expect(
       await store.recordRunTabPlace({
         ...input,

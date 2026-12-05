@@ -12,8 +12,8 @@ import {
 } from "../workspace/workspace.interaction.test-support.js";
 import { mockPictureSource } from "./mock-picture-source.js";
 import { controlledPictures } from "./picture-source.test-support.js";
-import { readBrowserPicture } from "@opensteer/client/host";
-import { browserPictureStatus } from "./browser-picture.js";
+import { readMediaPicture } from "@opensteer/client/host";
+import { viewerPictureStatus } from "./browser-picture.js";
 
 /**
  * The view rules over a page's media picture (`browserViewState`): one
@@ -124,7 +124,7 @@ describe("a page's picture", () => {
   });
 });
 
-describe("browserPictureStatus", () => {
+describe("viewerPictureStatus", () => {
   const snapshot = {
     key: "k",
     config: null,
@@ -133,16 +133,16 @@ describe("browserPictureStatus", () => {
   } as const;
   it("is live only for a decoded frame of the current subscription", () => {
     expect(
-      browserPictureStatus({ ...snapshot, phase: "live", stale: false, picture: "frame" }),
+      viewerPictureStatus({ ...snapshot, phase: "live", stale: false, picture: "frame" }),
     ).toEqual({ state: "live", stale: false, hasPicture: true });
     expect(
-      browserPictureStatus({ ...snapshot, phase: "connecting", stale: true, picture: "poster" }),
+      viewerPictureStatus({ ...snapshot, phase: "connecting", stale: true, picture: "poster" }),
     ).toEqual({ state: "connecting", stale: true, hasPicture: true });
     expect(
-      browserPictureStatus({ ...snapshot, phase: "connecting", stale: true, picture: "none" }),
+      viewerPictureStatus({ ...snapshot, phase: "connecting", stale: true, picture: "none" }),
     ).toEqual({ state: "connecting", stale: true, hasPicture: false });
     expect(
-      browserPictureStatus({
+      viewerPictureStatus({
         ...snapshot,
         phase: "failed",
         stale: true,
@@ -152,7 +152,7 @@ describe("browserPictureStatus", () => {
     ).toEqual({ state: "failed", stale: true, hasPicture: true, reason: "no-picture" });
     // The same subscription goes live when the tab wakes.
     expect(
-      browserPictureStatus({
+      viewerPictureStatus({
         ...snapshot,
         phase: "failed",
         stale: true,
@@ -162,7 +162,7 @@ describe("browserPictureStatus", () => {
     ).toEqual({ state: "asleep", stale: true, hasPicture: true });
     // A credential being refreshed reconnects by itself: the picture is late, not failed.
     expect(
-      browserPictureStatus({
+      viewerPictureStatus({
         ...snapshot,
         phase: "failed",
         stale: true,
@@ -170,7 +170,17 @@ describe("browserPictureStatus", () => {
         reason: "auth-expired",
       }),
     ).toEqual({ state: "connecting", stale: true, hasPicture: true });
-    expect(browserPictureStatus(null)).toBeNull();
+    // A protected picture is no failure and shows nothing, whatever the canvas held.
+    expect(
+      viewerPictureStatus({
+        ...snapshot,
+        phase: "protected",
+        stale: true,
+        picture: "none",
+        reason: "minimized",
+      }),
+    ).toEqual({ state: "protected", stale: true, hasPicture: false, reason: "minimized" });
+    expect(viewerPictureStatus(null)).toBeNull();
   });
 
   it("reads every snapshot by the shared rule, as mobile reads its native surface's report", () => {
@@ -181,17 +191,18 @@ describe("browserPictureStatus", () => {
       ["failed", "auth-expired", "poster"],
       ["failed", "no-picture", "frame"],
       ["failed", "decoder-unsupported", "none"],
+      ["protected", "locked-screen", "none"],
     ] as const) {
       const stale = phase !== "live";
       expect(
-        browserPictureStatus({
+        viewerPictureStatus({
           ...snapshot,
           phase,
           stale,
           picture,
           ...(reason ? { reason } : {}),
         }),
-      ).toEqual(readBrowserPicture({ phase, stale, hasPicture: picture !== "none", reason }));
+      ).toEqual(readMediaPicture({ phase, stale, hasPicture: picture !== "none", reason }));
     }
   });
 });

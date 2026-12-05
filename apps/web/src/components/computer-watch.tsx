@@ -2,7 +2,7 @@ import type { DisplayClientDiagnostic } from "@opensteer/protocol";
 import { NativeBrowserOverlay } from "./native-browser-overlays.js";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { type HostClient } from "@opensteer/client/host";
+import { displayPictureWords, mediaPictureRetry, type HostClient } from "@opensteer/client/host";
 import {
   canStreamComputerDisplay,
   canWatchComputer,
@@ -148,7 +148,7 @@ export function ComputerWatchView({
       : null,
     streamable: machine !== null && canStreamComputerDisplay(machine),
   });
-  const status = computerWatchStatus({
+  const watchStatus = computerWatchStatus({
     appName: shownApp?.displayName ?? null,
     displayed: display.picture !== null,
     live: live !== null,
@@ -160,6 +160,16 @@ export function ComputerWatchView({
     startingWords: display.startingWords,
     stop,
   });
+  // A Mac window's picture says why it withholds or lost its picture, in the computer's words.
+  const pictureWords = displayPictureWords(display.pictureStatus, {
+    machine: machineName,
+    phone,
+    target: shownApp?.displayName ?? "This app",
+  });
+  const status =
+    watchStatus?.clear !== true && pictureWords !== null
+      ? { busy: false, clear: true, words: pictureWords }
+      : watchStatus;
   const showing = display.picture !== null && reading && status?.clear !== true;
   const label = phone ? machineName : `${shownName ?? "App"} on ${machineName}`;
   const [enlarged, setEnlarged] = useState(false);
@@ -169,7 +179,7 @@ export function ComputerWatchView({
   const idle = phone ? { ...idleStatus, words: "Not using a phone right now" } : idleStatus;
   const inputAvailable = phone && !compact && display.snapshot.input === "available";
   const screen = (onEnlarge: (() => void) | null) =>
-    display.media ? (
+    display.media || display.window ? (
       <ComputerDisplayScreen
         dim={status !== null}
         display={display}
@@ -179,7 +189,10 @@ export function ComputerWatchView({
         shown={showing}
       />
     ) : null;
-  const reopen = !phone && live !== null && display.snapshot.connection === "closed";
+  const reopen =
+    !phone &&
+    live !== null &&
+    (display.snapshot.connection === "closed" || mediaPictureRetry(display.pictureStatus));
   const stage = (
     <div className="computer-watch__stage">
       {screen(compact ? null : () => setEnlarged(true))}

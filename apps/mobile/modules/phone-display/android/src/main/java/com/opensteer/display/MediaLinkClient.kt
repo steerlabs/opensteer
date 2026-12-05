@@ -18,6 +18,7 @@ import kotlin.math.min
 enum class MediaViewPhase(val value: String) {
   CONNECTING("connecting"),
   LIVE("live"),
+  PROTECTED("protected"),
   FAILED("failed"),
 }
 
@@ -59,6 +60,12 @@ private class HandlerMediaLinkScheduler(private val handler: Handler) : MediaLin
 interface MediaSubscriptionToken {
   /** Call at decoder output for a frame `onFrame` delivered: acknowledges it and ends staleness. */
   fun decoded(header: MediaFrameHeader)
+  /**
+   * Call for a frame `onFrame` delivered that this view will not decode (no surface, waiting for a
+   * keyframe, not drawn): it stops holding the acknowledgement for every other view of the same
+   * picture. It neither ends staleness nor says a picture was drawn.
+   */
+  fun released(header: MediaFrameHeader)
   /** The decoder lost its reference picture. */
   fun requestKeyframe()
   fun setViewLongSide(longSide: Int)
@@ -112,8 +119,7 @@ object NativeMediaLinkPool {
     endpointUrl: String,
     authHeader: String,
     apiVersion: String,
-    sessionId: String,
-    surfaceId: String,
+    target: MediaSubscribeTarget,
     mode: String,
     viewLongSide: Int,
     callbacks: MediaSubscriptionCallbacks,
@@ -139,7 +145,7 @@ object NativeMediaLinkPool {
           },
         ).also { clients[key] = it }
       }
-      token = client.subscribeLocked(sessionId, surfaceId, mode, viewLongSide, callbacks)
+      token = client.subscribeLocked(target, mode, viewLongSide, callbacks)
       latch.countDown()
     }
     latch.await()
@@ -157,8 +163,6 @@ internal class NativeMediaLinkClient(
   private val maxLongSide: Int,
   private val onEmpty: (NativeMediaLinkClient) -> Unit,
 ) {
-  private data class TargetKey(val sessionId: String, val surfaceId: String)
-
   private data class FramePosition(val stream: Long, val epoch: Long, val sequence: Long) {
     fun precedes(epoch: Long, sequence: Long): Boolean =
       this.epoch < epoch || (this.epoch == epoch && this.sequence <= sequence)
@@ -178,29 +182,35 @@ internal class NativeMediaLinkClient(
     /** The 6 s watchdog fired without the Host saying anything. */
     var noPicture: Boolean = false
     var watchdog: List<Runnable> = emptyList()
-    var lastAck: Pair<Long, Long>? = null
+    var lastAck: FramePosition? = null
     var emitted: MediaViewState? = null
 
     override fun decoded(header: MediaFrameHeader) = owner.decoded(this, header)
+    override fun released(header: MediaFrameHeader) = owner.released(this, header)
     override fun requestKeyframe() = owner.requestKeyframe(this)
     override fun setViewLongSide(longSide: Int) = owner.setViewLongSide(this, longSide)
     override fun unsubscribe() = owner.unsubscribe(this)
   }
 
+  private class StreamHandle(val stream: Long, var sentViewLongSide: Int) {
+    val channels = ArrayList<SharedChannel>()
+    var config: MediaConfigBody? = null
+    var poster: Pair<MediaPosterHeader, ByteArray>? = null
+    var state: MediaStateBody? = null
+    var acknowledged: FramePosition? = null
+  }
+
   private class SharedChannel(
-    val targetKey: TargetKey,
+    val target: MediaSubscribeTarget,
     var requestId: String,
-    val sessionId: String,
-    val surfaceId: String,
     var mode: String,
     var viewLongSide: Int,
   ) {
-    var stream: Long? = null
+    var handle: StreamHandle? = null
+    var subscribedViewLongSide: Int? = null
+    val stream: Long? get() = handle?.stream
     var phase: MediaViewPhase = MediaViewPhase.CONNECTING
     var reason: String? = null
-    var lastConfig: MediaConfigBody? = null
-    var lastPosterHeader: MediaPosterHeader? = null
-    var lastPosterPayload: ByteArray? = null
     var resubscribeRunnable: Runnable? = null
     var resubscribeAttempts: Int = 0
     val listeners = ArrayList<ListenerHandle>()
@@ -237,9 +247,9 @@ internal class NativeMediaLinkClient(
   private var nextRequestId = 1L
   private var reconnectAttempts = 0
   private var reconnectRunnable: Runnable? = null
-  private val channelsByTarget = HashMap<TargetKey, SharedChannel>()
+  private val channelsByTarget = HashMap<MediaSubscribeTarget, SharedChannel>()
   private val channelsByRequest = HashMap<String, SharedChannel>()
-  private val channelsByStream = HashMap<Long, SharedChannel>()
+  private val handles = HashMap<Long, StreamHandle>()
 
   fun updateAuthHeaderLocked(nextHeader: String) {
     val changed = nextHeader != authHeader
@@ -265,44 +275,33 @@ internal class NativeMediaLinkClient(
   }
 
   fun subscribeLocked(
-    sessionId: String,
-    surfaceId: String,
+    target: MediaSubscribeTarget,
     mode: String,
     viewLongSide: Int,
     callbacks: MediaSubscriptionCallbacks,
   ): MediaSubscriptionToken {
     val clamped = max(128, min(4096, viewLongSide))
-    val targetKey = TargetKey(sessionId, surfaceId)
 
-    val existing = channelsByTarget[targetKey]
+    val existing = channelsByTarget[target]
     if (existing != null && !existing.closed) {
       val handle = ListenerHandle(this, existing, mode, clamped, callbacks)
       existing.listeners.add(handle)
-      val (modeChanged, viewChanged) = existing.recomputeDemand()
+      val (modeChanged, _) = existing.recomputeDemand()
       publishLocked(handle)
       syncWatchdogLocked(handle)
-      existing.lastConfig?.let { callbacks.onConfig(it) }
-      val posterHeader = existing.lastPosterHeader
-      val posterPayload = existing.lastPosterPayload
-      if (posterHeader != null && posterPayload != null) {
-        callbacks.onPoster(posterHeader, posterPayload)
-      }
+      existing.handle?.config?.let { callbacks.onConfig(it) }
+      existing.handle?.poster?.let { (header, payload) -> callbacks.onPoster(header, payload) }
 
-      val stream = existing.stream
       if (existing.phase == MediaViewPhase.FAILED && !updateRequired) {
         // A view joining a failed subscription is a Retry: ask the Host again.
         retryLocked(existing)
       } else if (socketOpen) {
         if (modeChanged) {
           resubscribeInPlaceLocked(existing)
-        } else if (stream != null) {
-          if (viewChanged) {
-            sendBinaryLocked(MediaWire.encodeRate(stream, 0L, 0L, existing.viewLongSide))
-          }
+        } else {
+          syncRateLocked(existing.handle)
           // The joining view has no reference picture: one keyframe paints it.
-          if (existing.phase == MediaViewPhase.LIVE) {
-            sendBinaryLocked(MediaWire.encodeKeyReq(stream, existing.lastConfig?.epoch ?: 0L))
-          }
+          if (existing.phase == MediaViewPhase.LIVE) sendKeyRequestLocked(existing)
         }
       } else if (!updateRequired) {
         ensureConnectedLocked()
@@ -311,14 +310,14 @@ internal class NativeMediaLinkClient(
     }
 
     val requestId = "and_sub_${nextRequestId++}"
-    val channel = SharedChannel(targetKey, requestId, sessionId, surfaceId, mode, clamped)
+    val channel = SharedChannel(target, requestId, mode, clamped)
     if (updateRequired) {
       channel.phase = MediaViewPhase.FAILED
       channel.reason = UPDATE_REQUIRED_REASON
     }
     val handle = ListenerHandle(this, channel, mode, clamped, callbacks)
     channel.listeners.add(handle)
-    channelsByTarget[targetKey] = channel
+    channelsByTarget[target] = channel
     channelsByRequest[requestId] = channel
     publishLocked(handle)
     syncWatchdogLocked(handle)
@@ -334,7 +333,15 @@ internal class NativeMediaLinkClient(
     scheduler.post(Runnable { decodedLocked(handle, header) })
   }
 
-  private fun decodedLocked(handle: ListenerHandle, header: MediaFrameHeader) {
+  private fun released(handle: ListenerHandle, header: MediaFrameHeader) {
+    scheduler.post(Runnable { finishedLocked(handle, header, decoded = false) })
+  }
+
+  private fun decodedLocked(handle: ListenerHandle, header: MediaFrameHeader) =
+    finishedLocked(handle, header, decoded = true)
+
+  /** A view is done with a delivered frame: it drew it (`decoded`) or will not (released). */
+  private fun finishedLocked(handle: ListenerHandle, header: MediaFrameHeader, decoded: Boolean) {
     val channel = handle.channel
     val first = handle.firstFrame ?: return
     if (handle.closed || channel.closed || header.stream != first.stream || header.stream != channel.stream ||
@@ -342,30 +349,45 @@ internal class NativeMediaLinkClient(
     ) {
       return
     }
-    if (handle.stale) {
+    if (decoded && handle.stale) {
       handle.stale = false
       handle.noPicture = false
       syncWatchdogLocked(handle)
       publishLocked(handle)
     }
-    handle.lastAck = Pair(header.epoch, header.sequence)
-    flushAckLocked(channel)
+    if (handle.lastAck?.precedes(header.epoch, header.sequence) != false) {
+      handle.lastAck = FramePosition(header.stream, header.epoch, header.sequence)
+      flushAckLocked(channel.handle)
+    }
   }
 
-  /** ACKs the oldest picture any view has decoded, so a fast thumbnail never outruns the viewport. */
-  private fun flushAckLocked(channel: SharedChannel) {
-    val stream = channel.stream ?: return
-    if (!socketOpen) return
-    var minAck: Pair<Long, Long>? = null
-    for (listener in channel.listeners) {
-      val ack = listener.lastAck ?: continue
-      if (listener.closed) continue
-      val current = minAck
-      if (current == null || ack.first < current.first || (ack.first == current.first && ack.second < current.second)) {
-        minAck = ack
+  /** Acknowledge the common decoder progress once, including across distinct requests. */
+  private fun flushAckLocked(handle: StreamHandle?) {
+    if (!socketOpen || handle == null) return
+    var earliest: FramePosition? = null
+    for (channel in handle.channels) {
+      for (listener in channel.listeners) {
+        if (listener.firstFrame == null) continue
+        val ack = listener.lastAck ?: return
+        if (earliest?.precedes(ack.epoch, ack.sequence) != true) earliest = ack
       }
     }
-    minAck?.let { sendBinaryLocked(MediaWire.encodeAck(stream, it.first, it.second)) }
+    val ack = earliest ?: return
+    val acknowledged = handle.acknowledged
+    if (acknowledged != null && ack.precedes(acknowledged.epoch, acknowledged.sequence)) return
+    handle.acknowledged = ack
+    sendBinaryLocked(MediaWire.encodeAck(handle.stream, ack.epoch, ack.sequence))
+  }
+
+  private fun syncRateLocked(handle: StreamHandle?) {
+    if (!socketOpen || handle == null) return
+    val consumers = handle.channels.flatMap { it.listeners }
+    val controls = consumers.filter { it.mode == "control" }
+    val largest = (controls.ifEmpty { consumers }).maxOfOrNull { it.targetLongSide } ?: return
+    val next = max(256, largest)
+    if (next == handle.sentViewLongSide) return
+    handle.sentViewLongSide = next
+    sendBinaryLocked(MediaWire.encodeRate(handle.stream, 0L, 0L, next))
   }
 
   private fun requestKeyframe(handle: ListenerHandle) {
@@ -375,8 +397,10 @@ internal class NativeMediaLinkClient(
   }
 
   private fun sendKeyRequestLocked(channel: SharedChannel) {
-    val stream = channel.stream ?: return
-    if (socketOpen) sendBinaryLocked(MediaWire.encodeKeyReq(stream, channel.lastConfig?.epoch ?: 0L))
+    val handle = channel.handle ?: return
+    if (socketOpen && channel.phase != MediaViewPhase.PROTECTED) {
+      sendBinaryLocked(MediaWire.encodeKeyReq(handle.stream, handle.config?.epoch ?: 0L))
+    }
   }
 
   private fun setViewLongSide(handle: ListenerHandle, longSide: Int) {
@@ -384,11 +408,8 @@ internal class NativeMediaLinkClient(
     scheduler.post(Runnable {
       if (handle.closed || handle.channel.closed || handle.targetLongSide == clamped) return@Runnable
       handle.targetLongSide = clamped
-      val (_, viewChanged) = handle.channel.recomputeDemand()
-      val stream = handle.channel.stream
-      if (viewChanged && socketOpen && stream != null) {
-        sendBinaryLocked(MediaWire.encodeRate(stream, 0L, 0L, handle.channel.viewLongSide))
-      }
+      handle.channel.recomputeDemand()
+      syncRateLocked(handle.channel.handle)
     })
   }
 
@@ -410,16 +431,12 @@ internal class NativeMediaLinkClient(
     channel.listeners.removeAll { it === handle || it.closed }
 
     if (channel.listeners.isNotEmpty()) {
-      val (modeChanged, viewChanged) = channel.recomputeDemand()
-      val stream = channel.stream
+      val (modeChanged, _) = channel.recomputeDemand()
       if (modeChanged && !updateRequired && socketOpen) {
         resubscribeInPlaceLocked(channel)
       } else {
-        if (viewChanged && socketOpen && stream != null) {
-          sendBinaryLocked(MediaWire.encodeRate(stream, 0L, 0L, channel.viewLongSide))
-        }
-        // Release any acknowledgement the departed view was holding back.
-        flushAckLocked(channel)
+        syncRateLocked(channel.handle)
+        flushAckLocked(channel.handle)
       }
       return
     }
@@ -428,19 +445,14 @@ internal class NativeMediaLinkClient(
     channel.closed = true
     channel.resubscribeRunnable?.let { scheduler.removeCallbacks(it) }
     channel.resubscribeRunnable = null
-    if (channelsByTarget[channel.targetKey] === channel) {
-      channelsByTarget.remove(channel.targetKey)
+    if (channelsByTarget[channel.target] === channel) {
+      channelsByTarget.remove(channel.target)
     }
     if (channelsByRequest[channel.requestId] === channel) {
       channelsByRequest.remove(channel.requestId)
     }
-    val stream = channel.stream
-    if (stream != null && channelsByStream[stream] === channel) {
-      channelsByStream.remove(stream)
-    }
-    if (socketOpen) {
-      sendBinaryLocked(MediaWire.encodeUnsubscribe(stream, channel.requestId))
-    }
+    sendUnsubscribeLocked(channel)
+    endHostSubscriptionLocked(channel)
     if (channelsByTarget.isEmpty()) {
       closeSocketLocked(1000, "Idle")
       onEmpty(this)
@@ -508,7 +520,7 @@ internal class NativeMediaLinkClient(
     if (socket !== ws) return
     socket = null
     socketOpen = false
-    channelsByStream.clear()
+    handles.clear()
 
     if (code == MediaWireConstants.UPDATE_REQUIRED_CLOSE_CODE) {
       requireUpdateLocked()
@@ -567,7 +579,7 @@ internal class NativeMediaLinkClient(
     socketOpen = false
     socket?.close(code, reason)
     socket = null
-    channelsByStream.clear()
+    handles.clear()
   }
 
   /** Asks the Host again for a subscription it reported failed. */
@@ -583,18 +595,20 @@ internal class NativeMediaLinkClient(
     if (channelsByRequest[channel.requestId] === channel) {
       channelsByRequest.remove(channel.requestId)
     }
+    sendUnsubscribeLocked(channel)
+    endHostSubscriptionLocked(channel)
     channel.requestId = "and_sub_${nextRequestId++}"
     channelsByRequest[channel.requestId] = channel
     sendSubscribeLocked(channel)
   }
 
   private fun sendSubscribeLocked(channel: SharedChannel) {
+    channel.subscribedViewLongSide = channel.viewLongSide
     sendBinaryLocked(
       MediaWire.encodeSubscribe(
         MediaSubscribeBody(
           requestId = channel.requestId,
-          sessionId = channel.sessionId,
-          surfaceId = channel.surfaceId,
+          target = channel.target,
           mode = channel.mode,
           maxLongSide = maxLongSide,
           viewLongSide = channel.viewLongSide,
@@ -628,32 +642,52 @@ internal class NativeMediaLinkClient(
     scheduler.postDelayed(r, delayMs)
   }
 
+  private fun sendUnsubscribeLocked(channel: SharedChannel) {
+    if (socketOpen && channel.subscribedViewLongSide != null) {
+      sendBinaryLocked(MediaWire.encodeUnsubscribe(channel.stream, channel.requestId))
+    }
+  }
+
+  private fun detachLocked(channel: SharedChannel) {
+    val handle = channel.handle ?: return
+    channel.handle = null
+    handle.channels.remove(channel)
+    if (handles[handle.stream] !== handle) return
+    if (handle.channels.isEmpty()) {
+      handles.remove(handle.stream)
+    } else {
+      flushAckLocked(handle)
+      syncRateLocked(handle)
+    }
+  }
+
   /** The channel's Host subscription ended: it subscribes again before it shows anything new. */
   private fun endHostSubscriptionLocked(channel: SharedChannel) {
-    val stream = channel.stream
-    if (stream != null && channelsByStream[stream] === channel) channelsByStream.remove(stream)
-    channel.stream = null
+    detachLocked(channel)
+    channel.subscribedViewLongSide = null
     markStaleLocked(channel)
   }
 
   /** A Host subscription began or ended: every view is stale until it decodes one of its frames. */
-  private fun markStaleLocked(channel: SharedChannel) {
+  private fun markStaleLocked(channel: SharedChannel, publish: Boolean = true) {
     for (listener in channel.listeners) {
       if (listener.closed) continue
       listener.firstFrame = null
       listener.lastAck = null
       if (!listener.stale) {
         listener.stale = true
-        syncWatchdogLocked(listener)
-        publishLocked(listener)
+        if (publish) {
+          syncWatchdogLocked(listener)
+          publishLocked(listener)
+        }
       }
     }
   }
 
   private fun setPhaseLocked(channel: SharedChannel, phase: MediaViewPhase, reason: String? = null) {
-    val recovered = channel.phase == MediaViewPhase.FAILED && phase != MediaViewPhase.FAILED
+    val recovered = phase == MediaViewPhase.PROTECTED || (channel.phase == MediaViewPhase.FAILED && phase != MediaViewPhase.FAILED)
     channel.phase = phase
-    channel.reason = if (phase == MediaViewPhase.FAILED) reason else null
+    channel.reason = if (phase == MediaViewPhase.FAILED || phase == MediaViewPhase.PROTECTED) reason else null
     for (listener in channel.listeners) {
       if (listener.closed) continue
       // Once the Host has spoken again after a failure, the 6 s watchdog starts afresh.
@@ -667,6 +701,7 @@ internal class NativeMediaLinkClient(
     if (handle.closed) return
     val channel = handle.channel
     val next = when {
+      channel.phase == MediaViewPhase.PROTECTED -> MediaViewState(MediaViewPhase.PROTECTED, channel.reason, true)
       channel.phase == MediaViewPhase.FAILED ->
         MediaViewState(MediaViewPhase.FAILED, channel.reason ?: "failed", handle.stale)
       handle.noPicture -> MediaViewState(MediaViewPhase.FAILED, "no-picture", handle.stale)
@@ -679,7 +714,8 @@ internal class NativeMediaLinkClient(
 
   /** Runs the first-picture watchdog only while a view is stale and the Host has not said it failed. */
   private fun syncWatchdogLocked(handle: ListenerHandle) {
-    val wanted = !handle.closed && handle.stale && !handle.noPicture && handle.channel.phase != MediaViewPhase.FAILED
+    val wanted = !handle.closed && handle.stale && !handle.noPicture && handle.channel.phase != MediaViewPhase.FAILED &&
+      handle.channel.phase != MediaViewPhase.PROTECTED
     if (!wanted) {
       disarmWatchdogLocked(handle)
       return
@@ -714,75 +750,86 @@ internal class NativeMediaLinkClient(
 
     when (record) {
       is MediaWireRecord.Frame -> {
-        val channel = channelsByStream[record.header.stream] ?: return
-        if (channel.closed) return
-        for (listener in channel.listeners) {
-          if (listener.closed) continue
-          if (listener.firstFrame == null) {
-            listener.firstFrame = FramePosition(record.header.stream, record.header.epoch, record.header.sequence)
+        val handle = handles[record.header.stream] ?: return
+        if (handle.state?.state == "protected") return
+        for (channel in handle.channels) {
+          for (listener in channel.listeners) {
+            if (listener.firstFrame == null) {
+              listener.firstFrame = FramePosition(record.header.stream, record.header.epoch, record.header.sequence)
+            }
+            listener.callbacks.onFrame(record.header, record.payload)
           }
-          listener.callbacks.onFrame(record.header, record.payload)
         }
       }
       is MediaWireRecord.Poster -> {
-        val channel = channelsByStream[record.header.stream] ?: return
-        if (channel.closed) return
-        channel.lastPosterHeader = record.header
-        channel.lastPosterPayload = record.payload
-        for (listener in channel.listeners) {
-          if (!listener.closed) listener.callbacks.onPoster(record.header, record.payload)
+        val handle = handles[record.header.stream] ?: return
+        if (handle.state?.state == "protected") return
+        handle.poster = Pair(record.header, record.payload)
+        for (channel in handle.channels) {
+          for (listener in channel.listeners) listener.callbacks.onPoster(record.header, record.payload)
         }
       }
       is MediaWireRecord.Open -> {
-        val channel = record.body.requestId?.let { channelsByRequest[it] }
-          ?: channelsByStream[record.stream]
-          ?: return
-        if (channel.closed) return
-        channel.stream?.let { prev ->
-          if (prev != record.stream && channelsByStream[prev] === channel) {
-            channelsByStream.remove(prev)
-          }
-        }
-        // Everything after OPEN belongs to this Host subscription; nothing before it counts.
+        val channel = record.body.requestId?.let { channelsByRequest[it] } ?: return
+        val subscribedSize = channel.subscribedViewLongSide ?: return
+        if (channel.stream == record.stream) return
+        detachLocked(channel)
         markStaleLocked(channel)
-        channel.stream = record.stream
         channel.resubscribeAttempts = 0
-        channelsByStream[record.stream] = channel
+        val alias = handles[record.stream]
+        val handle = alias ?: StreamHandle(record.stream, subscribedSize)
+        handle.channels.add(channel)
+        handles[record.stream] = handle
+        channel.handle = handle
+        handle.state?.let { applyStateLocked(channel, it) }
+        for (listener in channel.listeners) {
+          handle.config?.let { listener.callbacks.onConfig(it) }
+          handle.poster?.let { (header, payload) -> listener.callbacks.onPoster(header, payload) }
+        }
+        syncRateLocked(handle)
+        if (alias != null && channel.phase == MediaViewPhase.LIVE) sendKeyRequestLocked(channel)
       }
       is MediaWireRecord.Config -> {
-        val channel = channelsByStream[record.stream] ?: return
-        if (channel.closed) return
-        channel.lastConfig = record.body
-        for (listener in channel.listeners) {
-          if (!listener.closed) listener.callbacks.onConfig(record.body)
+        val handle = handles[record.stream] ?: return
+        handle.config = record.body
+        for (channel in handle.channels) {
+          for (listener in channel.listeners) listener.callbacks.onConfig(record.body)
         }
       }
       is MediaWireRecord.State -> {
-        val channel = channelsByStream[record.stream] ?: return
-        if (channel.closed) return
-        when (record.body.state) {
-          "starting" -> setPhaseLocked(channel, MediaViewPhase.CONNECTING)
-          "live" -> setPhaseLocked(channel, MediaViewPhase.LIVE)
-          else -> setPhaseLocked(channel, MediaViewPhase.FAILED, record.body.reason ?: record.body.state)
-        }
+        val handle = handles[record.stream] ?: return
+        handle.state = record.body
+        if (record.body.state == "protected") handle.poster = null
+        for (channel in handle.channels) applyStateLocked(channel, record.body)
       }
       is MediaWireRecord.Close -> {
-        val channel = if (record.stream > 0L) {
-          channelsByStream[record.stream]
-        } else {
-          record.body.requestId?.let { channelsByRequest[it] }
-        } ?: return
-        if (channel.closed) return
-        endHostSubscriptionLocked(channel)
-        channel.lastConfig = null
-        if (record.body.tryAgain == true && !updateRequired) {
-          setPhaseLocked(channel, MediaViewPhase.CONNECTING)
-          scheduleResubscribeLocked(channel)
-        } else {
-          setPhaseLocked(channel, MediaViewPhase.FAILED, record.body.reason ?: "closed")
+        val requestId = record.body.requestId
+        val channels = if (requestId != null) listOfNotNull(channelsByRequest[requestId])
+          else handles[record.stream]?.channels?.toList().orEmpty()
+        for (channel in channels) {
+          endHostSubscriptionLocked(channel)
+          if (record.body.tryAgain == true && !updateRequired) {
+            setPhaseLocked(channel, MediaViewPhase.CONNECTING)
+            scheduleResubscribeLocked(channel)
+          } else {
+            setPhaseLocked(channel, MediaViewPhase.FAILED, record.body.reason ?: "closed")
+          }
         }
       }
       else -> Unit
+    }
+  }
+
+  private fun applyStateLocked(channel: SharedChannel, body: MediaStateBody) {
+    when (body.state) {
+      "starting" -> setPhaseLocked(channel, MediaViewPhase.CONNECTING)
+      "live" -> setPhaseLocked(channel, MediaViewPhase.LIVE)
+      "asleep" -> setPhaseLocked(channel, MediaViewPhase.FAILED, "asleep")
+      "protected" -> {
+        markStaleLocked(channel, publish = false)
+        setPhaseLocked(channel, MediaViewPhase.PROTECTED, body.reason)
+      }
+      else -> setPhaseLocked(channel, MediaViewPhase.FAILED, body.reason ?: body.state)
     }
   }
 

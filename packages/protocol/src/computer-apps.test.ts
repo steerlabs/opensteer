@@ -537,6 +537,171 @@ describe("screen driver routing tuples", () => {
   });
 });
 
+describe("native media integrations frames", () => {
+  const route = { deviceId: "dev_00000000-0000-4000-8000-000000000005", driverGeneration: 3 };
+  const streamId = "dsp_00000000-0000-4000-8000-000000000007";
+  const sessionId = "cus_00000000-0000-4000-8000-000000000006";
+  const windowId = "win_00000000-0000-4000-8000-000000000009";
+  const task = { kind: "task-session", sessionId, appKey: "com.apple.Notes" };
+  const owner = {
+    kind: "owner-view",
+    viewId: "cvw_00000000-0000-4000-8000-000000000008",
+    generation: 2,
+  };
+  const tab = { kind: "tab", tabId: "tab_window_1" };
+  const target = { kind: "mac-window", bindingId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" };
+  const start = {
+    type: "host.integrations.media.start",
+    stream: 7,
+    streamId,
+    target,
+    sources: [task, owner],
+    maxLongSide: 1280,
+    maxFps: 30,
+    maxBitrate: null,
+    timeoutMs: 30_000,
+  };
+  const requests = [
+    start,
+    { ...start, stream: 0xffff_ffff, sources: [], maxBitrate: 4_000_000 },
+    {
+      type: "host.integrations.media.demand",
+      streamId,
+      revision: 2,
+      sources: [owner],
+      warm: { sources: [owner], durationMs: 30_000 },
+      maxLongSide: 640,
+      maxFps: 15,
+      maxBitrate: 1_000_000,
+    },
+    { type: "host.integrations.media.demand", streamId, revision: 3, sources: [] },
+    {
+      type: "host.integrations.media.demand",
+      streamId,
+      revision: 4,
+      sources: [],
+      maxBitrate: null,
+    },
+    { type: "host.integrations.media.refresh", streamId },
+    { type: "host.integrations.media.stop", streamId },
+    { type: "host.integrations.media.uplink", ticket: "fixture.ticket.value" },
+  ];
+  const events = [
+    { type: "runner.integrations.media.stopped", streamId },
+    { type: "runner.integrations.media.uplink.request" },
+  ];
+
+  it("parses every frame with and without a paired route", () => {
+    for (const [schema, frames] of [
+      [HostToIntegrationsModuleMessageSchema, requests],
+      [IntegrationsModuleEventSchema, events],
+    ] as const) {
+      for (const frame of frames) {
+        expect(schema.parse({ ...fence, ...frame })).toEqual({ ...fence, ...frame });
+        const routed = { ...fence, ...route, ...frame };
+        expect(schema.parse(routed)).toEqual(routed);
+        expect(schema.safeParse({ ...routed, deviceId: undefined }).success).toBe(false);
+        expect(schema.safeParse({ ...routed, driverGeneration: undefined }).success).toBe(false);
+        expect(schema.safeParse({ ...routed, extra: 1 }).success).toBe(false);
+        expect(schema.safeParse({ ...frame }).success).toBe(false);
+      }
+    }
+  });
+
+  it("bounds the handle, limits and sources, and never carries a tab", () => {
+    for (const patch of [
+      { stream: 0 },
+      { stream: 0x1_0000_0000 },
+      { stream: 1.5 },
+      { stream: undefined },
+      { streamId: "dsp_bad" },
+      { target: { ...target, bindingId: "nope" } },
+      { target: undefined },
+      { sources: [tab] },
+      { sources: Array(9).fill(task) },
+      { maxLongSide: 319 },
+      { maxLongSide: 1921 },
+      { maxFps: 0 },
+      { maxFps: 61 },
+      { maxBitrate: 149_999 },
+      { maxBitrate: 20_000_001 },
+      { maxBitrate: undefined },
+      { timeoutMs: 0 },
+      { timeoutMs: 30_001 },
+      { timeoutMs: undefined },
+    ]) {
+      expect(
+        HostToIntegrationsModuleMessageSchema.safeParse({ ...fence, ...start, ...patch }).success,
+        JSON.stringify(patch),
+      ).toBe(false);
+    }
+    const demand = { ...fence, type: "host.integrations.media.demand", streamId, revision: 1 };
+    for (const patch of [
+      { sources: [tab] },
+      { sources: [], warm: { sources: [tab], durationMs: 1 } },
+      { sources: [], revision: -1 },
+      { sources: [], maxFps: 61 },
+      { sources: [], stream: 7 },
+    ]) {
+      expect(HostToIntegrationsModuleMessageSchema.safeParse({ ...demand, ...patch }).success).toBe(
+        false,
+      );
+    }
+    expect(
+      HostToIntegrationsModuleMessageSchema.safeParse({
+        ...fence,
+        type: "host.integrations.media.uplink",
+        ticket: "not a ticket",
+      }).success,
+    ).toBe(false);
+    expect(
+      IntegrationsModuleEventSchema.safeParse({
+        ...fence,
+        type: "runner.integrations.media.uplink.request",
+        requestId: "r1",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("resolves an expected window for a task session and reports the window it resolved", () => {
+    const resolve = {
+      ...fence,
+      type: "host.integrations.display.resolve",
+      requestId: "resolve-1",
+      source: task,
+      expectedWindowId: windowId,
+      timeoutMs: 5_000,
+    };
+    expect(HostToIntegrationsModuleMessageSchema.parse(resolve)).toEqual(resolve);
+    for (const patch of [
+      { source: owner },
+      { source: tab, expectedWindowId: undefined },
+      { expectedWindowId: "win_bad" },
+    ]) {
+      expect(
+        HostToIntegrationsModuleMessageSchema.safeParse({ ...resolve, ...patch }).success,
+      ).toBe(false);
+    }
+    const resolved = {
+      ...fence,
+      type: "runner.integrations.display.resolved",
+      requestId: "resolve-1",
+      target,
+      windowId,
+    };
+    expect(IntegrationsModuleEventSchema.parse(resolved)).toEqual(resolved);
+    const refused = {
+      ...fence,
+      type: "runner.integrations.display.resolved",
+      requestId: "resolve-1",
+      target: null,
+      reason: "window-not-current",
+    };
+    expect(IntegrationsModuleEventSchema.parse(refused)).toEqual(refused);
+    expect(IntegrationsModuleEventSchema.safeParse({ ...refused, windowId }).success).toBe(false);
+  });
+});
+
 it("negotiates screen drivers independently of Android4 and Mac6", async () => {
   const {
     RunnerIntegrationsModuleSchema,

@@ -116,6 +116,7 @@ export * from "./automatic-models.js";
 
 export * from "./browser-tab-picture.js";
 export * from "./browser-view-state.js";
+export * from "./media-targets.js";
 export * from "./browser-sleep.js";
 export * from "./agent-place-links.js";
 export * from "./agent-live.js";
