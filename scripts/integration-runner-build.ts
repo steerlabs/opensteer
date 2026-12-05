@@ -8,7 +8,7 @@ import {
   snapshotIntegrationInputs,
   type IntegrationBundleKind,
 } from "@opensteer/shared/test-support/integrationRunnerBuild";
-import { runnerExternals } from "./runner-build-options.js";
+import { runnerBuildPlugins, runnerExternals } from "./runner-build-options.js";
 
 export {
   integrationBundleEntry,
@@ -28,6 +28,9 @@ async function configurationInputs(root: string, app: string, sources: readonly 
     join(root, "tsconfig.base.json"),
     join(root, "scripts/tsup-node-app.ts"),
     join(root, "scripts/runner-build-options.ts"),
+    join(root, "scripts/embed-source.ts"),
+    // Embedded into every Runner bundle as text, so no import lists it.
+    join(root, "apps/runner/cli/opensteer-cli.mjs"),
   ]);
   // Package exports/type and each enclosing tsconfig affect resolution even
   // though esbuild's runtime-input metafile does not list them.
@@ -81,6 +84,7 @@ export async function prepareIntegrationBundle(
     absWorkingDir: spec.app,
     entryPoints: [...spec.sources, ...spec.configs],
     external: [...runnerExternals, "electron", "tsup", "esbuild"],
+    plugins: [...runnerBuildPlugins],
     bundle: true,
     platform: "node",
     target: "node24",
