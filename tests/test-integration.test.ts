@@ -13,7 +13,8 @@ import {
   runIntegrationTests,
   assertDockerBindSource,
 } from "../scripts/test-integration.js";
-import { integrationBudgetMs } from "../.github/scripts/ci-sharding.mjs";
+import { integrationBudgetMs, integrationWorkers } from "../.github/scripts/ci-sharding.mjs";
+import integrationConfig from "../vitest.integration.config.js";
 
 const ownedRoots: string[] = [];
 afterAll(() => Promise.all(ownedRoots.map((root) => rm(root, { recursive: true, force: true }))));
@@ -247,6 +248,15 @@ describe("integration-test launcher", () => {
         ci: true,
       }),
     );
+    // Fewer workers than the config's take longer: one at a time is the sum of the files.
+    expect(integrationConfig.test?.maxWorkers).toBe(integrationWorkers);
+    const pair = [file, "tests/browser-pool-direct-work-narrowing.integration.test.ts"];
+    const serial = 3 * pair.reduce((sum, name) => sum + durations[name]!, 0) + 120_000;
+    for (const flag of [["--maxWorkers=1"], ["--maxWorkers", "1"], ["--no-file-parallelism"]])
+      expect(integrationSuiteBudgetMs({ vitestArguments: [...pair, ...flag] }, {}, root)).toBe(
+        serial,
+      );
+    expect(integrationSuiteBudgetMs({ vitestArguments: pair }, {}, root)).toBeLessThan(serial);
     // A --config suite keeps its own per-test bounds; the soak runs for a day.
     expect(integrationSuiteBudgetMs({ config: "vitest.soak.config.ts" }, {}, root)).toBe(
       2_147_483_647,

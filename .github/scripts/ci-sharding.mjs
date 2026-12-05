@@ -31,6 +31,9 @@ export function shardOrder(files, durations, unknownDuration, runLast = []) {
   );
 }
 
+/** vitest.integration.config.ts `maxWorkers` (tests/test-integration.test.ts holds them equal). */
+export const integrationWorkers = 4;
+
 /** A shard's predicted wall time: each of `workers` takes the next file in `shardOrder` when free. */
 export function shardWallMs(files, durations, workers, unknownDuration, runLast = []) {
   const busy = Array(workers).fill(0);
@@ -45,11 +48,12 @@ export function shardWallMs(files, durations, workers, unknownDuration, runLast 
  * How long `pnpm test:integration` lets Vitest run (scripts/test-integration.ts) before it stops
  * the process group and names the files still running: the planned files' predicted wall time,
  * half again in CI, where these durations were recorded, three times on a developer's machine,
- * and two minutes for Vitest's startup, global setup and teardown.
- * @param {{ shard?: { index: number, count: number }, ci?: boolean }} [options]
+ * and two minutes for Vitest's startup, global setup and teardown. `workers` is how many files
+ * Vitest runs at once: vitest.integration.config.ts's four unless the caller asked for fewer.
+ * @param {{ shard?: { index: number, count: number }, ci?: boolean, workers?: number }} [options]
  */
 export function integrationBudgetMs(files, durations, options = {}) {
-  const { shard, ci = false } = options;
+  const { shard, ci = false, workers = integrationWorkers } = options;
   const planned = shard
     ? assignShards(
         files,
@@ -62,7 +66,7 @@ export function integrationBudgetMs(files, durations, options = {}) {
   const predicted = shardWallMs(
     planned,
     durations,
-    4,
+    workers,
     unknownDuration.integration,
     integrationRunLast,
   );

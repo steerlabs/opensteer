@@ -42,10 +42,13 @@ describe("desktop and workerd macOS minimum version", () => {
     ).toBe(pinnedAppMinimumMacOS);
   });
 
-  const binary = process.platform === "darwin" ? resolveWorkerdDarwinArm64Binary() : undefined;
-  it.runIf(Boolean(binary))(
+  // Only an Apple-silicon Mac installs this binary and has otool: CI's native-mac lane
+  // (darwinOnlyTests). There a missing binary fails; it never skips.
+  it.runIf(process.platform === "darwin" && process.arch === "arm64")(
     "checks the pinned darwin-arm64 workerd Mach-O LC_BUILD_VERSION minos",
     () => {
+      const binary = resolveWorkerdDarwinArm64Binary();
+      expect(binary, "@cloudflare/workerd-darwin-arm64 is not installed").toBeDefined();
       const output = execFileSync("/usr/bin/otool", ["-l", binary!], { encoding: "utf8" });
       const minos = parseMachOBuildVersionMinos(output);
       expect(

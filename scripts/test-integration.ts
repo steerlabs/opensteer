@@ -9,7 +9,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { holdCheckoutWrites } from "@opensteer/shared/kernelLock";
 import { lockOrderMode } from "@opensteer/shared/lockOrderMode";
-import { integrationBudgetMs } from "../.github/scripts/ci-sharding.mjs";
+import { integrationBudgetMs, integrationWorkers } from "../.github/scripts/ci-sharding.mjs";
 import { formatFailureSummary } from "./ci-inventory-reporter.js";
 import { builtProcessSupervisor } from "./process-supervisor-path.js";
 import { CommandTimeoutError, runBounded } from "./command-runner.js";
@@ -513,7 +513,23 @@ export function integrationSuiteBudgetMs(
   return integrationBudgetMs(files.length ? files : Object.keys(durations), durations, {
     ...(index && count ? { shard: { index, count } } : {}),
     ci: Boolean(environment.CI),
+    workers: requestedWorkers(vitestArguments),
   });
+}
+
+/** How many files at once the Vitest arguments ask for; the config's count when they say nothing. */
+function requestedWorkers(vitestArguments: readonly string[]): number {
+  let workers = integrationWorkers;
+  for (const [index, argument] of vitestArguments.entries()) {
+    if (argument === "--no-file-parallelism" || argument === "--fileParallelism=false") return 1;
+    const value =
+      argument === "--maxWorkers"
+        ? vitestArguments[index + 1]
+        : /^--maxWorkers=(.+)$/u.exec(argument)?.[1];
+    const count = Number(value);
+    if (Number.isSafeInteger(count) && count > 0) workers = Math.min(workers, count);
+  }
+  return workers;
 }
 
 /** Files the run record's reporter saw start and not end, longest-running first. */

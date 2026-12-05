@@ -62,6 +62,7 @@ export const darwinOnlyTests = [
   "tests/vm-slot-queue.test.ts",
   "tests/mac-app-delivery.test.ts",
   "tests/iphone-apps-wire.test.ts",
+  "tests/workerd-macos-minos.test.ts",
   "apps/desktop/src/computer-use/computer-use-service.test.ts",
   "apps/desktop/src/passwords/broker-client.test.ts",
   "apps/desktop/scripts/codesign-requirement.test.ts",
