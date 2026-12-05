@@ -1,7 +1,8 @@
+import { WindowIdSchema } from "@opensteer/core";
 import { z } from "zod";
 import {
   DisplayDemandSchema,
-  DisplaySourceSchema,
+  DisplayProducerSourceSchema,
   DisplayStreamIdSchema,
   MacWindowTargetSchema,
   MacDisplayWarmSchema,
@@ -10,9 +11,12 @@ import {
   DisplayInputResultSchema,
   DisplayEditingSchema,
   DisplayClipboardSchema,
+  OwnerViewDisplaySourceSchema,
+  DisplayStreamStateSchema,
+  DisplayStreamReasonSchema,
 } from "./display-stream.js";
 
-export const MacOwnerSourceSchema = DisplaySourceSchema.options[1];
+export const MacOwnerSourceSchema = OwnerViewDisplaySourceSchema;
 export const MacVideoProfileSchema = z
   .number()
   .int()
@@ -54,13 +58,30 @@ export const MacOwnerInputEventSchema = z.strictObject({
   message: MacOwnerInputMessageSchema,
 });
 
+/**
+ * `expectedWindowId` (task sessions only) asks the helper to resolve only if its current capture
+ * target for that session is exactly this window; otherwise it refuses with `window-not-current`.
+ */
+export const MacDisplayResolveParamsSchema = z
+  .strictObject({
+    source: DisplayProducerSourceSchema,
+    ownerInputVersion: MacOwnerInputVersionSchema,
+    expectedWindowId: WindowIdSchema.optional(),
+  })
+  .refine(
+    (params) => params.expectedWindowId === undefined || params.source.kind === "task-session",
+    "Only a task-session source names an expected window",
+  );
+export const MacDisplayResolveResultSchema = z.strictObject({
+  target: MacWindowTargetSchema,
+  /** The helper's public id of the resolved window. */
+  windowId: WindowIdSchema,
+});
+
 export const macWindowVideoParams = {
   "display.input": MacOwnerInputParamsSchema,
   "display.input-reset": MacOwnerInputResetParamsSchema,
-  "display.resolve": z.strictObject({
-    source: DisplaySourceSchema,
-    ownerInputVersion: MacOwnerInputVersionSchema,
-  }),
+  "display.resolve": MacDisplayResolveParamsSchema,
   "display.start": z.strictObject({
     streamId: DisplayStreamIdSchema,
     target: MacWindowTargetSchema,
@@ -84,9 +105,7 @@ export const macWindowVideoParams = {
 export const macWindowVideoResults = {
   "display.input": DisplayInputResultSchema.omit({ type: true }),
   "display.input-reset": z.strictObject({}),
-  "display.resolve": z.strictObject({
-    target: MacWindowTargetSchema,
-  }),
+  "display.resolve": MacDisplayResolveResultSchema,
   "display.start": z.strictObject({ attachmentToken: z.string().uuid() }),
   "display.demand": z.strictObject({}),
   "display.refresh": z.strictObject({}),
@@ -94,7 +113,6 @@ export const macWindowVideoResults = {
   "display.attach": z.strictObject({}),
 };
 
-import { DisplayStreamStateSchema, DisplayStreamReasonSchema } from "./display-stream.js";
 export const MacWindowVideoStateSchema = z.strictObject({
   streamId: DisplayStreamIdSchema,
   state: DisplayStreamStateSchema,
@@ -105,6 +123,6 @@ export const MacWindowVideoStateSchema = z.strictObject({
 });
 export const MacWindowVideoSourceEventSchema = z.strictObject({
   streamId: DisplayStreamIdSchema,
-  source: DisplaySourceSchema,
+  source: DisplayProducerSourceSchema,
   reason: z.enum(["session-ended", "owner-ended", "owner-expired", "owner-revoked"]),
 });

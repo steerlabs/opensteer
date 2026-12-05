@@ -165,13 +165,13 @@ describe("MediaLinkClient", () => {
     const subscribes = h.of(MediaRecordType.SUBSCRIBE);
     expect(subscribes.map((r) => r.body)).toEqual([
       expect.objectContaining({
-        surfaceId: "tab_a",
+        target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_a" },
         mode: "control",
         maxLongSide: 4096,
         viewLongSide: 1920,
       }),
       expect.objectContaining({
-        surfaceId: "tab_b",
+        target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_b" },
         mode: "watch",
         maxLongSide: 4096,
         viewLongSide: 320,

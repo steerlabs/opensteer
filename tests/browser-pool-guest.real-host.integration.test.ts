@@ -559,8 +559,7 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
             stream: 0,
             body: {
               requestId: randomUUID(),
-              sessionId: person.sessionId,
-              surfaceId: person.tabId,
+              target: { kind: "browser", sessionId: person.sessionId, surfaceId: person.tabId },
               mode: "control",
               maxLongSide: 1920,
               viewLongSide: 1280,

@@ -8,11 +8,7 @@ import {
   MacOwnerInputParamsSchema,
   MacOwnerInputEventSchema,
 } from "./mac-window-video.js";
-import {
-  MacWindowTargetSchema,
-  DisplayInputTimeoutSchema,
-  DisplaySourceSchema as MacVideoSourceSchema,
-} from "./display-stream.js";
+import { MacWindowTargetSchema, DisplayInputTimeoutSchema } from "./display-stream.js";
 import {
   ComputerViewAuthoritySchema,
   ComputerViewTargetSchema,
@@ -25,6 +21,7 @@ import {
   isPhoneDisplayDefinitionId,
   iphoneScreenDefinitionId,
   RunIdSchema,
+  WindowIdSchema,
 } from "@opensteer/core";
 import {
   DeviceAvailabilitySchema,
@@ -56,8 +53,8 @@ import {
   ComputerUseSessionIdSchema,
 } from "./computer-use.js";
 import {
-  DisplaySourceSchema,
-  type DisplaySource,
+  DisplayProducerSourceSchema,
+  type DisplayProducerSource,
   DisplayDemandSchema,
   MacDisplayWarmSchema,
   DisplaySequenceSchema,
@@ -505,7 +502,12 @@ export type HostIntegrationsOperation =
   | HostIntegrationsDisplayInputReset
   | z.infer<typeof HostIntegrationsDisplayPowerSchema>
   | z.infer<typeof HostIntegrationsMacOwnerInputSchema>
-  | z.infer<typeof HostIntegrationsMacOwnerInputResetSchema>;
+  | z.infer<typeof HostIntegrationsMacOwnerInputResetSchema>
+  | HostIntegrationsMediaStart
+  | HostIntegrationsMediaDemand
+  | HostIntegrationsMediaRefresh
+  | HostIntegrationsMediaStop
+  | HostIntegrationsMediaUplink;
 
 export const ComputerAppErrorCodeSchema = z.enum([
   "invalid-arguments",
@@ -717,26 +719,40 @@ export const RunnerIntegrationsMacOwnerEventSchema = z.strictObject({
   type: z.literal("runner.integrations.mac-owner.event"),
   ...MacOwnerInputEventSchema.shape,
 });
-export const HostIntegrationsDisplayResolveSchema = z.strictObject({
-  ...integrationsFrameBase,
-  type: z.literal("host.integrations.display.resolve"),
-  requestId: RunnerAuxiliaryRequestIdSchema,
-  source: MacVideoSourceSchema,
-  ownerInputVersion: MacOwnerInputVersionSchema,
-  timeoutMs: z.number().int().positive().max(30_000),
-});
-export const RunnerIntegrationsDisplayResolvedSchema = z.strictObject({
-  ...integrationsFrameBase,
-  type: z.literal("runner.integrations.display.resolved"),
-  requestId: RunnerAuxiliaryRequestIdSchema,
-  target: MacWindowTargetSchema.nullable(),
-  reason: DisplayStreamReasonSchema.optional(),
-});
+export const HostIntegrationsDisplayResolveSchema = z
+  .strictObject({
+    ...integrationsFrameBase,
+    type: z.literal("host.integrations.display.resolve"),
+    requestId: RunnerAuxiliaryRequestIdSchema,
+    source: DisplayProducerSourceSchema,
+    ownerInputVersion: MacOwnerInputVersionSchema,
+    /** Resolve only if the session's current window is exactly this one (`window-not-current`). */
+    expectedWindowId: WindowIdSchema.optional(),
+    timeoutMs: z.number().int().positive().max(30_000),
+  })
+  .refine(
+    (frame) => frame.expectedWindowId === undefined || frame.source.kind === "task-session",
+    "Only a task-session source names an expected window",
+  );
+export const RunnerIntegrationsDisplayResolvedSchema = z
+  .strictObject({
+    ...integrationsFrameBase,
+    type: z.literal("runner.integrations.display.resolved"),
+    requestId: RunnerAuxiliaryRequestIdSchema,
+    target: MacWindowTargetSchema.nullable(),
+    /** The helper's public id of the resolved window. */
+    windowId: WindowIdSchema.optional(),
+    reason: DisplayStreamReasonSchema.optional(),
+  })
+  .refine(
+    (frame) => frame.windowId === undefined || frame.target !== null,
+    "Only a resolved target names its window",
+  );
 export const RunnerIntegrationsDisplaySourceChangedSchema = z.strictObject({
   ...integrationsFrameBase,
   type: z.literal("runner.integrations.display.source-changed"),
   streamId: DisplayStreamIdSchema,
-  source: MacVideoSourceSchema,
+  source: DisplayProducerSourceSchema,
 });
 
 export const HostIntegrationsDisplayStartSchema = z
@@ -814,14 +830,14 @@ export type HostIntegrationsDisplayRefresh = z.infer<typeof HostIntegrationsDisp
 /** One batch of the stream's person lane; sent only after display.start carried sharedInput. */
 const displayInputAddress = {
   sessionId: ComputerUseSessionIdSchema.optional(),
-  source: DisplaySourceSchema.optional(),
+  source: DisplayProducerSourceSchema.optional(),
 };
 function oneDisplayInputAddress(value: { sessionId?: unknown; source?: unknown }): boolean {
   return (value.sessionId !== undefined) !== (value.source !== undefined);
 }
 function inputSourcesSubset(value: {
-  sources: DisplaySource[];
-  inputSources?: DisplaySource[] | undefined;
+  sources: DisplayProducerSource[];
+  inputSources?: DisplayProducerSource[] | undefined;
 }): boolean {
   return (
     value.inputSources?.every((source) =>
@@ -862,7 +878,7 @@ export const HostIntegrationsDisplayPowerSchema = z
     ...DisplayPowerSchema.omit({ type: true }).shape,
     type: z.literal("host.integrations.display.power"),
     streamId: DisplayStreamIdSchema,
-    source: DisplaySourceSchema,
+    source: DisplayProducerSourceSchema,
   })
   .refine(pairedDeviceTarget, "Device ID and driver generation must travel together");
 export const RunnerIntegrationsDisplayPowerResultSchema = z
@@ -872,7 +888,7 @@ export const RunnerIntegrationsDisplayPowerResultSchema = z
     ...DisplayPowerResultSchema.omit({ type: true }).shape,
     type: z.literal("runner.integrations.display.power-result"),
     streamId: DisplayStreamIdSchema,
-    source: DisplaySourceSchema,
+    source: DisplayProducerSourceSchema,
   })
   .refine(pairedDeviceTarget, "Device ID and driver generation must travel together");
 export const RunnerIntegrationsDisplayStateSchema = z
@@ -949,10 +965,100 @@ export const RunnerIntegrationsDisplaySourceEndedSchema = z
     type: z.literal("runner.integrations.display.source-ended"),
     display: z.literal("main"),
     streamId: DisplayStreamIdSchema,
-    source: DisplaySourceSchema,
+    source: DisplayProducerSourceSchema,
     reason: z.enum(["session-ended", "owner-ended", "owner-expired", "owner-revoked"]),
   })
   .refine(pairedDeviceTarget, "Device ID and driver generation must travel together");
+
+/**
+ * Native pictures on the media plane. The Home names the media handle (`stream`) it allocated
+ * for an exact capture target and the helper's capture incarnation (`streamId`); the Runner
+ * publishes that capture's records on the integrations module's own media uplink.
+ */
+export const IntegrationsMediaHandleSchema = z.number().int().min(1).max(0xffff_ffff);
+const integrationsMediaMaxBitrateSchema = z.number().int().min(150_000).max(20_000_000);
+export const HostIntegrationsMediaStartSchema = z
+  .strictObject({
+    ...integrationsFrameBase,
+    ...routedDeviceFields,
+    type: z.literal("host.integrations.media.start"),
+    stream: IntegrationsMediaHandleSchema,
+    streamId: DisplayStreamIdSchema,
+    target: MacWindowTargetSchema,
+    sources: DisplayDemandSchema,
+    maxLongSide: DisplayMaxLongSideSchema,
+    maxFps: DisplayMaxFpsSchema,
+    maxBitrate: integrationsMediaMaxBitrateSchema.nullable(),
+    /** Remaining resolution-through-first-keyframe budget. */
+    timeoutMs: z.number().int().positive().max(30_000),
+  })
+  .refine(pairedDeviceTarget, "Device ID and driver generation must travel together");
+export type HostIntegrationsMediaStart = z.infer<typeof HostIntegrationsMediaStartSchema>;
+export const HostIntegrationsMediaDemandSchema = z
+  .strictObject({
+    ...integrationsFrameBase,
+    ...routedDeviceFields,
+    type: z.literal("host.integrations.media.demand"),
+    streamId: DisplayStreamIdSchema,
+    revision: DisplaySequenceSchema,
+    sources: DisplayDemandSchema,
+    warm: MacDisplayWarmSchema.optional(),
+    maxLongSide: DisplayMaxLongSideSchema.optional(),
+    maxFps: DisplayMaxFpsSchema.optional(),
+    maxBitrate: integrationsMediaMaxBitrateSchema.nullable().optional(),
+  })
+  .refine(pairedDeviceTarget, "Device ID and driver generation must travel together");
+export type HostIntegrationsMediaDemand = z.infer<typeof HostIntegrationsMediaDemandSchema>;
+/** A viewer needs a fresh decodable start (media KEYREQ). */
+export const HostIntegrationsMediaRefreshSchema = z
+  .strictObject({
+    ...integrationsFrameBase,
+    ...routedDeviceFields,
+    type: z.literal("host.integrations.media.refresh"),
+    streamId: DisplayStreamIdSchema,
+  })
+  .refine(pairedDeviceTarget, "Device ID and driver generation must travel together");
+export type HostIntegrationsMediaRefresh = z.infer<typeof HostIntegrationsMediaRefreshSchema>;
+/** Idempotent; answered by `runner.integrations.media.stopped` once the capture settled. */
+export const HostIntegrationsMediaStopSchema = z
+  .strictObject({
+    ...integrationsFrameBase,
+    ...routedDeviceFields,
+    type: z.literal("host.integrations.media.stop"),
+    streamId: DisplayStreamIdSchema,
+  })
+  .refine(pairedDeviceTarget, "Device ID and driver generation must travel together");
+export type HostIntegrationsMediaStop = z.infer<typeof HostIntegrationsMediaStopSchema>;
+/** The capture's resources settled: only now is its Mac capture slot free. */
+export const RunnerIntegrationsMediaStoppedSchema = z
+  .strictObject({
+    ...integrationsFrameBase,
+    ...routedDeviceFields,
+    type: z.literal("runner.integrations.media.stopped"),
+    streamId: DisplayStreamIdSchema,
+  })
+  .refine(pairedDeviceTarget, "Device ID and driver generation must travel together");
+export type RunnerIntegrationsMediaStopped = z.infer<typeof RunnerIntegrationsMediaStoppedSchema>;
+/** The integrations module asks for a one-use ticket for its own media uplink. */
+export const RunnerIntegrationsMediaUplinkRequestSchema = z
+  .strictObject({
+    ...integrationsFrameBase,
+    ...routedDeviceFields,
+    type: z.literal("runner.integrations.media.uplink.request"),
+  })
+  .refine(pairedDeviceTarget, "Device ID and driver generation must travel together");
+export type RunnerIntegrationsMediaUplinkRequest = z.infer<
+  typeof RunnerIntegrationsMediaUplinkRequestSchema
+>;
+export const HostIntegrationsMediaUplinkSchema = z
+  .strictObject({
+    ...integrationsFrameBase,
+    ...routedDeviceFields,
+    type: z.literal("host.integrations.media.uplink"),
+    ticket: RunnerAuxiliaryTicketSchema,
+  })
+  .refine(pairedDeviceTarget, "Device ID and driver generation must travel together");
+export type HostIntegrationsMediaUplink = z.infer<typeof HostIntegrationsMediaUplinkSchema>;
 
 export const HostIntegrationsWindowResolveSchema = z.strictObject({
   ...integrationsFrameBase,
@@ -995,6 +1101,11 @@ export const HostToIntegrationsModuleMessageSchema = z
     HostIntegrationsDisplayInputSchema,
     HostIntegrationsDisplayInputResetSchema,
     HostIntegrationsDisplayPowerSchema,
+    HostIntegrationsMediaStartSchema,
+    HostIntegrationsMediaDemandSchema,
+    HostIntegrationsMediaRefreshSchema,
+    HostIntegrationsMediaStopSchema,
+    HostIntegrationsMediaUplinkSchema,
     HostIntegrationsDeviceDriversSchema,
     HostIntegrationsDeviceProbeSchema,
     HostIntegrationsInvokeSchema,
@@ -1025,6 +1136,8 @@ export const IntegrationsModuleEventSchema = z
     RunnerIntegrationsDisplayPowerResultSchema,
     RunnerIntegrationsDisplayEditingSchema,
     RunnerIntegrationsDisplayClipboardSchema,
+    RunnerIntegrationsMediaStoppedSchema,
+    RunnerIntegrationsMediaUplinkRequestSchema,
     RunnerIntegrationsDeviceStatusSchema,
     RunnerIntegrationsDevicePresenceSchema,
     RunnerIntegrationsDeviceProbeResultSchema,

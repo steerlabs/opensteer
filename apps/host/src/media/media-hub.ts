@@ -1040,6 +1040,23 @@ export class MediaHub {
   }
 
   async #handleSubscribe(viewer: ViewerConnection, body: MediaSubscribeBody): Promise<void> {
+    const target = body.target;
+    if (target.kind !== "browser") {
+      this.#sendBinary(
+        viewer.socket,
+        encodeControlRecord({
+          type: MediaRecordType.CLOSE,
+          stream: 0,
+          body: {
+            requestId: body.requestId,
+            reason: "unsupported",
+            code: mediaCloseCodes.tryAgain,
+            tryAgain: true,
+          },
+        }),
+      );
+      return;
+    }
     if (
       viewer.pendingRequests.size >= defaultMaxPendingSubscribesPerViewer ||
       viewer.subscriptions.size >= defaultMaxSubscriptionsPerViewer
@@ -1065,8 +1082,8 @@ export class MediaHub {
     try {
       auth = await this.#options.authorizeViewer({
         userId: viewer.identity.userId,
-        sessionId: body.sessionId,
-        surfaceId: body.surfaceId,
+        sessionId: target.sessionId,
+        surfaceId: target.surfaceId,
         mode: body.mode,
       });
     } catch {
@@ -1102,8 +1119,8 @@ export class MediaHub {
       stream = {
         handle,
         targetKey: auth.targetKey,
-        sessionId: body.sessionId,
-        surfaceId: body.surfaceId,
+        sessionId: target.sessionId,
+        surfaceId: target.surfaceId,
         producerId: auth.producerId,
         documentId: auth.documentId ?? null,
         // The producer's OPEN, CONFIG and frames say what it encodes.

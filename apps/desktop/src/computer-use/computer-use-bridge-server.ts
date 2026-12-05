@@ -30,7 +30,7 @@ import {
   macDisplayMaxWindows,
   DisplayDemandSchema,
   macWindowVideoParams,
-  type DisplaySource,
+  type DisplayProducerSource,
   ComputerViewHelperRequestSchema,
   type ComputerViewNativeRequest,
   type DesktopUseComputerViewInput,
@@ -398,7 +398,7 @@ export class ComputerUseBridgeServer {
     }
   >();
 
-  #ownsVideoSource(source: DisplaySource, owner: BridgeOwner): boolean {
+  #ownsVideoSource(source: DisplayProducerSource, owner: BridgeOwner): boolean {
     if (source.kind === "task-session")
       return source.appKey !== undefined && this.#ownership.owns(source.sessionId, owner);
     const entry = this.#views.get(source.viewId);

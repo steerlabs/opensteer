@@ -761,8 +761,7 @@ export class MediaLinkClient {
         stream: 0,
         body: {
           requestId: ch.requestId,
-          sessionId: ch.sessionId,
-          surfaceId: ch.surfaceId,
+          target: { kind: "browser", sessionId: ch.sessionId, surfaceId: ch.surfaceId },
           mode,
           maxLongSide: this.#maxLongSide,
           viewLongSide,

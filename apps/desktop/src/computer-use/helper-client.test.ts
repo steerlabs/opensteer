@@ -114,6 +114,7 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
       };
       harness.reply("display.resolve", () => ({
         target: { kind: "mac-window", bindingId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+        windowId: "win_00000000-0000-4000-8000-000000000042",
       }));
       await harness.client.request("display.resolve", { source, ownerInputVersion: 2 });
       expect(harness.received.at(-1)).toMatchObject({

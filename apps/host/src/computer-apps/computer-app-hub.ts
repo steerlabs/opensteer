@@ -7,7 +7,7 @@ import {
 } from "@opensteer/protocol";
 import {
   agentSessionGuardsCapability,
-  type DisplaySource,
+  type DisplayProducerSource,
   type MacWindowTarget,
 } from "@opensteer/protocol";
 import { randomUUID } from "node:crypto";
@@ -1760,6 +1760,12 @@ export class ComputerAppHub {
       );
       return;
     }
+    if (
+      message.type === "runner.integrations.media.stopped" ||
+      message.type === "runner.integrations.media.uplink.request"
+    ) {
+      return;
+    }
     const pending = entry.pending.get(message.requestId);
     // A result races the cancel a deadline or an abort already sent, so a
     // request this stream no longer holds is the answer to a call that is
@@ -2397,7 +2403,7 @@ export class ComputerAppHub {
 
   async resolveDisplay(
     runnerId: ComputerTargetId,
-    source: DisplaySource,
+    source: DisplayProducerSource,
     timeoutMs: number,
   ): Promise<MacWindowTarget> {
     const entry = this.#targetEntry(runnerId);

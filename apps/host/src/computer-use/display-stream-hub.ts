@@ -23,7 +23,7 @@ import {
   type MacWindowTarget,
   sameRunnerAuxiliaryFence,
   displaySourceKey,
-  type DisplaySource,
+  type DisplayProducerSource,
   type ComputerViewId,
   displayViewerCloseCodes,
   decodeDisplayMediaFrame,
@@ -150,7 +150,7 @@ interface Viewer {
     clipboard: Record<string, number>;
     contextUpdates: number;
   };
-  readonly source: DisplaySource;
+  readonly source: DisplayProducerSource;
   readonly actor: UserId;
   readonly socket: WebSocket;
   readonly outstanding: Map<number, { readonly bytes: number; readonly sentAt: number }>;
@@ -195,7 +195,7 @@ interface Stream {
   readonly pending: Map<number, PendingInput>;
   readonly editingVersion?: 1;
   readonly displayCut?: 1;
-  readonly authorities: Map<string, { source: DisplaySource; actor: UserId }>;
+  readonly authorities: Map<string, { source: DisplayProducerSource; actor: UserId }>;
   maxLongSide: number;
   profileAt: number | null;
   readonly key: string;
@@ -246,11 +246,11 @@ export interface DisplayStreamHubOptions {
   };
   readonly computerViews: Pick<ComputerViewService, "isDisplayLive" | "endDisplaySource"> & {
     authorizeDisplay(
-      source: Extract<DisplaySource, { kind: "owner-view" }>,
+      source: Extract<DisplayProducerSource, { kind: "owner-view" }>,
       actor: UserId,
     ): Promise<DeviceDisplayAuthorization | RunnerId>;
     authorizeInput?(
-      source: Extract<DisplaySource, { kind: "owner-view" }>,
+      source: Extract<DisplayProducerSource, { kind: "owner-view" }>,
       actor: UserId,
     ): Promise<DeviceDisplayAuthorization | RunnerId>;
   };
@@ -296,7 +296,10 @@ export class DisplayStreamHub {
     return false;
   }
 
-  async authorize(source: DisplaySource, actor: UserId): Promise<DeviceDisplayAuthorization> {
+  async authorize(
+    source: DisplayProducerSource,
+    actor: UserId,
+  ): Promise<DeviceDisplayAuthorization> {
     if (this.#closed) throw new OpensteerError({ code: "forbidden", message: "Host stopping" });
     const runnerId =
       source.kind === "task-session"
@@ -308,7 +311,7 @@ export class DisplayStreamHub {
   }
 
   async attachViewer(
-    source: DisplaySource,
+    source: DisplayProducerSource,
     actor: UserId,
     socket: WebSocket,
     options: {
@@ -1352,7 +1355,7 @@ export class DisplayStreamHub {
     );
   }
 
-  #inputSources(stream: Stream): DisplaySource[] {
+  #inputSources(stream: Stream): DisplayProducerSource[] {
     return [
       ...new Map(
         [...stream.viewers]
@@ -1401,7 +1404,7 @@ export class DisplayStreamHub {
     stream: Stream,
     message: DisplayInputResult | DisplayClipboard | DisplayEditing,
     geometry?: number,
-    source?: DisplaySource,
+    source?: DisplayProducerSource,
   ): void {
     if (stream.state.state !== "live" || (geometry !== undefined && geometry !== stream.generation))
       return;
@@ -1468,7 +1471,7 @@ export class DisplayStreamHub {
     if (!pending.result && !pending.copy) stream.pending.delete(message.sequence);
   }
 
-  #sameSource(source: DisplaySource, viewer: DisplaySource): boolean {
+  #sameSource(source: DisplayProducerSource, viewer: DisplayProducerSource): boolean {
     return source.kind === "task-session"
       ? viewer.kind === "task-session" && source.sessionId === viewer.sessionId
       : displaySourceKey(source) === displaySourceKey(viewer);
@@ -1773,7 +1776,7 @@ export class DisplayStreamHub {
         stream.refreshPendingAt = null;
     }
   }
-  #sourceLive(source: DisplaySource, actor: UserId, runnerId: ComputerTargetId): boolean {
+  #sourceLive(source: DisplayProducerSource, actor: UserId, runnerId: ComputerTargetId): boolean {
     return source.kind === "task-session"
       ? this.#options.computerUse.isDisplaySessionLive(source.sessionId, runnerId, source.appKey)
       : this.#options.computerViews.isDisplayLive(source, actor, runnerId);
@@ -1947,7 +1950,7 @@ export class DisplayStreamHub {
       ...(viewer.editing ? { editing: viewer.inputCounters } : {}),
     });
   }
-  #endSource(stream: Stream, source: DisplaySource, reason: DisplayStreamReason): void {
+  #endSource(stream: Stream, source: DisplayProducerSource, reason: DisplayStreamReason): void {
     if (this.#streams.get(stream.streamId) !== stream) return;
     let removed = stream.authorities.delete(displaySourceKey(source));
     for (const viewer of stream.viewers) {

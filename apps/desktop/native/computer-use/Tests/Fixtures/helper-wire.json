@@ -770,7 +770,8 @@
       "target" : {
         "bindingId" : "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         "kind" : "mac-window"
-      }
+      },
+      "windowId" : "win_00000000-0000-4000-8000-000000000042"
     },
     "display.start" : {
       "attachmentToken" : "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"

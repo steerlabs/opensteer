@@ -100,11 +100,17 @@ function subscribe(
     readonly viewLongSide?: number;
   },
 ): void {
+  const { sessionId, surfaceId, ...rest } = body;
   ws.send(
     encodeControlRecord({
       type: MediaRecordType.SUBSCRIBE,
       stream: 0,
-      body: { maxLongSide: 4096, viewLongSide: 2560, ...body },
+      body: {
+        maxLongSide: 4096,
+        viewLongSide: 2560,
+        ...rest,
+        target: { kind: "browser", sessionId, surfaceId },
+      },
     }),
   );
 }
@@ -857,10 +863,48 @@ describe("MediaHub + registerMediaRoutes", () => {
       encodeControlRecord({
         type: MediaRecordType.SUBSCRIBE,
         stream: 0,
-        body: { requestId: "old", sessionId: "bsn_1", surfaceId: "tab_old", mode: "control" },
+        body: {
+          requestId: "old",
+          target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_old" },
+          mode: "control",
+        },
       } as never),
     );
     expect((await v1.reader.waitClose()).code).toBe(mediaCloseCodes.protocolViolation);
+  });
+
+  it("answers a display SUBSCRIBE with a retryable CLOSE for its request, starting nothing", async () => {
+    const h = await createHarness();
+    const v1 = await h.viewer();
+    v1.ws.send(
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: {
+          requestId: "display-1",
+          target: { kind: "display", source: { kind: "tab", tabId: "tab_window" } },
+          mode: "watch",
+          maxLongSide: 1920,
+          viewLongSide: 640,
+        },
+      }),
+    );
+    expect(await v1.reader.nextRecord()).toEqual({
+      type: MediaRecordType.CLOSE,
+      stream: 0,
+      body: {
+        requestId: "display-1",
+        reason: "unsupported",
+        code: mediaCloseCodes.tryAgain,
+        tryAgain: true,
+      },
+    });
+    expect(h.hub.streamCount).toBe(0);
+    expect(h.starts).toEqual([]);
+
+    // The link stays usable for browser pictures.
+    const stream = await openCold(v1, "tab_after_display");
+    expect(stream).toBeGreaterThan(0);
   });
 
   it("P0-3 & P1-1: restarts producer with monotonic minGeneration on sleep->wake and uplink reconnect", async () => {

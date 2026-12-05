@@ -110,7 +110,7 @@ import {
 } from "@opensteer/core";
 import { apiVersionQueryParameter } from "@opensteer/deployment-authority";
 import {
-  DisplaySourceSchema,
+  DisplayProducerSourceSchema,
   HostToClientMessageSchema,
   browserUsageRunBatchSize,
   includeDeviceAccessRequests,
@@ -576,7 +576,7 @@ export class HttpHostClient {
     options?: { readonly editing?: 1 },
   ): WebSocketClient => {
     if (this.#disposed) throw new Error("The Host client is disposed.");
-    const ref = DisplaySourceSchema.parse(source);
+    const ref = DisplayProducerSourceSchema.parse(source);
     const path =
       ref.kind === "task-session"
         ? `/v1/computer-use/sessions/${encodeURIComponent(ref.sessionId)}/display`

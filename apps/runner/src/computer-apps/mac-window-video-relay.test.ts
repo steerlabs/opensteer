@@ -221,6 +221,7 @@ it.each([
                 bindingId,
                 ...(supported && !legacy ? { editingVersion: 1 } : {}),
               },
+              windowId: "win_00000000-0000-4000-8000-000000000042",
             });
           } else if (frame.method === "display.start") answer({ attachmentToken });
           else if (frame.method === "display.input") {

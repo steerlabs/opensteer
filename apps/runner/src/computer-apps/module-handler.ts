@@ -553,6 +553,12 @@ export class ComputerAppModuleHandler {
       case "host.integrations.computer-view":
         this.#registerComputerView(message);
         return;
+      case "host.integrations.media.start":
+      case "host.integrations.media.demand":
+      case "host.integrations.media.refresh":
+      case "host.integrations.media.stop":
+      case "host.integrations.media.uplink":
+        return;
       default:
         connection.display(message);
     }
