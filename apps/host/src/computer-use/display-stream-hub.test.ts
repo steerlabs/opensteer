@@ -434,24 +434,6 @@ async function fixture(
     },
     endCapture: () => setCapture(null),
     captureStreamId: () => liveCapture!.streamId,
-    /** What the helper says of the live capture, on the integrations control lane. */
-    macState: (
-      state: "live" | "protected" | "failed" | "stopped",
-      generation: number,
-      reason?: DisplayStreamReason,
-    ) =>
-      apps.handleMessage(peer, stream, {
-        ...fence,
-        type: "runner.integrations.display.state",
-        display: "main",
-        streamId: liveCapture!.streamId,
-        state,
-        generation,
-        width: 1_512,
-        height: 982,
-        rotation: 0,
-        ...(reason === undefined ? {} : { reason }),
-      }),
     macEvent: (message: DisplayInputResult) =>
       apps.handleMessage(peer, stream, {
         ...fence,
@@ -3226,14 +3208,14 @@ describe("Mac window control over authenticated display sockets", () => {
     ]);
   });
 
-  it("follows the helper's word that its capture is protected until a newer picture", async () => {
+  it("takes no input while its capture has no current picture, then goes live at the newer one", async () => {
     const f = await fixture(true, { mac: true });
     const viewer = await f.macViewer(true);
     f.capture(2);
     await until(() => lastState(viewer)?.state === "live");
-    await f.macState("protected", 2, "minimized");
-    await until(() => lastState(viewer)?.state === "protected");
-    expect(lastState(viewer)).toMatchObject({ reason: "minimized", generation: 2 });
+    // Protected (say, minimized): the capture keeps its stream but has no current picture.
+    f.capture(null);
+    await until(() => lastState(viewer)?.state === "starting");
     viewer.send({
       type: "display.input",
       geometry: 2,
@@ -3250,11 +3232,9 @@ describe("Mac window control over authenticated display sockets", () => {
     f.capture(3);
     await until(() => lastState(viewer)?.state === "live");
     expect(lastState(viewer)).toMatchObject({ generation: 3 });
-    // When the capture ends, viewers learn why if the helper said so, and keep their socket.
-    await f.macState("failed", 3, "window-closed");
+    // The capture ends: the media plane tells viewers why; control waits for the next one.
     f.endCapture();
-    await until(() => lastState(viewer)?.state === "failed");
-    expect(lastState(viewer)).toMatchObject({ reason: "window-closed" });
+    await until(() => lastState(viewer)?.state === "starting");
     expect(viewer.socket.readyState).toBe(WebSocket.OPEN);
   });
 
@@ -3306,12 +3286,13 @@ describe("Mac window control over authenticated display sockets", () => {
     });
     await viewer.roundTrip();
     expect(f.sent.filter((m) => m.type === "host.integrations.mac-owner.input")).toHaveLength(1);
-    await f.macState("protected", 1, "target-unavailable");
+    // The window hides: its capture has no current picture.
+    f.capture(null);
     await viewer.roundTrip();
     expect(
       viewer.json().filter((m) => m.type === "display.input.result" && m.sequence === 4),
     ).toEqual([]);
-    expect(lastState(viewer)).toMatchObject({ state: "protected" });
+    expect(lastState(viewer)).toMatchObject({ state: "starting" });
   });
 
   it("re-resolves after its source moves and ignores a legacy Take over", async () => {

@@ -32,8 +32,9 @@ export interface NativeCapture extends NativeCaptureTarget {
   /** Producer sources the capture currently serves (the helper admits owner input only for these). */
   readonly sources: readonly DisplayProducerSource[];
   /**
-   * The geometry generation of the newest picture the capture produced (media epoch and CONFIG
-   * geometryRevision), or null before its first picture.
+   * The geometry generation of the capture's current picture (media epoch and CONFIG
+   * geometryRevision, once its keyframe arrived), or null while it has none: before its first
+   * picture, while it is protected (until a newer CONFIG and keyframe), and after it failed.
    */
   readonly generation: number | null;
 }

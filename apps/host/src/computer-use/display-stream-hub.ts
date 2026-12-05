@@ -197,16 +197,10 @@ interface Stream extends LaneBase {
  */
 interface MacControl extends LaneBase {
   readonly target: MacWindowTarget;
-  /** The capture of this target last seen; what its helper says is about it. */
+  /** The capture of this target last seen: its events are about this lane. */
   capture: DisplayStreamId | null;
   /** The capture the holder's input went to: its release goes there too. */
   inputStreamId: DisplayStreamId | null;
-  /** The helper's latest word that `capture` is not live, until a newer picture replaces it. */
-  said: {
-    readonly state: DisplayViewerState["state"];
-    readonly generation: number;
-    readonly reason?: DisplayStreamReason;
-  } | null;
 }
 type Lane = Stream | MacControl;
 export interface DisplayStreamHubOptions {
@@ -568,7 +562,6 @@ export class DisplayStreamHub {
         target: resolved.target,
         capture: null,
         inputStreamId: null,
-        said: null,
         pendingPower: new Map(),
         authorities: new Map(),
         key: resolved.targetKey,
@@ -656,29 +649,15 @@ export class DisplayStreamHub {
 
   /**
    * Brings a Mac control lane to its target's capture as it is now: live at the generation of
-   * the capture's newest picture, or why not. Returns that capture.
+   * the capture's current picture, else starting (the media plane tells viewers why there is no
+   * picture). Returns that capture.
    */
   #follow(control: MacControl): NativeCapture | null {
     if (!this.#open(control)) return null;
     const capture = this.#options.nativeCaptures.capture(control.key);
-    if (capture && capture.streamId !== control.capture) {
-      control.capture = capture.streamId;
-      control.said = null;
-    }
-    // A protected or ended capture shows a picture again only at a newer generation.
-    if (control.said && capture?.generation != null && capture.generation > control.said.generation)
-      control.said = null;
-    const said = control.said;
-    const next: DisplayViewerState = said
-      ? {
-          type: "display.state",
-          state: said.state,
-          generation: said.generation,
-          width: 0,
-          height: 0,
-          ...(said.reason === undefined ? {} : { reason: said.reason }),
-        }
-      : capture?.generation != null
+    if (capture) control.capture = capture.streamId;
+    const next: DisplayViewerState =
+      capture?.generation != null
         ? {
             type: "display.state",
             state: "live",
@@ -1025,22 +1004,9 @@ export class DisplayStreamHub {
       this.#sourceChanged(control, event.source);
       return;
     }
-    if (event.type === "runner.integrations.display.source-ended") {
-      if (event.source.kind === "owner-view")
-        this.#options.computerViews.endDisplaySource(event.source, runnerId, event.reason);
+    // The native media provider owns the capture: it ends an owner view whose source ended.
+    if (event.type === "runner.integrations.display.source-ended")
       this.#endSource(control, event.source, event.reason);
-      return;
-    }
-    if (event.type !== "runner.integrations.display.state") return;
-    if (event.state === "live" || event.state === "starting" || event.state === "warming") {
-      if (control.said && event.generation > control.said.generation) control.said = null;
-    } else
-      control.said = {
-        state: event.state,
-        generation: event.generation,
-        ...(event.reason === undefined ? {} : { reason: event.reason }),
-      };
-    this.#follow(control);
   }
 
   /** A source whose window moved leaves this lane; its viewers reconnect and resolve again. */
