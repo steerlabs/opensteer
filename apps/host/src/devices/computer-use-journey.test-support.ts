@@ -1,14 +1,32 @@
-import { upsertSelfDeviceInTransaction } from "@opensteer/database";
-
+import {
+  upsertSelfDeviceInTransaction,
+  createDatabase,
+  IntegrationPlatformStore,
+  listIntegrationConnections,
+  OpensteerStore,
+  TabStore,
+} from "@opensteer/database";
 import { requireDeviceAccess } from "../administration/device-access.js";
-
-import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
+import {
+  DeviceIdSchema,
+  type DeviceId,
+  WindowIdSchema,
+  createId,
+  HarnessIdSchema,
+  type EnvironmentId,
+  type HarnessInstanceId,
+  type RunId,
+  type RunnerId,
+  type ThreadId,
+  type UserId,
+  type ComputerFolder,
+  type DeploymentId,
+} from "@opensteer/core";
 import {
   createDeviceServices,
   type DeviceServicesTestHarness,
   type DeviceServicesTestOptions,
 } from "../devices/device-services.test-support.js";
-
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import {
   testReadyHarnessCatalog,
@@ -23,28 +41,7 @@ type ComputerAppApprovalList = {
     readonly request: import("@opensteer/integration-core/computer-app-setup").ComputerAppSetupRequest;
   }[];
 };
-import { WindowIdSchema } from "@opensteer/core";
 import { DeviceDriverResolver } from "../computer-use/device-drivers.js";
-import {
-  createId,
-  HarnessIdSchema,
-  type EnvironmentId,
-  type HarnessInstanceId,
-  type RunId,
-  type RunnerId,
-  type ThreadId,
-  type UserId,
-  type ComputerFolder,
-  type DeploymentId,
-} from "@opensteer/core";
-import {
-  createDatabase,
-  IntegrationPlatformStore,
-  listIntegrationConnections,
-  OpensteerStore,
-  TabStore,
-} from "@opensteer/database";
-
 import { computerAppIntegrations } from "@opensteer/integration-catalog/devices";
 import { type ComputerAppIdentity } from "@opensteer/integration-core/computer-app";
 import { type IntegrationDefinition } from "@opensteer/integration-core/adapter";
@@ -67,7 +64,6 @@ import {
   agentSessionGuardsCapability,
 } from "@opensteer/protocol";
 import { releasedRunnerCapabilities } from "../computer-apps/released-runner.test-support.js";
-
 import { sql } from "kysely";
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
@@ -77,56 +73,14 @@ import path from "node:path";
 import { expect, vi } from "vitest";
 import { type IntegrationInventorySource } from "../agents/continuation-service.js";
 import type { RunCapabilityClaims } from "../agents/run-capability.js";
-
 import { ComputerAppHub, type ComputerAppControlPeer } from "../computer-apps/computer-app-hub.js";
 import { ComputerUseService } from "../computer-use/computer-use-service.js";
 import { NativeTabTargets } from "../computer-use/native-tab-targets.js";
 import { ComputerViewService } from "../computer-use/computer-view-service.js";
 import { TabService } from "../tabs/tab-service.js";
 import { authorizeTabActor, canReadTab, tabComputer } from "../tabs/tab-authority.js";
-
 import { notifyComputerPresence } from "../shell/machine-access-events.js";
-
-export interface McpCallExtra {
-  readonly authInfo?: {
-    readonly clientId: string;
-    readonly extra?: Record<string, unknown>;
-    readonly scopes: string[];
-    readonly token: string;
-  };
-  readonly requestId: string | number;
-  readonly sessionId?: string;
-  readonly signal: AbortSignal;
-}
-export type CallHandler = (
-  request: { params: { arguments?: unknown; name: string } },
-  extra: McpCallExtra,
-) => Promise<ToolResult>;
-export interface ToolResult {
-  readonly content: readonly (
-    | { readonly text: string; readonly type: "text" }
-    | { readonly data: string; readonly mimeType: string; readonly type: "image" }
-  )[];
-  readonly isError?: boolean;
-  readonly structuredContent?: unknown;
-}
-export interface McpMockState {
-  callHandler: CallHandler | undefined;
-  instructions: string | undefined;
-  listHandler: ((request: unknown, extra: McpCallExtra) => Promise<unknown>) | undefined;
-  registrations: number;
-}
-
-let mcp: McpMockState = {
-  callHandler: undefined,
-  instructions: undefined,
-  listHandler: undefined,
-  registrations: 0,
-};
-
-export function setComputerUseMcpMock(state: McpMockState): void {
-  mcp = state;
-}
+import { mcp, type McpCallExtra, type ToolResult } from "./computer-use-mcp.test-support.js";
 
 export const definition = computerAppIntegrations.find(({ id }) => id === "macos-app")!;
 export const phoneDefinition = computerAppIntegrations.find(({ id }) => id === "android-phone")!;

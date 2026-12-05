@@ -15,7 +15,12 @@ import { CommandTools } from "../apps/host/src/mcp/handlers/commands.js";
 import { eventWait } from "./event-wait.test-support.js";
 import { tabReadAuthority } from "../apps/host/src/tabs/tab-authority.js";
 import { AgentConnectionStore } from "../packages/database/src/agent-connection-store.js";
-import type { AgentGrant } from "../packages/core/src/index.js";
+import {
+  type AgentGrant,
+  OpensteerError,
+  TabSchema,
+  type ThreadId,
+} from "../packages/core/src/index.js";
 import {
   BrowserScriptConfinement,
   BrowserToolHandlers,
@@ -25,7 +30,6 @@ import {
   connection,
   serveMcp,
 } from "../apps/host/src/mcp/connection-caller.test-support.js";
-import { OpensteerError, TabSchema, type ThreadId } from "../packages/core/src/index.js";
 import type { AgentPlace } from "../apps/host/src/agent-sessions/agent-live-work.js";
 import { placeChanges } from "../apps/host/src/agent-sessions/agent-live-work.test-support.js";
 import { type TabRecord } from "../packages/database/src/index.js";

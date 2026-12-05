@@ -44,7 +44,7 @@ let database: Awaited<ReturnType<typeof createMachineAccessDatabase>> | undefine
  * Reachability, read-only settings, single-target isolation and wrong-shape refusals for what a
  * connection is shown: split from the 1,911-call not-lent sweep so these run in parallel.
  */
-integration("what a connection is shown: reachability and scope", () => {
+integration("what a connection is shown", () => {
   beforeAll(async () => {
     database = await createMachineAccessDatabase(baseDatabaseUrl ?? "");
   }, 120_000);

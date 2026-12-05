@@ -1,15 +1,13 @@
-import { DeviceIdSchema } from "@opensteer/core";
-import { personalTestExecution } from "../mcp/personal-execution.test-support.js";
-import { readToolRecords } from "../mcp/product-tools.test-support.js";
-import { ProductToolsTestClient } from "../mcp/product-tools.test-support.js";
-
 import {
+  DeviceIdSchema,
   createId,
   placeInputFailure,
   type ContentPart,
   type RunId,
   type ThreadId,
 } from "@opensteer/core";
+import { personalTestExecution } from "../mcp/personal-execution.test-support.js";
+import { readToolRecords, ProductToolsTestClient } from "../mcp/product-tools.test-support.js";
 import {
   createDatabase,
   IntegrationPlatformStore,
@@ -19,7 +17,6 @@ import {
 } from "@opensteer/database";
 import type { TranscriptOrderCursor } from "@opensteer/protocol/transcript";
 import { resolvedInputParts } from "@opensteer/harness";
-
 import {
   CommandService,
   KeyedAdmissionQueue,
@@ -34,7 +31,6 @@ import {
   type BrowserTabOpenBinding,
   type PendingAgentEvent,
 } from "@opensteer/protocol";
-
 import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { sql } from "kysely";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
@@ -43,9 +39,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { continuationMessage } from "../agents/continuation-service.js";
-
 import { ComputerUseService } from "../computer-use/computer-use-service.js";
-
 import { PlaceContextService } from "../computer-use/place-context-service.js";
 import { signHostDiscovery } from "../identity/host-keys.js";
 import {
@@ -56,7 +50,6 @@ import { createHostRuntime } from "../runtime/runtime.js";
 import { createHostServer } from "../server.js";
 import { hostServerTestDependencies } from "../server/host-server-test-harness.js";
 import { injectRpcRequest } from "../server/test-host-api-request.js";
-
 import {
   apps,
   createWorld,
@@ -68,88 +61,35 @@ import {
   observeMacWindow,
   phone,
   refusal,
-  setComputerUseMcpMock,
   startRun,
   text,
   toolRefusal,
   tree,
   windowIds,
-  type CallHandler,
-  type McpCallExtra,
-  type ToolResult,
 } from "./computer-use-journey.test-support.js";
+import { mcp, type ToolResult } from "./computer-use-mcp.test-support.js";
 
-const mcp = vi.hoisted(() => ({
-  callHandler: undefined as CallHandler | undefined,
-  instructions: undefined as string | undefined,
-  listHandler: undefined as
-    ((request: unknown, extra: McpCallExtra) => Promise<unknown>) | undefined,
-  registrations: 0,
-}));
-
-vi.mock("@modelcontextprotocol/sdk/server/mcp.js", () => ({
-  McpServer: class {
-    readonly callbacks = new Map<
-      string,
-      (args: unknown, extra: McpCallExtra) => Promise<unknown>
-    >();
-    readonly server = {
-      setRequestHandler: (
-        _schema: unknown,
-        handler: (request: unknown, extra: McpCallExtra) => Promise<unknown>,
-      ) => {
-        mcp.listHandler = handler;
-      },
-    };
-    constructor(_info: unknown, options?: { readonly instructions?: string }) {
-      mcp.instructions = options?.instructions;
-      mcp.callHandler = async (request, extra): Promise<ToolResult> => {
-        const callback = this.callbacks.get(request.params.name);
-        if (!callback)
-          return { isError: true, content: [{ type: "text", text: "Tool is unavailable" }] };
-        const result = await callback(request.params.arguments ?? {}, extra);
-        if (
-          ["computer_use"].includes(request.params.name) &&
-          result &&
-          typeof result === "object" &&
-          "structuredContent" in result &&
-          !("isError" in result && result.isError)
-        )
-          return result.structuredContent as ToolResult;
-        return result as ToolResult;
-      };
-    }
-    registerTool(
-      name: string,
-      _registration: unknown,
-      callback: (args: unknown, extra: McpCallExtra) => Promise<unknown>,
-    ) {
-      this.callbacks.set(name, callback);
-    }
-    async connect() {}
-    async close() {}
-  },
-}));
-
-vi.mock("@modelcontextprotocol/sdk/server/streamableHttp.js", () => ({
-  StreamableHTTPServerTransport: class {
-    readonly sessionId = randomUUID();
-    onclose?: () => void;
-    readonly #initialized: (id: string) => void;
-    constructor(options: { onsessioninitialized: (id: string) => void }) {
-      this.#initialized = options.onsessioninitialized;
-    }
-    async handleRequest() {
-      this.#initialized(this.sessionId);
-    }
-  },
-}));
-
-setComputerUseMcpMock(mcp);
+vi.mock(
+  "@modelcontextprotocol/sdk/server/mcp.js",
+  () => import("./computer-use-mcp.test-support.js"),
+);
+vi.mock(
+  "@modelcontextprotocol/sdk/server/streamableHttp.js",
+  () => import("./computer-use-mcp.test-support.js"),
+);
 
 const baseDatabaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
 // The integration launcher supplies a private PostgreSQL database.
 const integration = baseDatabaseUrl ? describe : describe.skip;
+
+/**
+ * The whole computer-use journey as a model walks it: the real gateway MCP
+ * handlers, the real platform and session services, real Postgres stores, and
+ * fake Macs and phones answering on real fenced `integrations` streams.
+ * Assertions cover the model's answers, the dispatched frames and durable
+ * execution authority. The phone's journey and a connected agent's are in
+ * computer-use-phone-journey and computer-use-connected-agent-journey.
+ */
 
 integration.sequential("Computer use, end to end as a model sees it", () => {
   let isolated: Awaited<ReturnType<typeof createMachineAccessDatabase>>;

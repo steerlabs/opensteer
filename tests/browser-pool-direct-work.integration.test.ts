@@ -16,9 +16,14 @@ import { commands } from "../apps/host/src/mcp/connection-caller.test-support.js
 import { OpensteerError, TabSchema, type RequestId } from "../packages/core/src/index.js";
 
 import { type TabRecord } from "../packages/database/src/index.js";
-import { listBrowserPoolDocumentLosses } from "./browser-pool-journey.test-support.js";
+import {
+  listBrowserPoolDocumentLosses,
+  before,
+  holdResume,
+  journey,
+  until,
+} from "./browser-pool-journey.test-support.js";
 import { TabSleeper } from "../packages/browser-runtime-core/src/browser/tab-sleeper.js";
-import { before, holdResume, journey, until } from "./browser-pool-journey.test-support.js";
 
 import {
   directWork,

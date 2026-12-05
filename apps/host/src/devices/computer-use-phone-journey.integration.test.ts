@@ -1,25 +1,17 @@
 import { withTimeout } from "@opensteer/shared/withTimeout";
-
-import { DeviceIdSchema } from "@opensteer/core";
-
-import { createId, HarnessIdSchema, type ContentPart } from "@opensteer/core";
+import { DeviceIdSchema, createId, HarnessIdSchema, type ContentPart } from "@opensteer/core";
 import { createDatabase, OpensteerStore } from "@opensteer/database";
-
 import { ComputerUseSessionIdSchema, readComputerUseResultHeadline } from "@opensteer/protocol";
-
 import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { continuationMessage } from "../agents/continuation-service.js";
-
 import { ComputerUseService } from "../computer-use/computer-use-service.js";
-
 import { PlaceContextService } from "../computer-use/place-context-service.js";
 import { createMachineAccessDatabase } from "../runtime/private-machine-host.test-support.js";
 import { projectMachines } from "../runtime/machines.js";
-
 import {
   apps,
   createWorld,
@@ -31,81 +23,19 @@ import {
   phoneTree,
   refusal,
   selfStops,
-  setComputerUseMcpMock,
   text,
   toolRefusal,
-  type CallHandler,
-  type McpCallExtra,
-  type ToolResult,
 } from "./computer-use-journey.test-support.js";
+import { mcp } from "./computer-use-mcp.test-support.js";
 
-const mcp = vi.hoisted(() => ({
-  callHandler: undefined as CallHandler | undefined,
-  instructions: undefined as string | undefined,
-  listHandler: undefined as
-    ((request: unknown, extra: McpCallExtra) => Promise<unknown>) | undefined,
-  registrations: 0,
-}));
-
-vi.mock("@modelcontextprotocol/sdk/server/mcp.js", () => ({
-  McpServer: class {
-    readonly callbacks = new Map<
-      string,
-      (args: unknown, extra: McpCallExtra) => Promise<unknown>
-    >();
-    readonly server = {
-      setRequestHandler: (
-        _schema: unknown,
-        handler: (request: unknown, extra: McpCallExtra) => Promise<unknown>,
-      ) => {
-        mcp.listHandler = handler;
-      },
-    };
-    constructor(_info: unknown, options?: { readonly instructions?: string }) {
-      mcp.instructions = options?.instructions;
-      mcp.callHandler = async (request, extra): Promise<ToolResult> => {
-        const callback = this.callbacks.get(request.params.name);
-        if (!callback)
-          return { isError: true, content: [{ type: "text", text: "Tool is unavailable" }] };
-        const result = await callback(request.params.arguments ?? {}, extra);
-        if (
-          ["computer_use"].includes(request.params.name) &&
-          result &&
-          typeof result === "object" &&
-          "structuredContent" in result &&
-          !("isError" in result && result.isError)
-        )
-          return result.structuredContent as ToolResult;
-        return result as ToolResult;
-      };
-    }
-    registerTool(
-      name: string,
-      _registration: unknown,
-      callback: (args: unknown, extra: McpCallExtra) => Promise<unknown>,
-    ) {
-      this.callbacks.set(name, callback);
-    }
-    async connect() {}
-    async close() {}
-  },
-}));
-
-vi.mock("@modelcontextprotocol/sdk/server/streamableHttp.js", () => ({
-  StreamableHTTPServerTransport: class {
-    readonly sessionId = randomUUID();
-    onclose?: () => void;
-    readonly #initialized: (id: string) => void;
-    constructor(options: { onsessioninitialized: (id: string) => void }) {
-      this.#initialized = options.onsessioninitialized;
-    }
-    async handleRequest() {
-      this.#initialized(this.sessionId);
-    }
-  },
-}));
-
-setComputerUseMcpMock(mcp);
+vi.mock(
+  "@modelcontextprotocol/sdk/server/mcp.js",
+  () => import("./computer-use-mcp.test-support.js"),
+);
+vi.mock(
+  "@modelcontextprotocol/sdk/server/streamableHttp.js",
+  () => import("./computer-use-mcp.test-support.js"),
+);
 
 const baseDatabaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
 // The integration launcher supplies a private PostgreSQL database.

@@ -5,6 +5,7 @@ import {
   integrationConnectionGrantTarget,
   reachesTarget,
   TriggerStore,
+  createDatabase,
 } from "@opensteer/database";
 import { installPersonalMutationHooks } from "@opensteer/database/personal-mutation";
 import { computer_use as computerUseTool } from "@opensteer/agent-tools/tools";
@@ -14,6 +15,12 @@ import {
   ToolFailureSchema,
   type RequestId,
   type ThreadAccessMode,
+  DeviceIdSchema,
+  ThreadIdSchema,
+  type DeviceId,
+  createId,
+  type RunnerId,
+  type ThreadId,
 } from "@opensteer/core";
 import {
   AgentSessionService,
@@ -25,110 +32,32 @@ import type { ConnectionCaller } from "../mcp/agent-caller.js";
 import { DeviceToolHandlers } from "../mcp/handlers/devices.js";
 import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { agentSessionComputerKey, endSessionComputerWork } from "./device-service.js";
-import { DeviceIdSchema, ThreadIdSchema, type DeviceId } from "@opensteer/core";
 import { type DeviceServicesTestOptions } from "../devices/device-services.test-support.js";
-
-import { createId, type RunnerId, type ThreadId } from "@opensteer/core";
-import { createDatabase } from "@opensteer/database";
-
 import { IntegrationConnectionIdSchema } from "@opensteer/integration-core/ids";
 import { CommandService, KeyedAdmissionQueue } from "@opensteer/orchestration";
 import { machineAccessPolicyDefault } from "@opensteer/protocol";
-
 import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { sql } from "kysely";
 import pg from "pg";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-
 import { ComputerUseService } from "../computer-use/computer-use-service.js";
-
 import { signHostDiscovery } from "../identity/host-keys.js";
 import { createMachineAccessDatabase } from "../runtime/private-machine-host.test-support.js";
-
 import { createHostServer } from "../server.js";
 import { hostServerTestDependencies } from "../server/host-server-test-harness.js";
 import { injectRpcRequest } from "../server/test-host-api-request.js";
+import { apps, createWorld, mac, phone } from "./computer-use-journey.test-support.js";
+import { mcp } from "./computer-use-mcp.test-support.js";
 
-import {
-  apps,
-  createWorld,
-  mac,
-  phone,
-  setComputerUseMcpMock,
-  type CallHandler,
-  type McpCallExtra,
-  type ToolResult,
-} from "./computer-use-journey.test-support.js";
-
-const mcp = vi.hoisted(() => ({
-  callHandler: undefined as CallHandler | undefined,
-  instructions: undefined as string | undefined,
-  listHandler: undefined as
-    ((request: unknown, extra: McpCallExtra) => Promise<unknown>) | undefined,
-  registrations: 0,
-}));
-
-vi.mock("@modelcontextprotocol/sdk/server/mcp.js", () => ({
-  McpServer: class {
-    readonly callbacks = new Map<
-      string,
-      (args: unknown, extra: McpCallExtra) => Promise<unknown>
-    >();
-    readonly server = {
-      setRequestHandler: (
-        _schema: unknown,
-        handler: (request: unknown, extra: McpCallExtra) => Promise<unknown>,
-      ) => {
-        mcp.listHandler = handler;
-      },
-    };
-    constructor(_info: unknown, options?: { readonly instructions?: string }) {
-      mcp.instructions = options?.instructions;
-      mcp.callHandler = async (request, extra): Promise<ToolResult> => {
-        const callback = this.callbacks.get(request.params.name);
-        if (!callback)
-          return { isError: true, content: [{ type: "text", text: "Tool is unavailable" }] };
-        const result = await callback(request.params.arguments ?? {}, extra);
-        if (
-          ["computer_use"].includes(request.params.name) &&
-          result &&
-          typeof result === "object" &&
-          "structuredContent" in result &&
-          !("isError" in result && result.isError)
-        )
-          return result.structuredContent as ToolResult;
-        return result as ToolResult;
-      };
-    }
-    registerTool(
-      name: string,
-      _registration: unknown,
-      callback: (args: unknown, extra: McpCallExtra) => Promise<unknown>,
-    ) {
-      this.callbacks.set(name, callback);
-    }
-    async connect() {}
-    async close() {}
-  },
-}));
-
-vi.mock("@modelcontextprotocol/sdk/server/streamableHttp.js", () => ({
-  StreamableHTTPServerTransport: class {
-    readonly sessionId = randomUUID();
-    onclose?: () => void;
-    readonly #initialized: (id: string) => void;
-    constructor(options: { onsessioninitialized: (id: string) => void }) {
-      this.#initialized = options.onsessioninitialized;
-    }
-    async handleRequest() {
-      this.#initialized(this.sessionId);
-    }
-  },
-}));
-
-setComputerUseMcpMock(mcp);
+vi.mock(
+  "@modelcontextprotocol/sdk/server/mcp.js",
+  () => import("./computer-use-mcp.test-support.js"),
+);
+vi.mock(
+  "@modelcontextprotocol/sdk/server/streamableHttp.js",
+  () => import("./computer-use-mcp.test-support.js"),
+);
 
 const baseDatabaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
 // The integration launcher supplies a private PostgreSQL database.
