@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AppIdSchema, createId, type AgentGrant } from "@opensteer/core";
+import { AppIdSchema, createId, type AgentGrant, type AppBundleManifest } from "@opensteer/core";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { sql, type Kysely } from "kysely";
@@ -7,6 +7,7 @@ import { beforeEach, expect, it } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { AppStore } from "./app-store.js";
 import { createDatabase } from "./connection.js";
+import { getSelfDeviceId } from "./device-inventory-store.js";
 import { migrateToLatest, migrationProvider, pluginRegistryMigrationName } from "./migrations.js";
 import { PluginRegistryStore } from "./plugin-registry-store.js";
 import { PluginStore } from "./plugin-store.js";
@@ -123,7 +124,7 @@ async function legacyPackage(name: string) {
         id: currentVersionId,
         pluginId: id,
         digest: sha,
-        packageFormat: "format2",
+        packageFormat: "opensteer.plugin-package/2",
         manifest: jsonValue(manifest),
         createdAt: publishedAt,
       },
@@ -226,7 +227,9 @@ it("preserves app, engine and runner estates and their backend identities across
     folder: { computerId: home.runnerId, path: "/tmp/private-publisher/server" },
     command: "node serve.mjs",
   };
-  const assets = { "index.html": { sha256: sha, sizeBytes: 20, mimeType: "text/html" } };
+  const assets = {
+    "index.html": { sha256: sha, sizeBytes: 20, contentType: "text/html" },
+  } satisfies AppBundleManifest;
 
   await legacyApp(html, 3, 1);
   await legacyApp(bundle, 1);
@@ -263,11 +266,13 @@ it("preserves app, engine and runner estates and their backend identities across
       (${hostedLinkId}, ${server}, 'link', '{"kind":"user-session"}', ${archivedAt}, null, ${hostedLink})`.execute(
     database,
   );
+  const deviceId = await getSelfDeviceId(database, home.runnerId);
+  expect(deviceId).not.toBeNull();
   const openTab = createId("tab");
   const closedTab = createId("tab");
   await sql`insert into personal_tabs (id, owner_id, kind, computer_id, title, app_id, opened_by, generation, closed_at)
-    values (${openTab}, ${home.userId}, 'app', ${home.runnerId}, 'HTML', ${html}, '{"kind":"person"}', 1, null),
-      (${closedTab}, ${home.userId}, 'app', ${home.runnerId}, 'Hosted', ${server}, '{"kind":"person"}', 4, ${publishedAt})`.execute(
+    values (${openTab}, ${home.userId}, 'app', ${deviceId}, 'HTML', ${html}, '"person"', 1, null),
+      (${closedTab}, ${home.userId}, 'app', ${deviceId}, 'Hosted', ${server}, '"person"', 4, ${publishedAt})`.execute(
     database,
   );
   await sql`insert into transcript_items (id, thread_id, run_id, kind, position, visible, is_turn_start, created_at, app_id, view)
@@ -472,7 +477,7 @@ it("preserves app, engine and runner estates and their backend identities across
     {
       version: 2,
       packageDigest: sha,
-      packageFormat: "format2",
+      packageFormat: "opensteer.plugin-package/2",
       packageManifest: multi.manifest,
       server: {
         kind: "stdio",
@@ -605,6 +610,12 @@ it("preserves app, engine and runner estates and their backend identities across
 
   // A discovery publishes its tool rows and generation in the same legacy transaction.
   await database.transaction().execute(async (tx) => {
+    await tx
+      .selectFrom("integrationServers")
+      .select("id")
+      .where("id", "=", approved.id)
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
     await tx
       .updateTable("integrationTools")
       .set({ description: "Updated notes" })

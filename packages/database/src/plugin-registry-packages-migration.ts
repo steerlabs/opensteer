@@ -285,6 +285,7 @@ declare
 begin
   for tool_key in
     select id from plugin_server_tools where plugin_id = canonical_id
+    -- FOR UPDATE: Deletes tools that disappeared from the legacy server's catalogue.
     order by id for update
   loop
     if exists (select 1 from integration_tools where id = tool_key and server_id = server_key
