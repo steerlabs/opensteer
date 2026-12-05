@@ -94,8 +94,12 @@ and restarts its streams.
   one, and the Host sends the producer one coalesced keyframe request. The viewer's first frame is
   that keyframe. There is no replay buffer and no resume cursor.
 - **Pacing.** Each viewer has credit by acknowledgement and a link estimate that sets the encode
-  rate. A viewer that runs out of credit skips to the next keyframe; one that stays stuck is
-  closed and reconnects.
+  rate. Frames go out while the oldest unacknowledged one is within the round trip plus 250 ms
+  and their bytes fit what the measured link carries. Keyframe bytes that the link delivers
+  within that budget are not charged to the frames after them. A keyframe may also overdraw the
+  credit once, and a JPEG stream stays bounded by bytes. So a large keyframe on a link with room
+  never forces the skip that would ask for another. A viewer that runs out of credit skips to
+  the next keyframe; one that stays stuck is closed and reconnects.
 - **Picture deadline.** If a stream owes its viewers a picture for 3.5 s, the Host sends every
   viewer STATE `failed` with reason `no-picture`; the next keyframe returns them to `live`. The
   producer's `TabStream` owns retries. Only a picture owed for 15 s ends the stream (a retryable

@@ -860,7 +860,9 @@ describe("MediaHub + registerMediaRoutes", () => {
     expect((await slow.reader.nextRecord()).type).toBe(MediaRecordType.OPEN);
     expect((await slow.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
 
-    h.ingest(frame(stream, 1, 1, { key: true }));
+    // Six 20 kB frames fill a viewer's 128 KiB of unmeasured credit; a seventh does not fit.
+    const bytes = 20_000;
+    h.ingest(frame(stream, 1, 1, { key: true, bytes }));
     expect((await fast.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
     expect((await slow.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
     const fastSeen: number[] = [];
@@ -872,7 +874,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     // The slow viewer acknowledges nothing; the fast one acknowledges every frame.
     for (let sequence = 2; sequence <= 12; sequence += 1) {
       h.advance(16);
-      h.ingest(frame(stream, 1, sequence));
+      h.ingest(frame(stream, 1, sequence, { bytes }));
       fastSeen.push(sequenceOf(await fast.reader.nextRecord())!);
       fast.ws.send(encodeAckRecord(stream, 1, sequence));
     }
@@ -886,8 +888,8 @@ describe("MediaHub + registerMediaRoutes", () => {
     const keyReqsBefore = h.producerOutbound.length;
     slow.ws.send(encodeAckRecord(stream, 1, 6));
     await vi.waitFor(() => expect(h.sent(MediaRecordType.KEYREQ, keyReqsBefore)).toHaveLength(1));
-    h.ingest(frame(stream, 1, 13));
-    h.ingest(frame(stream, 1, 14, { key: true }));
+    h.ingest(frame(stream, 1, 13, { bytes }));
+    h.ingest(frame(stream, 1, 14, { key: true, bytes }));
     expect(sequenceOf(await fast.reader.nextRecord())).toBe(13);
     expect(sequenceOf(await fast.reader.nextRecord())).toBe(14);
     expect(sequenceOf(await slow.reader.nextRecord())).toBe(14);
@@ -896,7 +898,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     fast.ws.send(encodeAckRecord(stream, 1, 14));
     for (let sequence = 15; sequence <= 22; sequence += 1) {
       h.advance(16);
-      h.ingest(frame(stream, 1, sequence));
+      h.ingest(frame(stream, 1, sequence, { bytes }));
       expect(sequenceOf(await fast.reader.nextRecord())).toBe(sequence);
       fast.ws.send(encodeAckRecord(stream, 1, sequence));
     }
@@ -916,6 +918,29 @@ describe("MediaHub + registerMediaRoutes", () => {
     );
     expect(fast.ws.readyState).toBe(WebSocket.OPEN);
     expect(h.hub.streamCount).toBe(1);
+  });
+
+  it("keeps a viewer's frames flowing across a round trip, never skipping to a keyframe", async () => {
+    const h = await createHarness();
+    const viewer = await h.viewer();
+    const stream = await openCold(viewer, "tab_round_trip");
+
+    // A keyframe and seven deltas at 60 fps, all before the first ACK.
+    h.ingest(frame(stream, 1, 1, { key: true }));
+    expect((await viewer.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
+    const seen = [sequenceOf(await viewer.reader.nextRecord())];
+    for (let sequence = 2; sequence <= 8; sequence += 1) {
+      h.advance(16);
+      h.ingest(frame(stream, 1, sequence));
+      seen.push(sequenceOf(await viewer.reader.nextRecord()));
+    }
+    expect(seen).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+
+    // A viewer that had skipped would now wait for a keyframe; this one takes the next delta.
+    viewer.ws.send(encodeAckRecord(stream, 1, 8));
+    h.advance(16);
+    h.ingest(frame(stream, 1, 9));
+    expect(sequenceOf(await viewer.reader.nextRecord())).toBe(9);
   });
 
   it("turns JPEG keyframes into tab stills at most once a second, always ending on the newest", async () => {
