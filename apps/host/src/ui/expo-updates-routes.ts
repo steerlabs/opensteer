@@ -4,6 +4,7 @@ import type { HostAuthenticator } from "../identity/auth.js";
 import { unversionedRoute } from "../server/unversioned-route.js";
 import {
   answerExpoUpdatesRequest,
+  applicableManifest,
   issueMobileUiUpdatesKey,
   mobileUiUpdatesCredentialPath,
   mobileUiUpdatesFilesPath,
@@ -11,6 +12,7 @@ import {
   mobileUiUpdatesPath,
   prepareMobileUiBuild,
   readExpoUpdatesRequest,
+  readMobileUiPhone,
   readMobileUiUpdatesKey,
   refuseExpoUpdatesRequest,
   type ActiveMobileUiBuild,
@@ -35,9 +37,15 @@ export interface MobileUiUpdateRoutesOptions {
  * Home no longer accepts is never served (`compatible`), so no epoch has to be negotiated.
  *
  * - `GET /v1/ui/mobile/expo/credential`, with the owner session: the headers the app hands
- *   expo-updates. Stable for that session, so a downloaded build stays launchable.
- * - `GET /v1/ui/mobile/expo`, with that key: the Expo Updates answer.
+ *   expo-updates (stable for that session, so a downloaded build stays launchable) and the build
+ *   this phone should run, from the `expo-platform` and `expo-runtime-version` it states.
+ * - `GET /v1/ui/mobile/expo`, with that key: the Expo Updates answer. A key that no longer names
+ *   the owner's live session is told the standard interface: the update server is where a phone
+ *   signed out, removed or disconnected elsewhere learns it, natively, at its next launch.
  * - `GET /v1/ui/mobile/expo/files/:buildId/*`, with that key: the active build's files.
+ *
+ * Each phone the owner signs in on reports its runtime version on the first two, which is how
+ * the Home knows what a build has to be made for.
  */
 export function registerMobileUiUpdateRoutes(
   app: FastifyInstance,
@@ -56,20 +64,38 @@ export function registerMobileUiUpdateRoutes(
     return held;
   };
 
-  const owner = async (headers: Parameters<HostAuthenticator["authenticateSession"]>[0]) => {
+  /** The owner a key names while its session lives; null when it names nobody any more. */
+  const keyOwner = async (
+    headers: Parameters<HostAuthenticator["authenticateSession"]>[0],
+  ): Promise<UserId | null> => {
     const key = readMobileUiUpdatesKey(
       options.signingKey,
       firstHeader(headers[mobileUiUpdatesKeyHeader]),
     );
-    if (!key) throw unauthorized();
-    if (!(await options.sessions.isSessionCurrent(key.sessionId, key.userId))) throw unauthorized();
-    await options.requireOwner(key.userId);
+    if (!key || !(await options.sessions.isSessionCurrent(key.sessionId, key.userId))) return null;
+    try {
+      await options.requireOwner(key.userId);
+    } catch (error) {
+      if (error instanceof OpensteerError && error.code === "forbidden") return null;
+      throw error;
+    }
     return key.userId;
+  };
+  const owner = async (headers: Parameters<HostAuthenticator["authenticateSession"]>[0]) => {
+    const userId = await keyOwner(headers);
+    if (userId === null) throw unauthorized();
+    return userId;
   };
 
   app.get(mobileUiUpdatesCredentialPath, { config: unversionedRoute }, async (request, reply) => {
     const session = await options.authenticator.authenticateSession(request.headers);
     await options.requireOwner(session.user.id);
+    const phone = readMobileUiPhone(request.headers);
+    if ("status" in phone)
+      throw new OpensteerError({ code: "bad_request", message: phone.message });
+    options.builds.sawRuntime(phone.platform, phone.runtimeVersion);
+    const active = await options.builds.active(session.user.id);
+    const manifest = applicableManifest(phone, active ? await prepare(active) : null);
     void reply.header("cache-control", "no-store");
     return {
       requestHeaders: {
@@ -78,14 +104,20 @@ export function registerMobileUiUpdateRoutes(
           userId: session.user.id,
         }),
       },
+      // The build this phone should run; null is the standard interface, which needs no updater.
+      buildId: manifest ? active!.buildId : null,
     };
   });
 
   app.get(mobileUiUpdatesPath, { config: unversionedRoute }, async (request, reply) => {
-    const userId = await owner(request.headers);
     const parsed = readExpoUpdatesRequest(request.headers);
     if ("status" in parsed)
       return send(reply, refuseExpoUpdatesRequest(parsed.status, parsed.message));
+    const userId = await keyOwner(request.headers);
+    // The same answer as a Home with no build: it tells a stranger nothing, and it takes away
+    // only what the key no longer grants.
+    if (userId === null) return send(reply, answerExpoUpdatesRequest(parsed, null));
+    options.builds.sawRuntime(parsed.platform, parsed.runtimeVersion);
     const active = await options.builds.active(userId);
     return send(reply, answerExpoUpdatesRequest(parsed, active ? await prepare(active) : null));
   });
@@ -98,7 +130,7 @@ export function registerMobileUiUpdateRoutes(
       const active = await options.builds.active(userId);
       const file =
         active?.buildId === request.params.buildId
-          ? active.files.find(({ path }) => path === request.params["*"])
+          ? active.files.get(request.params["*"])
           : undefined;
       if (!file) throw new OpensteerError({ code: "not_found", message: "File not found" });
       return reply

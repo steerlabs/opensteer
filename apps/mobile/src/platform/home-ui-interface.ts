@@ -1,8 +1,10 @@
 import { mutationIdempotencyKey, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
 
-/** The Home's active mobile build, as Settings shows it; null is the standard interface. */
+/** The Home's active mobile build; null is the standard interface. */
 export interface MobileInterfaceBuild {
   readonly buildId: string;
+  /** False when the Home no longer serves it (made for an older Home): phones run standard. */
+  readonly compatible: boolean;
   readonly createdAt: string;
   readonly author: string | null;
   /** The runtime version the build was made for on each platform it names. */
@@ -37,10 +39,10 @@ export function homeMobileInterfaceSource(client: HostClient): MobileInterfaceSo
   return {
     async read() {
       const active = unwrapRpcResult(await client.rpc["ui.get"]({})).platforms.mobile.active;
-      // An incompatible build is never served: the phone runs the standard interface.
-      if (!active?.compatible) return null;
+      if (!active) return null;
       return {
         buildId: active.buildId,
+        compatible: active.compatible,
         createdAt: active.createdAt,
         author: active.author.label ?? null,
         runtimeVersions: active.runtimeVersions ?? {},

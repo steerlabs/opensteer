@@ -1909,6 +1909,14 @@ export class MobileClient {
     this.#attachedDeploymentId = id;
   }
 
+  /**
+   * The Home confirmed the standard interface for this phone: open it now, and leave nothing
+   * that would launch the custom build again.
+   */
+  async useStandardInterface(): Promise<void> {
+    await this.#homeUi?.useStandard();
+  }
+
   async #signOutNow(id: DeploymentId, options = { revoke: true, removed: false }): Promise<void> {
     const connection = this.#requireConnection(id);
     try {

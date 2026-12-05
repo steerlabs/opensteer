@@ -1,3 +1,4 @@
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import { describe, expect, it } from "vitest";
 import {
   createHomeUiUpdates,
@@ -8,21 +9,25 @@ import {
 type Override = { updateUrl: string; requestHeaders: Record<string, string> } | null;
 type Check = Awaited<ReturnType<ExpoUpdatesPort["checkForUpdateAsync"]>>;
 
+const buildId = "uib_5b0d8a46-2f1e-4c3a-9d7b-0e6f4a2c1b39";
+const updateId = "5B0D8A46-2F1E-4C3A-9D7B-0E6F4A2C1B39";
+
 /** expo-updates as the app sees it, recording what it was told. */
 function fakeUpdates(
   options: {
     running?: "embedded" | "downloaded" | "emergency";
+    override?: Override;
     check?: (override: Override) => Promise<Check>;
   } = {},
 ) {
   const calls: string[] = [];
-  let override: Override = null;
+  let override: Override = options.override ?? null;
   const running = options.running ?? "embedded";
   const updates: ExpoUpdatesPort = {
     isEnabled: true,
     isEmbeddedLaunch: running === "embedded",
     isEmergencyLaunch: running === "emergency",
-    updateId: running === "downloaded" ? "5B0D8A46-2F1E-4C3A-9D7B-0E6F4A2C1B39" : null,
+    updateId: running === "downloaded" ? updateId : null,
     runtimeVersion: "runtime",
     setUpdateURLAndRequestHeadersOverride: (next) => {
       override = next;
@@ -38,36 +43,58 @@ function fakeUpdates(
       calls.push("fetch");
       return { isNew: true };
     },
+    reloadAsync: async () => {
+      calls.push("reload");
+    },
   };
   return { updates, calls, override: () => override };
 }
 
 /** One attached Home: its credential route, reached through the attachment's transport. */
-function home(origin: string, answer: () => Promise<Response> = async () => keyResponse(origin)) {
+function home(
+  origin: string,
+  answer: () => Promise<Response> = async () => keyResponse(origin, buildId),
+) {
   const client = {};
-  const requests: string[] = [];
+  const requests: { url: string; headers: Record<string, string> }[] = [];
   registerHomeUiHost(client, {
     origin,
-    fetch: async (input) => {
-      requests.push(String(input));
+    fetch: async (input, init) => {
+      requests.push({ url: String(input), headers: { ...(init?.headers as object) } });
       return answer();
     },
   });
   return { client, requests };
 }
 
-function keyResponse(origin: string): Response {
-  return Response.json({ requestHeaders: { "opensteer-ui-updates": `key-for-${origin}` } });
+function keyResponse(origin: string, build: string | null): Response {
+  return Response.json({
+    requestHeaders: { "opensteer-ui-updates": `key-for-${origin}` },
+    buildId: build,
+  });
 }
 
+const ios = (updates: ExpoUpdatesPort, report?: (error: unknown) => void) =>
+  createHomeUiUpdates({ updates, platform: "ios", ...(report ? { report } : {}) });
+
 describe("following the attached Home's mobile UI", () => {
-  it("points expo-updates at the Home with its update key, checks and downloads for next launch", async () => {
+  it("points expo-updates at a Home that serves this phone a build, checks and downloads for next launch", async () => {
     const fake = fakeUpdates();
-    const homeUi = createHomeUiUpdates({ updates: fake.updates });
+    const homeUi = ios(fake.updates);
     const a = home("https://home.example");
     homeUi.follow("dep_a", a.client);
     await homeUi.idle();
-    expect(a.requests).toEqual(["https://home.example/v1/ui/mobile/expo/credential"]);
+    // The phone says which binary it runs: the Home answers for it, and learns it.
+    expect(a.requests).toEqual([
+      {
+        url: "https://home.example/v1/ui/mobile/expo/credential",
+        headers: {
+          accept: "application/json",
+          "expo-platform": "ios",
+          "expo-runtime-version": "runtime",
+        },
+      },
+    ]);
     expect(fake.override()).toEqual({
       updateUrl: "https://home.example/v1/ui/mobile/expo",
       requestHeaders: { "opensteer-ui-updates": "key-for-https://home.example" },
@@ -80,9 +107,29 @@ describe("following the attached Home's mobile UI", () => {
     ]);
   });
 
+  it("never points expo-updates at a Home that serves this phone the standard interface", async () => {
+    const fake = fakeUpdates();
+    const homeUi = ios(fake.updates);
+    homeUi.follow(
+      "dep_a",
+      home("https://a.example", async () => keyResponse("https://a.example", null)).client,
+    );
+    await homeUi.idle();
+    expect(fake.calls).toEqual(["override:none"]);
+  });
+
+  it("asks nothing more when the phone already runs the build the Home names", async () => {
+    const fake = fakeUpdates({ running: "downloaded" });
+    const homeUi = ios(fake.updates);
+    homeUi.follow("dep_a", home("https://a.example").client);
+    await homeUi.idle();
+    // The same override the running build was fetched under, so it stays launchable.
+    expect(fake.calls).toEqual(["override:https://a.example/v1/ui/mobile/expo"]);
+  });
+
   it("follows the Home the phone switched to, and only that one", async () => {
     const fake = fakeUpdates();
-    const homeUi = createHomeUiUpdates({ updates: fake.updates });
+    const homeUi = ios(fake.updates);
     const a = home("https://a.example");
     const b = home("https://b.example");
     homeUi.follow("dep_a", a.client);
@@ -95,7 +142,7 @@ describe("following the attached Home's mobile UI", () => {
 
   it("keeps what is running when the Home cannot be reached or the check fails", async () => {
     const unreachable = fakeUpdates();
-    const homeUi = createHomeUiUpdates({ updates: unreachable.updates, report: () => undefined });
+    const homeUi = ios(unreachable.updates, () => undefined);
     homeUi.follow(
       "dep_a",
       home("https://a.example", async () => {
@@ -106,24 +153,21 @@ describe("following the attached Home's mobile UI", () => {
     expect(unreachable.calls).toEqual([]);
 
     const failing = fakeUpdates({
-      running: "downloaded",
       check: async () => {
         throw new Error("The update server did not answer.");
       },
     });
     const reports: unknown[] = [];
-    const again = createHomeUiUpdates({ updates: failing.updates, report: (e) => reports.push(e) });
+    const again = ios(failing.updates, (e) => reports.push(e));
     again.follow("dep_a", home("https://a.example").client);
     await again.idle();
     expect(failing.calls).toEqual(["override:https://a.example/v1/ui/mobile/expo", "check"]);
-    // The override it set is the one the running build was fetched under: it still launches.
     expect(failing.override()?.updateUrl).toBe("https://a.example/v1/ui/mobile/expo");
     expect(reports).toHaveLength(1);
   });
 
-  it("returns to the standard interface when the Home rolls the phone back", async () => {
+  it("returns to the standard interface when the Home rolled back in between", async () => {
     const fake = fakeUpdates({
-      running: "downloaded",
       // With an override, expo-updates has no embedded update to roll back to and says so.
       check: async () => ({
         isAvailable: false,
@@ -131,7 +175,7 @@ describe("following the attached Home's mobile UI", () => {
         reason: "rollbackNoEmbeddedConfiguration",
       }),
     });
-    const homeUi = createHomeUiUpdates({ updates: fake.updates });
+    const homeUi = ios(fake.updates);
     homeUi.follow("dep_a", home("https://a.example").client);
     await homeUi.idle();
     expect(fake.calls).toEqual([
@@ -141,37 +185,9 @@ describe("following the attached Home's mobile UI", () => {
     ]);
   });
 
-  it("keeps a running build the Home says is current, and clears the way to stock otherwise", async () => {
-    const current = fakeUpdates({
-      running: "downloaded",
-      check: async () => ({
-        isAvailable: false,
-        isRollBackToEmbedded: false,
-        reason: "noUpdateAvailableOnServer",
-      }),
-    });
-    const keeping = createHomeUiUpdates({ updates: current.updates });
-    keeping.follow("dep_a", home("https://a.example").client);
-    await keeping.idle();
-    expect(current.override()).not.toBeNull();
-
-    const stock = fakeUpdates({
-      running: "embedded",
-      check: async () => ({
-        isAvailable: false,
-        isRollBackToEmbedded: false,
-        reason: "noUpdateAvailableOnServer",
-      }),
-    });
-    const clearing = createHomeUiUpdates({ updates: stock.updates });
-    clearing.follow("dep_a", home("https://a.example").client);
-    await clearing.idle();
-    expect(stock.override()).toBeNull();
-  });
-
   it("serves the standard interface when the Home refuses this phone an update key", async () => {
     const fake = fakeUpdates({ running: "downloaded" });
-    const homeUi = createHomeUiUpdates({ updates: fake.updates });
+    const homeUi = ios(fake.updates);
     homeUi.follow(
       "dep_a",
       home("https://a.example", async () => Response.json({ error: {} }, { status: 403 })).client,
@@ -182,7 +198,7 @@ describe("following the attached Home's mobile UI", () => {
 
   it("forgets the Home the phone signed out of or removed, and no other", async () => {
     const fake = fakeUpdates();
-    const homeUi = createHomeUiUpdates({ updates: fake.updates });
+    const homeUi = ios(fake.updates);
     homeUi.follow("dep_a", home("https://a.example").client);
     await homeUi.idle();
     homeUi.forget("dep_b");
@@ -195,13 +211,69 @@ describe("following the attached Home's mobile UI", () => {
 
   it("does nothing for a mock Home or a build without updates", async () => {
     const fake = fakeUpdates();
-    const mock = createHomeUiUpdates({ updates: fake.updates });
+    const mock = ios(fake.updates);
     mock.follow("dep_mock", {});
     const disabled = fakeUpdates();
-    const off = createHomeUiUpdates({ updates: { ...disabled.updates, isEnabled: false } });
+    const off = ios({ ...disabled.updates, isEnabled: false });
     off.follow("dep_a", home("https://a.example").client);
     await Promise.all([mock.idle(), off.idle()]);
     expect(fake.calls).toEqual([]);
     expect(disabled.calls).toEqual([]);
+  });
+});
+
+describe("the way back to the standard interface", () => {
+  it("clears the Home's URL as soon as expo-updates fell back to the embedded bundle", () => {
+    // The Home told expo-updates "standard" at an earlier launch (or the build crashed), so
+    // nothing under its URL was launchable and this, the embedded JavaScript, is running.
+    const fallback = fakeUpdates({
+      running: "emergency",
+      override: { updateUrl: "https://a.example/v1/ui/mobile/expo", requestHeaders: {} },
+    });
+    ios(fallback.updates);
+    expect(fallback.calls).toEqual(["override:none"]);
+
+    const normal = fakeUpdates({ running: "downloaded" });
+    ios(normal.updates);
+    expect(normal.calls).toEqual([]);
+  });
+
+  it("opens the standard interface now when the person chose it here", async () => {
+    const fake = fakeUpdates({ running: "downloaded" });
+    const homeUi = ios(fake.updates);
+    homeUi.follow("dep_a", home("https://a.example").client);
+    await homeUi.idle();
+    await homeUi.useStandard();
+    expect(fake.calls).toEqual([
+      "override:https://a.example/v1/ui/mobile/expo",
+      "override:none",
+      "reload",
+    ]);
+
+    // Already on the standard interface: nothing to reload into.
+    const embedded = fakeUpdates();
+    await ios(embedded.updates).useStandard();
+    expect(embedded.calls).toEqual(["override:none"]);
+  });
+
+  it("lets no follow still in flight point expo-updates back at the build", async () => {
+    const fake = fakeUpdates({ running: "downloaded" });
+    const homeUi = ios(fake.updates);
+    let answer!: (response: Response) => void;
+    let asked!: () => void;
+    const credentialAsked = new Promise<void>((resolve) => (asked = resolve));
+    const a = home("https://a.example", () => {
+      asked();
+      return new Promise<Response>((resolve) => (answer = resolve));
+    });
+    homeUi.follow("dep_a", a.client);
+    await withTimeout(credentialAsked, 1000, {
+      timeoutError: () => new Error("The phone never asked the Home for its update key."),
+    });
+    await homeUi.useStandard();
+    answer(keyResponse("https://a.example", buildId));
+    await homeUi.idle();
+    expect(fake.calls).toEqual(["override:none", "reload"]);
+    expect(fake.override()).toBeNull();
   });
 });

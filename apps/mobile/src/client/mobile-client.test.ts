@@ -1908,7 +1908,12 @@ describe("MobileClient attachment reconciliation", () => {
 
   it("follows the mobile UI of each Home it attaches, and forgets one signed out of or removed", async () => {
     const port = testPort({ held: true });
-    const homeUi = { follow: vi.fn(), forget: vi.fn(), idle: async () => undefined };
+    const homeUi = {
+      follow: vi.fn(),
+      forget: vi.fn(),
+      useStandard: vi.fn(async () => undefined),
+      idle: async () => undefined,
+    };
     const { client } = open(port.factory, undefined, { homeUi });
     await client.catalog.upsert(
       asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),

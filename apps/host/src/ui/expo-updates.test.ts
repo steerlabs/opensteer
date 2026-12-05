@@ -65,20 +65,30 @@ function storedBuild(
     ios: iosRuntime,
     android: androidRuntime,
   },
-): { build: ActiveMobileUiBuild; source: MobileUiBuildSource; bytes: Map<string, Buffer> } {
+): {
+  build: ActiveMobileUiBuild;
+  source: MobileUiBuildSource;
+  bytes: Map<string, Buffer>;
+  seen: string[];
+} {
   const bytes = new Map<string, Buffer>();
-  const files: MobileUiBuildFile[] = [...folder].map(([path, body]) => {
-    const sha256 = createHash("sha256").update(body).digest("hex");
-    bytes.set(sha256, body);
-    return { path, sha256, contentType: "application/octet-stream" };
-  });
+  const files = new Map<string, MobileUiBuildFile>(
+    [...folder].map(([path, body]) => {
+      const sha256 = createHash("sha256").update(body).digest("hex");
+      bytes.set(sha256, body);
+      return [path, { path, sha256, contentType: "application/octet-stream" }];
+    }),
+  );
   const build = { buildId, createdAt: "2026-12-01T10:00:00.000Z", runtimeVersions, files };
+  const seen: string[] = [];
   return {
     build,
     bytes,
+    seen,
     source: {
       active: async () => build,
       open: (file) => Readable.from([bytes.get(file.sha256) as Buffer]),
+      sawRuntime: (platform, runtimeVersion) => seen.push(`${platform} ${runtimeVersion}`),
     },
   };
 }
@@ -259,7 +269,8 @@ describe("the Expo Updates answer for the active mobile build", () => {
       () => new Date("2026-12-05T08:00:00.000Z"),
     );
     expectProtocolHeaders(response.headers);
-    expect(response.headers["expo-manifest-filters"]).toBeUndefined();
+    // No build passes this filter: the phone launches none of the builds it holds again.
+    expect(response.headers["expo-manifest-filters"]).toBe('opensteer-ui-build="standard"');
     expect(onlyPart(response, "directive")).toEqual({
       type: "rollBackToEmbedded",
       parameters: { commitTime: "2026-12-05T08:00:00.000Z" },
@@ -269,9 +280,9 @@ describe("the Expo Updates answer for the active mobile build", () => {
   it("has nothing for a phone already on the embedded UI when stock is active", () => {
     const request = readExpoUpdatesRequest(clientHeaders());
     if ("status" in request) throw new Error("refused");
-    expect(onlyPart(answerExpoUpdatesRequest(request, null), "directive")).toEqual({
-      type: "noUpdateAvailable",
-    });
+    const response = answerExpoUpdatesRequest(request, null);
+    expect(onlyPart(response, "directive")).toEqual({ type: "noUpdateAvailable" });
+    expect(response.headers["expo-manifest-filters"]).toBe('opensteer-ui-build="standard"');
   });
 
   it("serves stock to a binary the active build was not made for", async () => {
@@ -286,9 +297,9 @@ describe("the Expo Updates answer for the active mobile build", () => {
     ]) {
       const request = readExpoUpdatesRequest(headers);
       if ("status" in request) throw new Error("refused");
-      expect(onlyPart(answerExpoUpdatesRequest(request, prepared), "directive")["type"]).toBe(
-        "rollBackToEmbedded",
-      );
+      const response = answerExpoUpdatesRequest(request, prepared);
+      expect(onlyPart(response, "directive")["type"]).toBe("rollBackToEmbedded");
+      expect(response.headers["expo-manifest-filters"]).toBe('opensteer-ui-build="standard"');
     }
   });
 
@@ -379,25 +390,67 @@ describe("the mobile UI update routes", () => {
     return app;
   }
 
-  async function updateHeaders(app: FastifyInstance): Promise<Record<string, string>> {
-    const credential = await app.inject({
+  /** The phone's credential request: its session, and its platform and runtime version. */
+  async function credential(
+    app: FastifyInstance,
+    phone: Record<string, string> = { "expo-platform": "ios", "expo-runtime-version": iosRuntime },
+  ): Promise<{ requestHeaders: Record<string, string>; buildId: string | null }> {
+    const response = await app.inject({
       method: "GET",
       url: "/v1/ui/mobile/expo/credential",
-      headers: { authorization: "PersonalRemote owner-session" },
+      headers: { authorization: "PersonalRemote owner-session", ...phone },
     });
-    expect(credential.statusCode).toBe(200);
-    expect(credential.headers["cache-control"]).toBe("no-store");
-    const body = credential.json<{ requestHeaders: Record<string, string> }>();
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    const body = response.json<{
+      requestHeaders: Record<string, string>;
+      buildId: string | null;
+    }>();
     expect(Object.keys(body.requestHeaders)).toEqual([mobileUiUpdatesKeyHeader]);
-    return body.requestHeaders;
+    return body;
   }
+  const updateHeaders = async (app: FastifyInstance) => (await credential(app)).requestHeaders;
 
   it("issues update headers only to the owner session, and the same ones each time", async () => {
     const app = await serve({ source: storedBuild().source });
     expect(
       (await app.inject({ method: "GET", url: "/v1/ui/mobile/expo/credential" })).statusCode,
     ).toBe(401);
+    // A phone that does not say which binary it runs is not answered.
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/v1/ui/mobile/expo/credential",
+          headers: { authorization: "PersonalRemote owner-session" },
+        })
+      ).statusCode,
+    ).toBe(400);
     expect(await updateHeaders(app)).toEqual(await updateHeaders(app));
+  });
+
+  it("tells the phone which build it should run, and learns the runtime it runs", async () => {
+    const { source, seen } = storedBuild(exportFolder(), { ios: iosRuntime });
+    const app = await serve({ source });
+    expect((await credential(app)).buildId).toBe(buildId);
+    expect(
+      (await credential(app, { "expo-platform": "ios", "expo-runtime-version": "another" }))
+        .buildId,
+    ).toBeNull();
+    expect(
+      (
+        await credential(app, {
+          "expo-platform": "android",
+          "expo-runtime-version": androidRuntime,
+        })
+      ).buildId,
+    ).toBeNull();
+    expect(seen).toEqual([`ios ${iosRuntime}`, "ios another", `android ${androidRuntime}`]);
+
+    const stock = await serve({
+      source: { active: async () => null, open: () => Readable.from([]), sawRuntime: () => {} },
+    });
+    expect((await credential(stock)).buildId).toBeNull();
   });
 
   it("answers expo-updates with the key and serves the active build's files", async () => {
@@ -440,30 +493,53 @@ describe("the mobile UI update routes", () => {
     ).toBe(404);
   });
 
-  it("refuses a request without the key, with a forged one or once the session ended", async () => {
+  it("tells a phone whose key names no live owner session the standard interface, and serves it nothing", async () => {
     let live = true;
-    const app = await serve({ source: storedBuild().source, live: () => live });
+    const { source, seen } = storedBuild();
+    const app = await serve({ source, live: () => live });
     const key = await updateHeaders(app);
+    seen.length = 0;
     const forged = { [mobileUiUpdatesKeyHeader]: `${key[mobileUiUpdatesKeyHeader]}x` };
-    for (const headers of [clientHeaders(), { ...clientHeaders(), ...forged }])
+    const running = clientHeaders({ "expo-current-update-id": updateId });
+    const standard = async (headers: Record<string, string>) => {
+      const response = await app.inject({ method: "GET", url: "/v1/ui/mobile/expo", headers });
+      expect(response.statusCode).toBe(200);
+      // Exactly what a Home with no build answers: nothing about this Home's builds.
+      expect(response.headers["expo-manifest-filters"]).toBe('opensteer-ui-build="standard"');
       expect(
-        (await app.inject({ method: "GET", url: "/v1/ui/mobile/expo", headers })).statusCode,
-      ).toBe(401);
+        onlyPart({ headers: response.headers, body: response.rawPayload }, "directive")["type"],
+      ).toBe("rollBackToEmbedded");
+    };
+    await standard(running);
+    await standard({ ...running, ...forged });
     live = false;
-    expect(
-      (
-        await app.inject({
-          method: "GET",
-          url: "/v1/ui/mobile/expo",
-          headers: { ...clientHeaders(), ...key },
-        })
-      ).statusCode,
-    ).toBe(401);
+    await standard({ ...running, ...key });
+    // Signed out, removed or disconnected: its runtime is no longer the owner's phone's.
+    expect(seen).toEqual([]);
+    const file = await app.inject({
+      method: "GET",
+      url: `/v1/ui/mobile/expo/files/${buildId}/metadata.json`,
+      headers: key,
+    });
+    expect(file.statusCode).toBe(401);
+  });
+
+  it("learns the runtime of every owner's phone that checks in", async () => {
+    const { source, seen } = storedBuild();
+    const app = await serve({ source });
+    const key = await updateHeaders(app);
+    seen.length = 0;
+    await app.inject({
+      method: "GET",
+      url: "/v1/ui/mobile/expo",
+      headers: { ...clientHeaders({ "expo-platform": "android" }), ...key },
+    });
+    expect(seen).toEqual([`android ${iosRuntime}`]);
   });
 
   it("tells every phone to run the stock UI when no build is active", async () => {
     const app = await serve({
-      source: { active: async () => null, open: () => Readable.from([]) },
+      source: { active: async () => null, open: () => Readable.from([]), sawRuntime: () => {} },
     });
     const response = await app.inject({
       method: "GET",

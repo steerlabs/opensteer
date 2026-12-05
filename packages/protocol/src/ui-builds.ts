@@ -39,9 +39,26 @@ export const UiBuildSchema = z.object({
 });
 export type UiBuild = z.infer<typeof UiBuildSchema>;
 
+const UiPhoneRuntimeSchema = z.object({
+  runtimeVersion: z.string().min(1).max(128),
+  seenAt: z.iso.datetime(),
+});
+
+/**
+ * The runtime version the owner's phones last reported running, per platform: what a mobile
+ * build must be made for to reach them.
+ */
+export const UiPhoneRuntimeVersionsSchema = z.object({
+  ios: UiPhoneRuntimeSchema.optional(),
+  android: UiPhoneRuntimeSchema.optional(),
+});
+export type UiPhoneRuntimeVersions = z.infer<typeof UiPhoneRuntimeVersionsSchema>;
+
 export const UiPlatformStateSchema = z.object({
   active: UiBuildSchema.nullable(),
   builds: z.array(UiBuildSchema).max(11),
+  /** Mobile only, once a phone has checked in. */
+  phoneRuntimeVersions: UiPhoneRuntimeVersionsSchema.optional(),
 });
 export type UiPlatformState = z.infer<typeof UiPlatformStateSchema>;
 

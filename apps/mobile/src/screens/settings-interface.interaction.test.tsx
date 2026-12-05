@@ -10,6 +10,8 @@ import type { SettingsFormProps } from "./settings-form.types.js";
  * How the escape hatch could fail the person:
  * - a custom interface is active and Settings does not say so, or offers no way back;
  * - "Use standard interface" does not reach the Home's command, or claims success it did not get;
+ * - the phone keeps the custom interface after the Home confirmed the standard one, or opens the
+ *   standard one on a change the Home never confirmed;
  * - Settings says a build is running that this phone cannot run, or will run when it never will.
  */
 
@@ -40,6 +42,7 @@ afterEach(() => {
 
 const build: Build = {
   buildId: "uib_5b0d8a46-2f1e-4c3a-9d7b-0e6f4a2c1b39",
+  compatible: true,
   createdAt: "2026-12-01T10:00:00.000Z",
   author: "Codex",
   runtimeVersions: { ios: "runtime-a", android: "runtime-android" },
@@ -61,11 +64,22 @@ function hostClient(): HostClient {
   } as unknown as HostClient;
 }
 
-function homeWith(active: Build | null, options: { refuse?: boolean } = {}) {
+function homeWith(
+  active: Build | null,
+  options: {
+    refuse?: boolean;
+    unconfirmed?: "applied" | "not applied";
+    /** What the Home holds once the unconfirmed command was sent. */
+    heldAfter?: Build;
+  } = {},
+) {
   let current = active;
   const useStandard = vi.fn(async () => {
     if (options.refuse) throw new Error("The Home refused the change.");
+    if (options.heldAfter) current = options.heldAfter;
+    if (options.unconfirmed === "not applied") throw new Error("The connection dropped.");
     current = null;
+    if (options.unconfirmed === "applied") throw new Error("The connection dropped.");
   });
   const source: Source = { read: async () => current, useStandard };
   const client = hostClient();
@@ -73,11 +87,15 @@ function homeWith(active: Build | null, options: { refuse?: boolean } = {}) {
   return { client, useStandard };
 }
 
+/** This phone opening the standard interface: `MobileClient.useStandardInterface`. */
+const openStandard = vi.fn(async () => undefined);
+afterEach(() => openStandard.mockClear());
+
 function Settings(props: {
   readonly client: HostClient | null;
   readonly running: Parameters<typeof useInterfaceSetting>[1];
 }): ReactNode {
-  const setting = useInterfaceSetting(props.client, props.running);
+  const setting = useInterfaceSetting(props.client, props.running, openStandard);
   const form: SettingsFormProps = {
     deployment: {
       action: { disabled: false, kind: "switch-deployment", label: "Switch" },
@@ -135,6 +153,8 @@ describe("Settings → Interface", () => {
     await act(async () => button("Use standard interface")?.click());
     await act(async () => undefined);
     expect(home.useStandard).toHaveBeenCalledOnce();
+    // Confirmed by the Home: this phone opens it now, not at some later launch.
+    expect(openStandard).toHaveBeenCalledOnce();
     expect(text()).toContain("Standard");
     expect(text()).toContain("The standard interface opens the next time you open Opensteer.");
     expect(button("Use standard interface")).toBeNull();
@@ -168,10 +188,42 @@ describe("Settings → Interface", () => {
     await act(async () => button("Use standard interface")?.click());
     await act(async () => undefined);
     expect(home.useStandard).toHaveBeenCalledOnce();
+    expect(openStandard).not.toHaveBeenCalled();
     expect(text()).toContain("Custom");
     expect(text()).not.toContain("The standard interface opens");
     // An error that says nothing about the outcome is not a refusal: unknown stays unknown.
     expect(text()).toContain("Couldn't confirm the standard interface was chosen.");
+  });
+
+  it("checks an unconfirmed change against what the Home holds, a build it no longer serves too", async () => {
+    // The command never took, and meanwhile the Home stopped serving the build (it was made for
+    // an older Home). It is still the Home's choice: not switched.
+    const held = homeWith(build, {
+      unconfirmed: "not applied",
+      heldAfter: { ...build, compatible: false },
+    });
+    await render(held.client, runningBuild);
+    await act(async () => button("Use standard interface")?.click());
+    await act(async () => undefined);
+    expect(button("Check")).not.toBeNull();
+    await act(async () => button("Check")?.click());
+    await act(async () => undefined);
+    expect(openStandard).not.toHaveBeenCalled();
+    expect(text()).not.toContain("the standard interface was chosen.");
+    for (const root of roots.splice(0)) act(() => root.unmount());
+    document.body.replaceChildren();
+
+    // The command took though its answer was lost: the check confirms it, and the phone opens it.
+    const applied = homeWith(build, { unconfirmed: "applied" });
+    await render(applied.client, runningBuild);
+    await act(async () => button("Use standard interface")?.click());
+    await act(async () => undefined);
+    expect(openStandard).not.toHaveBeenCalled();
+    expect(button("Check")).not.toBeNull();
+    await act(async () => button("Check")?.click());
+    await act(async () => undefined);
+    expect(openStandard).toHaveBeenCalledOnce();
+    expect(text()).toContain("Standard");
   });
 
   it("shows no Interface section for a Home that serves no mobile interface", async () => {
