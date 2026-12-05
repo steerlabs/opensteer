@@ -110,7 +110,7 @@ export const opensteer_task_delegate = defineAgentTool({
   targetFields: ["taskId"],
   title: "Delegate work",
   description:
-    "Start a delegated task, or continue a finished one with taskId (active work takes opensteer_task_send). Its starting context is only message and places, so never include secrets. delegationId is for status, wait or cancel. mode async returns once admitted; wait waits up to timeoutMs. A delegated check reports nothing unless asked for a brief result even when nothing changed.",
+    "Start a delegated task, or continue a finished one with taskId. Its starting context is only message and places, so never include secrets. Keep delegationId for status, wait or cancel. Mode async returns once admitted; mode wait waits up to timeoutMs. When delegating a check, ask for a brief result, including when nothing changed. Change a task's active work with opensteer_task_send instead. Mention returned items by their `link`, verbatim.",
   input: z
     .strictObject({
       mode: z.enum(["async", "wait"]).default("async"),

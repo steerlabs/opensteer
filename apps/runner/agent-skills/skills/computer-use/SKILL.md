@@ -5,18 +5,19 @@ description: Operate desktop app windows and phone screens (Android Agent Phones
 
 # Opensteer Computer Use
 
-`computer_use` runs JavaScript against approved Mac app windows and phone screens (Android Agent Phones and Mac-driven iPhones). Acquired targets join the tab list (`handle.tabId`). State lasts for this Run attempt; later Runs bind again and observe first.
+`computer_use` runs JavaScript against approved desktop app windows and phone screens: Android Agent Phones and iPhones driven by one of the person's Macs. Each window or phone you acquire is a tab in the person's tab list, and its handle reports `tabId`. Variables and handles last for this Run attempt; a later Run, including a resumed task, binds again and observes before acting.
 
 ```js
-const win = await tab("tab_…");
+const win = await tab("tab_…"); // a window or phone tab from tab_list or tab_open
 await win.observe();
 await win.click(12);
-await win.observe();
+await win.observe(); // check the result
 ```
 
-- Bind via `tab(tabId)`, `app()`/`apps()`, or `phone()`/`phones()`. Windows keep identity (`windowId` from `app.windows()`), never matched by title; closing a tab keeps the window/session running.
-- Observe before acting and after any `outcome-unknown` error.
-- Prefer plugins/APIs/browsers when available (e.g. Apple Messages and iPhone Calendar/Contacts/Reminders via `plugin_search`). Use `computer_use` for app UIs, mobile-only apps, and messages from a phone's own number. `computer_use` is Run-only; programs and plugins can delegate a task to use it.
-- Operate interfaces through `computer_use`, not by reading an app's private data files or using AppleScript, `screencapture`, SSH or synthetic events. Use the computer or phone included/named by the person; an iPhone's driving Mac is never a route to the iPhone.
+- `tab(tabId)` binds that exact window or phone. `apps()`/`app()` and `phones()`/`phone()` discover and bind others; `app.windows()` lists windows by opaque `windowId`.
+- A window keeps its identity and is never matched by title. If the person closes its tab, the window and your session keep running; if the window itself closed, pick another.
+- Look, act, look. After an outcome-unknown action, observe before repeating it.
+- Prefer a plugin tool, API or browser when it fits: Apple Messages conversations, photos and files come from its plugin tools, and an iPhone's calendar, contacts and reminders come from the Opensteer iPhone app's data tools. Use `plugin_search` to find them. Use `computer_use` for app interfaces, mobile-only apps and messages from a phone's own number. `computer_use` is Run-only; programs and plugins can delegate a task to use it.
+- Operate interfaces through `computer_use`, not by reading an app's private data files or using AppleScript, `screencapture`, SSH or synthetic events. Use the computer or phone the person's message includes or names; an iPhone's driving Mac is never a way to reach it.
 
 Read [API](references/api.md) before writing `computer_use` code, [access](references/access.md) when discovering a device or resolving approval, busy or blocked access, [phones](references/phones.md) before operating, unlocking or diagnosing any phone, and [app sign-in](references/sign-in.md) when filling a saved login in a genuine app.

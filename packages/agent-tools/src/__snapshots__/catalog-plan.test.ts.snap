@@ -876,12 +876,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List the computers and phones you can see: online state, whether each can run tasks, live memory, running tasks, power and access switches. A phone with screen control has phoneDisplay (availability, navigation buttons, actions, setup); an iPhone names its driving Mac only if you can see that Mac. Listing grants no access.",
+    "description": "List the computers and phones you can see, including whether each is online, whether it can run tasks, its live memory, running tasks and power, and which access switches are on. A phone with screen control has phoneDisplay, with availability, navigation buttons, actions and setup. An iPhone names its connected Mac only if you can see that Mac. Listing a computer does not grant access.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "cursor": {
+          "description": "nextCursor from the previous page.",
           "maxLength": 2048,
           "minLength": 1,
           "type": "string",
@@ -898,13 +899,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Run JavaScript to operate approved Mac windows and phone screens (Android Agent Phones and Mac-driven iPhones); read opensteer:computer-use for the API. Variables and handles last for this Run attempt; each call has a 100-second deadline. tab(tabId) binds that exact window or phone; apps() and phones() list targets with access or blocked {code,message,next}, and app(query) and phone(query) bind one or throw that blocked error. Await calls and print() results. Observe before using coordinates or element indices, and after an outcome-unknown action. readOnly: true observes without approval.",
+    "description": "Run JavaScript to operate approved Mac windows and phone screens (Android Agent Phones and Mac-driven iPhones); variables and handles last for this Run attempt. tab(tabId), using an ID from tab_list or tab_open, binds that exact window or phone. apps() and phones() list visible targets with either access (read/read-write) or blocked {code,message,next}; app(query) and phone(query) match name, id or computerId and throw that blocked error when access is missing. Bound handles report tabId. Observe before using screenshot coordinates or element indices. Await calls and print() results; execution has a 100 second deadline. Read opensteer:computer-use for the window and phone API. After an outcome-unknown action, observe before repeating it. Connected agents: name one app or phone screen shared with you by computerId and app (omit app for a phone screen); the script reaches only that one, and tab() is not available. Use at most 20,000 characters. Set readOnly: true to observe without approval.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "app": {
-          "description": "Connected agents only: a Mac app's name or bundleId; omit for a phone screen.",
+          "description": "Connected agents only: the Mac app's name or bundleId; omit for a phone screen.",
           "maxLength": 240,
           "minLength": 1,
           "type": "string",
@@ -925,7 +926,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
-          "description": "Connected agents only.",
+          "description": "Connected agents only: the Mac or phone from computer_apps.",
         },
         "operationId": {
           "description": "Connected agents only.",
@@ -939,6 +940,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "readOnly": {
+          "description": "Connected agents only: allow observation, with no input or other changes.",
           "type": "boolean",
         },
         "reason": {
@@ -967,7 +969,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List Macs set up for computer use and phone screens (Android Agent Phones and Mac-driven iPhones), each with access (read/read-write) or blocked {code,message,next}. With computerId, list that device's installed apps; phone apps include the opaque appId that launch takes. Listing grants no access.",
+    "description": "List Macs set up for computer use and phone screens (Android Agent Phones and Mac-driven iPhones). Each visible app or phone has access (read/read-write) or blocked {code,message,next}. A computer can carry its own blocker. Pass a computerId to list that Mac's or phone's installed apps, filtered by query; phone apps include the opaque appId that launch takes. Listing grants no access; ask with app_access_request.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -983,9 +985,10 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
-          "description": "Lists that computer's installed apps; omit to list Macs and phone screens.",
+          "description": "computerId from this listing or computer_list; omit to list Macs and phone screens.",
         },
         "cursor": {
+          "description": "nextCursor from the previous page.",
           "pattern": "^\\d{1,5}$",
           "type": "string",
         },
@@ -997,6 +1000,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         },
         "query": {
           "default": "",
+          "description": "Filters a computer's installed apps.",
           "maxLength": 240,
           "type": "string",
         },
@@ -1011,7 +1015,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Ask the person to turn on a computer's browser, apps or files switch when a refusal or computer_list shows it off, or macOS Full Disk Access when authorized SSH work needs protected files. An offline computer cannot be fixed this way, and Not now holds for the rest of this task. Access granted later resumes in a new Run; app, profile and system permissions still apply.",
+    "description": "Ask the person to turn on access to one of their computers: browser, apps or files when a refusal or computer_list shows that switch off, or macOS Full Disk Access when authorized SSH work needs protected files and the other-computers note says it is off. Never ask for an offline computer, and never ask again after Not now in this task. Access granted later resumes in a new Run; app, profile and system permissions still apply.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1036,6 +1040,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
+          "description": "Computer or phone from the refusal or computer_list.",
         },
         "operationKey": {
           "description": "Retry key; usually omit.",
@@ -1044,6 +1049,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "reason": {
+          "description": "Why this task needs that access.",
           "maxLength": 500,
           "minLength": 1,
           "type": "string",
@@ -1064,7 +1070,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Ask the person for a device data app (dataApp), a local server (server), a Mac app for computer_use (app, plus computerId unless it is on this task's computer) or a whole phone screen (computerId only; a Mac-driven iPhone needs its own approval). Only a running task can ask for computer_use access; a Trigger occurrence can ask for the others and gets pending without a continuation. read observes; read-write also acts. Pending grants nothing, and a pending or declined ask is not repeated.",
+    "description": "Ask the person for access. For a device data app on a Mac or iPhone pass dataApp and its computerId, when known. For a local server pass server. A Trigger occurrence can ask for either and returns pending without a continuation. Only a running task can ask for computer_use access: pass app for one Mac app and its computerId unless the task runs there, or only computerId for a whole phone screen. A Mac-driven iPhone screen needs its own approval. read observes and read-write also acts. Pending grants no access. Never repeat a pending or declined ask.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1077,7 +1083,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "app": {
-          "description": "Mac app name/path/bundleId.",
+          "description": "Mac app name, path or bundle ID, operated through computer_use.",
           "maxLength": 255,
           "minLength": 1,
           "type": "string",
@@ -1093,7 +1099,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
-          "description": "Omit for a Mac app on this task's computer or for server. For a dataApp with no connection yet, the person chooses its computer.",
+          "description": "computerId from computer_apps or computer_list. Omit for a Mac app on this task’s computer; for dataApp, the person chooses its computer if it has no connection yet. Omit for server.",
         },
         "dataApp": {
           "description": "A data app whose tools appear in plugin_search: calendar, contacts, reminders or messages on a Mac; calendar, contacts, reminders, photos or location on an iPhone.",
@@ -1113,7 +1119,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "server": {
-          "description": "A name from local_server_list.",
+          "description": "A local server's name from local_server_list.",
           "maxLength": 64,
           "minLength": 1,
           "type": "string",
@@ -3068,7 +3074,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Start a delegated task, or continue a finished one with taskId (active work takes opensteer_task_send). Its starting context is only message and places, so never include secrets. delegationId is for status, wait or cancel. mode async returns once admitted; wait waits up to timeoutMs. A delegated check reports nothing unless asked for a brief result even when nothing changed.",
+    "description": "Start a delegated task, or continue a finished one with taskId. Its starting context is only message and places, so never include secrets. Keep delegationId for status, wait or cancel. Mode async returns once admitted; mode wait waits up to timeoutMs. When delegating a check, ask for a brief result, including when nothing changed. Change a task's active work with opensteer_task_send instead. Mention returned items by their \`link\`, verbatim.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
