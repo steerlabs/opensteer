@@ -1,0 +1,158 @@
+# Plugins and your own UI
+
+Opensteer is a thin platform. The Home holds the person's things and decides authority in one
+place; everything else — Opensteer's own UI, apps, plugins, servers on a computer — is code that
+calls it. This document is the target of the overhaul that merges apps, local servers and plugins
+into one concept, and lets an agent replace Opensteer's UI on web, desktop and mobile. Read
+[architecture.md](architecture.md) first; every rule there still holds.
+
+## Principles
+
+1. **Everything is code; every piece of code is a caller with a grant; there is one door.**
+   Nothing is decided by a feature-specific gate or a person-only approval tap. Authority is
+   ownership ∩ grant ∩ mode ∩ device switch ∩ target approval, in
+   `packages/database/src/resource-access.ts`. A mode that asks (Auto, Supervised) asks; that is
+   the mode, not a feature gate.
+2. **Escape hatches instead of approvals.** Reset, safe mode, rollback, revoke and Disconnect are
+   always available to the person. Nothing has to be approved up front.
+3. **The UI is source code, not configuration.** There are no theme files, CSS hooks or bindable
+   slots. To change the UI, an agent changes its source and publishes a build.
+4. **The UI is the person's hands.** It holds the person's session, so publishing one needs
+   authority equal to the person's on the Home. It never gets powers the Home does not have
+   (the Opensteer account, the desktop's device setup, passwords, data reset).
+5. **The UI talks only to its Home.** It is served with the Home's CSP (`connect-src 'self'`):
+   outside data reaches it through plugins, which hold their own grant and their own network.
+
+## Your own UI
+
+### Source
+
+The Home reports the exact commit it was built from (`sourceRevision`, the release's
+`OPENSTEER_SOURCE_REVISION`; in development, the checkout's `HEAD`) and its `hostApiVersion`.
+The repository is public. An agent customizes the UI by cloning
+`https://github.com/steerlabs/opensteer` at that commit into Agent home (for example
+`<Agent home>/ui/opensteer`, branch `custom`), editing `apps/web` or `apps/mobile`, building with
+the repository's own build, and publishing the output. When the Home updates, the agent rebases
+its branch onto the new `sourceRevision`, rebuilds and publishes again. Git is the merge tool;
+Opensteer ships no source bundle and no UI kit.
+
+### Publishing
+
+Two commands through the door, both admitted by `admitCommand`:
+
+- `ui.publish { platform: "web" | "mobile", path, activate? }` stores a build from a folder in
+  Agent home on the Home's own computer (default `activate: true`).
+- `ui.activate { platform, buildId | null }` makes a stored build active; `null` returns to the
+  stock UI. Rolling back is activating an earlier build.
+
+A read (`ui.get`) returns `sourceRevision`, `hostApiVersion`, and per platform the active build
+and the kept builds. Agents reach the same through their existing read surface.
+
+**Who may publish:** the person; a Run in Full access; a connected agent holding `everything` in
+Full access. Ask modes ask, as for any command. Anything else reads as not found. This is the
+authority rule's own definition of "acts as the person on the Home", written once in
+`resource-access.ts`.
+
+**Storage:** builds are content-addressed blobs in the Home's data directory with one row per
+build (platform, files with sha256/size/content type, the `hostApiVersion` the Home had at
+publish, author, time; for mobile, its runtime version and per-platform launch asset). The last
+ten builds per platform and the active one are kept.
+
+**Compatibility:** a build is served only while the Home still accepts its `hostApiVersion`
+(`minimumHostApiVersion ≤ build.hostApiVersion`). Otherwise the stock UI is served and the person
+and agent are told the build is for an older Home. A wire change can never leave a broken UI.
+
+### Web
+
+The Host serves the active compatible web build in place of the stock one, with the same CSP and
+cache headers. Each response comes from one build; hashed `assets/` files of the other kept builds
+stay servable so a page loaded before an activation keeps loading its chunks. Safe mode
+(`/?safe-mode=1`) sets a session cookie that serves the stock UI; the stock UI shows that a custom
+UI is active and how to leave safe mode. Where a gateway serves web files outside the Host (the
+Linux Home's Caddy), it forwards the UI to the Host so the same rule applies everywhere.
+
+### Desktop
+
+The desktop main process fetches the active compatible web build of the attached Home over its
+host transport, caches files by sha256, and loads it at its own origin (`app://home-ui`). The
+desktop bridge marks each method as **Home** (host transport, browser views, notifications,
+downloads, dictation, opening links, clipboard, folder pick) or **system** (account identity,
+deployment access, device setup and enrollment, passwords and passkeys, data reset, OS grants,
+USB and phones, Cloud Computer, updates, Tailscale). `assertAuthorizedRenderer` admits the custom
+origin for Home methods only. The stock UI stays one menu item away (View → Standard Opensteer),
+and the custom UI can open it at a path for system screens. Desktop panels (device ask, Full Disk
+Access, computer use) are always stock.
+
+### Mobile
+
+The mobile app adds `expo-updates`. The Home is the update server for its own mobile UI: it
+implements the Expo Updates protocol (v1) at an authenticated endpoint, serving a manifest for the
+active build when the app's `expo-runtime-version` and platform match the build, `noUpdateAvailable`
+when nothing newer applies, and the `rollBackToEmbedded` directive when the stock UI is active.
+The app points expo-updates at its attached Home with
+`setUpdateURLAndRequestHeadersOverride` and applies an update on next launch. The embedded stock
+UI is always in the binary, expo-updates rolls back a build that crashes on launch, and activating
+the stock UI from any other client reaches the phone on its next launch. A mobile UI can change
+JavaScript only: native modules are fixed by the installed app, which the runtime version pins.
+
+## One plugin concept
+
+Apps, local servers and plugins are one thing: a **plugin**, identified by `app_<uuid>` (the id
+space the engine and apps already share). The Settings → Plugins list shows every plugin; the Apps
+page lists the plugins that have a page. A plugin version has one or more parts:
+
+| Part        | What it is                                                                                                                                   | Runs                                 | Replaces                   |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ | -------------------------- |
+| **Sandbox** | TypeScript built by the plugin engine: tools, SQL storage, schedules, webhooks, workflows, engine pages                                      | workerd on the Home                  | engine plugins             |
+| **Pages**   | Static files: one HTML file or a folder with `index.html`                                                                                    | served by the Home's gateway         | HTML and static apps       |
+| **Server**  | A program on a computer: `start` (a long-running server on `PORT`, serving pages and optionally MCP), or `launch` (an MCP server over stdio) | supervised by that computer's Runner | server apps, local servers |
+
+A version has at most one page source (sandbox `ui/`, pages, or the server's HTTP). A server part
+names its computer; it runs from its folder there, and when the folder is in Agent home on another
+computer the Home ships a snapshot of it (with `PLUGIN_DATA` kept on that computer across
+versions). Server tools join the plugin tool namespace as local server tools do today.
+
+**Hosting.** A plugin with an HTTP server part can be put in Opensteer's cloud (today's hosted
+apps: Railpack/Dockerfile build, Fly.io microVM, encrypted environment, optional `/data`, share
+links). A deploy records the plugin version it came from. Sharing a server always means hosting a
+copy; visitors never reach a person's computer. Pages parts share by link from a Home with a
+public address, as today.
+
+**No approvals to run code.** Installing, publishing, starting and placing a server part are
+commands admitted by the authority rule. Placing a server on a computer needs what a shell there
+needs: that computer in the caller's grant (`device` or `everything`) and an effective mode of
+Full access (ask modes ask). The launch-digest approval, the Full-access-Run-only server gate and
+per-version API approval are removed. Secrets and account links stay the person's input.
+
+**A plugin acts through its own connection.** A plugin that should use Opensteer holds a
+connection, the same principal a connected agent or a chat is: a grant, a mode ceiling, a
+revocation, listed under Connected agents and ended by Disconnect. Whoever publishes the plugin
+sets its grant, never wider than their own, and a connection-published plugin's connection is in
+its publisher's Disconnect set. No credential leaves the Home: the page bridge
+(`window.opensteer`) calls the connected-agent tools server-side as the plugin's connection, so
+reads are filtered by its grant and changes go through `dispatchCommand`. A plugin without a
+connection can use its own storage only. The bridge's per-version Read / Read & work approval is
+gone.
+
+**The UI can use plugins.** The owner session can call a plugin's tools (`plugins.call`) and embed
+its page. That is how a custom UI shows other agents' threads (a T3 Code plugin with a server part
+on the Mac reading T3's local API, a Grok plugin, and so on).
+
+## What is removed
+
+- Theme files and their watcher, `ui.theme.set`, CSS approval, Appearance settings, the
+  `data-slot` hooks, `ui-themes-v1`, `agent_home_settings.ui_theme*`.
+- `ui_surfaces`, `apps.surface.*`, Use as Home / Sidebar, the custom Home and Sidebar frames.
+- `apps.api.grant` / `apps.api.revoke` and API-access tiers; the Local server launch approval.
+- The separate app, local-server and plugin agent tools, folded into the plugin tools.
+
+The stock frame tokens (`--os-*`) and the `opensteer:theme` event stay: the UI that embeds a page
+sends them.
+
+## Migration
+
+Nothing is wiped (AGENTS.md rule 6). Apps, their versions, KV, share links, servers, hosted
+deployments, tab references and transcript cards become plugin records; local servers become
+plugins with a server part, keeping their secrets, `PLUGIN_DATA` and grant targets; connections'
+grants that name a local server name its plugin. `hostApiVersion` and `minimumHostApiVersion` move
+together and the personal-wire baseline is re-recorded in the same commit.
