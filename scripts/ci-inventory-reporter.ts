@@ -53,16 +53,6 @@ export function formatFailureSummary(options: {
   ].join("\n");
 }
 
-function recordRunningEvent(event: "start" | "end", file: string): void {
-  const logPath = process.env.OPENSTEER_INTEGRATION_RUNNING_LOG;
-  if (!logPath) return;
-  try {
-    appendFileSync(logPath, `${JSON.stringify({ event, file, at: Date.now() })}\n`);
-  } catch {
-    /* Diagnostics must never fail a test run. */
-  }
-}
-
 /** Discovery comes from an unsharded Vitest list invocation of the same config. */
 export default class InventoryReporter implements Reporter {
   private executed: string[] = [];
@@ -73,13 +63,8 @@ export default class InventoryReporter implements Reporter {
     this.selected = specs.map((spec) => repositoryPath(spec.moduleId)).sort();
   }
 
-  onTestModuleStart(module: TestModule) {
-    recordRunningEvent("start", repositoryPath(module.moduleId));
-  }
-
   onTestModuleEnd(module: TestModule) {
     const file = repositoryPath(module.moduleId);
-    recordRunningEvent("end", file);
     const meta = module.meta();
     if (module.state() !== "skipped" || ("quarantined" in meta && meta.quarantined === true))
       this.executed.push(file);

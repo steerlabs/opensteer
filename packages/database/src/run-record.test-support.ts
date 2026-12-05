@@ -1,7 +1,7 @@
 /**
  * The integration run record's two in-Vitest phases (scripts/run-record.ts
- * reads them): a reporter that wraps every configured reporter, and the global
- * teardown's completion entry. Both write only when the launcher names an
+ * reads them): a reporter that wraps every configured reporter and logs which
+ * files are running, and the global teardown's completion entry. Both write only when the launcher names an
  * attempt directory in OPENSTEER_RUN_RECORD.
  */
 import { appendFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
@@ -102,30 +102,27 @@ export class RunRecordReporter {
     return this.#dispatch("onTestRunStart", [specifications]);
   }
 
+  /** Each file's start and end, so a launcher that stops a hung run can name what still ran. */
   onTestModuleStart(module: TestModule): void | Promise<void> {
-    const logPath = process.env.OPENSTEER_INTEGRATION_RUNNING_LOG;
-    if (logPath) {
-      try {
-        const file = path.relative(this.#root, module.moduleId).split(path.sep).join("/");
-        appendFileSync(logPath, `${JSON.stringify({ event: "start", file, at: Date.now() })}\n`);
-      } catch {
-        /* Diagnostics must never fail a test run. */
-      }
-    }
+    this.#running("start", module);
     return this.#dispatch("onTestModuleStart", [module]);
   }
 
   onTestModuleEnd(module: TestModule): void | Promise<void> {
-    const logPath = process.env.OPENSTEER_INTEGRATION_RUNNING_LOG;
-    if (logPath) {
-      try {
-        const file = path.relative(this.#root, module.moduleId).split(path.sep).join("/");
-        appendFileSync(logPath, `${JSON.stringify({ event: "end", file, at: Date.now() })}\n`);
-      } catch {
-        /* Diagnostics must never fail a test run. */
-      }
-    }
+    this.#running("end", module);
     return this.#dispatch("onTestModuleEnd", [module]);
+  }
+
+  #running(event: "start" | "end", module: TestModule): void {
+    const directory = process.env.OPENSTEER_RUN_RECORD;
+    if (!directory) return;
+    const file = path.relative(this.#root, module.moduleId).split(path.sep).join("/");
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    appendFileSync(
+      path.join(directory, "running.jsonl"),
+      `${JSON.stringify({ event, file, at: Date.now() })}\n`,
+      { mode: 0o600 },
+    );
   }
 
   async onTestRunEnd(
