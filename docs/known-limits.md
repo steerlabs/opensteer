@@ -3,8 +3,8 @@
 - **A filled value is readable in the page.** An agent that controls a page can read a field
   Opensteer just filled. Approval decides which login or card is released, to which site, each
   time. It does not hide the value afterwards.
-- **Saved logins and cards work only in the browser of the person's own Mac that hosts the Home.**
-  Not on a Cloud Computer, not on another device, not over `browser_connect`.
+- **Cards and browser sign-ins with saved logins require the Home Mac's main browser.** Runs can
+  also request saved logins for genuine Mac or phone apps without a browser tab.
 - **Auto asks the person** before a connected agent's direct effect.
 - **A repeat is recognised only with the same `operationKey` or `operationId`.** Without either,
   the key is the MCP call id, and a retried call is a new operation.

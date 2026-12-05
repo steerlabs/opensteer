@@ -4,7 +4,7 @@ Production runbook for Opensteer Cloud Computer.
 
 - **Components:** Account (`apps/control-plane`, 2 GKE replicas + PostgreSQL), Home reconciler (`apps/home-provisioner`, 1 GKE replica, `Recreate`), Customer Home VMs (GCE Ubuntu 24.04, no browser), Browser pool hosts (GCE `c4-standard-16-lssd`, Firecracker micro-VMs).
 - **CLI references (authoritative flags & JSON shapes):**
-  - Account operator CLI: `node dist/cloud-computer-operator-main.js --help` (requires full Account env)
+  - Account operator CLI: `node dist/cloud-computer-operator-main.js --help` (prints before loading Account config)
   - Home VM CLI: `sudo opensteer-home --help`
   - GCP VPC / IAM / pool setup: [deploy/home-provisioner/google-compute.md](../deploy/home-provisioner/google-compute.md)
   - Alerts & heartbeats: [deploy/monitoring/README.md](../deploy/monitoring/README.md)
@@ -128,7 +128,7 @@ App addresses (`https://<appkey>.<appHostSuffix>`) are off unless `OPENSTEER_CLO
 - **Pre-checks:** verify PSL private-suffix status, check CAA up to zone apex (must allow HTTP-01 / TLS-ALPN-01), and verify IPv6 reachability on ports 80/443 if `OPENSTEER_CLOUD_COMPUTER_IPV6=on`. On issuance failures, check `sudo opensteer-home logs gateway` for `on_demand_tls` ask failures, ACME challenge/CAA errors, or `rateLimited`.
 - **Enable or move to a new apps domain (always provisioner first, Account second):**
   1. Grant `OPENSTEER_HOME_CLOUDFLARE_TOKEN` `Zone:DNS:Edit` on old + new zones.
-  2. Update reconciler: set `OPENSTEER_HOME_APPS_DOMAIN` (+ `_ZONE_ID`), move old domain/zone into `OPENSTEER_HOME_RETIRING_APPS_DOMAIN` (+ `_ZONE_ID`), restart reconciler, wait for lease.
+  2. Set `OPENSTEER_HOME_APPS_DOMAIN` and `OPENSTEER_HOME_APPS_CLOUDFLARE_ZONE_ID`. Move the old domain and zone to `OPENSTEER_HOME_RETIRING_APPS_DOMAIN` and `OPENSTEER_HOME_RETIRING_APPS_CLOUDFLARE_ZONE_ID`. Unset zone IDs default to `OPENSTEER_HOME_CLOUDFLARE_ZONE_ID`. Restart the reconciler and wait for its lease.
   3. Update Account: set `OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN` to new domain and restart Account.
   4. **Mandatory zero-record check before clearing the single retiring slot:** paginate `GET /client/v4/zones/<retiring-zone-id>/dns_records?comment.startswith=Opensteer+Cloud+Computer&per_page=100` across all pages and confirm **0 records** remain under the retiring domain. Only then unset `OPENSTEER_HOME_RETIRING_APPS_*`, restart reconciler, and remove the old zone from the token. Never start a second cutover before clearing the retiring slot.
 - **Disable app addresses (Account first, provisioner second):** unset `OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN` and restart Account; then unset `OPENSTEER_HOME_APPS_*`, move old domain/zone to `OPENSTEER_HOME_RETIRING_APPS_*`, restart reconciler, and wait for the zero-record check above before removing retiring config.
@@ -157,7 +157,7 @@ App addresses (`https://<appkey>.<appHostSuffix>`) are off unless `OPENSTEER_CLO
 
 - **Signal:** Page `page-account-down` (`/healthz` failing across multiple regions for 2 min). Running Cloud Computers keep working for already-signed-in users; Stripe retries webhooks for 3 days.
 - **Action:**
-  1. `kubectl -n opensteer-system get pods -l app.kubernetes.io/name=account` and `kubectl -n opensteer-system logs deploy/account` (check `/healthz`, DB reachability, or startup migration refusal).
+  1. `kubectl -n opensteer-system get pods -l app.kubernetes.io/name=account` and `kubectl -n opensteer-system logs deploy/account` (check `/healthz`, DB reachability, or startup migration refusal). If `0037_remove_organizations` refuses startup, follow the recovery hint in the migration error.
   2. Check load balancer and TLS certificate for the Account origin.
   3. After recovery, verify `account.billing.failed` stops within 60 s.
 
@@ -176,7 +176,7 @@ App addresses (`https://<appkey>.<appHostSuffix>`) are off unless `OPENSTEER_CLO
 
 ### A Cloud Computer keeps going down
 
-- **Signal:** Digest `account.cloud_computer.unstable` (run of outages >= 30 active min with current outage < 2 min or recently recovered).
+- **Signal:** Digest `account.cloud_computer.unstable` (run of outages lasting at least `OPENSTEER_CLOUD_COMPUTER_NOT_READY_MINUTES`, default 30, while the current outage is under 2 minutes or the Home has been ready again for less than the configured threshold).
 - **Action:** Check `show <id>` (`phase`, `lastError`, `health`), reconciler logs (`home-provisioner.pass.failed`), and on the VM check `sudo opensteer-home status`, `journalctl -u opensteer-home-managed.service`, and `journalctl -u opensteer-home-update.service`.
 
 ### Restoring a backup by hand on the VM
@@ -194,3 +194,4 @@ App addresses (`https://<appkey>.<appHostSuffix>`) are off unless `OPENSTEER_CLO
   2. Confirm recovery with `sudo opensteer-home status`.
   3. Publish a fixed release (picked up on next hourly tick) or run `sudo opensteer-home update --retry` if the failure was machine-transient.
   4. To manually revert a committed bad release: `sudo opensteer-home rollback` (DB migrations are expand-only and stay applied; `update.failed` prevents the timer from reinstalling the reverted release). If the previous Host cannot run on the migrated DB, restore `/etc/opensteer-home/releases/<id>/database.dump` or a restic snapshot (`opensteer-home restore --source-stopped --replace`).
+     Restoring the database dump loses every write made after it was taken.
