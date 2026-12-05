@@ -365,6 +365,7 @@ function open(
     readonly openIntegrationAuthorization?: MobileClientOptions["openIntegrationAuthorization"];
     readonly records?: MobileClientOptions["records"];
     readonly savedViewStore?: MobileClientOptions["savedViewStore"];
+    readonly homeUi?: MobileClientOptions["homeUi"];
     /** A different Opensteer now answers at a saved Home's address. */
     readonly replacedHome?: () => boolean;
   } = {},
@@ -373,6 +374,7 @@ function open(
   const client = new MobileClient({
     ...(options.notificationPreviews ? { notificationPreviews: options.notificationPreviews } : {}),
     ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}),
+    ...(options.homeUi ? { homeUi: options.homeUi } : {}),
     accountOrigin: options.accountOrigin ?? null,
     catalogFilePath: "/private/deployments.json",
     quietSeenFilePath: "/private/quiet-seen.json",
@@ -1897,6 +1899,36 @@ describe("MobileClient attachment reconciliation", () => {
       status: "ready",
     });
     expect(files.text("/private/selection.json")).not.toContain(otherId);
+    client.dispose();
+  });
+
+  it("follows the mobile UI of each Home it attaches, and forgets one signed out of or removed", async () => {
+    const port = testPort({ held: true });
+    const homeUi = { follow: vi.fn(), forget: vi.fn(), idle: async () => undefined };
+    const { client } = open(port.factory, undefined, { homeUi });
+    await client.catalog.upsert(
+      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
+    );
+    await client.catalog.upsert(
+      asInput(testDeploymentConnection({ kind: "personal", deploymentId: otherId, name: "other" })),
+    );
+    await client.initialize();
+    await client.select(serverId);
+    await client.select(otherId);
+    await settle();
+    expect(homeUi.follow.mock.calls.map(([deploymentId]) => deploymentId)).toEqual([
+      serverId,
+      otherId,
+    ]);
+    // What it follows is the client the phone is attached to, never a side client.
+    expect(homeUi.follow.mock.calls[1]?.[1]).toBe(client.getSnapshot().selection.hostClient);
+    expect(homeUi.forget).not.toHaveBeenCalled();
+
+    await client.signOut(otherId);
+    expect(homeUi.forget.mock.calls).toEqual([[otherId]]);
+    await client.catalog.remove(serverId);
+    await settle();
+    expect(homeUi.forget.mock.calls).toEqual([[otherId], [serverId]]);
     client.dispose();
   });
 

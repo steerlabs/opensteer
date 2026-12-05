@@ -111,6 +111,7 @@ import { createSignedOutFile, type SignedOutFile } from "./signed-out-file.js";
 import { createThreadDraftStore, type ThreadDraftStore } from "./thread-drafts.js";
 import type { SecureRecordStore } from "../platform/secure-record-store.js";
 import { createSecureAuthStore } from "../platform/secure-auth-store.js";
+import type { HomeUiUpdates } from "../platform/home-ui-updates.js";
 import type {
   IphoneAppsOwner,
   IphoneAppsStopped,
@@ -190,6 +191,8 @@ export interface MobileClientOptions {
     uris: readonly (string | null)[],
   ) => void | Promise<void>;
   readonly notificationPreviews?: NotificationPreviews | null;
+  /** Points the phone's mobile UI at the attached Home's; absent where there are no updates. */
+  readonly homeUi?: HomeUiUpdates | null;
   readonly lifecycle?: ClientLifecycle;
   readonly savedViewStore?: SavedViewStore;
   readonly accountOrigin: string | null;
@@ -254,6 +257,7 @@ export class MobileClient {
   #directoryIds: readonly DeploymentId[] = [];
 
   readonly #notificationPreviews: NotificationPreviews | null;
+  readonly #homeUi: HomeUiUpdates | null;
   readonly savedViews: SavedViewPresentation;
   readonly #lifecycle: ClientLifecycle | undefined;
   readonly accountDirectory: AccountDeploymentDirectoryService;
@@ -358,6 +362,7 @@ export class MobileClient {
     this.#forgetMessageFiles = options.forgetMessageFiles;
     this.portalOrigin = options.portalOrigin ?? null;
     this.#notificationPreviews = options.notificationPreviews ?? null;
+    this.#homeUi = options.homeUi ?? null;
     this.#savedViewCache = new SavedViewCache({
       store: options.savedViewStore ?? createMemorySavedViews(),
       files: options.privateFiles,
@@ -1837,6 +1842,7 @@ export class MobileClient {
         detachAccount();
       };
       this.savedViews.attach(hostClient);
+      this.#homeUi?.follow(id, hostClient);
       await this.#republish();
       return { kind: "attached" };
     }
@@ -1916,6 +1922,7 @@ export class MobileClient {
       await this.#republish();
       throw error;
     }
+    this.#homeUi?.forget(id);
     this.#signedOut.add(id);
     await this.#signedOutFile.write(this.#signedOutIds());
     this.#sessionFailures.delete(id);
@@ -2666,6 +2673,8 @@ export class MobileClient {
       const current = catalog.deployments.find(
         ({ authority }) => authority.document.deploymentId === id,
       );
+      // A Home that left the catalog takes its mobile UI with it.
+      if (!current) this.#homeUi?.forget(id);
       if (
         (!current ||
           !isSameHost(previous.authority, current.authority) ||
