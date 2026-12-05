@@ -118,14 +118,9 @@ describeStore("the door with the Home's own admission", (it) => {
             command: command as never,
           });
           const outcome = dispatchCommand(agent, command, door);
-          // The listing's own answer, from the caller's grant (AD1).
-          const grant =
-            agent.kind === "connection" ? agent.grant : (agent.agentConnection?.grant ?? null);
-          const held = commandHolds(type, {
-            scope: grant?.scope ?? null,
-            grant,
-            mode: agent.accessMode,
-          });
+          // The listing's own answer, from the caller's grant and execution (AD1).
+          const holder = await door.scope(agent);
+          const held = holder !== "gone" && commandHolds(type, holder);
           if (!held)
             await expect(outcome, `${agent.key} ${type}`).rejects.toMatchObject({
               code: "not_found",
