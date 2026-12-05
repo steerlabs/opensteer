@@ -525,6 +525,8 @@
     "apps/host/src/triggers/watch-script-service.ts",
     "apps/host/src/triggers/watch-service.ts",
     "apps/host/src/triggers/webhook-rate-limiter.ts",
+    "apps/host/src/ui/expo-updates-routes.ts",
+    "apps/host/src/ui/expo-updates.ts",
     "apps/host/src/voice/voice-handlers.ts",
     "apps/host/tsconfig.json",
     "apps/runner/scripts/build-native-fs.ts",
