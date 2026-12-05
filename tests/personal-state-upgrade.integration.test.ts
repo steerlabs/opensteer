@@ -34,6 +34,7 @@ import {
 } from "../packages/database/src/browser-pool-migration.js";
 import { bridgeConnectionsMigrationName } from "../packages/database/src/bridge-connections-migration.js";
 import { chatRoutesEndMigrationName } from "../packages/database/src/chat-routes-end-migration.js";
+import { appUnifiedHostedPublishingMigrationName } from "../packages/database/src/app-unified-hosted-migration.js";
 import { OpensteerStore } from "../packages/database/src/store.js";
 import { AgentConnectionStore } from "../packages/database/src/agent-connection-store.js";
 import { TabStore } from "../packages/database/src/tab-store.js";
@@ -304,6 +305,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0143_tasks_on_every_computer",
       "0144_runs_without_a_count_contract",
       "0145_temporary_computers",
+      appUnifiedHostedPublishingMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

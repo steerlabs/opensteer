@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { sql, type Kysely } from "kysely";
 import { expect, it } from "vitest";
 import { AppStore } from "./app-store.js";
+import { appUnifiedHostedPublishingMigrationName } from "./app-unified-hosted-migration.js";
 import { createDatabase } from "./connection.js";
+import { migrateToLatest, migrationProvider } from "./migrations.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
-import type { Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { cloneTestDatabase } from "./test-database.test-support.js";
 
@@ -87,6 +89,64 @@ async function setUp(seed: Kysely<DatabaseSchema>, database: Kysely<DatabaseSche
     });
   return { p, store, scope, page, markHosted, grant, database };
 }
+
+it("keeps hosted releases and cloud links when retiring local Home links at upgrade", async () => {
+  const clone = await cloneTestDatabase("host");
+  const database = createDatabase<DatabaseSchema>({ connectionString: clone.url });
+  try {
+    await sql`drop schema public cascade; create schema public`.execute(database);
+    await migrateToLatest(database, {
+      async getMigrations() {
+        const migrations = await migrationProvider().getMigrations();
+        return Object.fromEntries(
+          Object.entries(migrations).filter(
+            ([name]) => name < appUnifiedHostedPublishingMigrationName,
+          ),
+        );
+      },
+    });
+
+    const owner = await seedPrivatePublisher(database);
+    const appId = `app_${randomUUID()}`;
+    const hostedId = `had_${randomUUID()}`;
+    const localId = randomUUID();
+    const cloudId = randomUUID();
+    const origin = "https://appnotes.opensteerapp.test";
+    const cloudLink = `${origin}/?opensteer-share=fixture`;
+    await sql`insert into apps (id, owner_id, computer_id, thread_id, run_id, name, latest_version)
+      values (${appId}, ${owner.userId}, ${owner.runnerId}, ${owner.threadId}, ${owner.runId}, 'Notes', 3)`.execute(
+      database,
+    );
+    await sql`insert into app_hosted_deployments
+      (app_id, deployment_id, url, persistent_data, live_version, deployed_at)
+      values (${appId}, ${hostedId}, ${origin}, true, 2, now())`.execute(database);
+    await sql`insert into app_access (id, app_id, kind, granted_by, created_at, external_link)
+      values (${localId}::uuid, ${appId}, 'link', '{}', now(), null),
+             (${cloudId}::uuid, ${appId}, 'link', '{}', now(), ${cloudLink})`.execute(database);
+
+    await migrateToLatest(database);
+
+    expect(
+      await database.selectFrom("appHostedDeployments").selectAll().executeTakeFirst(),
+    ).toMatchObject({
+      deploymentId: hostedId,
+      url: origin,
+      kind: "server",
+      status: "live",
+      liveVersion: 2,
+      persistentData: true,
+    });
+    const entries = await database.selectFrom("appAccess").selectAll().execute();
+    expect(entries.find(({ id }) => id === localId)).toMatchObject({ revokedAt: expect.any(Date) });
+    expect(entries.find(({ id }) => id === cloudId)).toMatchObject({
+      revokedAt: null,
+      externalLink: cloudLink,
+    });
+  } finally {
+    await database.destroy();
+    await clone.drop();
+  }
+});
 
 it("requires cloud publication before granting share links, respects expiry, and reports shared in list", () =>
   sharing(async ({ p, store, page, markHosted, grant }) => {
