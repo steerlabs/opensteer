@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { installOpensteerCli } from "./opensteer-cli.js";
 import { startProgramEndpoints } from "./program-endpoints.js";
 import { AutomationScriptExecutor } from "./script-executor.js";
 
@@ -29,6 +30,12 @@ async function temporaryWorkspace() {
   temporaryDirectories.push(path);
   await mkdir(join(path, ".opensteer", "private"), { mode: 0o700, recursive: true });
   return { instructions: undefined, path };
+}
+
+async function temporaryCli() {
+  const path = await mkdtemp(join(tmpdir(), "opensteer-script-cli-"));
+  temporaryDirectories.push(path);
+  return installOpensteerCli(path);
 }
 
 function makeMcpTestServer() {
@@ -135,6 +142,7 @@ describe("AutomationScriptExecutor", () => {
     });
     try {
       const output = await new AutomationScriptExecutor({
+        cli: await temporaryCli(),
         nativeFsHelperBinary,
         nodeExecutable: process.execPath,
         privateDirectory: join(workspace.path, ".opensteer", "private"),
@@ -211,6 +219,7 @@ describe("AutomationScriptExecutor", () => {
     let observedEventJson = "";
     let observedScriptMode = 0;
     const output = await new AutomationScriptExecutor({
+      cli: await temporaryCli(),
       nativeFsHelperBinary,
       nodeExecutable: process.execPath,
       privateDirectory: join(workspace.path, ".opensteer", "private"),
@@ -278,6 +287,7 @@ describe("AutomationScriptExecutor", () => {
     const automationId = createId("trigger");
     const firingId = createId("triggerOccurrence");
     const output = await new AutomationScriptExecutor({
+      cli: await temporaryCli(),
       nativeFsHelperBinary,
       nodeExecutable: process.execPath,
       privateDirectory: join(workspace.path, ".opensteer", "private"),
@@ -322,6 +332,7 @@ describe("AutomationScriptExecutor", () => {
     await chmod(join(workspace.path, "venv", "bin", "python"), 0o755);
 
     const executor = new AutomationScriptExecutor({
+      cli: await temporaryCli(),
       baseEnvironment: {
         ...process.env,
         PATH: `.:./venv/bin:${process.env.PATH ?? "/usr/bin:/bin"}`,
@@ -489,6 +500,7 @@ describe("AutomationScriptExecutor", () => {
     const firingId = createId("triggerOccurrence");
     try {
       const output = await new AutomationScriptExecutor({
+        cli: await temporaryCli(),
         nativeFsHelperBinary,
         nodeExecutable: process.execPath,
         privateDirectory: join(workspace.path, ".opensteer", "private"),
@@ -566,6 +578,7 @@ describe("AutomationScriptExecutor", () => {
       // No stderr output.
     }
     const output = await new AutomationScriptExecutor({
+      cli: await temporaryCli(),
       nativeFsHelperBinary,
       nodeExecutable: process.execPath,
       privateDirectory: join(workspace.path, ".opensteer", "private"),

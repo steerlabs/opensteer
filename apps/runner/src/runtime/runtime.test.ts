@@ -1360,7 +1360,6 @@ describe("RunnerRuntime", () => {
   it("reports a private-state preparation failure as error catalogs instead of throwing", async () => {
     const temporaryRoot = await mkdtemp(join(tmpdir(), "opensteer-private-state-failure-"));
     const blockedRoot = join(temporaryRoot, "private");
-    await writeFile(blockedRoot, "not a directory\n");
     const registry = new HarnessRegistry();
     const driverKind = HarnessIdSchema.parse("private-state-failure-test");
     registry.registerDriver(catalogDriver(driverKind));
@@ -1369,6 +1368,9 @@ describe("RunnerRuntime", () => {
       privateStateDirectory: blockedRoot,
       registry,
     });
+    // The Runner writes its CLI there as it starts, so the state is blocked afterwards.
+    await rm(blockedRoot, { force: true, recursive: true });
+    await writeFile(blockedRoot, "not a directory\n");
 
     try {
       await expect(

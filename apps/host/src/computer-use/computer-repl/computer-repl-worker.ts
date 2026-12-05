@@ -207,7 +207,6 @@ function dispose(key: string, discard = false) {
   context.vm.dispose();
   context.runtime.dispose();
 }
-let guestModules: ReturnType<typeof browserGuestModules> | undefined;
 async function create(key: string, connection: boolean): Promise<Context> {
   // This release's malloc accounting does not accumulate ArrayBuffer memory.
   // A per-context WASM memory maximum is the hard bound for every allocation.
@@ -301,7 +300,7 @@ async function create(key: string, connection: boolean): Promise<Context> {
   print.dispose();
   if (browser) {
     installBrowserTimers(key, context);
-    const modules = (guestModules ??= browserGuestModules());
+    const modules = browserGuestModules;
     runtime.setModuleLoader((name) => {
       if (!Object.hasOwn(modules, name)) throw new Error(`Unknown guest module: ${name}`);
       return modules[name]!;

@@ -10,6 +10,7 @@ import { z } from "zod";
 import { OperationOutcomeUnknown } from "../apps/host/src/agent-sessions/agent-session-service.js";
 import { agentToolFailure } from "../apps/host/src/mcp/agent-tool-failure.js";
 import { PluginServiceError } from "../apps/host/src/plugins/plugin-service.js";
+import { installOpensteerCli } from "../apps/runner/src/agent/opensteer-cli.js";
 import { AutomationScriptExecutor } from "../apps/runner/src/agent/script-executor.js";
 import { agentToolFailureResult } from "../packages/agent-tools/src/results.js";
 import { OpensteerError } from "../packages/core/src/errors.js";
@@ -184,6 +185,7 @@ describe("opensteer CLI exit codes against real Home failure payloads (AA4)", ()
       const root = await mkdtemp(join(tmpdir(), "opensteer-ab2-"));
       try {
         const executor = new AutomationScriptExecutor({
+          cli: installOpensteerCli(join(root, "opensteer-cli")),
           nativeFsHelperBinary,
           nodeExecutable: process.execPath,
           privateDirectory: join(root, "private"),

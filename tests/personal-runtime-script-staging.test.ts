@@ -2,8 +2,9 @@ import { mkdtemp, mkdir, writeFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { build } from "tsup";
 import { z } from "zod";
-import { expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import {
   bundleNodeService,
@@ -41,28 +42,52 @@ it("omits debugger maps while retaining runnable script code and runtime metadat
   }
 });
 
-it("starts the Host's computer worker from the desktop runtime bundle", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "runtime-host-"));
-  const hostDirectory = path.join(import.meta.dirname, "../apps/host");
-  try {
-    // A stand-in for the Host's main module: the real service, bundled the way
-    // the runtime bundles the Host, so it locates its worker from host.mjs.
+describe("the desktop runtime's Host bundle", () => {
+  // Outside the checkout, so a bundle that reads checkout files cannot find them.
+  let root: string;
+  let bundled: {
+    readonly computer: (code: string) => Promise<ComputerReplResult>;
+    readonly browser: (code: string) => Promise<ComputerReplResult>;
+  };
+  beforeAll(async () => {
+    root = await mkdtemp(path.join(tmpdir(), "runtime-host-"));
+    const hostDirectory = path.join(import.meta.dirname, "../apps/host");
+    // A stand-in for the Host's main module: the real services, bundled the way
+    // the runtime bundles the Host, so they locate their worker from host.mjs.
     const main = path.join(root, "main.ts");
-    const service = path.join(
-      hostDirectory,
-      "src/computer-use/computer-repl/computer-repl-service.ts",
-    );
+    const source = (file: string) => JSON.stringify(path.join(hostDirectory, "src", file));
     await writeFile(
       main,
-      `import { ComputerReplService } from ${JSON.stringify(service)};
-export async function run(code) {
-  const service = new ComputerReplService({ invoke: async () => ({ value: [] }) });
+      `import { ComputerReplService } from ${source("computer-use/computer-repl/computer-repl-service.ts")};
+import { BrowserReplService } from ${source("browser-use/browser-repl-service.ts")};
+const target = { tabId: "tab", targetId: "target", sessionId: "session" };
+async function run(service, execute) {
   try {
-    return await service.execute({ runId: "run_bundle", generation: 1 }, code);
+    return await execute(service);
   } finally {
     await service.close();
   }
-}`,
+}
+export const computer = (code) =>
+  run(new ComputerReplService({ invoke: async () => ({ value: [] }) }), (service) =>
+    service.execute({ runId: "run_bundle", generation: 1 }, code),
+  );
+export const browser = (code) =>
+  run(
+    new BrowserReplService({
+      port: {
+        listPages: async () => [],
+        openPage: async () => target,
+        newPage: async () => target,
+        command: async (_target, method) =>
+          method === "Runtime.evaluate"
+            ? JSON.stringify({ result: { type: "string", value: "Bundled" } })
+            : "{}",
+        subscribe: () => () => {},
+      },
+    }),
+    (service) => service.execute("context", code),
+  );`,
     );
     const script = path.join(root, "services", "host.mjs");
     await bundleNodeService(
@@ -76,16 +101,57 @@ export async function run(code) {
         ]),
       ),
     );
-    const bundled = z
-      .object({ run: z.function() })
-      .parse(await import(pathToFileURL(script).href)) as {
-      readonly run: (code: string) => Promise<ComputerReplResult>;
-    };
-    const result = await withTimeout(bundled.run("return 42"), 2_000, {
+    bundled = z
+      .object({ computer: z.function(), browser: z.function() })
+      .parse(await import(pathToFileURL(script).href)) as typeof bundled;
+  });
+  afterAll(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("starts the Host's computer worker", async () => {
+    const result = await withTimeout(bundled.computer("return 42"), 2_000, {
       timeoutError: () => new Error("The bundled Host's computer call never finished"),
     });
     expect(result.content).toEqual([{ type: "text", text: "42" }]);
     expect(result.isError).toBeFalsy();
+  });
+
+  it("runs a browser script with the guest modules it carries", async () => {
+    // openPage and page.cdp come from page.mjs, which imports the other two guest modules.
+    const result = await withTimeout(
+      bundled.browser(
+        'const page = await openPage("tab"); return (await page.cdp("Runtime.evaluate", { expression: "document.title" })).result.value;',
+      ),
+      2_000,
+      { timeoutError: () => new Error("The bundled Host's browser call never finished") },
+    );
+    expect(result).toEqual({ content: [{ type: "text", text: JSON.stringify("Bundled") }] });
+  });
+});
+
+it("refuses to load a Host bundled without its guest modules", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "runtime-host-unembedded-"));
+  try {
+    const main = path.join(root, "main.ts");
+    await writeFile(
+      main,
+      `export { browserGuestModules } from ${JSON.stringify(
+        path.join(import.meta.dirname, "../apps/host/src/browser-use/browser-guest-source.ts"),
+      )};`,
+    );
+    await build({
+      config: false,
+      entry: { host: main },
+      format: ["esm"],
+      outDir: root,
+      outExtension: () => ({ js: ".mjs" }),
+      platform: "node",
+      silent: true,
+    });
+    await expect(import(pathToFileURL(path.join(root, "host.mjs")).href)).rejects.toThrow(
+      /carries no browser guest modules/u,
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -528,6 +528,7 @@
     "apps/host/tsconfig.json",
     "apps/runner/scripts/build-native-fs.ts",
     "apps/runner/src/agent/command-ledger.ts",
+    "apps/runner/src/agent/opensteer-cli.ts",
     "apps/runner/src/agent/program-endpoints.ts",
     "apps/runner/src/agent/script-executor.ts",
     "apps/runner/src/app-config.ts",
