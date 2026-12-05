@@ -13,14 +13,23 @@ import { DeviceNeedSchema, RequestIdSchema } from "@opensteer/core";
  */
 export const RunnerWorkerSecretsMessageSchema = z.strictObject({
   secrets: z.record(z.string(), z.string()),
+  /** Local-stop mode delivered over IPC (`null` = running, ISO = stopped). */
+  agentsStoppedSince: z.iso.datetime().nullable().optional(),
   type: z.literal("runner.worker.secrets"),
 });
 export type RunnerWorkerSecretsMessage = z.infer<typeof RunnerWorkerSecretsMessageSchema>;
 
 export function runnerWorkerSecretsMessage(
   secrets: Readonly<Record<string, string>>,
+  options?: { readonly agentsStoppedSince?: string | null },
 ): RunnerWorkerSecretsMessage {
-  return { secrets: { ...secrets }, type: "runner.worker.secrets" };
+  return {
+    secrets: { ...secrets },
+    ...(options?.agentsStoppedSince !== undefined
+      ? { agentsStoppedSince: options.agentsStoppedSince }
+      : {}),
+    type: "runner.worker.secrets",
+  };
 }
 
 /** Asks the worker's Runner to look for engines now rather than at its next heartbeat. */

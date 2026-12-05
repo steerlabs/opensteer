@@ -11,9 +11,13 @@ import type { ShutdownLog } from "./desktop-shutdown.js";
 
 const PreferenceSchema = z.strictObject({ channel: DesktopUpdateChannelSchema });
 
-export async function loadDesktopUpdatePreference(dataDirectory: string, log: ShutdownLog) {
+export async function loadDesktopUpdatePreference(
+  dataDirectory: string,
+  log: ShutdownLog,
+  defaultChannel: DesktopUpdateChannel = "stable",
+) {
   const file = path.join(dataDirectory, "update-channel.json");
-  let channel: DesktopUpdateChannel = "stable";
+  let channel: DesktopUpdateChannel = defaultChannel;
   try {
     const parsed = PreferenceSchema.safeParse(JSON.parse(await readFile(file, "utf8")));
     if (parsed.success) channel = parsed.data.channel;

@@ -59,6 +59,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   app,
+  autoUpdater as nativeUpdater,
   BaseWindow,
   BrowserWindow,
   dialog,
@@ -454,7 +455,11 @@ async function runDesktop(
     updates: loaded.config.updates,
     log: reportEvent,
     onFailure: (failure) => onUpdateFailure?.(failure),
-    preference: await loadDesktopUpdatePreference(loaded.config.dataDirectory, reportEvent),
+    preference: await loadDesktopUpdatePreference(
+      loaded.config.dataDirectory,
+      reportEvent,
+      resolveDesktopAppBranding(app.getVersion()).track,
+    ),
   });
   const downloads = new DesktopDownloads({
     directory: () => loaded.config.trial?.downloads ?? app.getPath("downloads"),
@@ -1854,13 +1859,33 @@ async function runDesktop(
     quit: () => quitRouting.actions.hide(),
   });
   let updateReady = false;
-  const installUpdate = () => {
-    if (!updateReady) throw new Error("The desktop update is no longer ready.");
-    for (const window of BaseWindow.getAllWindows()) window.destroy();
-    autoUpdater.quitAndInstall();
-  };
+  const installUpdate = ({ markArmed }: { readonly markArmed: () => void }) =>
+    new Promise<void>((_resolve, reject) => {
+      if (!updateReady) {
+        reject(new Error("The desktop update is no longer ready."));
+        return;
+      }
+      for (const window of BaseWindow.getAllWindows()) window.destroy();
+      const onError = (error: unknown) => {
+        nativeUpdater.off("update-downloaded", onArmed);
+        reject(error instanceof Error ? error : new Error("Native update handoff failed."));
+      };
+      const onArmed = () => {
+        nativeUpdater.off("error", onError);
+        markArmed();
+      };
+      // Register before quitAndInstall() so markArmed() runs before MacUpdater hands off to ShipIt.
+      nativeUpdater.once("error", onError);
+      nativeUpdater.once("update-downloaded", onArmed);
+      try {
+        autoUpdater.quitAndInstall();
+      } catch (error) {
+        nativeUpdater.off("error", onError);
+        nativeUpdater.off("update-downloaded", onArmed);
+        reject(error);
+      }
+    });
   shutdown.setUpdateRecovery(() => {
-    autoUpdater.autoInstallOnAppQuit = false;
     app.relaunch();
   });
   const hiddenRelaunchPath = path.join(loaded.config.dataDirectory, "relaunch-hidden.json");
@@ -1898,8 +1923,9 @@ async function runDesktop(
   };
   const checkForUpdates = async () => {
     const state = await updater.check();
-    // The window's update button carries an offer from here.
-    if (state.status === "available") return mainProcess.activate();
+    // The window's update button carries an offer or ready restart from here.
+    if (state.status === "available" || state.status === "downloaded")
+      return mainProcess.activate();
     const name = app.getName();
     const result =
       state.status === "ahead"

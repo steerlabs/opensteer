@@ -154,13 +154,24 @@ export async function runRunnerDaemon(
     readonly onDeviceAskClear?: (requestId: import("@opensteer/core").RequestId) => void;
     /** Credentials the supervisor delivered off the environment. */
     readonly secrets?: Readonly<Record<string, string>>;
+    /** Local-stop mode delivered directly by a supervisor (`null` = running, ISO = stopped). */
+    readonly agentsStoppedSince?: string | null;
     readonly phoneScreens?: PhoneScreenDriver;
     /** The app this Runner runs inside: the Opensteer desktop app says so; a Runner alone does not. */
     readonly app?: "opensteer";
   } = {},
 ): Promise<void> {
   const config = consumeRunnerConfig(environment, options.secrets);
-  const applicationConfig = consumeRunnerApplicationConfig(environment);
+  const parsedApplicationConfig = consumeRunnerApplicationConfig(environment);
+  const agentsStoppedSince =
+    options.agentsStoppedSince !== undefined
+      ? options.agentsStoppedSince
+      : parsedApplicationConfig.agentsStoppedSince;
+  const applicationConfig: RunnerApplicationConfig = {
+    ...parsedApplicationConfig,
+    ...(agentsStoppedSince === undefined ? {} : { agentsStoppedSince }),
+  };
+  const proveShutdown = options.onShutdown !== undefined;
   const readiness = applicationConfig.readinessPath
     ? new RunnerReadinessFile(applicationConfig.readinessPath)
     : undefined;
@@ -183,7 +194,6 @@ export async function runRunnerDaemon(
   let connection: ReconnectingHostConnection | undefined;
   let desktopControl: Awaited<ReturnType<typeof startDesktopRunnerControl>> | undefined;
   let stopActivity: (() => void) | undefined;
-  const agentsStoppedSince = applicationConfig.agentsStoppedSince;
   let cgroups: LinuxExecutionCgroups | null = null;
   if (process.platform === "linux") {
     const candidateRoot = discoverDelegatedCgroupRoot({ env: environment });
@@ -222,7 +232,7 @@ export async function runRunnerDaemon(
     });
     const identity = await identityStore.loadOrCreate();
     const earlierBoots =
-      agentsStoppedSince !== undefined || config.modules.includes("agents")
+      proveShutdown || agentsStoppedSince !== undefined || config.modules.includes("agents")
         ? await containment.reapEarlierBoots().catch(() => "unknown" as const)
         : "proven";
     if (earlierBoots === "unknown")
@@ -239,6 +249,7 @@ export async function runRunnerDaemon(
           identity,
           logger,
           machineFacts,
+          proveShutdown,
           signal: shutdown.signal,
           ...(options.phoneScreens ? { phoneScreens: options.phoneScreens } : {}),
         })
@@ -314,8 +325,7 @@ export async function runRunnerDaemon(
     connection?.close();
     await readiness?.disconnected();
     const proof = await started?.close();
-    if (agentsStoppedSince !== undefined && options.onShutdown)
-      await options.onShutdown(proof ?? (await containment.shutdownProof()));
+    if (options.onShutdown) await options.onShutdown(proof ?? (await containment.shutdownProof()));
     await readiness?.settle();
     await lock.release();
   }
@@ -339,6 +349,7 @@ async function startAgentsRunner(input: {
   readonly identity: RunnerIdentity;
   readonly logger: JsonRunnerLogger;
   readonly machineFacts: MachineFactsSource;
+  readonly proveShutdown: boolean;
   readonly signal: AbortSignal;
 }): Promise<StartedRunner> {
   const {
@@ -478,7 +489,7 @@ async function startAgentsRunner(input: {
       clearInterval(pluginPruner);
       await messagingModule?.module.close();
       await integrationsModule?.close?.();
-      return await runtime.close(applicationConfig.agentsStoppedSince !== undefined);
+      return await runtime.close(input.proveShutdown);
     },
     ...(integrationsModule ? { integrationsModule } : {}),
     ...(messagingModule ? { messagingModule } : {}),

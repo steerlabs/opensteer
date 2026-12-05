@@ -2,6 +2,13 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { App, PowerMonitor } from "electron";
 
 export const desktopShutdownTimeoutMs = 30_000;
+/** Separate budget for Squirrel.Mac to unpack, verify, and exit after clean shutdown. */
+export const desktopUpdateHandoffTimeoutMs = 90_000;
+
+export interface DesktopUpdateHandoffControls {
+  /** Called once Squirrel.Mac accepted the bundle and armed ShipIt; relaunching after this races ShipIt. */
+  markArmed(): void;
+}
 export type ShutdownLog = (
   event: string,
   fields: Readonly<Record<string, string | number | boolean>>,
@@ -23,6 +30,7 @@ export class DesktopShutdown {
   readonly #startup = new AbortController();
   #stopping = false;
   #installing = false;
+  #cancelUnarmedHandoff: (() => void) | undefined;
   #recoverUpdate: (() => void) | undefined;
   #updateRejected: ((error: Error) => void) | undefined;
   /** The system is ending this session: nothing hands off to an updater or relaunches. */
@@ -77,7 +85,9 @@ export class DesktopShutdown {
     this.#recoverUpdate = recover;
   }
 
-  requestUpdate(install: () => void): Promise<void> {
+  requestUpdate(
+    install: (controls: DesktopUpdateHandoffControls) => void | Promise<void>,
+  ): Promise<void> {
     if (this.#stopping) return Promise.reject(new Error("The desktop is already shutting down."));
     return new Promise<void>((_resolve, reject) => {
       this.#updateRejected = reject;
@@ -92,10 +102,14 @@ export class DesktopShutdown {
 
   #terminate(reason: string): void {
     this.#systemTerminating = true;
+    this.#cancelUnarmedHandoff?.();
     this.request(reason);
   }
 
-  #begin(reason: string, install: (() => void) | undefined): void {
+  #begin(
+    reason: string,
+    install: ((controls: DesktopUpdateHandoffControls) => void | Promise<void>) | undefined,
+  ): void {
     if (this.#stopping) {
       this.#log("desktop.shutdown.request-repeated", { reason });
       return;
@@ -103,26 +117,35 @@ export class DesktopShutdown {
     this.#stopping = true;
     const started = performance.now();
     const deadline = started + desktopShutdownTimeoutMs;
+    let armed = false;
+    let exited = false;
     this.#log("desktop.shutdown.started", { reason, timeoutMs: desktopShutdownTimeoutMs });
     // app.exit bypasses window beforeunload handlers, including hidden pages.
     // The watchdog also covers a cleanup implementation that fails to settle.
+    const exit = (code: number) => {
+      if (exited) return;
+      exited = true;
+      this.#application.exit(code);
+    };
     const recoverUpdate = () => {
+      if (exited) return;
       this.#updateRejected?.(new Error("The desktop update handoff failed."));
       this.#updateRejected = undefined;
-      // Relaunch restores the stopped Personal stack; its new incarnation reconciles the journal.
-      if (this.#recoverUpdate && !this.#systemTerminating) {
+      // Relaunch restores the stopped Personal stack only before Squirrel arms
+      // ShipIt; relaunching once ShipIt is armed races the installer.
+      if (this.#recoverUpdate && !this.#systemTerminating && !armed) {
         try {
           this.#recoverUpdate();
         } catch {
           this.#log("desktop.shutdown.update-recovery-failed", {});
         }
       }
-      this.#application.exit(1);
+      exit(1);
     };
     // Only a requested update relaunches; someone quitting the app expects it to stay closed.
     const exitFailed = () => {
       if (this.#updateRejected) recoverUpdate();
-      else this.#application.exit(1);
+      else exit(1);
     };
     const watchdog = setTimeout(() => {
       this.#log("desktop.shutdown.deadline", { elapsedMs: performance.now() - started });
@@ -141,6 +164,7 @@ export class DesktopShutdown {
         }
       }
       this.#log("desktop.shutdown.finished", { failed, elapsedMs: performance.now() - started });
+      if (exited) return;
       if (install && this.#systemTerminating) {
         this.#log("desktop.shutdown.update-skipped", {});
         this.#updateRejected?.(new Error("macOS ended the app before the update could finish."));
@@ -150,22 +174,50 @@ export class DesktopShutdown {
         exitFailed();
         return;
       } else if (install) {
+        clearTimeout(watchdog);
         // Electron closes windows before before-quit. The caller destroys them
         // after cleanup; allow Squirrel's subsequent app.quit through unchanged.
         this.#installing = true;
+        const handoffWatchdog = setTimeout(() => {
+          this.#cancelUnarmedHandoff = undefined;
+          this.#log("desktop.shutdown.handoff-deadline", {
+            elapsedMs: performance.now() - started,
+          });
+          exitFailed();
+        }, desktopUpdateHandoffTimeoutMs);
+        this.#cancelUnarmedHandoff = () => {
+          if (armed) return;
+          this.#cancelUnarmedHandoff = undefined;
+          clearTimeout(handoffWatchdog);
+          this.#log("desktop.shutdown.update-skipped", {});
+          this.#updateRejected?.(new Error("macOS ended the app before the update could finish."));
+          this.#updateRejected = undefined;
+          exit(0);
+        };
+        const failHandoff = () => {
+          this.#cancelUnarmedHandoff = undefined;
+          this.#log("desktop.shutdown.update-handoff-failed", {});
+          clearTimeout(handoffWatchdog);
+          exitFailed();
+        };
         try {
-          install();
-          // Keep the original deadline armed if Squirrel never terminates us.
+          const handoff = install({
+            markArmed: () => {
+              armed = true;
+              this.#cancelUnarmedHandoff = undefined;
+            },
+          });
+          if (handoff && typeof handoff.then === "function") {
+            void handoff.then(undefined, failHandoff);
+          }
           return;
         } catch {
-          this.#log("desktop.shutdown.update-handoff-failed", {});
-          clearTimeout(watchdog);
-          exitFailed();
+          failHandoff();
           return;
         }
       }
       clearTimeout(watchdog);
-      this.#application.exit(failed ? 1 : 0);
+      exit(failed ? 1 : 0);
     })();
   }
 }

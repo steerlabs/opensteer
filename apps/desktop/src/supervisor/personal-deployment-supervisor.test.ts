@@ -1550,6 +1550,9 @@ describe("PersonalDeploymentSupervisor", () => {
       try {
         const starting = fixture.supervisor.start();
         await vi.waitFor(() => expect(fixture.host.waitForRunner).toHaveBeenCalledOnce());
+        expect(
+          specsOf(fixture, "runner")[0]!.environment.OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE,
+        ).toBe("running");
         await expect(fixture.supervisor.stop()).resolves.toBeUndefined();
         await starting;
         expect(fixture.supervisor.status.state).toBe("stopped");
