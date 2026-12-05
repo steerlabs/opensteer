@@ -13,7 +13,7 @@ import {
 } from "./browser-service.js";
 
 /**
- * A viewer's input at the Host (docs/browser-streaming.md, Input): never a database read per
+ * A viewer's input at the Host (`browser-service.ts`): never a database read per
  * message, never closed for a refusal, never behind another viewer's write, and every held key
  * released when its socket ends.
  */

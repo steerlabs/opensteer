@@ -2,8 +2,8 @@
 
 This Manifest V3 extension lets Opensteer sign an agent's browser in with the person's **current
 Chrome profile**, one site at a time. Opensteer decides which sites may be used; the extension keeps
-its own record so the person can see and stop any site from Chrome. The trust and delivery rules are
-in [Chrome sign-ins](../../docs/browser-sessions.md#chrome-sign-ins).
+its own record so the person can see and stop any site from Chrome. The wire contract is in
+`packages/browser-source-wire` and Host delivery is in `apps/host/src/browser/browser-source-service.ts`.
 
 ## Build and install
 

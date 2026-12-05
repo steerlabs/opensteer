@@ -909,7 +909,7 @@ export function migrationProvider(options?: {
               "0118_problem_reports": {
                 /**
                  * The partial indexes that let the Home count the outcomes it could not confirm
-                 * (docs/architecture.md, "Problems and reports") without reading every operation,
+                 * (`HomeHealthReportSchema`) without reading every operation,
                  * firing or chat reply it ever recorded. Unconfirmed Stops use 0117's index.
                  */
                 async up(database: Kysely<unknown>) {

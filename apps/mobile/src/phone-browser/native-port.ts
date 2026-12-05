@@ -177,7 +177,7 @@ export class PhoneBrowserError extends Error {
 
 /**
  * Native owns deadlines, authority revalidation, transport, keys, storage and all pixels: the
- * media uplink, its tickets, and the producers that picture tabs on it (docs/browser-streaming.md).
+ * media uplink, its tickets, and the producers that picture tabs on it (`packages/media`).
  */
 export interface PhoneBrowserNativePort {
   initialize(

@@ -10,9 +10,10 @@ import { z } from "zod";
  * `ClientIssueCode`: a failure becomes a code before anything is built from it).
  *
  * The person sees their Home's problems; agents read them through `opensteer_state`; a Home
- * that sends problem reports sends exactly `HomeHealthReportSchema` (docs/architecture.md,
- * "Problems and reports"). Adding a code is one entry in `problemTable` and one place that
- * counts it.
+ * that sends problem reports (Cloud Computers, or self-hosted Homes configured with a collector
+ * URL) sends exactly `HomeHealthReportSchema`. Opt-in reports from personal Homes to Opensteer,
+ * session recording, and device analytics are deliberately not built. Adding a code is one entry
+ * in `problemTable` and one place that counts it.
  */
 
 /** The seven services of a Linux Home (deploy/home/compose.yaml). */
