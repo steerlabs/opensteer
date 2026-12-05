@@ -23,6 +23,7 @@ import type { PluginChange } from "@opensteer/protocol";
 import { nameConnectionFromHost } from "../host/host-connection.js";
 import { disposeMessageOutbox } from "../host/message-outbox.js";
 import {
+  clientLoginId,
   createConnectionController,
   type ClientScope,
   type ConnectionAttempt,
@@ -4196,7 +4197,7 @@ export class MockHostClient implements HostClient {
         authorityKey: "mock",
         deploymentId: snapshot.deploymentId,
         viewerId: snapshot.user.id,
-        loginId: snapshot.sessionId ?? "mock",
+        loginId: clientLoginId(snapshot.sessionId ?? "mock"),
       },
     );
     let finish!: (failure: ReturnType<typeof classifyClientFailure>) => void;

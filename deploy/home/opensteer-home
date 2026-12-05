@@ -1,5 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+  cat <<'EOF'
+Usage: sudo opensteer-home <command>
+
+Commands:
+  status                              Show installed version, container status, and claim state
+  setup-link                          Issue a fresh 24h setup link (unclaimed BYO Home only)
+  start | stop | maintain             Start, stop, or run firewall/health/egress maintenance
+  update [--retry] [MANIFEST.json]    Update from release feed or local manifest (BYO only)
+  rollback                            Switch back to previous release (keeps migrated DB)
+  backup                              Take an encrypted restic backup now
+  snapshots                           List snapshots in the configured restic repository
+  restore --source-stopped [--replace] [SNAPSHOT_ID]
+                                      Verify and restore a restic snapshot into new volumes
+  logs <service>                      Tail logs (postgres|host|gateway|runner|browser-runtime|browser-egress|channel-runtime)
+  uninstall [--purge]                 Stop and disable timers (--purge deletes config & volumes)
+
+Environment (manual backup/restore overrides):
+  RESTIC_REPOSITORY_FILE, RESTIC_PASSWORD_FILE, AWS_ACCESS_KEY_ID_FILE, AWS_SECRET_ACCESS_KEY_FILE
+  OPENSTEER_HOME_RESTIC_IMAGE
+EOF
+  exit 0
+fi
 [[ $EUID == 0 ]] || { echo 'Run opensteer-home as root.' >&2; exit 1; }
 # This command is a release's, <home>/releases/<id>/opensteer-home, run through the Home's `current`.
 # The Home's directory is checked before anything in it is read or removed.

@@ -2,7 +2,7 @@ import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { expect, it } from "vitest";
 import { createId } from "@opensteer/core";
 import { createMessageOutboxStorage } from "./message-outbox-storage.js";
-import { clientScopeKey } from "../connections/connection-controller.js";
+import { clientLoginId, clientScopeKey } from "../connections/connection-controller.js";
 import { controlledClientSession } from "../test-support/client-connection.js";
 import type { StoredMessage } from "./message-outbox.js";
 
@@ -34,7 +34,7 @@ it("isolates durable records by login and rejects corrupt or mismatched commands
   };
   await storage.put(scope, entry);
   expect(await storage.load(scope)).toEqual([entry]);
-  expect(await storage.load({ ...scope, loginId: "new-login" })).toEqual([]);
+  expect(await storage.load({ ...scope, loginId: clientLoginId("new-login") })).toEqual([]);
   const [key, raw] = [...records.entries()][0]!;
   const corrupted = JSON.parse(raw) as { entries: { localId: string }[] };
   corrupted.entries[0]!.localId = "different-key";

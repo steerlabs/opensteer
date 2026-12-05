@@ -3,7 +3,7 @@
  * PluginDatabase column type and what JavaScript value each Effect SQL driver hands
  * back.
  *
- * Observed driver behaviour (Effect SQL rc.115, see docs/DESIGN.md):
+ * Observed driver behaviour (Effect SQL rc.115):
  *
  * | type      | postgresql          | cockroachdb        | mysql (mysql2)    | mssql (tedious)     | sqlite (node:sqlite)   |
  * | --------- | ------------------- | ------------------ | ----------------- | ------------------- | ---------------------- |

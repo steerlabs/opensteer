@@ -420,8 +420,15 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     return index < 0 ? fallback : Number(process.argv[index + 1]);
   };
   const root = process.cwd();
+  // stderr is captured: a failure still throws with it, and an expected miss (a file a commit
+  // lacks) prints nothing that reads like a crash.
   const git = (...args) =>
-    execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    execFileSync("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      maxBuffer: 256 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
   const runs = await load({ runs: option("runs", 100), days: option("days", 0) });
   const position = new Map(
     git("rev-list", "--first-parent", process.env.LEDGER_REF ?? "origin/main")

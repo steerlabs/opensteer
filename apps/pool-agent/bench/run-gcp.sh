@@ -169,11 +169,33 @@ PY
     systemctl restart opensteer-pool-relay.service
 }
 
+usage() {
+    cat <<'EOF'
+Usage: run-gcp.sh <deps|images|agent|bench|runtime> [args...]
+
+Runs the real-host benchmark on a disposable Google Cloud host (as root, from /opt/pool-src):
+  deps     setup-host.sh install plus Docker and guest-image build tools
+  images   build browser-runtime/egress images and Firecracker rootfs
+  agent    configure agent (bench guests), upstream forwarder, profiles, service
+  bench    start root helper and run bench as opensteer-pool-relay
+  runtime  switch agent to guestMode=runtime and start relay
+
+Environment:
+  PROXY    HTTP(S) proxy for package downloads and egress upstream (default: http://127.0.0.1:3128)
+
+Prerequisites:
+  - Attach a profiles disk at /dev/disk/by-id/google-opensteer-profiles formatted ext4 with
+    label osp-<12hex>, mounted at driver.profilesRoot, and set in /etc/opensteer-pool/host.env.
+  - Unpack or symlink the repository at /opt/pool-src (readable by opensteer-pool-relay).
+EOF
+}
+
 case "${1:-}" in
+    -h|--help|help) usage; exit 0 ;;
     deps) deps ;;
     images) images ;;
     agent) agent ;;
     bench) shift; run_bench "$@" ;;
     runtime) runtime_mode ;;
-    *) echo "usage: $0 deps|images|agent|bench|runtime" >&2; exit 2 ;;
+    *) usage >&2; exit 2 ;;
 esac

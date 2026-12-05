@@ -880,7 +880,7 @@ export class FarField {
   /** The context a refusal rotates to; several fields on one page give each a distinct one. */
   nextContextId = () =>
     `00000000-0000-4000-8000-${String(100000000000 + ++this.rotations).slice(-12)}`;
-  /** Shared editing-admission state machine (docs/editing-admission.md). */
+  /** Shared editing-admission state machine (`packages/protocol/fixtures/editing-admission.json`). */
   readonly contexts: EditingContexts = new EditingContexts(() => {
     const next = this.pendingId;
     this.pendingId = null;

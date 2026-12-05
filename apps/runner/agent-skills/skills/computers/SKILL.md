@@ -1,18 +1,17 @@
 ---
 name: computers
-description: Use Opensteer SSH access for another computer’s files, commands or forwarded ports. List, rename or remove computers and end access sessions.
+description: Use Opensteer SSH access for another computer’s files, commands or forwarded ports. Manage computers and access sessions.
 ---
 
 # Opensteer Computers
 
-Use the latest other-computers note as this Run's inventory. It names this computer and each reachable alias with its platform, online state, live free memory, running tasks and power, shared folders, command and forwarding permissions, and Mac Full Disk Access. When a Run is away from the Home computer, the note names the Home's alias and Agent home path to reach over `ssh`. Ordinary `ssh`, `scp`, `sftp`, `rsync` and `git` use those aliases; no extra CLI or setup is needed. A computer omitted from this Run cannot be addressed here. Relay the note's reason rather than inventing setup advice.
+The latest other-computers note is this Run's SSH inventory (aliases, platform, online state, live memory/tasks/power, shared folders, command/forwarding permissions, Mac Full Disk Access, and Home alias/Agent home path when running remotely). Ordinary `ssh`, `scp`, `sftp`, `rsync` and `git` use those aliases directly; omitted computers cannot be addressed here (relay the note's reason rather than inventing setup advice).
 
-`computer_list` lists the person's computers and phones with their `computerId`, online state, `canRunTasks`, `temporary` flag, live memory, running tasks and power, browser, apps, files and agents switches and active sessions, including those with access off. Pass `computerId` to `opensteer_task_delegate` or `opensteer_task_create` to run a task on another computer that can run tasks. This does not grant SSH access. `opensteer_command` renames a computer (`machine.rename`), removes one (`machine.revoke`) or ends an access session (`machine.access.session.stop`). Do those actions directly when authorized. Enrollment,
-pairing and new grants need the person.
+`computer_list` lists all visible computers/phones (`computerId`, online, `canRunTasks`, `temporary`, live stats, switches, sessions) without granting SSH. Pass `computerId` to `opensteer_task_delegate`/`opensteer_task_create` to run tasks elsewhere. Use `opensteer_command` for `machine.rename`, `machine.revoke`, or `machine.access.session.stop` when authorized; enrollment/pairing/new grants need the person.
 
-Use opensteer:computer-use to see or operate Mac app interfaces and phone screens (Android Agent Phones and Mac-driven iPhones). A phone is not an SSH host and is absent from the SSH note. A Mac-driven iPhone is its own device: reach it only through computer_use, never through its Mac's shell; removing it leaves its Mac, and removing the Mac leaves the iPhone listed as not connected. Another USB Android phone attached to a computer is that computer's device, reached with `adb` in its authorized shell.
+Use opensteer:computer-use to see or operate Mac app interfaces and phone screens (Android Agent Phones and Mac-driven iPhones). Phones are not SSH hosts; reach Mac-driven iPhones only through `computer_use`, never their Mac's shell (removing the iPhone leaves its Mac; removing the Mac leaves the iPhone disconnected). Other USB Android phones attached to a computer use `adb` in that computer's authorized shell.
 
-Work within the remote account's authority. Shared folders constrain SFTP and default SCP, not authorized commands. Preserve the generated SSH config and host-key pins; report host-key failures and refused authority rather than bypassing them. Keep the SSH process alive while remote work must run and verify its terminal outcome.
+Shared folders constrain SFTP and default SCP, not authorized commands. Preserve generated SSH config and host-key pins (report failures rather than bypassing). Keep the SSH process alive while remote work runs and verify terminal outcomes.
 
-- Read [SSH](references/ssh.md) before running commands, copying files or forwarding ports, especially for session lifetime and path semantics.
-- Read [access](references/access.md) when the inventory omits a computer, macOS denies protected files or a connection is refused.
+- [SSH](references/ssh.md): session lifetime, path rules, sandbox limits.
+- [Access](references/access.md): omitted computers, macOS Full Disk Access, refusal messages.

@@ -95,7 +95,8 @@ export const caretRelativeEditingCommands: ReadonlySet<EditingCommand> = new Set
 ]);
 
 /**
- * Identity of a focused field under the shared editing-admission rule (docs/editing-admission.md).
+ * Identity of a focused field under the shared editing-admission rule
+ * (`packages/protocol/fixtures/editing-admission.json`).
  * A different element, a recreated element, a changed kind, a changed sensitive flag, or a changed
  * editability flag is another field.
  */
@@ -169,10 +170,10 @@ function matchesExpectedState(
 }
 
 /**
- * The three admission classes in docs/editing-admission.md:
- * - `relative`: insertion, backward deletion, plain caret move, paste (Rule 2)
- * - `named`: text-naming replacement or forward deletion of named text (Rule 3)
- * - `exact`: commands with nothing to verify against live text (Rule 4)
+ * The three editing-admission classes (`packages/protocol/fixtures/editing-admission.json`):
+ * - `relative`: insertion, backward deletion, plain caret move, paste
+ * - `named`: text-naming replacement or forward deletion of named text
+ * - `exact`: commands with nothing to verify against live text
  */
 export type EditingAdmissionKind = "relative" | "named" | "exact";
 
@@ -209,8 +210,9 @@ export function sameEditingField(
 }
 
 /**
- * Shared state machine for the five-part editing-admission rule (docs/editing-admission.md),
- * verified against packages/protocol/fixtures/editing-admission.json in both TypeScript and Swift.
+ * Shared state machine for the five-part editing-admission rule, verified identically against
+ * `packages/protocol/fixtures/editing-admission.json` in TypeScript (`EditingContexts`) and Swift
+ * (`OwnerEditingContexts`).
  */
 export class EditingContexts {
   static readonly kept = 64;
@@ -424,6 +426,11 @@ export class EditingContexts {
     kind: EditingAdmissionKind,
     options?: {
       readonly namedMatches?: boolean;
+      /**
+       * Browser runtime keeps `exactNamed: true` (Chromium applies keystrokes synchronously with
+       * `selectionRevision`, avoiding repeated-word overwrite on external caret moves); the Mac
+       * helper leaves it `false` (accepting that residual so autocorrect survives late-rendering apps).
+       */
       readonly exactNamed?: boolean;
       readonly collapsed?: boolean;
     },

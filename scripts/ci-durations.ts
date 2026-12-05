@@ -25,9 +25,19 @@ const reportSchema = z.object({
 });
 
 const root = resolve(import.meta.dirname, "..");
+const usage = `Usage: pnpm exec tsx scripts/ci-durations.ts <artifact directory>
+
+Regenerates .github/scripts/ci-durations.json from one green CI run that ran every file
+(a full run: scheduled, manual, or a change to CI itself). Shards are balanced from it.
+
+  gh run download <run> -R steerlabs/opensteer -D <dir> -p 'tests-*' -p 'integration-*'
+  pnpm exec tsx scripts/ci-durations.ts <dir>`;
 const directory = process.argv[2];
-if (!directory)
-  throw new Error("Usage: pnpm exec tsx scripts/ci-durations.ts <artifact directory>");
+if (directory === "--help" || directory === "-h") {
+  console.log(usage);
+  process.exit(0);
+}
+if (!directory) throw new Error(usage);
 const tracked = new Set(
   execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" }).split("\0"),
 );

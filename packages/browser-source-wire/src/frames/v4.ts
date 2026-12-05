@@ -1,7 +1,9 @@
 /**
- * Frozen while wire-4 extensions are supported (docs/browser-sessions.md#chrome-sign-ins):
+ * Frozen while wire-4 extensions are supported:
  * exactly what a wire-4 peer strictly accepts. The Host checks every frame it
  * sends a wire-4 peer against these; never change a shape or a bound here.
+ * Wire negotiation is unsigned, so every supported version must preserve all
+ * security properties (Host proof before secrets, token auth, exact signed/scoped fields).
  */
 import { z } from "zod";
 import { BrowserSourceIdSchema } from "../frozen/primitives.js";

@@ -1,15 +1,6 @@
 #!/usr/bin/env bash
 # Prepares a pool host and keeps it prepared. Idempotent: run it again at any time.
-#
-#   setup-host.sh install               packages, pinned binaries, users, units, then `boot`
-#   setup-host.sh boot                  every boot (opensteer-pool-host.service): profile disk
-#                                       mount check, encrypted saved-state array, kernel settings,
-#                                       persisted firewall rules, guest images on the array
-#   setup-host.sh verify-profiles-mount verify that OSP_PROFILES_ROOT is mounted from OSP_PROFILE_DISK
-#   setup-host.sh saved-state-array     build and mount the encrypted Local SSD saved-state array
-#   setup-host.sh check                 prints every setting this host must have and fails on a wrong one
-#
-# Every setting and its reason: apps/pool-agent/host/HOST-SETUP.md and ENROLMENT.md.
+# Run `setup-host.sh --help` for subcommands, environment variables, and recovery notes.
 # Ubuntu 24.04, x86_64. Downloads go through the environment's http(s)_proxy when one is set.
 set -euo pipefail
 umask 022
@@ -147,8 +138,54 @@ load_host_env() {
     done < "$HOST_ENV"
 }
 
+usage() {
+    cat <<'EOF'
+Usage: setup-host.sh <command>
+
+Prepares an Ubuntu 24.04 x86_64 browser pool host (SMT disabled, KVM, cgroup v2)
+and keeps it prepared. Idempotent: safe to re-run.
+
+Commands:
+  install                Install packages, pinned Firecracker/jailer/Node binaries,
+                         users, systemd units, and run `boot` + `check`.
+  boot                   Run on every boot (opensteer-pool-host.service): verify
+                         profile disk mount, rebuild ephemeral encrypted Local SSD
+                         saved-state array, apply kernel & nftables rules, stage images.
+  verify-profiles-mount  Verify OSP_PROFILES_ROOT is mounted rw from OSP_PROFILE_DISK
+                         with label OSP_PROFILE_DISK_LABEL.
+  wait-profile-disk [dev] Wait up to 30s for the durable profile disk block device.
+  parent-whole-disk <dev> Print the resolved parent whole-disk device path.
+  saved-state-array      Build and mount the encrypted Local SSD saved-state array.
+  check                  Verify every required host setting and fail on mismatch.
+  -h, --help             Show this help.
+
+Environment (persisted to /etc/opensteer-pool/host.env on install):
+  OSP_HOME_CIDR            CIDR allowed to reach agent (7310) and relay (7312)
+  OSP_PROVISIONER_CIDR     CIDR allowed to reach admin (7311)
+  OSP_AGENT_PORT           Agent Home port (default: 7310)
+  OSP_ADMIN_PORT           Agent admin port (default: 7311)
+  OSP_RELAY_PORT           Relay port (default: 7312)
+  OSP_PROFILE_DISK         Durable profile disk path (/dev/disk/by-id/google-opensteer-profiles)
+  OSP_PROFILE_DISK_LABEL   Per-host ext4 label osp-<12hex>
+  OSP_REQUIRE_PROFILE_DISK Set to 1 on provisioned hosts (fail closed without mount)
+  OSP_PROFILES_ROOT        Durable profiles mount point (default: /var/lib/opensteer-pool/profiles)
+  OSP_LOCAL_SSDS           Glob for Local SSDs striped into /srv/opensteer-pool
+
+Notes:
+  - Never edit agent.json, the journal, or slots.json while opensteer-pool-agent runs.
+  - If the profile disk attaches late or disappears, verify/mount it and run:
+      systemctl restart opensteer-pool-host opensteer-pool-agent
+  - Not done here: guest image builds (guest/build-image.sh), cloud firewall/placement,
+    and host kernel/microcode patching.
+EOF
+}
+
 CMD=${1:-}
 case "$CMD" in
+    -h|--help|help)
+        usage
+        exit 0
+        ;;
     boot|verify-profiles-mount) load_host_env 1 ;;
     *)                          load_host_env 0 ;;
 esac

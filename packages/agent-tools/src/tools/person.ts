@@ -39,13 +39,9 @@ export const show_to_person = defineAgentTool({
   input: z.strictObject({
     target: z.union([
       z.strictObject({
-        tabId: TabIdSchema.describe(
-          "Tab ID(s) from tab_list, tab_open, or a bound computer_use handle.",
-        ),
+        tabId: TabIdSchema.describe("From tab_list, tab_open, or a bound computer_use handle."),
       }),
-      z.strictObject({
-        taskId: ThreadIdSchema.describe("Task ID from opensteer_task_list or opensteer_task_read."),
-      }),
+      z.strictObject({ taskId: ThreadIdSchema }),
     ]),
   }),
   output: PersonShowOutputSchema,
@@ -65,13 +61,7 @@ const AskPersonOptionSchema = z.strictObject({
     .min(1)
     .max(requestLabelMaxLength)
     .describe("The answer the person taps, in a few words."),
-  description: z
-    .string()
-    .trim()
-    .min(1)
-    .max(requestChoiceTextMaxLength)
-    .optional()
-    .describe("What choosing it means or does."),
+  description: z.string().trim().min(1).max(requestChoiceTextMaxLength).optional(),
 });
 
 const AskPersonQuestionSchema = z
@@ -82,12 +72,9 @@ const AskPersonQuestionSchema = z
       .min(2)
       .max(askPersonOptionLimit)
       .optional()
-      .describe("Answers to tap. Omit for an open question."),
-    multiSelect: z.boolean().optional().describe("The person may choose several options."),
-    custom: z
-      .boolean()
-      .optional()
-      .describe("Allow the person to type a custom answer alongside offered options."),
+      .describe("Omit for an open question."),
+    multiSelect: z.boolean().optional(),
+    custom: z.boolean().optional(),
   })
   .superRefine((question, context) => {
     const labels = question.options?.map(({ label }) => label) ?? [];
@@ -112,7 +99,7 @@ export const ask_person = defineAgentTool({
   opensRequest: true,
   title: "Ask the person",
   description:
-    "Ask the person for a decision or answer only they can give. It reaches Needs you and their devices. Prepare the work first and put it in detail, such as the exact draft or plan, so one answer settles it. The person can type their own answer unless custom is false. While they watch, the call waits for the answer; otherwise it returns pending and their answer later continues this task, even days later. A dismissed question means no: do not ask it again unless something changed. Never ask for passwords, codes or access: Request tools cover those. On a delegation, ask the delegating task instead unless told to ask the person. In a connected session, pass taskId and ask one question with choices. Use the page for passwords or codes.",
+    "Ask the person for a decision or answer only they can give, in Needs you and on their devices. detail carries the prepared work (the exact draft or plan) so one answer settles it. They can type their own answer unless custom is false. While they watch, the call waits; otherwise it returns pending and their answer continues this task later, even days later. A dismissed question means no until something changes. Passwords, codes and access go through Request tools, never here. On a delegation, ask the delegating task instead unless told to ask the person.",
   input: z.strictObject({
     title: z
       .string()
@@ -127,10 +114,10 @@ export const ask_person = defineAgentTool({
       .max(requestTextMaxLength)
       .optional()
       .describe(
-        "Markdown shown above the questions. Lead with the work itself: words the person would send go first, in a draft fence, exactly as they would go out. Then at most two short sentences the decision needs. Leave out IDs, timestamps and how the work got here.",
+        "Markdown above the questions. The work comes first: words the person would send go in a draft fence exactly as they would go out, then at most two short sentences the decision needs. IDs, timestamps and how the work got here add nothing.",
       ),
     questions: z.array(AskPersonQuestionSchema).min(1).max(askPersonQuestionLimit),
-    taskId: ThreadIdSchema.optional().describe("Continue the connected agent’s current task."),
+    taskId: ThreadIdSchema.optional(),
     operationKey: OperationKeySchema.optional(),
     operationId: directInput.operationId,
   }),

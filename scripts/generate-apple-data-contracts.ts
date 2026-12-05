@@ -93,6 +93,24 @@ export async function generateAppleDataContracts(): Promise<void> {
   );
 }
 
+const usage = `Usage: pnpm exec tsx scripts/generate-apple-data-contracts.ts [--help]
+
+Regenerates the catalog-derived Apple data contract tables compiled by the Mac helper
+and iPhone pod:
+  - packages/apple-data/Sources/OpensteerAppleData/Resources/contracts.json
+  - apps/mobile/modules/iphone-apps/ios/Sources/IphoneAppsCore/IphoneContracts.generated.swift
+
+Verify afterwards:
+  swift test --package-path packages/apple-data
+  swift test --package-path apps/mobile/modules/iphone-apps/ios
+  swift build --package-path apps/mobile/modules/iphone-apps/ios --product IphoneAppsVectors
+  OPENSTEER_IPHONE_APPS_NATIVE_TESTS=1 pnpm exec vitest run tests/iphone-apps-wire.test.ts tests/helper-data-contracts.test.ts
+`;
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  await generateAppleDataContracts();
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    process.stdout.write(usage);
+  } else {
+    await generateAppleDataContracts();
+  }
 }

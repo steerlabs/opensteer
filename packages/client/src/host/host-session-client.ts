@@ -3,6 +3,7 @@ import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { deviceAccess, unsupportedVersionCloseCode } from "@opensteer/protocol";
 import type { PluginChange, PluginResourceCategory } from "@opensteer/protocol";
 import {
+  clientLoginId,
   clientScopeKey,
   createConnectionController,
   type ClientScope,
@@ -4994,7 +4995,12 @@ export class HttpHostClient {
   #localScope(): ClientScope | null {
     const { deploymentId, user, sessionId } = this.#snapshot;
     return deploymentId && user && sessionId
-      ? { authorityKey: this.#baseUrl.origin, deploymentId, viewerId: user.id, loginId: sessionId }
+      ? {
+          authorityKey: this.#baseUrl.origin,
+          deploymentId,
+          viewerId: user.id,
+          loginId: clientLoginId(sessionId),
+        }
       : null;
   }
 

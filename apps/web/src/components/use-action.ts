@@ -3,7 +3,11 @@ import {
   type ActionOutcome,
   type ClientAction,
 } from "@opensteer/client/actions";
-import type { ClientConnectionState, ClientSession } from "@opensteer/client/connections";
+import {
+  clientLoginId,
+  type ClientConnectionState,
+  type ClientSession,
+} from "@opensteer/client/connections";
 import {
   clientIssue,
   clientIssueActions,
@@ -22,7 +26,12 @@ const localState: ClientConnectionState = {
   phase: "ready",
   network: "unknown",
   visibility: "foreground",
-  scope: { authorityKey: "local", deploymentId: "local", viewerId: "local", loginId: "local" },
+  scope: {
+    authorityKey: "local",
+    deploymentId: "local",
+    viewerId: "local",
+    loginId: clientLoginId("local"),
+  },
   epoch: 0,
   readyRevision: 1,
   showInterruption: false,

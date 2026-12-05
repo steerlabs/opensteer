@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+  echo 'Usage: bash deploy/home/package-installer.sh OUTPUT.sh'
+  echo 'Bundles deploy/home release files and package.json version into a standalone installer.'
+  exit 0
+fi
 home_source=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 [[ $# == 1 ]] || { echo 'Usage: package-installer.sh OUTPUT.sh' >&2; exit 2; }
 version=$(jq -er .version "$home_source/../../package.json")

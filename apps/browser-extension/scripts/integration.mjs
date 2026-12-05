@@ -43,7 +43,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
@@ -67,7 +67,30 @@ import {
   opensteerChromeExtensionId,
 } from "../../../packages/protocol/src/browser-sources.ts";
 
+const usage = `Usage: pnpm --filter @opensteer/browser-extension test:integration [--help]
+
+Drives the built MV3 Chrome extension (apps/browser-extension/dist/) in a throwaway
+Chromium profile against a synthetic Opensteer Host. Build the extension first:
+  pnpm --filter @opensteer/browser-extension build
+
+Environment variables:
+  OPENSTEER_EXTENSION_SCREENSHOTS  Optional directory to save screenshots of each state
+  OPENSTEER_EXTENSION_REPORT       JSON report file path (default in $TMPDIR)
+`;
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  process.stdout.write(usage);
+  process.exit(0);
+}
+
 const builtExtension = fileURLToPath(new URL("../dist/", import.meta.url));
+try {
+  await stat(builtExtension);
+} catch {
+  throw new Error(
+    `Built extension not found at ${builtExtension}; run \`pnpm --filter @opensteer/browser-extension build\` first.`,
+  );
+}
 const screenshotDirectory = process.env.OPENSTEER_EXTENSION_SCREENSHOTS ?? null;
 const reportPath =
   process.env.OPENSTEER_EXTENSION_REPORT ??
@@ -499,6 +522,36 @@ async function shoot(page, name, selector = null) {
   else await page.screenshot({ path: file, animations: "disabled" });
   shots.push(file);
 }
+
+/** Where a failure is shown in CI, with the command that reruns it. */
+async function summarize(reason) {
+  if (!process.env.GITHUB_STEP_SUMMARY) return;
+  await appendFile(
+    process.env.GITHUB_STEP_SUMMARY,
+    [
+      "### Failed browser extension journey",
+      "",
+      `${reason} (after ${checks.length} passed checks, the last: ${checks.at(-1) ?? "none"})`,
+      "",
+      "Reproduce locally:",
+      "```sh",
+      "pnpm --filter @opensteer/browser-extension build && pnpm --filter @opensteer/browser-extension test:integration",
+      "```",
+      "",
+    ].join("\n"),
+  );
+}
+
+// The journey takes one to two minutes; a hung browser fails it at five, not at the job's limit.
+// Exiting closes Playwright's pipe, which ends the browser.
+const bound = setTimeout(() => {
+  const reason = `The journey passed its 5-minute bound`;
+  console.error(`${reason} after ${checks.length} checks (last: ${checks.at(-1) ?? "none"}).`);
+  void summarize(reason)
+    .then(() => rm(profile, { recursive: true, force: true }))
+    .finally(() => process.exit(1));
+}, 300_000);
+bound.unref();
 
 try {
   context = await chromium.launchPersistentContext(profile, {
@@ -1436,7 +1489,11 @@ try {
     )}\n`,
   );
   console.log(`Chrome extension journey passed (${checks.length} checks). Report: ${reportPath}`);
+} catch (error) {
+  await summarize(error instanceof Error ? error.message : String(error));
+  throw error;
 } finally {
+  clearTimeout(bound);
   for (const client of sockets.clients) client.terminate();
   if (context) await context.close();
   sockets.close();

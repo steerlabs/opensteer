@@ -1,3 +1,4 @@
+import { clientLoginId } from "@opensteer/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createClientRead } from "./client-read.js";
 import { controlledClientSession } from "../test-support/client-connection.js";
@@ -184,7 +185,11 @@ describe("retained client reads", () => {
     await vi.advanceTimersByTimeAsync(0);
     const old = resolve;
     session.change({
-      scope: { ...session.connection.getSnapshot().scope!, viewerId: "other", loginId: "other" },
+      scope: {
+        ...session.connection.getSnapshot().scope!,
+        viewerId: "other",
+        loginId: clientLoginId("other"),
+      },
       epoch: 2,
     });
     old("private old value");

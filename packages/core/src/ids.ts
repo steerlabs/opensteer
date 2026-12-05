@@ -66,6 +66,8 @@ export type CausalChainId = Brand<string, "CausalChainId">;
 export type AuthAccountId = Brand<string, "AuthAccountId">;
 export type AuthAdmissionId = Brand<string, "AuthAdmissionId">;
 export type AuthSessionId = Brand<string, "AuthSessionId">;
+/** Client-local login scope identity (never a Host AuthSessionId on the wire). */
+export type ClientLoginId = Brand<string, "ClientLoginId">;
 export type AuthVerificationId = Brand<string, "AuthVerificationId">;
 export type CommandId = Brand<string, "CommandId">;
 export type CredentialId = Brand<string, "CredentialId">;
@@ -185,6 +187,14 @@ export function createId<K extends IdKind>(kind: K): IdByKind[K] {
 export const AuthAdmissionIdSchema = idSchema("authAdmission");
 export const AttachmentIdSchema = idSchema("attachment");
 export const AuthSessionIdSchema = idSchema("authSession");
+export const ClientLoginIdSchema: z.ZodType<ClientLoginId, string> = z
+  .string()
+  .min(1)
+  .max(512)
+  .transform((value) => value as ClientLoginId);
+export function clientLoginId(value: string): ClientLoginId {
+  return ClientLoginIdSchema.parse(value);
+}
 export const BrowserProfileIdSchema = idSchema("browserProfile");
 export const AgentSessionIdSchema = idSchema("agentSession");
 export const AgentOperationIdSchema = idSchema("agentOperation");

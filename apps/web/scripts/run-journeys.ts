@@ -8,12 +8,14 @@
  * `opensteer-web-journeys` in the system's), so its screenshots and results stay there. It
  * reaches that directory by a short link: Chromium opens a socket under its temporary directory,
  * and a socket's path may be about a hundred bytes at most.
+ * Each journey has four times its listed time (two minutes at least): past that, its process
+ * is killed and it fails, so one hung browser cannot hold the shard to the job's limit.
  * A failing journey does not stop the others; `journeys.json` there says how each one ended.
  * `--inventory` writes which journeys this shard ran, in the form CI's Check reads for every
  * sharded lane (ci-inventories.mjs), so a journey no shard ran fails Check.
  */
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -50,6 +52,7 @@ for (const journey of chosen) {
   const short = await mkdtemp(path.join(tmpdir(), "osj-"));
   const link = path.join(short, "t");
   await symlink(directory, link, "junction");
+  const boundMs = Math.max(120_000, journey.seconds * 4_000);
   console.log(`\n=== ${journey.name}`);
   const began = performance.now();
   const exit = await new Promise<number | string>((resolve) => {
@@ -65,8 +68,20 @@ for (const journey of chosen) {
         stdio: "inherit",
       },
     );
-    child.on("error", (error) => resolve(error.message));
-    child.on("exit", (code, signal) => resolve(code ?? signal ?? "unknown"));
+    const timer = setTimeout(() => {
+      console.error(`=== ${journey.name}: still running after ${boundMs / 1_000} s; stopping it`);
+      // Playwright's browser exits when the journey's end of its pipe closes.
+      child.kill("SIGKILL");
+      resolve(`timeout after ${boundMs / 1_000} s`);
+    }, boundMs);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      resolve(error.message);
+    });
+    child.on("exit", (code, signal) => {
+      clearTimeout(timer);
+      resolve(code ?? signal ?? "unknown");
+    });
   });
   // The link goes; what the journey wrote stays in its directory under the evidence directory.
   await rm(short, { force: true, recursive: true });
@@ -99,4 +114,19 @@ const failed = results.filter((result) => !result.passed);
 console.log(
   `${results.length - failed.length} of ${results.length} passed; evidence in ${evidence}`,
 );
+if (failed.length && process.env.GITHUB_STEP_SUMMARY)
+  await appendFile(
+    process.env.GITHUB_STEP_SUMMARY,
+    [
+      `### Failed web journeys (shard ${index}/${count})`,
+      "",
+      ...failed.map((result) => `- \`${result.name}\`: ${result.exit}`),
+      "",
+      "Reproduce locally:",
+      "```sh",
+      `pnpm --filter @opensteer/web test:journeys ${failed.map((result) => result.name).join(" ")}`,
+      "```",
+      "",
+    ].join("\n"),
+  );
 process.exitCode = failed.length ? 1 : 0;

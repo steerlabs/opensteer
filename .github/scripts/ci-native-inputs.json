@@ -149,6 +149,7 @@
     "tests/release-phone-cache.test.ts",
     "tests/storage-retention.test.ts",
     "tests/vm-slot-queue.test.ts",
+    "tests/workerd-macos-minos.test.ts",
     "tsconfig.base.json",
     "tsconfig.json",
     "tsconfig.package.json",

@@ -1,43 +1,27 @@
 ## Start from a checked example
 
-For a small UI with stored records, such as a todo list or inbox, adapt the
-`live-inbox` example returned by `framework.describe`. It includes SQL migrations,
-typed query and mutation, shared schemas, React UI, live subscription,
-optimistic insertion, HTML, styles and package dependencies. Reuse those files
-instead of reconstructing the framework setup. Choose another approach when
-the requested app does not fit this example.
+For a UI backed by stored records (todo list, inbox, tracker), start from the
+`live-inbox` example embedded in the framework reference. It includes SQL
+migrations, typed query/mutation, shared schemas, React UI, live subscription,
+optimistic insertion, HTML, Tailwind CSS, and `package.json`.
 
-Discover the management app's `framework.search` and `framework.describe`
-through `tools.search`. Call `framework.search({ query: { text: "createAppClient" } })`,
-then `framework.describe({ query: { symbol: "apps/client.createAppClient", version, digest } })`
-with the search result's `version` and `digest`. `examples` is an array of
-`{ id, title, files }`; read the complete entry whose `id` is `live-inbox`,
-including its `files`. Keep this reference identity when fetching it again.
+Fetch it via `framework.search({ query: { text: "createAppClient" } })` followed
+by `framework.describe({ query: { symbol: "apps/client.createAppClient", version, digest } })`.
+Its `examples` array contains `{ id: "live-inbox", title, files }`, where `files`
+already has the `{ path, content }` shape accepted by management tools.
 
-Adapt the table, shared row schema, operations and UI to the requested behavior.
-Keep the type-only server imports, stable query atom and shared output schemas.
-Use [tools.md](tools.md) for new operations, [storage.md](storage.md) for new
-data access, and [ui.md](ui.md) for React and optimistic behavior. The example's
-insert-only list does not demonstrate actions on a row that is still being
-created; read the temporary-ID guidance before adding edit or delete controls.
+The insert-only example does not show edit/delete actions on rows still carrying
+a temporary client ID; read the temporary-ID rules in [ui.md](ui.md) before
+adding per-row controls. See [tools.md](tools.md) and [storage.md](storage.md)
+for new operations and SQL access.
 
 ## Carry source forward
 
-The example's `files` already has the `{ path, content }` shape accepted by
-management tools. After reading the source, fetch the same reference and apply
-your edits to those files inside `execute`. Pass the resulting file array
-directly to the discovered create operation. Read [deploy.md](deploy.md) for
-the create, commit and deploy flow. Return the resulting IDs and URL, rather
-than printing unchanged source and writing it back into another tool call.
-
-For later changes, fetch the app's current working source and transform only
-the affected files. Submit the complete file list with its expected revision.
-An `execute` call does not retain variables for the next call; fetch the source
-again when needed. Preserve unrelated files and edits.
-
-With a shell in Opensteer, write the example's `files` into a folder inside
-Agent home once, then edit them there and deploy the folder with
-`opensteer_plugin_install` (`source: "folder"`). Over MCP only, keep one working
-copy and serialize its content with JSON when preparing a tool payload. Do not rewrite valid TypeScript just
-to remove backticks or `${...}`. See the source transport guidance in
-[deploy.md](deploy.md).
+- With a shell in Opensteer, write `files` into a folder inside Agent home, edit
+  them there, and deploy with `opensteer_plugin_install` (`source: "folder"`).
+- Over MCP only, apply edits to `files` inside `execute` and pass the result
+  directly to the management create/update tool ([deploy.md](deploy.md)).
+  `execute` does not retain variables across calls, so fetch the app's working
+  source again for later edits and submit the complete file list with its
+  expected revision. Serialize locally authored file contents with JSON rather
+  than manually escaping template literals.

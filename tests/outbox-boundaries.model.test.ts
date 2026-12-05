@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { classifyClientFailure, clientScopeKey } from "../packages/client/src/connections/index.js";
+import {
+  classifyClientFailure,
+  clientLoginId,
+  clientScopeKey,
+} from "../packages/client/src/connections/index.js";
 import {
   createMessageOutbox,
   createMessageOutboxStorage,
@@ -41,7 +45,7 @@ import { browserDraftHandoffKey } from "../apps/web/src/host/message-outbox-reco
 import { draftTaskStart, startTask } from "../apps/web/src/components/home/task-start.js";
 
 const original = controlledClientSession().connection.getSnapshot().scope!;
-const replacement = { ...original, loginId: "replacement" };
+const replacement = { ...original, loginId: clientLoginId("replacement") };
 const draftScope = { deploymentId: "deployment", userId: "viewer" };
 const draftKey = composerDraftKey(draftScope, { kind: "task", draftId: "home" });
 const creation = {
@@ -372,7 +376,7 @@ it("P1.1 admits queued work only for the shared credential that owns it", async 
         const pending = initial ? host.load() : host.reauthenticate();
         for (
           let step = 0;
-          step < 10 && host.connection.getSnapshot().scope?.loginId !== nextSession;
+          step < 10 && host.connection.getSnapshot().scope?.loginId !== clientLoginId(nextSession);
           step++
         ) {
           await vi.advanceTimersByTimeAsync(0);
@@ -381,7 +385,7 @@ it("P1.1 admits queued work only for the shared credential that owns it", async 
       };
       await attach(originalSession, true);
       const originalScope = host.connection.getSnapshot().scope!;
-      const replacementScope = { ...originalScope, loginId: replacementSession };
+      const replacementScope = { ...originalScope, loginId: clientLoginId(replacementSession) };
       session.change({ scope: originalScope, phase: "recovering" });
       secondWindow.change({ scope: originalScope });
       const outbox = initializeMessageOutbox(host, {

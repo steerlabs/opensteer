@@ -9,6 +9,7 @@ import {
   type MessageOutboxStorage,
 } from "@opensteer/client/host";
 import {
+  clientLoginId,
   createConnectionController,
   type ConnectionController,
   type ClientScope,
@@ -1713,7 +1714,7 @@ export class MobileClient {
             ]),
             deploymentId: id,
             viewerId: viewer,
-            loginId,
+            loginId: clientLoginId(loginId),
             ...(accountLoginId ? { accountLoginId } : {}),
           };
         },
@@ -1862,7 +1863,7 @@ export class MobileClient {
         authorityKey: new URL(attachment.resolved.origin).origin,
         deploymentId: scope.deploymentId,
         viewerId: scope.viewerId,
-        loginId: snapshot.sessionId,
+        loginId: clientLoginId(snapshot.sessionId),
       },
     ];
     const accountLoginId = this.oauth.accountViewLoginId();
