@@ -38,7 +38,7 @@ test("the lint job runs every check it ran one after another", () => {
     "node scripts/security/casa-readiness-check.mjs",
     "node .github/scripts/ci-stable-api.mjs",
     "pnpm exec tsx scripts/quarantine.ts",
-    "pnpm exec vitest run tests/product-name-spelling.test.ts",
+    "pnpm exec vitest run tests/product-name-spelling.test.ts tests/docs-references.test.ts tests/telemetry-docs.test.ts",
     "node .github/scripts/fork-safety.mjs .github/workflows/ci.yml",
   ])
     assert.ok(commands.includes(expected), expected);
