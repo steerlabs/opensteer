@@ -33,7 +33,7 @@ export function localPlan(files, graph, present, baseGraph = graph, platform = p
         "-A",
         "all",
         "--type-aware",
-        "-W",
+        "-D",
         "typescript/no-floating-promises",
         "-D",
         "typescript/no-misused-promises",

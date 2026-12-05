@@ -109,7 +109,7 @@ it("authorizes every setup method, binds candidates to one renderer, and cancels
   const lost = (await call(desktopBridgeChannels.iphoneSetupBegin, { deploymentId: selected })) as {
     setupId: string;
   };
-  attached.close();
+  await attached.close();
   await expect(
     Promise.resolve().then(() =>
       call(desktopBridgeChannels.iphoneSetupCancel, { setupId: lost.setupId }),
@@ -125,6 +125,6 @@ it("authorizes every setup method, binds candidates to one renderer, and cancels
   expect(
     await call(desktopBridgeChannels.iphoneSetupBegin, { deploymentId: selected }),
   ).toMatchObject({ stage: "mac" });
-  reconnected.close();
-  connection.close();
+  await reconnected.close();
+  await connection.close();
 });
