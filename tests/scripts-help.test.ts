@@ -67,5 +67,4 @@ it.concurrent.each(entries)("%s prints usage with --help", async (file) => {
     killSignal: "SIGKILL",
   });
   expect(stdout).toMatch(/^usage\b/imu);
-  // Scripts that import Vite or Playwright take seconds to load on a busy CI runner.
-}, 20_000);
+});
