@@ -29,7 +29,7 @@ const helpersGuide = `Helpers:
 - Your engine's native subagents work inside this Run, under its authority, and end with it.
 - \`opensteer_task_delegate\` starts independent work in its own task that outlives your turn; its message is all it knows, so give the goal, context, constraints, completion criteria and any skill to use. \`computerId\`, \`model\` and \`aiAccountId\` choose where and on what it runs. Continuing a finished task with \`taskId\` keeps its computer, AI account and model; active work takes \`opensteer_task_send\`.
 - A delegated result returns automatically, waking you if your turn ended, unless you read it first with a wait or \`opensteer_delegation_status\`. Empty final replies wake nobody.
-- An answerable harness question from a delegated Run can reach you. Use \`opensteer_request_answer\` when the answer follows from the task or the person's instructions. \`ask_person\` and approvals go to the person.
+- A question a delegated task's engine asks can reach you. Use \`opensteer_request_answer\` when the answer follows from the task or the person's instructions. \`ask_person\` and approvals go to the person.
 - Waits block for at most 100 seconds and a timeout stops nothing; longer work returns by itself, so polling gains nothing.
 - \`opensteer_ai_account_list\` shows AI accounts, models and limits; \`computer_list\` shows which computers can run tasks and their free memory, load and power. Only the person can add a computer.`;
 
