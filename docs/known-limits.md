@@ -1,0 +1,63 @@
+# Known limits
+
+- **A filled value is readable in the page.** An agent that controls a page can read a field
+  Opensteer just filled. Approval decides which login or card is released, to which site, each
+  time. It does not hide the value afterwards.
+- **Saved logins and cards work only in the browser of the person's own Mac that hosts the Home.**
+  Not on a Cloud Computer, not on another device, not over `browser_connect`.
+- **Auto asks the person** before a connected agent's direct effect.
+- **A repeat is recognised only with the same `operationKey` or `operationId`.** Without either,
+  the key is the MCP call id, and a retried call is a new operation.
+- **Disconnect can stay Stopping** for as long as a Runner cannot prove an end. A Runner too old to
+  report stop state never proves one. Older CDP routes are closed without being tracked as
+  attempts.
+- **Disconnected can include an uncertain end.** "Check its last action" marks it.
+- **Opensteer can stop what happens next, not undo what was done.** That includes everything the
+  person's own agents did for a connected agent with `tasks`, and anything an agent copied out.
+- **What a confirmed Stop proves.** A confirmed Stop proves that the engine and every process of
+  it that this device can attribute to the task have ended (on Linux, the process supervisor also
+  acts as a child subreaper; on Windows, it uses a Job Object; on macOS, detached `setsid`
+  descendants can stay alive after a Runner crash until the Runner's next boot reaps earlier boots).
+  If the device cannot complete a clean process scan, Stop stays unconfirmed and holds the task. A
+  program an agent asked the system to start outside its own process tree — such as an app opened
+  through the system, a launch agent, a container, or work on a remote machine — is not ended by
+  Stop and is not part of the proof.
+- **Two agents granted the same profile share its signed-in state.** Each sees only its own pages
+  over `browser_connect`, but cookies and sign-ins belong to the profile. Give each agent its own
+  profile to keep accounts apart.
+- **An older runtime refuses a connected agent's `browser_connect`** until Opensteer on that
+  device is updated. `browser_use` is not affected.
+- **The egress proxy is a browser setting**, not a boundary against an agent that controls the
+  browser.
+- **A connection ends after 90 days unused** and then needs a new sign-in. A connection made
+  before refresh tokens keeps its one bearer until the end it had.
+- **An `everything` connection lists up to 18 tools.** The person’s own agents can administer the Home.
+- **Stop while watching** interrupts the picture until the viewer reconnects.
+- **A Mac's sleep notice** reaches the device Runners it serves, not the Runner of a Home on the
+  same Mac, and ends only connected agents' computer-use scripts.
+- **Backups and the old VM.** "Last backup" is what the Cloud Computer reported. A replaced VM is
+  deleted once the account issued the owner a sign-in to the new one, not once a session there is
+  proved.
+- **The Linux Home verifier does not prove** public certificates, real IPv6, a pristine
+  Ubuntu install, or a VM reboot during boot or restore. It proves AMD64 only when run on an
+  AMD64 server in local mode.
+- **A task does not move between computers.** Its environment is fixed when it is created. A task
+  whose computer was removed cannot run again: the removal fails its Runs, and the predicate
+  refuses a revoked Runner.
+- **Engine sign-ins are per computer.** Engine accounts belong to an environment, so an engine
+  signed in on the Home's own computer is not signed in on another one.
+- **An away Run's files are on its computer.** What it writes stays in that computer's
+  workspace folder unless the agent copies it to Agent home over `ssh`. Saved logins and cards
+  stay in the browser of the Home's own Mac.
+
+## Not built, on purpose
+
+Fleets of micro-VMs, a broker across server providers, throwaway CI sandboxes, model or Git
+proxies, cookie or event blocklists on the browser protocol, per-site allowlists, per-app tools,
+"take over and give back" modes, a Home shared by several people, an organization above a person
+that caps what they may grant, a builder for custom roles, and card filling on another device.
+
+For computers that run tasks, a temporary computer is the one lifecycle the Home knows; whatever
+boots a Runner with a temporary enrollment token is outside the Home. There is no scheduler, no
+placement policy, no model gateway, no forwarding of engine credentials between computers, and
+no filesystem shared between them.

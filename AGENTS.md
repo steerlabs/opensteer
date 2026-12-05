@@ -31,6 +31,9 @@
   (existing user data still moves forward by migration, never a wipe). From the first release on,
   wire changes released apps read are additive and optional and migrations are expand-only.
 
+What Opensteer does not guarantee, and what is deliberately not built, is in
+[docs/known-limits.md](docs/known-limits.md).
+
 ## Checks
 
 ```sh
