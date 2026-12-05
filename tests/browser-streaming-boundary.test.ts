@@ -20,7 +20,7 @@ const repositoryRoot = path.resolve(import.meta.dirname, "..");
 
 /**
  * Browser streaming has one picture path (`/v1/media`, `packages/media`), one
- * flow control, and zero capability or version negotiation (docs/browser-streaming.md).
+ * flow control, and zero capability or version negotiation.
  *
  * History: three picture systems (legacy control-socket JPEG frames, #762 video
  * frames, and #788 `/v1/media` behind capability fallbacks) accumulated on main
