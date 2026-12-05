@@ -1,7 +1,7 @@
 import { requireNativeView, requireOptionalNativeModule } from "expo";
 import type { ComponentType, Ref } from "react";
 import type { MediaSubscribeTarget } from "@opensteer/media";
-import { Platform, type ViewProps } from "react-native";
+import { type ViewProps } from "react-native";
 import { viewFunctionsOf, viewTagModule } from "../platform/view-functions.js";
 
 /** One encoded video frame, labelled with the decoder epoch it was queued under. */
@@ -49,6 +49,8 @@ export interface NativeMediaStatePayload {
   readonly captureHeight?: number;
   readonly captureRevision?: number;
   readonly displayWindow?: true;
+  readonly posterWidth?: number;
+  readonly posterHeight?: number;
   readonly cropWidth?: number;
   readonly cropHeight?: number;
 }
@@ -85,16 +87,6 @@ let mediaSurfaceView: NativeMediaSurfaceView | null = null;
 export function nativeMediaSurfaceView(): NativeMediaSurfaceView {
   mediaSurfaceView ??= requireNativeView("PhoneDisplay", "PhoneMediaSurface");
   return mediaSurfaceView;
-}
-
-/** An OTA update cannot enable Mac video on an iOS decoder without recovery. */
-export function macWindowVideoSupported(): boolean {
-  return (
-    Platform.OS === "android" ||
-    (Platform.OS === "ios" &&
-      (requireOptionalNativeModule<{ decoderRecoveryVersion?: number }>("PhoneDisplay")
-        ?.decoderRecoveryVersion ?? 0) >= 1)
-  );
 }
 
 /**

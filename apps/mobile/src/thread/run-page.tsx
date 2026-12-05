@@ -43,7 +43,6 @@ import {
   PlaceSurface,
   pictureRadius,
   pictureWords,
-  usePainted,
 } from "./live-place.js";
 
 /** The row's picture: a pill's height, at about a desktop page's shape. */
@@ -244,7 +243,8 @@ const RunPagePanel = memo(function RunPagePanel(props: {
   const insets = useContentInsets();
   const gutter = useGutter();
   const { destination, title, site } = place;
-  const [painted, setPainted] = usePainted(place);
+  const [painted, setPainted] = useState(false);
+  const [words, setWords] = useState<string | null>(null);
   const siteLabel = site ? pageSiteLabel(site) : null;
   const corner = page === null ? pictureRadius : page.fullWidth ? 0 : radius.md;
   const folding = useMemo(
@@ -309,6 +309,7 @@ const RunPagePanel = memo(function RunPagePanel(props: {
             place={place}
             hostClient={props.hostClient}
             onPainted={setPainted}
+            onWords={setWords}
             threadId={props.threadId}
           />
           <PictureCover
@@ -316,6 +317,7 @@ const RunPagePanel = memo(function RunPagePanel(props: {
             glyph={page === null ? 15 : null}
             painted={painted}
             picture={picture}
+            words={words}
           />
           {acting ? <ActingRing radius={corner} /> : null}
         </Animated.View>
@@ -325,9 +327,9 @@ const RunPagePanel = memo(function RunPagePanel(props: {
               <AppText numberOfLines={1} role="secondaryMedium">
                 {title}
               </AppText>
-              {siteLabel && siteLabel !== title ? (
+              {words || (siteLabel && siteLabel !== title) ? (
                 <AppText numberOfLines={1} role="caption" tone="muted">
-                  {siteLabel}
+                  {words ?? siteLabel}
                 </AppText>
               ) : null}
             </View>

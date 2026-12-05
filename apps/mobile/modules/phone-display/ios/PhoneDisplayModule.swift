@@ -4,7 +4,6 @@ import ExpoModulesCore
 public final class PhoneDisplayModule: Module {
   public func definition() -> ModuleDefinition {
     Name("PhoneDisplay")
-    Constant("decoderRecoveryVersion") { 1 }
     // JavaScript reads this before using decodeBytes: an older binary keeps the base64 path.
     Constant("binaryPresentationVersion") { 1 }
     // JavaScript reads this to call the views' functions below by their tag. A function whose
@@ -792,7 +791,7 @@ final class PhoneMediaSurfaceView: ExpoView {
   }
 
   private func recoverVideoDecoder() {
-    if target.map({ if case .display = $0 { return true }; return false }) == true {
+    if case .display? = target {
       clearPicture()
       publishState()
     }
@@ -854,6 +853,10 @@ final class PhoneMediaSurfaceView: ExpoView {
       "hasPicture": showingVideo || showingStill,
     ]
     if let reason { payload["reason"] = reason }
+    if let posterSize {
+      payload["posterWidth"] = posterSize.width
+      payload["posterHeight"] = posterSize.height
+    }
     if hasFrame, let cfg = displayedConfig {
       if cfg.displayWindow == true { payload["displayWindow"] = true }
       payload["geometryRevision"] = cfg.geometryRevision

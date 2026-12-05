@@ -44,10 +44,12 @@ export function MockMediaSurface(props: {
   useEffect(() => {
     const geometry = shown?.geometry;
     const live = active && current !== null && shown === current;
+    const asleep = active && target?.kind === "display" && current === null;
     report.current?.({
       nativeEvent: geometry
         ? {
-            phase: live ? "live" : "connecting",
+            phase: live ? "live" : asleep ? "failed" : "connecting",
+            ...(asleep ? { reason: "asleep" } : {}),
             stale: !live,
             hasPicture: true,
             geometryRevision: geometry.geometryRevision,
@@ -64,7 +66,9 @@ export function MockMediaSurface(props: {
                 }
               : {}),
           }
-        : { phase: "connecting", stale: true, hasPicture: false },
+        : asleep
+          ? { phase: "failed", reason: "asleep", stale: true, hasPicture: false }
+          : { phase: "connecting", stale: true, hasPicture: false },
     });
   }, [active, current, shown, target?.kind]);
   const [stage, setStage] = useState({ width: 0, height: 0 });

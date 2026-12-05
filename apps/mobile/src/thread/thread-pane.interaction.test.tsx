@@ -1,3 +1,5 @@
+import type { NativeMediaStatePayload } from "../computers/phone-display-native.js";
+import type { MediaSubscribeTarget } from "@opensteer/media";
 import type { HostSnapshot } from "@opensteer/client/host";
 import { mockInputQueue, withToolStep } from "@opensteer/client/mock";
 import { DeviceIdSchema } from "@opensteer/core";
@@ -51,7 +53,6 @@ import {
 } from "@opensteer/core";
 import {
   BrowserSurfaceIdSchema,
-  ComputerUseSessionIdSchema,
   createBrowserSessionId,
   type ComputerUseSessionSummary,
   type MachineSummary,
@@ -105,10 +106,8 @@ import { registerMobileMockMedia, type MobileMockPicture } from "../browser/medi
 const harness = vi.hoisted(() => ({
   paneRenders: 0,
   nativeRenders: 0,
-  /** What the last drawn computer screen tells its Run place's picture owner. */
-  displayReport: null as
-    | null
-    | ((report: { kind: "drawn"; width: number; height: number } | { kind: "cleared" }) => void),
+  mediaTarget: null as MediaSubscribeTarget | null,
+  displayReport: null as null | ((state: NativeMediaStatePayload) => void),
   currentRoute: { name: "Thread" } as { name: string; params?: object },
   appListeners: new Set<(state: string) => void>(),
   headerWrites: 0,
@@ -492,26 +491,28 @@ vi.mock("@expo/ui/community/menu", () => ({
   ),
 }));
 vi.mock("../computers/phone-display-native.js", () => ({
-  macWindowVideoSupported: () => true,
   nativeMediaSurfaceView: () => null,
 }));
-vi.mock("../computers/phone-display.js", () => ({
-  ComputerDisplay: (props: {
-    active: boolean;
-    source: object;
-    runPlace?: { report: NonNullable<typeof harness.displayReport> };
-  }) => {
-    harness.nativeRenders++;
-    harness.displayReport = props.runPlace?.report ?? null;
-    return (
-      <div
-        data-native-preview
-        data-active={props.active}
-        data-source={JSON.stringify(props.source)}
-      />
-    );
-  },
-}));
+vi.mock("../browser/mobile-media-surface.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../browser/mobile-media-surface.js")>();
+  return {
+    MobileMediaSurface: (
+      props: import("react").ComponentProps<typeof actual.MobileMediaSurface>,
+    ) => {
+      harness.mediaTarget = props.target;
+      if (props.target?.kind !== "display") return <actual.MobileMediaSurface {...props} />;
+      harness.nativeRenders++;
+      harness.displayReport = props.onState;
+      return (
+        <div
+          data-native-preview
+          data-active={props.active}
+          data-target={JSON.stringify(props.target)}
+        />
+      );
+    },
+  };
+});
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Heavy: "heavy", Light: "light", Medium: "medium" },
@@ -6519,7 +6520,15 @@ describe("the Run's page above the conversation", () => {
       expect(host.client.activateTab).toHaveBeenCalledExactlyOnceWith(pageTab);
       const session = host.client.tabViewer(pageTab)!;
       if (session.kind !== "page") throw new Error("Expected a page binding");
-      expect(host.client.retainBrowserWatch).toHaveBeenLastCalledWith(session.sessionId, pageTab);
+      expect(host.client.retainBrowserWatch).toHaveBeenCalledExactlyOnceWith(
+        session.sessionId,
+        pageTab,
+      );
+      expect(harness.mediaTarget).toEqual({
+        kind: "browser",
+        sessionId: session.sessionId,
+        surfaceId: pageTab,
+      });
       const image = container.querySelector<HTMLImageElement>("img[src]")!;
       expect(image).not.toBeNull();
       await act(() => image.dispatchEvent(new Event("load")));
@@ -6581,7 +6590,7 @@ describe("the Run's page above the conversation", () => {
   );
 
   it.each(["window", "phone"] as const)(
-    "keeps a %s card while its session is unresolved, and binds only its Run's native session",
+    "watches the %s tab by its exact tab ID, with a still while asleep",
     async (kind) => {
       const runId = createId("run");
       const nativeTab = TabIdSchema.parse(`tab_native-${kind}`);
@@ -6601,69 +6610,90 @@ describe("the Run's page above the conversation", () => {
         ]),
       };
       const host = fakeHost(initial);
+      const still = {
+        width: 300,
+        height: 600,
+        revision: "still-1",
+        image: "data:image/png;base64,AA==",
+      };
+      let answerStill: ((result: { still: typeof still }) => void) | undefined;
+      const readStill = vi.fn(
+        () =>
+          new Promise<{ still: typeof still }>((resolve) => {
+            answerStill = resolve;
+          }),
+      );
+      Object.assign(host.client, { readBrowserTabStill: readStill });
       host.runPlaces.accept(
         PlaceEnteredEventViewSchema.parse({
           ...entered(runId, conversationId),
           data: { tabId: nativeTab, title: "Native place", site: null },
         }),
       );
-      // As the Host does, the Run's activity in that exact tab comes with the entry.
-      host.placeActivity.apply({
-        type: "host.place-activity",
-        activity: {
-          tabId: nativeTab,
-          threadId: conversationId,
-          runId,
-          generation: 1,
-          seq: 1,
-          order: 1,
-          at: Date.now(),
-          expiresAt: Date.now() + 15_000,
-          pointer: null,
-          geometryRevision: 0,
-        },
-      });
       const { container } = await mount(host, conversationId, { header: true });
       await layOut();
-      // Unresolved, the thumb-zone control names the place and nothing draws it.
+      const target = { kind: "display", source: { kind: "tab", tabId: nativeTab } };
+      const preview = () => container.querySelector("[data-native-preview]");
+      expect(JSON.parse(preview()!.getAttribute("data-target")!)).toEqual(target);
       expect(card(container)).toBeNull();
-      expect(
-        container.querySelector(
-          '[data-testid="floating-working-control"] button[aria-label="Native place, Agent working"]',
-        ),
-      ).not.toBeNull();
-      expect(container.querySelector("[data-native-preview]")).toBeNull();
-      const session = {
-        ...notesSession(runId),
-        display: kind === "phone" ? { state: "live" } : undefined,
-      } as unknown as ComputerUseSessionSummary;
-      const otherRun = {
-        ...session,
-        runId: createId("run"),
-        sessionId: ComputerUseSessionIdSchema.parse("cus_00000000-0000-4000-8000-0000000000bb"),
-      };
-      host.move({ ...initial, machines: [...macs(sessions([otherRun, session]))] });
-      const source = {
-        kind: "task-session",
-        sessionId: session.sessionId,
-        ...(kind === "window" ? { appKey: "com.apple.notes" } : {}),
-      };
-      const folded = container.querySelector(
-        '[data-testid="floating-working-control"] [data-native-preview]',
-      );
-      expect(JSON.parse(folded!.getAttribute("data-source")!)).toEqual(source);
-      expect(card(container)).toBeNull();
-      await act(() => harness.displayReport?.({ kind: "drawn", width: 300, height: 600 }));
+      expect(host.client.activateTab).not.toHaveBeenCalled();
+
+      await act(() => {
+        harness.displayReport?.({
+          phase: "failed",
+          reason: "asleep",
+          stale: true,
+          hasPicture: false,
+        });
+        answerStill?.({ still });
+      });
+      expect(readStill).toHaveBeenCalledExactlyOnceWith(nativeTab, undefined);
       const original = card(container);
       expect(original).not.toBeNull();
       expect(pageSize(container)?.width).toBe(
         Math.floor((pageSize(container)!.height! * 300) / 600),
       );
-      expect(original!.querySelector('[data-testid="run-page-waiting"]')).not.toBeNull();
-      await act(() => harness.displayReport?.({ kind: "drawn", width: 300, height: 600 }));
-      expect(original!.querySelector('[data-testid="run-page-waiting"]')).toBeNull();
-      const preview = original!.querySelector("[data-native-preview]");
-      expect(JSON.parse(preview!.getAttribute("data-source")!)).toEqual(source);
+      expect(original!.querySelector("img[src]")?.getAttribute("src")).toBe(still.image);
+      await act(() =>
+        harness.displayReport?.({
+          phase: "failed",
+          reason: "asleep",
+          stale: true,
+          hasPicture: false,
+        }),
+      );
+      expect(original!.textContent).toContain(`This ${kind} is asleep.`);
+      expect(original!.querySelector('[data-testid="run-page-stale"]')).not.toBeNull();
+
+      if (kind === "window") {
+        await act(() =>
+          harness.displayReport?.({
+            phase: "live",
+            stale: false,
+            hasPicture: true,
+            displayWindow: true,
+            viewportWidth: 300,
+            viewportHeight: 600,
+            geometryRevision: 7,
+          }),
+        );
+        expect(original!.querySelector("img[src]")).toBeNull();
+        expect(original!.querySelector('[data-testid="run-page-waiting"]')).toBeNull();
+        await act(() =>
+          harness.displayReport?.({
+            phase: "protected",
+            reason: "minimized",
+            stale: true,
+            hasPicture: false,
+          }),
+        );
+        expect(original!.querySelector("img[src]")).toBeNull();
+        expect(original!.textContent).toContain("Native place is minimized on Mac mini.");
+        expect(original!.textContent).not.toContain("Retry");
+      }
+
+      const samePreview = preview();
+      expect(JSON.parse(samePreview!.getAttribute("data-target")!)).toEqual(target);
       const renders = harness.nativeRenders;
       const reply = wrote("Still streaming", runId, conversationId);
       host.move({
@@ -6671,8 +6701,7 @@ describe("the Run's page above the conversation", () => {
         transcripts: { [conversationId]: [ran(runId), reply] },
       });
       expect(harness.nativeRenders).toBe(renders);
-      // A press opens exactly its tab; only a page binds a viewer here.
-      await press(container, "Native place, Agent working, last picture");
+      await press(container, kind === "window" ? "Native place" : "Native place, last picture");
       expect(harness.dispatch).toHaveBeenLastCalledWith(
         expect.objectContaining({
           name: "WorkspaceBrowser",
@@ -6681,12 +6710,9 @@ describe("the Run's page above the conversation", () => {
       );
       expect(host.client.activateTab).not.toHaveBeenCalled();
       await act(() => harness.appListeners.forEach((listener) => listener("background")));
-      expect(container.querySelector("[data-native-preview]")?.getAttribute("data-active")).toBe(
-        "false",
-      );
-      host.move({ ...initial, machines: [] });
+      expect(preview()?.getAttribute("data-active")).toBe("false");
       expect(card(container)).toBe(original);
-      expect(container.querySelector("[data-native-preview]")).toBe(preview);
+      expect(preview()).toBe(samePreview);
     },
   );
 

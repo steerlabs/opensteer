@@ -105,6 +105,9 @@ class PhoneMediaSurfaceView(
   private var lastKeyReqAtMs: Long = 0L
   private var pendingOutputs: Int = 0
   private val queuedFrames = LinkedHashMap<Long, QueuedFrameMeta>()
+  // Window pixels may reach the Surface after decoder output. Keep only the newest metadata for
+  // the generation awaiting presentation; later frames in that generation use the same geometry.
+  private val presentingFrames = LinkedHashMap<Long, QueuedFrameMeta>()
   private var nextDecodePtsUs: Long = 0L
   private var drainAttempts: Int = 0
   private var drainRunnable: Runnable? = null
@@ -424,10 +427,18 @@ class PhoneMediaSurfaceView(
       if (outIndex < 0) break
       val meta = queuedFrames.remove(info.presentationTimeUs)
       val shouldRender = visible && attached
+      if (shouldRender && meta?.config?.displayWindow == true) {
+        if (presentingFrames.size >= MAX_QUEUED_FRAME_META) {
+          val oldest = presentingFrames.keys.iterator()
+          oldest.next()
+          oldest.remove()
+        }
+        presentingFrames[info.presentationTimeUs] = meta
+      }
       decoder.releaseOutputBuffer(outIndex, shouldRender)
       pendingOutputs = max(0, pendingOutputs - 1)
       if (shouldRender && meta != null) {
-        // Decoder output: this frame of the subscription is on screen.
+        // Return credit at decoder output. Window geometry waits for the Surface callback.
         if (meta.gen == subscriptionGen) token?.decoded(meta.header)
         rendered = meta
       }
@@ -436,12 +447,16 @@ class PhoneMediaSurfaceView(
     val shown = rendered
     if (shown != null) {
       cancelPendingDrainOnWorker()
-      post {
-        if (destroyed || subscriptionGen != shown.gen || pictureFence != shown.fence) return@post
-        showFrame(shown.config, video = true)
-      }
+      if (shown.config?.displayWindow != true) presentVideo(shown)
     } else if (pendingOutputs > 0 && !destroyed && codec === decoder && drainAttempts < MAX_DRAIN_ATTEMPTS) {
       schedulePendingDrainOnWorker()
+    }
+  }
+
+  private fun presentVideo(frame: QueuedFrameMeta) {
+    post {
+      if (destroyed || subscriptionGen != frame.gen || pictureFence != frame.fence) return@post
+      showFrame(frame.config, video = true)
     }
   }
 
@@ -479,6 +494,13 @@ class PhoneMediaSurfaceView(
     val name = decoders.findDecoderForFormat(format)
     val next = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
     next.configure(format, targetSurface, null, 0)
+    next.setOnFrameRenderedListener({ decoder, ptsUs, _ ->
+      if (codec === decoder) {
+        val frame = presentingFrames[ptsUs]
+        presentingFrames.keys.removeAll { it <= ptsUs }
+        if (frame != null) presentVideo(frame)
+      }
+    }, worker)
     next.start()
     codec = next
     codecWidth = width
@@ -490,6 +512,7 @@ class PhoneMediaSurfaceView(
     cancelPendingDrainOnWorker()
     pendingOutputs = 0
     queuedFrames.clear()
+    presentingFrames.clear()
     val current = codec ?: return
     codec = null
     codecWidth = 0
@@ -565,6 +588,10 @@ class PhoneMediaSurfaceView(
     payload["stale"] = stale
     payload["hasPicture"] = showingVideo || stillBitmap?.isRecycled == false
     reason?.let { payload["reason"] = it }
+    if (!hasFrame) stillBitmap?.let {
+      payload["posterWidth"] = it.width
+      payload["posterHeight"] = it.height
+    }
     val cfg = displayedConfig
     if (hasFrame && cfg != null) {
       if (cfg.displayWindow == true) payload["displayWindow"] = true

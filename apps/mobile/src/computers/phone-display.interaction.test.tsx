@@ -20,13 +20,17 @@ import type {
 import { sharedDisplayStreams, type DisplaySnapshot } from "@opensteer/client/integrations";
 import type { EditingProxyEvent } from "@opensteer/client/editing";
 import { useTabViewer } from "../tabs/use-tab-viewer.js";
+import type { MediaSubscribeTarget } from "@opensteer/media";
+import type { NativeMediaStatePayload } from "./phone-display-native.js";
+import { registerMobileMediaHost } from "../browser/media-host-registry.js";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const state = vi.hoisted(() => ({
   closed: vi.fn(),
   reopen: vi.fn(),
   dispatch: vi.fn(),
   os: "android",
-  recovery: undefined as number | undefined,
+  mediaTarget: null as MediaSubscribeTarget | null,
+  reportMedia: null as null | ((payload: NativeMediaStatePayload) => void),
   needsKeyframe: null as
     null | ((event: { nativeEvent: { epoch: string; pictureGone?: boolean } }) => void),
   binaryVersion: 1,
@@ -83,6 +87,7 @@ vi.mock("react-native", () => ({
   View: (props: {
     children?: ReactNode;
     testID?: string;
+    pointerEvents?: string;
     onLayout?: typeof state.layout;
     onTouchStart?: unknown;
   }) => {
@@ -91,7 +96,11 @@ vi.mock("react-native", () => ({
       state.layout = props.onLayout ?? null;
     }
     if (props.testID === "display-viewer") state.viewerLayout = props.onLayout ?? null;
-    return <div>{props.children}</div>;
+    return (
+      <div data-testid={props.testID} data-pointer-events={props.pointerEvents}>
+        {props.children}
+      </div>
+    );
   },
   Pressable: ({
     children,
@@ -115,56 +124,71 @@ vi.mock("expo", async () => {
   const { ViewNotMountedError } = await import("../platform/view-not-mounted.js");
   return {
     requireOptionalNativeModule: (name: string) =>
-      name === "PhoneDisplay"
-        ? { binaryPresentationVersion: state.binaryVersion, decoderRecoveryVersion: state.recovery }
-        : null,
-    requireNativeView: () =>
-      React.forwardRef(
-        (
-          props: { onReady: typeof state.ready; onNeedsKeyframe: typeof state.needsKeyframe },
-          ref,
-        ) => {
-          state.ready = props.onReady;
-          state.needsKeyframe = props.onNeedsKeyframe;
-          React.useImperativeHandle(
-            ref,
-            () => ({
-              // As resetForView answers: no view yet, nothing reset, and no refusal.
-              reset: async (epoch: string) => {
-                // As viewFunctionsOf answers on iOS before Expo's component has the view's tag.
-                if (!state.tagged) throw new ViewNotMountedError();
-                if (!state.mounted) return;
-                state.epoch = epoch;
-                state.pixels = false;
-                state.resets.push({ epoch, keepPicture: false });
-              },
-              ...(state.retentionSupported
-                ? {
-                    resetKeepingPicture: async (epoch: string) => {
-                      if (!state.tagged) throw new ViewNotMountedError();
-                      if (!state.mounted) return;
-                      state.epoch = epoch;
-                      state.resets.push({ epoch, keepPicture: true });
-                    },
-                  }
-                : {}),
-              decode: async (frame: { epoch: string; data: string }) => {
-                if (state.epoch !== frame.epoch) return false;
-                state.decoded.push({ epoch: frame.epoch, data: frame.data });
-                return state.decodeResult ? state.decodeResult() : true;
-              },
-              decodeBytes: async (bytes: Uint8Array, metadata: { epoch: string }) => {
-                if (state.epoch !== metadata.epoch) return false;
-                state.decoded.push({ epoch: metadata.epoch, bytes: [...bytes] });
-                return state.decodeResult ? state.decodeResult() : true;
-              },
-            }),
-            // Expo's component instance, the same object for the view's life.
-            [],
-          );
-          return <div data-native-display />;
-        },
-      ),
+      name === "PhoneDisplay" ? { binaryPresentationVersion: state.binaryVersion } : null,
+    requireNativeView: (_module: string, name?: string) =>
+      name === "PhoneMediaSurface"
+        ? (props: {
+            readonly target: MediaSubscribeTarget;
+            readonly style?: readonly ({ opacity?: number } | boolean)[];
+            readonly onMediaState: (event: { nativeEvent: NativeMediaStatePayload }) => void;
+          }) => {
+            const [picture, setPicture] = React.useState(false);
+            state.mediaTarget = props.target;
+            state.reportMedia = (nativeEvent) => {
+              setPicture(nativeEvent.hasPicture && nativeEvent.phase !== "protected");
+              props.onMediaState({ nativeEvent });
+            };
+            const hidden = props.style?.some(
+              (style) => typeof style === "object" && style.opacity === 0,
+            );
+            return <div data-native-media data-picture={picture && !hidden} />;
+          }
+        : React.forwardRef(
+            (
+              props: { onReady: typeof state.ready; onNeedsKeyframe: typeof state.needsKeyframe },
+              ref,
+            ) => {
+              state.ready = props.onReady;
+              state.needsKeyframe = props.onNeedsKeyframe;
+              React.useImperativeHandle(
+                ref,
+                () => ({
+                  // As resetForView answers: no view yet, nothing reset, and no refusal.
+                  reset: async (epoch: string) => {
+                    // As viewFunctionsOf answers on iOS before Expo's component has the view's tag.
+                    if (!state.tagged) throw new ViewNotMountedError();
+                    if (!state.mounted) return;
+                    state.epoch = epoch;
+                    state.pixels = false;
+                    state.resets.push({ epoch, keepPicture: false });
+                  },
+                  ...(state.retentionSupported
+                    ? {
+                        resetKeepingPicture: async (epoch: string) => {
+                          if (!state.tagged) throw new ViewNotMountedError();
+                          if (!state.mounted) return;
+                          state.epoch = epoch;
+                          state.resets.push({ epoch, keepPicture: true });
+                        },
+                      }
+                    : {}),
+                  decode: async (frame: { epoch: string; data: string }) => {
+                    if (state.epoch !== frame.epoch) return false;
+                    state.decoded.push({ epoch: frame.epoch, data: frame.data });
+                    return state.decodeResult ? state.decodeResult() : true;
+                  },
+                  decodeBytes: async (bytes: Uint8Array, metadata: { epoch: string }) => {
+                    if (state.epoch !== metadata.epoch) return false;
+                    state.decoded.push({ epoch: metadata.epoch, bytes: [...bytes] });
+                    return state.decodeResult ? state.decodeResult() : true;
+                  },
+                }),
+                // Expo's component instance, the same object for the view's life.
+                [],
+              );
+              return <div data-native-display />;
+            },
+          ),
   };
 });
 vi.mock("expo-clipboard", () => ({
@@ -295,7 +319,8 @@ afterEach(async () => {
   state.decodeResult = null;
   state.binaryVersion = 1;
   state.retentionSupported = true;
-  state.recovery = undefined;
+  state.mediaTarget = null;
+  state.reportMedia = null;
 });
 async function setup(
   phone = true,
@@ -428,6 +453,11 @@ async function setup(
       },
     ),
   } as unknown as HostClient;
+  if (!phone)
+    registerMobileMediaHost(client, {
+      origin: "https://home.example",
+      authorization: { cached: () => "Bearer test", current: async () => "Bearer test" },
+    });
   const pool = sharedDisplayStreams(client);
   const retain = pool.retain.bind(pool);
   const power = vi.fn(() => true);
@@ -571,17 +601,6 @@ async function setup(
       ),
     );
   await render();
-  if (os === "ios" && !phone)
-    return {
-      connect,
-      render,
-      power,
-      setDisplay,
-      endOwner: () => {
-        snapshot.machines[0]!.computerUse!.ownerViews![0]!.state = "closed";
-      },
-      client,
-    };
   const paint = async () => {
     await act(async () => {
       socket.readyState = 1;
@@ -593,7 +612,7 @@ async function setup(
         width: 200,
         height: 400,
         editingVersion: 1,
-        ...(owner ? {} : { sharedInput: 1 }),
+        ...(!owner || !phone ? { sharedInput: 1 } : {}),
       });
       socket.emit("message", {
         data: encodeDisplayViewerFrame(
@@ -610,6 +629,7 @@ async function setup(
         ).slice().buffer,
       });
     });
+    if (!phone) await drawWindow(1);
     if (state.decoded.length) {
       state.pixels = true;
       await act(async () =>
@@ -677,17 +697,35 @@ async function ackInputs() {
     }
   });
 }
+const windowPainted = () =>
+  container.querySelector("[data-native-media]")?.getAttribute("data-picture") === "true";
+
+const drawWindow = (geometryRevision: number, width = 200, height = 400) =>
+  act(() =>
+    state.reportMedia?.({
+      phase: "live",
+      stale: false,
+      hasPicture: true,
+      displayWindow: true,
+      geometryRevision,
+      viewportWidth: width,
+      viewportHeight: height,
+      captureWidth: width,
+      captureHeight: height,
+    }),
+  );
+
 it("reconnects a Mac window through the phone viewer while agent work stays stopped", async () => {
   vi.useFakeTimers();
   try {
     const view = await setup(false, "android", true, true, "reconnect");
-    expect(state.pixels).toBe(true);
+    expect(windowPainted()).toBe(true);
     const original = view.connect.mock.calls[0]![0];
     await act(async () => view.ownerOffline!(true));
     expect(container.textContent).not.toContain("Reconnecting…");
     await act(async () => view.restartOwner!()); // The owner removal can arrive before the display state.
     expect(container.textContent).toContain("Reconnecting…");
-    expect(state.pixels).toBe(false);
+    expect(windowPainted()).toBe(false);
     expect(view.client.getSnapshot().machines[0]?.status).toBe("offline");
     expect(view.client.activateTab).toHaveBeenCalledTimes(1);
 
@@ -711,7 +749,7 @@ it("reconnects a Mac window through the phone viewer while agent work stays stop
     expect(view.client.getSnapshot().machines[0]?.agentsStoppedSince).toBe(
       "2026-11-02T12:00:00.000Z",
     );
-    expect(state.pixels).toBe(true);
+    expect(windowPainted()).toBe(true);
     expect(container.textContent).not.toContain("Reconnecting…");
   } finally {
     vi.useRealTimers();
@@ -931,14 +969,90 @@ it("uses shared bounded paste batches and handles every split-frame receipt", as
     );
   }
 });
-it("offers Mac input only where its video is available", async () => {
-  const { connect } = await setup(false, "ios");
-  expect(connect).not.toHaveBeenCalled();
-  expect(container.textContent).toContain("Mac window video is unavailable on iOS");
-  await act(async () => root!.unmount());
-  root = null;
-  await setup(false, "android");
+it("takes over a Mac window using the drawn media generation and dimensions", async () => {
+  const { connect } = await setup(false, "ios", true, true, "owner");
+  expect(connect).toHaveBeenCalledExactlyOnceWith(
+    { kind: "owner-view", viewId: "owner-view", generation: 1 },
+    { editing: 1 },
+  );
+  expect(state.mediaTarget).toEqual({
+    kind: "display",
+    source: { kind: "owner-view", viewId: "owner-view", generation: 1 },
+  });
+  expect(container.querySelector("[data-native-display]")).toBeNull();
+  expect(state.decoded).toEqual([]);
+  expect(
+    socket.sent.find(({ type }) =>
+      ["display.ack", "display.viewport", "display.keyframe"].some((message) => message === type),
+    ),
+  ).toBeUndefined();
   expect(container.textContent).not.toMatch(/Take over|Give back/);
+
+  await act(() =>
+    socket.json({
+      type: "display.state",
+      state: "live",
+      generation: 42,
+      sharedInput: 1,
+      width: 200,
+      height: 400,
+      editingVersion: 1,
+    }),
+  );
+  expect(
+    container.querySelector('[data-testid="display-input"]')?.getAttribute("data-pointer-events"),
+  ).toBe("none");
+  await act(() => state.layout?.({ nativeEvent: { layout: { width: 400, height: 400 } } }));
+  await act(() =>
+    state.touch?.onTouchStart?.({
+      nativeEvent: { locationX: 100, locationY: 150, timestamp: 5, touches: [{}] },
+    }),
+  );
+  expect(input()).toEqual([]);
+
+  await drawWindow(42, 300, 100);
+  await act(() => state.layout?.({ nativeEvent: { layout: { width: 400, height: 400 } } }));
+  await act(() =>
+    state.touch?.onTouchStart?.({
+      nativeEvent: { locationX: 100, locationY: 150, timestamp: 10, touches: [{}] },
+    }),
+  );
+  expect(input().at(-1)).toMatchObject({
+    geometry: 42,
+    events: [{ kind: "mouse", phase: "down", x: 0.25, y: expect.closeTo(0.125) }],
+  });
+  await ackInputs();
+  await act(() => socket.json({ type: "display.editing", generation: 42, context }));
+  expect(
+    container.querySelector<HTMLButtonElement>('button[aria-label="Keyboard"]')?.disabled,
+  ).toBe(false);
+
+  await act(() =>
+    state.reportMedia?.({
+      phase: "protected",
+      reason: "minimized",
+      stale: true,
+      hasPicture: false,
+    }),
+  );
+  expect(windowPainted()).toBe(false);
+  expect(container.textContent).toContain("Notes is minimized");
+  expect(container.textContent).not.toMatch(/Retry|Open again/);
+  expect(container.querySelector('[data-testid="display-input"]')).toBeNull();
+  expect(
+    container.querySelector<HTMLButtonElement>('button[aria-label="Keyboard"]')?.disabled,
+  ).toBe(true);
+
+  await act(() =>
+    state.reportMedia?.({
+      phase: "failed",
+      reason: "asleep",
+      stale: true,
+      hasPicture: false,
+    }),
+  );
+  expect(container.textContent).toContain("This window is asleep.");
+  expect(container.textContent).not.toContain("Retry");
 });
 
 it("cancels a held touch immediately on layout change even while touch-down receipt is outstanding", async () => {
@@ -1375,12 +1489,19 @@ it.each([
 );
 
 it.each(["owner", "task"] as const)(
-  "plays a Mac %s on a recovery-capable iOS binary",
+  "plays a Mac %s through the shared media surface on iOS",
   async (screen) => {
-    state.recovery = 1;
     const { connect } = await setup(false, "ios", screen === "owner", true, screen);
     expect(connect).toHaveBeenCalledOnce();
-    expect(container.textContent).not.toContain("Mac window video is unavailable");
+    expect(windowPainted()).toBe(true);
+    expect(container.querySelector("[data-native-display]")).toBeNull();
+    expect(state.mediaTarget).toEqual({
+      kind: "display",
+      source:
+        screen === "owner"
+          ? { kind: "owner-view", viewId: "owner-view", generation: 1 }
+          : { kind: "task-session", sessionId, appKey: "com.apple.notes" },
+    });
   },
 );
 it("revokes picture input and requests a key when the decoder loses its picture", async () => {

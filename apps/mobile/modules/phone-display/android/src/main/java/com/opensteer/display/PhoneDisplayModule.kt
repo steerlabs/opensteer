@@ -26,7 +26,6 @@ import java.util.concurrent.atomic.AtomicInteger
 class PhoneDisplayModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("PhoneDisplay")
-    Constant("decoderRecoveryVersion") { 1 }
     // JavaScript reads this before using decodeBytes: an older binary keeps the base64 path.
     Constant("binaryPresentationVersion") { 1 }
     // The first view stays the module's default view, which older JavaScript requires by module name.
