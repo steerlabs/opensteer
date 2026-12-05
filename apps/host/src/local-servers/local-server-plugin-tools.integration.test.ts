@@ -17,6 +17,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { LocalMcpServers } from "@opensteer/runner";
 import { createId, DeviceIdSchema, type RequestId } from "@opensteer/core";
 import { computer_list, local_server_add } from "@opensteer/agent-tools/tools";
+import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
 import { DeviceDriverResolver } from "../computer-use/device-drivers.js";
 import { ComputerMcpTransport } from "./computer-mcp-transport.js";
 import { DeviceService } from "../devices/device-service.js";
@@ -250,9 +251,16 @@ integration("local servers as plugin tools", () => {
     const canonical = await new PluginRegistryStore(database).localServerId(current.id);
     expect(canonical).toBeDefined();
     await dispatch(host, { type: "plugins.server.stop", pluginId: canonical });
-    expect(await gateway.call("local_server_list", {})).toMatchObject({
-      servers: [{ state: "unavailable", detail: "Stopped." }],
-    });
+    const reopen = vi.spyOn(ComputerAppHub.prototype, "openMcpSession");
+    try {
+      expect(await gateway.call("local_server_list", {})).toMatchObject({
+        servers: [{ state: "unavailable", detail: "Stopped." }],
+      });
+      await gateway.call("plugin_search", { query: launch.name });
+      expect(reopen).not.toHaveBeenCalled();
+    } finally {
+      reopen.mockRestore();
+    }
   }, 60_000);
 
   it("names a renamed duplicate by its plugin's name wherever an agent finds it", async () => {
