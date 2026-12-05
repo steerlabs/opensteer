@@ -106,7 +106,7 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
   },
   "apps/host/src/devices/computer-app-approval-service.ts": {
     counts: {
-      "request.kind": 3,
+      "request.kind": 2,
     },
     reason: "The comparison reads a resource's own kind, not Deployment policy.",
   },
