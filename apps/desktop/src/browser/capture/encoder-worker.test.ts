@@ -205,7 +205,10 @@ describe("StreamEncoderWorker", () => {
       const framesAfterStale = env.posted.filter((r) => r.type === MediaRecordType.FRAME);
       expect(framesAfterStale).toHaveLength(0);
 
-      // The post-updateConfig retained re-encode is submitted as a fresh keyframe under epoch2.
+      // A new geometry revision outdates the retained frame, so it is not re-encoded: the next
+      // real frame is the keyframe, under epoch2.
+      expect(env.encoders[0]!.encoded).toHaveLength(1);
+      env.enqueueFrame(1280, 800, 2_000);
       await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(2));
       expect(env.encoders[0]!.encoded[1]!.keyFrame).toBe(true);
 
@@ -520,6 +523,24 @@ describe("StreamEncoderWorker", () => {
         const frame = env.posted.find((r) => r.type === MediaRecordType.FRAME);
         expect(frame?.type === MediaRecordType.FRAME && frame.header.width).toBe(800);
         expect(frame?.type === MediaRecordType.FRAME && frame.header.height).toBe(500);
+      } finally {
+        await worker.stop();
+      }
+    });
+
+    it("owes a picture after a same-size navigation and never re-encodes the previous document", async () => {
+      const env = setupEnvironment();
+      const worker = start(env);
+      try {
+        env.enqueueFrame(1280, 800, 1_000);
+        await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(1));
+        output(env, "key");
+
+        worker.updateConfig(1, { ...config, geometryRevision: config.geometryRevision + 1 });
+        expect(pictures(env).at(-1)).toEqual({ type: "picture", stream: 7, owed: true });
+        env.uplinkPort.onmessage?.({ data: encodeKeyReqRecord(7, (1 << 16) | 2) });
+        await Promise.resolve();
+        expect(env.encoders[0]!.encoded).toHaveLength(1);
       } finally {
         await worker.stop();
       }

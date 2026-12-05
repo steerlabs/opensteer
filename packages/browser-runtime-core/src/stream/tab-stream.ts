@@ -690,7 +690,11 @@ class CdpJpegMediaDriver implements PageMediaSession {
   updateConfig(configSeq: number, config: PageMediaConfig): void {
     if (this.#closed || configSeq <= this.#hostConfigSeq) return;
     this.#hostConfigSeq = configSeq;
-    const resized = !sameRaster(this.#config, config);
+    // A new geometry revision (a navigation, a scale change) outdates the kept picture even at the
+    // same size: re-sending it would show the previous document as the current one.
+    const outdated =
+      !sameRaster(this.#config, config) ||
+      this.#config.geometryRevision !== config.geometryRevision;
     this.#config = config;
     if (this.#localEpoch < 0xffff) {
       this.#localEpoch += 1;
@@ -698,7 +702,7 @@ class CdpJpegMediaDriver implements PageMediaSession {
     }
     this.#restartScreencastIfSizeChanged();
     this.#flushPendingCdpAck();
-    if (resized) this.#owe();
+    if (outdated) this.#owe();
     this.#keyframe();
   }
 

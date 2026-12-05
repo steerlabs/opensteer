@@ -887,6 +887,11 @@ describe("TabStream CDP JPEG producer", () => {
         viewport = { width, height };
         ledger?.();
       },
+      /** A navigation at the same size: only the geometry revision moves. */
+      navigate: () => {
+        (binding.surface as { geometryRevision: number }).geometryRevision += 1;
+        ledger?.();
+      },
     };
   }
 
@@ -951,6 +956,33 @@ describe("TabStream CDP JPEG producer", () => {
     expect(frames(cdp.records)).toHaveLength(3);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(cdp.captureViewport).toHaveBeenCalledTimes(1);
+    await cdp.stream.close();
+  });
+
+  it("never re-sends the previous document's picture after a same-size navigation", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness();
+    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    cdp.frame(jpegOf(800, 600));
+    expect(frames(cdp.records)).toHaveLength(1);
+
+    cdp.navigate();
+    await vi.advanceTimersByTimeAsync(0);
+    // The kept picture is the previous document's: neither the new config nor a keyframe
+    // request sends it under the new geometry revision.
+    cdp.keyRequest();
+    expect(frames(cdp.records)).toHaveLength(1);
+
+    // The new document's first frame is the picture owed.
+    cdp.frame(jpegOf(800, 600));
+    const sent = frames(cdp.records);
+    expect(sent).toHaveLength(2);
+    const config = cdp.records.findLast((record) => record.type === MediaRecordType.CONFIG);
+    expect(config?.type === MediaRecordType.CONFIG && config.body.geometryRevision).toBe(2);
+    expect(config?.type === MediaRecordType.CONFIG && config.body.epoch).toBe(
+      sent[1]!.header.epoch,
+    );
     await cdp.stream.close();
   });
 

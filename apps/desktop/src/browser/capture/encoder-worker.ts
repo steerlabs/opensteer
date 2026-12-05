@@ -190,13 +190,18 @@ export class StreamEncoderWorker {
   updateConfig(configSeq: number, config: PageConfigPayload): void {
     if (this.#closed || configSeq <= this.#hostConfigSeq) return;
     this.#hostConfigSeq = configSeq;
-    const previous = captureSize(this.#config);
+    const previousConfig = this.#config;
+    const previous = captureSize(previousConfig);
     this.#config = config;
     this.#bumpLocalEpoch();
     if (this.#closed) return;
     const expected = captureSize(config);
     const retained = this.#retainedFrame;
-    if (previous.width !== expected.width || previous.height !== expected.height) {
+    if (previousConfig.geometryRevision !== config.geometryRevision) {
+      // A new geometry revision (a navigation, a scale change) outdates the picture even at the
+      // same size: re-encoding it would show the previous document as the current one.
+      this.#stale = true;
+    } else if (previous.width !== expected.width || previous.height !== expected.height) {
       // Chromium may already have delivered the post-resize frame before captureRevision settled.
       this.#stale =
         retained === null ||
