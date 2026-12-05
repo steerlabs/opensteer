@@ -1,37 +1,63 @@
 /** Stage 5 removes these adapters along with the app source tables. */
 export const PLUGIN_REGISTRY_APPS_SQL = `
-create table plugin_access (like app_access including defaults including constraints including indexes);
-alter table plugin_access rename column app_id to plugin_id;
-alter table plugin_access
-  add foreign key (plugin_id) references plugin_registry_plugins(id) on delete cascade,
-  add column target text not null check (target in ('home-pages','hosted'));
+create table plugin_access (
+  id uuid primary key,
+  plugin_id text not null references plugin_registry_plugins(id) on delete cascade,
+  kind text not null check (kind = 'link'),
+  granted_by jsonb not null,
+  created_at timestamptz not null,
+  expires_at timestamptz check (expires_at > created_at),
+  revoked_at timestamptz,
+  last_used_at timestamptz,
+  external_link text,
+  target text not null check (target in ('home-pages','hosted'))
+);
+create index plugin_access_live on plugin_access(plugin_id) where revoked_at is null;
 
-create table plugin_kv (like app_kv including defaults including constraints including indexes);
-alter table plugin_kv rename column app_id to plugin_id;
-alter table plugin_kv
-  add foreign key (plugin_id) references plugin_registry_plugins(id) on delete cascade;
+create table plugin_kv (
+  plugin_id text not null references plugin_registry_plugins(id) on delete cascade,
+  key text not null check (char_length(key) between 1 and 200),
+  value jsonb not null,
+  size_bytes integer not null check (size_bytes >= 0),
+  updated_at timestamptz not null default now(),
+  primary key (plugin_id, key)
+);
 
-create table plugin_hosted_deployments
-  (like app_hosted_deployments including defaults including constraints including indexes);
-alter table plugin_hosted_deployments rename column app_id to plugin_id;
-alter table plugin_hosted_deployments
-  add foreign key (plugin_id) references plugin_registry_plugins(id) on delete cascade,
-  add foreign key (plugin_id, live_version) references plugin_registry_versions(plugin_id, version)
+create table plugin_hosted_deployments (
+  plugin_id text primary key references plugin_registry_plugins(id) on delete cascade,
+  deployment_id text not null check (deployment_id ~ '^had_[0-9a-f-]{36}$'),
+  url text not null,
+  persistent_data boolean not null default false,
+  env_keys jsonb not null default '[]'::jsonb,
+  deployed_at timestamptz,
+  updated_at timestamptz not null default now(),
+  live_version integer check (live_version >= 1),
+  operation_stage text check (operation_stage in ('packaging','uploading','building','starting','checking')),
+  operation_version integer check (operation_version >= 1),
+  operation_started_at timestamptz,
+  failure_stage text check (failure_stage in ('packaging','uploading','building','starting','checking')),
+  failure_version integer check (failure_version >= 1),
+  failure_message text,
+  failed_at timestamptz,
+  live_source_digest text,
+  operation_source_digest text,
+  operation_id text,
+  operation_connection_id text,
+  failure_source_digest text,
+  foreign key (plugin_id, live_version) references plugin_registry_versions(plugin_id, version)
     deferrable initially deferred,
-  add foreign key (plugin_id, operation_version) references plugin_registry_versions(plugin_id, version)
+  foreign key (plugin_id, operation_version) references plugin_registry_versions(plugin_id, version)
     deferrable initially deferred,
-  add foreign key (plugin_id, failure_version) references plugin_registry_versions(plugin_id, version)
-    deferrable initially deferred,
-  add column live_source_digest text,
-  add column operation_source_digest text,
-  add column operation_id text,
-  add column operation_connection_id text,
-  add column failure_source_digest text;
+  foreign key (plugin_id, failure_version) references plugin_registry_versions(plugin_id, version)
+    deferrable initially deferred
+);
 
-create table plugin_hosted_cleanup_queue
-  (like app_hosted_cleanup_queue including defaults including indexes);
-alter table plugin_hosted_cleanup_queue rename column app_id to plugin_id;
-alter table plugin_hosted_cleanup_queue add column deployment_id text, add column operation_id text;
+create table plugin_hosted_cleanup_queue (
+  plugin_id text primary key,
+  created_at timestamptz not null,
+  deployment_id text,
+  operation_id text
+);
 
 -- Tab and transcript consumers keep their existing app IDs and wire discriminants until cutover.
 -- Closed tabs can intentionally name a removed app. Transcript cards follow the existing FK.
