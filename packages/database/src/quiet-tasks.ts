@@ -2,6 +2,7 @@ import { nonTerminalRunStatuses, type ThreadId, type UserId } from "@opensteer/c
 import { sql, type Kysely, type RawBuilder } from "kysely";
 import { latestRunCompletion, threadUnreadPredicate } from "./thread-visits.js";
 import type { DatabaseSchema } from "./schema.js";
+import { sidebarTaskSql } from "./sidebar-task.js";
 
 /**
  * A task the Host may move to Done for its creator: finished, read, holding
@@ -11,7 +12,7 @@ import type { DatabaseSchema } from "./schema.js";
  * Reads `thread`, its creator as `person` and their visit as `visit`.
  */
 function quietTask(now: Date): RawBuilder<boolean> {
-  return sql<boolean>`thread.purpose = 'task' and thread.listed and thread.done_at is null
+  return sql<boolean>`${sidebarTaskSql("thread")} and thread.done_at is null
     and thread.status = 'idle' and not thread.input_queue_paused
     and person.disabled_at is null and settings.quiet_task_days > 0
     and greatest(thread.updated_at, visit.updated_at)

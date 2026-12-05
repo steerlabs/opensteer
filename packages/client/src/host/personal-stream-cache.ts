@@ -5,7 +5,12 @@ import type {
 } from "@opensteer/protocol/personal-sync";
 import type { TranscriptState } from "./thread-transcript-store.js";
 
-export const personalCacheFormat = 70;
+/**
+ * Raised whenever what a saved scope holds may be wrong for the current Host. 71: a shell saved
+ * before the Host sent only sidebar tasks may hold the task that was selected as it loaded, a
+ * nested helper among them, and a resume replays only what changed after it.
+ */
+export const personalCacheFormat = 71;
 
 export interface PersonalCacheScope {
   readonly deploymentId: string;

@@ -130,7 +130,7 @@ describeStore("PostgreSQL store", (it) => {
       });
       await database
         .updateTable("threads")
-        .set({ status, listed })
+        .set({ status, purpose: listed ? "task" : "background-job" })
         .where("id", "=", thread.id)
         .execute();
       return thread.id;

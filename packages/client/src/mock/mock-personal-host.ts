@@ -65,7 +65,6 @@ interface SocketState {
   interests: readonly PersonalResourceKind[];
   /** An attach or watch is owed its one `reply: true` frame, sent even when nothing moved. */
   replyOwed?: boolean;
-  selected?: string;
   /** The socket has attached: it is told what each connected agent does now. */
   attached?: boolean;
 }
@@ -151,7 +150,7 @@ export class MockPersonalHost {
         for (const held of state.subscriptions.values()) {
           const { subscriptionId, scope, generation } = held;
           const previous = state.cuts.get(subscriptionId);
-          const snapshot = this.#readSnapshot(state, held);
+          const snapshot = this.#readSnapshot(held);
           const changes = previous && snapshot ? diffCuts(previous, snapshot, revision) : undefined;
           const frame =
             changes &&
@@ -269,7 +268,6 @@ export class MockPersonalHost {
         const sameLogin =
           frame.expectedSessionId === undefined || frame.expectedSessionId === viewer.sessionId;
         const selected = frame.selected;
-        if (selected) state.selected = selected.scope.threadId;
         this.#receive(socket, state, {
           type: "client.subscribe",
           subscriptionId: "shell",
@@ -317,7 +315,7 @@ export class MockPersonalHost {
   #snapshot(socket: MockPersonalSocket, state: SocketState, subscription: Subscription) {
     const { generation, subscriptionId, scope, cursor } = subscription;
     const address = { generation, subscriptionId, scope };
-    const snapshot = this.#readSnapshot(state, subscription);
+    const snapshot = this.#readSnapshot(subscription);
     if (!snapshot) {
       if (scope.kind !== "shell" && subscriptionId !== "shell")
         socket.deliver({
@@ -380,9 +378,9 @@ export class MockPersonalHost {
     for (const frame of latest) socket.deliver({ ...frame, handle: ++state.handles });
   }
 
-  #readSnapshot(state: SocketState, { scope, anchorItemId }: Subscription) {
+  #readSnapshot({ scope, anchorItemId }: Subscription) {
     return scope.kind === "shell"
-      ? this.client.scopedShell(state.selected, this.#through)
+      ? this.client.scopedShell(this.#through)
       : this.client.scopedDetail(
           scope.threadId,
           scope.kind === "node" ? scope.nodeId : undefined,
@@ -418,7 +416,7 @@ export class MockPersonalHost {
   repairShell() {
     for (const [socket, state] of this.#states) {
       const shell = state.subscriptions.get("shell");
-      const snapshot = shell && this.#readSnapshot(state, shell);
+      const snapshot = shell && this.#readSnapshot(shell);
       if (!shell || !snapshot) continue;
       state.cuts.set("shell", snapshot);
       socket.deliver({

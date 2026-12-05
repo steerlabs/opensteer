@@ -153,8 +153,6 @@ interface StandaloneTask {
   readonly expectedHarnessRevision?: number;
 }
 
-const assignedRunRefusal = "A task reaches the person through the task that assigned it";
-const assignedRunNext = "Send it to the parent task with opensteer_task_send.";
 const unknownEnvironment = "Selected execution environment does not exist";
 const chooseExecutionNext = "See the current choices with opensteer_ai_account_list.";
 const computerUnavailable = () =>
@@ -365,8 +363,6 @@ export class ProductToolHandlers {
   async preparePersonShow({ caller, input }: ToolCall<"show_to_person">) {
     const target = PersonShowTargetSchema.parse(input.target);
     const claims = requireRun(caller).claims;
-    if (await this.#store.runAssignment(claims.runId))
-      throw forbidden(assignedRunRefusal, assignedRunNext);
     if (!this.#personShow) throw badRequest("Showing tabs is unavailable on this Host.");
     if ("tabId" in target) {
       if (!this.#tabs) throw badRequest("Tabs are unavailable on this Host.");
@@ -389,12 +385,15 @@ export class ProductToolHandlers {
     );
     if (!admission.wasDuplicate && "tabId" in target)
       await this.#tabs!.authorizeShow(claims, target.tabId);
+    // A device showing a task above this one shows this Run's work too.
+    const above = admission.wasDuplicate ? [] : await this.#store.threadsAbove(claims.threadId);
     const connectedDevices = admission.wasDuplicate
       ? 0
       : await this.#personShow(claims.requestedBy, {
           type: "host.show",
           threadId: claims.threadId,
           runId: claims.runId,
+          ...(above.length ? { aboveThreadIds: above } : {}),
           target,
         });
     return {
@@ -410,13 +409,6 @@ export class ProductToolHandlers {
   async send_to_person({ caller, input, operationKey }: ToolCall<"send_to_person">) {
     const requestId = operationId(caller, operationKey, "send_to_person");
     if (caller.kind === "program") {
-      const assigned = await this.#store.database
-        .selectFrom("delegations")
-        .select("id")
-        .where("childThreadId", "=", caller.anchor.id)
-        .where("status", "=", "open")
-        .executeTakeFirst();
-      if (assigned) throw forbidden(assignedRunRefusal, assignedRunNext);
       const author = await this.#programMessageAuthor(caller);
       const result = await this.#store.publishProgramPersonMessage({
         ownerId: caller.userId,
@@ -430,10 +422,6 @@ export class ProductToolHandlers {
         link: formatReferenceLink(result.message.id, "Message"),
       };
     }
-    const claims = requireRun(caller).claims;
-    if (await this.#store.runAssignment(claims.runId))
-      throw forbidden(assignedRunRefusal, assignedRunNext);
-
     const result = await this.#commands.publishPersonMessage({
       admission: runAdmission(caller, "send_to_person", input, requestId),
       message: input.message,
@@ -479,19 +467,6 @@ export class ProductToolHandlers {
 
   async ask_person({ caller, input, operationKey }: ToolCall<"ask_person">) {
     const activeCaller = caller.kind === "connection" ? requireRun(caller) : caller;
-    if (activeCaller.kind === "run") {
-      if (await this.#store.runAssignment(activeCaller.claims.runId))
-        throw forbidden(assignedRunRefusal, "Ask the parent task with opensteer_task_send.");
-    } else {
-      const assigned = await this.#store.database
-        .selectFrom("delegations")
-        .select("id")
-        .where("childThreadId", "=", activeCaller.anchor.id)
-        .where("status", "=", "open")
-        .executeTakeFirst();
-      if (assigned)
-        throw forbidden(assignedRunRefusal, "Ask the parent task with opensteer_task_send.");
-    }
     const origin: RequestOriginInput =
       activeCaller.kind === "run"
         ? { originatingRunId: activeCaller.claims.runId }
@@ -577,21 +552,8 @@ export class ProductToolHandlers {
           .where("id", "=", source.causalChainId)
           .executeTakeFirst()
       : undefined;
-    let depth = 0;
-    let ancestor = currentThread;
-    const visited = new Set<string>();
-    while (ancestor) {
-      if (visited.has(ancestor.id)) throw conflict("task lineage contains a cycle");
-      visited.add(ancestor.id);
-      if (!ancestor.parentThreadId) break;
-      depth++;
-      ancestor =
-        (await this.#store.readTask(
-          callerReader(caller),
-          ancestor.parentThreadId,
-          caller.userId,
-        )) ?? undefined;
-    }
+    // The same count `assertDelegationDepth` enforces.
+    const depth = currentThread ? await this.#store.delegationDepth(currentThread.id) : 0;
     return {
       ...result,
       accessCeiling: caller.accessMode,
@@ -1743,6 +1705,7 @@ export class ProductToolHandlers {
           task: [{ text: input.message, type: "text" }, ...(input.places ?? [])],
           title: input.title ?? provisionalThreadTitle(input.message),
           titleSource: input.title === undefined ? "provisional" : "chosen",
+          ...(input.topLevel ? { topLevel: true } : {}),
         } as const;
         const replayed = await this.#store.findDelegatedThreadByIdempotency(delegateInput);
         if (replayed) {

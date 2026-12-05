@@ -979,10 +979,7 @@ function makeService(options: {
       | "requestAccess"
     >
   >;
-  runAssignment?: {
-    readonly assignerThreadId: Thread["id"];
-    readonly open: boolean;
-  };
+  threadsAbove?: readonly Thread["id"][];
   runnerCapabilities?: readonly string[];
   commands: {
     publishPersonMessage?: ReturnType<typeof vi.fn>;
@@ -1165,7 +1162,8 @@ function makeService(options: {
     getAssignmentForOwner: async () => ({
       resultText: null,
     }),
-    runAssignment: vi.fn(async () => options.runAssignment ?? null),
+    threadsAbove: vi.fn(async () => [...(options.threadsAbove ?? [])]),
+    delegationDepth: vi.fn(async () => options.threadsAbove?.length ?? 0),
     agentThreadLineage: vi.fn(async (threadId: Thread["id"]) => lineageIds(threadId)),
     agentThreadPageForOwner,
     runnerCapabilities: async () => options.runnerCapabilities ?? [],
@@ -1716,34 +1714,17 @@ it("omits client-only addressing from agent thread history", async () => {
   if (response.type !== "thread.read.result") throw new Error("Wrong response");
   expect(response.items[0]).not.toHaveProperty("addressedToUserId");
 });
-it.each([
-  // A Thread the person started, reused as a task, answers its assigner.
-  [
-    "person.message",
-    {
-      assignerThreadId: targetThreadId,
-      open: true,
-    },
-  ],
-  [
-    "person.show",
-    {
-      assignerThreadId: targetThreadId,
-      open: true,
-    },
-  ],
-] as const)(
-  "refuses %s from an assigned Run with assignment %o before side effects",
-  async (type, runAssignment) => {
-    const publishPersonMessage = vi.fn();
+it.each(["person.message", "person.show"] as const)(
+  "lets a Run working a delegation reach the person with %s",
+  async (type) => {
+    const publishPersonMessage = vi.fn(async () => ({
+      message: message(currentThreadId, null, "Hello"),
+      wasDuplicate: false,
+    }));
     const personShow = vi.fn(async () => 1);
     const fixture = makeService({
       personShow,
-      ...(runAssignment
-        ? {
-            runAssignment,
-          }
-        : {}),
+      threadsAbove: [targetThreadId],
       commands: {
         publishPersonMessage,
         delegateThread: vi.fn(),
@@ -1752,26 +1733,20 @@ it.each([
       messages: [],
       threads: [thread(currentThreadId, nativeHarnessId, "Worker", null, {})],
     });
-    await expect(
-      fixture.service.handle("run-token", {
-        type,
-        requestId: crypto.randomUUID(),
-        ...(type === "person.message"
-          ? {
-              message: "Hello",
-            }
-          : {
-              target: {
-                taskId: currentThreadId,
-              },
-            }),
-      }),
-    ).rejects.toMatchObject({
-      code: "forbidden",
+    await fixture.service.handle("run-token", {
+      type,
+      requestId: crypto.randomUUID(),
+      ...(type === "person.message"
+        ? { message: "Hello" }
+        : { target: { taskId: currentThreadId } }),
     });
-    expect(publishPersonMessage).not.toHaveBeenCalled();
-    expect(personShow).not.toHaveBeenCalled();
-    expect(fixture.admitRunToolCall).not.toHaveBeenCalled();
+    if (type === "person.message") expect(publishPersonMessage).toHaveBeenCalledOnce();
+    else
+      // A device showing the delegating task shows this Run's work too.
+      expect(personShow).toHaveBeenCalledWith(
+        ownerId,
+        expect.objectContaining({ threadId: currentThreadId, aboveThreadIds: [targetThreadId] }),
+      );
   },
 );
 
@@ -1799,6 +1774,10 @@ it("allows a task to show its Thread to the person", async () => {
     status: "sent-unconfirmed",
     connectedDevices: 1,
   });
+  expect(personShow).toHaveBeenCalledWith(
+    ownerId,
+    expect.not.objectContaining({ aboveThreadIds: expect.anything() }),
+  );
   expect(personShow).toHaveBeenCalledWith(
     ownerId,
     expect.objectContaining({

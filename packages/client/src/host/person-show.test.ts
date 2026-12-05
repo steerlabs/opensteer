@@ -94,6 +94,100 @@ describe("person show navigation", () => {
     }
   });
 
+  // Failure modes: a helper nested in the task on screen (or a helper of that helper, or a task
+  // delegated to the top level by it) shows something and nothing happens, or a show from work
+  // unrelated to the screen takes it over.
+  it("acts on the device showing a Thread the Host names above the Run's", () => {
+    const client = new MockHostClient();
+    try {
+      const snapshot = client.getSnapshot();
+      const [parent, unrelated] = snapshot.threads.filter(({ listed }) => listed);
+      const target = snapshot.threads.find(({ id }) => id !== parent!.id && id !== unrelated!.id)!;
+      const tab = [...snapshot.tabs.rows.values()].find((row) => row.state !== "unavailable")!;
+      const unavailable = [...snapshot.tabs.rows.values()].find(
+        (row) => row.state === "unavailable",
+      )!;
+      // Neither helper is held: no loaded list holds a nested Thread, nor a grandchild at all.
+      const child = createId("thread");
+      const grandchild = createId("thread");
+      const show = (threadId: string, aboveThreadIds: readonly string[] | undefined, to: object) =>
+        PersonShowMessageSchema.parse({
+          type: "host.show",
+          runId: createId("run"),
+          threadId,
+          ...(aboveThreadIds ? { aboveThreadIds } : {}),
+          target: to,
+        });
+      const onParent = { foreground: true, threadId: parent!.id };
+      const navigate = vi.fn();
+      // The nested helper, its own helper, and a task it delegated to the top level.
+      for (const [threadId, above] of [
+        [child, [parent!.id]],
+        [grandchild, [child, parent!.id]],
+        [createId("thread"), [parent!.id]],
+      ] as const) {
+        expect(
+          handlePersonShow(
+            snapshot,
+            show(threadId, above, { taskId: target.id }),
+            onParent,
+            navigate,
+          ),
+        ).toBe(true);
+        expect(navigate).toHaveBeenLastCalledWith({ kind: "thread", threadId: target.id });
+        expect(
+          handlePersonShow(
+            snapshot,
+            show(threadId, above, { tabId: tab.tabId }),
+            onParent,
+            navigate,
+          ),
+        ).toBe(true);
+        expect(navigate).toHaveBeenLastCalledWith({
+          kind: "place",
+          destination: { kind: "tab", tabId: tab.tabId },
+        });
+      }
+      navigate.mockClear();
+      const fromGrandchild = show(grandchild, [child, parent!.id], { taskId: target.id });
+      for (const [message, view] of [
+        // Another task on screen, in the background, or nothing on screen.
+        [fromGrandchild, { foreground: true, threadId: unrelated!.id }],
+        [fromGrandchild, { foreground: false, threadId: parent!.id }],
+        [fromGrandchild, { foreground: true, threadId: null }],
+        // A Host that names nothing above.
+        [show(child, undefined, { taskId: target.id }), onParent],
+        // Never a closed or unavailable tab in place of the one shown.
+        [show(child, [parent!.id], { tabId: unavailable.tabId }), onParent],
+        [
+          show(child, [parent!.id], { tabId: BrowserSurfaceIdSchema.parse("closed-tab") }),
+          onParent,
+        ],
+      ] as const)
+        expect(handlePersonShow(snapshot, message, view, navigate)).toBe(false);
+      expect(navigate).not.toHaveBeenCalled();
+      // The voice call's own show still acts on any screen, whatever it names above.
+      const call = { threadId: child, runId: createId("run"), deploymentId: snapshot.deploymentId };
+      const fromCall = PersonShowMessageSchema.parse({
+        type: "host.show",
+        runId: call.runId,
+        threadId: call.threadId,
+        aboveThreadIds: [parent!.id],
+        target: { taskId: target.id },
+      });
+      expect(
+        handlePersonShow(
+          snapshot,
+          fromCall,
+          { foreground: true, threadId: unrelated!.id, call },
+          navigate,
+        ),
+      ).toBe(true);
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("acts for the live voice call on any screen, never for a call it replaced", () => {
     const client = new MockHostClient();
     try {
@@ -131,6 +225,44 @@ describe("person show navigation", () => {
       expect(navigate).not.toHaveBeenCalled();
       expect(personShowFromCall(message, call)).toBe(true);
       expect(personShowFromCall(message, replaced)).toBe(false);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("acts for work the live voice call handed out, on any screen", () => {
+    const client = new MockHostClient();
+    try {
+      const snapshot = client.getSnapshot();
+      const home = snapshot.threads[0]!;
+      const target = snapshot.threads.find((thread) => thread.id !== home.id)!;
+      const call = {
+        threadId: createId("thread"),
+        runId: createId("run"),
+        deploymentId: snapshot.deploymentId,
+      };
+      // A task Voice started: its own Thread and Run, with Voice's hidden Thread above it.
+      const message = PersonShowMessageSchema.parse({
+        type: "host.show",
+        threadId: createId("thread"),
+        runId: createId("run"),
+        aboveThreadIds: [call.threadId],
+        target: { taskId: target.id },
+      });
+      const navigate = vi.fn();
+      for (const threadId of [null, home.id])
+        expect(
+          handlePersonShow(snapshot, message, { foreground: true, threadId, call }, navigate),
+        ).toBe(true);
+      expect(navigate).toHaveBeenCalledTimes(2);
+      navigate.mockClear();
+      for (const view of [
+        { foreground: false, threadId: null, call },
+        { foreground: true, threadId: null, call: null },
+        { foreground: true, threadId: home.id, call: { ...call, threadId: createId("thread") } },
+      ])
+        expect(handlePersonShow(snapshot, message, view, navigate)).toBe(false);
+      expect(navigate).not.toHaveBeenCalled();
     } finally {
       client.dispose();
     }

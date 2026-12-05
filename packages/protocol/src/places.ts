@@ -21,6 +21,12 @@ export const PersonShowMessageSchema = z.object({
   type: z.literal("host.show"),
   threadId: ThreadIdSchema,
   runId: RunIdSchema,
+  /**
+   * The Threads above `threadId`, each once and never `threadId` itself: its parent, theirs, and
+   * so on, and the delegator of each open delegation any of them works, and theirs. A device
+   * showing any of them shows this Run's work, so it acts on the show as on one from that Thread.
+   */
+  aboveThreadIds: z.array(ThreadIdSchema).max(64).optional(),
   target: z.union([
     z.object(PersonShowTargetSchema.options[0].shape),
     z.object(PersonShowTargetSchema.options[1].shape),

@@ -21,6 +21,7 @@ import { resendableControlCommandTypes } from "./command-delivery.js";
 import { checkoutSession } from "./connection.js";
 import { describeTranscriptMessage, transcriptMessageTextBytes } from "./transcript-store.js";
 import { messageEditFromRow } from "./thread-row-mappers.js";
+import { sidebarTaskSql } from "./sidebar-task.js";
 import { runOfflineSettlement } from "./personal-transaction.js";
 import { createNextPersonalTranscriptOrderIndex } from "./personal-state-schema.js";
 import { runNewsAt } from "./personal-attention-store.js";
@@ -721,7 +722,7 @@ async function deriveAttentionLinks(tx: Tx, source: Source, cursor: UpgradeCurso
       pending_request_count=(select count(*) from personal_attention where kind='request'),
       needs_you_count=(select count(*) from personal_attention where kind='request'),
       unread_task_count=(select count(*) from threads t left join thread_visits v on v.thread_id=t.id and v.user_id=t.created_by
-        where t.listed and t.purpose='task' and t.status<>'archived' and t.removed_at is null
+        where ${sidebarTaskSql("t")} and t.status<>'archived' and t.removed_at is null
           and t.latest_run_completed_at is not null and (v.last_visited_at is null or t.latest_run_completed_at>v.last_visited_at))
       where deployment_id=${source.id}`.execute(tx);
   return stage(cursor, "verify");

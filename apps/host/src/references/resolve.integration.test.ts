@@ -102,7 +102,7 @@ describeStore("personal reference handlers", (it) => {
     const attachmentId = await readyAttachment(f, run.userId);
     await f.database
       .updateTable("threads")
-      .set({ title: "Current **task**", listed: false, doneAt: new Date() })
+      .set({ title: "Current **task**", doneAt: new Date() })
       .where("id", "=", run.threadId)
       .execute();
     const missing = createId("thread");

@@ -215,6 +215,29 @@ async function integrationPlatform(client: MockHostClient) {
 }
 
 describe("MockHostClient", () => {
+  // Failure mode: a mock helper stands in the sidebar while nested, so a surface built on the mock
+  // shows what the Host never would.
+  it("lists exactly the parentless tasks, as the Host does", async () => {
+    const client = createClient();
+    try {
+      const parent = client.getSnapshot().threads.find(({ listed }) => listed)!;
+      await client.createThread({ ...threadInput(client), parentThreadId: parent.id });
+      const snapshot = client.getSnapshot();
+      const threads = [
+        ...snapshot.threads,
+        ...snapshot.activeTasks.map(({ thread }) => thread),
+        ...(snapshot.tasks?.entries ?? []).map(({ thread }) => thread),
+      ];
+      expect(threads.some(({ parentThreadId }) => parentThreadId !== null)).toBe(true);
+      for (const thread of threads)
+        expect(thread.listed, thread.title).toBe(
+          thread.purpose === "task" && thread.parentThreadId === null,
+        );
+    } finally {
+      client.dispose();
+    }
+  });
+
   it.each(["rename", "icon", "default", "chosen title"] as const)(
     "settles title and icon independently after %s",
     async (choice) => {

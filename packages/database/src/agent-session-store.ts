@@ -338,7 +338,6 @@ async function beginInTransaction(
       originConnectionId: connection.id,
       worker: "external",
       lineageRootThreadId: threadId,
-      listed: true,
       modelSelection: jsonValue(externalAgentModel),
       parentThreadId: null,
       purpose: "task",

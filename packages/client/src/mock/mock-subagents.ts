@@ -141,6 +141,8 @@ export function seedMockSubagents<Snapshot extends TranscriptFixtureSnapshot>(
     id: workerId,
     purpose: "task" as const,
     parentThreadId: threadId,
+    // Nested under the task that delegated it, so out of the sidebar.
+    listed: false,
     title: "Review the release notes",
     pendingRequests: 0,
     status: "idle" as const,

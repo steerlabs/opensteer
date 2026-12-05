@@ -186,7 +186,7 @@ describe("Needs you on the phone", () => {
       }),
     );
     // Every other Request keeps its own title.
-    expect(page.textContent).toContain("Book a table for Friday");
+    expect(page.textContent).toContain("Confirm the Friday reservation at Nopa");
   });
 
   it("shows a connected agent's question with its mark and session Stop", async () => {

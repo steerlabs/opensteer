@@ -151,6 +151,10 @@ test("a Run its owner stopped is never news; one the Host ended is", async () =>
       .set({ status: "interrupted" })
       .where("id", "=", run.runId)
       .execute();
+    // 0044 is frozen as released, and reads `threads.listed`, which 0146 later replaced by the
+    // rule it stood for: give this database that column back, as 0044 saw it.
+    await sql`alter table threads add column listed boolean
+      generated always as (purpose = 'task' and parent_thread_id is null) stored`.execute(database);
     const migrated = async (key: string) => {
       await stoppedBy("user-session", key);
       await database

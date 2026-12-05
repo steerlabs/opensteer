@@ -27,6 +27,7 @@ import {
 } from "./personal-task-store.js";
 import { detailThreadValue, endedOriginForThread, taskView } from "./personal-snapshot-store.js";
 import { publishThreadQueues } from "./personal-queue-view.js";
+import { isSidebarTask } from "./sidebar-task.js";
 
 type Tx = Transaction<DatabaseSchema>;
 
@@ -81,12 +82,12 @@ export async function writeThreadSummary(
         () => ({ ...view, thread, endedOrigin }),
       );
     }
-    if (row.listed && row.status !== "archived" && !row.removedAt) {
+    if (isSidebarTask(row) && row.status !== "archived" && !row.removedAt) {
       mutation.change(
         { scopeKey: "shell", entityKind: "task", entityId: threadId, operation: "upsert" },
         () => view,
       );
-    } else if (row.listed) {
+    } else if (isSidebarTask(row)) {
       mutation.change({
         scopeKey: "shell",
         entityKind: "task",

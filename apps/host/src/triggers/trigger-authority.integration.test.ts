@@ -614,7 +614,7 @@ integration.sequential("Trigger authority through real Host services and Postgre
       {
         id: trigger.taskId,
         accessMode: "full-access",
-        listed: false,
+        parentThreadId: f.fullChild.id,
         title: "Authority acceptance Trigger",
       },
     ]);
@@ -632,10 +632,15 @@ integration.sequential("Trigger authority through real Host services and Postgre
     expect(
       await database
         .selectFrom("threads")
-        .select(["accessMode", "listed", "parentThreadId", "title"])
+        .select(["accessMode", "parentThreadId", "purpose", "title"])
         .where("id", "=", started.taskId as ThreadId)
         .executeTakeFirstOrThrow(),
-    ).toEqual({ accessMode: "auto", listed: true, parentThreadId: null, title: "Daily briefing" });
+    ).toEqual({
+      accessMode: "auto",
+      parentThreadId: null,
+      purpose: "task",
+      title: "Daily briefing",
+    });
     expect(
       await database
         .selectFrom("delegations")
