@@ -268,6 +268,12 @@ async function main(): Promise<void> {
 
 const entry = process.argv[1];
 if (entry && import.meta.url === pathToFileURL(entry).href) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: pnpm setup:local\nChecks local tools, creates or updates .env, installs Chromium and starts the development Docker Compose services.",
+    );
+    process.exit(0);
+  }
   void main().catch((error: unknown) => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;

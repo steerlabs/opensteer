@@ -20,6 +20,13 @@ import {
 import { localInstallConfigSchema } from "../install-mac-local.js";
 import { acquireReleaseLock, runBounded, timedCommands } from "../command-runner.js";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/public-download/build-next.ts --revision SHA --version VERSION --base-sha SHA --base-version VERSION\nBuilds and signs Desktop release artifacts. Options: --channel stable or beta, --config FILE.",
+  );
+  process.exit(0);
+}
+
 const { values } = parseArgs({
   options: {
     revision: { type: "string" },

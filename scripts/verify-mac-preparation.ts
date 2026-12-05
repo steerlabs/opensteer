@@ -5,6 +5,13 @@ import path from "node:path";
 import { MacPreparationPool, runMacPreparations } from "./mac-preparation.js";
 import { runBounded } from "./command-runner.js";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/verify-mac-preparation.ts\nExercises Desktop preparation and cleanup with temporary macOS fixtures.",
+  );
+  process.exit(0);
+}
+
 const directory = await mkdtemp(
   path.join(
     process.env.OPENSTEER_PHASE_F_EVIDENCE_DIRECTORY ?? tmpdir(),

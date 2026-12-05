@@ -55,4 +55,8 @@ def cleanup(app, revision, held):
     return result
 
 
+if "--help" in sys.argv[1:] or "-h" in sys.argv[1:]:
+    print('Usage: python3 scripts/mac-app-cleanup.py release-mac-cleanup APP REVISION {held|acquire}\nDeletes installer-owned copies of the verified application.')
+    sys.exit(0)
+
 print(json.dumps(cleanup(sys.argv[2], sys.argv[3], sys.argv[4])))

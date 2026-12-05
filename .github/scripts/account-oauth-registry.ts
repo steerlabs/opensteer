@@ -13,6 +13,13 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { HostedOAuthProviderRegistrySchema } from "../../apps/control-plane/src/auth/hosted-oauth-provider-registry.ts";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx .github/scripts/account-oauth-registry.ts [--dry-run] [--project=ID --version=N or --manifest=FILE]\nReads OAuth credentials and adds a new GCP Secret Manager registry version. Use --dry-run to preview providers.",
+  );
+  process.exit(0);
+}
+
 const secret = "opensteer-account-runtime";
 const registryKey = "OPENSTEER_HOSTED_OAUTH_PROVIDERS";
 const root = new URL("../../", import.meta.url);

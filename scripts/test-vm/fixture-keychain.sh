@@ -22,6 +22,15 @@
 # macOS must report a hypervisor (kern.hv_vmm_present is 1, never on a physical Mac), and the
 # marker the runner's staging step writes into the clone (~/opensteer-job/guest-job) must name
 # the VM the runner passes. Anywhere else it refuses before it touches any keychain.
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      printf '%s\n' \
+        "Usage: bash scripts/test-vm/fixture-keychain.sh ACTION VM" \
+        "Manages the VM fixture Keychain (begin, unlock, end, probe, lock, guard). end removes it."
+      exit 0 ;;
+  esac
+done
 set -euo pipefail
 
 usage() {

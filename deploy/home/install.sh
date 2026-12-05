@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
+usage() {
+  printf '%s\n' \
+    'Usage: sudo bash deploy/home/install.sh [--local] [--local-images] [--prepare] [--manifest FILE] HOSTNAME' \
+    '       sudo bash deploy/home/install.sh [--local] [--prepare] --boot-spec FILE --bootstrap-token-file FILE' \
+    'Installs the Home and its services on Linux. --prepare stages the installation without starting it.'
+  exit "${1:-2}"
+}
+
+for arg in "$@"; do
+  case "$arg" in -h|--help) usage 0 ;; esac
+done
 set -euo pipefail
 umask 077
 source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=deploy/home/common.sh
 source "$source_dir/common.sh"
-
-usage() {
-  printf '%s\n' "Usage: install.sh [--local] [--local-images] [--prepare] [--manifest FILE] HOSTNAME" \
-    "       install.sh [--local] [--prepare] --boot-spec BOOT_SPEC.json --bootstrap-token-file FILE"
-  exit 2
-}
 
 [[ $(uname -s) == Linux && $EUID == 0 ]] || fail "Run the Home installer as root on a Linux Docker host."
 local_tls=false local_images=false prepare=false managed='' token_path='' manifest='' hostname='' resume_managed=false

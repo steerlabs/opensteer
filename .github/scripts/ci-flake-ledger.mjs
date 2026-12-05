@@ -415,6 +415,12 @@ function format({ flakes, unproven }, runs) {
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node .github/scripts/ci-flake-ledger.mjs [--runs N] [--days N] [--json]\nReads GitHub Actions runs and prints the test flake ledger.",
+    );
+    process.exit(0);
+  }
   const option = (name, fallback) => {
     const index = process.argv.indexOf(`--${name}`);
     return index < 0 ? fallback : Number(process.argv[index + 1]);

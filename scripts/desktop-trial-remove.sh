@@ -11,6 +11,15 @@
 # Electron's own preferences and caches for this checkout's Electron (com.github.Electron) when
 # none existed before the first trial. It never touches the installed Opensteer's folders, and it
 # refuses a folder that is not a trial folder.
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      printf '%s\n' \
+        "Usage: bash scripts/desktop-trial-remove.sh [--root DIR] [--list] [--yes]" \
+        "Lists and deletes a Desktop trial's data, caches and Keychain item. --list previews the removal."
+      exit 0 ;;
+  esac
+done
 set -euo pipefail
 
 root="$HOME/Opensteer Trial"
@@ -26,7 +35,6 @@ while [ $# -gt 0 ]; do
     --root) root="${2:?--root needs a folder}"; shift 2 ;;
     --list) list_only=1; shift ;;
     --yes) assume_yes=1; shift ;;
-    -h | --help) sed -n '2,14p' "$0"; exit 0 ;;
     *) fail "unknown argument: $1 (see --help)" ;;
   esac
 done

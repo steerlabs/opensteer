@@ -3,6 +3,13 @@
 // Node built-ins.
 import { appendFileSync, readFileSync } from "node:fs";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: node scripts/check-agent-context-budget.mjs BASELINE.json CURRENT.json\nReports changes in agent context sizes and optionally appends them to GITHUB_STEP_SUMMARY.",
+  );
+  process.exit(0);
+}
+
 function readMetrics(path) {
   const metrics = JSON.parse(readFileSync(path, "utf8"));
   if (!metrics || typeof metrics !== "object" || Array.isArray(metrics)) {

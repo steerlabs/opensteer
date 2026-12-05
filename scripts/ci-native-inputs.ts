@@ -222,6 +222,12 @@ export async function nativeInputs(): Promise<Record<string, string[]>> {
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: pnpm exec tsx scripts/ci-native-inputs.ts\nRegenerates .github/scripts/ci-native-inputs.json from the native CI task and source dependencies.",
+    );
+    process.exit(0);
+  }
   writeFileSync(nativeInputsPath, JSON.stringify(await nativeInputs(), null, 2) + "\n");
   console.info(`Wrote ${path.relative(root, nativeInputsPath)}`);
 }

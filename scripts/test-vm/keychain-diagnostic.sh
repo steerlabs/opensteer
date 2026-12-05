@@ -15,6 +15,15 @@
 # change goes through fixture-keychain.sh and touches only the fixture keychain; the Electron
 # probes run only while the fixture keychain is the default, so the "Safe Storage" item they may
 # create lands in it and goes when it is deleted. Every command is bounded.
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      printf '%s\n' \
+        "Usage: bash scripts/test-vm/keychain-diagnostic.sh" \
+        "Reports macOS VM keychain state for diagnosing signing and protected storage."
+      exit 0 ;;
+  esac
+done
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 fixture() { /bin/bash "$here/fixture-keychain.sh" "$1" "${OPENSTEER_TEST_GUEST_JOB:-}"; }

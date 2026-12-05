@@ -5,6 +5,14 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { parseArgs } from "node:util";
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: node scripts/ci-rehearsal.mjs --repo OWNER/TEMP-NAME --evidence DIR --allow-paid-actions\nCreates or exercises a temporary GitHub repository and can incur Actions charges.\nChoose --setup [--snapshot REF] or --case N [--collect] [--repair] [--variant NAME] [--main-prs N[,N...]].",
+  );
+  process.exit(0);
+}
+
 const { values } = parseArgs({
   options: {
     repo: { type: "string" },

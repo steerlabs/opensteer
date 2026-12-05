@@ -12,6 +12,13 @@ import { MockPhoneDisplaySocket } from "../packages/client/src/mock/mock-phone-d
 import { displayEditingHost } from "../apps/host/src/computer-use/display-editing-host.test-support.js";
 import type { DisplayEditingSmokeApi } from "../apps/web/scripts/fixtures/display-editing-viewer.js";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/display-editing-browser-journey.ts\nRuns the display editing journey in Chromium and writes evidence to OPENSTEER_JOURNEY_OUT or a temporary directory.",
+  );
+  process.exit(0);
+}
+
 if (
   !guestMarkerExists(path.join(process.env.HOME!, ".opensteer-test-guest")) &&
   !import.meta.dirname.includes("/opensteer-job/src/")

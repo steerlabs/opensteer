@@ -703,8 +703,7 @@ Environment:
 const entry = process.argv[1];
 if (entry && import.meta.url === pathToFileURL(entry).href) {
   const arguments_ = process.argv.slice(2);
-  const first = arguments_[0] === "--" ? arguments_[1] : arguments_[0];
-  if (first === "--help" || first === "-h") {
+  if (arguments_.includes("--help") || arguments_.includes("-h")) {
     process.stdout.write(integrationUsage);
     process.exit(0);
   }

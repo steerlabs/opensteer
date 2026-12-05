@@ -37,6 +37,12 @@ export async function writeWebDistributionManifest({ buildId, directory, hostVer
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node scripts/write-web-distribution-manifest.mjs DIRECTORY HOST_VERSION\nWrites the distribution manifest for a built web bundle.",
+    );
+    process.exit(0);
+  }
   const [directory, hostVersion] = process.argv.slice(2);
   if (!directory || !hostVersion) {
     throw new Error("Usage: write-web-distribution-manifest.mjs <directory> <host-version>");

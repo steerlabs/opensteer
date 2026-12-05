@@ -9,6 +9,13 @@ import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: node .github/scripts/ci-native-windows.mjs SPEC.json\nRuns native Windows CI build and test commands and writes logs and the result from SPEC.json.",
+  );
+  process.exit(0);
+}
+
 const spec = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const environment = { ...process.env };
 // Windows names variables case-insensitively; one spelling must survive.

@@ -389,6 +389,12 @@ export async function runSyntheticPurchase(config, world = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node scripts/synthetic-cloud-computer.mjs\nPurchases and cancels a paid Cloud Computer with a synthetic account.\nSet OPENSTEER_SYNTHETIC_ACCOUNT_URL, OPENSTEER_SYNTHETIC_EMAIL and OPENSTEER_SYNTHETIC_PASSWORD.\nOptional: OPENSTEER_SYNTHETIC_READY_MINUTES, OPENSTEER_SYNTHETIC_GONE_MINUTES and OPENSTEER_SYNTHETIC_HEARTBEAT_URL.",
+    );
+    process.exit(0);
+  }
   let config;
   try {
     config = readConfiguration();

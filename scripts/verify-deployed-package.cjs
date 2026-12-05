@@ -1,3 +1,9 @@
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: node scripts/verify-deployed-package.cjs SOURCE.json DEPLOYED.json\nCompares the deployed package manifest against the source manifest.",
+  );
+  process.exit(0);
+}
 const { deepStrictEqual } = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 

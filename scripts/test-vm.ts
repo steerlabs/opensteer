@@ -214,13 +214,13 @@ async function digest(filename: string): Promise<string> {
 }
 
 async function main(): Promise<void> {
-  process.umask(0o077);
   const args = process.argv.slice(2);
   if (args[0] === "--") args.shift();
   if (args[0] === "--help" || args[0] === "-h") {
     process.stdout.write(usage);
     return;
   }
+  process.umask(0o077);
   const mobileBootstrap = args[0] === "--mobile-golden";
   const guiBootstrap = args.length === 1 && args[0] === "--golden";
   const goldenMode = guiBootstrap || mobileBootstrap;

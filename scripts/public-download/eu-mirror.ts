@@ -4,6 +4,14 @@ import { createServer as createHttpServer } from "node:http";
 import { createSocket } from "node:dgram";
 import { createReadStream, readFileSync, appendFileSync, existsSync, statSync } from "node:fs";
 import path from "node:path";
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/public-download/eu-mirror.ts ROOT CERT KEY LOG\nServes the guest's release mirror and DNS, recording requests in LOG.",
+  );
+  process.exit(0);
+}
+
 const [root, cert, key, log] = process.argv.slice(2) as [string, string, string, string];
 const github = "https://github.com";
 const objects = "https://release-assets.githubusercontent.com";

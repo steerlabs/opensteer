@@ -23,6 +23,15 @@
 # holding `personal-runtime` and `process-supervisor`: by default `apps/desktop/generated-resources`,
 # which `pnpm desktop:build-release --unsigned --out /absolute/inputs` leaves (desktop-builds
 # skill); `--resources DIR` names another.
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      printf '%s\n' \
+        "Usage: bash scripts/desktop-trial.sh [--root DIR] [--resources DIR] [--no-build] [open-link URL]" \
+        "Runs this checkout's Desktop and Personal Home from an isolated trial folder on macOS."
+      exit 0 ;;
+  esac
+done
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -44,7 +53,6 @@ while [ $# -gt 0 ]; do
     --resources) resources="${2:?--resources needs a folder}"; shift 2 ;;
     --no-build) build=0; shift ;;
     open-link) link="${2:?open-link needs the link}"; shift 2 ;;
-    -h | --help) sed -n '2,26p' "$0"; exit 0 ;;
     *) fail "unknown argument: $1 (see --help)" ;;
   esac
 done

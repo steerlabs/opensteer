@@ -138,6 +138,10 @@ function print(result: object) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    process.stdout.write(usage);
+    process.exit(0);
+  }
   let printedHelp = false;
   try {
     printedHelp = await main();

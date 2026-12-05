@@ -348,6 +348,14 @@ test("the Linux unit universe leaves out other lanes' files", () => {
   );
   assert.ok(integration.every((file) => file.includes(".integration.test.")));
 });
+test("changes to script entry points select the help guard in the unit lane", () => {
+  for (const file of [
+    "scripts/new-tool.ts",
+    ".github/scripts/new-tool.mjs",
+    "deploy/home/install.sh",
+  ])
+    assert.ok(real([file]).files.tests.includes("tests/scripts-help.test.ts"), file);
+});
 test("real native selection: PRs for their own sources, main for everything they import", () => {
   const cases = [
     // [file, PR tasks, main push tasks]

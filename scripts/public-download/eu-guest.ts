@@ -15,6 +15,13 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/public-download/eu-guest.ts SCENARIO CHANNEL METADATA_JSON\nRuns the eu-menu or eu-quit public release proof inside the qualification VM and records evidence.",
+  );
+  process.exit(0);
+}
+
 const share = "/Volumes/My Shared Files/inputs";
 assert(existsSync(share), "Run only through pnpm test:vm -- --inputs DIR");
 const metadata = journeyMetadata.parse(JSON.parse(process.argv[4]!));

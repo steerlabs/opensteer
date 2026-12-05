@@ -19,6 +19,15 @@
 # Nothing is approved that the image had not approved, and the guest is thrown away after the
 # job. Prints what it found and wrote; exits non-zero when it could not write, so a job never
 # runs believing it settled the prompt when it did not.
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      printf '%s\n' \
+        "Usage: bash scripts/test-vm/screen-capture-approval.sh" \
+        "Configures screen capture approval in a disposable macOS VM."
+      exit 0 ;;
+  esac
+done
 set -euo pipefail
 
 plist="$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"

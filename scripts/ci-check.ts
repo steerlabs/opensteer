@@ -13,6 +13,14 @@ import {
 } from "../.github/scripts/ci-test-files.mjs";
 import { webJourneys } from "../apps/web/scripts/journeys.ts";
 import { mergeLockGraphs, writeLockGraph } from "./ci-lock-merge.ts";
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/ci-check.ts ARTIFACTS_DIR [--release-gating]\nValidates downloaded CI plans and evidence against the GitHub Actions job results.",
+  );
+  process.exit(0);
+}
+
 const directory = process.argv[2]!;
 // Each artifact downloads into its own folder, and each file is read only from the job that
 // owns it: test code writes into its own lane's evidence, so a merged folder would let it

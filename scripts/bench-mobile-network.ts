@@ -6,6 +6,13 @@ import { join } from "node:path";
 import { runIntegrationTests } from "./test-integration.js";
 import { linkProfiles } from "../tests/mobile-network/proxy.test-support.js";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm bench:mobile-network [--profile NAME] [--seed NAME] [--scenario NAME[,NAME...]]\nMeasures mobile latency through shaped links using a disposable PostgreSQL test database.\nOptions: --runs N, --out FILE, --stall-every N, --stall-ms N.",
+  );
+  process.exit(0);
+}
+
 const { values } = parseArgs({
   options: {
     profile: { type: "string", default: "all" },

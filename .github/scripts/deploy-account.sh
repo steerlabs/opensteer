@@ -6,6 +6,16 @@
 # environment variables (plus @ACCOUNT_IMAGE@ and @SOURCE_REVISION@ from args).
 # Set ACCOUNT_DEPLOY_DIR to render a private Kustomize overlay (e.g., from
 # opensteer-infra) instead of the public deploy/account template.
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      printf '%s\n' \
+        "Usage: bash .github/scripts/deploy-account.sh REGISTRY/CONTROL-PLANE@sha256:DIGEST SOURCE_SHA" \
+        "Renders and deploys the hosted Account Kubernetes workload and waits for rollout." \
+        "Set ACCOUNT_DEPLOY_DIR to use a private Kustomize overlay."
+      exit 0 ;;
+  esac
+done
 set -euo pipefail
 
 image=$1

@@ -29,6 +29,12 @@ export function checkInventories(records, total, lane) {
     throw new Error("Executed union differs from discovery");
 }
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node .github/scripts/ci-inventories.mjs LANE SHARD_COUNT FILE...\nChecks shard inventories for missing, duplicate and unexpected tests.",
+    );
+    process.exit(0);
+  }
   const [lane, count, ...files] = process.argv.slice(2);
   checkInventories(
     files.map((f) => JSON.parse(readFileSync(f, "utf8"))),

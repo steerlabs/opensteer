@@ -5,6 +5,13 @@ import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm typecheck:tests\nRuns TypeScript checks for the repository test projects.",
+  );
+  process.exit(0);
+}
+
 const require = createRequire(import.meta.url);
 const typescript = dirname(require.resolve("typescript/package.json"));
 const directory = realpathSync(process.cwd());

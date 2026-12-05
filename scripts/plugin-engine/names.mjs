@@ -85,6 +85,12 @@ export function checkNames(root) {
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: pnpm check:plugin-engine-names\nChecks plugin-engine public names against the repository's naming rules.",
+    );
+    process.exit(0);
+  }
   checkNames(resolve(import.meta.dirname, "../.."));
   console.log("Plugin engine naming check passed");
 }
