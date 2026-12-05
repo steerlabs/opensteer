@@ -356,10 +356,7 @@ export async function unansweredAtChannelLoss(key: string, channelDeadlineMs: nu
   return { j, home, session, tab, page, work, read, sent, document, operations, settled };
 }
 
-export async function parkedAfterWork(
-  key: string,
-  options: { readonly executionMs?: number } = {},
-) {
+export async function parkedAfterWork(key: string) {
   const j = await journey(key, { profile: true });
   const home = await j.startHome();
   const { session } = await home.service.start({
@@ -369,7 +366,7 @@ export async function parkedAfterWork(
   const [tab] = await home.service.savedPages(j.task.userId, session.id);
   if (!tab?.pageBinding) throw new Error("The saved profile has no durable tab.");
   const page = await j.draft();
-  const work = await directWork(j, () => home, options);
+  const work = await directWork(j, () => home);
   const read = `return await page.js("document.querySelector('input').value")`;
   const first = await work.use(
     `globalThis.page = await openPage(${JSON.stringify(tab.id)}); ${read}`,

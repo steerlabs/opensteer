@@ -207,10 +207,20 @@ it.each(["cleanup", "input", "hit test"] as const)(
 );
 
 it("tells the agent over MCP that nothing was sent and it may call again when its wake bound runs out", async () => {
-  const p = await parkedAfterWork("wake-bound-next", { executionMs: 1_500 });
+  const j = await journey("wake-bound-next", { profile: true });
   try {
-    const resume = holdResume(p.j.controller);
-    const call = p.work.use(p.read);
+    const home = await j.startHome();
+    const { session } = await home.service.start({
+      ownerId: j.task.userId,
+      profileId: j.profile!.id,
+    });
+    const [tab] = await home.service.savedPages(j.task.userId, session.id);
+    if (!tab?.pageBinding) throw new Error("The saved profile has no durable tab.");
+    expect(await home.coordinator.tryPark()).toBe("parked");
+
+    const work = await directWork(j, () => home, { executionMs: 1_500 });
+    const resume = holdResume(j.controller);
+    const call = work.use(`return await (await openPage(${JSON.stringify(tab.id)})).title()`);
     await before(resume.seen, call, "The parked call");
     const result = await call;
     expect(result.isError).toBe(true);
@@ -221,7 +231,7 @@ it("tells the agent over MCP that nothing was sent and it may call again when it
     });
     resume.allow();
   } finally {
-    await p.j.close();
+    await j.close();
   }
 });
 
