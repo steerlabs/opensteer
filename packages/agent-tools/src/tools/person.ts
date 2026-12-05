@@ -24,7 +24,7 @@ export const send_to_person = defineAgentTool({
   name: "send_to_person",
   title: "Send to the person",
   description:
-    "Send this Run’s requester a message in this task now, while work continues; it may notify their devices. It expects no answer: to get one, use ask_person. Refused on a delegation: ask the delegating task to tell the person. On a background wake, use it only for news worth interrupting the person for; send finds a task asked for to that task with opensteer_task_send queue, and otherwise just say briefly what happened in your final reply. Put the completed answer in your final reply without a duplicate message.",
+    "Notify the requester mid-work while continuing (expects no answer; use ask_person for answers). Refused on delegations. On background wakes, use only for news worth interrupting for (send task-requested finds via opensteer_task_send queue; otherwise brief final reply). Do not duplicate your final reply.",
   input: z.strictObject({ message: PersonMessageSchema }),
   output: PersonMessageOutputSchema,
   access: "write",
@@ -35,17 +35,11 @@ export const show_to_person = defineAgentTool({
   name: "show_to_person",
   title: "Show a tab or task",
   description:
-    "Ask devices viewing this task to bring an explicit tab or task into view. tabId comes from tab_list or tab_open; taskId comes from opensteer_task_list or opensteer_task_read. Asleep tabs may wake. A closed or unavailable target is not replaced. Delegated tasks send the destination to their delegating task. sent-unconfirmed means delivery, not proof the person saw it.",
+    "Bring a tab or task into view on devices viewing this task (may wake asleep tabs; never substitutes closed/unavailable targets). Refused on delegations. sent-unconfirmed means delivered, not seen.",
   input: z.strictObject({
     target: z.union([
-      z.strictObject({
-        tabId: TabIdSchema.describe(
-          "Tab ID(s) from tab_list, tab_open, or a bound computer_use handle.",
-        ),
-      }),
-      z.strictObject({
-        taskId: ThreadIdSchema.describe("Task ID from opensteer_task_list or opensteer_task_read."),
-      }),
+      z.strictObject({ tabId: TabIdSchema }),
+      z.strictObject({ taskId: ThreadIdSchema }),
     ]),
   }),
   output: PersonShowOutputSchema,
@@ -59,35 +53,16 @@ export const askPersonQuestionLimit = 4;
 export const askPersonOptionLimit = 6;
 
 const AskPersonOptionSchema = z.strictObject({
-  label: z
-    .string()
-    .trim()
-    .min(1)
-    .max(requestLabelMaxLength)
-    .describe("The answer the person taps, in a few words."),
-  description: z
-    .string()
-    .trim()
-    .min(1)
-    .max(requestChoiceTextMaxLength)
-    .optional()
-    .describe("What choosing it means or does."),
+  label: z.string().trim().min(1).max(requestLabelMaxLength),
+  description: z.string().trim().min(1).max(requestChoiceTextMaxLength).optional(),
 });
 
 const AskPersonQuestionSchema = z
   .strictObject({
     question: z.string().trim().min(1).max(requestTextMaxLength),
-    options: z
-      .array(AskPersonOptionSchema)
-      .min(2)
-      .max(askPersonOptionLimit)
-      .optional()
-      .describe("Answers to tap. Omit for an open question."),
-    multiSelect: z.boolean().optional().describe("The person may choose several options."),
-    custom: z
-      .boolean()
-      .optional()
-      .describe("Allow the person to type a custom answer alongside offered options."),
+    options: z.array(AskPersonOptionSchema).min(2).max(askPersonOptionLimit).optional(),
+    multiSelect: z.boolean().optional(),
+    custom: z.boolean().optional(),
   })
   .superRefine((question, context) => {
     const labels = question.options?.map(({ label }) => label) ?? [];
@@ -112,14 +87,9 @@ export const ask_person = defineAgentTool({
   opensRequest: true,
   title: "Ask the person",
   description:
-    "Ask the person for a decision or answer only they can give. It reaches Needs you and their devices. Prepare the work first and put it in detail, such as the exact draft or plan, so one answer settles it. The person can type their own answer unless custom is false. While they watch, the call waits for the answer; otherwise it returns pending and their answer later continues this task, even days later. A dismissed question means no: do not ask it again unless something changed. Never ask for passwords, codes or access: Request tools cover those. Refused on a delegation: ask the delegating task. In a connected session, pass taskId and ask one question with choices. Use the page for passwords or codes.",
+    "Ask the person for a decision in Needs you; prepare the work first in detail. Allows custom answers unless custom: false. Waits if watching, else returns pending and resumes on answer. Dismissed = no; do not re-ask unchanged. Never ask for passwords, codes or access. Refused on delegations.",
   input: z.strictObject({
-    title: z
-      .string()
-      .trim()
-      .min(1)
-      .max(requestTitleMaxLength)
-      .describe("The decision in one short line, as Needs you and the notification show it."),
+    title: z.string().trim().min(1).max(requestTitleMaxLength).describe("One-line decision."),
     detail: z
       .string()
       .trim()
@@ -127,10 +97,10 @@ export const ask_person = defineAgentTool({
       .max(requestTextMaxLength)
       .optional()
       .describe(
-        "Markdown shown above the questions. Lead with the work itself: words the person would send go first, in a draft fence, exactly as they would go out. Then at most two short sentences the decision needs. Leave out IDs, timestamps and how the work got here.",
+        "Markdown above questions: put text the person would send first in a draft fence, then <=2 short sentences; no IDs/timestamps.",
       ),
     questions: z.array(AskPersonQuestionSchema).min(1).max(askPersonQuestionLimit),
-    taskId: ThreadIdSchema.optional().describe("Continue the connected agent’s current task."),
+    taskId: ThreadIdSchema.optional(),
     operationKey: OperationKeySchema.optional(),
     operationId: directInput.operationId,
   }),

@@ -9,7 +9,7 @@ export const opensteer_commands = defineAgentTool({
   name: "opensteer_commands",
   title: "List what you can change",
   description:
-    "List what you can change in Opensteer. No input: the families. family: its commands, each now or asks the person. type: one command's input. A command not listed is unavailable. What is set up now is in opensteer_state.",
+    "List available Opensteer commands: {} = families, {family} = commands (now/ask), {type} = input schema. Current state is in opensteer_state.",
   input: z.strictObject({
     family: z.string().min(1).max(40).optional(),
     type: z.string().min(1).max(100).optional(),
@@ -46,7 +46,7 @@ export const opensteer_command = defineAgentTool({
   name: "opensteer_command",
   title: "Change Opensteer",
   description:
-    "Send one command from opensteer_commands. One that asks the person returns pending with a Request; they approve exactly what you sent, or decline it. Leave secret fields out. withdraw: take back your own pending Request.",
+    "Run a command from opensteer_commands (ask-commands return pending Request; omit secret fields). Pass withdraw to cancel your own pending Request.",
   input: z.strictObject({
     command: z
       .object({ type: z.string().min(1).max(100) })
@@ -120,37 +120,34 @@ export function connectionStateAreas(
 }
 
 const stateAreaWords: Readonly<Record<StateArea, string>> = {
-  settings: "settings: the person's settings.",
-  connections:
-    "connections: connected agents (the other AI apps the person connected) and what each may use.",
-  devices: "devices: the person's devices and what each allows.",
-  chats: "chats: chat accounts and their chats.",
-  engines: "engines: AI engine accounts.",
-  requests:
-    "requests: what waits for the person and what happened after recent approvals and declines.",
-  activity: "activity: what agents did.",
-  problems: "problems: what is going wrong with this Home, as the person's Settings shows it.",
+  settings: "settings: person settings.",
+  connections: "connections: connected agents and grants.",
+  devices: "devices: devices and switches.",
+  chats: "chats: chat accounts/chats.",
+  engines: "engines: AI accounts.",
+  requests: "requests: pending/recent Requests.",
+  activity: "activity: agent actions.",
+  problems: "problems: Home issues.",
 };
-const stateLead =
-  "See what is set up in Opensteer now, as the person's apps show it, cut to what you may see.";
+const stateLead = "Read current Opensteer state (scoped to your access).";
 
 /** The state tool's description for a connection: only the areas it may read. */
 export function connectionStateDescription(areas: readonly StateArea[]): string {
   const words = areas.map((area) =>
     area === "connections"
-      ? "connections: this connection and what it may use."
+      ? "connections: this connection and its grant."
       : area === "devices"
-        ? "devices: the devices of the apps you were given."
+        ? "devices: granted devices."
         : stateAreaWords[area],
   );
-  return [stateLead, ...words, "An area you cannot see is unavailable."].join(" ");
+  return [stateLead, ...words].join(" ");
 }
 
 export const opensteer_state = defineAgentTool({
   name: "opensteer_state",
   title: "See what is set up",
   description:
-    "See what is set up in Opensteer now, as the person's apps show it, cut to what you may see. connections: connected agents (the other AI apps the person connected) and what each may use. devices: the person's devices and what each allows. chats: chat accounts and their chats. engines: AI engine accounts. requests: what waits for the person and what happened after recent approvals and declines. activity: what agents did. problems: what is going wrong with this Home. settings. Read here what another agent, a device or a chat can use. An area you cannot see is unavailable.",
+    "Read current Opensteer state (scoped to your access): settings, connections (connected agents & grants), devices (switches), chats, engines (AI accounts), requests, activity, problems.",
   input: z.strictObject({ area: z.enum(stateAreas) }),
   output: z.object({ area: z.string(), view: z.record(z.string(), z.unknown()) }),
   access: "read",
