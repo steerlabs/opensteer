@@ -19,7 +19,7 @@ export function tabFixture(input: TabInput): Tab {
     updatedAt: at,
     ...(kind === "page" ? { url: `https://${input.tabId}.example/`, profile: null } : {}),
     ...(kind === "window" ? { appName: "Notes", bundleId: "com.apple.Notes" } : {}),
-    ...(kind === "app" ? { appId: "app_00000000-0000-4000-8000-000000000001" } : {}),
+    ...(kind === "plugin" ? { pluginId: "app_00000000-0000-4000-8000-000000000001" } : {}),
     ...input,
   });
 }

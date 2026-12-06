@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { MockPersonalHost } from "../mock/mock-personal-host.js";
 import { resourceBackedFields, type HostSnapshot } from "./client.js";
-import { HttpHostClient, type WebSocketClient } from "./host-session-client.js";
+import { HttpHostClient, unwrapRpcResult, type WebSocketClient } from "./host-session-client.js";
 
 /*
  * What a client holds goes with the viewer it was read for, together with what says it was read.
@@ -273,10 +273,11 @@ it("a reset to an older history shows nothing of the old one, installs its layou
     expect([...client.getSnapshot().loadedResources].sort()).toEqual([...kinds].sort()),
   );
   expect(client.getSnapshot().tabs.layout.revision).toBe(1);
-  const app = (await client.listApps()).find(
+  const listed = unwrapRpcResult(await client.rpc["plugins.installed.list"]({ hasPage: true }));
+  const plugin = listed.plugins!.find(
     (candidate) =>
-      ![...client.getSnapshot().tabs.rows.values()].some((tab) => tab.appId === candidate.appId),
+      ![...client.getSnapshot().tabs.rows.values()].some((tab) => tab.pluginId === candidate.id),
   )!;
-  const opened = await client.openTab({ kind: "app", appId: app.appId });
+  const opened = await client.openTab({ kind: "plugin", pluginId: plugin.id });
   expect(client.getSnapshot().tabs.get(opened.tabId)).toBeDefined();
 });

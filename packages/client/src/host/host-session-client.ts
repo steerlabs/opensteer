@@ -75,7 +75,7 @@ import type { NativeViewerSource } from "./surfaces.js";
 import { TabStore } from "./tab-store.js";
 import { createTabsClient, type TabsClientPort } from "./tabs-client.js";
 import { TabViewers } from "./tab-viewers.js";
-import { BrowserSurfaceIdSchema, type App, type Tab, type TabId } from "@opensteer/core";
+import { BrowserSurfaceIdSchema, type Tab, type TabId } from "@opensteer/core";
 import { BrowserHistoryClient } from "./browser-history.js";
 import type { BrowserPreferencesStorage } from "./browser-preferences.js";
 import { computerViewMethods } from "./computer-views.js";
@@ -627,24 +627,6 @@ export class HttpHostClient {
         });
       return result as Awaited<ReturnType<TabsClientPort["dispatch"]>>;
     },
-    listApps: async (query) =>
-      unwrapRpcResult(await this.rpc["apps.list"](query ? { query } : {})).apps as App[],
-    getApp: async (appId) => unwrapRpcResult(await this.rpc["apps.get"]({ appId })) as App,
-    listAppVersions: async (appId) =>
-      unwrapRpcResult(await this.rpc["apps.versions"]({ appId })).versions,
-    rollbackApp: async (appId, version) => {
-      unwrapRpcResult(
-        await this.rpc["commands.dispatch"]({
-          type: "plugins.version.activate",
-          pluginId: appId,
-          version,
-          idempotencyKey: mutationIdempotencyKey("app-rollback"),
-        }),
-      );
-      return unwrapRpcResult(await this.rpc["apps.get"]({ appId })) as App;
-    },
-    getHostedAppLogs: async (appId) =>
-      unwrapRpcResult(await this.rpc["apps.hosted.logs"]({ appId })),
     activated: (tab, viewer, wake) => {
       // A tab the stream closed while its activation was answering stays closed;
       // one a still-loading list has not reached yet is bound as answered.
@@ -660,7 +642,7 @@ export class HttpHostClient {
       }
       this.#viewers.set(tab.tabId, viewer, this.#snapshot.machines);
       if (viewer.kind === "page") this.#bindPage(tab, viewer.sessionId);
-      else if (viewer.kind !== "app" && viewer.kind !== "plugin")
+      else if (viewer.kind === "window" || viewer.kind === "phone")
         this.#acceptOwnerView(viewer.view, wake);
       else this.#update(this.#snapshot);
     },
@@ -673,20 +655,6 @@ export class HttpHostClient {
   readonly updateTabGroup = this.#tabsClient.updateTabGroup;
   readonly deleteTabGroup = this.#tabsClient.deleteTabGroup;
   readonly closeTabGroup = this.#tabsClient.closeTabGroup;
-  readonly listApps = this.#tabsClient.listApps;
-  readonly getApp = this.#tabsClient.getApp;
-  readonly renameApp = this.#tabsClient.renameApp;
-  readonly startApp = this.#tabsClient.startApp;
-  readonly stopApp = this.#tabsClient.stopApp;
-  readonly deleteApp = this.#tabsClient.deleteApp;
-  readonly shareApp = this.#tabsClient.shareApp;
-  readonly unshareApp = this.#tabsClient.unshareApp;
-  readonly listAppVersions = this.#tabsClient.listAppVersions!;
-  readonly rollbackApp = this.#tabsClient.rollbackApp!;
-  readonly deployHostedApp = this.#tabsClient.deployHostedApp;
-  readonly cancelHostedApp = this.#tabsClient.cancelHostedApp;
-  readonly removeHostedApp = this.#tabsClient.removeHostedApp;
-  readonly getHostedAppLogs = this.#tabsClient.getHostedAppLogs;
   /** A person's own view of a window or phone, opened by activating its tab. */
   #acceptOwnerView(view: import("@opensteer/protocol").ComputerView, wake: boolean): void {
     this.#update({
@@ -769,6 +737,11 @@ export class HttpHostClient {
   #sessionGeneration = 0;
   #savedViewReadiness = emptySavedViewReadiness();
   readonly #notificationListeners = new Set<(notification: NotificationView) => void>();
+  readonly #pluginChangeListeners = new Set<
+    (message: { type: "host.plugins-changed" } & PluginChange) => void
+  >();
+  #pluginResourceReleases: (() => void)[] | null = null;
+  #seenPluginResourceRevision: string | undefined;
   readonly #pluginEngineListeners = new Set<(engine: PluginEngineStateView) => void>();
   readonly #personalRemoteAccessListeners = new Set<() => void>();
   readonly #connectionsListeners = new Set<() => void>();
@@ -1379,9 +1352,6 @@ export class HttpHostClient {
     );
   }
 
-  async viewApp(appId: string, theme: "light" | "dark", signal?: AbortSignal) {
-    return this.viewPluginPage(appId, theme, signal);
-  }
   async viewPluginPage(pluginId: string, theme: "light" | "dark", signal?: AbortSignal) {
     const view = unwrapRpcResult(
       await this.rpc["plugins.page.view"]({ pluginId, theme }, signal ? { signal } : undefined),
@@ -1914,6 +1884,7 @@ export class HttpHostClient {
     this.#waitingRequestWanted = "";
     this.#waitingRequestInstalled = "";
     this.#answeredRequests.clear();
+    this.#seenPluginResourceRevision = undefined;
     this.#resources.reset();
     this.#update({ ...emptySnapshot(this.#tabs), ...keep });
   }
@@ -3463,22 +3434,50 @@ export class HttpHostClient {
   subscribePluginsChanged(
     listener: (message: { type: "host.plugins-changed" } & PluginChange) => void,
   ): () => void {
-    const watch = (kind: PersonalResourceKind, category?: PluginResourceCategory) => {
-      let seen = this.#resources.revision(kind);
-      return this.#resources.watch(kind, () => {
-        const revision = this.#resources.revision(kind);
-        if (revision === undefined || revision === seen) return;
-        seen = revision;
-        listener({ type: "host.plugins-changed", ...(category ? { categories: [category] } : {}) });
-      });
+    this.#pluginChangeListeners.add(listener);
+    if (!this.#pluginResourceReleases) {
+      this.#seenPluginResourceRevision = this.#resources.revision("plugin");
+      const watchCategory = (kind: PersonalResourceKind, category: PluginResourceCategory) => {
+        let seen = this.#resources.revision(kind);
+        return this.#resources.watch(kind, () => {
+          const revision = this.#resources.revision(kind);
+          if (revision === undefined || revision === seen) return;
+          seen = revision;
+          const notice = { type: "host.plugins-changed" as const, categories: [category] };
+          for (const held of this.#pluginChangeListeners) held(notice);
+        });
+      };
+      this.#pluginResourceReleases = [
+        this.#resources.watch("plugin", () => {
+          const revision = this.#resources.revision("plugin");
+          if (revision === undefined) return;
+          const previous = this.#seenPluginResourceRevision;
+          if (revision === previous) return;
+          this.#seenPluginResourceRevision = revision;
+          // The first reply after watching establishes the baseline revision; mount already read.
+          if (previous === undefined) return;
+          this.#update({
+            ...this.#snapshot,
+            pluginsRevision: this.#snapshot.pluginsRevision + 1,
+            pluginsResyncRevision: (this.#snapshot.pluginsResyncRevision ?? 0) + 1,
+          });
+          const notice = { type: "host.plugins-changed" as const };
+          for (const held of this.#pluginChangeListeners) held(notice);
+        }),
+        ...Object.entries(pluginCategoryResources).map(([category, kind]) =>
+          watchCategory(kind, category as PluginResourceCategory),
+        ),
+      ];
+    }
+    return () => {
+      this.#pluginChangeListeners.delete(listener);
+      if (this.#pluginChangeListeners.size === 0 && this.#pluginResourceReleases) {
+        const releases = this.#pluginResourceReleases;
+        this.#pluginResourceReleases = null;
+        this.#seenPluginResourceRevision = undefined;
+        for (const release of releases) release();
+      }
     };
-    const releases = [
-      watch("plugin"),
-      ...Object.entries(pluginCategoryResources).map(([category, kind]) =>
-        watch(kind, category as PluginResourceCategory),
-      ),
-    ];
-    return () => releases.forEach((release) => release());
   }
   subscribePluginEngine(listener: (engine: PluginEngineStateView) => void): () => void {
     this.#pluginEngineListeners.add(listener);
@@ -4192,6 +4191,12 @@ export class HttpHostClient {
     this.#clearAttachmentReads();
     this.#computerViews.clear();
     this.#computerViewRemovedListeners.clear();
+    this.#pluginChangeListeners.clear();
+    if (this.#pluginResourceReleases) {
+      for (const release of this.#pluginResourceReleases) release();
+      this.#pluginResourceReleases = null;
+    }
+    this.#seenPluginResourceRevision = undefined;
     this.#placeActivity.dispose();
     this.#runPlaces.dispose();
     this.#targetedControl.dispose();
@@ -5214,11 +5219,11 @@ export class HttpHostClient {
   }
 
   /**
-   * The Host's notices are not replayed. After a gap, the notice-fed app directory (`appsRevision`:
-   * `AppsList`) and per-app records (`appsResyncRevision`: `useApp`) each read again.
+   * The Host's notices are not replayed. After a gap, notice-fed plugin lists (`pluginsRevision`:
+   * `PluginsList`) and per-plugin records (`pluginsResyncRevision`: `usePlugin`) each read again.
    * Every other notice-fed reader already rereads on reattach on its own, and is not touched here
    * so one reattach costs one read: schedules, automations and connected agents are `ClientRead`s,
-   * which reread on the connection's new ready revision; an open app view re-keys on its
+   * which reread on the connection's new ready revision; an open plugin view re-keys on its
    * connection; browser usage and thread automations reread with the thread's new detail
    * subscription; browser history, references and remote access on reconnect; resource kinds
    * compare revisions.
@@ -5228,8 +5233,8 @@ export class HttpHostClient {
     this.#browserUsageRead.clear();
     this.#update({
       ...this.#snapshot,
-      appsRevision: this.#snapshot.appsRevision + 1,
-      appsResyncRevision: (this.#snapshot.appsResyncRevision ?? 0) + 1,
+      pluginsRevision: this.#snapshot.pluginsRevision + 1,
+      pluginsResyncRevision: (this.#snapshot.pluginsResyncRevision ?? 0) + 1,
     });
   }
 
@@ -5268,29 +5273,35 @@ export class HttpHostClient {
       case "host.browser-history-changed":
         this.browserHistory.changed(message.profileId);
         break;
-      case "host.apps.changed": {
-        // Every appId refreshes its record (`useApp`, `AppsList`). Only `viewAppIds` (falling back
-        // to `appIds` for older Hosts) reload open app views (`useAppView`), so hosted deploy
-        // progress, share links, renames, and surface bindings never flicker a live app frame.
-        const appRecordVersions = { ...this.#snapshot.appRecordVersions };
-        for (const appId of message.appIds) {
-          appRecordVersions[appId] = (appRecordVersions[appId] ?? 0) + 1;
-        }
-        const viewIds = message.viewAppIds ?? message.appIds;
-        let appVersions = this.#snapshot.appVersions;
-        if (viewIds.length > 0) {
-          const nextViewVersions = { ...this.#snapshot.appVersions };
-          for (const appId of viewIds) {
-            nextViewVersions[appId] = (nextViewVersions[appId] ?? 0) + 1;
+      case "host.plugins-changed": {
+        // Every ID in `pluginIds` refreshes its record (`usePlugin`, `PluginsList`); omitting
+        // `pluginIds` resyncs every mounted record. Only `viewPluginIds` reloads open plugin views
+        // (`useAppView`), so hosted deploy progress, share links, and renames never flicker a frame.
+        const pluginRecordVersions = { ...this.#snapshot.pluginRecordVersions };
+        if (message.pluginIds !== undefined) {
+          for (const pluginId of message.pluginIds) {
+            pluginRecordVersions[pluginId] = (pluginRecordVersions[pluginId] ?? 0) + 1;
           }
-          appVersions = nextViewVersions;
+        }
+        const viewIds = message.viewPluginIds ?? [];
+        let pluginViewVersions = this.#snapshot.pluginViewVersions;
+        if (viewIds.length > 0) {
+          const nextViewVersions = { ...this.#snapshot.pluginViewVersions };
+          for (const pluginId of viewIds) {
+            nextViewVersions[pluginId] = (nextViewVersions[pluginId] ?? 0) + 1;
+          }
+          pluginViewVersions = nextViewVersions;
         }
         this.#update({
           ...this.#snapshot,
-          appsRevision: this.#snapshot.appsRevision + 1,
-          appRecordVersions,
-          ...(appVersions ? { appVersions } : {}),
+          pluginsRevision: this.#snapshot.pluginsRevision + 1,
+          ...(message.pluginIds === undefined
+            ? { pluginsResyncRevision: (this.#snapshot.pluginsResyncRevision ?? 0) + 1 }
+            : {}),
+          pluginRecordVersions,
+          ...(pluginViewVersions ? { pluginViewVersions } : {}),
         });
+        for (const listener of this.#pluginChangeListeners) listener(message);
         break;
       }
       case "host.place-activity":
@@ -5659,10 +5670,10 @@ function withoutAssignments(snapshot: HostSnapshot, hidden: ReadonlySet<string>)
 function emptySnapshot(tabs: TabStore): HostSnapshot {
   return {
     tabs,
-    appsRevision: 0,
-    appsResyncRevision: 0,
-    appRecordVersions: {},
-    appVersions: {},
+    pluginsRevision: 0,
+    pluginsResyncRevision: 0,
+    pluginRecordVersions: {},
+    pluginViewVersions: {},
     personalSettings: null,
     can: null,
     needsYou: null,

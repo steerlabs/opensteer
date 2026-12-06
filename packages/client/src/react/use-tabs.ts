@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { App, AppId, Tab, TabId, TabLayout } from "@opensteer/core";
-import { AppsList, type AppsListState } from "../host/apps.js";
+import type { Tab, TabId, TabLayout } from "@opensteer/core";
+import type { InstalledPluginView, PluginsInstalledFilter } from "@opensteer/protocol";
+import { normalizePluginsFilter, PluginsList, type PluginsListState } from "../host/apps.js";
 import type { HostClient, HostSnapshot } from "../host/client.js";
+import { unwrapRpcResult } from "../host/host-session-client.js";
 import {
   requestPageTab,
   threadAgentPlace,
@@ -140,30 +142,75 @@ export function useTabsSyncing(hostClient: HostClient): boolean {
   return useSyncExternalStore(subscribe, get, get);
 }
 
-const appsLists = new WeakMap<HostClient, AppsList>();
-/** The person's apps, shared by every view of this client; read only while one is shown. */
-export function appsList(hostClient: HostClient): AppsList {
-  let list = appsLists.get(hostClient);
+const pluginsLists = new WeakMap<HostClient, Map<string, PluginsList>>();
+
+function pluginsListKey(filter: PluginsInstalledFilter): string {
+  return JSON.stringify([filter.hasPage ?? null, filter.query ?? null]);
+}
+
+/**
+ * The person's installed plugins for one filter, shared by every view of this client; read only
+ * while one is shown. Lists without a search query stay cached across unmounts; query-filtered
+ * lists are dropped once unwatched.
+ */
+export function pluginsList(hostClient: HostClient, filter?: PluginsInstalledFilter): PluginsList {
+  const normalized = normalizePluginsFilter(filter);
+  const key = pluginsListKey(normalized);
+  let byFilter = pluginsLists.get(hostClient);
+  if (!byFilter) {
+    byFilter = new Map();
+    pluginsLists.set(hostClient, byFilter);
+  }
+  let list = byFilter.get(key);
   if (!list) {
     const store = hostSnapshotStore(hostClient);
-    list = new AppsList({
+    const evictOnEmpty = normalized.query !== undefined;
+    list = new PluginsList({
       client: hostClient,
-      revision: () => hostClient.getSnapshot().appsRevision,
-      subscribe: (listener) => store.subscribe(listener),
+      filter: normalized,
+      revision: () => hostClient.getSnapshot().pluginsRevision,
+      subscribe: (listener) => {
+        const stopSnapshot = store.subscribe(listener);
+        const stopPlugins = hostClient.subscribePluginsChanged?.(() => undefined);
+        return () => {
+          stopSnapshot();
+          stopPlugins?.();
+          if (evictOnEmpty && byFilter?.get(key) === list) byFilter.delete(key);
+        };
+      },
     });
-    appsLists.set(hostClient, list);
+    byFilter.set(key, list);
   }
   return list;
 }
-/** `enabled` false keeps what was read without reading again, as for a screen out of view. */
-export function useAppsList(
+
+export interface UsePluginsListOptions extends PluginsInstalledFilter {
+  /** `false` keeps what was read without reading again, as for a screen out of view. */
+  readonly enabled?: boolean;
+}
+
+/**
+ * Installed plugins from the unified catalogue (`plugins.installed.list`), filtered by
+ * `{ hasPage?, query? }`. Rereads on `host.plugins-changed` and reconnect.
+ */
+export function usePluginsList(
   hostClient: HostClient,
-  enabled = true,
+  options?: UsePluginsListOptions,
 ): {
-  readonly list: AppsList;
-  readonly state: AppsListState;
+  readonly list: PluginsList;
+  readonly state: PluginsListState;
 } {
-  const list = useMemo(() => appsList(hostClient), [hostClient]);
+  const hasPage = options?.hasPage;
+  const query = options?.query?.trim() || undefined;
+  const enabled = options?.enabled ?? true;
+  const list = useMemo(
+    () =>
+      pluginsList(hostClient, {
+        ...(hasPage !== undefined ? { hasPage } : {}),
+        ...(query !== undefined ? { query } : {}),
+      }),
+    [hostClient, hasPage, query],
+  );
   const subscribe = useCallback(
     (listener: () => void) => (enabled ? list.subscribe(listener) : () => {}),
     [enabled, list],
@@ -180,80 +227,96 @@ export function useTabsRevision(hostClient: HostClient): number {
   return useSyncExternalStore(subscribe, get, get);
 }
 
-interface InFlightAppRead {
+interface InFlightPluginRead {
   readonly revision: string;
-  readonly promise: Promise<App>;
+  readonly promise: Promise<InstalledPluginView>;
 }
 
-const inFlightAppReads = new WeakMap<HostClient, Map<AppId, InFlightAppRead>>();
+const inFlightPluginReads = new WeakMap<HostClient, Map<string, InFlightPluginRead>>();
 
-function appRecordRevision(snapshot: HostSnapshot, appId: AppId | null): string {
-  if (appId === null) return "none";
-  if (snapshot.appRecordVersions !== undefined && snapshot.appsResyncRevision !== undefined) {
-    return `${snapshot.appsResyncRevision}:${snapshot.appRecordVersions[appId] ?? 0}`;
+function pluginRecordRevision(snapshot: HostSnapshot, pluginId: string | null): string {
+  if (pluginId === null) return "none";
+  if (snapshot.pluginRecordVersions !== undefined && snapshot.pluginsResyncRevision !== undefined) {
+    return `${snapshot.pluginsResyncRevision}:${snapshot.pluginRecordVersions[pluginId] ?? 0}`;
   }
-  return String(snapshot.appsRevision);
+  return String(snapshot.pluginsRevision);
 }
 
 /**
- * One app's record, read when shown and again only when that app's record changes or on reconnect.
- * Concurrent in-flight readers of the same `(hostClient, appId)` at the same revision share one
- * RPC, while later mounts after settlement read fresh. Null until the first read lands or if it
- * fails; a failed reread keeps the last answer.
+ * One plugin's detail (`plugins.get`), read when shown and again only when that plugin's record
+ * changes or on reconnect. Concurrent in-flight readers of the same `(hostClient, pluginId)` at
+ * the same revision share one RPC, while later mounts after settlement read fresh. Null until the
+ * first read lands or if it fails; a failed reread keeps the last answer.
  */
-export function useApp(hostClient: HostClient | null, appId: AppId | null): App | null {
+export function usePlugin(
+  hostClient: HostClient | null,
+  pluginId: string | null,
+): InstalledPluginView | null {
   const store = hostClient ? hostSnapshotStore(hostClient) : null;
   const subscribe = useCallback(
-    (listener: () => void) => (store ? store.subscribe(listener) : noAppSubscription()),
-    [store],
+    (listener: () => void) => {
+      if (!store || !hostClient) return noPluginSubscription();
+      const stopSnapshot = store.subscribe(listener);
+      const stopPlugins =
+        pluginId !== null ? hostClient.subscribePluginsChanged?.(() => undefined) : undefined;
+      return () => {
+        stopSnapshot();
+        stopPlugins?.();
+      };
+    },
+    [hostClient, pluginId, store],
   );
   const readRevision = useCallback(
-    () => (hostClient ? appRecordRevision(hostClient.getSnapshot(), appId) : "none"),
-    [hostClient, appId],
+    () => (hostClient ? pluginRecordRevision(hostClient.getSnapshot(), pluginId) : "none"),
+    [hostClient, pluginId],
   );
   const revision = useSyncExternalStore(subscribe, readRevision, readRevision);
   const [read, setRead] = useState<{
     readonly client: HostClient;
-    readonly appId: AppId;
-    readonly app: App | null;
+    readonly pluginId: string;
+    readonly plugin: InstalledPluginView | null;
   } | null>(null);
   useEffect(() => {
-    if (!hostClient || appId === null) return;
+    if (!hostClient || pluginId === null) return;
     let current = true;
-    let byApp = inFlightAppReads.get(hostClient);
-    if (!byApp) {
-      byApp = new Map();
-      inFlightAppReads.set(hostClient, byApp);
+    let byPlugin = inFlightPluginReads.get(hostClient);
+    if (!byPlugin) {
+      byPlugin = new Map();
+      inFlightPluginReads.set(hostClient, byPlugin);
     }
-    const existing = byApp.get(appId);
-    let entry: InFlightAppRead;
+    const existing = byPlugin.get(pluginId);
+    let entry: InFlightPluginRead;
     if (existing && existing.revision === revision) {
       entry = existing;
     } else {
-      // A client that cannot answer for the app leaves it unread, as a failed read does.
-      const promise = Promise.resolve().then(() => hostClient.getApp(appId));
+      // A client that cannot answer for the plugin leaves it unread, as a failed read does.
+      const promise = Promise.resolve()
+        .then(() => hostClient.rpc["plugins.get"]({ pluginId }))
+        .then(unwrapRpcResult);
       entry = { revision, promise };
-      byApp.set(appId, entry);
+      byPlugin.set(pluginId, entry);
       const cleanup = () => {
-        if (byApp?.get(appId) === entry) byApp.delete(appId);
+        if (byPlugin?.get(pluginId) === entry) byPlugin.delete(pluginId);
       };
       void promise.then(cleanup, cleanup);
     }
     void entry.promise.then(
-      (app) => current && setRead({ client: hostClient, appId, app }),
+      (plugin) => current && setRead({ client: hostClient, pluginId, plugin }),
       () =>
         current &&
         setRead((held) =>
-          held?.client === hostClient && held.appId === appId
+          held?.client === hostClient && held.pluginId === pluginId
             ? held
-            : { client: hostClient, appId, app: null },
+            : { client: hostClient, pluginId, plugin: null },
         ),
     );
     return () => {
       current = false;
     };
-  }, [appId, hostClient, revision]);
-  return hostClient && read?.client === hostClient && read.appId === appId ? read.app : null;
+  }, [hostClient, pluginId, revision]);
+  return hostClient && read?.client === hostClient && read.pluginId === pluginId
+    ? read.plugin
+    : null;
 }
 
-const noAppSubscription = () => () => undefined;
+const noPluginSubscription = () => () => undefined;
