@@ -139,7 +139,11 @@ interface LeaseHarness {
   release(): void;
 }
 
-function createLeaseHarness(service: TabCaptureService, owner: string): LeaseHarness {
+function createLeaseHarness(
+  service: TabCaptureService,
+  owner: string,
+  options?: { readonly onFrame?: (frame: ReceivedFrame, payload: Uint8Array) => void },
+): LeaseHarness {
   const ports = new Map<number, MessagePortMain>();
   const configByStreamEpoch = new Map<string, MediaConfigBody>();
   const opens: ReceivedOpen[] = [];
@@ -172,7 +176,7 @@ function createLeaseHarness(service: TabCaptureService, owner: string): LeaseHar
           configs.push({ stream, body: rec.body, at });
         } else if (rec.type === MediaRecordType.FRAME) {
           const key = isKeyFrame(rec.header);
-          frames.push({
+          const receivedFrame: ReceivedFrame = {
             stream,
             epoch: rec.header.epoch,
             sequence: rec.header.sequence,
@@ -183,7 +187,9 @@ function createLeaseHarness(service: TabCaptureService, owner: string): LeaseHar
             payloadLength: rec.payload.byteLength,
             config: configByStreamEpoch.get(`${stream}:${rec.header.epoch}`) ?? null,
             at,
-          });
+          };
+          frames.push(receivedFrame);
+          options?.onFrame?.(receivedFrame, new Uint8Array(rec.payload));
           port.postMessage(encodeAckRecord(stream, rec.header.epoch, rec.header.sequence));
         }
       });
@@ -338,6 +344,73 @@ function pageHtml(label: string, color: string): string {
 </html>`;
 }
 
+const decoderHtml = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>H264 Decoder</title></head>
+<body>
+<canvas id="c" width="32" height="32"></canvas>
+<script>
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d", { willReadFrequently: true });
+let decoder = null;
+let configuredCodec = null;
+let waitingForKey = true;
+let decodedCount = 0;
+let lastError = null;
+let lastColor = null;
+
+function parseSps(bytes) {
+  for (let i = 0; i + 4 < bytes.length; i++) {
+    let sc = 0;
+    if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 1) sc = 3;
+    else if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 0 && bytes[i + 3] === 1) sc = 4;
+    if (sc > 0) {
+      const n = i + sc;
+      if (n + 3 < bytes.length && (bytes[n] & 0x1f) === 7) {
+        const h = (v) => v.toString(16).padStart(2, "0");
+        return "avc1." + h(bytes[n + 1]) + h(bytes[n + 2]) + h(bytes[n + 3]);
+      }
+    }
+  }
+  return "avc1.42e01f";
+}
+
+function ensureDecoder(codec) {
+  if (decoder && decoder.state === "configured" && configuredCodec === codec) return;
+  if (decoder) { try { decoder.close(); } catch {} }
+  configuredCodec = codec;
+  waitingForKey = true;
+  decoder = new VideoDecoder({
+    output(frame) {
+      ctx.drawImage(frame, 0, 0, 32, 32);
+      const px = ctx.getImageData(4, 4, 1, 1).data;
+      lastColor = { r: px[0], g: px[1], b: px[2] };
+      decodedCount += 1;
+      frame.close();
+    },
+    error(err) {
+      lastError = err && err.message ? err.message : String(err);
+    },
+  });
+  decoder.configure({ codec, hardwareAcceleration: "prefer-software", optimizeForLatency: true });
+}
+
+window.__feed = (b64, key, ts) => {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  if (key) {
+    ensureDecoder(parseSps(bytes));
+    waitingForKey = false;
+  }
+  if (!decoder || decoder.state !== "configured" || waitingForKey) return;
+  decoder.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: ts, data: bytes }));
+};
+window.__sample = () => ({ decodedCount, lastError, lastColor });
+</script>
+</body>
+</html>`;
+
 async function run(): Promise<void> {
   app.on("web-contents-created", (_event, contents) => {
     contents.on("console-message", (details) => {
@@ -358,6 +431,10 @@ async function run(): Promise<void> {
   // Local HTTP server serving two distinct colored pages.
   const server = createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    if (req.url === "/decoder") {
+      res.end(decoderHtml);
+      return;
+    }
     if (req.url === "/b") {
       res.end(pageHtml("Page B (960x540)", "#2563eb"));
       return;
@@ -427,7 +504,45 @@ async function run(): Promise<void> {
     const pageA = await createCapturedPage(`${origin}/a`, 640, 480);
     createdWindows.push(pageA);
 
-    const leaseA = createLeaseHarness(service, "home-a");
+    const decoderWin = new BrowserWindow({
+      show: false,
+      width: 64,
+      height: 64,
+      frame: false,
+      focusable: false,
+      skipTaskbar: true,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        backgroundThrottling: false,
+      },
+    });
+    createdWindows.push(decoderWin);
+    await decoderWin.loadURL(`${origin}/decoder`);
+    let decodeChain = Promise.resolve();
+    const feedDecoder = (frame: ReceivedFrame, payload: Uint8Array) => {
+      if (decoderWin.isDestroyed() || frame.codec !== MediaCodec.H264_ANNEX_B) return;
+      const b64 = Buffer.from(payload).toString("base64");
+      const ts = frame.sequence * 33_333;
+      decodeChain = decodeChain
+        .then(() =>
+          decoderWin.isDestroyed()
+            ? undefined
+            : decoderWin.webContents.executeJavaScript(
+                `window.__feed(${JSON.stringify(b64)}, ${frame.key ? "true" : "false"}, ${ts})`,
+              ),
+        )
+        .catch(() => undefined);
+    };
+    const sampleDecoded = async () =>
+      (await decoderWin.webContents.executeJavaScript("window.__sample()")) as {
+        readonly decodedCount: number;
+        readonly lastError: string | null;
+        readonly lastColor: { readonly r: number; readonly g: number; readonly b: number } | null;
+      };
+
+    const leaseA = createLeaseHarness(service, "home-a", { onFrame: feedDecoder });
     activeLeases.push(leaseA);
     const streamADiagnostics: TabStreamDiagnostic[] = [];
     const streamA = createTabStreamForWindow({
@@ -466,32 +581,46 @@ async function run(): Promise<void> {
     );
     assert.equal(streamADiagnostics.length, 0);
 
-    // Mutate Page A and require a second distinguishable live frame (proving live capture, not a still).
-    const mutatedAt = performance.now();
-    const firstKeyPayloadBytes = firstKeyA.payloadLength;
-    const firstKeySeq = firstKeyA.sequence;
+    const waitForDecodedColor = async (
+      accept: (color: { readonly r: number; readonly g: number; readonly b: number }) => boolean,
+      label: string,
+    ) => {
+      const deadline = Date.now() + 15_000;
+      let last: Awaited<ReturnType<typeof sampleDecoded>> | null = null;
+      while (Date.now() < deadline) {
+        last = await sampleDecoded();
+        if (last.lastError) {
+          throw new Error(`${label}: VideoDecoder error: ${last.lastError}`);
+        }
+        if (last.lastColor && accept(last.lastColor)) return last.lastColor;
+        await delay(25);
+      }
+      throw new Error(`Timed out waiting for ${label} (sample=${JSON.stringify(last)})`);
+    };
+
+    // Decode the initial live H.264 stream and prove Page A starts red (#dc2626).
+    const redPixel = await waitForDecodedColor(
+      (c) => c.r > 150 && c.g < 90 && c.b < 90,
+      "stage-1 decoded initial red pixel",
+    );
+
+    // Mutate Page A to green (#16a34a) and prove decoded live H.264 frames reflect the mutation.
     await pageA.webContents.executeJavaScript(
       `document.body.style.background = "#16a34a"; const badge = document.getElementById("badge"); if (badge && badge.firstChild) badge.firstChild.textContent = "MUTATED-" + Date.now() + " ";`,
     );
     pageA.webContents.invalidate();
-    await waitFor(
-      () =>
-        leaseA.frames.some(
-          (frame) =>
-            frame.at >= mutatedAt &&
-            frame.sequence > firstKeySeq &&
-            frame.codec === MediaCodec.H264_ANNEX_B &&
-            frame.payloadLength > 0 &&
-            frame.payloadLength !== firstKeyPayloadBytes,
-        ),
-      15_000,
-      () =>
-        `stage-1 second distinguishable live frame after DOM mutation (frames=${leaseA.frames.length}, firstSeq=${firstKeySeq}, firstBytes=${firstKeyPayloadBytes})`,
+    const greenPixel = await waitForDecodedColor(
+      (c) => c.g > 110 && c.r < 90 && c.b < 110,
+      "stage-1 decoded mutated green pixel",
     );
+    await decodeChain;
+    if (!decoderWin.isDestroyed()) decoderWin.destroy();
     progress("stage-1-passed", {
       frameSize: `${firstKeyA.width}x${firstKeyA.height}`,
       payloadBytes: firstKeyA.payloadLength,
       liveFrames: leaseA.frames.length,
+      redPixel,
+      greenPixel,
     });
 
     // -------------------------------------------------------------------------
@@ -691,7 +820,15 @@ async function run(): Promise<void> {
     const epochBeforeCrash = concurrentB.frames.at(-1)!.epoch;
     const encoderWcToCrash = findEncoderWebContents();
     assert(encoderWcToCrash, "Expected live encoder webContents before crash");
-    encoderWcToCrash.forcefullyCrashRenderer();
+    const encoderPid = encoderWcToCrash.getOSProcessId();
+    assert(
+      encoderPid > 0 &&
+        encoderPid !== process.pid &&
+        encoderPid !== pageB.webContents.getOSProcessId(),
+      `Expected distinct encoder renderer OS PID, got ${encoderPid}`,
+    );
+    // SIGKILL terminates the renderer immediately on both Linux (without Crashpad stalls) and macOS.
+    process.kill(encoderPid, "SIGKILL");
 
     await waitFor(
       () =>
