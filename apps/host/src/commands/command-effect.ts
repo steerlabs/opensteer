@@ -202,7 +202,7 @@ export async function runCommandEffect<T>(input: {
   readonly attempts: CommandAttempts | undefined;
   readonly attempt: CommandAttemptInput;
   readonly readmit?: ((transaction: Kysely<DatabaseSchema>) => Promise<void>) | undefined;
-  readonly act: () => Promise<T>;
+  readonly act: (replaying: boolean) => Promise<T>;
   /** Runs a lost attempt receipt's one later write (default: after 30 seconds). */
   readonly later?: LaterWork;
 }): Promise<CommandEffectOutcome<T>> {
@@ -240,7 +240,7 @@ export async function runCommandEffect<T>(input: {
   };
   let output: T;
   try {
-    output = await input.act();
+    output = await input.act(begun?.kind === "prior");
   } catch (error) {
     const failed = isRaisedBeforeEffect(error) || (!outside && error instanceof OpensteerError);
     await settle(failed ? "failed" : "unknown");

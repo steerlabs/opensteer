@@ -1771,6 +1771,7 @@ export interface IntegrationServerTable {
   approvedLaunchDigest: Generated<string | null>;
   runtimeRequested: Generated<boolean>;
   runtimeStartKey: Generated<string | null>;
+  runtimeOwnerAttemptId: Generated<string | null>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -2332,6 +2333,21 @@ export interface DatabaseSchema {
     port: number | null;
     updatedAt: Timestamp;
   };
+  pluginServerAttempts: {
+    id: string;
+    connectionId: string;
+    admittedGrantRevision: number;
+    admittedAccessMode: ThreadAccessMode;
+    threadId: ThreadId | null;
+    backend: "http" | "mcp";
+    resourceId: string;
+    generation: number;
+    runnerId: RunnerId;
+    runnerBootId: string;
+    runnerConnectionId: string;
+    terminalEvidenceAt: NullableTimestamp;
+    contactLostAt: NullableTimestamp;
+  };
   pluginServerSecrets: Omit<IntegrationServerSecretTable, "serverId" | "runnerId"> & {
     pluginId: string;
     computerId: RunnerId;
@@ -2621,6 +2637,7 @@ export interface DatabaseSchema {
 
     source: JsonColumn<Readonly<Record<string, unknown>>>;
     installedBy: UserId | null;
+    originConnectionId: Generated<string | null>;
     currentVersionId: string | null;
     /** The task whose agent last installed it; null for a person's install. */
     setupThreadId: Generated<ThreadId | null>;

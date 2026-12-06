@@ -291,7 +291,12 @@ export async function serveMcp(
       apps: {
         list: async (actor: Parameters<import("../apps/app-service.js").AppService["list"]>[0]) => {
           if (actor.kind === "person") return new AppStore(store.database).list(actor.ownerId);
-          const ownerId = actor.kind === "run" ? actor.claims.requestedBy : actor.caller.userId;
+          const ownerId =
+            actor.kind === "run"
+              ? actor.claims.requestedBy
+              : actor.kind === "command"
+                ? actor.authority.caller.userId
+                : actor.caller.userId;
           return new AppStore(store.database).list(ownerId);
         },
       } as never,

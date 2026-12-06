@@ -48,6 +48,13 @@ import {
 } from "./engine-protocol.js";
 import type { PluginService, PluginServiceState } from "./plugin-service.js";
 import { keysetPage } from "./keyset-page.js";
+import type { CommandAuthority } from "../commands/dispatch.js";
+
+type ServerCommand = Extract<
+  PluginCommand,
+  { type: "plugins.server.start" | "plugins.server.stop" }
+>;
+type PublishCommand = Extract<PluginCommand, { type: "plugins.publish" }>;
 
 /**
  * The person's own authority over their plugins. Every call acts as the
@@ -1067,6 +1074,120 @@ export class PluginOwnerApi {
     return result;
   }
 
+  async serverCommand(
+    command: ServerCommand | PublishCommand,
+    authority: CommandAuthority,
+    replaying = false,
+  ) {
+    return command.type === "plugins.publish"
+      ? this.#publish(command, authority.caller.userId, authority, replaying)
+      : this.#serverState(authority.caller.userId, command, authority);
+  }
+
+  async #serverState(userId: UserId, command: ServerCommand, authority?: CommandAuthority) {
+    const runtime = this.#options.published;
+    const backend = await runtime?.registry.backend(userId, command.pluginId);
+    const starting = command.type === "plugins.server.start";
+    if (runtime && backend?.kind === "app") {
+      await runtime.apps[starting ? "start" : "stop"](
+        authority ? { kind: "command", authority, command } : { kind: "person", ownerId: userId },
+        backend.legacyId,
+      );
+    } else if (runtime && backend?.kind === "local-server") {
+      await runtime.servers.requestState(
+        userId,
+        IntegrationServerIdSchema.parse(backend.legacyId),
+        starting,
+        ...(authority ? ([{ authority, command }] as const) : []),
+      );
+    } else {
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    }
+    this.#options.changed(userId);
+    return { type: command.type } as const;
+  }
+
+  async #publish(
+    command: PublishCommand,
+    userId: UserId,
+    authority?: CommandAuthority,
+    replaying = false,
+  ) {
+    const runtime = this.#options.published;
+    if (!runtime)
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    const { server, pages } = command.parts;
+    if (server?.kind === "launch" || server?.kind === "attach") {
+      if (command.pluginId)
+        throw new OpensteerError({
+          code: "bad_request",
+          message: "Publish this server by its registered name.",
+        });
+      const publication = authority ? { authority, command } : undefined;
+      const registration = await runtime.packages.add(
+        { userId },
+        {
+          name: command.name,
+          computerId: server.targetDeviceId,
+          ...(server.kind === "launch"
+            ? { launch: server.launch, folder: server.source }
+            : { url: server.url }),
+        },
+        authority
+          ? JSON.stringify([authority.caller.key, command.idempotencyKey])
+          : command.idempotencyKey,
+        undefined,
+        publication,
+      );
+      const plugin = await runtime.registry.packageServer(userId, registration.server.pluginId);
+      if (!plugin?.activeVersion)
+        throw new OpensteerError({
+          code: "conflict",
+          message: "The published server version is unavailable.",
+        });
+      if (publication && !replaying) {
+        const backend = await runtime.registry.backend(userId, plugin.id);
+        if (backend?.kind !== "local-server")
+          throw new OpensteerError({
+            code: "conflict",
+            message: "The published server is unavailable.",
+          });
+        await runtime.servers.requestState(
+          userId,
+          IntegrationServerIdSchema.parse(backend.legacyId),
+          true,
+          publication,
+        );
+      }
+      this.#options.changed(userId);
+      return { type: command.type, pluginId: plugin.id, version: plugin.activeVersion };
+    }
+    if (!pages && !server)
+      throw new OpensteerError({ code: "bad_request", message: "Choose a part to publish." });
+    const target = server && (await runtime.deviceRunner(server.targetDeviceId));
+    if (server && !target)
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    const result = await runtime.apps.publish(
+      authority ? { kind: "command", authority, command } : { kind: "person", ownerId: userId },
+      command.idempotencyKey,
+      {
+        appId: command.pluginId,
+        name: command.name,
+        ...(server
+          ? { path: server.source, start: server.start }
+          : { path: pages!.path, static: pages!.bundle }),
+      },
+      target
+        ? {
+            targetRunnerId: target,
+            ...(server?.sourceOnTarget ? { sourceOnTarget: true } : {}),
+          }
+        : {},
+    );
+    this.#options.changed(userId);
+    return { type: command.type, pluginId: result.appId, version: result.version };
+  }
+
   async #run(
     command: PluginCommand,
     userId: UserId,
@@ -1084,62 +1205,8 @@ export class PluginOwnerApi {
         ),
       );
     switch (command.type) {
-      case "plugins.publish": {
-        const runtime = this.#options.published;
-        if (!runtime)
-          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-        const { server, pages } = command.parts;
-        if (server?.kind === "launch" || server?.kind === "attach") {
-          if (command.pluginId)
-            throw new OpensteerError({
-              code: "bad_request",
-              message: "Publish this server by its registered name.",
-            });
-          const registration = await runtime.packages.add(
-            { userId },
-            {
-              name: command.name,
-              computerId: server.targetDeviceId,
-              ...(server.kind === "launch"
-                ? { launch: server.launch, folder: server.source }
-                : { url: server.url }),
-            },
-            command.idempotencyKey,
-          );
-          const plugin = await runtime.registry.packageServer(userId, registration.server.pluginId);
-          if (!plugin?.activeVersion)
-            throw new OpensteerError({
-              code: "conflict",
-              message: "The published server version is unavailable.",
-            });
-          changed();
-          return { type: command.type, pluginId: plugin.id, version: plugin.activeVersion };
-        }
-        if (!pages && !server)
-          throw new OpensteerError({ code: "bad_request", message: "Choose a part to publish." });
-        const target = server && (await runtime.deviceRunner(server.targetDeviceId));
-        if (server && !target)
-          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-        const result = await runtime.apps.publish(
-          { kind: "person", ownerId: userId },
-          command.idempotencyKey,
-          {
-            appId: command.pluginId,
-            name: command.name,
-            ...(server
-              ? { path: server.source, start: server.start }
-              : { path: pages!.path, static: pages!.bundle }),
-          },
-          target
-            ? {
-                targetRunnerId: target,
-                ...(server?.sourceOnTarget ? { sourceOnTarget: true } : {}),
-              }
-            : {},
-        );
-        changed();
-        return { type: command.type, pluginId: result.appId, version: result.version };
-      }
+      case "plugins.publish":
+        return this.#publish(command, userId);
       case "plugins.install": {
         const source = command.source;
         const result = await this.#call(
@@ -1245,27 +1312,8 @@ export class PluginOwnerApi {
         changed();
         return { type: command.type };
       case "plugins.server.start":
-      case "plugins.server.stop": {
-        const runtime = this.#options.published;
-        const backend = await runtime?.registry.backend(userId, command.pluginId);
-        const starting = command.type === "plugins.server.start";
-        if (runtime && backend?.kind === "app") {
-          await runtime.apps[starting ? "start" : "stop"](
-            { kind: "person", ownerId: userId },
-            backend.legacyId,
-          );
-        } else if (runtime && backend?.kind === "local-server") {
-          await runtime.servers.requestState(
-            userId,
-            IntegrationServerIdSchema.parse(backend.legacyId),
-            starting,
-          );
-        } else {
-          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-        }
-        changed();
-        return { type: command.type };
-      }
+      case "plugins.server.stop":
+        return this.#serverState(userId, command);
       case "plugins.server.place": {
         const runtime = this.#options.published;
         const backend = await runtime?.registry.backend(userId, command.pluginId);

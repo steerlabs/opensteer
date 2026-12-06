@@ -1919,11 +1919,12 @@ export class RunnerRegistry {
    */
   appConnection(
     computerId: RunnerId,
-  ): { connectionId: RunnerConnectionId; signal: AbortSignal } | undefined {
+  ): { connectionId: RunnerConnectionId; bootId: string; signal: AbortSignal } | undefined {
     const connection = this.#byRunner.get(computerId);
     return connection
       ? {
           connectionId: connection.identity.connectionId,
+          bootId: connection.identity.bootId,
           signal: connection.disconnected.controller.signal,
         }
       : undefined;

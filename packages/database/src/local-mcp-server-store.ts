@@ -22,6 +22,16 @@ import { replaceServerToolsInTransaction } from "./integration-platform-stores.j
 import { machineOwnershipIn } from "./machine-ownership.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
+import {
+  confirmPluginServerStop,
+  pluginServerAttempt,
+  type PluginServerFence,
+} from "./plugin-server-attempts.js";
+import { admitExecution, admitServerPlacement } from "./resource-access.js";
+
+function changedServer() {
+  return new OpensteerError({ code: "conflict", message: "The server placement changed." });
+}
 
 /** An installed MCP server that one computer runs, as the Host tracks it. */
 export interface LocalMcpServerRecord {
@@ -34,6 +44,7 @@ export interface LocalMcpServerRecord {
   readonly launchDigest: string;
   readonly runtimeRequested: boolean;
   readonly runtimeStartKey: string | null;
+  readonly runtimeOwnerAttemptId: string | null;
   readonly toolGeneration: number;
   readonly running: boolean;
   readonly name: string;
@@ -115,12 +126,22 @@ export class LocalMcpServerStore {
     return (await records(this.#database, await serverRows(this.#database, serverId)))[0] ?? null;
   }
 
-  async requestState(owner: UserId, serverId: IntegrationServerId, running: boolean) {
+  async requestState(
+    owner: UserId,
+    serverId: IntegrationServerId,
+    running: boolean,
+    command?: {
+      readonly attemptId: () => string | null;
+      readonly readmit: (tx: Transaction<DatabaseSchema>) => Promise<void>;
+      readonly record: (tx: Transaction<DatabaseSchema>, generation: number) => Promise<void>;
+    },
+  ) {
     const named = await this.get(serverId);
     if (!named?.runnerId)
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
     const runnerId = named.runnerId;
     await commitPersonalMutation(this.#database, async (tx) => {
+      await command?.readmit(tx);
       await lockComputer(tx, runnerId);
       await lockServer(tx, serverId);
       const current = (await records(tx, await serverRows(tx, serverId)))[0];
@@ -134,12 +155,99 @@ export class LocalMcpServerStore {
         .set((eb) => ({
           runtimeRequested: running,
           runtimeStartKey: null,
+          runtimeOwnerAttemptId: command?.attemptId() ?? null,
           status: "needs-attention",
           statusDetail: running ? "Waiting to start on the computer that runs it." : "Stopped.",
           toolGeneration: eb("toolGeneration", "+", 1),
         }))
         .where("id", "=", serverId)
         .execute();
+      await command?.record(tx, current.toolGeneration + 1);
+    });
+  }
+
+  async fenceConnectionServer(serverId: IntegrationServerId, attemptId: string, unknown: boolean) {
+    return commitPersonalMutation(this.#database, async (tx) => {
+      const current = await tx
+        .selectFrom("integrationServers")
+        .select("runtimeOwnerAttemptId")
+        .where("id", "=", serverId)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (current?.runtimeOwnerAttemptId !== attemptId) return false;
+      await tx
+        .updateTable("integrationServers")
+        .set((eb) => ({
+          runtimeRequested: false,
+          runtimeStartKey: null,
+          runtimeOwnerAttemptId: null,
+          status: "needs-attention",
+          statusDetail: unknown ? "The previous server start is unconfirmed." : "Stopped.",
+          toolGeneration: eb("toolGeneration", "+", 1),
+        }))
+        .where("id", "=", serverId)
+        .execute();
+      return true;
+    });
+  }
+
+  async abandonServerStreams(current?: PluginServerFence, detached = false) {
+    let query = this.#database
+      .selectFrom("pluginServerAttempts")
+      .select(["id", "resourceId"])
+      .where("backend", "=", "mcp")
+      .where("terminalEvidenceAt", "is", null);
+    if (current)
+      query = query
+        .where("runnerId", "=", current.runnerId)
+        .where("runnerConnectionId", detached ? "=" : "<>", current.runnerConnectionId);
+    for (const attempt of await query.orderBy("id").execute()) {
+      await this.fenceConnectionServer(attempt.resourceId as IntegrationServerId, attempt.id, true);
+      const now = new Date();
+      await this.#database
+        .updateTable("pluginServerAttempts")
+        .set({ terminalEvidenceAt: now, contactLostAt: now })
+        .where("id", "=", attempt.id)
+        .where("terminalEvidenceAt", "is", null)
+        .execute();
+    }
+  }
+
+  async connectionServerOwner(attemptId: string) {
+    return pluginServerAttempt(this.#database, attemptId);
+  }
+
+  async confirmConnectionServerStop(attemptId: string) {
+    const attempt = await this.connectionServerOwner(attemptId);
+    if (attempt) await confirmPluginServerStop(this.#database, attempt, true);
+  }
+
+  async admitConnectionServerOpen(serverId: IntegrationServerId, attemptId: string) {
+    await commitPersonalMutation(this.#database, async (tx) => {
+      const attempt = await pluginServerAttempt(tx, attemptId);
+      if (!attempt || attempt.terminalEvidenceAt) throw changedServer();
+      const connection = await tx
+        .selectFrom("agentConnections")
+        .select("userId")
+        .where("id", "=", attempt.connectionId)
+        .forShare()
+        .executeTakeFirst();
+      if (!connection) throw changedServer();
+      const execution = await admitExecution(tx, {
+        ownerUserId: connection.userId,
+        subject: { kind: "connection", agentConnectionId: attempt.connectionId },
+      });
+      if ((await admitServerPlacement(tx, execution, attempt.runnerId)).answer !== "now")
+        throw changedServer();
+      const server = await tx
+        .selectFrom("integrationServers")
+        .select("id")
+        .where("id", "=", serverId)
+        .where("runtimeOwnerAttemptId", "=", attemptId)
+        .where("runtimeRequested", "=", true)
+        .forShare()
+        .executeTakeFirst();
+      if (!server) throw changedServer();
     });
   }
 
@@ -583,6 +691,7 @@ async function serverRows(
       "integrationServers.toolGeneration",
       "integrationServers.runtimeRequested",
       "integrationServers.runtimeStartKey",
+      "integrationServers.runtimeOwnerAttemptId",
       "integrationServers.transport",
       "placement.desiredState",
       "placement.computerId as placementRunnerId",
@@ -635,6 +744,7 @@ async function records(
     launchDigest: localMcpLaunchDigest(transport.launch),
     runtimeRequested: row.runtimeRequested,
     runtimeStartKey: row.runtimeStartKey,
+    runtimeOwnerAttemptId: row.runtimeOwnerAttemptId,
     toolGeneration: row.toolGeneration,
     running:
       row.desiredState === "running" &&

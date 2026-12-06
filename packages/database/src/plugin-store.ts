@@ -126,6 +126,7 @@ export class PluginStore {
       packageFormat: string;
       manifest: Readonly<Record<string, unknown>>;
       setupThreadId?: ThreadId | null;
+      originConnectionId?: string | undefined;
     },
     transaction?: Transaction<DatabaseSchema>,
   ) {
@@ -148,6 +149,7 @@ export class PluginStore {
           scope: "deployment",
           source: jsonValue(input.source),
           installedBy: input.actorUserId,
+          ...(input.originConnectionId ? { originConnectionId: input.originConnectionId } : {}),
           setupThreadId: input.setupThreadId ?? null,
           currentVersionId: null,
           createdAt: now,

@@ -1,4 +1,8 @@
-import { IntegrationInstallStore, PluginRegistryStore } from "@opensteer/database";
+import {
+  AgentConnectionStore,
+  IntegrationInstallStore,
+  PluginRegistryStore,
+} from "@opensteer/database";
 import {
   pluginPackageFormat,
   readPluginSnapshot,
@@ -7,7 +11,7 @@ import {
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
 import { sql } from "kysely";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rename, rm, writeFile, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -22,6 +26,11 @@ import { DeviceDriverResolver } from "../computer-use/device-drivers.js";
 import { ComputerMcpTransport } from "./computer-mcp-transport.js";
 import { DeviceService } from "../devices/device-service.js";
 import { LocalServerService } from "./local-server-service.js";
+import {
+  connectionCredentialPrefix,
+  credentialHash,
+} from "../mcp/connections/connection-authenticator.js";
+import { mcpResourcePath } from "../mcp/connections/connection-oauth.js";
 import { testRpcData } from "../server/test-host-api-request.js";
 import {
   connectComputerAppMachine,
@@ -56,6 +65,104 @@ integration("local servers as plugin tools", () => {
   const closers: (() => Promise<void>)[] = [];
   afterEach(async () => {
     for (const close of closers.splice(0)) await close().catch(() => undefined);
+  }, 60_000);
+
+  it("publishes and disconnects a selected computer's stdio server through the command door", async () => {
+    const work = await mkdtemp(join(tmpdir(), "opensteer-connected-server-"));
+    closers.push(() => rm(work, { recursive: true, force: true }));
+    const program = await pairingServer(work);
+    const host = await startMachineAccessWireHost(databaseUrl, {
+      remoteAccess: true,
+      manualRunner: true,
+    });
+    closers.unshift(() => host.close());
+    const homeComputer = await connectCallerMachine(host, {
+      name: "Home computer",
+      token: host.hostingRunnerEnrollmentToken,
+    });
+    closers.unshift(() => homeComputer.close());
+    const localMcp = new LocalMcpServers({ stateDirectory: join(work, "runner-state") });
+    const computer = await connectComputerAppMachine(host, [], { desktop: { localMcp } });
+    closers.unshift(() => computer.close());
+    const deviceId = await host.store.requireSelfDeviceId(computer.runnerId);
+    const database = host.store.database;
+    const connections = new AgentConnectionStore(database);
+    const resource = new URL(mcpResourcePath, host.origin).href;
+    const connection = await connections.create({
+      userId: host.ownerId,
+      label: "Local plugin publisher",
+      clientName: "Local plugin publisher",
+      accessMode: "full-access",
+      resource,
+      expiresAt: new Date(Date.now() + 60_000),
+      grant: { scope: "selected", tasks: false, resources: [{ kind: "device", deviceId }] },
+    });
+    const token = `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`;
+    await connections.connect(connection.id, { accessHash: credentialHash(token) });
+    const gateway = await integrationGateway({ token, url: resource });
+    closers.unshift(() => gateway.close());
+
+    const realOpen = ComputerAppHub.prototype.openMcpSession;
+    const opening = vi
+      .spyOn(ComputerAppHub.prototype, "openMcpSession")
+      .mockImplementationOnce(async function (this: ComputerAppHub, input) {
+        expect(
+          await database
+            .selectFrom("pluginServerAttempts")
+            .selectAll()
+            .where("resourceId", "=", input.serverId)
+            .executeTakeFirstOrThrow(),
+        ).toMatchObject({
+          id: input.owner?.id,
+          connectionId: connection.id,
+          backend: "mcp",
+          runnerId: computer.runnerId,
+          terminalEvidenceAt: null,
+        });
+        return realOpen.call(this, input);
+      });
+    try {
+      await expect(
+        gateway.call("opensteer_command", {
+          command: {
+            type: "plugins.publish",
+            name: "connected-stdio",
+            parts: {
+              server: {
+                kind: "launch",
+                targetDeviceId: deviceId,
+                launch: { command: "node", args: [program] },
+              },
+            },
+          },
+        }),
+      ).resolves.toMatchObject({ status: "done" });
+      expect(opening).toHaveBeenCalledOnce();
+    } finally {
+      opening.mockRestore();
+    }
+    const server = await database
+      .selectFrom("integrationServers")
+      .selectAll()
+      .executeTakeFirstOrThrow();
+    expect(server.status).toBe("active");
+    await dispatch(host, { type: "connection.revoke", connectionId: connection.id });
+    await vi.waitFor(async () => {
+      const attempt = await database
+        .selectFrom("pluginServerAttempts")
+        .selectAll()
+        .where("resourceId", "=", server.id)
+        .executeTakeFirstOrThrow();
+      expect(attempt.terminalEvidenceAt).toBeInstanceOf(Date);
+      expect(attempt.contactLostAt).toBeNull();
+    });
+    expect(
+      await database
+        .selectFrom("integrationServers")
+        .select("runtimeRequested")
+        .where("id", "=", server.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ runtimeRequested: false });
   }, 60_000);
 
   it("places and lists a local server by Device ID and waits for its opening before uninstall", async () => {

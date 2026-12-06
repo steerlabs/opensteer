@@ -36,7 +36,12 @@ import { PluginOAuthService } from "../plugins/plugin-oauth-service.js";
 import { PluginOAuthStore } from "../plugins/plugin-oauth-store.js";
 import { PluginAuthority } from "../plugins/plugin-authority.js";
 import { PluginExecutions } from "../plugins/plugin-executions.js";
-import { PluginAgentStore, PluginRegistryStore, requirePersonalOwner } from "@opensteer/database";
+import {
+  PluginAgentStore,
+  PluginRegistryStore,
+  pluginServerAttempt,
+  requirePersonalOwner,
+} from "@opensteer/database";
 import { PluginToolHandlers } from "../mcp/handlers/plugins.js";
 import { LocalProviders } from "../plugins/local-providers.js";
 import { LocalServerRegistry } from "../local-servers/local-server-registry.js";
@@ -1173,7 +1178,12 @@ export async function createHostRuntime(
       },
       onComputerUseEvent: (deviceId, event, route) =>
         computerUse?.handleHelperEvent(deviceId, event, route),
-      onRunnerDetached: (runnerId, reason) => {
+      onRunnerDetached: (runnerId, reason, fence) => {
+        localServers.computerRunnerDetached({
+          runnerId,
+          runnerBootId: fence.bootId,
+          runnerConnectionId: fence.auxiliaryStreamId,
+        });
         if (reason === "device-restarting") displayStreams?.forgetRunner(runnerId, reason);
         computerViews?.forgetRunner(runnerId, reason === "device-restarting" ? reason : undefined);
         nativeTabs?.forgetComputer(runnerId);
@@ -4092,7 +4102,13 @@ export async function createHostRuntime(
         commands: new CommandTools({
           database,
           reads: () => personReadHandlers,
-          registry: agentCommandRegistry(administration.service, triggerTools, apps, ui),
+          registry: agentCommandRegistry(
+            administration.service,
+            triggerTools,
+            apps,
+            ui,
+            pluginOwnerApi,
+          ),
           requests: () => commandRequestsForTools,
           sessions: agentSessions,
           administration,
@@ -4222,6 +4238,13 @@ export async function createHostRuntime(
           }
           if (attempt.kind === "plugin") {
             return pluginExecutions?.stopConnectionExecution(attempt.id, cleanup.connectionId);
+          }
+          if (attempt.kind === "plugin-server") {
+            const server = await pluginServerAttempt(store.database, attempt.id);
+            if (!server || server.terminalEvidenceAt) return;
+            if (server.backend === "http")
+              return (await apps?.stopConnectionServer(server)) ?? "contact-lost";
+            return localServers.stopConnectionServer(server);
           }
           // A shell its Run opened on another computer: cut here, and ended by that computer's
           // close receipt on the stream it was opened on, or by losing that stream (A4).

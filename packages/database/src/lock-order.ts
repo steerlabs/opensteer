@@ -294,6 +294,7 @@ export const databaseLockOrder = [
   "integration_authority_generations",
   // Stage 1 mirrors legacy mutations before commit. Canonical writers take identity,
   // version and placement in that order before dependent data.
+  "plugin_server_attempts",
   "plugin_registry_ids",
   "plugin_registry_plugins",
   "plugin_registry_versions",

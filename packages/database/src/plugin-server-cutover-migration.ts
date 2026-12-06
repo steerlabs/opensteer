@@ -12,13 +12,17 @@ import {
 export const pluginServerCutoverMigrationName = "0149_plugin_server_cutover";
 
 export async function applyPluginServerCutover(database: Kysely<unknown>) {
+  await sql`
+    alter table plugins add column origin_connection_id text
+      references agent_connections(id) on delete set null
+  `.execute(database);
   // Rebuild the legacy launch projection before taking its one cutover snapshot. On Homes
   // that already applied the registry migration, the projection can lag a device or install edit.
   await sql
     .raw(
       [
         registryPackageVersionsSql,
-        registryLocalServerSql(registryApprovedServerIntent),
+        registryLocalServerSql(registryApprovedServerIntent, true),
         registryLocalPackageSql,
         registryLocalSecretSql,
         mirrorRegistryLocalSourceSql,
@@ -88,10 +92,33 @@ export async function applyPluginServerCutover(database: Kysely<unknown>) {
   `.execute(database);
 
   await sql`
+    create table plugin_server_attempts (
+      id text primary key,
+      connection_id text not null references agent_connections(id) on delete cascade,
+      admitted_grant_revision integer not null,
+      admitted_access_mode text not null,
+      thread_id text,
+      backend text not null check (backend in ('http', 'mcp')),
+      resource_id text not null,
+      generation integer not null,
+      runner_id text not null,
+      runner_boot_id text not null,
+      runner_connection_id text not null,
+      terminal_evidence_at timestamptz,
+      contact_lost_at timestamptz
+    );
+    create index plugin_server_attempts_connection on plugin_server_attempts (connection_id)
+      where terminal_evidence_at is null or contact_lost_at is not null;
+    create index plugin_server_attempts_placement on plugin_server_attempts (backend, resource_id, generation)
+      where terminal_evidence_at is null;
+    create index plugin_server_attempts_stream on plugin_server_attempts (runner_id, runner_connection_id)
+      where terminal_evidence_at is null;
+
     alter table app_servers add column launch_pending boolean not null default false;
     alter table app_servers add column launch_digest text;
     alter table integration_servers add column runtime_requested boolean not null default false;
     alter table integration_servers add column runtime_start_key text;
+    alter table integration_servers add column runtime_owner_attempt_id text;
     update integration_servers server set runtime_requested = true
     from plugin_registry_ids mapping join plugin_servers placement on placement.plugin_id = mapping.plugin_id
     where mapping.kind = 'local-server' and mapping.legacy_id = server.id and placement.desired_state = 'running';
@@ -110,7 +137,7 @@ export async function applyPluginServerCutover(database: Kysely<unknown>) {
     where transport->>'type' = 'runner' and not runtime_requested and status <> 'disabled';
   `.execute(database);
 
-  await sql.raw(registryLocalServerSql("and legacy.runtime_requested")).execute(database);
+  await sql.raw(registryLocalServerSql("and legacy.runtime_requested", true)).execute(database);
   await sql`
     create function registry_recheck_runner_placement() returns trigger language plpgsql as $$
     declare

@@ -33,6 +33,7 @@ export class ComputerMcpTransport implements Transport {
   readonly #target: {
     readonly authorize: () => Promise<void>;
     readonly beforeHandoff?: (() => Promise<void>) | undefined;
+    readonly owner?: { readonly id: string; readonly runnerConnectionId: string } | undefined;
     readonly deviceId: DeviceId;
     readonly launch: LocalMcpLaunch;
     readonly runnerId: RunnerId;
@@ -54,6 +55,7 @@ export class ComputerMcpTransport implements Transport {
     target: {
       readonly authorize: () => Promise<void>;
       readonly beforeHandoff?: (() => Promise<void>) | undefined;
+      readonly owner?: { readonly id: string; readonly runnerConnectionId: string } | undefined;
       readonly deviceId: DeviceId;
       readonly launch: LocalMcpLaunch;
       readonly runnerId: RunnerId;
@@ -79,6 +81,7 @@ export class ComputerMcpTransport implements Transport {
           secrets: this.#target.secrets,
           serverId: this.#target.serverId,
           beforeHandoff: this.#target.beforeHandoff,
+          owner: this.#target.owner,
           onclose: (error) => {
             if (this.#closed) return;
             this.#closed = true;

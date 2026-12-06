@@ -226,6 +226,7 @@ export interface AppRunScope {
   /** Present when publishing from an automation script (runId === null). */
   readonly accessMode?: import("@opensteer/core").ThreadAccessMode;
   readonly callerKey?: string;
+  readonly originConnectionId?: string | undefined;
 }
 
 const missing = () => new OpensteerError({ code: "not_found", message: "App not found" });
@@ -1010,6 +1011,12 @@ export class AppStore {
         );
       }
       mutation.bumpResource("tab");
+      if (input.server && input.scope.originConnectionId)
+        await tx
+          .updateTable("pluginRegistryPlugins")
+          .set({ originConnectionId: input.scope.originConnectionId })
+          .where("id", "=", app.id)
+          .execute();
       return { appId: app.id, version, retiredServer, revokedAccess };
     });
   }
@@ -1059,6 +1066,11 @@ export class AppStore {
     appId: AppId,
     desiredState: "running" | "stopped",
     authorize?: AppAuthorization,
+    handoff?: {
+      readonly previousGeneration: number;
+      readonly snapshotDigest: string | undefined;
+      readonly record: (tx: Kysely<DatabaseSchema>, generation: number) => Promise<void>;
+    },
   ): Promise<PublishedApp & { readonly server: AppServerRecord }> {
     return commitPersonalMutation(this.database, async (tx) => {
       await authorize?.(tx);
@@ -1071,16 +1083,79 @@ export class AppStore {
           message: "This app is HTML and has no server to start or stop.",
         });
       const generation = record.server.generation + 1;
+      if (handoff && record.server.generation !== handoff.previousGeneration)
+        throw new OpensteerError({ code: "conflict", message: "The server placement changed." });
       await tx
         .updateTable("appServers")
-        .set({ desiredState, generation, launchPending: false, lastError: null })
+        .set({
+          desiredState,
+          generation,
+          launchPending: !!handoff,
+          launchDigest: handoff?.snapshotDigest ?? null,
+          lastError: null,
+        })
         .where("appId", "=", app.id)
         .execute();
+      await handoff?.record(tx, generation);
       return {
         ...record,
         version: record.version,
         server: { ...record.server, desiredState, generation, lastError: null },
       };
+    });
+  }
+
+  /** Fence one generation without changing a newer start, stop, or placement. */
+  async fenceServerGeneration(appId: AppId, generation: number, error: string | null) {
+    await commitPersonalMutation(this.database, async (tx) => {
+      await tx
+        .updateTable("appServers")
+        .set({
+          desiredState: "stopped",
+          generation: generation + 1,
+          launchPending: false,
+          launchDigest: null,
+          lastError: error,
+        })
+        .where("appId", "=", appId)
+        .where("generation", "=", generation)
+        .execute();
+    });
+  }
+
+  /** A new transport cannot restart work admitted on a previous transport. */
+  async abandonServerStream(computerId: RunnerId, connectionId: string, reconnect: boolean) {
+    await commitPersonalMutation(this.database, async (tx) => {
+      const attempts = await tx
+        .selectFrom("pluginServerAttempts")
+        .select(["id", "resourceId", "generation"])
+        .where("backend", "=", "http")
+        .where("runnerId", "=", computerId)
+        .where("runnerConnectionId", reconnect ? "<>" : "=", connectionId)
+        .where("terminalEvidenceAt", "is", null)
+        .orderBy("resourceId")
+        .execute();
+      for (const { resourceId, generation } of attempts)
+        await tx
+          .updateTable("appServers")
+          .set({
+            desiredState: "stopped",
+            generation: generation + 1,
+            launchPending: false,
+            launchDigest: null,
+            lastError: "The previous server start is unconfirmed.",
+          })
+          .where("appId", "=", resourceId as AppId)
+          .where("generation", "=", generation)
+          .execute();
+      const now = new Date();
+      for (const id of attempts.map(({ id }) => id).sort())
+        await tx
+          .updateTable("pluginServerAttempts")
+          .set({ terminalEvidenceAt: now, contactLostAt: now })
+          .where("id", "=", id)
+          .where("terminalEvidenceAt", "is", null)
+          .execute();
     });
   }
 
@@ -1090,6 +1165,7 @@ export class AppStore {
     generation: number,
     snapshotDigest: string | undefined,
     authorize: AppAuthorization,
+    record?: AppAuthorization,
   ): Promise<boolean> {
     return commitPersonalMutation(this.database, async (tx) => {
       await authorize(tx);
@@ -1100,7 +1176,9 @@ export class AppStore {
         .where("generation", "=", generation)
         .where("launchPending", "=", false)
         .executeTakeFirst();
-      return outcome.numUpdatedRows !== 0n;
+      if (outcome.numUpdatedRows === 0n) return false;
+      await record?.(tx);
+      return true;
     });
   }
 

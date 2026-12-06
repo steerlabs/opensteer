@@ -1,7 +1,7 @@
 export const registryApprovedServerIntent =
   "and legacy.approved_launch_digest = registry_launch_digest(legacy.transport->'launch')";
 
-export function registryLocalServerSql(intent: string) {
+export function registryLocalServerSql(intent: string, projectOrigin = false) {
   return `create or replace function registry_local_server(server_key text) returns void language plpgsql as $$
 declare
   legacy record;
@@ -14,7 +14,8 @@ declare
 begin
   select s.*, i.plugin_id as package_key, i.title, i.description, i.provenance,
     i.status as installation_status, i.created_by, p.installed_by, p.setup_thread_id, p.source,
-    coalesce(p.name, i.title) as package_name, p.current_version_id
+    coalesce(p.name, i.title) as package_name, p.current_version_id,
+    ${projectOrigin ? "p.origin_connection_id" : "null::text"} as origin_connection_id
   into legacy
   from integration_servers s join integration_installations i on i.id = s.installation_id
   left join plugins p on p.id = i.plugin_id
@@ -62,15 +63,16 @@ begin
     'installationId', legacy.installation_id, 'snapshotDigest', legacy.provenance->>'snapshotDigest');
 
   insert into plugin_registry_plugins
-    (id, owner_id, name, namespace, description, source, thread_id, created_at, updated_at)
+    (id, owner_id, name, namespace, description, source, thread_id, created_at, updated_at, origin_connection_id)
   values (registered_id, owner_key, legacy.title, registry_local_namespace(legacy.package_name, legacy.id),
     legacy.description, coalesce(legacy.source, '{"kind":"package"}'::jsonb), legacy.setup_thread_id,
-    legacy.created_at, legacy.updated_at)
+    legacy.created_at, legacy.updated_at, legacy.origin_connection_id)
   on conflict (id) do update set name = excluded.name, description = excluded.description,
-    source = excluded.source, thread_id = excluded.thread_id, updated_at = excluded.updated_at
+    source = excluded.source, thread_id = excluded.thread_id, updated_at = excluded.updated_at,
+    origin_connection_id = excluded.origin_connection_id
   where (plugin_registry_plugins.name, plugin_registry_plugins.description, plugin_registry_plugins.source,
-    plugin_registry_plugins.thread_id) is distinct from (excluded.name, excluded.description, excluded.source,
-    excluded.thread_id);
+    plugin_registry_plugins.thread_id, plugin_registry_plugins.origin_connection_id) is distinct from
+    (excluded.name, excluded.description, excluded.source, excluded.thread_id, excluded.origin_connection_id);
 
   if legacy.package_key is not null and not exists (
     select 1 from plugin_registry_plugins plugin

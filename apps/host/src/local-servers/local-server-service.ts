@@ -12,6 +12,7 @@ import {
 } from "@opensteer/agent-plugins";
 import {
   OpensteerError,
+  raisedBeforeEffect,
   UserIdSchema,
   refused,
   type Blocked,
@@ -20,6 +21,12 @@ import {
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
+import {
+  admitPluginServerCommand,
+  recordPluginServerHandoff,
+  type PluginServerHandoff,
+  type PluginServerFence,
+} from "@opensteer/database";
 import type {
   CallableIntegrationTool,
   DiscoveredIntegrationServer,
@@ -39,6 +46,8 @@ import { isNodeError } from "@opensteer/shared/nodeError";
 import { assertPluginDataId, removePluginData } from "@opensteer/shared/privateFiles";
 import { safeMessage } from "@opensteer/shared/safeMessage";
 import type { ToolCaller } from "../agents/tool-caller.js";
+import type { CommandAuthority } from "../commands/dispatch.js";
+import type { Command } from "@opensteer/protocol/command-table";
 import { ComputerMcpSessionError, type ComputerAppHub } from "../computer-apps/computer-app-hub.js";
 import { computerAppTransportUnavailableDetail } from "../computer-apps/computer-app-availability.js";
 import { ComputerMcpTransport } from "./computer-mcp-transport.js";
@@ -101,6 +110,7 @@ export class LocalServerService {
     ComputerAppHub,
     | "attached"
     | "openMcpSession"
+    | "mcpServerFence"
     | "removePluginData"
     | "stopMcpServer"
     | "requireAgentAccess"
@@ -126,6 +136,7 @@ export class LocalServerService {
       ComputerAppHub,
       | "attached"
       | "openMcpSession"
+      | "mcpServerFence"
       | "removePluginData"
       | "stopMcpServer"
       | "requireAgentAccess"
@@ -180,14 +191,64 @@ export class LocalServerService {
     );
   }
 
-  async requestState(owner: UserId, serverId: IntegrationServerId, running: boolean) {
+  async requestState(
+    owner: UserId,
+    serverId: IntegrationServerId,
+    running: boolean,
+    command?: { readonly authority: CommandAuthority; readonly command: Command },
+  ) {
     const server = await this.#store.localMcp.get(serverId);
     if (!server?.runnerId) throw refused("not_found", "That item is unavailable.");
     const runnerId = server.runnerId;
     await this.#computerApps.withRunnerAdmission(runnerId, async () => {
-      await this.#store.localMcp.requestState(owner, serverId, running);
+      let execution: Awaited<ReturnType<typeof admitPluginServerCommand>>;
+      let id: string | null = null;
+      const fence = running && command ? this.#computerApps.mcpServerFence(runnerId) : undefined;
+      await this.#store.localMcp.requestState(
+        owner,
+        serverId,
+        running,
+        command && {
+          attemptId: () => id,
+          readmit: async (tx) => {
+            execution = await admitPluginServerCommand(
+              tx,
+              owner,
+              command.authority.subject,
+              command.command,
+            );
+            if (running && execution.agentConnection) {
+              if (!fence)
+                throw raisedBeforeEffect(refused("conflict", "That computer is offline."));
+              id = randomUUID();
+            }
+          },
+          record: async (tx, generation) => {
+            if (fence && id)
+              await recordPluginServerHandoff(
+                tx,
+                execution,
+                {
+                  ...fence,
+                  backend: "mcp",
+                  resourceId: serverId,
+                  generation,
+                },
+                id,
+              );
+          },
+        },
+      );
       try {
-        await this.#computerApps.stopMcpServer(runnerId, serverId);
+        const previous =
+          server.runtimeOwnerAttemptId &&
+          (await this.#store.localMcp.connectionServerOwner(server.runtimeOwnerAttemptId));
+        if (previous && !previous.terminalEvidenceAt) {
+          await this.#computerApps.stopMcpServer(runnerId, serverId, previous);
+          await this.#store.localMcp.confirmConnectionServerStop(previous.id);
+        } else {
+          await this.#computerApps.stopMcpServer(runnerId, serverId);
+        }
       } finally {
         this.clients.dropServer(serverId);
       }
@@ -195,6 +256,30 @@ export class LocalServerService {
     this.#onConnectionsChanged();
     await this.#onSettingsChanged({ installationId: server.installationId });
     if (running) await this.discoverServer(serverId);
+  }
+
+  async stopConnectionServer(
+    attempt: PluginServerHandoff & { readonly id: string },
+  ): Promise<"ended" | "contact-lost"> {
+    const serverId = attempt.resourceId as IntegrationServerId;
+    return this.#computerApps.withRunnerAdmission(attempt.runnerId, async () => {
+      const fenced = await this.#store.localMcp.fenceConnectionServer(serverId, attempt.id, false);
+      if (fenced) this.clients.dropServer(serverId);
+      try {
+        await this.#computerApps.stopMcpServer(attempt.runnerId, serverId, attempt);
+      } catch {
+        return "contact-lost";
+      }
+      return "ended";
+    });
+  }
+
+  computerRunnerDetached(fence: PluginServerFence): void {
+    void this.#store.localMcp
+      .abandonServerStreams(fence, true)
+      .catch((error: unknown) =>
+        console.warn("Could not settle server attempts on the lost computer stream", error),
+      );
   }
 
   async place(owner: UserId, serverId: IntegrationServerId, version: number, runnerId: RunnerId) {
@@ -237,6 +322,7 @@ export class LocalServerService {
   }
 
   async recoverPluginData(): Promise<void> {
+    await this.#store.localMcp.abandonServerStreams();
     await this.#store.localMcp.fenceUnconfirmedStarts();
     const directory = `${await realpath(this.#dataDirectory)}/plugins/data`;
     const plugins = await this.#store.plugins.list();
@@ -276,8 +362,9 @@ export class LocalServerService {
     void this.deliverPluginDataRemovals(runnerId).catch((error: unknown) =>
       console.warn("Plugin data removal could not be delivered", error),
     );
-    void this.#store.localMcp
-      .fenceUnconfirmedStarts(runnerId)
+    const fence = this.#computerApps.mcpServerFence(runnerId);
+    void (fence ? this.#store.localMcp.abandonServerStreams(fence) : Promise.resolve())
+      .then(() => this.#store.localMcp.fenceUnconfirmedStarts(runnerId))
       .then(() => this.startRequestedServers((server) => server.runnerId === runnerId))
       .catch((error: unknown) => console.warn("Could not reconcile server starts", error));
   }
@@ -613,7 +700,7 @@ export class LocalServerService {
     serverId: IntegrationServerId,
     transport: { readonly launch: LocalMcpLaunch; readonly runnerId: RunnerId },
     deviceId?: DeviceId,
-  ): Promise<DeviceId> {
+  ): Promise<LocalServerRow & { readonly deviceId: DeviceId }> {
     const current = await this.#store.localMcp.get(serverId);
     if (
       !current ||
@@ -626,7 +713,7 @@ export class LocalServerService {
     ) {
       throw refused("conflict", "It was removed or changed as this started; find its tools again.");
     }
-    return current.deviceId;
+    return { ...current, deviceId: current.deviceId };
   }
 
   /**
@@ -656,10 +743,14 @@ export class LocalServerService {
     // Every open is held in the pool before it gets here, so a removal or
     // change either finds it and ends it or is read here first: nothing
     // starts on the computer for a server as it no longer is.
-    const deviceId = await this.#assertServerCurrent(server.id, {
+    const current = await this.#assertServerCurrent(server.id, {
       launch: transport.launch,
       runnerId: transport.runnerId,
     });
+    const { deviceId, runtimeOwnerAttemptId: attemptId } = current;
+    const owner = attemptId ? await this.#store.localMcp.connectionServerOwner(attemptId) : null;
+    if (attemptId && (!owner || owner.terminalEvidenceAt))
+      throw refused("conflict", "This server start is no longer active.");
     // Read after that check: changing them ends every session this opens.
     const secrets = await this.secrets.values(
       server.id,
@@ -669,7 +760,7 @@ export class LocalServerService {
     signal?.throwIfAborted();
     const computer = new ComputerMcpTransport(this.#computerApps, {
       authorize: async () => {
-        await this.#assertServerCurrent(
+        const latest = await this.#assertServerCurrent(
           server.id,
           {
             launch: transport.launch,
@@ -677,8 +768,16 @@ export class LocalServerService {
           },
           deviceId,
         );
+        if (latest.runtimeOwnerAttemptId !== attemptId)
+          throw refused("conflict", "The server changed before opening.");
       },
-      beforeHandoff: beforeOpen,
+      beforeHandoff: owner
+        ? async () => {
+            await this.#store.localMcp.admitConnectionServerOpen(server.id, owner.id);
+            await beforeOpen?.();
+          }
+        : beforeOpen,
+      owner: owner ?? undefined,
       deviceId,
       launch: transport.launch,
       runnerId: transport.runnerId,

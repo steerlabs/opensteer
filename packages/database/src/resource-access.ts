@@ -2158,7 +2158,11 @@ export function commandHolds(type: CommandType, holder: CommandHolder): boolean 
     return false;
   const grant = holder.grant;
   if (holder.scope !== "selected" || grant?.scope !== "selected") return true;
-  if (type === "plugins.server.start" || type === "plugins.server.place")
+  if (
+    type === "plugins.publish" ||
+    type === "plugins.server.start" ||
+    type === "plugins.server.place"
+  )
     return grant.resources.some((entry) => entry.kind === "device");
   // A new thing has nothing to be outside of: admission reaches it, and a selected grant asks.
   if (row.scope === "new") return true;
@@ -2315,11 +2319,16 @@ async function commandReach(
   const owner = execution.ownerUserId;
   /** The task this caller works in: what it opens is its own work, and only that. */
   const ownTask = execution.threadId;
-  if (command.type === "plugins.publish" && command.parts.server) {
+  if (command.type === "plugins.publish") {
     const part = command.parts.server;
+    if (!part) return selected ? outOfReach : inReach;
     const runnerId = await findPlacementRunner(database, part.targetDeviceId);
+    const readsHomeFiles =
+      (part.kind === "start" && !part.sourceOnTarget) ||
+      (part.kind === "launch" && part.source !== undefined);
     if (
       !runnerId ||
+      (selected && readsHomeFiles) ||
       (
         await admitServerPlacement(database, execution, runnerId, {
           readsFiles: part.kind === "start" && !!part.sourceOnTarget,
@@ -2327,6 +2336,48 @@ async function commandReach(
       ).answer === "not_found"
     )
       return outOfReach;
+    if (connection && readsHomeFiles) {
+      const home = await database
+        .selectFrom("personalSettings")
+        .select("agentHomeComputerId")
+        .where("ownerId", "=", owner)
+        .executeTakeFirst();
+      if (
+        !home ||
+        (
+          await admitServerPlacement(database, execution, home.agentHomeComputerId, {
+            readsFiles: true,
+          })
+        ).answer === "not_found"
+      )
+        return outOfReach;
+    }
+    const plugin = command.pluginId
+      ? await database
+          .selectFrom("pluginRegistryPlugins")
+          .select("originConnectionId")
+          .where("id", "=", command.pluginId)
+          .where("ownerId", "=", owner)
+          .where("deleting", "=", false)
+          .executeTakeFirst()
+      : part.kind === "start"
+        ? undefined
+        : await database
+            .selectFrom("plugins as package")
+            .leftJoin("pluginRegistryIds as mapping", "mapping.packageId", "package.id")
+            .leftJoin("pluginRegistryPlugins as plugin", "plugin.id", "mapping.pluginId")
+            .select("plugin.originConnectionId")
+            .where("package.name", "=", command.name)
+            .where("package.installedBy", "=", owner)
+            .orderBy("plugin.originConnectionId", (order) => order.asc().nullsFirst())
+            .executeTakeFirst();
+    if (command.pluginId && !plugin) return outOfReach;
+    return {
+      ...inReach,
+      ownLineage: plugin
+        ? plugin.originConnectionId === (connection?.agentConnectionId ?? null)
+        : true,
+    };
   }
   if (
     command.type === "plugins.server.start" ||
@@ -2349,6 +2400,7 @@ async function commandReach(
       .whereRef("plugin.activeVersion", "=", "placement.version")
       .executeTakeFirst();
     if (!placement) return outOfReach;
+    const ownLineage = placement.originConnectionId === (connection?.agentConnectionId ?? null);
     if (command.type !== "plugins.server.stop") {
       const target =
         command.type === "plugins.server.place"
@@ -2358,6 +2410,11 @@ async function commandReach(
       const admission = await admitServerPlacement(database, execution, target);
       if (admission.answer === "not_found") return outOfReach;
     } else if (
+      !(
+        ownLineage &&
+        (await admitServerPlacement(database, execution, placement.computerId)).answer !==
+          "not_found"
+      ) &&
       authorizeTarget(execution, {
         kind: "plugin",
         target:
@@ -2369,7 +2426,7 @@ async function commandReach(
       return outOfReach;
     return {
       ...inReach,
-      ownLineage: placement.originConnectionId === (connection?.agentConnectionId ?? null),
+      ownLineage,
     };
   }
   const own = (mode: ThreadAccessMode) => threadAccessModeAtMost(mode, execution.mode);

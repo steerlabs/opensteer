@@ -1065,10 +1065,10 @@ export const commandTable: CommandTable = {
   // Plugins
   "plugins.publish": {
     family: "plugins",
-    scope: "home",
-    step: "B",
-    faces: one("widen-self", { lineage: true }),
-    governsKinds: ["plugin"],
+    scope: "nameable",
+    step: "A",
+    faces: one("widen-self", { lineage: true, fullAccess: true }),
+    governsKinds: ["plugin", "device"],
     governs: (c) => resource("plugin", c.pluginId),
   },
   "plugins.install": {
@@ -1103,7 +1103,7 @@ export const commandTable: CommandTable = {
   "plugins.server.start": {
     family: "plugins",
     scope: "nameable",
-    step: "B",
+    step: "A",
     faces: one("widen-self", { fullAccess: true, lineage: true }),
     governsKinds: ["device"],
     governs: (c) => resource("plugin", c.pluginId),
@@ -1119,7 +1119,7 @@ export const commandTable: CommandTable = {
   "plugins.server.stop": {
     family: "plugins",
     scope: "nameable",
-    step: "B",
+    step: "A",
     faces: one("narrow"),
     governsKinds: ["plugin", "local-server"],
     governs: (c) => resource("plugin", c.pluginId),

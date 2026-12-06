@@ -30,6 +30,9 @@ import {
 import {
   AgentConnectionStore,
   AppStore,
+  PluginRegistryStore,
+  pluginServerAttempt,
+  IntegrationPlatformStore,
   personalComputerGrant,
   TabStore,
   ChannelStore,
@@ -48,6 +51,10 @@ import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import { startPersonalQueuedRunFixture } from "@opensteer/database/test-support/personal-run";
 import { AppService } from "./app-service.js";
 import { AppTunnelHub, type AppRunners } from "./app-tunnel-hub.js";
+import { PluginOwnerApi, type PluginOwnerApiOptions } from "../plugins/plugin-owner-api.js";
+import { agentCommandDoor, agentCommandRegistry } from "../commands/agent-door.js";
+import type { AdministrationService } from "../administration/administration-service.js";
+import { dispatchCommand } from "../commands/dispatch.js";
 
 const html = "<title>First</title><body><h1>First</h1>";
 
@@ -1133,6 +1140,7 @@ describeStore("app lifecycle admission", (it) => {
     const controller = new AbortController();
     const connection = {
       connectionId: `rcn_${crypto.randomUUID()}` as RunnerConnectionId,
+      bootId: `rbt_${crypto.randomUUID()}`,
       signal: controller.signal,
     };
     const tunnels = {
@@ -1148,6 +1156,140 @@ describeStore("app lifecycle admission", (it) => {
       tunnels: tunnels as unknown as ConstructorParameters<typeof AppService>[0]["tunnels"],
     });
     return { ...built, tunnels, controller, connection };
+  }
+
+  for (const lost of [false, true]) {
+    it(`records the connected server before the frame and ${lost ? "fences a lost stream" : "waits for Disconnect stop evidence"}`, async ({
+      storeFixture,
+    }) => {
+      const { database, store } = storeFixture;
+      const f = await storeFixture.startRunFixture("connected-plugin-server");
+      const connections = new AgentConnectionStore(database);
+      const connection = await connections.create({
+        userId: f.userId,
+        label: "Plugin publisher",
+        clientName: "Plugin publisher",
+        accessMode: "full-access",
+        resource: "http://localhost/mcp",
+        expiresAt: new Date(Date.now() + 60 * 60_000),
+        grant: { scope: "everything" },
+      });
+      await connections.connect(connection.id, { accessHash: `hash-${crypto.randomUUID()}` });
+      const b = await setup(database, f.agentHome);
+      const registry = new PluginRegistryStore(database);
+      const deviceId = await new IntegrationPlatformStore(database).requireSelfDeviceId(f.runnerId);
+      const plugins = new PluginOwnerApi({
+        published: { registry, apps: b.service, deviceRunner: async () => f.runnerId },
+        changed: () => {},
+      } as unknown as PluginOwnerApiOptions);
+      const caller = {
+        kind: "connection" as const,
+        key: `connection:${connection.id}`,
+        connectionId: connection.id,
+        userId: f.userId,
+        grant: { scope: "everything" } as const,
+        grantRevision: 1,
+        accessMode: "full-access" as const,
+      };
+      const door = agentCommandDoor({
+        database,
+        registry: agentCommandRegistry(
+          {} as AdministrationService,
+          undefined,
+          undefined,
+          undefined,
+          plugins,
+        ),
+        secretDigestKey: Buffer.alloc(32),
+      });
+      await b.service.onRunnerConnected(f.runnerId);
+      for (const phase of ["publish", "start"] as const) {
+        b.tunnels.start.mockImplementationOnce(
+          async (_connection?: unknown, spec?: AppRuntimeSpec) => {
+            expect(
+              await database
+                .selectFrom("pluginServerAttempts")
+                .selectAll()
+                .where("resourceId", "=", spec!.appId)
+                .where("generation", "=", spec!.generation)
+                .executeTakeFirstOrThrow(),
+            ).toMatchObject({
+              connectionId: connection.id,
+              runnerConnectionId: b.connection.connectionId,
+              runnerBootId: b.connection.bootId,
+              terminalEvidenceAt: null,
+            });
+            return spec!.port;
+          },
+        );
+        if (phase === "publish") {
+          expect(
+            await dispatchCommand(
+              caller,
+              {
+                type: "plugins.publish",
+                idempotencyKey: "publish",
+                name: "Lineage server",
+                parts: {
+                  server: {
+                    kind: "start",
+                    source: "apps/test",
+                    start: "serve",
+                    targetDeviceId: deviceId,
+                    page: true,
+                  },
+                },
+              },
+              door,
+            ),
+          ).toMatchObject({ status: "done" });
+        } else {
+          const plugin = await database
+            .selectFrom("pluginRegistryPlugins")
+            .select("id")
+            .where("originConnectionId", "=", connection.id)
+            .executeTakeFirstOrThrow();
+          const start = {
+            type: "plugins.server.start" as const,
+            idempotencyKey: "start",
+            pluginId: plugin.id,
+          };
+          await b.service.stop({ kind: "person", ownerId: f.userId }, plugin.id);
+          expect(await dispatchCommand(caller, start, door)).toMatchObject({ status: "done" });
+          expect(await dispatchCommand(caller, start, door)).toMatchObject({ status: "done" });
+          expect(b.tunnels.start).toHaveBeenCalledTimes(2);
+        }
+      }
+      const attempt = await database
+        .selectFrom("pluginServerAttempts")
+        .selectAll()
+        .where("connectionId", "=", connection.id)
+        .where("terminalEvidenceAt", "is", null)
+        .executeTakeFirstOrThrow();
+      if (lost) {
+        b.controller.abort();
+        await b.service.onRunnerDisconnected(f.runnerId, b.connection.connectionId);
+      }
+      await connections.revoke(f.userId, connection.id);
+      const cleanup = await store.driveConnectionCleanups({
+        stopper: {
+          async stop(a) {
+            if (a.kind !== "plugin-server") return;
+            const server = await pluginServerAttempt(database, a.id);
+            return server ? b.service.stopConnectionServer(server) : undefined;
+          },
+        },
+      });
+      expect(cleanup.failures).toEqual([]);
+      expect(cleanup.settled).toContain(connection.id);
+      const ended = await pluginServerAttempt(database, attempt.id);
+      expect(ended?.terminalEvidenceAt).toBeInstanceOf(Date);
+      expect(ended?.contactLostAt !== null).toBe(lost);
+      expect((await b.store.get(f.userId, attempt.resourceId)).server?.desiredState).toBe(
+        "stopped",
+      );
+      expect(b.tunnels.stop).toHaveBeenCalledTimes(lost ? 1 : 2);
+    });
   }
 
   for (const operation of ["start", "publish"] as const)

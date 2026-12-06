@@ -159,6 +159,7 @@ export function platform(input: {
       agentSessionGuardsSupported: () => true,
       refuseOutdatedForAgentSession: async () => "",
       openMcpSession: vi.fn(),
+      mcpServerFence: () => undefined,
       ...(input.computerApps ??
         ({
           appStatus: vi.fn(() => null),

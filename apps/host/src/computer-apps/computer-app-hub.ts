@@ -132,6 +132,7 @@ export interface ComputerMcpSession {
 
 interface McpSessionEntry {
   readonly serverId: IntegrationServerId;
+  readonly ownerAttemptId?: string | undefined;
   readonly onclose: (error: ComputerMcpSessionError | null) => void;
   readonly onmessage: (message: unknown) => void;
   /** Settles the open while the computer has not answered it. */
@@ -370,7 +371,11 @@ export interface ComputerAppHubOptions {
    * moment that Runner's socket drops, so the Host's own record of it is over
    * too and holding it would make the Mac look busy to the next Run.
    */
-  readonly onRunnerDetached?: (runnerId: RunnerId, reason: RunnerStreamLossReason) => void;
+  readonly onRunnerDetached?: (
+    runnerId: RunnerId,
+    reason: RunnerStreamLossReason,
+    fence: RunnerAuxiliaryFrameFence,
+  ) => void;
   /** An unsolicited helper event from the current fenced stream. */
   readonly onComputerUseEvent?: (
     deviceId: ComputerTargetId,
@@ -1801,10 +1806,22 @@ export class ComputerAppHub {
    * once, with why, whenever the session ends other than by `close`. Aborting
    * `signal` while it opens ends it there, and on the computer.
    */
+  mcpServerFence(runnerId: RunnerId) {
+    const stream = this.#byRunner.get(runnerId)?.stream;
+    return (
+      stream && {
+        runnerId,
+        runnerBootId: stream.fence.bootId,
+        runnerConnectionId: stream.fence.auxiliaryStreamId,
+      }
+    );
+  }
+
   async openMcpSession(input: {
     /** The installed launch, which its package is fetched for. */
     readonly launch: LocalMcpLaunch;
     readonly beforeHandoff?: (() => Promise<void>) | undefined;
+    readonly owner?: { readonly id: string; readonly runnerConnectionId: string } | undefined;
     readonly onclose: (error: ComputerMcpSessionError | null) => void;
     readonly onmessage: (message: unknown) => void;
     readonly runnerId: RunnerId;
@@ -1817,6 +1834,8 @@ export class ComputerAppHub {
     if (this.#closed || !entry) {
       throw new ComputerMcpSessionError("offline", "That computer is offline.");
     }
+    if (input.owner && entry.stream.fence.auxiliaryStreamId !== input.owner.runnerConnectionId)
+      throw new ComputerMcpSessionError("offline", "That computer's connection changed.");
     if (entry.stream.identity.modules?.integrations?.platform === "ios")
       throw new ComputerMcpSessionError("failed", "Local servers can't run on an iPhone.");
     const incompatibility = runnerIntegrationsCompatibilityReason(
@@ -1833,6 +1852,7 @@ export class ComputerAppHub {
     const sessionId = randomUUID();
     const session: McpSessionEntry = {
       serverId: input.serverId,
+      ownerAttemptId: input.owner?.id,
       onclose: input.onclose,
       onmessage: input.onmessage,
       opening: null,
@@ -1915,12 +1935,20 @@ export class ComputerAppHub {
     };
   }
 
-  async stopMcpServer(runnerId: RunnerId, serverId: IntegrationServerId): Promise<void> {
+  async stopMcpServer(
+    runnerId: RunnerId,
+    serverId: IntegrationServerId,
+    owner?: { readonly id: string; readonly runnerConnectionId: string },
+  ): Promise<void> {
     const entry = this.#byRunner.get(runnerId);
+    if (owner && entry?.stream.fence.auxiliaryStreamId !== owner.runnerConnectionId)
+      throw new ComputerMcpSessionError("offline", "That computer's connection changed.");
     if (!entry) return;
     await Promise.all(
       [...entry.mcpSessions].flatMap(([sessionId, session]) =>
-        session.serverId === serverId ? [this.#closeMcpSession(entry, sessionId, session)] : [],
+        session.serverId === serverId && (!owner || session.ownerAttemptId === owner.id)
+          ? [this.#closeMcpSession(entry, sessionId, session)]
+          : [],
       ),
     );
   }
@@ -3062,7 +3090,7 @@ export class ComputerAppHub {
       entry,
       reason === "revoked" ? "That computer was removed." : "That computer went offline.",
     );
-    this.#options.onRunnerDetached?.(runnerId, reason);
+    this.#options.onRunnerDetached?.(runnerId, reason, entry.stream.fence);
     this.#options.onChanged(runnerId);
     if (reason !== "superseded")
       void this.#rebalanceAfterRunnerLoss(runnerId).catch(() => undefined);
@@ -3201,7 +3229,7 @@ export class ComputerAppHub {
       }
     }
     this.#settleAll(entry, "That computer went offline.");
-    this.#options.onRunnerDetached?.(runnerId, "transport-disconnected");
+    this.#options.onRunnerDetached?.(runnerId, "transport-disconnected", entry.stream.fence);
     void this.#rebalanceAfterRunnerLoss(runnerId).catch(() => undefined);
     this.#options.onChanged(runnerId);
   }

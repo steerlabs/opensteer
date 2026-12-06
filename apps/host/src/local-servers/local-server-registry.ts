@@ -15,6 +15,7 @@ import { local_server_add } from "@opensteer/agent-tools/tools";
 import { fingerprint } from "../mcp/operations.js";
 import {
   admitExecution,
+  admitPluginServerCommand,
   admitServerPlacement,
   commandNotFoundMessage,
   type AdministrationCommandIdentity,
@@ -22,6 +23,8 @@ import {
   type DatabaseSchema,
   type IntegrationPlatformStore,
 } from "@opensteer/database";
+import type { CommandAuthority } from "../commands/dispatch.js";
+import type { Command } from "@opensteer/protocol/command-table";
 import type { Kysely } from "kysely";
 import {
   createIntegrationId,
@@ -101,6 +104,7 @@ export class LocalServerRegistry {
     input: LocalServerRegistration,
     requestId: string,
     authorize?: () => Promise<void>,
+    publication?: { readonly authority: CommandAuthority; readonly command: Command },
   ) {
     const store = this.#options.store;
     const administration = {
@@ -126,6 +130,7 @@ export class LocalServerRegistry {
         registration: input,
         threadId: actor.threadId,
         subject: actor.subject,
+        publication,
         requestId,
         runnerId,
       });
@@ -287,6 +292,8 @@ export class LocalServerRegistry {
     readonly registration: LocalServerRegistration;
     readonly threadId?: ThreadId | undefined;
     readonly subject?: AuthoritySubject | undefined;
+    readonly publication?:
+      { readonly authority: CommandAuthority; readonly command: Command } | undefined;
     readonly requestId: string;
     readonly runnerId: RunnerId | undefined;
   }): Promise<{
@@ -325,8 +332,19 @@ export class LocalServerRegistry {
             await localServers.updateComputer(input, previousServers),
           )
         : null;
+    let originConnectionId: string | undefined;
     const admitPlacement = async (transaction: Kysely<DatabaseSchema>) => {
       if (runnerId === null) return;
+      if (input.publication) {
+        const execution = await admitPluginServerCommand(
+          transaction,
+          input.actorUserId,
+          input.publication.authority.subject,
+          input.publication.command,
+        );
+        originConnectionId = execution.agentConnection?.agentConnectionId;
+        return;
+      }
       const execution = await admitExecution(transaction, {
         ownerUserId: input.actorUserId,
         subject: input.subject ?? { kind: "person" },
@@ -392,13 +410,14 @@ export class LocalServerRegistry {
                     id: pluginId,
                     name: plugin.manifest.name,
                     actorUserId: input.actorUserId,
+                    originConnectionId,
                     source: { directory: input.directory },
                     ...version,
                   },
                   transaction,
                 );
             },
-            startRunnerServers: true,
+            ...(!input.publication ? { startRunnerServers: true as const } : {}),
             retainedServer: (existing, discovered) =>
               localServers.retainedServer(existing, discovered),
             actorUserId: input.actorUserId,

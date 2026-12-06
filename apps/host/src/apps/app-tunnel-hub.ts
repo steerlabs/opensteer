@@ -28,6 +28,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 /** One computer's current admitted Runner connection. */
 export interface AppRunnerConnection {
   readonly connectionId: RunnerConnectionId;
+  readonly bootId?: string;
   /** Aborts when this connection ends. */
   readonly signal: AbortSignal;
 }
@@ -98,7 +99,6 @@ export class AppTunnelHub {
     appId: AppId,
     generation: number,
   ): Promise<void> {
-    this.close(appId);
     check(
       await this.#runners.requestApp(
         computerId,

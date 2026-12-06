@@ -84,6 +84,7 @@ export type LineageAttempt =
       readonly standardCdpRecovery?: StandardCdpAttemptReconciliation;
     })
   | ConnectionAttempt<"plugin" | "shared-chrome">
+  | ConnectionAttempt<"plugin-server">
   /** A message to a bridge's chat: written before it is sent, its status is its evidence. */
   | ConnectionAttempt<"chat">
   /** A command acting outside the database (G4): written before it acts, settled after. */
@@ -340,6 +341,12 @@ export async function connectionAttempts(
       from machine_access_sessions m join floor f on f.id = m.connection_id
       where (m.terminal_evidence_at is null or m.contact_lost_at is not null)
         and ${belowFloor("m.admitted_grant_revision", "m.admitted_access_mode")}
+      union all
+      select 'plugin-server', a.id, a.generation, a.thread_id, null, a.runner_id,
+        a.runner_boot_id, true, a.terminal_evidence_at, a.contact_lost_at, null
+      from plugin_server_attempts a join floor f on f.id = a.connection_id
+      where (a.terminal_evidence_at is null or a.contact_lost_at is not null)
+        and ${belowFloor("a.admitted_grant_revision", "a.admitted_access_mode")}
       union all
       -- A device hold can survive both its last operation and a Stop on the task.
       select 'session', s.id, null, s.thread_id, null, null, null, exists (
@@ -619,6 +626,13 @@ export async function recordConnectionStop(
           ${attempt.standardCdpRecovery.runtimeBootId} and
           not (standard_cdp_attempts -> ${attempt.id}::text ? 'terminalEvidenceAt')`,
         )
+        .execute();
+    } else if (attempt.kind === "plugin-server") {
+      await tx
+        .updateTable("pluginServerAttempts")
+        .set(evidence)
+        .where("id", "=", attempt.id)
+        .where("terminalEvidenceAt", "is", null)
         .execute();
     } else if (attempt.kind === "plugin") {
       await tx

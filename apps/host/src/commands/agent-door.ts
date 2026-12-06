@@ -10,6 +10,7 @@ import {
 } from "../administration/administration-service.js";
 import type { AppService } from "../apps/app-service.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
+import type { PluginOwnerApi } from "../plugins/plugin-owner-api.js";
 import { commandAttempts } from "./command-effect.js";
 import {
   agentCommandAdmission,
@@ -19,7 +20,7 @@ import {
   type CommandAuthority,
 } from "./dispatch.js";
 import type { UiBuildService } from "../ui/ui-build-service.js";
-import { uiCommandHandler, type CommandRegistry } from "./registry.js";
+import { pluginServerCommandHandler, uiCommandHandler, type CommandRegistry } from "./registry.js";
 
 export type TriggerCommand = Extract<HostApiCommand, { readonly type: `trigger.${string}` }>;
 
@@ -64,6 +65,7 @@ export function agentCommandRegistry(
   automations?: AgentAutomationExecutor,
   apps?: Pick<AppService, "grantAccess" | "revokeAccess" | "deployHosted" | "removeHosted">,
   ui?: Pick<UiBuildService, "command">,
+  plugins?: PluginOwnerApi,
 ): CommandRegistry {
   const personOnly = {
     accepts: "person" as const,
@@ -78,6 +80,7 @@ export function agentCommandRegistry(
     (Object.keys(commandTable) as CommandType[]).map((type) => [
       type,
       uiCommandHandler(type, ui) ??
+        (plugins && pluginServerCommandHandler(type, plugins)) ??
         (agentAdministrationTypes.has(type)
           ? {
               accepts: "any" as const,
