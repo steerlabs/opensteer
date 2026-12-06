@@ -93,6 +93,7 @@ interface LocalProvidersOptions {
   >;
   readonly localServers: Pick<LocalServerService, "callTool">;
   readonly managedApps?: Pick<AppService, "managedMcpTools" | "callManagedMcp">;
+  readonly registry?: Pick<import("@opensteer/database").PluginRegistryStore, "componentProviders">;
   readonly authority: Pick<PluginAuthority, "caller" | "authorize"> &
     Partial<Pick<PluginAuthority, "session">>;
 }
@@ -101,16 +102,23 @@ export class LocalProviders {
   constructor(options: LocalProvidersOptions) {
     this.#options = options;
   }
+
+  async #components(owner: UserId) {
+    const rows = await this.#options.registry?.componentProviders(owner);
+    return new Map((rows ?? []).map((row) => [`app_server_${row.legacyId}`, row]));
+  }
+
   async providers(context: PluginCaller): Promise<PluginHostProvider[]> {
     const caller = this.#options.authority.caller(context.caller);
     if (!caller) return [];
-    const [{ providers }, managed] = await Promise.all([
+    const [{ providers }, managed, components] = await Promise.all([
       this.#list(
         caller,
         undefined,
         this.#options.authority.session?.(context.caller)?.operation.bindingId,
       ),
       this.#managed(caller),
+      this.#components(caller.userId),
     ]);
     return [
       ...managed.map(({ provider }) => provider),
@@ -133,7 +141,22 @@ export class LocalProviders {
           ...provider
         }) => (Object.keys(toolBlockers).length ? { ...provider, toolBlockers } : provider),
       ),
-    ];
+    ].flatMap((provider) => {
+      const component = components.get(provider.id);
+      if (!component) return [provider];
+      if (!component.id || !component.namespace || !component.name) return [];
+      return [
+        {
+          ...provider,
+          componentOf: component.id,
+          name: component.name,
+          slug: component.namespace,
+          tools: provider.tools.filter((tool) =>
+            component.serverComponentToolNames?.includes(tool.name),
+          ),
+        },
+      ];
+    });
   }
 
   /** The person-facing name of a provider this caller can see, for its Requests. */
@@ -163,6 +186,9 @@ export class LocalProviders {
     const session = this.#options.authority.session?.(input.caller);
     if (!caller || (caller.kind === "connection" && !session))
       throw failure("Local tools are called only from a task or its programs.");
+    const component = (await this.#components(caller.userId)).get(input.plugin);
+    if (component && (!component.id || !component.serverComponentToolNames?.includes(input.tool)))
+      throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
     const managed = managedAppId(input.plugin);
     if (managed) return this.#callManaged(input, caller, managed, signal);
     // Each call a program makes is its own listing: what is lent is read again, never kept from

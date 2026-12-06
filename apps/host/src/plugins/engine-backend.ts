@@ -171,6 +171,10 @@ export function compositeBackend(
         )
       : Effect.succeed(undefined);
   const version = (provider: PluginHostProvider) => VersionId.make(provider.version);
+  const componentFor = (app: string) =>
+    Effect.map(host.providers(), (providers) =>
+      providers.find((entry) => entry.componentOf === app),
+    );
   const hostTools = (provider: PluginHostProvider) =>
     provider.tools.map((tool) =>
       Schema.decodeUnknownSync(Tool)({ ...tool, app: provider.id, version: provider.version }),
@@ -255,20 +259,24 @@ export function compositeBackend(
           owner,
           ...(input?.ids === undefined ? {} : { ids: input.ids }),
         });
-        const providers =
-          input?.ids?.some(isLocalProviderId) === false
-            ? []
-            : (yield* host.providers()).filter(
-                (entry) => input?.ids === undefined || input.ids.includes(AppId.make(entry.id)),
-              );
+        const providers = (yield* host.providers()).filter(
+          (entry) => input?.ids === undefined || input.ids.includes(AppId.make(entry.id)),
+        );
+        const sandboxIds = new Set(
+          installed.filter((app) => !visible || visible.includes(app.id)).map(({ id }) => id),
+        );
         const listing = [
           ...installed.map((app) => ({ ...app, slug: AppSlug.make(pluginNamespace(app.slug)) })),
-          ...providers.map((entry) => ({
-            id: AppId.make(entry.id),
-            name: entry.name,
-            slug: AppSlug.make(localNamespace(entry.slug, entry.id)),
-            activeVersion: version(entry),
-          })),
+          ...providers
+            .filter((entry) => !entry.componentOf || !sandboxIds.has(AppId.make(entry.componentOf)))
+            .map((entry) => ({
+              id: AppId.make(entry.id),
+              name: entry.name,
+              slug: AppSlug.make(
+                entry.componentOf ? entry.slug : localNamespace(entry.slug, entry.id),
+              ),
+              activeVersion: version(entry),
+            })),
         ];
         // A selected grant is never told what else the person installed.
         return listing
@@ -304,14 +312,28 @@ export function compositeBackend(
             routers: [],
           };
         const page = yield* listCloud(input, options, publishedOnly || access === "off");
+        const component =
+          input.version && input.version !== page.version
+            ? undefined
+            : yield* componentFor(input.app);
+        const sandbox = page.items.map((tool) =>
+          projectTool(tool, access, undefined, readOnlyGrant),
+        );
         return {
           ...page,
-          items: page.items.map((tool) => projectTool(tool, access, undefined, readOnlyGrant)),
+          items: component
+            ? [
+                ...sandbox,
+                ...hostTools(component).map((tool) =>
+                  projectTool(tool, grants?.[component.id], component, readOnlyGrant),
+                ),
+              ]
+            : sandbox,
         };
       }),
     searchableTools: (input, options) =>
       Effect.gen(function* () {
-        const { grants } = yield* checked("searchableTools", input.app);
+        const { grants, readOnlyGrant } = yield* checked("searchableTools", input.app);
         const local = yield* provider(input.app);
         if (local)
           return {
@@ -320,9 +342,21 @@ export function compositeBackend(
             accounts: { app: {}, user: {} },
             routers: [],
           };
-        if (publishedOnly || grants?.[input.app] === "off") {
-          const page = yield* listCloud(input, { unboundedPages: true }, true);
-          retained.set(input.app, page.items);
+        const component = yield* componentFor(input.app);
+        if (component || publishedOnly || grants?.[input.app] === "off") {
+          const page = yield* listCloud(
+            input,
+            { unboundedPages: true },
+            publishedOnly || grants?.[input.app] === "off",
+          );
+          retained.set(input.app, [
+            ...page.items,
+            ...(component
+              ? hostTools(component).map((tool) =>
+                  projectTool(tool, grants?.[component.id], component, readOnlyGrant),
+                )
+              : []),
+          ]);
           return {
             ...page,
             listing: ToolSearchListing.make(`host:${input.app}:${page.version}`),
@@ -387,6 +421,23 @@ export function compositeBackend(
       }),
     callTool: (input, options) =>
       Effect.gen(function* () {
+        if (!isLocalProviderId(input.app)) {
+          const component = yield* componentFor(input.app);
+          if (component?.tools.some(({ name }) => name === input.tool)) {
+            const active = (yield* engine.apps.get({ app: input.app, owner })).activeVersion;
+            if (input.version !== undefined && input.version !== active)
+              return yield* Effect.fail(
+                new PluginServiceError(
+                  "invalid",
+                  "Plugin version changed; discover it again before calling",
+                ),
+              );
+            return yield* raw.callTool(
+              { ...input, app: AppId.make(component.id), version: version(component) },
+              options,
+            );
+          }
+        }
         const permission = yield* permissionFor("callTool", input.app, input.tool, {
           version: input.version,
         });
@@ -459,11 +510,11 @@ export function compositeBackend(
           return yield* Effect.fail(
             new PluginServiceError("invalid", "The plugin changed after review"),
           );
-        const version = pinned ? VersionId.make(pinned) : input.version;
+        const engineVersion = pinned ? VersionId.make(pinned) : input.version;
         const selectedVersion =
-          version ??
+          engineVersion ??
           (recordTarget ? (yield* engine.apps.get({ app: input.app, owner })).activeVersion : null);
-        const selection = yield* accounts.accounts(input.app, selectedVersion ?? version);
+        const selection = yield* accounts.accounts(input.app, selectedVersion ?? engineVersion);
         if (selectedVersion)
           recordTarget?.({
             plugin: input.app,

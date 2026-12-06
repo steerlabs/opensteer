@@ -50,6 +50,7 @@ interface ServerPublication {
   readonly authority?: CommandAuthority | undefined;
   readonly pages?: PluginStaticPages | undefined;
   readonly expectedPackageId?: string | undefined;
+  readonly componentPackageId?: string | undefined;
 }
 
 export interface LocalServerRegistration {
@@ -333,13 +334,16 @@ export class LocalServerRegistry {
     const expectedPackageId = input.publication?.expectedPackageId;
     if (expectedPackageId !== undefined && currentPlugin?.id !== expectedPackageId)
       throw raisedBeforeEffect(refused("not_found", commandNotFoundMessage));
+    const componentPackageId = input.publication?.componentPackageId;
+    if (componentPackageId && currentPlugin && currentPlugin.id !== componentPackageId)
+      throw raisedBeforeEffect(refused("not_found", commandNotFoundMessage));
     const setupThreadId = input.threadId
       ? await store.plugins.setupThread(input.threadId)
       : undefined;
     const updating = currentPlugin !== undefined;
     // A first registration's id is chosen here; if another of the same name commits first, the
     // database keeps that one and this registration is refused inside its transaction.
-    const pluginId = currentPlugin?.id ?? createIntegrationId("installation");
+    const pluginId = currentPlugin?.id ?? componentPackageId ?? createIntegrationId("installation");
     const previous = updating ? (await store.installationsForPlugin(pluginId))[0] : undefined;
     const { computerId: _computer, folder: _folder, ...registration } = input.registration;
     const plugin = await snapshotLocalServerPackage({
@@ -506,10 +510,24 @@ export class LocalServerRegistry {
           if (!active)
             throw refused("conflict", "The server changed before the start could be confirmed.");
           await localServers.discoverServer(active.id, active.runtimeOwnerAttemptId);
+        } else if (componentPackageId) {
+          const [server] = await store.localMcp.list(mutation.installation.id);
+          if (server) await localServers.discoverServer(server.id, null);
         } else if (!unchanged)
           localServers.startRequestedServers(
             (server) => server.installationId === mutation.installation.id,
           );
+        if (componentPackageId) {
+          await store.createGrant({
+            ownerUserId: input.actorUserId,
+            createdBy: input.actorUserId,
+            installationId: mutation.installation.id,
+            connectionId: null,
+            access: "read-write",
+            alias: name,
+            isDefault: true,
+          });
+        }
       }
       if (unchanged)
         await this.#options.onSettingsChanged({ installationId: mutation.installation.id });

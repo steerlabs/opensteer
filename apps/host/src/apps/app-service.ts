@@ -126,6 +126,7 @@ type AccessCommand<
 type AppPublishActor = AppActor;
 
 export interface AppCallLifetime {
+  readonly componentId?: AppId;
   readonly targetRunnerId?: RunnerId;
   readonly sourceOnTarget?: true;
   readonly prepare?: string;
@@ -453,6 +454,7 @@ export class AppService {
                   creationKey: `${run.runId ?? run.callerKey ?? "program"}:${publishKey}`,
                   name: input.name,
                   computerId: runnerId,
+                  ...(lifetime.componentId ? { componentId: lifetime.componentId } : {}),
                 },
                 admission.authorize,
               );
@@ -2016,6 +2018,26 @@ export class AppService {
     const app = input.originMode
       ? await this.#options.apps.get(userId, input.appId)
       : await this.authorizeView(input.appId, input.token ?? "");
+    return this.#servePage(input, userId, app);
+  }
+
+  async componentPageResponse(
+    input: Parameters<AppService["response"]>[0],
+    userId: UserId,
+    appId: string,
+  ) {
+    return this.#servePage(
+      { ...input, appId },
+      userId,
+      await this.#options.apps.get(userId, appId),
+    );
+  }
+
+  async #servePage(
+    input: Parameters<AppService["response"]>[0],
+    userId: UserId,
+    app: PublishedApp,
+  ): Promise<AppHttpResponse> {
     const bridgeToken =
       input.originMode && input.mintBridgeToken
         ? input.mintBridgeToken(app.version.version)

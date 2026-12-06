@@ -97,6 +97,7 @@ import { executionLeaseDrain } from "./execution-leases.js";
 import { initializePersonalState } from "./personal-state.js";
 import { OwnerProfileService } from "../administration/owner-profile.js";
 import { AgentHomeFiles } from "../threads/agent-home-files.js";
+import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
 import { HostOutputImageStore } from "../threads/host-output-images.js";
 import {
   findPersonalSettings,
@@ -518,6 +519,7 @@ export interface HostRuntimeOptions {
    * only by default. A journey points it at an upstream of its own.
    */
   readonly integrationFetch?: typeof globalThis.fetch;
+  readonly homeFilesTransport?: HomeFilesTransport;
   readonly logger?: boolean | Record<string, unknown>;
   readonly personalAccountGrantFetch?: typeof globalThis.fetch;
   /** Explicit mount-facing endpoint, primarily for split-ingress deployments and tests. */
@@ -1959,7 +1961,7 @@ export async function createHostRuntime(
     const outputImageStore = new HostOutputImageStore(dataDirectory);
     const files = new AgentHomeFiles({
       agentHome: async () => (await personalExecution()).options.agentHome,
-      transport: {
+      transport: options.homeFilesTransport ?? {
         relay: runFileRelay,
         requestHomeFile: (runnerId, request, signal) =>
           requiredService(runnerRegistry, "Runner registry").requestHomeFile(
@@ -2526,6 +2528,7 @@ export async function createHostRuntime(
       devices,
       localServers,
       ...(apps ? { managedApps: apps } : {}),
+      registry: new PluginRegistryStore(database),
       authority: pluginAuthority,
     });
     const providerNames = localProviders;
@@ -3957,6 +3960,10 @@ export async function createHostRuntime(
       staticPages: {
         find: (user, plugin) => pluginRegistry.staticPage(user, plugin),
         respond: (input, page) => apps.staticPageResponse(input, page),
+      },
+      serverPages: {
+        find: (user, plugin) => pluginRegistry.serverPage(user, plugin),
+        respond: (input, user, server) => apps.componentPageResponse(input, user, server),
       },
     });
     const pluginTools = new PluginToolHandlers({

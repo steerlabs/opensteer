@@ -33,6 +33,10 @@ export class PluginPages {
       readonly find: PluginRegistryStore["staticPage"];
       readonly respond: AppService["staticPageResponse"];
     };
+    serverPages?: {
+      readonly find: PluginRegistryStore["serverPage"];
+      readonly respond: AppService["componentPageResponse"];
+    };
   }) {
     this.options = options;
   }
@@ -47,7 +51,9 @@ export class PluginPages {
     await this.options.assertOwner(user);
     if ((await this.options.access(user, plugin)) === "off") throw unavailable();
     const pages = await this.options.staticPages?.find(user, plugin);
-    if (pages) return pages;
+    if (pages) return { pages };
+    const server = await this.options.serverPages?.find(user, plugin);
+    if (server) return { server };
     const entry = await this.options.service.activeEntry(plugin);
     if (!entry?.hasPage) throw unavailable();
     return undefined;
@@ -71,8 +77,9 @@ export class PluginPages {
       ? input.userId
       : (await this.authorizeView(input.appId, input.token ?? "")).user;
     if (!user) throw unavailable();
-    const pages = await this.authorize(user, input.appId);
-    if (pages) return this.options.staticPages!.respond(input, pages);
+    const source = await this.authorize(user, input.appId);
+    if (source?.pages) return this.options.staticPages!.respond(input, source.pages);
+    if (source?.server) return this.options.serverPages!.respond(input, user, source.server);
     appRequestPath(input.path);
     const headers = input.originMode
       ? appOriginRequestHeaders(input.headers)

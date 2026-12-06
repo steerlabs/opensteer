@@ -3,7 +3,7 @@ import { beforeEach } from "vitest";
 import { clearPersonalMachineFixture } from "../runtime/private-machine-host.test-support.js";
 /** Host-owner consent, exact launch binding, Runner execution and teardown on real sockets. */
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -23,6 +23,15 @@ import { AgentConnectionStore, PluginRegistryStore } from "@opensteer/database";
 import { agentCommandDoor, agentCommandRegistry } from "../commands/agent-door.js";
 import { dispatchCommand } from "../commands/dispatch.js";
 import { PluginOwnerApi, type PluginOwnerApiOptions } from "../plugins/plugin-owner-api.js";
+import { connectAgent } from "../runtime/connected-agent.test-support.js";
+import type { PluginCommand } from "@opensteer/protocol";
+import { fileURLToPath } from "node:url";
+import { RunFileRelay } from "../agents/run-file-relay.js";
+import {
+  createInProcessHomeFilesTransport,
+  testNativeFsHelperBinary,
+} from "../threads/home-files.test-support.js";
+import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
 import type { AdministrationService } from "../administration/administration-service.js";
 import {
   connectCallerMachine,
@@ -57,6 +66,201 @@ integration("MCP servers on a computer", () => {
     await closeCurrent?.();
     closeCurrent = undefined;
   }, 60_000);
+
+  it("publishes a single version of sandbox, pages and Runner tools with separately scoped calls", async () => {
+    const { pluginFixtureFiles, pluginFixtureRegistry } = (await import(
+      fileURLToPath(new URL("../../../../scripts/plugin-engine/fixture.ts", import.meta.url))
+    )) as {
+      pluginFixtureFiles(revision: number): { path: string; content: string }[];
+      pluginFixtureRegistry(): Promise<{ origin: string; close(): Promise<void> }>;
+    };
+    const catalog = await pluginFixtureRegistry();
+    const closers: Array<() => Promise<unknown>> = [() => catalog.close()];
+    closeCurrent = async () => {
+      for (const close of closers) await close().catch(() => undefined);
+    };
+    const relay = new RunFileRelay();
+    let transport: HomeFilesTransport;
+    const host = await startPrivateMachineHost(databaseUrl, {
+      remoteAccess: true,
+      pluginEngine: { npmRegistry: catalog.origin, catalogUrl: `${catalog.origin}/catalog` },
+      homeFilesTransport: {
+        relay,
+        requestHomeFile: (...args) => transport.requestHomeFile(...args),
+      },
+    });
+    transport = createInProcessHomeFilesTransport({
+      relay,
+      runnerId: host.agentHome.computerId,
+      agentHomePath: host.agentHome.path,
+      helperBinary: testNativeFsHelperBinary,
+    }).transport;
+    closers.unshift(() => host.close());
+    const work = await mkdtemp(join(tmpdir(), "opensteer-composite-"));
+    closers.push(() => rm(work, { recursive: true, force: true }));
+    const fixture = await pluginFixture(work);
+    const prepared = await prepareIntegrationsModule({ dataDirectory: work, platform: "darwin" });
+    if (!prepared?.localMcp) throw new Error("The test Runner needs its local MCP module");
+    const runner = await connectComputerAppMachine(host, prepared.providers, {
+      desktop: { localMcp: prepared.localMcp },
+    });
+    closers.unshift(() => runner.close());
+    await waitForCondition(async () =>
+      Boolean(host.runtime.computerApps.mcpServerFence(runner.runnerId)),
+    );
+    const { database: db } = host.store;
+    const registry = new PluginRegistryStore(db);
+    const deviceId = await host.store.requireSelfDeviceId(runner.runnerId);
+    const command = (body: PluginCommand) =>
+      testRpcData(host.origin, "commands.dispatch", body, { headers: host.ownerHeaders });
+    const writeSource = async (revision: number, tool = "read") => {
+      for (const file of pluginFixtureFiles(revision)) {
+        const path = join(host.agentHome.path, "composite", file.path);
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, file.content.replace("  read:", `  ${tool}:`));
+      }
+    };
+    await writeSource(1);
+    await writeFile(join(host.agentHome.path, "front.html"), "<title>Composite page</title>");
+    const shape: Extract<PluginCommand, { type: "plugins.publish" }> = {
+      type: "plugins.publish",
+      idempotencyKey: "composite-initial",
+      name: "Composite fixture",
+      parts: {
+        sandbox: { path: "composite" },
+        pages: { path: "front.html" },
+        server: {
+          kind: "launch",
+          targetDeviceId: deviceId,
+          launch: {
+            command: "node",
+            args: [join(fixture.plugin, "server.cjs")],
+            env: fixture.registration.launch.env,
+          },
+        },
+      },
+    };
+    const publisher = await connectAgent(host, { scope: "everything" });
+    closers.unshift(() => publisher.close());
+    const published = await publisher.call("opensteer_command", { command: shape });
+    expect(published.structuredContent).toMatchObject({
+      status: "done",
+      result: { pluginId: expect.any(String), version: 1 },
+    });
+    const first = published.structuredContent!.result as { pluginId: string; version: number };
+    const id = first.pluginId;
+    expect(await registry.staticPage(host.ownerId, id)).toMatchObject({
+      sha256: expect.any(String),
+    });
+    const backend = (await registry.serverBackend(host.ownerId, id))!;
+    expect(backend).toMatchObject({ kind: "local-server", activeVersion: first.version });
+    const serverId = IntegrationServerIdSchema.parse(backend.legacyId);
+    const runnerState = () => host.runtime.localServers.options.store.localMcp.get(serverId);
+    expect(await runnerState()).toMatchObject({ runtimeRequested: false });
+
+    const whole = await connectAgent(host, {
+      scope: "selected",
+      tasks: false,
+      resources: [
+        { kind: "plugin", target: { kind: "installed", pluginId: id }, access: "read-write" },
+      ],
+    });
+    const device = await connectAgent(host, {
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "device", deviceId }],
+    });
+    closers.unshift(
+      () => whole.close(),
+      () => device.close(),
+    );
+    const state = (agent: typeof device, type: "plugins.server.start" | "plugins.server.stop") =>
+      agent.call("opensteer_command", {
+        command: { type, pluginId: id },
+      });
+    expect(JSON.stringify(await state(publisher, "plugins.server.start"))).toContain(
+      '"status":"done"',
+    );
+    const call = (agent: typeof device, tool: string, input: Record<string, unknown>) =>
+      agent.call("plugin_call", {
+        calls: { path: `tools["composite-fixture"].${tool}`, input },
+        operationKey: randomUUID(),
+      });
+    expect(JSON.stringify(await call(whole, "read", { amount: 41 }))).toContain("42");
+    expect(JSON.stringify(await call(whole, "echo", { text: "Runner response" }))).toContain(
+      "echo: Runner response",
+    );
+    expect(JSON.stringify(await call(device, "echo", { text: "Device only" }))).toContain(
+      "echo: Device only",
+    );
+    expect((await call(device, "read", { amount: 41 })).structuredContent).toMatchObject({
+      error: { code: "not_found" },
+    });
+    const inventory = (await whole.call("discover", { query: "Composite fixture" }))
+      .structuredContent;
+    expect(inventory).toMatchObject({ items: [{ id: 'tools["composite-fixture"]' }] });
+    const deviceTools = await device.call("discover", { id: 'tools["composite-fixture"]' });
+    expect(JSON.stringify(deviceTools)).toContain(".echo");
+    expect(JSON.stringify(deviceTools)).not.toContain(".reviewed");
+
+    await writeSource(2, "echo");
+    await expect(
+      command({ ...shape, pluginId: id, idempotencyKey: "composite-tool-collision" }),
+    ).rejects.toThrow(/both declare the tool.*echo/);
+    expect((await registry.backend(host.ownerId, id))?.activeVersion).toBe(first.version);
+    await writeSource(2);
+    const second = (await command({
+      ...shape,
+      pluginId: id,
+      idempotencyKey: "composite-update",
+    })) as typeof first;
+    expect(second).toMatchObject({ pluginId: id, version: first.version + 1 });
+    expect(await runnerState()).toMatchObject({ runtimeRequested: false });
+    expect(JSON.stringify(await call(whole, "read", { amount: 41 }))).toContain("43");
+    await command({
+      type: "plugins.version.activate",
+      idempotencyKey: "composite-rollback",
+      pluginId: id,
+      version: first.version,
+    });
+    expect(await registry.serverBackend(host.ownerId, id)).toMatchObject({ legacyId: serverId });
+    expect(await runnerState()).toMatchObject({ runtimeRequested: false });
+    expect(JSON.stringify(await call(whole, "read", { amount: 41 }))).toContain("42");
+    expect(JSON.stringify(await state(publisher, "plugins.server.start"))).toContain(
+      '"status":"done"',
+    );
+    const active = await db
+      .selectFrom("pluginServerAttempts")
+      .select("id")
+      .where("connectionId", "=", publisher.id)
+      .where("terminalEvidenceAt", "is", null)
+      .executeTakeFirstOrThrow();
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "connection.revoke",
+        connectionId: publisher.id,
+        idempotencyKey: "composite-disconnect",
+      },
+      { headers: host.ownerHeaders },
+    );
+    await waitForCondition(async () =>
+      Boolean(
+        (
+          await db
+            .selectFrom("pluginServerAttempts")
+            .select("terminalEvidenceAt")
+            .where("id", "=", active.id)
+            .executeTakeFirst()
+        )?.terminalEvidenceAt,
+      ),
+    );
+    expect(await runnerState()).toMatchObject({ runtimeRequested: false });
+    await command({ type: "plugins.remove", pluginId: id, idempotencyKey: "remove-composite" });
+    expect(await registry.backend(host.ownerId, id)).toBeUndefined();
+    expect(await runnerState()).toBeNull();
+  }, 180_000);
 
   it("registers a connected MCP launch and its attempt atomically, with no registration when offline", async () => {
     const host = await startPrivateMachineHost(databaseUrl, { remoteAccess: true });

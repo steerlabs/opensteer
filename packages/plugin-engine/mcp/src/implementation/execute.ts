@@ -2231,9 +2231,9 @@ export const resolveCatalogTools = (backend: McpBackend<Error>, paths: readonly 
             ? (entry.tool.blocked ?? entry.target.blocked)
             : undefined;
           return {
-            plugin: entry.target.id,
+            plugin: entry.tool.app,
             name: entry.target.app,
-            version: entry.target.version,
+            version: entry.tool.version,
             readOnly: entry.tool.readOnly === true,
             ...(blocked === undefined ? {} : { blocked }),
           };

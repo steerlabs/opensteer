@@ -265,7 +265,7 @@ const unavailableApp = z.object({
 
 export const SandboxPublicationSchema = z.strictObject({
   sandboxPage: z.boolean(),
-  pageSource: z.enum(["sandbox", "pages"]).nullable(),
+  pageSource: z.enum(["sandbox", "pages", "server"]).nullable(),
   pages: z
     .strictObject({
       sha256: z
@@ -277,6 +277,7 @@ export const SandboxPublicationSchema = z.strictObject({
     })
     .optional(),
   originConnectionId: z.string().optional(),
+  server: z.strictObject({ componentId: id, toolNames: z.array(z.string()) }).optional(),
 });
 export type SandboxPublication = z.infer<typeof SandboxPublicationSchema>;
 
@@ -588,6 +589,7 @@ export const HostProviderSchema = z.strictObject({
   name: id,
   slug: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u),
   version: id,
+  componentOf: id.optional(),
   /** Always listed, whatever keeps an agent from calling them now. */
   tools: z.array(HostToolSchema),
   /** Why none of its tools can be called now, said once for all of them. */

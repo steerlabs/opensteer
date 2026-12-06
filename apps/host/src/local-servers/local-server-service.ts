@@ -662,7 +662,7 @@ export class LocalServerService {
       const current = (
         await store.listCallableTools({
           ownerUserId: UserIdSchema.parse(callable.grant.ownerUserId),
-          threadId: caller.threadId,
+          agentBindingId: caller.agentBindingId,
         })
       ).find(
         (candidate) =>

@@ -1977,6 +1977,8 @@ export interface PluginRegistryVersionTable {
     | null
   >;
   pageSource: "sandbox" | "pages" | "server" | null;
+  serverComponentId: Generated<string | null>;
+  serverComponentToolNames: Generated<string[] | null>;
   packageDigest: string | null;
   packageFormat: string | null;
   packageManifest: JsonColumn<Readonly<Record<string, unknown>> | null>;
@@ -2314,6 +2316,13 @@ export interface DatabaseSchema {
   appVersions: AppVersionTable;
   pluginRegistryPlugins: PluginRegistryPluginTable;
   pluginRegistryVersions: PluginRegistryVersionTable;
+  pluginServerComponents: { pluginId: string; ownerId: UserId };
+  pluginActiveServerLinks: {
+    pluginId: string;
+    version: number;
+    runtimePluginId: string;
+    runtimeVersion: number;
+  };
   pluginRegistryIds: {
     kind: "app" | "engine" | "package" | "local-server";
     legacyId: string;

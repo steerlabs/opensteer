@@ -442,6 +442,7 @@ it("preserves app, engine and runner estates and their backend identities across
     { migrationName: "0152_plugin_server_lifecycle", direction: "Up", status: "Success" },
     { migrationName: "0153_plugin_packaged_pages", direction: "Up", status: "Success" },
     { migrationName: "0154_retire_plugin_placements", direction: "Up", status: "Success" },
+    { migrationName: "0155_plugin_server_components", direction: "Up", status: "Success" },
   ]);
   const registry = new PluginRegistryStore(database);
   const all = database.selectFrom("pluginRegistryPlugins").selectAll().orderBy("id");

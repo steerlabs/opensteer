@@ -146,6 +146,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     "0152_plugin_server_lifecycle",
     "0153_plugin_packaged_pages",
     "0154_retire_plugin_placements",
+    "0155_plugin_server_components",
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

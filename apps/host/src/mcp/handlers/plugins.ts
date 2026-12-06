@@ -138,7 +138,12 @@ export class PluginToolHandlers {
         .filter(({ id }) => caller.kind !== "connection" || access(id) !== "off")
         .map((plugin) => ({ kind: "plugin" as const, id: plugin.id })),
       ...local
-        .filter(({ id }) => access(id) !== "off")
+        .filter(
+          ({ id, componentOf }) =>
+            access(id) !== "off" &&
+            (!componentOf ||
+              !plugins.some((item) => item.id === componentOf && access(item.id) !== "off")),
+        )
         .map((provider) => ({ kind: "local" as const, id: provider.id })),
     ];
     const page = c.input.pluginId
@@ -322,7 +327,10 @@ export class PluginToolHandlers {
       ]);
       return [
         ...installed.map((item) => ({ ...item, version: item.activeVersion })),
-        ...local.map((item) => ({ ...item, slug: localNamespace(item.slug, item.id) })),
+        ...local.map((item) => ({
+          ...item,
+          slug: item.componentOf ? item.slug : localNamespace(item.slug, item.id),
+        })),
       ];
     };
     let continuationWrites = false;
@@ -412,8 +420,14 @@ export class PluginToolHandlers {
         });
       assertCallsLength(calls);
       const matches = (await providers()).filter((item) => localToolPath(item.slug) === namespace);
-      const provider = matches[0];
-      if (matches.length !== 1 || !provider?.version) throw unavailable();
+      const visible = matches.filter(
+        (item) =>
+          !("componentOf" in item) ||
+          !item.componentOf ||
+          !matches.some((candidate) => candidate.id === item.componentOf),
+      );
+      const provider = visible[0];
+      if (visible.length !== 1 || !provider?.version) throw unavailable();
       target = {
         plugin: provider.id,
         name: provider.name,

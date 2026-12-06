@@ -328,7 +328,16 @@ export class AppStore {
           let filtered = select
             .where("apps.ownerId", "=", ownerId)
             .where("apps.deleting", "=", false)
-            .where("apps.latestVersion", ">", 0);
+            .where("apps.latestVersion", ">", 0)
+            .where(({ not, exists, selectFrom }) =>
+              not(
+                exists(
+                  selectFrom("pluginServerComponents as component")
+                    .select("component.pluginId")
+                    .whereRef("component.pluginId", "=", "apps.id"),
+                ),
+              ),
+            );
           if (pattern)
             filtered = filtered.where((eb) =>
               eb.or([
@@ -687,6 +696,7 @@ export class AppStore {
       readonly creationKey: string;
       readonly name: string;
       readonly computerId: RunnerId;
+      readonly componentId?: AppId;
     },
     authorize?: AppAuthorization,
   ): Promise<AppReservation> {
@@ -2155,6 +2165,7 @@ async function createApp(
     readonly name: string;
     readonly creationKey: string;
     readonly computerId: RunnerId;
+    readonly componentId?: AppId;
   },
 ): Promise<AppId> {
   const { count } = await tx
@@ -2167,7 +2178,7 @@ async function createApp(
       code: "resource_exhausted",
       message: `You can store at most ${appListLimit} apps, including pending deletions. Delete an app and confirm its server stopped before publishing another.`,
     });
-  const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+  const appId = input.componentId ?? AppIdSchema.parse(`app_${randomUUID()}`);
   const now = new Date();
   await tx
     .insertInto("apps")

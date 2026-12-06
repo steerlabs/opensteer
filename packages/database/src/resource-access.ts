@@ -146,12 +146,24 @@ export function grantCoverage(
       join plugin_registry_ids mapping on mapping.kind = 'local-server'
         and mapping.plugin_id = named.entry->'target'->>'pluginId'
       where named.entry->>'kind' = 'plugin' and named.entry->'target'->>'kind' = 'installed'
+        and not exists (select 1 from plugin_server_components component where component.plugin_id = mapping.plugin_id)
       union all
-      select plugin.id, named.entry->>'access'
+      select mapping.legacy_id, named.entry->>'access'
+      from jsonb_array_elements(case when ${grant}->>'scope' = 'selected'
+        then ${grant}->'resources' else '[]'::jsonb end) named(entry)
+      join plugin_active_server_links link on link.plugin_id = named.entry->'target'->>'pluginId'
+        and link.runtime_plugin_id <> link.plugin_id
+      join plugin_registry_ids mapping on mapping.kind = 'local-server'
+        and mapping.plugin_id = link.runtime_plugin_id
+      join plugin_registry_plugins plugin on plugin.id = link.plugin_id and plugin.owner_id = ${ownerUserId}
+      where named.entry->>'kind' = 'plugin' and named.entry->'target'->>'kind' = 'installed'
+      union all
+      select link.runtime_plugin_id, named.entry->>'access'
       from jsonb_array_elements(case when ${grant}->>'scope' = 'selected'
         then ${grant}->'resources' else '[]'::jsonb end) named(entry)
       join plugin_registry_plugins plugin on plugin.id = named.entry->'target'->>'pluginId'
         and plugin.owner_id = ${ownerUserId} and not plugin.deleting
+      join plugin_active_server_links link on link.plugin_id = plugin.id
       join plugin_registry_versions version on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
       where named.entry->>'kind' = 'plugin' and named.entry->'target'->>'kind' = 'installed'
         and version.server->'spec'->>'mcpPath' is not null
@@ -184,14 +196,16 @@ export function grantCoverage(
         select jsonb_build_object('kind', 'plugin', 'access', 'read-write', 'target',
           jsonb_build_object('kind', 'local-server', 'serverId', mapping.legacy_id))
         from held join plugin_servers placement on placement.computer_id = held.runner_id
-        join plugin_registry_plugins plugin on plugin.id = placement.plugin_id
+        join plugin_active_server_links link on link.runtime_plugin_id = placement.plugin_id
+        join plugin_registry_plugins plugin on plugin.id = link.plugin_id
           and plugin.owner_id = ${ownerUserId} and not plugin.deleting
-        join plugin_registry_ids mapping on mapping.kind = 'local-server' and mapping.plugin_id = plugin.id
+        join plugin_registry_ids mapping on mapping.kind = 'local-server' and mapping.plugin_id = link.runtime_plugin_id
         union all
         select jsonb_build_object('kind', 'plugin', 'access', 'read-write', 'target',
-          jsonb_build_object('kind', 'local-server', 'serverId', plugin.id))
+          jsonb_build_object('kind', 'local-server', 'serverId', link.runtime_plugin_id))
         from held join plugin_servers placement on placement.computer_id = held.runner_id
-        join plugin_registry_plugins plugin on plugin.id = placement.plugin_id
+        join plugin_active_server_links link on link.runtime_plugin_id = placement.plugin_id
+        join plugin_registry_plugins plugin on plugin.id = link.plugin_id
           and plugin.owner_id = ${ownerUserId} and not plugin.deleting
         join plugin_registry_versions version on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
         where version.server->'spec'->>'mcpPath' is not null
@@ -2378,11 +2392,8 @@ async function commandReach(
     const plugins = command.pluginId
       ? await database
           .selectFrom("pluginRegistryPlugins")
-          .leftJoin("pluginServers as placement", (join) =>
-            join
-              .onRef("placement.pluginId", "=", "pluginRegistryPlugins.id")
-              .onRef("placement.version", "=", "pluginRegistryPlugins.activeVersion"),
-          )
+          .leftJoin("pluginActiveServerLinks as link", "link.pluginId", "pluginRegistryPlugins.id")
+          .leftJoin("pluginServers as placement", "placement.pluginId", "link.runtimePluginId")
           .select([
             "pluginRegistryPlugins.id",
             "pluginRegistryPlugins.originConnectionId",
@@ -2391,8 +2402,17 @@ async function commandReach(
           .where("pluginRegistryPlugins.id", "=", command.pluginId)
           .where("pluginRegistryPlugins.ownerId", "=", owner)
           .where("pluginRegistryPlugins.deleting", "=", false)
+          .where(({ not, exists, selectFrom }) =>
+            not(
+              exists(
+                selectFrom("pluginServerComponents as component")
+                  .select("component.pluginId")
+                  .whereRef("component.pluginId", "=", "pluginRegistryPlugins.id"),
+              ),
+            ),
+          )
           .execute()
-      : !part || part.kind === "start"
+      : command.parts.sandbox || !part || part.kind === "start"
         ? []
         : await database
             .selectFrom("plugins as package")
@@ -2439,25 +2459,26 @@ async function commandReach(
         ? command.appId
         : command.pluginId;
     const placement = await database
-      .selectFrom("pluginServers as placement")
-      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "placement.pluginId")
+      .selectFrom("pluginActiveServerLinks as link")
+      .innerJoin("pluginServers as placement", "placement.pluginId", "link.runtimePluginId")
+      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "link.pluginId")
       .innerJoin("pluginRegistryVersions as version", (join) =>
         join
-          .onRef("version.pluginId", "=", "placement.pluginId")
-          .onRef("version.version", "=", "placement.version"),
+          .onRef("version.pluginId", "=", "link.pluginId")
+          .onRef("version.version", "=", "link.version"),
       )
-      .leftJoin("pluginRegistryIds as mapping", "mapping.pluginId", "plugin.id")
+      .leftJoin("pluginRegistryIds as mapping", "mapping.pluginId", "link.runtimePluginId")
       .select([
         "placement.computerId",
         "plugin.originConnectionId",
         "mapping.legacyId",
         "mapping.kind",
+        "link.runtimePluginId",
         "version.server",
       ])
       .where("plugin.id", "=", pluginId)
       .where("plugin.ownerId", "=", owner)
       .where("plugin.deleting", "=", false)
-      .whereRef("plugin.activeVersion", "=", "placement.version")
       .executeTakeFirst();
     if (!placement) return outOfReach;
     const ownLineage = placement.originConnectionId === (connection?.agentConnectionId ?? null);
@@ -2489,12 +2510,11 @@ async function commandReach(
         (await admitServerPlacement(database, execution, placement.computerId)).answer !==
           "not_found"
       ) &&
+      authorizeTarget(execution, { kind: "plugin", target: { kind: "installed", pluginId } }) !==
+        "read-write" &&
       authorizeTarget(execution, {
         kind: "plugin",
-        target:
-          placement.kind === "local-server" && placement.legacyId
-            ? { kind: "local-server", serverId: placement.legacyId }
-            : { kind: "installed", pluginId },
+        target: { kind: "local-server", serverId: placement.legacyId ?? placement.runtimePluginId },
       }) !== "read-write"
     )
       return outOfReach;

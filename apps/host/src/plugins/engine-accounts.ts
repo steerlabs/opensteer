@@ -14,6 +14,7 @@ import {
   OwnerId,
   StorageError,
   StorageHost,
+  VersionBuildFailed,
   linkedRequirements,
   resolveLinkedAccounts,
   type AccountRequirement,
@@ -647,6 +648,19 @@ export function engineAccounts(options: {
       ),
     connectionCompleting: () => Effect.void,
     appCreated: (app) => (app.owner === owner ? Effect.void : Effect.fail(new StorageError())),
+    validateDeployment: (tools, owner, name) =>
+      Effect.gen(function* () {
+        const publication = yield* PublishSandbox;
+        if (!publication?.server?.toolNames.length) return;
+        const names = new Set(publication.server.toolNames);
+        const overlap = (yield* tools).find((tool) => names.has(tool));
+        if (overlap !== undefined) {
+          const message = `Sandbox and server both declare the tool ${JSON.stringify(overlap)}.`;
+          yield* Effect.fail(
+            new VersionBuildFailed({ owner, name, stage: "declaration", reason: message, message }),
+          );
+        }
+      }),
     // The saved origin, not a later request's input, labels a recovered install. The plugin's
     // author becomes the active version's: an install's is who wrote its source, and an activated
     // version keeps the author it was installed with.
@@ -666,6 +680,15 @@ export function engineAccounts(options: {
           yield* storage(sql`update public.plugin_registry_versions as version set
               pages = ${publication.pages ? JSON.stringify(publication.pages) : null}::jsonb,
               page_source = ${publication.pageSource},
+              server_component_id = ${publication.server?.componentId ?? null},
+              server_component_tool_names = case when ${publication.server?.componentId ?? null}::text is not null
+                then array(select jsonb_array_elements_text(${JSON.stringify(publication.server?.toolNames ?? [])}::jsonb)) end,
+              server = (select source.server from public.plugin_registry_plugins runtime
+                join public.plugin_registry_versions source on
+                  (source.plugin_id, source.version) = (runtime.id, runtime.active_version)
+                join public.plugin_server_components component on component.plugin_id = runtime.id
+                where runtime.id = ${publication.server?.componentId ?? null}
+                  and component.owner_id = runtime.owner_id and not runtime.deleting),
               sandbox = jsonb_set(version.sandbox, '{hasPage}', to_jsonb(${publication.sandboxPage}::boolean))
             from public.plugin_registry_version_ids as mapping
             where (version.plugin_id, version.version) = (mapping.plugin_id, mapping.version)

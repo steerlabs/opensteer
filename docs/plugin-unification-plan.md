@@ -556,6 +556,7 @@ The personal-wire and command-table tests verify the final combined surface.
    `apps/host/src/server/runner-socket-frame.test.ts` for the same frame union. Pin no lazy launch
    from discovery or page open. Fixture old stopped, waiting, active and blocked installs for
    upgrade and reconnect.
+   The folder form of `plugins.install` uses the legacy engine installer until stage 5.
 3. **Plugin connection, page serving and owner calls.** Land the internal principal, ancestry and
    cleanup in `agent-connection-store.ts`, `connection-liveness.ts`, `resource-access.ts`,
    `connection-disconnect.ts`, `store.ts`, MCP caller/session/execution code and the runtime. Cut

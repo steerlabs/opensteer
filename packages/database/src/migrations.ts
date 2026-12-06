@@ -1359,6 +1359,35 @@ export function migrationProvider(options?: {
                 },
               },
               "0154_retire_plugin_placements": { up: applyPluginPlacementRetirement },
+              "0155_plugin_server_components": {
+                up: async (db) => {
+                  await sql`
+                    create table plugin_server_components (
+                      plugin_id text primary key,
+                      owner_id text not null references users(id) on delete cascade
+                    );
+                    create index plugin_server_components_owner on plugin_server_components(owner_id);
+                    alter table plugin_registry_versions add column server_component_id text
+                      references plugin_server_components(plugin_id);
+                    alter table plugin_registry_versions add column server_component_tool_names text[];
+                    create unique index plugin_registry_versions_server_component
+                      on plugin_registry_versions(server_component_id) where server_component_id is not null;
+
+                    create view plugin_active_server_links as
+                      select plugin.id as plugin_id, plugin.active_version as version,
+                        coalesce(version.server_component_id, plugin.id) as runtime_plugin_id,
+                        placement.version as runtime_version
+                      from plugin_registry_plugins plugin
+                      join plugin_registry_versions version
+                        on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
+                      join plugin_servers placement
+                        on placement.plugin_id = coalesce(version.server_component_id, plugin.id)
+                      where not plugin.deleting and version.server is not null
+                        and not exists (select 1 from plugin_server_components c where c.plugin_id = plugin.id)
+                        and (version.server_component_id is not null or placement.version = plugin.active_version);
+                  `.execute(db);
+                },
+              },
             }
           : {}),
       };
