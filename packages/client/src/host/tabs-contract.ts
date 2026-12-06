@@ -1,17 +1,5 @@
+import type { Tab, TabGroup, TabGroupId, TabId, TabLayout, TabTarget } from "@opensteer/core";
 import type {
-  App,
-  AppHostedEnvPatch,
-  AppId,
-  AppVersionSummary,
-  Tab,
-  TabGroup,
-  TabGroupId,
-  TabId,
-  TabLayout,
-  TabTarget,
-} from "@opensteer/core";
-import type {
-  AppHostedLogsResult,
   TabCloseResult,
   TabGroupUpdateInput,
   TabOrganizeInput,
@@ -42,39 +30,6 @@ export interface TabsClient {
   deleteTabGroup(groupId: TabGroupId): Promise<void>;
   /** The Home closes the group's members as they are then, and the group once none is left. */
   closeTabGroup(groupId: TabGroupId): Promise<TabCloseResult & { readonly groupClosed: boolean }>;
-  listApps(query?: string): Promise<App[]>;
-  /** One app, as an app tab reads its origin chat. */
-  getApp(appId: AppId): Promise<App>;
-  renameApp(appId: AppId, name: string): Promise<App>;
-  startApp(appId: AppId): Promise<App>;
-  stopApp(appId: AppId): Promise<App>;
-  deleteApp(appId: AppId): Promise<void>;
-  /**
-   * Anyone with the link may open this page app; answers the new entry's id. Its link is read
-   * with the app (`getApp`, `listApps`), never from a command's answer.
-   */
-  shareApp(appId: AppId, input?: { readonly expiresAt?: string }): Promise<string>;
-  /** Ends one entry of the app's access list, or every one (the app is private again). */
-  unshareApp(appId: AppId, accessId?: string): Promise<number>;
-  /** Lists published versions of an app, newest first. */
-  listAppVersions?(appId: AppId): Promise<AppVersionSummary[]>;
-  /** Grants Read or Read & work Opensteer API access to a static app version. */
-  /** Switches a static app's active version to an earlier static version. */
-  rollbackApp?(appId: AppId, version: number): Promise<App>;
-  /**
-   * Starts publishing an app (static HTML/bundle or server) to Opensteer's cloud. Answers at once
-   * with the deploy record; for server apps `hosted.operation` follows it to completion.
-   */
-  deployHostedApp(
-    appId: AppId,
-    input?: { readonly persistentData?: boolean; readonly env?: AppHostedEnvPatch },
-  ): Promise<App>;
-  /** Cancels an in-flight cloud publish (and removes the cloud record if nothing ever went live). */
-  cancelHostedApp(appId: AppId, input?: { readonly removeIfNeverLive?: boolean }): Promise<App>;
-  /** Removes an app's hosted cloud deployment, volume, and hosted share links. */
-  removeHostedApp(appId: AppId): Promise<App>;
-  /** Reads recent runtime logs for a cloud-hosted server app. */
-  getHostedAppLogs(appId: AppId): Promise<AppHostedLogsResult>;
 }
 export interface TabsReadModel {
   readonly rows: ReadonlyMap<TabId, Tab>;
@@ -87,5 +42,4 @@ export interface TabsReadModel {
 }
 export interface TabsHostSnapshot {
   readonly tabs: TabsReadModel;
-  readonly appsRevision: number;
 }

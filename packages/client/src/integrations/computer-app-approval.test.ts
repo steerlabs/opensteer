@@ -54,38 +54,9 @@ it("names an app from an older Host, which sends no name, by what the request kn
   ).toBe("iphone-location");
 });
 
-it("shows how a server runs and names its computer, never its secrets' declaration", () => {
-  const view = computerAppApprovalView(
-    {
-      request: {
-        ...request,
-        kind: "server",
-        app: null,
-        threadTitle: null,
-        access: "read-write",
-        server: {
-          name: "camera",
-          installationTitle: "Tapo",
-          launch: {
-            type: "stdio",
-            command: "node",
-            args: ["server.js"],
-            cwd: "/plugin",
-            env: { REGION: "eu" },
-            secrets: [{ name: "CAMERA_PASSWORD", title: "Camera password" }],
-          },
-        },
-      } as unknown as ComputerAppApprovalReview["request"],
-      app: null,
-    },
-    "Studio",
-  );
-  expect(view).toMatchObject({ title: "Allow Tapo?", context: "On Studio" });
+it("names the computer beside the task when more than one computer is attached", () => {
   expect(
     computerAppApprovalView({ request, app: resolved }, "Studio").context,
     "the computer stays named beside the task",
   ).toBe("On Studio · For “Plan the week”");
-  expect(view.abilities[0]?.text).toBe("Runs on Studio as you");
-  expect(view.details?.text).toBe("node server.js\nin /plugin\nREGION=eu");
-  expect(view.details?.text).not.toContain("CAMERA_PASSWORD");
 });

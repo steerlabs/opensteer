@@ -187,7 +187,7 @@ class PictureOwner {
       if (!entry) return;
       const tabId = entry.data.tabId;
       const tab = snapshot.tabs.get(tabId);
-      if (!tab || tab.state === "unavailable" || tab.kind === "app") {
+      if (!tab || tab.state === "unavailable" || tab.kind === "plugin") {
         this.#stopStream();
         this.#set({ usable: false, fresh: false });
         return;

@@ -1,11 +1,8 @@
 import {
   BrowserSourceIdSchema,
-  AppIdSchema,
   TabSchema,
   TabGroupColorSchema,
   createId,
-  type App,
-  type AppId,
   type Tab,
   type TabGroup,
   type TabGroupId,
@@ -15,6 +12,7 @@ import {
   type ToolError,
 } from "@opensteer/core";
 import type {
+  PluginSummaryView,
   TabCloseResult,
   TabGroupUpdateInput,
   TabOrganizeInput,
@@ -27,8 +25,8 @@ import type { MockBrowserSource } from "./mock-browser-source.js";
 import { mockBrowserRows } from "./mock-browser-stream.js";
 
 type LayoutItem = TabLayout["items"][number];
-type NativeKind = "window" | "phone" | "app";
-/** A window, phone or app tab the mock Host keeps; pages come from its browser world. */
+type NativeKind = "window" | "phone" | "plugin";
+/** A window, phone or plugin tab the mock Host keeps; pages come from its browser world. */
 export interface MockNativeTab {
   readonly tabId: TabId;
   readonly kind: NativeKind;
@@ -36,7 +34,7 @@ export interface MockNativeTab {
   readonly title: string;
   readonly appName?: string;
   readonly bundleId?: string;
-  readonly appId?: AppId;
+  readonly pluginId?: string;
   readonly openedBy: Tab["openedBy"];
   readonly createdAt: string;
   /** A scripted window the person can no longer reach, as the Host reports one. */
@@ -82,11 +80,11 @@ export class MockTabCatalog {
   });
   #started = false;
   #snapshot: (() => HostSnapshot) | null = null;
-  #apps: (() => readonly App[]) | null = null;
+  #plugins: (() => readonly PluginSummaryView[]) | null = null;
 
-  bind(snapshot: () => HostSnapshot, apps: () => readonly App[]): void {
+  bind(snapshot: () => HostSnapshot, plugins: () => readonly PluginSummaryView[]): void {
     this.#snapshot = snapshot;
-    this.#apps = apps;
+    this.#plugins = plugins;
   }
   layout(): TabLayout {
     return { revision: this.#revision, items: this.#items };
@@ -182,12 +180,12 @@ export class MockTabCatalog {
   native(tabId: TabId): MockNativeTab | undefined {
     return this.#native.get(tabId);
   }
-  /** The existing singleton for a phone or app, or null. */
+  /** The existing singleton for a phone or plugin page, or null. */
   singleton(target: TabTarget): MockNativeTab | null {
     for (const tab of this.#native.values())
       if (
         (target.kind === "phone" && tab.kind === "phone" && tab.computerId === target.computerId) ||
-        (target.kind === "app" && tab.kind === "app" && tab.appId === target.appId)
+        (target.kind === "plugin" && tab.kind === "plugin" && tab.pluginId === target.pluginId)
       )
         return tab;
     return null;
@@ -241,16 +239,16 @@ export class MockTabCatalog {
     this.#place(entry!.tabId, entry!.groupId, entry!.beforeTabId);
     return entry!.tabId;
   }
-  /** Forgets every open and closed tab of a deleted app. */
-  removeApp(appId: AppId): void {
+  /** Forgets every open and closed tab of a removed plugin. */
+  removePlugin(pluginId: string): void {
     for (const tab of this.#native.values())
-      if (tab.appId === appId) {
+      if (tab.pluginId === pluginId) {
         this.#native.delete(tab.tabId);
         this.#remove(new Set([tab.tabId]));
         this.#revision++;
       }
     for (let i = this.#closed.length - 1; i >= 0; i--)
-      if (this.#closed[i]!.native?.appId === appId) this.#closed.splice(i, 1);
+      if (this.#closed[i]!.native?.pluginId === pluginId) this.#closed.splice(i, 1);
   }
 
   /**
@@ -514,14 +512,15 @@ export class MockTabCatalog {
       unavailableReason: reason,
     });
     let state: { state: "open" | "asleep" } | ReturnType<typeof unavailable> = { state: "asleep" };
-    if (native.kind === "app") {
-      const app = this.#apps?.().find((value) => value.appId === native.appId);
+    if (native.kind === "plugin") {
+      const plugin = this.#plugins?.().find((value) => value.id === native.pluginId);
+      const serverState = plugin?.server?.state;
       state =
-        app?.state === "stopped"
+        serverState === "stopped"
           ? unavailable("app-stopped", "App stopped")
-          : app?.state === "failed"
+          : serverState === "failed"
             ? unavailable("app-failed", "App failed to start")
-            : app?.state === "offline"
+            : serverState === "offline"
               ? unavailable("computer-offline", "Computer offline")
               : { state: "open" };
     } else if (!machine || machine.status !== "online")
@@ -572,86 +571,9 @@ export class MockTabCatalog {
       createdAt: native.createdAt,
       updatedAt: native.createdAt,
       ...(native.kind === "window" ? { appName: native.appName, bundleId: native.bundleId } : {}),
-      ...(native.kind === "app" ? { appId: native.appId } : {}),
+      ...(native.kind === "plugin" ? { pluginId: native.pluginId } : {}),
     });
   }
-}
-
-/** The mock's published apps: an HTML page, servers running and stopped, one whose chat is gone. */
-export function seedMockApps(input: {
-  readonly computerId: string;
-  readonly taskId: string | null;
-  readonly now: Date;
-}): App[] {
-  const at = input.now.toISOString();
-  const app = (
-    id: string,
-    value: Omit<App, "appId" | "createdAt" | "updatedAt" | "computerId">,
-  ): App => ({
-    appId: AppIdSchema.parse(`app_${id}`),
-    computerId: input.computerId as App["computerId"],
-    createdAt: at,
-    updatedAt: at,
-    shared: false,
-    access: { available: true, entries: [] },
-    ...value,
-  });
-  const server = (port: number, state: App["state"]): App["server"] => ({
-    desiredState: state === "stopped" ? "stopped" : "running",
-    state,
-    port,
-    generation: 1,
-    lastError: state === "failed" ? "The server exited before it answered." : null,
-  });
-  return [
-    app("10000000-0000-4000-8000-000000000001", {
-      name: "Trip budget",
-      kind: "html",
-      state: "running",
-      taskId: input.taskId as App["taskId"],
-      version: 3,
-      server: null,
-    }),
-    app("10000000-0000-4000-8000-000000000002", {
-      name: "Ferry tracker",
-      kind: "server",
-      state: "running",
-      localUrl: "http://127.0.0.1:51034",
-      folder: "apps/ferry-tracker",
-      start: "node server.js",
-      taskId: input.taskId as App["taskId"],
-      version: 2,
-      server: server(51034, "running"),
-    }),
-    app("10000000-0000-4000-8000-000000000003", {
-      name: "Inventory sync",
-      kind: "server",
-      state: "stopped",
-      localUrl: "http://127.0.0.1:58211",
-      folder: "apps/inventory-sync",
-      start: "npm start",
-      taskId: input.taskId as App["taskId"],
-      version: 1,
-      server: server(58211, "stopped"),
-    }),
-    app("10000000-0000-4000-8000-000000000004", {
-      name: "Reading list",
-      kind: "html",
-      state: "running",
-      taskId: null,
-      version: 1,
-      server: null,
-    }),
-    app("10000000-0000-4000-8000-000000000005", {
-      name: "LinkedIn Room",
-      kind: "html",
-      state: "running",
-      taskId: input.taskId as App["taskId"],
-      version: 2,
-      bundleFileCount: 3,
-      server: null,
-    }),
-  ];
 }
 
 export const mockTabGroupColors = TabGroupColorSchema.options;

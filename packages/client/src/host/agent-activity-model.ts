@@ -18,11 +18,11 @@ import {
 import type { TranscriptDeferredWork } from "@opensteer/protocol/transcript";
 import { isRecord } from "@opensteer/shared/isRecord";
 import type {
-  AppEntry,
   AssignmentEntry,
   DelegationEntry,
   MessageEntry,
   PlaceEntry,
+  PluginEntry,
   ReasoningEntry,
   RequestReceiptEntry,
   RunEntry,
@@ -92,7 +92,7 @@ export type ActivityFeedEntry = Exclude<
   TranscriptEntry,
   {
     kind:
-      | "app"
+      | "plugin"
       | "assignment"
       | "assignment-return"
       | "delivery"
@@ -153,7 +153,7 @@ export interface Turn {
 }
 
 export type TranscriptGroup =
-  | { readonly key: string; readonly kind: "app"; readonly entry: AppEntry }
+  | { readonly key: string; readonly kind: "plugin"; readonly entry: PluginEntry }
   | { readonly key: string; readonly kind: "assignment"; readonly entry: AssignmentEntry }
   | { readonly key: string; readonly kind: "delegation"; readonly entry: DelegationEntry }
   | {
@@ -269,9 +269,9 @@ function computeGroupTranscriptEntries(
   for (const entry of entries) {
     // The composer shows the current AI choice; its retained history is state, not conversation.
     if (entry.kind === "selection") continue;
-    if (entry.kind === "app") {
+    if (entry.kind === "plugin") {
       open = null;
-      slots.push({ kind: "group", group: { kind: "app", entry, key: entry.id } });
+      slots.push({ kind: "group", group: { kind: "plugin", entry, key: entry.id } });
       continue;
     }
     // An answered question is the person's part of the conversation: it stands
@@ -445,7 +445,7 @@ function turnFrom(
   );
   const all = entries.filter(
     (entry): entry is WorkEntry =>
-      entry.kind !== "app" &&
+      entry.kind !== "plugin" &&
       entry.kind !== "run" &&
       entry.kind !== "delegation" &&
       entry.kind !== "assignment",

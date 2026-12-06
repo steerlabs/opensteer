@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { DesktopAppOriginPolicy } from "./navigation-policy.js";
-import { createPublishedAppProtocolHandler } from "./published-app-protocol.js";
-const path = `/v1/apps/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/`;
+import { createPublishedAppProtocolHandler, isPublishedAppUrl } from "./published-app-protocol.js";
+const path = `/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/`;
 const url = `opensteer-app://view${path}`;
 it("adapts the same Host document through the selected transport and enforces the shared sandbox CSP", async () => {
   const streamApp = vi.fn(
@@ -24,9 +24,46 @@ it("adapts the same Host document through the selected transport and enforces th
     url.replace("//view", "//other"),
     "opensteer-app://view/v1/rpc/bootstrap.get",
     url.replace("/dark/", "/wrong/"),
+    url.replace("/v1/plugin-pages/", "/v1/apps/"),
   ])
     expect((await handle(new Request(bad))).status).toBe(404);
   expect(streamApp).not.toHaveBeenCalled();
+});
+
+it("admits canonical /v1/plugin-pages/ paths for any plugin id and rejects legacy /v1/apps/ paths", async () => {
+  const token = "B".repeat(43);
+  const calls: string[] = [];
+  const handle = createPublishedAppProtocolHandler({
+    streamApp: async ({ path: requested }) => {
+      calls.push(requested);
+      return new Response("<!doctype html><h1>Fixture plugin</h1>", {
+        status: 302,
+        headers: {
+          "content-type": "text/html",
+          location: `${requested}home`,
+        },
+      });
+    },
+  });
+  for (const pluginId of ["app_11111111-1111-4111-8111-111111111111", "plg_linear"]) {
+    const pluginPath = `/v1/plugin-pages/${pluginId}/light/${token}/`;
+    const pluginUrl = `opensteer-app://view${pluginPath}`;
+    const legacyUrl = pluginUrl.replace("/v1/plugin-pages/", "/v1/apps/");
+
+    expect(isPublishedAppUrl(pluginUrl)).toBe(true);
+    expect(isPublishedAppUrl(legacyUrl)).toBe(false);
+
+    const response = await handle(new Request(pluginUrl));
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(`opensteer-app://view${pluginPath}home`);
+
+    const legacy = await handle(new Request(legacyUrl));
+    expect(legacy.status).toBe(404);
+  }
+  expect(calls).toEqual([
+    `/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/light/${token}/`,
+    `/v1/plugin-pages/plg_linear/light/${token}/`,
+  ]);
 });
 it("admits CDN presentation resources only inside an app frame and keeps UI and Host network boundaries", () => {
   const policy = new DesktopAppOriginPolicy();

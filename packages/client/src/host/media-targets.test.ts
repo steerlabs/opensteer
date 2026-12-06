@@ -27,7 +27,7 @@ it("names a page by this device's binding of it, and a window tab by the tab", (
     source: { kind: "tab", tabId: "tab_window" },
   });
   expect(
-    mediaTargetForTab({ tabId: BrowserSurfaceIdSchema.parse("tab_app"), kind: "app" }, null),
+    mediaTargetForTab({ tabId: BrowserSurfaceIdSchema.parse("tab_plugin"), kind: "plugin" }, null),
   ).toBeNull();
 });
 

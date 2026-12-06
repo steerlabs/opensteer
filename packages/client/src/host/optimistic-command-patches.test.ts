@@ -261,7 +261,7 @@ function withQueue(
 function baseSnapshot(): TranscriptFixtureSnapshot {
   return {
     tabs: tabStoreFixture([]),
-    appsRevision: 0,
+    pluginsRevision: 0,
     loadedResources: [],
     doneTasks: {},
     quietTaskDays: null,

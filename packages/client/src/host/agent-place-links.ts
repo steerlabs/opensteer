@@ -30,9 +30,9 @@ function placeTitle(tab: Tab): string {
       return tab.appName?.trim() || "the app";
     case "phone":
       return tab.computer.name.trim() || "the phone";
-    case "app":
     case "plugin":
-      return "the app";
+    default:
+      return "the plugin";
   }
 }
 
