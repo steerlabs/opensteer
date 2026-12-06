@@ -1357,19 +1357,29 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
           (error: { code?: string }) => error.code,
         );
       await register.reached;
+      // The worst order: the delete removes the cloud record, then register() lands and makes a
+      // new one, and only then does the delete clear what it owed. The record register() made is
+      // still owed a removal.
+      const complete = h.apps.completePendingHostedCleanup.bind(h.apps);
+      let landed = false;
+      const clearing = vi
+        .spyOn(h.apps, "completePendingHostedCleanup")
+        .mockImplementation(async (appId, mark) => {
+          if (appId === racing && !landed) {
+            landed = true;
+            register.release();
+            h.setHook(undefined);
+            expect(await pending).toBe("not_found");
+            expect(await h.cloud(racing)).not.toBeNull();
+          }
+          return complete(appId, mark);
+        });
       // The delete hides the plugin at once and owes the cloud a removal; its final removal waits
       // for the publish, which holds the plugin while register() is out.
-      const deleting = h.service.delete(person, racing);
-      await vi.waitFor(async () =>
-        expect(
-          await h.database.selectFrom("pluginHostedCleanupQueue").select("pluginId").execute(),
-        ).toEqual([{ pluginId: racing }]),
-      );
-      register.release();
-      h.setHook(undefined);
-      expect(await pending).toBe("not_found");
-      await deleting;
-      await h.service.drainPendingHostedCleanups();
+      await expect(h.service.delete(person, racing)).resolves.toBeUndefined();
+      expect(clearing).toHaveBeenCalledWith(racing, expect.any(Date));
+      clearing.mockRestore();
+      // The removal it still owed was kept, and the delete's last drain removed that record.
       expect(await h.cloud(racing)).toBeNull();
       expect(await h.database.selectFrom("pluginHostedCleanupQueue").selectAll().execute()).toEqual(
         [],

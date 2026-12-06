@@ -2589,8 +2589,9 @@ export class AppService {
     const attempt = await openHostedAttempt(this.#options.apps.database, id);
     if ((record.hosted || attempt) && this.#options.hostedApps)
       try {
+        const mark = await this.#options.apps.pendingHostedCleanup(id);
         await this.#endHosted(null, id, attempt);
-        await this.#options.apps.completePendingHostedCleanup(id);
+        await this.#options.apps.completePendingHostedCleanup(id, mark);
       } catch {
         this.#scheduleHostedCleanupRetry();
         this.#options.changed(ownerId, [id], appMetadataChange);
@@ -2629,9 +2630,10 @@ export class AppService {
     const pending = await this.#options.apps.listPendingHostedCleanups();
     for (const appId of pending) {
       try {
+        const mark = await this.#options.apps.pendingHostedCleanup(appId);
         const attempt = await openHostedAttempt(this.#options.apps.database, appId);
         await this.#endHosted(null, appId, attempt);
-        await this.#options.apps.completePendingHostedCleanup(appId);
+        await this.#options.apps.completePendingHostedCleanup(appId, mark);
       } catch {
         // Leave queued for the next sweep/reconnect/delete retry.
       }

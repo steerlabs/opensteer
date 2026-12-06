@@ -627,12 +627,19 @@ export class AppStore {
     });
   }
 
-  /** Owes the cloud a removal of this app's record, which outlives the app itself. */
+  /**
+   * Owes the cloud a removal of this app's record, which outlives the app itself. An entry already
+   * queued moves forward, so a removal that began before this call never clears it.
+   */
   async queueHostedCleanup(appId: AppId): Promise<void> {
     await this.database
       .insertInto("pluginHostedCleanupQueue")
       .values({ pluginId: appId, createdAt: new Date(), deploymentId: null })
-      .onConflict((oc) => oc.column("pluginId").doNothing())
+      .onConflict((oc) =>
+        oc.column("pluginId").doUpdateSet({
+          createdAt: sql<Date>`greatest(excluded.created_at, plugin_hosted_cleanup_queue.created_at + interval '1 millisecond')`,
+        }),
+      )
       .execute();
   }
 
@@ -889,11 +896,28 @@ export class AppStore {
     return rows.map((row) => row.pluginId as AppId);
   }
 
-  /** Clears a pending cloud removal once Control Plane confirms the hosted app is gone. */
-  async completePendingHostedCleanup(appId: AppId): Promise<void> {
+  /** The pending cloud removal's mark, read before a removal begins; null when none is owed. */
+  async pendingHostedCleanup(appId: AppId): Promise<Date | null> {
+    const row = await this.database
+      .selectFrom("pluginHostedCleanupQueue")
+      .select("createdAt")
+      .where("pluginId", "=", appId)
+      .executeTakeFirst();
+    return row?.createdAt ?? null;
+  }
+
+  /**
+   * Clears a pending cloud removal once Control Plane confirms the hosted app is gone: only the
+   * entry this removal began with (`mark`). One queued again meanwhile, by a `register()` that
+   * landed after the removal, stays owed.
+   */
+  async completePendingHostedCleanup(appId: AppId, mark: Date | null): Promise<void> {
+    if (!mark) return;
     await this.database
       .deleteFrom("pluginHostedCleanupQueue")
       .where("pluginId", "=", appId)
+      // The mark came back through a JS Date: compare at its precision.
+      .where(sql<Date>`date_trunc('milliseconds', created_at)`, "=", mark)
       .execute();
   }
 

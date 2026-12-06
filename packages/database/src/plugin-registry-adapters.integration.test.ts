@@ -405,8 +405,21 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
       .orderBy("pluginId")
       .execute(),
   ).toEqual([appId, server.appId].sort().map((pluginId) => ({ pluginId })));
-  await store.completePendingHostedCleanup(appId);
-  await store.completePendingHostedCleanup(server.appId);
+  const marks = {
+    app: await store.pendingHostedCleanup(appId),
+    server: await store.pendingHostedCleanup(server.appId),
+  };
+  // Queued again after its removal began: the removal leaves it owed.
+  await store.queueHostedCleanup(server.appId);
+  await store.completePendingHostedCleanup(appId, marks.app);
+  await store.completePendingHostedCleanup(server.appId, marks.server);
+  expect(
+    await database.selectFrom("pluginHostedCleanupQueue").select("pluginId").execute(),
+  ).toEqual([{ pluginId: server.appId }]);
+  await store.completePendingHostedCleanup(
+    server.appId,
+    await store.pendingHostedCleanup(server.appId),
+  );
   expect(await database.selectFrom("pluginHostedCleanupQueue").selectAll().execute()).toEqual([]);
 });
 
