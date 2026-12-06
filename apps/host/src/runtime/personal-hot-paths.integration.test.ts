@@ -15,6 +15,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { createHttpHostApiClient } from "@opensteer/client/host-api";
 import { AgentSessionService } from "../agent-sessions/agent-session-service.js";
+import { AppService } from "../apps/app-service.js";
 import {
   CommandService,
   ExecutionCoordinator,
@@ -271,10 +272,9 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * statements its own async work issues (the Runner's and the Run's background work runs in
  * contexts of its own and is never counted), and every path's statement texts, sorted, must
  * equal those recorded with this same test on the overhaul head before the pool (4910b97d7),
- * less the statements the team server's removal took off Home startup, less the embedder
- * statements' replay sweep (gone with verification through a platform), and plus the one read
- * that refuses a team server's database before migrating it: a statement added,
- * removed or changed on any of these paths fails it. Two paths pin your own agents' tool calls
+ * adjusted for the removal of the team server and embedder replay sweep, the guard against
+ * migrating team databases, and plugin server recovery and canonical grant reads. A statement
+ * added, removed or changed on any of these paths fails it. Two paths pin your own agents' tool calls
  * as rule 7 asks (B9): "Run MCP task read", a native Run's, and "automation program task read",
  * a Trigger program's, each one MCP call over its own open session. To record the fixture again,
  * run with OPENSTEER_POOL_PARITY_REPORT set to a file path on the base.
@@ -289,22 +289,38 @@ it.skipIf(Boolean(reportPath))(
     const traces = own;
     const trace = traceQueries((statement) => own.getStore()?.push(statement));
     const recorded: Record<string, string[]> = {};
-    // A path's first shell read refreshes the owner's name in the background, and that
-    // transaction's last statement raced the end of the path. Each refresh runs in a trace of its
-    // own; the path waits for it after its own statements are taken, and counts it whole.
-    const refreshes = new Map<string[], { sql: string[]; done: Promise<unknown> }[]>();
+    // Owner name refresh and app recovery run in the background. Count each transaction
+    // whole, including when its last statement finishes after the foreground path returns.
+    const backgroundQueries = new Map<string[], { sql: string[]; done: Promise<unknown> }[]>();
+    const traceBackground = <T>(run: () => Promise<T>): Promise<T> => {
+      const path = own.getStore();
+      if (!path) return run();
+      const sql: string[] = [];
+      const done = own.run(sql, run);
+      backgroundQueries.set(path, [...(backgroundQueries.get(path) ?? []), { sql, done }]);
+      return done;
+    };
     const refresh = OwnerProfileService.prototype.refresh;
     const refreshing = vi
       .spyOn(OwnerProfileService.prototype, "refresh")
       .mockImplementation(function (this: OwnerProfileService) {
-        const path = own.getStore();
-        if (!path) return Reflect.apply(refresh, this, []) as Promise<void>;
-        const sql: string[] = [];
-        const done = own.run(sql, () => Reflect.apply(refresh, this, []) as Promise<void>);
-        refreshes.set(path, [...(refreshes.get(path) ?? []), { sql, done }]);
-        return done;
+        return traceBackground(() => refresh.call(this));
       });
     close.unshift(() => refreshing.mockRestore());
+    const onRunnerConnected = AppService.prototype.onRunnerConnected;
+    const connecting = vi
+      .spyOn(AppService.prototype, "onRunnerConnected")
+      .mockImplementation(function (this: AppService, computerId) {
+        return traceBackground(() => onRunnerConnected.call(this, computerId));
+      });
+    close.unshift(() => connecting.mockRestore());
+    const onRunnerDisconnected = AppService.prototype.onRunnerDisconnected;
+    const disconnecting = vi
+      .spyOn(AppService.prototype, "onRunnerDisconnected")
+      .mockImplementation(function (this: AppService, computerId, connectionId) {
+        return traceBackground(() => onRunnerDisconnected.call(this, computerId, connectionId));
+      });
+    close.unshift(() => disconnecting.mockRestore());
     // MemoryPassService's provisioning drain (`reconcileMissing`, run by its DeadlineDrain) is
     // work the start leaves running: it is counted on no path, and its cost is pinned on a path
     // of its own, "memory provisioning pass", one pass the test makes by itself. The fixture once held the first
@@ -360,7 +376,7 @@ it.skipIf(Boolean(reportPath))(
         // here and now. A statement timeout is the time left to a deadline, so only its
         // presence is compared.
         const counted = [...sql];
-        for (const started of refreshes.get(sql) ?? []) {
+        for (const started of backgroundQueries.get(sql) ?? []) {
           await started.done.catch(() => undefined);
           counted.push(...started.sql);
         }
