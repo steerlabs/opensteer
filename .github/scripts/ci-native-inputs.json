@@ -585,6 +585,7 @@
     "apps/runner/src/runtime/memory-kills.ts",
     "apps/runner/src/runtime/node-executable.ts",
     "apps/runner/src/runtime/readiness-file.ts",
+    "apps/runner/src/runtime/run-journal.ts",
     "apps/runner/src/runtime/runtime.ts",
     "apps/runner/src/runtime/warm-engine-pool.ts",
     "apps/runner/src/settings/agent-home-settings.ts",

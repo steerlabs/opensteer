@@ -950,7 +950,7 @@ export interface RunTable {
   bindingGeneration: Generated<number | null>;
   /** `background` once its engine finished a turn with background work still running. */
   phase: Generated<"turn" | "background">;
-  /** When that background work is stopped; set the first time the Run goes to the background. */
+  /** Background inactivity deadline (`runBackgroundMaxMs` since last durable progress while in `background`); null during foreground turns. */
   backgroundDeadlineAt: Generated<Date | null>;
   /** The reply its channel was sent when a turn ended in the background. */
   turnReplyMessageId: Generated<MessageId | null>;

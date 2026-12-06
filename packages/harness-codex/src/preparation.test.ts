@@ -17,7 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { HarnessProviderState } from "@opensteer/harness";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { CodexHarnessDriver } from "./codex-driver.js";
-import { CodexHarnessConfigSchema, TESTED_CODEX_CLI_VERSION } from "./config.js";
+import { TESTED_CODEX_CLI_VERSION } from "./config.js";
 import { packagedCodexExecutable } from "./executable.js";
 import { CodexStdioClient } from "./process.js";
 import { requireObject, requireString } from "./protocol.js";
@@ -308,7 +308,6 @@ async function resumeThread(
   threadId: string,
 ): Promise<string> {
   const home = profileHome(state);
-  const config = CodexHarnessConfigSchema.parse({});
   const client = await CodexStdioClient.start({
     appServerArgs: [
       "--strict-config",
@@ -317,7 +316,7 @@ async function resumeThread(
       "-c",
       'cli_auth_credentials_store="file"',
     ],
-    config,
+
     cwd,
     environment: {
       ...isolatedEnvironment(osHome),

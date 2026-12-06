@@ -329,7 +329,9 @@ export class MuseHost {
     });
     const process = spawnSupervised({
       ...launch,
-      maxOutputBytes: options.maxOutputBytes ?? Number.MAX_SAFE_INTEGER,
+      ...(options.maxOutputBytes === undefined
+        ? { output: "raw" }
+        : { maxOutputBytes: options.maxOutputBytes }),
       ...(options.signal ? { signal: options.signal } : {}),
     });
     process.child.stdin.on("error", () => undefined);

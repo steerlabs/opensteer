@@ -37,6 +37,7 @@ import { bridgeConnectionsMigrationName } from "./bridge-connections-migration.j
 import { chatRoutesEndMigrationName } from "./chat-routes-end-migration.js";
 import { appUnifiedHostedPublishingMigrationName } from "./app-unified-hosted-migration.js";
 import { tabPreviewsMigrationName } from "./tab-previews-migration.js";
+import { retiredHarnessConfigMigrationName } from "./retired-harness-config-migration.js";
 import { preparePersonalConversion } from "./personal-state.test-support.js";
 import { finishPersonalStateUpgrade } from "./personal-state-upgrade.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -170,6 +171,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         "0146_sidebar_is_parentless_task_contract",
         appUnifiedHostedPublishingMigrationName,
         tabPreviewsMigrationName,
+        retiredHarnessConfigMigrationName,
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition

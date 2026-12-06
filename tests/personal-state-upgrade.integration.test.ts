@@ -308,6 +308,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0146_sidebar_is_parentless_task_contract",
       appUnifiedHostedPublishingMigrationName,
       "0148_tab_previews",
+      "0149_strip_retired_harness_config_keys",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

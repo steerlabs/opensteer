@@ -239,6 +239,45 @@ describe("AgentsWorkSession", () => {
 });
 
 describe("CausallyOrderedRunnerSink", () => {
+  it("keeps the journal pump waiting through the command receipt and socket write", async () => {
+    const ids = {
+      environmentId: createId("environment"),
+      runId: createId("run"),
+      threadId: createId("thread"),
+    };
+    const decision = Promise.withResolvers<{ status: "accepted" }>();
+    const writing = Promise.withResolvers<void>();
+    const written = Promise.withResolvers<void>();
+    const sink = new CausallyOrderedRunnerSink({
+      send: async (message) => {
+        if (message.type === "runner.event") {
+          writing.resolve();
+          await written.promise;
+        }
+      },
+    });
+    const command = sink.applyCommand(controlCommand("run.steer", ids), () => decision.promise);
+    let delivered = false;
+    const delivery = sink.send(terminalEvent(ids), { waitForDelivery: true }).then(() => {
+      delivered = true;
+    });
+    try {
+      await Promise.resolve();
+      expect(delivered).toBe(false);
+      decision.resolve({ status: "accepted" });
+      await writing.promise;
+      expect(delivered).toBe(false);
+      written.resolve();
+      await Promise.all([command, delivery]);
+      expect(delivered).toBe(true);
+    } finally {
+      decision.resolve({ status: "accepted" });
+      written.resolve();
+      await Promise.allSettled([command, delivery]);
+      sink.close();
+    }
+  });
+
   it("holds events until both a pending steer and its interrupt have receipts", async () => {
     const ids = {
       environmentId: createId("environment"),

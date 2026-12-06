@@ -14,6 +14,11 @@
 - **Disconnected can include an uncertain end.** "Check its last action" marks it.
 - **Opensteer can stop what happens next, not undo what was done.** That includes everything the
   person's own agents did for a connected agent with `tasks`, and anything an agent copied out.
+- **What ends a Run.** Opensteer does not cap a Run by turn count, wall-clock duration, or event
+  volume. Aside from the engine finishing or failing on its own, or a local Runner I/O failure,
+  Opensteer ends a Run only on person intent (Stop or Interrupt), lost authority (lease or grant),
+  proven engine death, or silence (background inactivity or a provider retry that goes silent past
+  its backoff window).
 - **What a confirmed Stop proves.** A confirmed Stop proves that the engine and every process of
   it that this device can attribute to the task have ended (on Linux, the process supervisor also
   acts as a child subreaper; on Windows, it uses a Job Object; on macOS, detached `setsid`

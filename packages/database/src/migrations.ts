@@ -49,6 +49,11 @@ import {
 export { appUnifiedHostedPublishingMigrationName } from "./app-unified-hosted-migration.js";
 import { TAB_PREVIEWS_SQL, tabPreviewsMigrationName } from "./tab-previews-migration.js";
 export { tabPreviewsMigrationName } from "./tab-previews-migration.js";
+import {
+  RETIRED_HARNESS_CONFIG_SQL,
+  retiredHarnessConfigMigrationName,
+} from "./retired-harness-config-migration.js";
+export { retiredHarnessConfigMigrationName } from "./retired-harness-config-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1330,6 +1335,11 @@ export function migrationProvider(options?: {
               [tabPreviewsMigrationName]: {
                 async up(database) {
                   await sql.raw(TAB_PREVIEWS_SQL).execute(database);
+                },
+              },
+              [retiredHarnessConfigMigrationName]: {
+                async up(database) {
+                  await sql.raw(RETIRED_HARNESS_CONFIG_SQL).execute(database);
                 },
               },
             }

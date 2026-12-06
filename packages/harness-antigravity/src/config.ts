@@ -1,12 +1,15 @@
-import type { HarnessSourceDescriptor } from "@opensteer/harness";
+import { withoutRetiredConfigKeys, type HarnessSourceDescriptor } from "@opensteer/harness";
 import { z } from "zod";
 
 const cloudField = z.string().trim().max(256).default("");
 
-export const AntigravityHarnessConfigSchema = z.strictObject({
-  gcpLocation: cloudField,
-  gcpProject: cloudField,
-});
+export const AntigravityHarnessConfigSchema = z.preprocess(
+  withoutRetiredConfigKeys(["maxEventBytes", "maxEventItems"]),
+  z.strictObject({
+    gcpLocation: cloudField,
+    gcpProject: cloudField,
+  }),
+);
 
 export type AntigravityHarnessConfig = z.infer<typeof AntigravityHarnessConfigSchema>;
 

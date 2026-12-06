@@ -108,6 +108,7 @@ export async function recoverLostRunTransaction(
   };
   if (run.voiceSessionId || run.maintenance) return fail("failed");
   if (await runWasStopped(transaction, run.id)) return fail("interrupted");
+  // Do not recover a background Run that was already silent past its inactivity deadline.
   if (
     run.phase === "background" &&
     run.backgroundDeadlineAt &&

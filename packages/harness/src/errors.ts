@@ -1,5 +1,13 @@
 import { OpensteerError } from "@opensteer/core";
 
+export interface ClassifiedProviderFailure {
+  readonly code: string;
+  readonly category: "usage_limit" | "provider_error" | "transport_error" | "auth_error";
+  readonly retryable: boolean;
+  readonly resetAt?: string;
+  readonly preserveSession: boolean;
+}
+
 /**
  * A steering transport failed after the adapter handed the message to the
  * provider connection, so the provider may already have accepted it. Callers
