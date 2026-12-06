@@ -53,17 +53,22 @@ import type { AppService } from "./app-service.js";
 
 const cookieLifetime = 30 * 24 * 60 * 60 * 1_000;
 const loopbackParents = ["localhost", "127.0.0.1"];
-const identitySchema = z.strictObject({
-  appId: AppIdSchema,
-  kind: z.enum(["app", "plugin"]),
-  origin: z.string(),
-  userId: UserIdSchema,
-  sessionId: AuthSessionIdSchema,
-  theme: z.enum(["light", "dark"]),
-  version: z.number().int().positive().optional(),
-  generation: z.number().int().positive().optional(),
-  expiry: z.number().int(),
-});
+const identitySchema = z
+  .strictObject({
+    appId: AppIdSchema,
+    kind: z.enum(["app", "plugin"]),
+    origin: z.string(),
+    userId: UserIdSchema,
+    sessionId: AuthSessionIdSchema,
+    theme: z.enum(["light", "dark"]),
+    version: z.number().int().positive().optional(),
+    generation: z.number().int().positive().optional(),
+    expiry: z.number().int(),
+  })
+  .refine(
+    ({ kind, version, generation }) =>
+      generation !== undefined || (kind === "app" && version === undefined),
+  );
 type AppIdentity = z.infer<typeof identitySchema>;
 const bridgeTokenSchema = z.strictObject({
   appId: AppIdSchema,
@@ -72,7 +77,7 @@ const bridgeTokenSchema = z.strictObject({
   origin: z.string(),
   theme: z.enum(["light", "dark"]),
   version: z.number().int().min(1),
-  generation: z.number().int().positive().optional(),
+  generation: z.number().int().positive(),
   expiry: z.number().int(),
 });
 type AppBridgeToken = z.infer<typeof bridgeTokenSchema>;
@@ -808,7 +813,7 @@ export class AppGateway {
         if (input.controller.signal.aborted) return;
         const result = await bridge.rpc(ownerId, appId, body, {
           calledVersion: token.version,
-          ...(token.generation === undefined ? {} : { generation: token.generation }),
+          generation: token.generation,
           signal: input.controller.signal,
         });
         if (input.controller.signal.aborted) return;
@@ -848,7 +853,7 @@ export class AppGateway {
         appId,
         sessionId: input.identity.sessionId,
         calledVersion: eventToken.version,
-        ...(eventToken.generation === undefined ? {} : { generation: eventToken.generation }),
+        generation: eventToken.generation,
         signal: input.controller.signal,
         write: (chunk) => {
           if (input.reply.writableEnded || input.controller.signal.aborted) return;
