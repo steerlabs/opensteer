@@ -316,6 +316,13 @@ export interface PhoneBrowserNativePort {
       clip?: { x: number; y: number; width: number; height: number };
     },
   ): Promise<string>;
+  capturePreview?(
+    input: Epoch & {
+      surfaceId: string;
+      maxWidth: number;
+      quality: number;
+    },
+  ): Promise<{ base64: string; width: number; height: number } | null>;
   /** Checks native attachment authority; releasing the last permit disables debugging. */
   authorizeCdp(
     input: Epoch & {

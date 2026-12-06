@@ -822,6 +822,10 @@ export class TabService implements TabServicePort {
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
       iconRef: row.iconRef,
+      preview:
+        row.previewRef !== null && row.previewWidth !== null && row.previewHeight !== null
+          ? { ref: row.previewRef, width: row.previewWidth, height: row.previewHeight }
+          : null,
       ...(row.kind === "page"
         ? {
             url: row.url!,

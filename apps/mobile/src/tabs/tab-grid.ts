@@ -1,25 +1,31 @@
-import type { TabGroup, TabId } from "@opensteer/core";
+import type { TabStripEntry } from "@opensteer/client/host";
+import type { TabGroup, TabGroupId, TabId } from "@opensteer/core";
 import { space } from "../theme.js";
 
-/** One thing the grid lays out in the Host's order: a group's head, or a tab with its group. */
-export type GridEntry =
-  | { readonly kind: "group"; readonly group: TabGroup }
-  | { readonly kind: "tab"; readonly tabId: TabId; readonly group: TabGroup | null };
-
-/** One line of cards, or a group's head across the whole width. */
-export type GridRow =
-  | { readonly kind: "group"; readonly group: TabGroup }
+/**
+ * One card of the grid, in the Host's order: a tab, or a whole group as one card that opens
+ * onto its own tabs.
+ */
+export type GridCell =
+  | { readonly kind: "tab"; readonly key: string; readonly tabId: TabId }
   | {
-      readonly kind: "cards";
+      readonly kind: "group";
       readonly key: string;
-      readonly group: TabGroup | null;
+      readonly group: TabGroup;
+      /** The group's tabs the list shows, in order. */
       readonly tabIds: readonly TabId[];
     };
+
+/** One line of up to `columns` cards. */
+export interface GridRow {
+  readonly key: string;
+  readonly cells: readonly GridCell[];
+}
 
 /** The space between two cards, across and down. */
 export const cardGap = space[12];
 /** The gutter the screen or sheet holding the grid keeps on each side of it. */
-const gridEdge = space[16];
+export const gridEdge = space[16];
 /** The narrowest a card is drawn before the grid takes one fewer across. */
 const cardLeast = 156;
 
@@ -32,32 +38,63 @@ export function gridColumns(width: number): number {
 }
 
 /**
- * The entries as rows of up to `columns` cards, in order. A row never mixes a group's tabs with
- * its neighbours', so a group's head is followed by its own tabs alone; a row is named by its
- * first tab, which keeps a row its place while the tabs after it change.
+ * The strip as cards. Opened onto a group, its tabs alone. Otherwise each group is one card
+ * among the tabs, in its place, unless the list is narrowed (`matches`): then the tabs it keeps
+ * are shown each as its own card, wherever they are grouped, so a search finds the tab itself.
+ * A group the Host has emptied is left out, as there is nothing to open in it.
  */
-export function cardRows(entries: readonly GridEntry[], columns: number): readonly GridRow[] {
-  const rows: GridRow[] = [];
-  let open: { group: TabGroup | null; tabIds: TabId[] } | null = null;
-  const close = () => {
-    if (open !== null)
-      rows.push({ group: open.group, key: open.tabIds[0]!, kind: "cards", tabIds: open.tabIds });
-    open = null;
-  };
-  for (const entry of entries) {
-    if (entry.kind === "group") {
-      close();
-      rows.push(entry);
+export function gridCells(
+  strip: readonly TabStripEntry[],
+  matches: ReadonlySet<string> | null,
+  openGroupId: TabGroupId | null,
+): readonly GridCell[] {
+  const keep = (tabId: TabId) => matches === null || matches.has(tabId);
+  const cells: GridCell[] = [];
+  for (const entry of strip) {
+    if (entry.kind === "tab") {
+      if (openGroupId === null && keep(entry.tabId))
+        cells.push({ key: entry.tabId, kind: "tab", tabId: entry.tabId });
       continue;
     }
-    if (
-      open !== null &&
-      (open.group?.groupId !== entry.group?.groupId || open.tabIds.length === columns)
-    )
-      close();
-    open ??= { group: entry.group, tabIds: [] };
-    open.tabIds.push(entry.tabId);
+    const kept = entry.tabIds.filter(keep);
+    if (openGroupId !== null) {
+      if (entry.group.groupId === openGroupId)
+        for (const tabId of kept) cells.push({ key: tabId, kind: "tab", tabId });
+      continue;
+    }
+    if (matches !== null) {
+      for (const tabId of kept) cells.push({ key: tabId, kind: "tab", tabId });
+      continue;
+    }
+    if (entry.tabIds.length > 0)
+      cells.push({
+        group: entry.group,
+        key: `group:${entry.group.groupId}`,
+        kind: "group",
+        tabIds: entry.tabIds,
+      });
   }
-  close();
+  return cells;
+}
+
+/**
+ * The cards as rows of up to `columns`, in order. A row is named by its first card, which keeps
+ * a row its place while the cards after it change.
+ */
+export function cardRows(cells: readonly GridCell[], columns: number): readonly GridRow[] {
+  const rows: GridRow[] = [];
+  for (let start = 0; start < cells.length; start += columns) {
+    const slice = cells.slice(start, start + columns);
+    rows.push({ cells: slice, key: slice[0]!.key });
+  }
   return rows;
+}
+
+/** The row a tab is drawn in, as itself or inside its group's card; -1 when it is in none. */
+export function rowOfTab(rows: readonly GridRow[], tabId: TabId): number {
+  return rows.findIndex((row) =>
+    row.cells.some((cell) =>
+      cell.kind === "tab" ? cell.tabId === tabId : cell.tabIds.includes(tabId),
+    ),
+  );
 }

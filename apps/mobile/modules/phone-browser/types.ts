@@ -229,6 +229,14 @@ export interface PhoneBrowserNativePort extends Pick<
       clip?: { x: number; y: number; width: number; height: number };
     },
   ): Promise<string>;
+  /** Lightweight local tab thumbnail snapshot (JPEG base64) for Tabs grid write-through. */
+  capturePreview?(
+    input: Epoch & {
+      surfaceId: string;
+      maxWidth: number;
+      quality: number;
+    },
+  ): Promise<{ base64: string; width: number; height: number } | null>;
   stageChunk(
     input: Epoch & {
       sessionId: string;

@@ -24,6 +24,8 @@ import { readThreadHistory } from "@opensteer/database";
 import type { AuthenticatedHostSession } from "./identity/auth.js";
 import { isLoopbackHostname, isPhoneDisplayDefinitionId } from "@opensteer/core";
 import type { TabService } from "./tabs/tab-service.js";
+import type { TabPreviewService } from "./tabs/tab-preview-service.js";
+import { registerTabPreviewRoutes } from "./tabs/tab-preview-routes.js";
 import type { AgentToolActivityStore } from "@opensteer/database";
 import { registerAgentToolRoute } from "./mcp/agent-tool-route.js";
 import {
@@ -485,6 +487,7 @@ export interface HostServerDependencies {
   readonly machineFullDiskAccess: MachineFullDiskAccessService;
   readonly browser: BrowserService;
   readonly tabs: TabService;
+  readonly tabPreviews?: TabPreviewService;
   readonly toolActivity: AgentToolActivityStore;
   readonly secretDigestKey: Buffer;
   readonly browserSources: BrowserSourceService;
@@ -664,6 +667,12 @@ export async function createHostServer(
   appGateway.installHttp(app);
   dependencies.plugins?.gateway(appGateway);
   dependencies.assets?.register(app);
+  if (dependencies.tabPreviews) {
+    registerTabPreviewRoutes(app, {
+      authenticator: dependencies.authenticator,
+      tabPreviews: dependencies.tabPreviews,
+    });
+  }
   installPersonalVersionGate(app);
   installHostHttpBoundary(app);
   await registerResponseCompression(app);

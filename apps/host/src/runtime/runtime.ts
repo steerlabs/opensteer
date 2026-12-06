@@ -28,7 +28,7 @@ import { shadowRunsTouched } from "../browser/shadow-host.js";
 import { createReturnHintRefresh } from "./personal-return-hints.js";
 import { withUpgradeHeartbeat } from "./upgrade-heartbeat.js";
 import { RequestDeadlines, settleEach } from "../agents/request-deadlines.js";
-import { harnessUsageLimitFailureCode, isLoopbackHostname } from "@opensteer/core";
+import { harnessUsageLimitFailureCode, isLoopbackHostname, TabIdSchema } from "@opensteer/core";
 import { pluginCategoryResources, type PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { PluginChange } from "@opensteer/protocol";
 import { resolvePublicAddress } from "@opensteer/access";
@@ -52,6 +52,7 @@ import { DeviceDriverResolver } from "../computer-use/device-drivers.js";
 import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
 import { TabStore, AgentToolActivityStore } from "@opensteer/database";
 import { TabService } from "../tabs/tab-service.js";
+import { TabPreviewService } from "../tabs/tab-preview-service.js";
 import { NativeTabTargets } from "../computer-use/native-tab-targets.js";
 import {
   tabComputer,
@@ -1467,7 +1468,37 @@ export async function createHostRuntime(
       temporaryRunnerAdmitted: (runnerId, connectionGeneration) =>
         temporaryComputers.admitted(runnerId, connectionGeneration),
     });
-    const tabStills = new TabStills();
+    let tabPreviews: TabPreviewService | undefined;
+    const tabStills = new TabStills({
+      onKeep: (rawTabId, source, meta) => {
+        const service = tabPreviews;
+        if (!service) return;
+        const parsed = TabIdSchema.safeParse(rawTabId);
+        if (!parsed.success) return;
+        const tabId = parsed.data;
+        const bytes =
+          source.kind === "poster"
+            ? source.data
+            : new Uint8Array(Buffer.from(source.base64, "base64"));
+        void (async () => {
+          const ownerId = meta?.ownerId ?? (await tabStore.ownerOf(tabId));
+          if (!ownerId) return;
+          await service.put(ownerId, tabId, { bytes, generation: meta?.generation });
+        })().catch(() => undefined);
+      },
+      onClear: (rawTabId, explicitOwnerId) => {
+        const service = tabPreviews;
+        if (!service) return;
+        const parsed = TabIdSchema.safeParse(rawTabId);
+        if (!parsed.success) return;
+        const tabId = parsed.data;
+        void (async () => {
+          const ownerId = explicitOwnerId ?? (await tabStore.ownerOf(tabId));
+          if (!ownerId) return;
+          await service.clear(ownerId, tabId);
+        })().catch(() => undefined);
+      },
+    });
     const mediaHub: MediaHub = new MediaHub({
       ...mediaRouter(
         (): BrowserService => browser,
@@ -3532,6 +3563,13 @@ export async function createHostRuntime(
       runTokens: attachmentRunTokens,
     });
     await attachments.collectGarbage();
+    tabPreviews = new TabPreviewService({
+      repository: tabStore,
+      dataDirectory,
+    });
+    await tabPreviews.sweep().catch((error) => {
+      reportMutationFailure(error);
+    });
     const triggerControlTokens = new TriggerControlTokenService({
       store: triggerStore,
       tokens,
@@ -4445,6 +4483,7 @@ export async function createHostRuntime(
         authenticator,
         browser,
         tabs,
+        tabPreviews,
         browserSources,
         passwordSignIns,
         signBrowserSourceInvitation: (bytes) =>

@@ -115,6 +115,7 @@ export * from "./connected-agent-options.js";
 export * from "./automatic-models.js";
 
 export * from "./browser-tab-picture.js";
+export * from "./tab-preview.js";
 export * from "./browser-view-state.js";
 export * from "./media-targets.js";
 export * from "./browser-sleep.js";

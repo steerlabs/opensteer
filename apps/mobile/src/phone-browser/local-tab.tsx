@@ -3,7 +3,11 @@ import { classifyClientFailure } from "@opensteer/client/connections";
 import { useClientConnection } from "@opensteer/client/react";
 import { TabIdSchema } from "@opensteer/core";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { HostClient } from "@opensteer/client/host";
+import {
+  bindLocalTabPreviewRef,
+  rememberLocalTabPreview,
+  type HostClient,
+} from "@opensteer/client/host";
 import { useBrowserFeedState } from "../browser/browser-stream.js";
 import type { PagePresence } from "../ui/page-presence.js";
 import type { PhoneBrowserManager, PhonePresentationAdmission } from "./manager.js";
@@ -55,6 +59,32 @@ export function LocalPhoneTab(props: {
     if (!shown) return;
     return manager.markLocalPresentation(admission.surfaceId);
   }, [shown, manager, admission.surfaceId]);
+  // Local-first write-through: snap a lightweight preview when the person leaves or opens Tabs
+  // over a live local WebView tab, paint it locally at 0 ms, and upload to the Host in background.
+  useEffect(() => {
+    if (!ready || !props.presence.interactive) return;
+    return () => {
+      const parsedTabId = TabIdSchema.safeParse(admission.surfaceId);
+      if (!parsedTabId.success) return;
+      const tab = hostClient.getSnapshot().tabs.get(parsedTabId.data);
+      // Never capture or persist Guest tabs.
+      if (tab?.kind === "page" && tab.profile === null) return;
+      void manager.captureLocalPreview?.(admission.surfaceId).then((shot) => {
+        if (!shot) return;
+        rememberLocalTabPreview(hostClient, admission.surfaceId, {
+          uri: shot.uri,
+          width: shot.width,
+          height: shot.height,
+        });
+        void hostClient
+          .uploadTabPreview?.(admission.surfaceId, shot.bytes, "image/jpeg")
+          .then((preview) => {
+            if (preview) bindLocalTabPreviewRef(hostClient, admission.surfaceId, preview);
+          })
+          .catch(() => undefined);
+      });
+    };
+  }, [admission.surfaceId, hostClient, manager, props.presence.interactive, ready]);
   useLayoutEffect(() => {
     setFailed(false);
     if (!held || (!liveSession && !available)) {

@@ -959,7 +959,12 @@ export class NativeMediaProvider
     for (const tab of capture.stillTabs.values()) {
       const key = JSON.stringify([tab.generation, capture.group.window.targetKey]);
       this.#stills.set(tab.id, { tab, key, window: capture.group.window });
-      this.#options.stills.keep(tab.id, key, { kind: "poster", data: poster.payload });
+      this.#options.stills.keep(
+        tab.id,
+        key,
+        { kind: "poster", data: poster.payload },
+        { ownerId: tab.ownerId, generation: tab.generation },
+      );
     }
   }
 
@@ -976,7 +981,7 @@ export class NativeMediaProvider
     const entry = this.#stills.get(tabId);
     if (!entry || (targetKey && entry.window.targetKey !== targetKey)) return;
     this.#stills.delete(tabId);
-    this.#options.stills.settle(tabId, null);
+    this.#options.stills.settle(tabId, null, entry.tab.ownerId);
   }
 
   tabClosed(ownerId: UserId, tabId: TabId): void {

@@ -1,3 +1,4 @@
+import { encodeBase64Url } from "@opensteer/shared/base64url";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { chatParityProvider } from "./chat-parity.js";
 import { ItemTextStore } from "../host/item-text-store.js";
@@ -4998,6 +4999,47 @@ export class MockHostClient implements HostClient {
     this.#places.subscribeWatch(sessionId, surfaceId, listener);
   readonly readBrowserTabIcon = (tabId: string, iconRef: string) =>
     this.#places.icon(tabId, iconRef, this.getSnapshot().tabs.get(tabId as TabId));
+  readonly #uploadedTabPreviews = new Map<
+    string,
+    { readonly ref: string; readonly uri: string; readonly width: number; readonly height: number }
+  >();
+  readonly tabPreviewSource = (
+    tabId: string,
+    preview: import("@opensteer/core").TabPreview,
+  ): import("../host/tab-preview.js").TabPreviewSource | null => {
+    const uploaded = this.#uploadedTabPreviews.get(tabId);
+    if (uploaded && uploaded.ref === preview.ref) {
+      return {
+        uri: uploaded.uri,
+        cacheKey: `${this.getSnapshot().deploymentId ?? "mock"}:${tabId}:${preview.ref}`,
+        width: uploaded.width,
+        height: uploaded.height,
+      };
+    }
+    return null;
+  };
+  readonly uploadTabPreview = async (
+    tabId: string,
+    bytes: Uint8Array,
+    mediaType: "image/webp" | "image/jpeg" | "image/png",
+  ): Promise<import("@opensteer/core").TabPreview | null> => {
+    const tab = this.getSnapshot().tabs.get(tabId as TabId);
+    if (!tab || (tab.kind === "page" && tab.profile === null)) return null;
+    const base64Url = encodeBase64Url(bytes);
+    const base64 =
+      base64Url.replaceAll("-", "+").replaceAll("_", "/") +
+      "=".repeat((4 - (base64Url.length % 4)) % 4);
+    const ref = `mock_${bytes.byteLength}_${Date.now().toString(36)}`;
+    const width = 512;
+    const height = 384;
+    this.#uploadedTabPreviews.set(tabId, {
+      ref,
+      uri: `data:${mediaType};base64,${base64}`,
+      width,
+      height,
+    });
+    return { ref, width, height };
+  };
   readonly readBrowserTabStill = (tabId: string, have?: string) =>
     this.#places.still(tabId, have, this.getSnapshot().tabs.get(tabId as TabId));
   readonly retainBrowserWatch = (sessionId: string, surfaceId: string): (() => void) =>

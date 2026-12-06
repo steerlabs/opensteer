@@ -1510,6 +1510,24 @@ export interface HostClient extends TabsClient {
    */
   readBrowserTabStill(tabId: string, have?: string): Promise<BrowserTabStillResult>;
   /**
+   * Direct authenticated HTTP image source for a persisted tab preview (`tab.preview`), keyed by
+   * content-addressed `ref` for zero-RPC, offline-capable disk caching.
+   */
+  tabPreviewSource?(
+    tabId: string,
+    preview: import("@opensteer/core").TabPreview,
+  ): import("./tab-preview.js").TabPreviewSource | null;
+  /**
+   * Uploads a tab preview image (JPEG/WebP/PNG) captured on this device (e.g. local phone WebView
+   * tab) to the Host's persistent preview store.
+   */
+  uploadTabPreview?(
+    tabId: string,
+    bytes: Uint8Array,
+    mediaType: "image/webp" | "image/jpeg" | "image/png",
+    options?: { readonly generation?: number },
+  ): Promise<import("@opensteer/core").TabPreview | null>;
+  /**
    * Only a person's explicit Retry may reopen a terminal realtime refusal.
    * When `resources` is named, reads each kind fresh from the Host and resolves
    * once those inventories have installed into the snapshot.

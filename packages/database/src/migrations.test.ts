@@ -10,6 +10,7 @@ import {
   temporaryComputersMigrationName,
   sidebarTaskMigrationName,
   appUnifiedHostedPublishingMigrationName,
+  tabPreviewsMigrationName,
   tabsAndAppsMigrationName,
   personalTeamBaselineName,
   teamKnowledgeNotesMigrationName,
@@ -137,6 +138,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     temporaryComputersMigrationName,
     sidebarTaskMigrationName,
     appUnifiedHostedPublishingMigrationName,
+    tabPreviewsMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

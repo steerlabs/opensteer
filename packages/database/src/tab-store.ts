@@ -103,6 +103,14 @@ const restoreUrl = z
 export function storablePageUrl(value: string): boolean {
   return restoreUrl.safeParse(value).success;
 }
+function pageOrigin(value: string): string {
+  if (value === "about:blank") return "about:blank";
+  try {
+    return new URL(value).origin;
+  } catch {
+    return value;
+  }
+}
 function failure(code: "not_found" | "conflict" | "bad_request", message: string): never {
   throw new OpensteerError({ code, message });
 }
@@ -588,6 +596,9 @@ export class TabStore {
             input.favicon && input.pageBinding
               ? tabIconRef(input.pageBinding.lineageId, input.favicon)
               : null,
+          previewRef: null,
+          previewWidth: null,
+          previewHeight: null,
           openerTabId: input.openerTabId ?? null,
           closedPosition: null,
         };
@@ -1015,11 +1026,20 @@ export class TabStore {
         return false;
       if (restoring && descriptor.url === "about:blank" && row.url !== "about:blank") return false;
       const favicon = descriptor.favicon ?? (descriptor.url === row.url ? row.favicon : null);
+      const crossOrigin =
+        row.previewRef !== null &&
+        row.url !== null &&
+        pageOrigin(row.url) !== pageOrigin(descriptor.url);
       // A tab keeps the title last seen at its address while a new document there loads with
       // none yet (a reload, a restore); once it has loaded, its own title stands, empty or not.
       const title =
         named === "" && descriptor.loading && descriptor.url === row.url ? row.title : named;
-      if (row.title === title && row.url === descriptor.url && row.favicon === favicon)
+      if (
+        row.title === title &&
+        row.url === descriptor.url &&
+        row.favicon === favicon &&
+        !crossOrigin
+      )
         return false;
       await tx
         .updateTable("personalTabs")
@@ -1028,6 +1048,7 @@ export class TabStore {
           url: descriptor.url,
           favicon,
           iconRef: favicon ? tabIconRef(binding.lineageId, favicon) : null,
+          ...(crossOrigin ? { previewRef: null, previewWidth: null, previewHeight: null } : {}),
           updatedAt: new Date(),
         })
         .where("id", "=", tabId)
@@ -1036,6 +1057,103 @@ export class TabStore {
       mutation.changeTabs([tabId]);
       return true;
     });
+  }
+  async setPreview(
+    ownerId: UserId,
+    tabId: TabId,
+    input: {
+      readonly generation?: number | undefined;
+      readonly ref: string;
+      readonly width: number;
+      readonly height: number;
+    },
+  ): Promise<{ readonly updated: boolean; readonly previousRef: string | null }> {
+    TabIdSchema.parse(tabId);
+    return commitPersonalMutation(this.database, async (tx, mutation) => {
+      await this.#lock(tx, ownerId, [], [tabId]);
+      const row = await this.get(ownerId, tabId, false, tx);
+      if (!row) return { updated: false, previousRef: null };
+      // Guest browser tabs are never persisted to disk.
+      if (row.kind === "page" && row.profileId === null)
+        return { updated: false, previousRef: null };
+      if (input.generation !== undefined && row.generation !== input.generation)
+        return { updated: false, previousRef: null };
+      if (
+        row.previewRef === input.ref &&
+        row.previewWidth === input.width &&
+        row.previewHeight === input.height
+      )
+        return { updated: false, previousRef: null };
+      const previousRef = row.previewRef;
+      await tx
+        .updateTable("personalTabs")
+        .set({
+          previewRef: input.ref,
+          previewWidth: input.width,
+          previewHeight: input.height,
+          updatedAt: new Date(),
+        })
+        .where("id", "=", tabId)
+        .execute(databaseOperationOptions());
+      mutation.bumpResource("tab");
+      mutation.changeTabs([tabId]);
+      return { updated: true, previousRef };
+    });
+  }
+  async clearPreview(ownerId: UserId, tabId: TabId): Promise<string | null> {
+    TabIdSchema.parse(tabId);
+    return commitPersonalMutation(this.database, async (tx, mutation) => {
+      await this.#lock(tx, ownerId, [], [tabId]);
+      const row = await this.get(ownerId, tabId, true, tx);
+      if (!row || row.previewRef === null) return null;
+      const previousRef = row.previewRef;
+      await tx
+        .updateTable("personalTabs")
+        .set({
+          previewRef: null,
+          previewWidth: null,
+          previewHeight: null,
+          updatedAt: new Date(),
+        })
+        .where("id", "=", tabId)
+        .execute(databaseOperationOptions());
+      mutation.bumpResource("tab");
+      mutation.changeTabs([tabId]);
+      return previousRef;
+    });
+  }
+  async hasPreview(ownerId: UserId, tabId: TabId, ref: string): Promise<boolean> {
+    return withPersonalReadTransaction(this.database, async (tx) => {
+      const row = await tx
+        .selectFrom("personalTabs")
+        .select("id")
+        .where("ownerId", "=", ownerId)
+        .where("id", "=", tabId)
+        .where("previewRef", "=", ref)
+        .executeTakeFirst(databaseOperationOptions());
+      return row !== undefined;
+    });
+  }
+  async activePreviewRefs(): Promise<
+    readonly { readonly ownerId: UserId; readonly tabId: TabId; readonly ref: string }[]
+  > {
+    const rows = await this.database
+      .selectFrom("personalTabs")
+      .select(["ownerId", "id", "previewRef"])
+      .where("previewRef", "is not", null)
+      .execute(databaseOperationOptions());
+    return rows.flatMap((row) =>
+      row.previewRef ? [{ ownerId: row.ownerId, tabId: row.id, ref: row.previewRef }] : [],
+    );
+  }
+  async ownerOf(tabId: TabId): Promise<UserId | null> {
+    const row = await this.database
+      .selectFrom("personalTabs")
+      .select("ownerId")
+      .where("id", "=", tabId)
+      .where("closedAt", "is", null)
+      .executeTakeFirst(databaseOperationOptions());
+    return row?.ownerId ?? null;
   }
   /** AppService calls this inside its existing personal transaction, before removing the app. */
   async removeTabs(tx: TabTransaction, appId: AppId): Promise<TabId[]> {
