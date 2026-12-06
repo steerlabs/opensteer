@@ -518,6 +518,8 @@ export class LocalServerService {
     void (async () => {
       for (const server of await this.#store.localMcp.list()) {
         if (
+          server.runnerId &&
+          this.#computerApps.mcpServerFence(server.runnerId) &&
           !server.runtimeOwnerAttemptId &&
           which(server) &&
           server.status === "needs-attention" &&
@@ -595,11 +597,13 @@ export class LocalServerService {
     const key = `${serverId}:listing`;
     const startKey = randomUUID();
     let handedOff = false;
+    let fence: ReturnType<ComputerAppHub["mcpServerFence"]>;
     const listing = this.clients.open(key, server.installationId, async (signal) => ({
       client: await this.#connect(
         { id: serverId, transport: { launch: server.launch, runnerId, type: "runner" } },
         signal,
         async () => {
+          fence = this.#computerApps.mcpServerFence(runnerId);
           await this.#store.localMcp.beginDiscovery(server, startKey);
           handedOff = true;
         },
@@ -608,7 +612,6 @@ export class LocalServerService {
       fingerprint: launchDigest,
     }));
     const { signal } = listing.cancel;
-    const fence = this.#computerApps.mcpServerFence(runnerId);
     try {
       const tools = await listTools((await listing.client).client);
       if (signal.aborted) return;

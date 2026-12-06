@@ -2437,7 +2437,8 @@ async function text(body: Readable): Promise<string> {
 }
 
 /**
- * A controlled Runner: each started app is an in-process HTTP server on its fixed port.
+ * A controlled Runner: each started app is an in-process HTTP server. Direct probes
+ * use its fixed port. The relay simulates a remote machine on its own loopback.
  * Process-tree containment is proven by the Runner's own manager tests.
  */
 function fakeRunner(
@@ -2500,7 +2501,7 @@ function fakeRunner(
     else {
       starts.push(spec);
       const server = createServer(intake ?? ((_request, response) => response.end(spec.appId)));
-      server.listen(spec.port, "127.0.0.1");
+      server.listen(tunnel ? 0 : spec.port, "127.0.0.1");
       await once(server, "listening", { signal: AbortSignal.timeout(2_000) });
       servers.set(spec.appId, { server, generation: spec.generation });
     }
@@ -2521,12 +2522,15 @@ function fakeRunner(
       if (request.type === "host.app.start") return start(request.spec);
       if (request.type === "host.app.connect" && tunnel) {
         const { spec, ticket } = request;
-        if (servers.get(spec.appId)?.generation !== spec.generation)
+        const running = servers.get(spec.appId);
+        if (running?.generation !== spec.generation)
           return result(spec.appId, spec.generation, { ok: false, error: "Stale connection" });
+        const address = running.server.address();
+        if (!address || typeof address === "string") throw new Error("Expected the Runner port");
         await openAppTunnel(
           { hostUrl: tunnel, mode: "development", controlCaPath: undefined },
           ticket,
-          spec.port,
+          address.port,
           current.controller.signal,
           signal,
         );

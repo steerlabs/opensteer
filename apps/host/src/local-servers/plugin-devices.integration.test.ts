@@ -1,13 +1,10 @@
 import { createIntegrationId } from "@opensteer/integration-core";
 import { randomBytes, randomUUID } from "node:crypto";
-import {
-  createDeviceServices,
-  type DeviceServicesTestOptions,
-} from "../devices/device-services.test-support.js";
+import { createDeviceServices } from "../devices/device-services.test-support.js";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createId, type RunnerId } from "@opensteer/core";
+import { createId } from "@opensteer/core";
 import { expect, vi } from "vitest";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import { IntegrationPlatformStore, personalComputerGrant } from "@opensteer/database";
@@ -17,6 +14,11 @@ import {
   reachOnlyModules,
 } from "@opensteer/database/test-support/store";
 import { executeDeviceAdministration } from "../devices/device-administration.js";
+import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
+
+function offlineComputerApps() {
+  return new ComputerAppHub({ knownDefinitionIds: () => new Set(), onChanged: () => undefined });
+}
 
 describeStore("plugin devices", (test) => {
   test("agent installs retain their nearest task, personal devices and refresh setup task context", async ({
@@ -43,11 +45,7 @@ describeStore("plugin devices", (test) => {
       dataDirectory: directory,
       definitions: [],
       listConnections: async () => [],
-      computerApps: {
-        withRunnerAdmission: async <A>(_runner: RunnerId, work: () => Promise<A> | A): Promise<A> =>
-          work(),
-        stopMcpServer: async () => undefined,
-      } as unknown as DeviceServicesTestOptions["computerApps"],
+      computerApps: offlineComputerApps(),
       isRunnerConnected: () => false,
       secretVault: new AesGcmSecretVault(
         new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
@@ -268,22 +266,16 @@ describeStore("plugin devices", (test) => {
     const platform = new IntegrationPlatformStore(f.database);
     const foreign = createId("user");
     const directory = await mkdtemp(join(tmpdir(), "plugin-removal-authority-"));
-    const removeRunnerData = vi.fn(async () => undefined);
+    const computerApps = offlineComputerApps();
+    const removeRunnerData = vi
+      .spyOn(computerApps, "removePluginData")
+      .mockResolvedValue(undefined);
     const service = createDeviceServices({
       store: platform,
       dataDirectory: directory,
       definitions: [],
       listConnections: async () => [],
-      computerApps: {
-        withRunnerAdmission: async <A>(_runner: RunnerId, work: () => Promise<A> | A): Promise<A> =>
-          work(),
-        stopMcpServer: async () => undefined,
-        withDeviceAdmissions: async <A>(
-          _devices: readonly string[],
-          work: () => Promise<A>,
-        ): Promise<A> => work(),
-        removePluginData: removeRunnerData,
-      } as unknown as DeviceServicesTestOptions["computerApps"],
+      computerApps,
       isRunnerConnected: () => false,
       secretVault: new AesGcmSecretVault(
         new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
