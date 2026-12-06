@@ -21,10 +21,12 @@ import {
   pluginInputContent,
   pluginInputApprovalField,
   pluginInputForm,
+  pluginInstalledReader,
   pluginRequestResponses,
   pluginRequestView,
   completePluginWebhookSetup,
   pluginAccountRemoval,
+  readInstalledPlugins,
   readPluginAccounts,
   pluginChangeAffects,
   pluginConsentLines,
@@ -836,4 +838,43 @@ describe("pluginWebhookStatusText", () => {
     );
     expect(pluginWebhookStatusText({ ...webhook, status: "stopped" })).toBe("Stopped");
   });
+});
+
+it("pages filtered installed plugins by hasPage and query on MockPlugins", async () => {
+  const mock = new MockPlugins({
+    changed: () => {},
+    accountLinked: () => {},
+    scenario: "many",
+  });
+  const host: PluginsHost = {
+    rpc: mock.reads() as PluginsHost["rpc"],
+    dispatch: (input) => mock.command(input as Parameters<MockPlugins["command"]>[0]),
+  };
+  await host.rpc["plugins.get"]({ pluginId: "plg_linear" });
+
+  const first = await readInstalledPlugins(host, { hasPage: false, query: "  HELPER " });
+  expect(first.plugins).toHaveLength(50);
+  expect(first.cursor).not.toBeNull();
+  const nextPage = pluginInstalledReader(host, first.cursor!, {
+    hasPage: false,
+    query: "  HELPER ",
+  });
+  const second = await nextPage(null);
+  expect(second.items).toHaveLength(50);
+  expect(second.nextCursor).not.toBeNull();
+  const third = await nextPage(second.nextCursor);
+  expect(third.items).toHaveLength(20);
+  expect(third.nextCursor).toBeNull();
+  const seenIds = new Set([
+    ...first.plugins!.map((p) => p.id),
+    ...second.items.map((p) => p.id),
+    ...third.items.map((p) => p.id),
+  ]);
+  expect(seenIds.size).toBe(120);
+
+  const pageHelper = await readInstalledPlugins(host, { hasPage: true, query: "helper" });
+  expect(pageHelper.plugins).toEqual([]);
+  const pagesOnly = await readInstalledPlugins(host, { hasPage: true });
+  expect(pagesOnly.plugins?.length).toBeGreaterThan(0);
+  expect(pagesOnly.plugins?.every((plugin) => plugin.hasPage)).toBe(true);
 });

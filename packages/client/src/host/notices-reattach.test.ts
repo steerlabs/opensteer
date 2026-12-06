@@ -21,15 +21,19 @@ const lists = ["plugins.installed.list", "triggers.list", "connections.list"] as
 async function harness() {
   const host = new MockPersonalHost(new MockHostClient({ latencyMs: 0 }));
   const reads = new Map<string, number>(lists.map((name) => [name, 0]));
+  const pluginFilters: unknown[] = [];
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
     capabilities: [],
     reconnectBaseDelayMs: 0,
     fetch: (input, init) => {
-      const name = new URL(input instanceof Request ? input.url : String(input)).pathname
-        .split("/")
-        .at(-1)!;
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const name = url.pathname.split("/").at(-1)!;
       if (reads.has(name)) reads.set(name, reads.get(name)! + 1);
+      if (name === "plugins.installed.list") {
+        const raw = url.searchParams.get("input");
+        pluginFilters.push(raw ? JSON.parse(raw) : {});
+      }
       return host.fetch(input, init);
     },
     webSocketFactory: host.connect,
@@ -53,7 +57,7 @@ async function harness() {
   const settle = async () => {
     for (let index = 0; index < 5; index++) await client.rpc["auth.config"]({});
   };
-  return { client, counts, reattach, settle };
+  return { client, host, counts, pluginFilters, reattach, settle };
 }
 
 it("reads nothing again on a reattach when no list is shown", async () => {
@@ -93,4 +97,30 @@ it("reads each shown list once per reattach: plugins, schedules and connected ag
     "triggers.list": 2,
     "connections.list": 2,
   });
+});
+
+it("rereads mounted filtered plugin lists on host.plugins-changed notices and forwards their filters", async () => {
+  const { client, host, counts, pluginFilters, reattach } = await harness();
+  const pages = pluginsList(client, { hasPage: true, query: "  sync " });
+  disposals.push(pages.subscribe(() => undefined));
+  await vi.waitFor(() =>
+    expect(pages.state.plugins?.map((plugin) => plugin.name)).toEqual(["Inventory sync"]),
+  );
+  expect(counts()["plugins.installed.list"]).toBe(1);
+  expect(pluginFilters).toEqual([{ hasPage: true, query: "sync" }]);
+
+  const [socket] = host.sockets;
+  socket!.deliver({
+    type: "host.plugins-changed",
+    pluginIds: [pages.state.plugins![0]!.id],
+    viewPluginIds: [],
+  } as never);
+  await vi.waitFor(() => expect(counts()["plugins.installed.list"]).toBe(2));
+  expect(pluginFilters).toEqual([
+    { hasPage: true, query: "sync" },
+    { hasPage: true, query: "sync" },
+  ]);
+
+  await reattach();
+  await vi.waitFor(() => expect(counts()["plugins.installed.list"]).toBe(3));
 });

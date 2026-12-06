@@ -152,21 +152,20 @@ describe("app presentation", () => {
     expect(appFacts(plugin({ updatedAt: "not a time" }), { computer: null, now })).toEqual([]);
   });
 
-  it("filters by what runs and by name, keeping the list's order", () => {
+  it("filters by what runs, keeping the list's order", () => {
     const plugins = [
       plugin({ name: "Trip budget", share: sharedAccess }),
       { ...server("running", "running"), name: "Ferry tracker" },
       { ...server("stopped", "stopped"), name: "Inventory sync" },
     ];
     const names = (list: readonly PluginFixture[]) => list.map(({ name }) => name);
-    expect(names(filterApps(plugins, "all", ""))).toEqual([
+    expect(names(filterApps(plugins, "all"))).toEqual([
       "Trip budget",
       "Ferry tracker",
       "Inventory sync",
     ]);
     // A static page has no server to run.
-    expect(names(filterApps(plugins, "running", ""))).toEqual(["Ferry tracker"]);
-    expect(names(filterApps(plugins, "all", "  SYNC "))).toEqual(["Inventory sync"]);
+    expect(names(filterApps(plugins, "running"))).toEqual(["Ferry tracker"]);
     expect(appsSummary(plugins)).toEqual({ total: 3, running: 1 });
   });
 
