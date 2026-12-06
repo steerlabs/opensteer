@@ -18,7 +18,7 @@ export async function forwardHostRoute(
   request: Request,
   transport: Pick<DesktopHostTransport, "forward"> &
     Partial<Pick<DesktopHostTransport, "takeStreamError">>,
-  admitsHomeUi: (origin: string) => boolean = () => true,
+  admitsHomeUi: (origin: string) => boolean = () => false,
 ): Promise<Response> {
   const initiator = "initiatorOrigin" in request ? request.initiatorOrigin : undefined;
   const caller = admittedDesktopUi(initiator, admitsHomeUi);

@@ -68,7 +68,6 @@ export function configureDesktopSession(
 ): void {
   configureDesktopPermissions(
     session,
-    policy,
     usbDevices,
     () =>
       process.platform === "darwin"

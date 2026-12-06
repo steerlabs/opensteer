@@ -1,7 +1,6 @@
 import type { Session, WebContents } from "electron";
 import { expect, it, vi } from "vitest";
 import { configureDesktopPermissions } from "./media-permissions.js";
-import { DesktopAppOriginPolicy } from "./navigation-policy.js";
 
 function fixture() {
   const session = {
@@ -12,7 +11,6 @@ function fixture() {
   const contents = { isDestroyed: vi.fn(() => false), getURL: vi.fn(() => "app://opensteer/") };
   configureDesktopPermissions(
     session,
-    new DesktopAppOriginPolicy(),
     { permitsRequest: (origin) => origin === "app://opensteer" },
     ask,
   );
@@ -151,7 +149,6 @@ it("grants audio, notifications, and sanitized clipboard write only to an admitt
   const contents = { isDestroyed: vi.fn(() => false), getURL: vi.fn(() => `${home}/workspaces`) };
   configureDesktopPermissions(
     session,
-    new DesktopAppOriginPolicy(),
     { permitsRequest: (origin) => origin === "app://opensteer" },
     ask,
     (origin) => origin === admitted,

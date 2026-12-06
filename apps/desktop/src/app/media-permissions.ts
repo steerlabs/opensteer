@@ -1,6 +1,5 @@
 import type { Session, WebContents } from "electron";
 import { admittedDesktopUi, desktopUrlOrigin } from "./app-protocol.js";
-import type { DesktopAppOriginPolicy } from "./navigation-policy.js";
 import type { DesktopUsbDeviceAccess } from "./usb-device-access.js";
 
 /**
@@ -11,7 +10,6 @@ import type { DesktopUsbDeviceAccess } from "./usb-device-access.js";
  */
 export function configureDesktopPermissions(
   session: Pick<Session, "setPermissionCheckHandler" | "setPermissionRequestHandler">,
-  _policy: DesktopAppOriginPolicy,
   usbDevices: Pick<DesktopUsbDeviceAccess, "permitsRequest"> | null,
   askMicrophone: () => Promise<boolean>,
   admitsHomeUi?: (origin: string) => boolean,
