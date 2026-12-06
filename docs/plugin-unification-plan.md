@@ -35,6 +35,98 @@ later section disagrees, these win.
    new approval surfaces, no speculative extension points. Adapters that exist only to keep old
    entry points working between stages are deleted in stage 5.
 
+## Stage 5 orchestrator decisions (these override the rest of this plan for stage 5)
+
+Stage 5 is the client and agent cutover. These decisions close the open questions from the stage 5
+inventory. Stage 5 lands on `feat/thin-platform` as one versioned change: one Host API bump, with
+`hostApiVersion` equal to `minimumHostApiVersion` (pre-release), and one final migration,
+`0153_plugin_final_cutover_contract`, behind its drop gate.
+
+1. **Schedules run under the enabler's lineage, never a person-only approval.**
+   - Enabling a schedule records who enabled it, in a Host-owned row keyed by plugin and
+     schedule: the enabling connection (null for the person, or for a Run outside any connected
+     agent's lineage), the mode ceiling, and the admitted grant revision.
+   - At each firing, the Host admits that principal through `admitExecution`. The effective mode is
+     the lower of the live mode and the ceiling.
+     - Full access or Auto: the firing runs.
+     - An asking mode: the firing asks through the ordinary operation receipt and Request, the same
+       ask every other effect uses.
+     - The firing's `plugin_executions` row, its attempt, is written before handoff, under the
+       connection row lock when there is a connection. So an open firing is in the enabler's
+       Disconnect set, and Disconnect also ends that connection's schedule authority rows.
+   - Migration:
+     - `automatic` becomes the person at Full access.
+     - `browser` (manual) becomes the person with a Supervised ceiling.
+     - Pending `awaiting-approval` runs stay answerable until answered or expired.
+   - `approvalMode` leaves the protocol, the command face, the SDK contract and both UIs. No column
+     keeps governing anything: drop it through the engine schema's own upgrade path.
+   - A schedule does not act as the plugin's stage 3 connection. That connection governs the
+     plugin's own Home calls, and most scheduled plugins have none.
+2. **Canonical writes, no mirrors.** Every store writes the canonical tables directly, including
+   the engine's install, publish, activate, rename and remove hooks in `engine-accounts.ts`, inside
+   the Host transaction. Every mirror trigger and adapter function is dropped. The one rewritten
+   trigger, `registry_recheck_runner_placement`, reads `plugin_servers` and `plugins` directly.
+3. **One backing per plugin.** Composite server components flatten onto their parent plugin's
+   `plugin_servers`, secrets and tools. `plugin_server_components`, its three version columns and
+   `plugin_active_server_links` go.
+4. **IDs and tables.**
+   - `plugin_registry_ids` is dropped once the gate proves that no grant, operation or attempt
+     still names a legacy ID. Any remaining attempt `resource_id` is translated first.
+   - `plugin_registry_version_ids` becomes a unique expression index on the version's sandbox
+     deployment ID.
+   - Legacy `apps`, `app_versions`, `app_servers`, `app_access`, `app_kv`, legacy local `plugins`
+     and `plugin_versions`, and `integration_server_secrets` are dropped, along with the Runner rows
+     of the shared integration tables and their dead columns. Non-Runner integration rows stay.
+   - `plugin_registry_plugins` and `plugin_registry_versions` are renamed `plugins` and
+     `plugin_versions`. This is the last step, done repo-wide after the three workstreams merge.
+   - `personal_tabs` and `transcript_items` move from `app_id` / `kind 'app'` to `plugin_id` /
+     `kind 'plugin'`. The transcript foreign key is repointed before `apps` is dropped.
+5. **The drop gate fails closed.** Before any drop, rename or row delete, `0153` asserts in its own
+   transaction:
+   - parity for apps, versions, servers, access and KV (KV as a subset);
+   - packages, Runner servers, secrets (with `sealed_record_id` preserved as authenticated data),
+     tools and definitions;
+   - every composite component settled, with none pending;
+   - engine catalogue parity;
+   - no legacy `local-server` grant or operation;
+   - no Runner integration row held by a `RESTRICT` reference;
+   - transcript and open-tab references resolve;
+   - no `kind = 'server'` setup requests.
+
+   Any violation raises, and nothing is wiped. Each gate gets a negative test.
+
+6. **One catalogue on the wire.**
+   - `apps.*` RPCs, the `app.*` commands, `plugin.remove`, `integration.server.secrets.*`, the folder
+     form of `plugins.install`, string `versionId`, `plugins.local.get`, `host.apps.changed`, the
+     `app_*` / `local_server_*` tools and the `local-server` grant target are all removed.
+   - Their replacements:
+     - `plugins.installed.list/page` with `hasPage` and `query`;
+     - `plugins.get` carries the page, server, share and hosted fields;
+     - `plugins.versions.list`, `plugins.page.view`, `plugins.hosted.logs`, `plugins.rename`,
+       `plugins.share.grant/revoke`, `plugins.server.secrets.list/set`;
+     - `devices.data-tools.get` for device-data tools, shown under Devices;
+     - `host.plugins-changed`;
+     - one `opensteer_plugin_*` tool family.
+   - The page bridge's internal `app_list` call moves to the unified list, and the page SDK's
+     `apps.list()` DTO keeps its shape.
+   - Thread event `app.published` becomes `plugin.published`, and stored rows migrate with
+     `transcript_items`.
+7. **Transport frames keep their names.** Runner and Agent Phone frames (`host.app.*`,
+   `host.integrations.mcp.*`, and so on) are transport, not adapters. They are not renamed, so the
+   Android codec stays untouched. Only a field that served a removed adapter is removed.
+8. **Naming.** Settings → Plugins lists every plugin. The Apps page lists plugins with a page,
+   from the same catalogue. Device-data tools sit under Devices. The user-facing words remain open
+   for the person to decide; nothing internal depends on them.
+9. **Workstreams.** Three branches, merging in order onto `thin/plugins-stage5`, then one merge
+   into `feat/thin-platform` after the full suites pass.
+   - **WS1 (database):** the database, the stores, authority and Disconnect, the `local-server`
+     grant target end to end (`packages/core/src/agent-grants.ts` and its authority callers), the
+     schedule authority, `0153`, and the Host files that read SQL directly. WS1 also does the final
+     repo-wide table rename.
+   - **WS2 (wire and Host):** the protocol contract first, as one early commit that WS3 starts
+     from. Then the Host routes and handlers, MCP tools, guides, skills, evals and the Runner.
+   - **WS3 (clients):** the shared client, web and mobile.
+
 ## Corrections to the design
 
 | Finding in the current code                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Resolution                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
