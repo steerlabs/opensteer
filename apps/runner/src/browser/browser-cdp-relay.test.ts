@@ -1455,7 +1455,12 @@ it("relays tool content and caller deadlines with the current Run token, and abo
     await settleWithin(received.promise, 1000);
     relay.suspend();
     await settleWithin(disconnected.promise, 1000);
-    expect((await pending).status).toBe(403);
+    const interrupted = await pending;
+    expect(interrupted.status).toBe(502);
+    expect(await interrupted.json()).toMatchObject({
+      code: "outcome_unknown",
+      error: expect.stringMatching(/may have already taken effect/iu),
+    });
     expect(calls).toBe(2);
   } finally {
     await relay.close();
@@ -1708,6 +1713,63 @@ it("translates HTTP 421 on /tools/call immediately without waiting for an open r
     expect(calls).toBe(1);
   } finally {
     releaseBody?.();
+    await relay.close();
+    http.closeAllConnections();
+    await new Promise<void>((resolve) => http.close(() => resolve()));
+  }
+});
+
+it("preserves outcome_unknown on /tools/call for redirects, gateway failures, and dropped Host replies", async () => {
+  let mode: "redirect" | "gateway" | "drop" = "redirect";
+  const payload = {
+    callId: crypto.randomUUID(),
+    name: "plugin_call",
+    input: { action: "pay" },
+  };
+  const http = createServer((request, response) => {
+    request.resume();
+    request.once("end", () => {
+      if (mode === "redirect") {
+        response.writeHead(303, { location: "https://elsewhere.example/next" });
+        response.end();
+        return;
+      }
+      if (mode === "gateway") {
+        response.writeHead(503, { "content-type": "text/plain" });
+        response.end("service unavailable");
+        return;
+      }
+      request.socket.destroy();
+    });
+  });
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  const address = http.address();
+  if (!address || typeof address === "string") throw new Error("Tool relay fixture did not bind");
+  const relay = new BrowserCdpRelay({
+    mode: "run",
+    token: () => "current-run-token",
+    hostTransport: createHostTransport({
+      ...developmentTransport,
+      hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+    }),
+  });
+  try {
+    const base = (await relay.start()).replace(/^ws/u, "http");
+    for (const nextMode of ["redirect", "gateway", "drop"] as const) {
+      mode = nextMode;
+      const response = await fetch(`${base}/tools/call`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      expect(response.status, nextMode).toBe(502);
+      expect(await response.json(), nextMode).toMatchObject({
+        code: "outcome_unknown",
+        error: expect.stringMatching(/may have already taken effect/iu),
+      });
+    }
+  } finally {
     await relay.close();
     http.closeAllConnections();
     await new Promise<void>((resolve) => http.close(() => resolve()));

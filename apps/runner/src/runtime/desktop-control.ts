@@ -1,4 +1,3 @@
-import { createHostTransport } from "@opensteer/runner-client";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -54,13 +53,8 @@ export async function holdDesktopRunnerIdle(
   ready: DesktopRunnerReady,
 ): Promise<{ current(): boolean; release(): Promise<void> } | null> {
   const until = performance.now() + holdMs;
-  const transport = createHostTransport({
-    hostOrigin: new URL(`http://127.0.0.1:${ready.port}`),
-    mode: "production",
-  });
   const ask = (path: "/hold" | "/release") =>
-    transport.fetch(path, {
-      expect: "any",
+    fetch(`http://127.0.0.1:${ready.port}${path}`, {
       headers: { authorization: `Bearer ${ready.token}` },
       method: "POST",
       redirect: "error",

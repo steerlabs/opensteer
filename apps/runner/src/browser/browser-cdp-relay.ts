@@ -13,7 +13,7 @@ import {
   hostInternalRoutePaths,
   hostRoute,
 } from "@opensteer/protocol";
-import type { HostTransport } from "@opensteer/runner-client";
+import { HostTransportError, type HostTransport } from "@opensteer/runner-client";
 import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import { z } from "zod";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
@@ -243,6 +243,14 @@ export class BrowserCdpRelay {
     const fenced = () => this.#closed || this.#suspended || generation !== this.#generation;
     this.#negotiations.add(controller);
     response.once("close", () => controller.abort());
+    const replyToolOutcomeUnknown = (message: string) => {
+      response.writeHead(502, {
+        "content-type": "application/json",
+        "cache-control": "no-store",
+      });
+      response.end(JSON.stringify({ code: "outcome_unknown", error: message }));
+    };
+    let forwardedUpstream = false;
     try {
       const token = await this.#upstreamToken();
       if (fenced()) {
@@ -286,6 +294,7 @@ export class BrowserCdpRelay {
         ? hostInternalRoutePaths.agentTools
         : hostInternalRoutePaths.browserAgentPages;
       const search = new URL(request.url ?? "", "http://relay.invalid").search;
+      forwardedUpstream = true;
       const upstream = await this.#hostTransport.fetch(route + search, {
         expect: "any",
         method: request.method ?? "GET",
@@ -295,11 +304,17 @@ export class BrowserCdpRelay {
           ...(deadlineAt === undefined ? {} : { "x-opensteer-deadline": String(deadlineAt) }),
         },
         ...(request.method === "POST" ? { body: body.toString("utf8") } : {}),
-        redirect: "error",
+        redirect: tools ? "manual" : "error",
         signal,
       });
       if (upstream.status === 421) {
         await upstream.body?.cancel();
+        if (tools) {
+          replyToolOutcomeUnknown(
+            "The Host returned HTTP 421 Misdirected Request; the action may have already taken effect.",
+          );
+          return;
+        }
         if (fenced()) {
           response.writeHead(403).end();
           return;
@@ -309,17 +324,23 @@ export class BrowserCdpRelay {
           "cache-control": "no-store",
         });
         response.end(
-          JSON.stringify(
-            tools
-              ? {
-                  code: "outcome_unknown",
-                  error:
-                    "The Host returned HTTP 421 Misdirected Request; the action may have already taken effect.",
-                }
-              : {
-                  error: { message: "The Host returned HTTP 421 Misdirected Request." },
-                },
-          ),
+          JSON.stringify({
+            error: { message: "The Host returned HTTP 421 Misdirected Request." },
+          }),
+        );
+        return;
+      }
+      if (tools && upstream.status >= 300 && upstream.status < 400) {
+        await upstream.body?.cancel();
+        replyToolOutcomeUnknown(
+          "The Host returned an unexpected redirect before the reply finished; the action may have already taken effect.",
+        );
+        return;
+      }
+      if (tools && [502, 503, 504, 530].includes(upstream.status)) {
+        await upstream.body?.cancel();
+        replyToolOutcomeUnknown(
+          "The Host gateway failed before the reply finished; the action may have already taken effect.",
         );
         return;
       }
@@ -331,7 +352,13 @@ export class BrowserCdpRelay {
         return undefined;
       });
       if (fenced()) {
-        response.writeHead(403).end();
+        if (tools) {
+          replyToolOutcomeUnknown(
+            "This Run's tool access ended before the Host reply finished; the action may have already taken effect.",
+          );
+        } else {
+          response.writeHead(403).end();
+        }
         return;
       }
       if (tools) {
@@ -368,9 +395,22 @@ export class BrowserCdpRelay {
               },
         ),
       );
-    } catch {
-      if (!response.destroyed && !response.writableEnded)
-        response.writeHead(fenced() ? 403 : 502).end();
+    } catch (error) {
+      if (!response.destroyed && !response.writableEnded) {
+        if (
+          tools &&
+          forwardedUpstream &&
+          !(error instanceof HostTransportError && error.kind === "unreachable")
+        ) {
+          replyToolOutcomeUnknown(
+            fenced()
+              ? "This Run's tool access ended before the Host reply finished; the action may have already taken effect."
+              : "The Host connection was lost before the reply finished; the action may have already taken effect.",
+          );
+        } else {
+          response.writeHead(fenced() ? 403 : 502).end();
+        }
+      }
     } finally {
       this.#negotiations.delete(controller);
     }

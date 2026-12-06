@@ -11649,7 +11649,7 @@ it.skipIf(process.platform === "win32")(
     const proxyStartSpy = vi
       .spyOn(CredentialProxy.prototype, "start")
       .mockImplementation(async () => {
-        await withTimeout(Promise.all([cdpStarted.promise, machineAccessProbed.promise]), 5_000, {
+        await withTimeout(Promise.all([cdpStarted.promise, machineAccessProbed.promise]), 3_000, {
           timeoutError: () =>
             new Error("Sibling startup branches did not start before simulated failure"),
         });
@@ -11668,9 +11668,14 @@ it.skipIf(process.platform === "win32")(
           execute: async (command) => {
             const firstPathEntry = command.environment.PATH?.split(":")[0];
             if (firstPathEntry) startedMachineAccessDir = dirname(firstPathEntry);
-            const result = await harnessLaunchValidationHook.execute(command);
-            if (command.arguments[0] === "ssh-proxy") machineAccessProbed.resolve();
-            return result;
+            try {
+              const result = await harnessLaunchValidationHook.execute(command);
+              if (command.arguments.includes("ssh-proxy")) machineAccessProbed.resolve();
+              return result;
+            } catch (error) {
+              machineAccessProbed.resolve();
+              throw error;
+            }
           },
         },
       },
