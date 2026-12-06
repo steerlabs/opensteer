@@ -75,17 +75,27 @@ it("keeps every phone's runtime, most recently seen first, writing a known one a
   expect(await runtimes.read()).toEqual(both);
   const written = await readFile(file(), "utf8");
 
-  // The first phone checks in again within the day: nothing to write.
+  // The phone seen last checks in again within the day: nothing to write.
   advance(minute);
-  runtimes.saw("ios", "ios-a");
+  runtimes.saw("ios", "ios-b");
   expect(await runtimes.read()).toEqual(both);
   expect(await readFile(file(), "utf8")).toBe(written);
 
-  // A day later it is seen again.
+  // The other phone checks in within the day: it is the one seen last now.
+  advance(minute);
+  runtimes.saw("ios", "ios-a");
+  const reordered = [
+    { runtimeVersion: "ios-a", seenAt: at(4 * minute) },
+    { runtimeVersion: "ios-b", seenAt: at(minute) },
+  ];
+  expect((await runtimes.read()).ios).toEqual(reordered);
+  expect(JSON.parse(await readFile(file(), "utf8")).ios).toEqual(reordered);
+
+  // A day later the first is written again.
   advance(24 * 60 * minute);
   runtimes.saw("ios", "ios-a");
   expect((await runtimes.read()).ios).toEqual([
-    { runtimeVersion: "ios-a", seenAt: at(24 * 60 * minute + 3 * minute) },
+    { runtimeVersion: "ios-a", seenAt: at(24 * 60 * minute + 4 * minute) },
     { runtimeVersion: "ios-b", seenAt: at(minute) },
   ]);
 });
