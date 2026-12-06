@@ -5,8 +5,6 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
 import type { HostClient } from "@opensteer/client/host";
-import { ThreadIdSchema } from "@opensteer/core";
-import type { PluginSummaryView } from "@opensteer/protocol";
 import { AppsPage } from "./apps-page.js";
 import { PluginsArea } from "../plugins/plugins-area.js";
 
@@ -42,48 +40,17 @@ afterEach(() => {
   harness.show.mockReset();
 });
 
+const ferryId = "app_10000000-0000-4000-8000-000000000002";
+const budgetId = "app_10000000-0000-4000-8000-000000000001";
+
 async function mount(path: string, readFailure?: Error) {
   const host = new MockHostClient({ latencyMs: 0 });
   client = host;
   harness.client = host;
   await host.load();
   await host.rpc["plugins.accounts.list"]({});
-  const catalogue = await host.rpc["plugins.installed.list"]({});
-  if (!catalogue.ok || !catalogue.data.plugins?.length) throw new Error("Missing mock plugins");
-  const { engine } = catalogue.data;
-  const sample = catalogue.data.plugins[0]!;
+  const list = vi.fn(host.rpc["plugins.installed.list"]);
   const task = host.getSnapshot().threads[0]!;
-  const plugins: PluginSummaryView[] = [
-    {
-      ...sample,
-      id: "trip-budget",
-      name: "Trip budget",
-      hasPage: true,
-      taskId: ThreadIdSchema.parse(task.id),
-      server: null,
-    },
-    {
-      ...sample,
-      id: "ferry-tracker",
-      name: "Ferry tracker",
-      hasPage: true,
-      taskId: null,
-      server: { computerId: null, state: "running" },
-    },
-    { ...sample, id: "tools", name: "Calendar tools", hasPage: false, taskId: null, server: null },
-  ];
-  const list = vi.fn<HostClient["rpc"]["plugins.installed.list"]>(async ({ hasPage, query }) => ({
-    ok: true,
-    data: {
-      ...catalogue.data,
-      engine,
-      plugins: plugins.filter(
-        (plugin) =>
-          (hasPage === undefined || plugin.hasPage === hasPage) &&
-          (query === undefined || plugin.name.toLowerCase().includes(query.toLowerCase())),
-      ),
-    },
-  }));
   if (readFailure) list.mockRejectedValueOnce(readFailure);
   Object.defineProperty(host, "rpc", {
     value: new Proxy(host.rpc, {
@@ -110,37 +77,59 @@ it("launches page plugins, links to plugin settings, and omits the origin when t
   const { node, list, task } = await mount("/apps");
   await vi.waitFor(() => expect(node.textContent).toContain("Ferry tracker"));
   expect(list).toHaveBeenCalledWith({ hasPage: true });
-  expect(node.textContent).not.toContain("Calendar tools");
+  expect(node.querySelector('a[href$="/installed/plg_github"]')).toBeNull();
   const tiles = [...node.querySelectorAll<HTMLElement>(".app-tile")];
-  expect(tiles.map((tile) => tile.querySelector(".app-tile__name")?.textContent)).toEqual([
-    "Trip budget",
+  const name = (tile: HTMLElement) => tile.querySelector(".app-tile__name")?.textContent;
+  expect(tiles.map(name).sort()).toEqual([
     "Ferry tracker",
+    "Inventory sync",
+    "Linear",
+    "LinkedIn Room",
+    "Reading list",
+    "Trip budget",
   ]);
-  expect(tiles[0]?.querySelector(".app-tile__origin")?.textContent).toContain(task.title);
-  expect(tiles[0]?.querySelector(".app-status")).toBeNull();
-  expect(tiles[1]?.querySelector(".app-tile__origin")).toBeNull();
-  expect(tiles[1]?.querySelector(".app-status")?.textContent).toBe("Running");
-  expect(tiles[1]?.textContent).not.toContain("Chat deleted");
+  const budget = tiles.find((tile) => name(tile) === "Trip budget")!;
+  const reading = tiles.find((tile) => name(tile) === "Reading list")!;
+  const ferry = tiles.find((tile) => name(tile) === "Ferry tracker")!;
+  expect(budget.querySelector(".app-tile__origin")?.textContent).toContain(task.title);
+  expect(budget.querySelector(".app-status")).toBeNull();
+  expect(reading.querySelector(".app-tile__origin")).toBeNull();
+  expect(ferry.querySelector(".app-status")?.textContent).toBe("Running");
+  expect(reading.textContent).not.toContain("Chat deleted");
   expect(
-    tiles[1]?.querySelector('a[aria-label="Settings for Ferry tracker"]')?.getAttribute("href"),
-  ).toBe("/settings/plugins/installed/ferry-tracker");
-  expect(tiles[1]?.querySelectorAll("button")).toHaveLength(1);
+    ferry.querySelector('a[aria-label="Settings for Ferry tracker"]')?.getAttribute("href"),
+  ).toBe(`/settings/plugins/installed/${ferryId}`);
+  expect(ferry.querySelectorAll("button")).toHaveLength(1);
   for (const cover of node.querySelectorAll<HTMLElement>(".app-tile__cover"))
     expect(cover.style.getPropertyValue("--app-cover-from")).toMatch(/^#[0-9a-f]{6}$/u);
 });
 
-it("opens the chosen plugin as a workspace tab", async () => {
+it("opens the existing tab and opens the plugin again after it closes", async () => {
   const { host, node } = await mount("/apps");
-  const tab = [...host.getSnapshot().tabs.rows.values()][0]!;
-  const open = vi.spyOn(host, "openTab").mockResolvedValue(tab);
+  const open = vi.spyOn(host, "openTab");
   const cover = await vi.waitFor(() => {
     const button = node.querySelector<HTMLButtonElement>('button[aria-label="Open Ferry tracker"]');
     expect(button).not.toBeNull();
     return button!;
   });
   await act(async () => cover.click());
-  expect(open).toHaveBeenCalledWith({ kind: "plugin", pluginId: "ferry-tracker" });
-  expect(harness.show).toHaveBeenCalledWith({ kind: "tab", tabId: tab.tabId });
+  expect(open).toHaveBeenCalledWith({ kind: "plugin", pluginId: ferryId });
+  const tab = [...host.getSnapshot().tabs.rows.values()].find(
+    (row) => row.kind === "plugin" && row.pluginId === ferryId,
+  );
+  expect(tab).toBeDefined();
+  expect(harness.show).toHaveBeenCalledExactlyOnceWith({ kind: "tab", tabId: tab!.tabId });
+  await act(async () => {
+    await host.closeTabs([tab!.tabId]);
+  });
+  expect(host.getSnapshot().tabs.rows.has(tab!.tabId)).toBe(false);
+  await act(async () => cover.click());
+  const reopened = [...host.getSnapshot().tabs.rows.values()].find(
+    (row) => row.kind === "plugin" && row.pluginId === ferryId,
+  );
+  expect(reopened).toBeDefined();
+  expect(harness.show).toHaveBeenLastCalledWith({ kind: "tab", tabId: reopened!.tabId });
+  expect(open).toHaveBeenCalledTimes(2);
 });
 
 it("searches the unified catalogue with the page filter still applied", async () => {
@@ -163,9 +152,9 @@ it("searches the unified catalogue with the page filter still applied", async ()
 
 it("lists page and tool plugins in Settings with accessible links", async () => {
   const { list, node } = await mount("/settings/plugins");
-  await vi.waitFor(() => expect(node.textContent).toContain("Calendar tools"));
+  await vi.waitFor(() => expect(node.textContent).toContain("GitHub"));
   expect(list).toHaveBeenCalledWith({});
-  for (const id of ["ferry-tracker", "trip-budget", "tools"]) {
+  for (const id of [ferryId, budgetId, "plg_github"]) {
     const link = node.querySelector(`a[href="/settings/plugins/installed/${id}"]`);
     expect(link).not.toBeNull();
     expect(link?.getAttribute("role")).toBeNull();
@@ -185,11 +174,13 @@ it("searches Settings without filtering out plugins that have no page", async ()
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
       search,
-      "calendar",
+      "github",
     );
     search.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await vi.waitFor(() => expect(list).toHaveBeenLastCalledWith({ query: "calendar" }));
-  await vi.waitFor(() => expect(node.querySelector('a[href$="/installed/tools"]')).not.toBeNull());
-  expect(node.querySelector('a[href$="/installed/ferry-tracker"]')).toBeNull();
+  await vi.waitFor(() => expect(list).toHaveBeenLastCalledWith({ query: "github" }));
+  await vi.waitFor(() =>
+    expect(node.querySelector('a[href$="/installed/plg_github"]')).not.toBeNull(),
+  );
+  expect(node.querySelector(`a[href$="/installed/${ferryId}"]`)).toBeNull();
 });
