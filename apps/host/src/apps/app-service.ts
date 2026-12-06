@@ -104,7 +104,7 @@ import type { HostedAppSummary } from "@opensteer/control-plane-protocol";
 import { AppMcpSession } from "./app-mcp.js";
 import { DeviceAccessRefusal, requireRunnerDeviceAccess } from "../administration/device-access.js";
 import { answeredMcpError } from "../local-servers/mcp-clients.js";
-import { confirmedCommandFailure } from "../commands/command-effect.js";
+import { confirmedCommandFailure, isConfirmedCommandFailure } from "../commands/command-effect.js";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 
 /** Who asks: the person from a client, an agent from its Run, or an automation script. */
@@ -624,7 +624,7 @@ export class AppService {
   ): Promise<number> {
     const owner = ownerOf(actor);
     const id = parseAppId(appId);
-    const move = await this.#locks.run(id, async () => {
+    return this.#locks.run(id, async () => {
       const placement = { runnerId: target };
       const scope = { threadId: null, runId: null, userId: owner };
       const callerKey = actor.kind === "command" ? actor.authority.caller.key : `person:${owner}`;
@@ -653,18 +653,28 @@ export class AppService {
             snapshotDigest: await this.#serverSnapshot(home, server.folder),
           };
         }
-        return { app, descriptor, old: await this.#ready(app.computerId) };
+        const resume = app.server.desiredState === "running" && !app.server.lastError;
+        const destination =
+          resume && (actor.kind !== "person" || this.#computers.has(target))
+            ? await this.#ready(target)
+            : undefined;
+        const spec = destination ? await this.#spec(app) : undefined;
+        return {
+          app,
+          descriptor,
+          old: await this.#ready(app.computerId),
+          destination,
+          spec,
+          resume,
+        };
       })().catch((error: unknown) => {
         throw raisedBeforeEffect(startFailure(error));
       });
-      if (prepared.version !== undefined) return { version: prepared.version, resume: false };
-      const { app, descriptor, old } = prepared;
+      if (prepared.version !== undefined) return prepared.version;
+      const { app, descriptor, old, destination, spec, resume } = prepared;
       const authorize = this.#authorize(actor, {}, "read-write", placement);
-      const resume =
-        actor.kind === "person" &&
-        app.server?.desiredState === "running" &&
-        !app.server.lastError &&
-        (await this.#options.apps.hasConnectionStart(app.id, app.server.generation));
+      const launch =
+        destination && this.#startAdmission(actor, {}, destination.connection, placement);
       const stopped = await this.#options.apps
         .setDesiredState(owner, id, "stopped", authorize)
         .catch((error: unknown) => {
@@ -675,6 +685,20 @@ export class AppService {
           throw outcomeUnknown("The original computer did not confirm the server stopped.");
         },
       );
+      // This generation follows an acknowledged stop on the source. The destination
+      // has never run it, and reconnect must not replay an unconfirmed handoff.
+      const generation = stopped.server.generation;
+      const resumeAfterMove = launch
+        ? {
+            record: (tx: Kysely<DatabaseSchema>) =>
+              launch.record(tx, {
+                appId: id,
+                folder: descriptor.folder,
+                generation,
+                targetRunnerId: target,
+              }),
+          }
+        : {};
       const result = await this.#options.apps.commit(
         {
           scope,
@@ -688,19 +712,41 @@ export class AppService {
               ? { html: { sha256: app.version.sha256, sizeBytes: app.version.sizeBytes } }
               : {}),
           server: descriptor,
-          serverGeneration: stopped.server.generation,
+          serverGeneration: generation,
           moveToComputer: target,
-          ...(resume ? { resumeAfterMove: true } : {}),
+          ...(resume ? { resumeAfterMove } : {}),
         },
-        authorize,
+        launch?.authorize ?? authorize,
       );
       if (result.revokedAccess.length) this.#endVisits(id, result.revokedAccess);
       this.#endBridge(id);
       this.#options.changed(owner, [id], appRuntimeChange);
-      return { version: result.version, resume };
+      if (destination && spec && result.destinationPort !== undefined) {
+        try {
+          await this.#launch(
+            owner,
+            {
+              ...spec,
+              version: result.version,
+              generation,
+              targetRunnerId: target,
+              snapshotDigest: descriptor.snapshotDigest!,
+              port: result.destinationPort,
+            },
+            destination.connection,
+            {},
+            false,
+          );
+        } catch (error) {
+          if (!isConfirmedCommandFailure(error))
+            throw outcomeUnknown(
+              "The server moved, but the destination did not confirm it started.",
+            );
+          // A confirmed failure is recorded on the new placement. The move itself committed.
+        }
+      }
+      return result.version;
     });
-    if (move.resume) await this.start({ kind: "person", ownerId: owner }, id);
-    return move.version;
   }
 
   async #publishPages(
@@ -2800,7 +2846,10 @@ export class AppService {
           }
         }
       },
-      record: async (tx: Kysely<DatabaseSchema>, spec: AppRuntimeSpec) => {
+      record: async (
+        tx: Kysely<DatabaseSchema>,
+        spec: Pick<AppRuntimeSpec, "appId" | "folder" | "generation" | "targetRunnerId">,
+      ) => {
         if (execution && connection.bootId)
           await recordPluginServerHandoff(tx, execution, {
             backend: "http",

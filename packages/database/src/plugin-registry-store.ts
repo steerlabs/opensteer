@@ -4,6 +4,7 @@ import {
   refused,
   type AgentGrant,
   type UserId,
+  type RunnerId,
 } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { liveConnection } from "./connection-liveness.js";
@@ -11,17 +12,23 @@ import type { DatabaseSchema } from "./schema.js";
 import {
   admitExecution,
   admitPluginHomeSource,
-  assertCommandAdmitted,
   commandNotFoundMessage,
   type AuthoritySubject,
+  type ServerComputerActivity,
 } from "./resource-access.js";
+import { admitPluginServerCommand } from "./plugin-server-attempts.js";
 import type { Command } from "@opensteer/protocol/command-table";
 
 export class PluginRegistryStore {
   private readonly database: Kysely<DatabaseSchema>;
+  private readonly activity: ((runnerId: RunnerId) => ServerComputerActivity) | undefined;
 
-  constructor(database: Kysely<DatabaseSchema>) {
+  constructor(
+    database: Kysely<DatabaseSchema>,
+    activity?: (runnerId: RunnerId) => ServerComputerActivity,
+  ) {
     this.database = database;
+    this.activity = activity;
   }
 
   async localServerId(serverId: string): Promise<string | undefined> {
@@ -315,12 +322,12 @@ export class PluginRegistryStore {
   }
 
   async admitPublication(ownerUserId: UserId, subject: AuthoritySubject, command: Command) {
-    await assertCommandAdmitted(this.database, { ownerUserId, subject, command });
-    if (subject.kind === "person") {
-      const execution = await admitExecution(this.database, { ownerUserId, subject });
-      if ((await admitPluginHomeSource(this.database, execution)).answer !== "now")
-        throw refused("not_found", commandNotFoundMessage);
-    }
+    const execution =
+      subject.kind === "person"
+        ? await admitExecution(this.database, { ownerUserId, subject })
+        : await admitPluginServerCommand(this.database, ownerUserId, subject, command);
+    if ((await admitPluginHomeSource(this.database, execution, this.activity)).answer !== "now")
+      throw refused("not_found", commandNotFoundMessage);
   }
 
   get(owner: UserId, id: string) {

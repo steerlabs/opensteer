@@ -97,6 +97,7 @@ export class LocalServerRegistry {
       LocalServerService,
       | "clients"
       | "admitComputer"
+      | "admitPluginSource"
       | "fenceUnsentStart"
       | "pluginComputer"
       | "removePluginData"
@@ -164,7 +165,7 @@ export class LocalServerRegistry {
       });
     let result: Awaited<ReturnType<typeof install>>;
     if (input.folder) {
-      const source = await store.admitPluginSource(
+      const source = await this.#options.localServers.admitPluginSource(
         actor.userId,
         publication?.authority?.subject ??
           publication?.approval?.subject ??

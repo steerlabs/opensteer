@@ -1367,8 +1367,10 @@ export async function admitServerPlacement(
   )
     return { answer: "not_found" };
   if (
-    purpose === "run-server" &&
-    (!access.agents || !access.apps || activity?.stopped || activity?.asleep)
+    purpose !== "stop" &&
+    (activity?.stopped ||
+      activity?.asleep ||
+      (purpose === "run-server" && (!access.agents || !access.apps)))
   )
     return { answer: "not_found" };
   return execution.mode === "full-access" ? { answer: "now" } : { answer: "ask", reason: "mode" };
@@ -1377,6 +1379,7 @@ export async function admitServerPlacement(
 export async function admitPluginHomeSource(
   database: Kysely<DatabaseSchema>,
   execution: Pick<ExecutionAuthority, "actor" | "ownerUserId" | "agentConnection" | "mode">,
+  activity?: (runnerId: RunnerId) => ServerComputerActivity | undefined,
 ): Promise<CommandRuleAnswer> {
   const home = await database
     .selectFrom("personalSettings")
@@ -1384,7 +1387,10 @@ export async function admitPluginHomeSource(
     .where("ownerId", "=", execution.ownerUserId)
     .executeTakeFirst();
   return home
-    ? admitServerPlacement(database, execution, home.agentHomeComputerId, { purpose: "files" })
+    ? admitServerPlacement(database, execution, home.agentHomeComputerId, {
+        purpose: "files",
+        activity: activity?.(home.agentHomeComputerId),
+      })
     : { answer: "not_found" };
 }
 

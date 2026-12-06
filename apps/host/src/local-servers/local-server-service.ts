@@ -1,4 +1,4 @@
-import { confirmedCommandFailure } from "../commands/command-effect.js";
+import { confirmedCommandFailure, isConfirmedCommandFailure } from "../commands/command-effect.js";
 import { readdir, realpath } from "node:fs/promises";
 import { basename } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -218,6 +218,13 @@ export class LocalServerService {
     });
   }
 
+  admitPluginSource(
+    owner: UserId,
+    subject: Parameters<IntegrationPlatformStore["admitPluginSource"]>[1],
+  ) {
+    return this.#store.admitPluginSource(owner, subject, this.#runnerActivity);
+  }
+
   prepareServerStart(
     owner: UserId,
     runnerId: RunnerId,
@@ -292,8 +299,21 @@ export class LocalServerService {
     serverId: IntegrationServerId,
     running: boolean,
     command?: { readonly authority: CommandAuthority; readonly command: Command },
-    removing = false,
   ) {
+    return this.#requestState(owner, serverId, running, command);
+  }
+
+  async #requestState(
+    owner: UserId,
+    serverId: IntegrationServerId,
+    running: boolean,
+    command?: { readonly authority: CommandAuthority; readonly command: Command },
+    options: {
+      readonly removing?: boolean;
+      readonly place?: (before: LocalServerRow, stop: () => Promise<void>) => Promise<void>;
+    } = {},
+  ) {
+    const { removing, place } = options;
     const named = await this.#store.localMcp.get(serverId);
     if (!named || (!named.runnerId && (!removing || running)))
       throw raisedBeforeEffect(refused("not_found", "That item is unavailable."));
@@ -306,45 +326,50 @@ export class LocalServerService {
         running && command && runnerId
           ? this.prepareServerStart(owner, runnerId, command)
           : undefined;
-      await this.#store.localMcp
-        .requestState(
-          owner,
-          serverId,
-          running,
-          command && {
-            attemptId: () => start?.attemptId() ?? null,
-            readmit: async (tx) => {
-              if (start) await start.readmit(tx);
-              else
-                await admitPluginServerCommand(
-                  tx,
-                  owner,
-                  command.authority.subject,
-                  command.command,
-                );
+      const changeState = async () => {
+        await this.#store.localMcp
+          .requestState(
+            owner,
+            serverId,
+            running,
+            command && {
+              attemptId: () => start?.attemptId() ?? null,
+              readmit: async (tx) => {
+                if (start) await start.readmit(tx);
+                else
+                  await admitPluginServerCommand(
+                    tx,
+                    owner,
+                    command.authority.subject,
+                    command.command,
+                  );
+              },
+              record: async (tx, generation) => {
+                await start?.record(tx, serverId, generation);
+              },
             },
-            record: async (tx, generation) => {
-              await start?.record(tx, serverId, generation);
-            },
-          },
-          removing,
-        )
-        .catch((error: unknown) => {
-          throw error instanceof Error ? raisedBeforeEffect(error) : error;
-        });
-      try {
-        await this.#stopServerSessions(server, removing && !server.deviceId);
-      } catch (error) {
-        const current = running || removing ? await this.#store.localMcp.get(serverId) : undefined;
-        if (removing && current && current.runnerId === runnerId && !current.deviceId) {
-          await this.#stopServerSessions(server, true);
-          return;
+            removing,
+          )
+          .catch((error: unknown) => {
+            throw error instanceof Error ? raisedBeforeEffect(error) : error;
+          });
+        try {
+          await this.#stopServerSessions(server, removing && !server.deviceId);
+        } catch (error) {
+          const current =
+            running || removing ? await this.#store.localMcp.get(serverId) : undefined;
+          if (removing && current && current.runnerId === runnerId && !current.deviceId) {
+            await this.#stopServerSessions(server, true);
+            return;
+          }
+          const next = running ? current : undefined;
+          if (next?.toolGeneration === server.toolGeneration + 1 && next.runtimeRequested)
+            await this.fenceUnsentStart(next);
+          throw error;
         }
-        const next = running ? current : undefined;
-        if (next?.toolGeneration === server.toolGeneration + 1 && next.runtimeRequested)
-          await this.fenceUnsentStart(next);
-        throw error;
-      }
+      };
+      if (place) await place(server, changeState);
+      else await changeState();
       return start?.attemptId();
     };
     const attemptId = runnerId
@@ -356,12 +381,10 @@ export class LocalServerService {
   }
 
   stopForRemoval(owner: UserId, serverId: IntegrationServerId) {
-    return this.requestState(owner, serverId, false, undefined, true);
+    return this.#requestState(owner, serverId, false, undefined, { removing: true });
   }
 
-  async retireServerSessions(
-    server: Pick<LocalServerRow, "runnerId" | "id" | "runtimeOwnerAttemptId">,
-  ) {
+  async retireServerSessions(server: Pick<LocalServerRow, "runnerId" | "id" | "toolGeneration">) {
     if (server.runnerId)
       await this.#computerApps.withRunnerAdmission(server.runnerId, () =>
         this.#stopServerSessions(server),
@@ -379,40 +402,42 @@ export class LocalServerService {
   }
 
   async #stopServerSessions(
-    server: Pick<LocalServerRow, "runnerId" | "id" | "runtimeOwnerAttemptId">,
+    server: Pick<LocalServerRow, "runnerId" | "id" | "toolGeneration">,
     computerRemoved = false,
   ) {
     this.clients.dropServer(server.id);
-    if (!server.runnerId) return;
-    if (computerRemoved) {
-      const fence = this.#computerApps.mcpServerFence(server.runnerId);
-      const stopped =
-        fence &&
-        (await this.#computerApps.stopMcpServer(server.runnerId, server.id).then(
-          () => true,
-          () => false,
-        ));
-      for (const attempt of await this.#store.localMcp.unsettledServerAttempts(server.id)) {
-        if (
-          stopped &&
-          fence.runnerConnectionId === attempt.runnerConnectionId &&
-          fence.runnerBootId === attempt.runnerBootId
-        )
-          await this.#store.localMcp.confirmConnectionServerStop(attempt.id);
-        else await this.#store.localMcp.recordConnectionServerContactLost(attempt.id);
-      }
-      return;
-    }
-    const previous =
-      server.runtimeOwnerAttemptId &&
-      (await this.#store.localMcp.connectionServerOwner(server.runtimeOwnerAttemptId));
-    await this.#computerApps.stopMcpServer(
-      server.runnerId,
+    const attempts = await this.#store.localMcp.unsettledServerAttempts(
       server.id,
-      previous && !previous.terminalEvidenceAt ? previous : undefined,
+      server.toolGeneration,
     );
-    if (previous && !previous.terminalEvidenceAt)
-      await this.#store.localMcp.confirmConnectionServerStop(previous.id);
+    const fence = server.runnerId && this.#computerApps.mcpServerFence(server.runnerId);
+    const matches = (attempt: PluginServerFence) =>
+      !!fence &&
+      fence.runnerId === attempt.runnerId &&
+      fence.runnerBootId === attempt.runnerBootId &&
+      fence.runnerConnectionId === attempt.runnerConnectionId;
+    const ended =
+      server.runnerId &&
+      fence &&
+      (await this.#computerApps.stopMcpServer(server.runnerId, server.id, fence).then(
+        () => true,
+        () => false,
+      ));
+    for (const attempt of attempts) {
+      if (ended && matches(attempt))
+        await this.#store.localMcp.confirmConnectionServerStop(attempt.id);
+      else if (computerRemoved)
+        await this.#store.localMcp.recordConnectionServerContactLost(attempt.id);
+    }
+    if (
+      !computerRemoved &&
+      ((fence && !ended) || attempts.some((attempt) => !ended || !matches(attempt)))
+    )
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "outcome_unknown",
+        message: "The computer did not confirm the previous server stopped.",
+      });
   }
 
   async stopConnectionServer(
@@ -465,9 +490,47 @@ export class LocalServerService {
     } catch (error) {
       throw error instanceof Error ? raisedBeforeEffect(error) : error;
     }
-    await this.requestState(owner, serverId, false, command);
-    await this.#store.localMcp.place(owner, serverId, version, runnerId, admit);
-    if (!command) await this.discoverServer(serverId);
+    let discovery: { attemptId: string | null } | undefined;
+    await this.#requestState(owner, serverId, false, command, {
+      place: async (before, stop) => {
+        if (before.runnerId === runnerId) return;
+        const running = before.runtimeRequested;
+        const start =
+          running && command ? this.prepareServerStart(owner, runnerId, command) : undefined;
+        if (start)
+          await this.#store.withToolDispatch(start.readmit).catch((error: unknown) => {
+            throw error instanceof Error ? raisedBeforeEffect(error) : error;
+          });
+        await stop();
+        await this.#store.localMcp.place(owner, serverId, version, runnerId, {
+          running,
+          ...(start
+            ? {
+                readmit: start.readmit,
+                start: {
+                  attemptId: start.attemptId,
+                  record: (tx, generation) => start.record(tx, serverId, generation),
+                },
+              }
+            : admit
+              ? { readmit: admit }
+              : {}),
+        });
+        if (running) discovery = { attemptId: start?.attemptId() ?? null };
+      },
+    });
+    if (discovery) {
+      try {
+        await this.discoverServer(serverId, command ? discovery.attemptId : undefined);
+      } catch (error) {
+        if (!isConfirmedCommandFailure(error))
+          throw new OpensteerError({
+            code: "conflict",
+            reason: "outcome_unknown",
+            message: "The server moved, but the destination did not confirm it started.",
+          });
+      }
+    }
   }
 
   async prepareVersionActivation(owner: UserId, serverId: IntegrationServerId, version: number) {
@@ -484,7 +547,7 @@ export class LocalServerService {
     version: number,
   ) {
     const runnerId = await this.prepareVersionActivation(owner, serverId, version);
-    await this.#store.localMcp.place(owner, serverId, active, runnerId, undefined, version);
+    await this.#store.localMcp.place(owner, serverId, active, runnerId, { activate: version });
   }
 
   /**
