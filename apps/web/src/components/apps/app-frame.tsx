@@ -145,7 +145,9 @@ export function AppFrame({
 }) {
   const frame = useRef<HTMLIFrameElement | null>(null);
   const [height, setHeight] = useState(280);
-  const ready = useRef(false);
+  const readyUrl = useRef<string | null>(null);
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
@@ -168,7 +170,7 @@ export function AppFrame({
     frame.current?.contentWindow?.postMessage(
       {
         type: "opensteer-app:theme",
-        theme,
+        theme: themeRef.current,
       },
       origin === "null" ? "*" : origin,
     );
@@ -281,7 +283,7 @@ export function AppFrame({
       const target = frame.current?.contentWindow;
       if (!target || event.source !== target || event.origin !== origin) return;
       if (appFrameReady(event.data)) {
-        ready.current = true;
+        readyUrl.current = url;
         setLoaded(true);
         setFailed(false);
         setRuntimeError(null);
@@ -343,8 +345,8 @@ export function AppFrame({
     return () => window.removeEventListener("message", receive);
   }, [fill, url, origin]);
   useEffect(() => {
-    sendTheme();
-  }, [theme, origin]);
+    if (readyUrl.current === url) sendTheme();
+  }, [theme, url]);
   const parsed = new URL(url);
   const src =
     origin === "null" && globalThis.location?.protocol === "app:"
@@ -401,8 +403,7 @@ export function AppFrame({
         }}
         onError={() => setFailed(true)}
         onLoad={() => {
-          if (!ready.current) setFailed(true);
-          else sendTheme();
+          if (readyUrl.current !== url) setFailed(true);
         }}
       />
     </div>
