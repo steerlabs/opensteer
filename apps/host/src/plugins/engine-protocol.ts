@@ -793,6 +793,14 @@ export const EngineInitSchema = z.strictObject({
   origin: z.string().url(),
   bridge: id,
   agentWorkStopped: z.boolean().optional(),
+  process: z
+    .strictObject({
+      launchId: id,
+      namespace: id,
+      pid: z.number().int().positive(),
+      machineId: id.optional(),
+    })
+    .optional(),
   catalogUrl: z.string().url().optional(),
   npmRegistry: z.string().url().optional(),
   selfOrigin: z.strictObject({ origin: id, address: id }).optional(),

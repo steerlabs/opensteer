@@ -1,3 +1,4 @@
+import type { Command } from "@opensteer/protocol/command-table";
 import { createHash } from "node:crypto";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
@@ -141,13 +142,11 @@ export interface PluginOwnerApiOptions {
           PluginRegistryStore,
           | "reserveServerComponent"
           | "serverBackend"
-          | "serverComponents"
           | "serverToolNames"
           | "componentBackend"
           | "sandboxPublication"
           | "pendingServerComponents"
           | "abandonServerComponent"
-          | "retainedServerBackend"
         >
       >;
     readonly apps: Pick<
@@ -640,7 +639,7 @@ export class PluginOwnerApi {
           ? {
               id: schedule.settings.id,
               enabled: schedule.settings.enabled,
-              approvalMode: schedule.settings.approvalMode,
+              approvalMode: "automatic",
               nextAt: iso(schedule.settings.nextAt),
               running: schedule.settings.activeRun !== null,
               accountRequired: schedule.settings.accountRequired?.slice(0, 240) ?? null,
@@ -1211,12 +1210,25 @@ export class PluginOwnerApi {
   }
 
   async serverCommand(
-    command: ServerCommand | PublishCommand | PlaceCommand | HostedCommand | ConnectionCommand,
+    command:
+      | ServerCommand
+      | PublishCommand
+      | PlaceCommand
+      | HostedCommand
+      | ConnectionCommand
+      | Command<"plugins.schedule.configure">,
     authority: CommandAuthority,
   ) {
     const userId = authority.caller.userId;
     const run = async (): Promise<PluginCommandResult> => {
       if (command.type === "plugins.publish") return this.#publish(command, userId, authority);
+      if (command.type === "plugins.schedule.configure")
+        return this.#configureSchedule(
+          command,
+          authority.subject,
+          JSON.stringify([authority.caller.key, command.idempotencyKey]),
+          userId,
+        );
       if (command.type === "plugins.connection.set")
         return this.#setConnection(userId, command, authority.subject, authority.identity);
       if (command.type === "plugins.server.place") return this.#place(command, userId, authority);
@@ -1547,6 +1559,7 @@ export class PluginOwnerApi {
       let server:
         | { componentId: string; version: number; pendingKey: string; toolNames: string[] }
         | undefined;
+      if (previousServer) await this.#stopBackend(runtime, userId, previousServer);
       if (part) {
         if (!registry.reserveServerComponent || !registry.serverToolNames)
           throw invalidPublication("Server publication is unavailable.");
@@ -1579,8 +1592,6 @@ export class PluginOwnerApi {
           pendingKey: key,
           toolNames: await registry.serverToolNames(userId, component.pluginId),
         };
-      } else if (previousServer) {
-        await this.#stopBackend(runtime, userId, previousServer);
       }
       const installed = await this.#call(
         this.#options.service.install(
@@ -1814,6 +1825,31 @@ export class PluginOwnerApi {
     return { type: command.type, version };
   }
 
+  async #configureSchedule(
+    command: Command<"plugins.schedule.configure">,
+    subject: AuthoritySubject,
+    key: string,
+    userId: UserId,
+  ) {
+    await this.#call(
+      this.#options.service.manage(
+        {
+          operation: "schedules.configure",
+          input: {
+            app: command.pluginId,
+            name: command.schedule,
+            enabled: command.enabled,
+            enabler: { ...subject },
+            key,
+          },
+        },
+        owner,
+      ),
+    );
+    this.#options.changed(userId, { pluginId: command.pluginId, categories: ["schedules"] });
+    return { type: command.type } as const;
+  }
+
   async #run(
     command: PluginCommand,
     userId: UserId,
@@ -1923,44 +1959,19 @@ export class PluginOwnerApi {
         }
         if (!versionId)
           throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-        if (runtime) {
-          const target = await runtime.registry.retainedServerBackend?.(
-            userId,
-            command.pluginId,
-            versionId,
-          );
-          if (target?.runtimeVersion && target.runtimeVersion !== target.currentRuntimeVersion) {
-            if (target.kind === "app")
-              await runtime.apps.prepareRollback(userId, target.legacyId, target.runtimeVersion);
-            else if (target.kind === "local-server" && target.currentRuntimeVersion)
-              await runtime.servers.prepareVersionActivation(
-                userId,
-                IntegrationServerIdSchema.parse(target.legacyId),
-                target.runtimeVersion,
-              );
-          } else if (!target && previous) {
-            await this.#stopBackend(runtime, userId, previous);
-          }
-        }
+        if (runtime && previous) await this.#stopBackend(runtime, userId, previous);
         await this.#call(service.activate({ plugin: command.pluginId, version: versionId }, owner));
         changed();
         return { type: command.type };
       }
       case "plugins.remove":
         if (this.#options.published) {
-          const runtime = this.#options.published;
-          const components = await runtime.registry.serverComponents?.(userId, command.pluginId);
-          for (const component of components ?? [])
-            await this.#removeBackend(
-              runtime,
-              userId,
-              component,
-              JSON.stringify([creationKey, component.pluginId]),
-            );
-        }
-        if (this.#options.published) {
           const { registry, apps, packages } = this.#options.published;
           const backend = await registry.backend(userId, command.pluginId);
+          if (backend?.kind === "engine") {
+            const active = await registry.serverBackend?.(userId, command.pluginId);
+            if (active) await this.#stopBackend(this.#options.published, userId, active);
+          }
           if (backend?.kind === "app") {
             await apps.delete({ kind: "person", ownerId: userId }, backend.legacyId);
             return { type: command.type };
@@ -1977,7 +1988,7 @@ export class PluginOwnerApi {
             changed();
             return { type: command.type };
           }
-          if (backend?.packageId) {
+          if (backend?.kind === "package" && backend.packageId) {
             await packages.removePlugin({ userId }, backend.packageId, creationKey);
             changed();
             return { type: command.type };
@@ -2057,15 +2068,12 @@ export class PluginOwnerApi {
         changed();
         return { type: command.type };
       case "plugins.schedule.configure":
-        await manage("schedules.configure", {
-          app: command.pluginId,
-          name: command.schedule,
-          enabled: command.enabled,
-          key: creationKey,
-          ...(command.approvalMode ? { approvalMode: command.approvalMode } : {}),
-        });
-        resourceChanged(command.pluginId, "schedules");
-        return { type: command.type };
+        return this.#configureSchedule(
+          command,
+          proposal?.subject ?? { kind: "person" },
+          creationKey,
+          userId,
+        );
       case "plugins.schedule.answer":
         await manage("schedules.answer", { run: command.runId, action: command.action });
         resourceChanged(command.pluginId, "scheduledRuns");

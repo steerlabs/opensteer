@@ -206,7 +206,12 @@ export interface ResourceLifecycle {
     owner: OwnerId,
     name: string,
   ) => Effect.Effect<void, import("./version.ts").VersionBuildFailed>;
-  readonly scheduleApprovalDefault?: Effect.Effect<"browser" | "automatic">;
+  /** Persist the product's enabler in the same transaction as the schedule. */
+  readonly scheduleConfigured?: (target: {
+    readonly app: AppId;
+    readonly name: string;
+    readonly enabled: boolean;
+  }) => Effect.Effect<void, StorageError>;
   /** Product check before supplying resolved capabilities to a workflow. */
   readonly workflowContextResolved?: (
     app: AppId,
@@ -214,6 +219,8 @@ export interface ResourceLifecycle {
   ) => Effect.Effect<void, Error>;
   /** Called once after inserting a new configured app, before its transaction commits. */
   readonly appCreated: (app: App) => Effect.Effect<void, StorageError>;
+  /** Updates product metadata in the same transaction as the app's rename. */
+  readonly appRenamed?: (app: App) => Effect.Effect<void, StorageError>;
   /**
    * Runs in the transaction that makes a version active: a deploy's, to a new or an existing app,
    * and an activation's of a stored version.

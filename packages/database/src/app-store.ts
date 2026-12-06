@@ -332,15 +332,10 @@ export class AppStore {
   async referencedDigests(): Promise<readonly string[]> {
     return (
       await this.database
-        .selectFrom("appVersions")
-        .select("sha256")
+        .selectFrom("pluginRegistryVersions")
+        .select(sql<string | null>`pages->>'sha256'`.as("sha256"))
+        .where("pages", "is not", null)
         .distinct()
-        .union(
-          this.database
-            .selectFrom("pluginRegistryVersions")
-            .select(sql<string | null>`pages->>'sha256'`.as("sha256"))
-            .where("pages", "is not", null),
-        )
         .execute()
     ).flatMap((row) => (row.sha256 ? [row.sha256] : []));
   }
@@ -348,15 +343,9 @@ export class AppStore {
   /** Every blob digest referenced by any stored static multi-file bundle version. */
   async referencedBundleDigests(): Promise<readonly string[]> {
     const rows = await this.database
-      .selectFrom("appVersions")
-      .select("bundle")
-      .where("bundle", "is not", null)
-      .unionAll(
-        this.database
-          .selectFrom("pluginRegistryVersions")
-          .select(sql<AppBundleManifest | null>`pages->'bundle'`.as("bundle"))
-          .where("pages", "is not", null),
-      )
+      .selectFrom("pluginRegistryVersions")
+      .select(sql<AppBundleManifest | null>`pages->'bundle'`.as("bundle"))
+      .where("pages", "is not", null)
       .execute();
     const digests = new Set<string>();
     for (const row of rows) {
@@ -375,7 +364,10 @@ export class AppStore {
     await requireOwner(this.database, ownerId);
     const [app] = await this.#records(
       this.database,
-      (query) => query.where("apps.id", "=", parsed.data).where("apps.ownerId", "=", ownerId),
+      (query) =>
+        query
+          .where("pluginRegistryPlugins.id", "=", parsed.data)
+          .where("pluginRegistryPlugins.ownerId", "=", ownerId),
       undefined,
       true,
     );
@@ -387,7 +379,7 @@ export class AppStore {
   async record(appId: AppId): Promise<AppRecord | undefined> {
     const [app] = await this.#records(
       this.database,
-      (query) => query.where("apps.id", "=", appId),
+      (query) => query.where("pluginRegistryPlugins.id", "=", appId),
       undefined,
       true,
     );
@@ -418,29 +410,25 @@ export class AppStore {
         tx,
         (select) => {
           let filtered = select
-            .where("apps.ownerId", "=", ownerId)
-            .where("apps.deleting", "=", false)
-            .where("apps.latestVersion", ">", 0)
-            .where(({ not, exists, selectFrom }) =>
-              not(
-                exists(
-                  selectFrom("pluginServerComponents as component")
-                    .select("component.pluginId")
-                    .whereRef("component.pluginId", "=", "apps.id"),
-                ),
-              ),
-            );
-          if (named) filtered = filtered.where("apps.id", "in", named);
+            .where("pluginRegistryPlugins.ownerId", "=", ownerId)
+            .where("pluginRegistryPlugins.deleting", "=", false)
+            .where("pluginRegistryPlugins.activeVersion", "is not", null)
+            .where(sql<boolean>`not plugin_registry_plugins.source ? 'serverPreparation'`);
+          if (named) filtered = filtered.where("pluginRegistryPlugins.id", "in", named);
           if (pattern)
             filtered = filtered.where((eb) =>
               eb.or([
-                eb("apps.name", "ilike", pattern),
-                eb(sql<string>`app_versions.server->'folder'->>'path'`, "ilike", pattern),
+                eb("pluginRegistryPlugins.name", "ilike", pattern),
+                eb(
+                  sql<string>`plugin_registry_versions.server->'spec'->'folder'->>'path'`,
+                  "ilike",
+                  pattern,
+                ),
               ]),
             );
           return filtered
-            .orderBy("apps.updatedAt", "desc")
-            .orderBy("apps.id")
+            .orderBy("pluginRegistryPlugins.updatedAt", "desc")
+            .orderBy("pluginRegistryPlugins.id")
             .limit(appListLimit + 1);
         },
         new Date(),
@@ -466,26 +454,26 @@ export class AppStore {
   ): Promise<AppAccessRecord[]> {
     if (!appIds.length) return [];
     const rows = await this.database
-      .selectFrom("appAccess")
-      .innerJoin("apps", "apps.id", "appAccess.appId")
+      .selectFrom("pluginAccess")
+      .innerJoin("pluginRegistryPlugins", "pluginRegistryPlugins.id", "pluginAccess.pluginId")
       .select([
-        "appAccess.id",
-        "appAccess.appId",
-        "appAccess.kind",
-        "appAccess.grantedBy",
-        "appAccess.createdAt",
-        "appAccess.expiresAt",
-        "appAccess.lastUsedAt",
-        "appAccess.externalLink",
+        "pluginAccess.id",
+        "pluginAccess.kind",
+        "pluginAccess.grantedBy",
+        "pluginAccess.createdAt",
+        "pluginAccess.expiresAt",
+        "pluginAccess.lastUsedAt",
+        "pluginAccess.externalLink",
       ])
-      .where("apps.ownerId", "=", ownerId)
-      .where("appAccess.appId", "in", appIds)
-      .where("appAccess.revokedAt", "is", null)
+      .select(({ ref }) => ref("pluginAccess.pluginId").$castTo<AppId>().as("appId"))
+      .where("pluginRegistryPlugins.ownerId", "=", ownerId)
+      .where("pluginAccess.pluginId", "in", appIds)
+      .where("pluginAccess.revokedAt", "is", null)
       .where((eb) =>
-        eb.or([eb("appAccess.expiresAt", "is", null), eb("appAccess.expiresAt", ">", at)]),
+        eb.or([eb("pluginAccess.expiresAt", "is", null), eb("pluginAccess.expiresAt", ">", at)]),
       )
-      .orderBy("appAccess.createdAt")
-      .orderBy("appAccess.id")
+      .orderBy("pluginAccess.createdAt")
+      .orderBy("pluginAccess.id")
       .execute();
     return rows;
   }
@@ -532,9 +520,9 @@ export class AppStore {
             message: "Choose an end for this link that is still to come.",
           });
         const { count } = await tx
-          .selectFrom("appAccess")
+          .selectFrom("pluginAccess")
           .select((eb) => eb.fn.countAll<string>().as("count"))
-          .where("appId", "=", app.id)
+          .where("pluginId", "=", app.id)
           .where("revokedAt", "is", null)
           .where((eb) => eb.or([eb("expiresAt", "is", null), eb("expiresAt", ">", now)]))
           .executeTakeFirstOrThrow();
@@ -545,10 +533,10 @@ export class AppStore {
           });
         const accessId = input.accessId ?? randomUUID();
         await tx
-          .insertInto("appAccess")
+          .insertInto("pluginAccess")
           .values({
             id: accessId,
-            appId: app.id,
+            pluginId: app.id,
             kind: input.kind,
             grantedBy: jsonValue(input.identity.authoritySource),
             createdAt: now,
@@ -579,9 +567,9 @@ export class AppStore {
       administrationCommand(tx, input.identity, async () => {
         const app = await lockApp(tx, input.ownerId, parseAppId(input.appId));
         let live = tx
-          .selectFrom("appAccess")
+          .selectFrom("pluginAccess")
           .select("id")
-          .where("appId", "=", app.id)
+          .where("pluginId", "=", app.id)
           .where("revokedAt", "is", null);
         if (input.accessId !== undefined) {
           if (!uuidPattern.test(input.accessId)) return { revoked: [] };
@@ -589,9 +577,8 @@ export class AppStore {
         }
         const ids = (await live.orderBy("id").forNoKeyUpdate().execute()).map((row) => row.id);
         if (!ids.length) return { revoked: [] };
-        await lockPluginAccess(tx, ids);
         await tx
-          .updateTable("appAccess")
+          .updateTable("pluginAccess")
           .set({ revokedAt: new Date() })
           .where("id", "in", ids)
           .execute();
@@ -744,7 +731,7 @@ export class AppStore {
   }): Promise<boolean> {
     return commitPersonalMutation(this.database, async (tx) => {
       const app = await tx
-        .selectFrom("apps")
+        .selectFrom("pluginRegistryPlugins")
         .select(["id", "deleting"])
         .where("id", "=", input.appId)
         .forNoKeyUpdate()
@@ -831,29 +818,31 @@ export class AppStore {
   /** One retained version of the owner's app, exactly as it was published. */
   async versionRecord(ownerId: UserId, appId: AppId, version: number): Promise<AppVersionRecord> {
     const row = await this.database
-      .selectFrom("appVersions")
-      .innerJoin("apps", "apps.id", "appVersions.appId")
+      .selectFrom("pluginRegistryVersions")
+      .innerJoin(
+        "pluginRegistryPlugins",
+        "pluginRegistryPlugins.id",
+        "pluginRegistryVersions.pluginId",
+      )
       .select([
-        "appVersions.version",
-        "appVersions.sha256",
-        "appVersions.sizeBytes",
-        "appVersions.bundle",
-        "appVersions.server",
-        "appVersions.prunedAt",
+        "pluginRegistryVersions.version",
+        "pluginRegistryVersions.pages",
+        "pluginRegistryVersions.server",
+        "pluginRegistryVersions.prunedAt",
       ])
-      .where("apps.id", "=", appId)
-      .where("apps.ownerId", "=", ownerId)
-      .where("apps.deleting", "=", false)
-      .where("appVersions.version", "=", version)
+      .where("pluginRegistryPlugins.id", "=", appId)
+      .where("pluginRegistryPlugins.ownerId", "=", ownerId)
+      .where("pluginRegistryPlugins.deleting", "=", false)
+      .where("pluginRegistryVersions.version", "=", version)
       .executeTakeFirst();
     if (!row || row.prunedAt !== null)
       throw new OpensteerError({ code: "not_found", message: "App version not found" });
     return {
       version: row.version,
-      sha256: row.sha256,
-      sizeBytes: row.sizeBytes,
-      bundle: row.bundle,
-      server: row.server,
+      sha256: row.pages?.sha256 ?? null,
+      sizeBytes: row.pages?.sizeBytes ?? null,
+      bundle: row.pages?.bundle ?? null,
+      server: row.server?.kind === "http" ? row.server.spec : null,
     };
   }
 
@@ -866,16 +855,20 @@ export class AppStore {
   > {
     const rows = await this.database
       .selectFrom("pluginHostedDeployments")
-      .innerJoin("apps", "apps.id", "pluginHostedDeployments.pluginId")
+      .innerJoin(
+        "pluginRegistryPlugins",
+        "pluginRegistryPlugins.id",
+        "pluginHostedDeployments.pluginId",
+      )
       .select([
-        "apps.ownerId as ownerId",
-        "apps.id as appId",
+        "pluginRegistryPlugins.ownerId as ownerId",
         "pluginHostedDeployments.operationStage as stage",
       ])
+      .select(({ ref }) => ref("pluginRegistryPlugins.id").$castTo<AppId>().as("appId"))
       .where("pluginHostedDeployments.operationStage", "is not", null)
       .where("pluginHostedDeployments.operationId", "is", null)
-      .where("apps.deleting", "=", false)
-      .orderBy("apps.id")
+      .where("pluginRegistryPlugins.deleting", "=", false)
+      .orderBy("pluginRegistryPlugins.id")
       .execute();
     return rows.flatMap((row) => (row.stage ? [{ ...row, stage: row.stage }] : []));
   }
@@ -921,11 +914,11 @@ export class AppStore {
   ): Promise<Array<PublishedApp & { server: AppServerRecord }>> {
     const apps = await this.#records(this.database, (query) =>
       query
-        .where("apps.computerId", "=", computerId)
-        .where("apps.deleting", "=", false)
-        .where("apps.latestVersion", ">", 0)
-        .where("appVersions.server", "is not", null)
-        .orderBy("apps.id"),
+        .where("pluginServers.computerId", "=", computerId)
+        .where("pluginRegistryPlugins.deleting", "=", false)
+        .where("pluginRegistryPlugins.latestVersion", ">", 0)
+        .where(sql<boolean>`plugin_registry_versions.server->>'kind' = 'http'`)
+        .orderBy("pluginRegistryPlugins.id"),
     );
     return apps.flatMap((app) =>
       app.version?.server && app.server
@@ -937,8 +930,8 @@ export class AppStore {
   /** Deletions whose termination was not proven, to finish when their computer reconnects. */
   async deleting(computerId?: RunnerId): Promise<AppRecord[]> {
     return this.#records(this.database, (query) => {
-      const deleting = query.where("apps.deleting", "=", true);
-      return computerId ? deleting.where("apps.computerId", "=", computerId) : deleting;
+      const deleting = query.where("pluginRegistryPlugins.deleting", "=", true);
+      return computerId ? deleting.where("pluginServers.computerId", "=", computerId) : deleting;
     });
   }
 
@@ -947,13 +940,25 @@ export class AppStore {
     const programCutoff = new Date(Date.now() - 10 * 60 * 1000);
     return this.#records(this.database, (query) =>
       query
-        .where("apps.latestVersion", "=", 0)
-        .leftJoin("runs", "runs.id", "apps.runId")
+        .where("pluginRegistryPlugins.latestVersion", "=", 0)
         .where((eb) =>
           eb.or([
-            eb.and([eb("apps.runId", "is not", null), eb("runs.id", "is", null)]),
-            eb("runs.status", "not in", nonTerminalRunStatuses),
-            eb.and([eb("apps.runId", "is", null), eb("apps.createdAt", "<", programCutoff)]),
+            eb.and([
+              eb("pluginRegistryPlugins.runId", "is not", null),
+              eb.not(
+                eb.exists(
+                  eb
+                    .selectFrom("runs")
+                    .select("runs.id")
+                    .whereRef("runs.id", "=", "pluginRegistryPlugins.runId")
+                    .where("runs.status", "in", nonTerminalRunStatuses),
+                ),
+              ),
+            ]),
+            eb.and([
+              eb("pluginRegistryPlugins.runId", "is", null),
+              eb("pluginRegistryPlugins.createdAt", "<", programCutoff),
+            ]),
           ]),
         ),
     );
@@ -961,8 +966,9 @@ export class AppStore {
 
   publication(runId: RunId | null, publishKey: string) {
     let query = this.database
-      .selectFrom("appVersions")
-      .select(["appId", "version"])
+      .selectFrom("pluginRegistryVersions")
+      .select("version")
+      .select(({ ref }) => ref("pluginId").$castTo<AppId>().as("appId"))
       .where("publishKey", "=", publishKey);
     query =
       runId === null
@@ -998,22 +1004,23 @@ export class AppStore {
       await authorize?.(tx);
       await authorizeRun(tx, input.scope);
       const existing = await tx
-        .selectFrom("apps")
-        .leftJoin("appServers", "appServers.appId", "apps.id")
+        .selectFrom("pluginRegistryPlugins")
+        .leftJoin("pluginServers", "pluginServers.pluginId", "pluginRegistryPlugins.id")
         .select([
-          "apps.id",
-          "apps.computerId",
-          "apps.latestVersion",
-          "appServers.port",
-          "appServers.generation",
+          "pluginRegistryPlugins.id",
+          "pluginServers.computerId",
+          "pluginRegistryPlugins.latestVersion",
+          "pluginServers.port",
+          "pluginServers.generation",
         ])
-        .where("apps.ownerId", "=", input.scope.userId)
-        .where("apps.creationKey", "=", input.creationKey)
+        .where("pluginRegistryPlugins.ownerId", "=", input.scope.userId)
+        .where("pluginRegistryPlugins.creationKey", "=", input.creationKey)
         .executeTakeFirst();
       if (existing) {
-        if (existing.port === null || existing.generation === null) throw missing();
+        if (!existing.computerId || existing.port === null || existing.generation === null)
+          throw missing();
         return {
-          appId: existing.id,
+          appId: AppIdSchema.parse(existing.id),
           computerId: existing.computerId,
           port: existing.port,
           generation: Number(existing.generation),
@@ -1023,8 +1030,8 @@ export class AppStore {
       const appId = await createApp(tx, { ...input, name });
       const port = await allocatePort(tx, appId, input.computerId);
       await tx
-        .insertInto("appServers")
-        .values({ appId, computerId: input.computerId, port, desiredState: "stopped" })
+        .insertInto("pluginServers")
+        .values({ pluginId: appId, computerId: input.computerId, port, desiredState: "stopped" })
         .execute();
       return { appId, computerId: input.computerId, port, generation: 1, published: false };
     });
@@ -1052,22 +1059,29 @@ export class AppStore {
           message: "This app lives on another computer. Publish it as a new app instead.",
         });
       const server = await tx
-        .selectFrom("appServers")
+        .selectFrom("pluginServers")
         .select(["port", "generation"])
-        .where("appId", "=", app.id)
+        .where("pluginId", "=", app.id)
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (!server) {
         const port = await allocatePort(tx, app.id, app.computerId);
         await tx
-          .insertInto("appServers")
-          .values({ appId: app.id, computerId: app.computerId, port, desiredState: "stopped" })
+          .insertInto("pluginServers")
+          .values({
+            pluginId: app.id,
+            version: app.activeVersion,
+            computerId: app.computerId,
+            port,
+            desiredState: "stopped",
+          })
           .execute();
         return { appId: app.id, computerId: app.computerId, port, generation: 1, published: true };
       }
+      if (server.port === null) throw missing();
       const generation = Number(server.generation) + 1;
       await tx
-        .updateTable("appServers")
+        .updateTable("pluginServers")
         .set({
           desiredState: "stopped",
           generation,
@@ -1075,7 +1089,7 @@ export class AppStore {
           launchDigest: null,
           lastError: null,
         })
-        .where("appId", "=", app.id)
+        .where("pluginId", "=", app.id)
         .execute();
       return {
         appId: app.id,
@@ -1174,14 +1188,6 @@ export class AppStore {
           code: "bad_request",
           message: "A server app is reserved before it is published",
         });
-      const appId =
-        input.appId ??
-        (await createApp(tx, {
-          scope: input.scope,
-          name,
-          creationKey: `${input.scope.runId ?? input.scope.callerKey ?? "program"}:${input.publishKey}`,
-          computerId: agentHome.computerId,
-        }));
       const threadId = input.scope.threadId;
       if (threadId)
         await tx
@@ -1190,10 +1196,18 @@ export class AppStore {
           .where("id", "=", threadId)
           .forNoKeyUpdate()
           .executeTakeFirstOrThrow();
+      const appId =
+        input.appId ??
+        (await createApp(tx, {
+          scope: input.scope,
+          name,
+          creationKey: `${input.scope.runId ?? input.scope.callerKey ?? "program"}:${input.publishKey}`,
+        }));
       const app = await lockApp(tx, input.scope.userId, appId, true);
       let replayQuery = tx
-        .selectFrom("appVersions")
-        .select(["appId", "version"])
+        .selectFrom("pluginRegistryVersions")
+        .select("version")
+        .select(({ ref }) => ref("pluginId").$castTo<AppId>().as("appId"))
         .where("publishKey", "=", input.publishKey);
       replayQuery =
         input.scope.runId === null
@@ -1226,9 +1240,9 @@ export class AppStore {
             message: "The server source does not match its placement.",
           });
         const server = await tx
-          .selectFrom("appServers")
+          .selectFrom("pluginServers")
           .select(["generation", "desiredState"])
-          .where("appId", "=", app.id)
+          .where("pluginId", "=", app.id)
           .executeTakeFirst();
         // A newer Start, Stop or publication replaced the server this call verified.
         if (
@@ -1250,28 +1264,52 @@ export class AppStore {
       const now = new Date();
       const cleanName = outsideName(name, 160) || "App";
       await tx
-        .updateTable("apps")
+        .updateTable("pluginRegistryPlugins")
         .set({
           name: cleanName,
           latestVersion: version,
-          activeVersion: null,
+          activeVersion: version,
           activeVersionBase: null,
-          ...(input.moveToComputer ? { computerId } : {}),
           updatedAt: now,
         })
         .where("id", "=", app.id)
         .execute();
       await tx
-        .insertInto("appVersions")
+        .insertInto("pluginRegistryVersions")
         .values({
-          appId: app.id,
+          pluginId: app.id,
           version,
-          sha256: input.html?.sha256 ?? null,
-          sizeBytes: input.html?.sizeBytes ?? input.bundle?.totalBytes ?? null,
-          bundle: parsedBundle ? jsonValue(parsedBundle) : null,
-          server: input.server ?? null,
+          sandbox: null,
+          pages: input.html
+            ? jsonValue({ sha256: input.html.sha256, sizeBytes: input.html.sizeBytes })
+            : parsedBundle && input.bundle
+              ? jsonValue({ bundle: parsedBundle, sizeBytes: input.bundle.totalBytes })
+              : null,
+          server: input.server
+            ? jsonValue({
+                kind: "http",
+                source: input.server.snapshotDigest ? "package" : "in-place",
+                page: input.server.page !== false,
+                spec: input.server,
+              })
+            : null,
+          pageSource:
+            input.server?.pageSource === "pages" && pages
+              ? "pages"
+              : input.server && input.server.page !== false
+                ? "server"
+                : pages
+                  ? "pages"
+                  : null,
+          packageDigest: null,
+          packageFormat: null,
+          packageManifest: null,
           createdByRun: input.scope.runId,
+          publishCallerKey: input.scope.runId
+            ? sql<string>`jsonb_build_array('app', ${input.scope.runId}::text)::text`
+            : null,
           publishKey: input.publishKey,
+          prunedAt: null,
           createdAt: now,
         })
         .execute();
@@ -1289,11 +1327,7 @@ export class AppStore {
                 "annotations",
               ])
               .where("pluginId", "=", app.id)
-              .where(
-                "version",
-                "=",
-                effectiveActiveVersion(app.latestVersion, app.activeVersion, app.activeVersionBase),
-              )
+              .where("version", "=", app.activeVersion ?? app.latestVersion)
               .where("status", "=", "active")
               .execute()
           : []);
@@ -1323,9 +1357,9 @@ export class AppStore {
       if (keepFloor > 1) {
         const prunable = (
           await tx
-            .selectFrom("appVersions")
+            .selectFrom("pluginRegistryVersions")
             .select("version")
-            .where("appId", "=", app.id)
+            .where("pluginId", "=", app.id)
             .where("version", "<", keepFloor)
             .where("version", "<>", version)
             .where("prunedAt", "is", null)
@@ -1339,9 +1373,17 @@ export class AppStore {
                     .where("hosted.pluginId", "=", app.id)
                     .where((inner) =>
                       inner.or([
-                        inner("hosted.liveVersion", "=", eb.ref("appVersions.version")),
-                        inner("hosted.operationVersion", "=", eb.ref("appVersions.version")),
-                        inner("hosted.failureVersion", "=", eb.ref("appVersions.version")),
+                        inner("hosted.liveVersion", "=", eb.ref("pluginRegistryVersions.version")),
+                        inner(
+                          "hosted.operationVersion",
+                          "=",
+                          eb.ref("pluginRegistryVersions.version"),
+                        ),
+                        inner(
+                          "hosted.failureVersion",
+                          "=",
+                          eb.ref("pluginRegistryVersions.version"),
+                        ),
                       ]),
                     )
                     .union(
@@ -1350,27 +1392,26 @@ export class AppStore {
                         .where("attempt.backend", "=", "hosted")
                         .where("attempt.resourceId", "=", app.id)
                         .where("attempt.terminalEvidenceAt", "is", null)
-                        .where("attempt.generation", "=", eb.ref("appVersions.version")),
+                        .where("attempt.generation", "=", eb.ref("pluginRegistryVersions.version")),
                     ),
                 ),
               ),
             )
             .orderBy("version")
-            // FOR NO KEY UPDATE: clearing pruned app_versions payloads in key order while keeping publish_key.
+            // Keep publication receipts while clearing old payloads in version order.
             .forNoKeyUpdate()
             .execute()
         ).map((row) => row.version);
         if (prunable.length > 0)
           await tx
-            .updateTable("appVersions")
+            .updateTable("pluginRegistryVersions")
             .set({
-              sha256: null,
-              sizeBytes: null,
-              bundle: null,
+              pages: null,
               server: null,
+              pageSource: null,
               prunedAt: now,
             })
-            .where("appId", "=", app.id)
+            .where("pluginId", "=", app.id)
             .where("version", "in", prunable)
             .execute();
       }
@@ -1380,49 +1421,51 @@ export class AppStore {
       let retiredServer: { generation: number } | null = null;
       if (input.server)
         await tx
-          .updateTable("appServers")
+          .updateTable("pluginServers")
           .set(
             destinationPort !== undefined
               ? {
+                  version,
                   computerId,
                   port: destinationPort,
+                  retired: false,
                   desiredState: input.resumeAfterMove ? "running" : "stopped",
                   launchPending: !!input.resumeAfterMove?.record,
                   launchDigest: input.resumeAfterMove?.record
                     ? (input.server.snapshotDigest ?? null)
                     : null,
                 }
-              : { desiredState: input.stopAfterPublish ? "stopped" : "running" },
+              : {
+                  version,
+                  retired: false,
+                  desiredState: input.stopAfterPublish ? "stopped" : "running",
+                },
           )
-          .where("appId", "=", app.id)
+          .where("pluginId", "=", app.id)
           .execute();
       else {
         const retired = await tx
-          .updateTable("appServers")
+          .updateTable("pluginServers")
           .set((eb) => ({
+            version,
             desiredState: "stopped",
             generation: eb("generation", "+", 1),
             lastError: null,
           }))
-          .where("appId", "=", app.id)
+          .where("pluginId", "=", app.id)
           .returning("generation")
           .executeTakeFirst();
         if (retired) retiredServer = { generation: Number(retired.generation) };
       }
       // Hosting keeps the explicitly shared version. A local publish only clears legacy local links.
       const revokedAccess = await revokeAllAccess(tx, app.id, "local");
-      if (bind) {
-        await sql`set constraints mirror_registry_app, mirror_registry_app_update immediate`.execute(
-          tx,
-        );
-        await bind(app.id, version);
-      }
+      await bind?.(app.id, version);
       if (threadId) {
         const existingCard = await tx
           .selectFrom("transcriptItems")
           .select("id")
           .where("threadId", "=", threadId)
-          .where("appId", "=", app.id)
+          .where("pluginId", "=", app.id)
           .executeTakeFirst();
         await publishThreadCard(
           tx,
@@ -1433,8 +1476,8 @@ export class AppStore {
               (app.threadId === threadId ? `app:${app.id}` : `app:${threadId}:${app.id}`),
             threadId: threadId,
             runId: input.scope.runId,
-            kind: "app",
-            appId: app.id,
+            kind: "plugin",
+            pluginId: app.id,
             createdAt: mutation.state.now,
             view: transcriptPreview({ title: cleanName, version }),
           },
@@ -1459,14 +1502,14 @@ export class AppStore {
     await commitPersonalMutation(this.database, async (tx, mutation) => {
       const app = await lockApp(tx, ownerId, appId);
       await tx
-        .updateTable("apps")
+        .updateTable("pluginRegistryPlugins")
         .set({ name: cleanName, updatedAt: mutation.state.now })
         .where("id", "=", app.id)
         .execute();
       await tx
         .selectFrom("transcriptItems")
         .select("id")
-        .where("appId", "=", app.id)
+        .where("pluginId", "=", app.id)
         .where("visible", "=", true)
         .orderBy("id")
         .forNoKeyUpdate()
@@ -1474,7 +1517,7 @@ export class AppStore {
       const cards = await tx
         .updateTable("transcriptItems")
         .set({ view: transcriptPreview({ title: cleanName }), revision: mutation.sequence })
-        .where("appId", "=", app.id)
+        .where("pluginId", "=", app.id)
         .where("visible", "=", true)
         .returningAll()
         .execute();
@@ -1507,7 +1550,9 @@ export class AppStore {
     return commitPersonalMutation(this.database, async (tx) => {
       await authorize?.(tx);
       const app = await lockApp(tx, ownerId, appId);
-      const [record] = await this.#records(tx, (query) => query.where("apps.id", "=", app.id));
+      const [record] = await this.#records(tx, (query) =>
+        query.where("pluginRegistryPlugins.id", "=", app.id),
+      );
       if (!record?.version) throw missing();
       if (!record.version.server || !record.server)
         throw new OpensteerError({
@@ -1518,7 +1563,7 @@ export class AppStore {
       if (handoff && record.server.generation !== handoff.previousGeneration)
         throw new OpensteerError({ code: "conflict", message: "The server placement changed." });
       await tx
-        .updateTable("appServers")
+        .updateTable("pluginServers")
         .set({
           desiredState,
           generation,
@@ -1526,7 +1571,7 @@ export class AppStore {
           launchDigest: handoff?.snapshotDigest ?? null,
           lastError: null,
         })
-        .where("appId", "=", app.id)
+        .where("pluginId", "=", app.id)
         .execute();
       await handoff?.record(tx, generation);
       return {
@@ -1541,7 +1586,7 @@ export class AppStore {
   async fenceServerGeneration(appId: AppId, generation: number, error: string | null) {
     await commitPersonalMutation(this.database, async (tx) => {
       await tx
-        .updateTable("appServers")
+        .updateTable("pluginServers")
         .set({
           desiredState: "stopped",
           generation: generation + 1,
@@ -1549,7 +1594,7 @@ export class AppStore {
           launchDigest: null,
           lastError: error,
         })
-        .where("appId", "=", appId)
+        .where("pluginId", "=", appId)
         .where("generation", "=", generation)
         .execute();
     });
@@ -1574,7 +1619,7 @@ export class AppStore {
         for (const { generation, backend } of pending) {
           if (backend !== "http") continue;
           await tx
-            .updateTable("appServers")
+            .updateTable("pluginServers")
             .set({
               desiredState: "stopped",
               generation: generation + 1,
@@ -1582,7 +1627,7 @@ export class AppStore {
               launchDigest: null,
               lastError: "The previous server start is unconfirmed.",
             })
-            .where("appId", "=", appId as AppId)
+            .where("pluginId", "=", appId as AppId)
             .where("generation", "=", generation)
             .execute();
         }
@@ -1638,9 +1683,9 @@ export class AppStore {
     snapshotDigest: string | undefined,
   ): Promise<boolean> {
     const outcome = await this.database
-      .updateTable("appServers")
+      .updateTable("pluginServers")
       .set({ launchPending: true, launchDigest: snapshotDigest ?? null })
-      .where("appId", "=", appId)
+      .where("pluginId", "=", appId)
       .where("generation", "=", generation)
       .where("launchPending", "=", false)
       .executeTakeFirst();
@@ -1649,9 +1694,9 @@ export class AppStore {
 
   async confirmServerLaunch(appId: AppId, generation: number, error: string | null) {
     const outcome = await this.database
-      .updateTable("appServers")
+      .updateTable("pluginServers")
       .set({ launchPending: false, launchDigest: null, lastError: error?.slice(0, 2_000) ?? null })
-      .where("appId", "=", appId)
+      .where("pluginId", "=", appId)
       .where("generation", "=", generation)
       .where("launchPending", "=", true)
       .executeTakeFirst();
@@ -1665,10 +1710,10 @@ export class AppStore {
     digest: string,
   ) {
     const attempt = await this.database
-      .selectFrom("appServers as server")
-      .innerJoin("apps as app", "app.id", "server.appId")
-      .select("server.appId")
-      .where("server.appId", "=", appId)
+      .selectFrom("pluginServers as server")
+      .innerJoin("pluginRegistryPlugins as app", "app.id", "server.pluginId")
+      .select("server.pluginId")
+      .where("server.pluginId", "=", appId)
       .where("server.computerId", "=", runnerId)
       .where("server.generation", "=", generation)
       .where("app.deleting", "=", false)
@@ -1680,17 +1725,12 @@ export class AppStore {
             eb("server.lastError", "is", null),
             eb.exists(
               eb
-                .selectFrom("appVersions as version")
+                .selectFrom("pluginRegistryVersions as version")
                 .select("version.version")
-                .whereRef("version.appId", "=", "app.id")
+                .whereRef("version.pluginId", "=", "app.id")
                 .where("version.prunedAt", "is", null)
-                .whereRef(
-                  "version.version",
-                  "=",
-                  sql<number>`case when app.active_version_base = app.latest_version
-              then coalesce(app.active_version, app.latest_version) else app.latest_version end`,
-                )
-                .where(sql<boolean>`version.server->>'snapshotDigest' = ${digest}`),
+                .whereRef("version.version", "=", "app.activeVersion")
+                .where(sql<boolean>`version.server->'spec'->>'snapshotDigest' = ${digest}`),
             ),
           ]),
         ]),
@@ -1703,17 +1743,17 @@ export class AppStore {
   async fenceUnconfirmedServerLaunches(computerId: RunnerId) {
     await commitPersonalMutation(this.database, async (tx) => {
       const pending = await tx
-        .selectFrom("appServers")
-        .select("appId")
+        .selectFrom("pluginServers")
+        .select("pluginId as appId")
         .where("computerId", "=", computerId)
         .where("launchPending", "=", true)
-        .orderBy("appId")
+        .orderBy("pluginId")
         // FOR NO KEY UPDATE: fence unconfirmed launches in app ID order.
         .forNoKeyUpdate()
         .execute();
       if (!pending.length) return;
       await tx
-        .updateTable("appServers")
+        .updateTable("pluginServers")
         .set((eb) => ({
           desiredState: "stopped",
           generation: eb("generation", "+", 1),
@@ -1722,7 +1762,7 @@ export class AppStore {
           lastError: "The previous server start is unconfirmed.",
         }))
         .where(
-          "appId",
+          "pluginId",
           "in",
           pending.map(({ appId }) => appId),
         )
@@ -1733,9 +1773,9 @@ export class AppStore {
   /** Records the outcome of one generation; a newer generation's intent is never overwritten. */
   async setLastError(appId: AppId, generation: number, lastError: string | null): Promise<boolean> {
     const result = await this.database
-      .updateTable("appServers")
+      .updateTable("pluginServers")
       .set({ lastError: lastError?.slice(0, 2_000) ?? null })
-      .where("appId", "=", appId)
+      .where("pluginId", "=", appId)
       .where("generation", "=", generation)
       .where((eb) =>
         lastError === null
@@ -1754,7 +1794,7 @@ export class AppStore {
   ): Promise<void> {
     await commitPersonalMutation(this.database, async (tx) => {
       await tx
-        .updateTable("appServers")
+        .updateTable("pluginServers")
         .set({
           desiredState: "stopped",
           generation: generation + 1,
@@ -1762,7 +1802,7 @@ export class AppStore {
           launchDigest: null,
           lastError,
         })
-        .where("appId", "=", appId)
+        .where("pluginId", "=", appId)
         .where("generation", "=", generation)
         .execute();
     });
@@ -1780,7 +1820,7 @@ export class AppStore {
       await removeTabs(tx, appId);
       const appCards = tx
         .selectFrom("transcriptItems")
-        .where("appId", "=", appId)
+        .where("pluginId", "=", appId)
         .where("visible", "=", true);
       await tx
         .selectFrom("threads")
@@ -1790,11 +1830,15 @@ export class AppStore {
         .forNoKeyUpdate()
         .execute();
       const app = await lockApp(tx, ownerId, appId, true);
-      await tx.updateTable("apps").set({ deleting: true }).where("id", "=", app.id).execute();
       await tx
-        .updateTable("appServers")
+        .updateTable("pluginRegistryPlugins")
+        .set({ deleting: true })
+        .where("id", "=", app.id)
+        .execute();
+      await tx
+        .updateTable("pluginServers")
         .set((eb) => ({ desiredState: "stopped", generation: eb("generation", "+", 1) }))
-        .where("appId", "=", app.id)
+        .where("pluginId", "=", app.id)
         .execute();
       const hostedToCleanup = await tx
         .selectFrom("pluginHostedDeployments")
@@ -1827,7 +1871,7 @@ export class AppStore {
       const cards = await tx
         .updateTable("transcriptItems")
         .set({ visible: false, position: null, revision: mutation.sequence })
-        .where("appId", "=", appId)
+        .where("pluginId", "=", appId)
         .where("visible", "=", true)
         .returning(["id", "threadId"])
         .execute();
@@ -1846,7 +1890,7 @@ export class AppStore {
       mutation.bumpResource("tab-layout");
       const [record] = await this.#records(
         tx,
-        (query) => query.where("apps.id", "=", app.id),
+        (query) => query.where("pluginRegistryPlugins.id", "=", app.id),
         undefined,
         true,
       );
@@ -1862,7 +1906,7 @@ export class AppStore {
   ): Promise<TabId[]> {
     return commitPersonalMutation(this.database, async (tx) => {
       const app = await tx
-        .selectFrom("apps")
+        .selectFrom("pluginRegistryPlugins")
         .select(["id", "deleting"])
         .where("id", "=", appId)
         .executeTakeFirst();
@@ -1884,7 +1928,7 @@ export class AppStore {
             .where("resourceId", "=", appId)
             .where("terminalEvidenceAt", "is", null)
             .executeTakeFirst();
-      await tx.deleteFrom("apps").where("id", "=", appId).execute();
+      await tx.deleteFrom("pluginRegistryPlugins").where("id", "=", appId).execute();
       if (hostedToCleanup || inFlight) {
         await tx
           .insertInto("pluginHostedCleanupQueue")
@@ -1949,27 +1993,21 @@ export class AppStore {
     component: boolean,
   ) {
     const target = await db
-      .selectFrom("appVersions")
-      .select(["server", "sha256", "bundle", "prunedAt"])
-      .where("appId", "=", appId)
+      .selectFrom("pluginRegistryVersions")
+      .select(["server", "pages", "prunedAt"])
+      .where("pluginId", "=", appId)
       .where("version", "=", version)
       .executeTakeFirst();
     if (!target || target.prunedAt !== null)
       throw new OpensteerError({ code: "not_found", message: "App version not found" });
-    if (
-      target.server &&
-      !target.server.snapshotDigest &&
-      component &&
-      target.server.folder.computerId !== computerId
-    )
+    const server = target.server?.kind === "http" ? target.server.spec : null;
+    if (server && !server.snapshotDigest && component && server.folder.computerId !== computerId)
       throw new OpensteerError({
         code: "conflict",
         reason: "source-required",
         message: "This version runs in place on its original computer.",
       });
-    if (
-      target.server ? !target.server.snapshotDigest && !component : !target.sha256 && !target.bundle
-    )
+    if (server ? !server.snapshotDigest && !component : !target.pages)
       throw new OpensteerError({
         code: "conflict",
         reason: "app-rollback-server-unsupported",
@@ -2005,9 +2043,9 @@ export class AppStore {
       await this.#rollbackTarget(tx, app.id, app.computerId, targetVersion, component);
       const pinned = targetVersion !== app.latestVersion;
       await tx
-        .updateTable("apps")
+        .updateTable("pluginRegistryPlugins")
         .set({
-          activeVersion: pinned ? targetVersion : null,
+          activeVersion: targetVersion,
           activeVersionBase: pinned ? app.latestVersion : null,
           updatedAt: mutation.state.now,
         })
@@ -2015,7 +2053,7 @@ export class AppStore {
         .execute();
       let retiredServer: { generation: number } | null = null;
       const retired = await tx
-        .updateTable("appServers")
+        .updateTable("pluginServers")
         .set((eb) => ({
           desiredState: "stopped",
           generation: eb("generation", "+", 1),
@@ -2023,7 +2061,7 @@ export class AppStore {
           launchDigest: null,
           lastError: null,
         }))
-        .where("appId", "=", app.id)
+        .where("pluginId", "=", app.id)
         .where("desiredState", "=", "running")
         .returning("generation")
         .executeTakeFirst();
@@ -2031,14 +2069,16 @@ export class AppStore {
       // Local version rollback never silently deletes or breaks the cloud-shared copy;
       // the owner explicitly updates or removes the cloud copy when ready.
       const revokedAccess = await revokeAllAccess(tx, app.id, "local");
-      if (bind) {
-        await sql`set constraints mirror_registry_app, mirror_registry_app_update immediate`.execute(
-          tx,
-        );
-        await bind(app.id, targetVersion);
-      }
+      await tx
+        .updateTable("pluginServers")
+        .set({ version: targetVersion })
+        .where("pluginId", "=", app.id)
+        .execute();
+      await bind?.(app.id, targetVersion);
       mutation.bumpResource("tab");
-      const [record] = await this.#records(tx, (query) => query.where("apps.id", "=", app.id));
+      const [record] = await this.#records(tx, (query) =>
+        query.where("pluginRegistryPlugins.id", "=", app.id),
+      );
       if (!record?.version) throw missing();
       return {
         app: { ...record, version: record.version },
@@ -2193,13 +2233,8 @@ export class AppStore {
   ): Promise<AppRecord[]> {
     const rows = await filter(appQuery(database, sharedAt, includeHosted)).execute();
     return rows.map((row) => {
-      const servedVersion = effectiveActiveVersion(
-        row.latestVersion,
-        row.activeVersion,
-        row.activeVersionBase,
-      );
       return {
-        id: row.id,
+        id: AppIdSchema.parse(row.id),
         ownerId: row.ownerId,
         computerId: row.computerId,
         threadId: row.threadId,
@@ -2211,13 +2246,13 @@ export class AppStore {
         updatedAt: row.updatedAt,
         ...(row.shared === undefined ? {} : { shared: row.shared }),
         version:
-          row.latestVersion > 0
+          row.activeVersion !== null
             ? {
-                version: servedVersion,
-                sha256: row.sha256,
-                sizeBytes: row.sizeBytes === null ? null : Number(row.sizeBytes),
-                bundle: row.bundle ?? null,
-                server: row.server,
+                version: row.activeVersion,
+                sha256: row.pages?.sha256 ?? null,
+                sizeBytes: row.pages?.sizeBytes ?? null,
+                bundle: row.pages?.bundle ?? null,
+                server: row.server?.kind === "http" ? row.server.spec : null,
               }
             : null,
         server:
@@ -2286,31 +2321,34 @@ export class AppStore {
   }
 }
 
-function effectiveActiveVersion(
-  latestVersion: number,
-  activeVersion: number | null,
-  activeVersionBase: number | null,
-): number {
-  return activeVersion !== null && activeVersionBase === latestVersion
-    ? activeVersion
-    : latestVersion;
-}
-
 type AppQuery = ReturnType<typeof appQuery>;
 function appQuery(database: Kysely<DatabaseSchema>, sharedAt?: Date, includeHosted = false) {
   return database
-    .selectFrom("apps")
-    .leftJoin("appVersions", (join) =>
+    .selectFrom("pluginRegistryPlugins")
+    .leftJoin("pluginRegistryVersions", (join) =>
       join
-        .onRef("appVersions.appId", "=", "apps.id")
-        .on(
-          sql<boolean>`app_versions.version = coalesce(case when apps.active_version_base = apps.latest_version then apps.active_version else null end, apps.latest_version)`,
-        ),
+        .onRef("pluginRegistryVersions.pluginId", "=", "pluginRegistryPlugins.id")
+        .onRef("pluginRegistryVersions.version", "=", "pluginRegistryPlugins.activeVersion"),
     )
-    .leftJoin("appServers", "appServers.appId", "apps.id")
+    .leftJoin("pluginServers", "pluginServers.pluginId", "pluginRegistryPlugins.id")
+    .innerJoin("personalSettings as home", "home.ownerId", "pluginRegistryPlugins.ownerId")
+    .where("home.singletonKey", "=", "personal")
+    .where(
+      sql<boolean>`(plugin_registry_plugins.source->>'kind' = 'app'
+      or plugin_registry_versions.pages is not null
+      or plugin_registry_versions.server->>'kind' = 'http')`,
+    )
+    .select(
+      sql<RunnerId>`coalesce(plugin_servers.computer_id, plugin_registry_plugins.source->>'computerId',
+      home.agent_home_computer_id)`.as("computerId"),
+    )
     .$if(includeHosted, (query) =>
       query
-        .leftJoin("pluginHostedDeployments", "pluginHostedDeployments.pluginId", "apps.id")
+        .leftJoin(
+          "pluginHostedDeployments",
+          "pluginHostedDeployments.pluginId",
+          "pluginRegistryPlugins.id",
+        )
         .select([
           "pluginHostedDeployments.deploymentId as hostedDeploymentId",
           "pluginHostedDeployments.kind as hostedKind",
@@ -2339,32 +2377,30 @@ function appQuery(database: Kysely<DatabaseSchema>, sharedAt?: Date, includeHost
         ]),
     )
     .select([
-      "apps.id",
-      "apps.ownerId",
-      "apps.computerId",
-      "apps.threadId",
-      "apps.runId",
-      "apps.name",
-      "apps.latestVersion",
-      "apps.activeVersion",
-      "apps.activeVersionBase",
-      "apps.deleting",
-      "apps.createdAt",
-      "apps.updatedAt",
-      "appVersions.sha256",
-      "appVersions.sizeBytes",
-      "appVersions.bundle",
-      "appVersions.server",
-      "appServers.port",
-      "appServers.desiredState",
-      "appServers.generation",
-      "appServers.lastError",
+      "pluginRegistryPlugins.id",
+      "pluginRegistryPlugins.ownerId",
+      "pluginRegistryPlugins.threadId",
+      "pluginRegistryPlugins.runId",
+      "pluginRegistryPlugins.name",
+      "pluginRegistryPlugins.latestVersion",
+      "pluginRegistryPlugins.activeVersion",
+      "pluginRegistryPlugins.deleting",
+      "pluginRegistryPlugins.createdAt",
+      "pluginRegistryPlugins.updatedAt",
+      "pluginRegistryVersions.pages",
+      "pluginRegistryVersions.server",
+      "pluginServers.port",
+      "pluginServers.desiredState",
+      "pluginServers.generation",
+      "pluginServers.lastError",
     ])
     .$if(sharedAt !== undefined, (query) =>
       query.select(
-        sql<boolean>`exists (select 1 from app_access where app_access.app_id = apps.id
-          and app_access.revoked_at is null
-          and (app_access.expires_at is null or app_access.expires_at > ${sharedAt}))`.as("shared"),
+        sql<boolean>`exists (select 1 from plugin_access where plugin_access.plugin_id = plugin_registry_plugins.id
+          and plugin_access.revoked_at is null
+          and (plugin_access.expires_at is null or plugin_access.expires_at > ${sharedAt}))`.as(
+          "shared",
+        ),
       ),
     );
 }
@@ -2375,14 +2411,14 @@ async function createApp(
     readonly scope: AppRunScope;
     readonly name: string;
     readonly creationKey: string;
-    readonly computerId: RunnerId;
     readonly componentId?: AppId;
   },
 ): Promise<AppId> {
   const { count } = await tx
-    .selectFrom("apps")
+    .selectFrom("pluginRegistryPlugins")
     .select((eb) => eb.fn.countAll<string>().as("count"))
     .where("ownerId", "=", input.scope.userId)
+    .where(sql<boolean>`source->>'kind' = 'app'`)
     .executeTakeFirstOrThrow();
   if (Number(count) >= appListLimit)
     throw new OpensteerError({
@@ -2392,11 +2428,15 @@ async function createApp(
   const appId = input.componentId ?? AppIdSchema.parse(`app_${randomUUID()}`);
   const now = new Date();
   await tx
-    .insertInto("apps")
+    .insertInto("pluginRegistryPlugins")
     .values({
       id: appId,
       ownerId: input.scope.userId,
-      computerId: input.computerId,
+      source: jsonValue({ kind: "app" }),
+      namespace: null,
+      description: null,
+      activeVersion: null,
+      activeVersionBase: null,
       threadId: input.scope.threadId,
       runId: input.scope.runId,
       originConnectionId:
@@ -2420,7 +2460,22 @@ async function createApp(
       createdAt: now,
       updatedAt: now,
     })
-    .execute();
+    .onConflict((conflict) =>
+      conflict
+        .column("id")
+        .doUpdateSet(({ ref }) => ({
+          name: ref("excluded.name"),
+          creationKey: ref("excluded.creationKey"),
+          threadId: ref("excluded.threadId"),
+          runId: ref("excluded.runId"),
+          originConnectionId: ref("excluded.originConnectionId"),
+        }))
+        .where("pluginRegistryPlugins.ownerId", "=", input.scope.userId)
+        .where(sql<boolean>`plugin_registry_plugins.source ? 'serverPreparation'`)
+        .where("pluginRegistryPlugins.latestVersion", "=", 0),
+    )
+    .returning("id")
+    .executeTakeFirstOrThrow();
   return appId;
 }
 
@@ -2436,9 +2491,9 @@ async function revokeAllAccess(
   scope: "all" | "local" | "hosted" = "all",
 ): Promise<string[]> {
   let query = tx
-    .selectFrom("appAccess")
+    .selectFrom("pluginAccess")
     .select("id")
-    .where("appId", "=", appId)
+    .where("pluginId", "=", appId)
     .where("revokedAt", "is", null);
   if (scope === "local") {
     query = query.where("externalLink", "is", null);
@@ -2447,25 +2502,13 @@ async function revokeAllAccess(
   }
   const ids = (await query.orderBy("id").forNoKeyUpdate().execute()).map((row) => row.id);
   if (ids.length) {
-    await lockPluginAccess(tx, ids);
     await tx
-      .updateTable("appAccess")
+      .updateTable("pluginAccess")
       .set({ revokedAt: new Date() })
       .where("id", "in", ids)
       .execute();
   }
   return ids;
-}
-
-/** Stage 5 removes the paired lock when the legacy access table goes away. */
-async function lockPluginAccess(tx: Transaction<DatabaseSchema>, ids: string[]) {
-  await tx
-    .selectFrom("pluginAccess")
-    .select("id")
-    .where("id", "in", ids)
-    .orderBy("id")
-    .forNoKeyUpdate()
-    .execute();
 }
 
 function parseAppId(appId: string): AppId {
@@ -2543,19 +2586,23 @@ async function lockApp(
 ) {
   await requireOwner(tx, ownerId);
   const app = await tx
-    .selectFrom("apps")
+    .selectFrom("pluginRegistryPlugins")
+    .leftJoin("pluginServers", "pluginServers.pluginId", "pluginRegistryPlugins.id")
+    .innerJoin("personalSettings as home", "home.ownerId", "pluginRegistryPlugins.ownerId")
     .select([
-      "id",
-      "computerId",
-      "latestVersion",
-      "activeVersion",
-      "activeVersionBase",
-      "deleting",
-      "threadId",
+      "pluginRegistryPlugins.latestVersion",
+      "pluginRegistryPlugins.activeVersion",
+      "pluginRegistryPlugins.deleting",
+      "pluginRegistryPlugins.threadId",
     ])
-    .where("id", "=", appId)
-    .where("ownerId", "=", ownerId)
-    .forNoKeyUpdate()
+    .select(({ fn, ref }) => [
+      ref("pluginRegistryPlugins.id").$castTo<AppId>().as("id"),
+      fn.coalesce("pluginServers.computerId", "home.agentHomeComputerId").as("computerId"),
+    ])
+    .where("pluginRegistryPlugins.id", "=", appId)
+    .where("pluginRegistryPlugins.ownerId", "=", ownerId)
+    .where("home.singletonKey", "=", "personal")
+    .forNoKeyUpdate("pluginRegistryPlugins")
     .executeTakeFirst();
   if (!app || app.deleting || (!allowUnpublished && app.latestVersion === 0)) throw missing();
   return app;
@@ -2570,7 +2617,7 @@ async function allocatePort(
   const taken = new Set(
     (
       await tx
-        .selectFrom("appServers")
+        .selectFrom("pluginServers")
         .select("port")
         .where("computerId", "=", computerId)
         .execute()

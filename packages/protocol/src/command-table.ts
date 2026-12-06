@@ -1211,22 +1211,8 @@ export const commandTable: CommandTable = {
     scope: "nameable",
     step: "A",
     stepFor: { connections: "B" },
-    // Approval set to automatic lifts the browser approval the person would otherwise give.
-    // A schedule switched on runs on in the plugin engine, as the person's (AD4, X11).
-    faces: [
-      { class: "widen-self", lineage: true },
-      { class: "narrow" },
-      // Your own agent at Full access makes it as today's tool does (the lead's ruling on D0a).
-      { class: "approve", ownFullAccess: true },
-    ],
-    // Left out, an enabled schedule takes the default the store applies, which on the person's own
-    // path is automatic: only an explicit browser approval keeps it from approving itself.
-    face: (c) =>
-      c.approvalMode === "automatic" || (c.enabled && c.approvalMode === undefined)
-        ? 2
-        : c.enabled
-          ? 0
-          : 1,
+    faces: two({ class: "widen-self", lineage: true }, { class: "narrow" }),
+    face: (c) => (c.enabled ? 0 : 1),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
   },

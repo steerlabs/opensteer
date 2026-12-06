@@ -13,6 +13,7 @@ import {
 } from "@opensteer/core";
 import {
   OpensteerStore,
+  PluginRegistryStore,
   integrationConnectionGrantTarget,
   resolveResourceAccess,
   admitExecution,
@@ -171,10 +172,7 @@ function tabTargetAuthority(
     .where("ownerId", "=", ownerId)
     .where("archivedAt", "is", null);
   let profiles: ReturnType<typeof profileRows.execute> | undefined;
-  const appRows = database
-    .selectFrom("apps")
-    .select(["id", "computerId", "deleting"])
-    .where("ownerId", "=", ownerId);
+  const appRows = new PluginRegistryStore(database).placements(ownerId);
   let apps: ReturnType<typeof appRows.execute> | undefined;
   const check = async (
     targetInput: TabTarget | TabWrite,

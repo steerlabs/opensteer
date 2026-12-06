@@ -215,6 +215,56 @@ async function sessionPlacement(tx: Tx) {
   return { environmentId: environment.id, harnessInstanceId: harness.id as HarnessInstanceId };
 }
 
+/** Work recorded on the Home without starting an AI Run. */
+export async function createExternalWorkTask(
+  tx: Tx,
+  userId: UserId,
+  connectionId: string | null,
+  mode: ThreadAccessMode,
+  title: string,
+) {
+  const placement = await sessionPlacement(tx);
+  const recent = await tx
+    .selectFrom("threads")
+    .select("color")
+    .where("createdBy", "=", userId)
+    .orderBy("createdAt", "desc")
+    .orderBy("id", "desc")
+    .limit(6)
+    .execute();
+  const threadId = createId("thread");
+  const now = new Date();
+  await tx
+    .insertInto("threads")
+    .values({
+      id: threadId,
+      ...placement,
+      createdBy: userId,
+      createdByPrincipalId: await principalIdForUser(tx, userId),
+      accessMode: mode,
+      originConnectionId: connectionId,
+      worker: "external",
+      lineageRootThreadId: threadId,
+      modelSelection: jsonValue(externalAgentModel),
+      parentThreadId: null,
+      purpose: "task",
+      teamId: null,
+      channelId: null,
+      threadRootId: null,
+      status: "idle",
+      title,
+      titleSource: "chosen",
+      icon: null,
+      iconSource: "provisional",
+      color: nextMarkColor(recent.map((row) => row.color)),
+      createdAt: now,
+      askedAt: now,
+      updatedAt: now,
+    } as never)
+    .execute();
+  return threadId;
+}
+
 /**
  * The session was at work until now outside any operation (a raw browser connection just
  * closed): its idle limit counts from here. An ended session is left as it ended.
@@ -313,48 +363,16 @@ async function beginInTransaction(
     .returning("id")
     .execute();
   if (stopped.length) return { notice: true };
-  const placement = await sessionPlacement(tx);
-  const recent = await tx
-    .selectFrom("threads")
-    .select("color")
-    .where("createdBy", "=", input.userId)
-    .orderBy("createdAt", "desc")
-    .orderBy("id", "desc")
-    .limit(6)
-    .execute();
-  const threadId = createId("thread");
-  const now = new Date();
   const purpose = input.purpose ? outsideName(input.purpose, 200) : "";
   const title =
     outsideName(purpose ? `${connection.label}: ${purpose}` : connection.label, 200) || "Agent";
-  await tx
-    .insertInto("threads")
-    .values({
-      id: threadId,
-      ...placement,
-      createdBy: input.userId,
-      createdByPrincipalId: await principalIdForUser(tx, input.userId),
-      accessMode: connection.accessMode,
-      originConnectionId: connection.id,
-      worker: "external",
-      lineageRootThreadId: threadId,
-      modelSelection: jsonValue(externalAgentModel),
-      parentThreadId: null,
-      purpose: "task",
-      teamId: null,
-      channelId: null,
-      threadRootId: null,
-      status: "idle",
-      title,
-      titleSource: "chosen",
-      icon: null,
-      iconSource: "provisional",
-      color: nextMarkColor(recent.map((row) => row.color)),
-      createdAt: now,
-      askedAt: now,
-      updatedAt: now,
-    } as never)
-    .execute();
+  const threadId = await createExternalWorkTask(
+    tx,
+    input.userId,
+    connection.id,
+    connection.accessMode,
+    title,
+  );
   const session = await tx
     .insertInto("agentSessions")
     .values({
@@ -373,7 +391,7 @@ async function beginInTransaction(
     .returningAll()
     .executeTakeFirst();
   if (!session) throw new SessionRace();
-  await projectThreadState(tx, threadId, now, true);
+  await projectThreadState(tx, threadId, new Date(), true);
   return { session, created: true };
 }
 

@@ -608,6 +608,7 @@ export class PluginService {
       type: "init",
       config: {
         ...this.#config,
+        ...(this.#engine ? { process: this.#engine } : {}),
         ...(this.#options.agentWorkStopped
           ? { agentWorkStopped: this.#options.agentWorkStopped() }
           : {}),
@@ -660,8 +661,12 @@ export class PluginService {
     id: string,
     context: PluginCaller,
     submitting: boolean,
+    scheduledProcess?: EngineProcess,
   ): Promise<PluginExecution | undefined> {
-    const generation = this.#executionChildren.get(id);
+    const generation =
+      scheduledProcess && scheduledProcess.launchId === this.#engine?.launchId
+        ? this.#state.generation
+        : this.#executionChildren.get(id);
     if (generation === undefined) {
       if (submitting)
         return { id, caller: context.caller, state: "cancelled", interaction: null, drained: true };

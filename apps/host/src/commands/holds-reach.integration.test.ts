@@ -118,7 +118,7 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
         url: "https://example.test/",
         profileId: profile.id as never,
         profileName: "Holds and reach",
-        appId: null,
+        pluginId: null,
         windowId: null,
         windowApp: null,
         pageBinding: null,

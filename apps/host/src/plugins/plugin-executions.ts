@@ -25,6 +25,7 @@ import {
   settleAgentOperation,
   type AgentOperationRow,
   type OpensteerStore,
+  type DatabaseSchema,
   type PluginExecutionRecord,
   liveConnection,
 } from "@opensteer/database";
@@ -55,7 +56,8 @@ import type { EngineProcess } from "./engine-process.js";
 import type { PluginService } from "./plugin-service.js";
 import { localToolPath, pluginNamespace } from "./provider-names.js";
 import { workspaceMcpServers } from "apps/contracts";
-import { sql } from "kysely";
+import { sql, type Transaction } from "kysely";
+import { integrationToolEffect } from "@opensteer/integration-core/effect";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import type { AppService } from "../apps/app-service.js";
 import {
@@ -178,41 +180,37 @@ export class PluginExecutions {
     if (!target || (input.version !== undefined && input.version !== target.version))
       throw missing();
     const readmit = async (tx: typeof database) => {
+      const current = await new PluginRegistryStore(tx).activeVersion(userId, input.pluginId);
       if (
-        (await new PluginRegistryStore(tx).activeVersion(userId, input.pluginId))?.version !==
-        target.version
+        !current ||
+        current.version !== target.version ||
+        current.activationGeneration !== target.activationGeneration
       )
         throw missing();
       signal?.throwIfAborted();
     };
     const context = { caller: pluginOwnerId, mode: "automatic" } as const;
-    const path =
-      target.sandbox && target.namespace
-        ? localToolPath(pluginNamespace(target.namespace), input.tool)
-        : undefined;
-    const [sandboxTool] = path
-      ? await this.options.service.resolveTools({ paths: [path] }, context, signal)
-      : [];
-    const sandbox =
-      sandboxTool?.plugin === input.pluginId && sandboxTool.version === target.sandbox?.deploymentId
-        ? sandboxTool
-        : undefined;
-    const apps = this.options.apps?.();
-    const managedId = AppIdSchema.safeParse(target.runtimePluginId).data;
-    const serverTool =
-      !sandbox &&
-      managedId &&
-      apps &&
-      (await apps.managedMcpTools(userId, managedId)).find(
-        (entry) => entry.version === target.runtimeVersion && entry.name === input.tool,
-      );
-    const localTool =
-      !sandbox &&
-      !serverTool &&
-      (await this.options.localServerTool?.(userId, input.pluginId, target.version, input.tool));
-    if (!sandbox && !serverTool && !localTool) throw missing();
+    const tool = await this.#resolveOwnerTool(userId, input, target, context, readmit, signal);
+    if (!tool) throw missing();
     const submission = new AbortController();
     const lifetime = signal ? AbortSignal.any([submission.signal, signal]) : submission.signal;
+    if (tool.readOnly) {
+      const transientId = `owner:${randomUUID()}`;
+      try {
+        const reply = await tool.call(transientId, (tx) => readmit(tx), lifetime);
+        if (reply.kind === "mcp")
+          return { version: target.version, result: object.parse(reply.result) };
+        const engine = reply.execution;
+        if (engine.state !== "completed" || !engine.result)
+          throw new OpensteerError({
+            code: "conflict",
+            message: engine.reason ?? "The plugin read ended.",
+          });
+        return { version: target.version, result: engine.result };
+      } finally {
+        this.options.authority.endOwnerCall(transientId);
+      }
+    }
     const reserved = await commitPersonalMutation(database, async (tx) => {
       await readmit(tx);
       const existing = await new PluginAgentStore(tx).execution(id);
@@ -257,29 +255,11 @@ export class PluginExecutions {
       if (!updated.numUpdatedRows) throw missing();
     };
     try {
-      if (sandbox && path) {
-        this.options.authority.pinOwnerCall(id, userId, input.pluginId, sandbox.version);
-        const engine = await this.options.service.call(
-          { calls: { path, input: input.input }, executionId: id },
-          context,
-          lifetime,
-          (process) => commitPersonalMutation(database, (tx) => recordSend(tx, process)),
-        );
-        await this.#record(engine);
+      const reply = await tool.call(id, recordSend, lifetime);
+      if (reply.kind === "engine") {
+        await this.#record(reply.execution);
       } else {
-        const result = localTool
-          ? await localTool(input.input, (tx) => recordSend(tx, null), lifetime)
-          : await apps!.callManagedMcp({
-              appId: managedId!,
-              owner: userId,
-              version: target.runtimeVersion!,
-              subject: { kind: "person" },
-              authorize: readmit,
-              recordOwnerHandoff: (tx) => recordSend(tx, null),
-              args: input.input,
-              tool: input.tool,
-              signal: lifetime,
-            });
+        const { result } = reply;
         if ((result as LocalToolResponse)[localToolBlocked]?.code === "outcome_unknown")
           throw new OperationOutcomeUnknown();
         const settled = await this.options.records.updateLive(id, {
@@ -327,6 +307,81 @@ export class PluginExecutions {
       this.#submissions.delete(id);
     }
   }
+  async #resolveOwnerTool(
+    owner: UserId,
+    input: { pluginId: string; tool: string; input: Record<string, PluginJson> },
+    target: NonNullable<Awaited<ReturnType<PluginRegistryStore["activeVersion"]>>>,
+    context: PluginCaller,
+    authorize: (tx: Transaction<DatabaseSchema>) => Promise<void>,
+    signal?: AbortSignal,
+  ) {
+    type BeforeSend = (
+      tx: Transaction<DatabaseSchema>,
+      engineProcess: EngineProcess | null,
+    ) => Promise<void>;
+    const { database } = this.options.store;
+    if (target.sandbox && target.namespace) {
+      const path = localToolPath(pluginNamespace(target.namespace), input.tool);
+      const [tool] = await this.options.service.resolveTools({ paths: [path] }, context, signal);
+      if (tool?.plugin === input.pluginId && tool.version === target.sandbox.deploymentId) {
+        return {
+          readOnly: tool.readOnly === true,
+          call: async (id: string, beforeSend: BeforeSend, signal: AbortSignal) => {
+            this.options.authority.pinOwnerCall(id, owner, input.pluginId, tool.version);
+            const execution = await this.options.service.call(
+              { calls: { path, input: input.input }, executionId: id },
+              context,
+              signal,
+              (process) => commitPersonalMutation(database, (tx) => beforeSend(tx, process)),
+            );
+            return { kind: "engine" as const, execution };
+          },
+        };
+      }
+    }
+    if (!target.runtimeVersion || target.runtimeVersion !== target.version || !target.server)
+      return undefined;
+    if (target.server.kind === "http") {
+      const apps = this.options.apps?.();
+      const appId = AppIdSchema.parse(input.pluginId);
+      const tool = (await apps?.managedMcpTools(owner, appId))?.find(
+        (entry) => entry.version === target.version && entry.name === input.tool,
+      );
+      if (!apps || !tool) return undefined;
+      return {
+        readOnly: integrationToolEffect(tool.annotations) === "read",
+        call: async (_id: string, beforeSend: BeforeSend, signal: AbortSignal) => ({
+          kind: "mcp" as const,
+          result: await apps.callManagedMcp({
+            appId,
+            owner,
+            version: target.version,
+            subject: { kind: "person" },
+            authorize,
+            recordOwnerHandoff: (tx) => beforeSend(tx, null),
+            args: input.input,
+            tool: input.tool,
+            signal,
+          }),
+        }),
+      };
+    }
+    const tool = await this.options.localServerTool?.(
+      owner,
+      input.pluginId,
+      target.version,
+      input.tool,
+    );
+    if (!tool) return undefined;
+    return {
+      readOnly: tool.readOnly,
+      call: async (_id: string, beforeSend: BeforeSend, signal: AbortSignal) => ({
+        kind: "mcp" as const,
+        result: await tool.call(input.input, (tx) => beforeSend(tx, null), signal),
+      }),
+    };
+  }
+
   startWorkspacePayloadRetention(days = 30, startupOwner?: UserId | null): Promise<void> {
     const run = (owner?: UserId) =>
       (this.#retention ??= this.#retainWorkspacePayloads(days, owner)
@@ -463,12 +518,12 @@ export class PluginExecutions {
     const database = this.options.store.database;
     const unsent = await database
       .selectFrom("pluginExecutions")
-      .select(["id", "caller", "agentSessionId", "connectionId"])
+      .select(["id", "caller", "agentSessionId", "connectionId", "scheduledRunId"])
       .where("engineUnsent", "=", true)
       .where("terminalEvidenceAt", "is", null)
       .execute();
     for (const row of unsent) {
-      if (this.#submissions.has(row.id)) continue;
+      if (this.#submissions.has(row.id) || row.scheduledRunId) continue;
       // A personal mutation: ending its operation publishes that operation's task again.
       const ended = await commitPersonalMutation(database, async (tx) => {
         // A direct plugin's scoped caller key ends with its operation id.
@@ -533,14 +588,18 @@ export class PluginExecutions {
       .updateTable("pluginExecutions")
       .set({ contactLostAt: new Date() })
       .where((eb) =>
-        eb.or([eb("connectionId", "is not", null), eb("ownerCallDigest", "is not", null)]),
+        eb.or([
+          eb("connectionId", "is not", null),
+          eb("ownerCallDigest", "is not", null),
+          eb("scheduledRunId", "is not", null),
+        ]),
       )
       .where("engineUnsent", "is distinct from", true)
       .where("terminalEvidenceAt", "is", null)
       .where("contactLostAt", "is", null)
       .execute();
     for (const row of await this.options.records.unfinished()) {
-      if (this.#submissions.has(row.id)) continue;
+      if (this.#submissions.has(row.id) || row.scheduledRunId) continue;
       const updated = await this.options.records.updateLive(row.id, {
         state: "interrupted",
         reason: pluginInterruptedReason,
@@ -1372,7 +1431,16 @@ export class PluginExecutions {
       row.terminalEvidenceAt
     )
       return;
-    if (await this.#stopExecution(row)) return "ended";
+    if (row.scheduledRunId && row.engineUnsent === true) {
+      if (row.requestId)
+        await this.options.store.requests.cancelPluginRequests(
+          [row.requestId],
+          "authority-revoked",
+        );
+      return "ended";
+    }
+    if (await this.#stopExecution(row))
+      return row.scheduledRunId && row.handoff ? "contact-lost" : "ended";
     if (
       row.engineProcess &&
       (await this.options.service.executionContactLost(row.id, row.engineProcess))
@@ -1382,7 +1450,12 @@ export class PluginExecutions {
   #stopExecution(row: PluginExecutionRecord) {
     const submission = this.#submissions.get(row.id);
     submission?.abort();
-    return this.options.service.stopExecution(row.id, this.#context(row), Boolean(submission));
+    return this.options.service.stopExecution(
+      row.id,
+      this.#context(row),
+      Boolean(submission),
+      row.scheduledRunId ? (row.engineProcess ?? undefined) : undefined,
+    );
   }
   async purgeAccountData(owner: UserId, plugins: readonly { id: string; namespace: string }[]) {
     await this.#reports;

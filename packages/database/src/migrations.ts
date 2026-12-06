@@ -61,10 +61,15 @@ import {
   applyPluginHostedVersions,
   pluginHostedVersionsMigrationName,
 } from "./plugin-hosted-versions-migration.js";
+import {
+  applyPluginFinalCutover,
+  pluginFinalCutoverMigrationName,
+} from "./plugin-final-cutover-migration.js";
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 export { pluginConnectionsMigrationName } from "./plugin-connections-migration.js";
 export { pluginServerCutoverMigrationName } from "./plugin-server-cutover-migration.js";
 export { pluginHostedVersionsMigrationName } from "./plugin-hosted-versions-migration.js";
+export { pluginFinalCutoverMigrationName } from "./plugin-final-cutover-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1352,6 +1357,7 @@ export function migrationProvider(options?: {
               [pluginServerCutoverMigrationName]: { up: applyPluginServerCutover },
               [pluginConnectionsMigrationName]: { up: applyPluginConnections },
               [pluginHostedVersionsMigrationName]: { up: applyPluginHostedVersions },
+              [pluginFinalCutoverMigrationName]: { up: applyPluginFinalCutover },
             }
           : {}),
       };
@@ -1392,6 +1398,37 @@ export async function migrateToLatest(
   if (!Object.hasOwn(migrations, personalCurrentStateMigrationName))
     return migrateRegisteredLineage(database, resolved, Object.keys(migrations), before);
   return withPersonalStateStartupLock(database, async (signal) => {
+    if (Object.hasOwn(migrations, pluginFinalCutoverMigrationName)) {
+      const {
+        rows: [state],
+      } = await sql<{ legacy: boolean }>`
+        select to_regclass('public.apps') is not null
+          or to_regclass('public.kysely_migration') is null as legacy
+      `.execute(database);
+      if (state?.legacy) {
+        // The historical current-state converter materializes app cards while the source
+        // tables still exist. The contract migration runs afterwards in its own transaction.
+        const preceding = Object.fromEntries(
+          Object.entries(migrations).filter(([name]) => name !== pluginFinalCutoverMigrationName),
+        );
+        const first = await migrateRegisteredLineage(
+          database,
+          { getMigrations: async () => preceding },
+          Object.keys(preceding),
+          before ? (step, of) => before(step, of + 1) : undefined,
+        );
+        signal.throwIfAborted();
+        await completePersonalStateConversion(database, signal, conversion);
+        const offset = first.results?.length ?? 0;
+        const final = await migrateRegisteredLineage(
+          database,
+          resolved,
+          Object.keys(migrations),
+          before ? (step, of) => before(offset + step, offset + of) : undefined,
+        );
+        return { ...final, results: [...(first.results ?? []), ...(final.results ?? [])] };
+      }
+    }
     const result = await migrateRegisteredLineage(
       database,
       resolved,

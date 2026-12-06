@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { sql, type Kysely } from "kysely";
+import type { Kysely } from "kysely";
 import type { DatabaseSchema } from "@opensteer/database";
 import { appIdFromAppHost, appOriginKey } from "@opensteer/shared/appFrame";
 
@@ -103,26 +103,21 @@ export function appCertificateNames(
   pluginPage: (plugin: string, activeVersion: string) => Promise<boolean>,
 ): () => Promise<ReadonlySet<string>> {
   return async () => {
-    const apps = await database
-      .selectFrom("apps")
-      .select("apps.id")
-      .where("apps.latestVersion", ">", 0)
-      .where("apps.deleting", "=", false)
+    const versions = await database
+      .selectFrom("pluginRegistryPlugins as plugin")
+      .innerJoin("pluginRegistryVersions as version", (join) =>
+        join
+          .onRef("version.pluginId", "=", "plugin.id")
+          .onRef("version.version", "=", "plugin.activeVersion"),
+      )
+      .select(["plugin.id", "version.pageSource", "version.sandbox"])
+      .where("plugin.deleting", "=", false)
+      .where("version.prunedAt", "is", null)
       .execute();
-    const ids = new Set<string>(apps.map(({ id }) => id));
-    const { rows: present } = await sql<{
-      present: boolean;
-    }>`select to_regclass('plugin_engine.plugin_engine_apps') is not null as present`.execute(
-      database,
-    );
-    if (!present[0]?.present) return ids;
-    const { rows } = await sql<{
-      id: string;
-      version: string;
-    }>`select id, active_deployment as version from plugin_engine.plugin_engine_apps where active_deployment is not null`.execute(
-      database,
-    );
-    for (const { id, version } of rows) if (await pluginPage(id, version)) ids.add(id);
+    const ids = new Set<string>();
+    for (const { id, pageSource, sandbox } of versions)
+      if (pageSource || (sandbox?.hasPage === null && (await pluginPage(id, sandbox.deploymentId))))
+        ids.add(id);
     return ids;
   };
 }

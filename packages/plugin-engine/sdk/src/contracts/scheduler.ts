@@ -1,7 +1,7 @@
 /** Effect-only host lifecycle. These privileged operations are not mounted on the SDK HTTP API. */
 import { Context, Data, Effect } from "effect";
 import type { ScheduledRun } from "./schedules.ts";
-import type { AppId, OwnerId, StorageError } from "./shared.ts";
+import type { AppId, OwnerId, StorageError, VersionId } from "./shared.ts";
 
 /** Authorize the saved actor against current product membership and app/account access before every dispatch. */
 export interface ScheduleAuthority {
@@ -11,12 +11,33 @@ export interface ScheduleAuthority {
   readonly actor: string | null;
   readonly phase: "start" | "resume";
 }
+export interface ScheduleInvocation {
+  readonly run: ScheduledRun;
+  readonly version: VersionId;
+  readonly tool: string;
+  readonly input: unknown;
+}
+
+/** Product-owned admission around the SDK's normal scheduled tool dispatch. */
+export interface ScheduleDispatch {
+  readonly decided: (run: ScheduledRun) => Effect.Effect<boolean, StorageError>;
+  readonly admit: (
+    invocation: ScheduleInvocation,
+  ) => Effect.Effect<"run" | "wait" | "decline", StorageError>;
+  readonly execute: <A, E, R>(
+    invocation: ScheduleInvocation,
+    operation: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | StorageError, R>;
+  readonly settled: (run: ScheduledRun) => Effect.Effect<void, StorageError>;
+}
+
 export class ScheduleAccessRevoked extends Data.TaggedError("ScheduleAccessRevoked") {}
 /** A host owns the named runner for its whole lifetime. Recovery requires the old runner to have stopped. */
 export interface ScheduleDispatcher {
   readonly tick: (options: {
     readonly runner: string;
     readonly maxCandidates: number;
+    readonly dispatch?: ScheduleDispatch;
     readonly authorize: (target: ScheduleAuthority) => Effect.Effect<void, Error>;
     /** Host-owned admission gate. Skip the effect when full, leaving the occurrence unclaimed for the next wake. */
     readonly execute: (

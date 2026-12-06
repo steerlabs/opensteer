@@ -33,8 +33,6 @@ export type ScheduleId = typeof ScheduleId.Type;
 /** One scheduled occurrence or explicit run-now attempt. */
 export const ScheduledRunId = Schema.NonEmptyString.pipe(Schema.brand("ScheduledRunId"));
 export type ScheduledRunId = typeof ScheduledRunId.Type;
-/** Browser review is opt-in. Automatic accepts approval requests, never explicit denials. */
-export const ScheduleApprovalMode = Schema.Literals(["automatic", "browser"]);
 /** Safe outcomes contain no tool results, credentials or arbitrary exception messages. */
 export const ScheduledRunStatus = Schema.Literals([
   "running",
@@ -63,7 +61,6 @@ export const ScheduleSettings = Schema.Struct({
   /** The subject the copy belongs to, whose access each run is checked against; null for an app schedule. */
   actor: Schema.NullOr(Schema.NonEmptyString),
   enabled: Schema.Boolean,
-  approvalMode: ScheduleApprovalMode,
   timing: ScheduleTiming,
   nextAt: Schema.NullOr(Schema.Date),
   activeRun: Schema.NullOr(ScheduledRunId),
@@ -178,15 +175,13 @@ export const ScheduleInputs = {
   configure: Schema.Struct({
     ...own,
     enabled: Schema.Boolean,
-    approvalMode: Schema.optional(ScheduleApprovalMode),
   }),
   /** The actor's copy; `ScheduleNotFound` when they have none. */
   copy: Schema.Struct(own),
-  /** Pause or resume one copy, or change its approvals. Its actor never changes. */
+  /** Pause or resume one copy. Its actor never changes. */
   update: Schema.Struct({
     ...copy,
     enabled: Schema.Boolean,
-    approvalMode: Schema.optional(ScheduleApprovalMode),
   }),
   runNow: Schema.Struct(copy),
   /**
@@ -251,7 +246,6 @@ export const SchedulesGroup = HttpApiGroup.make("schedules")
         owner: Schema.optional(OwnerId),
         actor: Schema.optional(Schema.NonEmptyString),
         enabled: Schema.Boolean,
-        approvalMode: Schema.optional(ScheduleApprovalMode),
       }),
       success: ScheduleSettings,
       error: ScheduleErrors,
@@ -274,7 +268,6 @@ export const SchedulesGroup = HttpApiGroup.make("schedules")
       payload: Schema.Struct({
         owner: Schema.optional(OwnerId),
         enabled: Schema.Boolean,
-        approvalMode: Schema.optional(ScheduleApprovalMode),
       }),
       success: ScheduleSettings,
       error: ScheduleErrors,

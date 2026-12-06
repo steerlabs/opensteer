@@ -1975,6 +1975,7 @@ export interface PluginRegistryVersionTable {
         readonly backendServerId: IntegrationServerId;
         readonly installationId: IntegrationInstallationId;
         readonly snapshotDigest: string | null;
+        readonly connectionRequirement?: Readonly<Record<string, unknown>>;
       }
     | null
   >;
@@ -2237,6 +2238,8 @@ export interface DatabaseSchema {
     threadId: ThreadId | null;
     ownerCallDigest: Generated<string | null>;
     ownerCallVersion: Generated<number | null>;
+    scheduledRunId: Generated<string | null>;
+    scheduledVersion: Generated<number | null>;
     runId: RunId | null;
     occurrenceId: TriggerOccurrenceId | null;
     watchActivationId: import("@opensteer/core").TriggerWatchActivationId | null;
@@ -2353,11 +2356,27 @@ export interface DatabaseSchema {
     digest: string;
     manifest: Readonly<Record<string, unknown>>;
   };
-  pluginServers: Omit<AppServerTable, "appId" | "port" | "launchPending" | "launchDigest"> & {
+  pluginServers: Omit<AppServerTable, "appId" | "port"> & {
     pluginId: string;
-    version: number | null;
+    version: Generated<number | null>;
     port: number | null;
     retired: Generated<boolean>;
+    updatedAt: Generated<Date>;
+    runtimeVersion: Generated<number | null>;
+    runtimeRequested: Generated<boolean>;
+    runtimeFailed: Generated<boolean>;
+    runtimeStartKey: Generated<string | null>;
+    runtimeOwnerAttemptId: Generated<string | null>;
+    approvedLaunchDigest: Generated<string | null>;
+    status: Generated<"active" | "disabled" | "needs-attention">;
+  };
+  pluginScheduleAuthority: {
+    pluginId: string;
+    scheduleName: string;
+    enablerThreadId: ThreadId | null;
+    enablerConnectionId: string | null;
+    modeCeiling: ThreadAccessMode;
+    admittedGrantRevision: number | null;
     updatedAt: Timestamp;
   };
   /**
@@ -2373,6 +2392,7 @@ export interface DatabaseSchema {
     threadId: ThreadId | null;
     backend: "http" | "mcp" | "http-mcp" | "hosted";
     resourceId: string;
+    transportResourceId: Generated<string | null>;
     generation: number;
     runnerId: RunnerId | null;
     runnerBootId: string | null;
@@ -2747,13 +2767,13 @@ export interface PersonalSettingsTable {
 export interface PersonalTabTable {
   id: import("@opensteer/core").TabId;
   ownerId: UserId;
-  kind: import("@opensteer/core").TabKind;
+  kind: Exclude<import("@opensteer/core").TabKind, "app"> | "plugin";
   computerId: DeviceId;
   title: string;
   url: string | null;
   profileId: BrowserProfileId | null;
   profileName: string | null;
-  appId: import("@opensteer/core").AppId | null;
+  pluginId: import("@opensteer/core").AppId | null;
   windowId: import("@opensteer/core").WindowId | null;
   windowApp: JsonColumn<ComputerAppIdentity | null>;
   pageBinding: JsonColumn<import("@opensteer/core").PageBinding | null>;

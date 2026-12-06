@@ -1,12 +1,13 @@
 import {
   AgentGrantSchema,
-  AppIdSchema,
   refused,
   type AgentGrant,
   type UserId,
   type RunnerId,
 } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
+import { jsonValue } from "./store-primitives.js";
+import { packagePluginId } from "./plugin-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import {
   admitExecution,
@@ -30,43 +31,68 @@ export class PluginRegistryStore {
     this.activity = activity;
   }
 
+  placements(owner: UserId) {
+    return this.database
+      .selectFrom("pluginRegistryPlugins as plugin")
+      .leftJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
+      .innerJoin("personalSettings as home", "home.ownerId", "plugin.ownerId")
+      .select(["plugin.id", "plugin.deleting", "plugin.activeVersion", "placement.generation"])
+      .select(
+        sql<RunnerId>`coalesce(placement.computer_id, plugin.source->>'computerId',
+        home.agent_home_computer_id)`.as("computerId"),
+      )
+      .where("plugin.ownerId", "=", owner)
+      .where("home.singletonKey", "=", "personal");
+  }
+
   async localServerId(serverId: string): Promise<string | undefined> {
     const row = await this.database
-      .selectFrom("pluginRegistryIds")
-      .select("pluginId")
-      .where("kind", "in", ["local-server", "app"])
-      .where("legacyId", "=", serverId)
+      .selectFrom("pluginRegistryPlugins as plugin")
+      .innerJoin("pluginRegistryVersions as version", (join) =>
+        join
+          .onRef("version.pluginId", "=", "plugin.id")
+          .onRef("version.version", "=", "plugin.activeVersion"),
+      )
+      .select("plugin.id")
+      .where(
+        sql<boolean>`(version.server->>'backendServerId' = ${serverId}
+        or (version.server->>'kind' = 'http' and plugin.id = ${serverId}))`,
+      )
       .executeTakeFirst();
-    return row?.pluginId;
+    return row?.id;
   }
 
   backend(owner: UserId, pluginId: string) {
+    return this.backends(owner)
+      .where("plugin.id", "=", pluginId)
+      .where(sql<boolean>`not plugin.source ? 'serverPreparation'`)
+      .executeTakeFirst();
+  }
+
+  private backends(owner: UserId, part = false) {
     return this.database
       .selectFrom("pluginRegistryPlugins as plugin")
-      .innerJoin("pluginRegistryIds as mapping", "mapping.pluginId", "plugin.id")
-      .select(["mapping.kind", "mapping.legacyId", "mapping.packageId", "plugin.activeVersion"])
+      .innerJoin("pluginRegistryVersions as version", (join) =>
+        join
+          .onRef("version.pluginId", "=", "plugin.id")
+          .onRef("version.version", "=", "plugin.activeVersion"),
+      )
+      .select("plugin.activeVersion")
+      .select([
+        sql<"engine" | "app" | "local-server" | "package">`case
+          when version.sandbox is not null and not ${part} then 'engine'
+          when version.server->>'kind' = 'http' or plugin.source->>'kind' = 'app' then 'app'
+          when version.server->>'kind' in ('stdio', 'attach') then 'local-server'
+          else 'package' end`.as("kind"),
+        sql<string>`case when version.sandbox is not null and not ${part} then plugin.id
+          else coalesce(version.server->>'backendServerId', plugin.id) end`.as("legacyId"),
+        sql<string | null>`coalesce(plugin.source->>'packageId', version.server->>'dataKey')`.as(
+          "packageId",
+        ),
+      ])
       .where("plugin.ownerId", "=", owner)
-      .where("plugin.id", "=", pluginId)
       .where("plugin.deleting", "=", false)
-      .where(({ exists, selectFrom }) =>
-        exists(
-          selectFrom("pluginRegistryVersions as version")
-            .select("version.version")
-            .whereRef("version.pluginId", "=", "plugin.id")
-            .whereRef("version.version", "=", "plugin.activeVersion")
-            .where("version.prunedAt", "is", null),
-        ),
-      )
-      .where(({ not, exists, selectFrom }) =>
-        not(
-          exists(
-            selectFrom("pluginServerComponents as component")
-              .select("component.pluginId")
-              .whereRef("component.pluginId", "=", "plugin.id"),
-          ),
-        ),
-      )
-      .executeTakeFirst();
+      .where("version.prunedAt", "is", null);
   }
 
   async reserveServerComponent(
@@ -76,203 +102,155 @@ export class PluginRegistryStore {
     kind: "app" | "local-server",
     key: string,
   ) {
-    const existing =
-      parentId &&
-      (await this.database
-        .selectFrom("pluginServerComponents")
-        .selectAll()
-        .where("parentPluginId", "=", parentId)
-        .where("ownerId", "=", owner)
-        .executeTakeFirst());
-    if (existing) {
-      if (existing.kind !== kind)
-        throw refused(
-          "bad_request",
-          "Keep the server's execution kind when publishing a new version.",
-        );
-      const reserved = await this.database
-        .updateTable("pluginServerComponents")
-        .set({
-          pendingKey: key,
-          restoreVersion: sql<number | null>`(select active_version from plugin_registry_plugins
-            where id = ${existing.pluginId})`,
-        })
-        .where("pluginId", "=", existing.pluginId)
-        .where("pendingKey", "is", null)
-        .returningAll()
-        .executeTakeFirst();
-      if (!reserved)
-        throw refused("conflict", "The previous server publication is still being settled.");
-      return reserved;
-    }
-    return this.database
-      .insertInto("pluginServerComponents")
+    const reservation = {
+      ownerId: owner,
+      parentPluginId: parentId ?? null,
+      backendId,
+      kind,
+      pendingKey: key,
+      restoreVersion: null,
+    };
+    const pluginId = kind === "app" ? backendId : packagePluginId(backendId);
+    const now = new Date();
+    const created = await this.database
+      .insertInto("pluginRegistryPlugins")
       .values({
+        id: pluginId,
         ownerId: owner,
-        parentPluginId: parentId ?? null,
-        pluginId:
-          kind === "app"
-            ? backendId
-            : sql<string>`registry_local_id('package-server', ${backendId})`,
-        backendId,
-        kind,
-        pendingKey: key,
-        restoreVersion: null,
+        name: "Server publication",
+        source: jsonValue({
+          kind: kind === "app" ? "app" : "package",
+          serverPreparation: { ...reservation, key },
+        }),
+        namespace: null,
+        description: null,
+        threadId: null,
+        runId: null,
+        creationKey: null,
+        originConnectionId: null,
+        activeVersion: null,
+        activeVersionBase: null,
+        createdAt: now,
+        updatedAt: now,
       })
-      .returningAll()
-      .executeTakeFirstOrThrow();
+      .onConflict((conflict) => conflict.column("id").doNothing())
+      .returning("id")
+      .executeTakeFirst();
+    if (!created)
+      throw refused("conflict", "The previous server publication is still being settled.");
+    return { ...reservation, pluginId };
   }
 
   pendingServerComponents() {
     return this.database
-      .selectFrom("pluginServerComponents")
-      .selectAll()
-      .where("pendingKey", "is not", null)
+      .selectFrom("pluginRegistryPlugins as plugin")
+      .select("plugin.id as pluginId")
+      .select([
+        sql<UserId>`plugin.owner_id`.as("ownerId"),
+        sql<string | null>`plugin.source->'serverPreparation'->>'parentPluginId'`.as(
+          "parentPluginId",
+        ),
+        sql<string>`plugin.source->'serverPreparation'->>'backendId'`.as("backendId"),
+        sql<"app" | "local-server">`plugin.source->'serverPreparation'->>'kind'`.as("kind"),
+        sql<string>`plugin.source->'serverPreparation'->>'key'`.as("pendingKey"),
+        sql<null>`null`.as("restoreVersion"),
+      ])
+      .where(sql<boolean>`plugin.source ? 'serverPreparation'`)
       .execute();
   }
 
   async abandonServerComponent(
-    component: Awaited<ReturnType<PluginRegistryStore["reserveServerComponent"]>>,
+    component: Pick<
+      Awaited<ReturnType<PluginRegistryStore["reserveServerComponent"]>>,
+      "pluginId" | "pendingKey"
+    >,
   ) {
-    const current = { id: component.pluginId, key: component.pendingKey };
-    if (component.restoreVersion === null) {
-      await this.database
-        .deleteFrom("pluginServerComponents")
-        .where("pluginId", "=", current.id)
-        .where("pendingKey", "is not distinct from", current.key)
-        .execute();
-    } else {
-      await this.database
-        .updateTable("pluginServerComponents")
-        .set({ pendingKey: null, restoreVersion: null })
-        .where("pluginId", "=", current.id)
-        .where("pendingKey", "is not distinct from", current.key)
-        .execute();
-    }
+    await this.database
+      .deleteFrom("pluginRegistryPlugins")
+      .where("id", "=", component.pluginId)
+      .where(sql<boolean>`source->'serverPreparation'->>'key' = ${component.pendingKey}`)
+      .execute();
   }
 
   serverBackend(owner: UserId, pluginId: string) {
-    return this.database
-      .selectFrom("pluginActiveServerLinks as link")
-      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "link.pluginId")
-      .innerJoin("pluginRegistryIds as mapping", "mapping.pluginId", "link.runtimePluginId")
-      .select([
-        "mapping.kind",
-        "mapping.legacyId",
-        "mapping.packageId",
-        "link.runtimePluginId",
-        "link.version as activeVersion",
-        "link.runtimeVersion",
-      ])
-      .where("plugin.ownerId", "=", owner)
+    return this.backends(owner, true)
+      .innerJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
+      .select(["plugin.id as runtimePluginId", "placement.version as runtimeVersion"])
       .where("plugin.id", "=", pluginId)
+      .where("version.server", "is not", null)
       .executeTakeFirst();
   }
 
   async componentProviders(owner: UserId, plugin?: string) {
     return this.database
-      .selectFrom("pluginServerComponents as component")
-      .innerJoin("pluginRegistryIds as mapping", "mapping.pluginId", "component.pluginId")
-      .leftJoin("pluginActiveServerLinks as link", "link.runtimePluginId", "component.pluginId")
-      .leftJoin("pluginRegistryPlugins as plugin", "plugin.id", "link.pluginId")
-      .leftJoin("pluginRegistryVersions as version", (join) =>
+      .selectFrom("pluginRegistryPlugins as plugin")
+      .innerJoin("pluginRegistryVersions as version", (join) =>
         join
-          .onRef("version.pluginId", "=", "link.pluginId")
-          .onRef("version.version", "=", "link.version"),
+          .onRef("version.pluginId", "=", "plugin.id")
+          .onRef("version.version", "=", "plugin.activeVersion"),
       )
+      .innerJoin("pluginServers as placement", (join) =>
+        join
+          .onRef("placement.pluginId", "=", "plugin.id")
+          .onRef("placement.version", "=", "version.version"),
+      )
+      .select(["plugin.id", "plugin.name", "plugin.namespace", "version.sandbox"])
       .select([
-        "mapping.legacyId",
-        "plugin.id",
-        "plugin.name",
-        "plugin.namespace",
-        "version.serverComponentToolNames",
-        "version.sandbox",
+        sql<string>`coalesce(version.server->>'backendServerId', plugin.id)`.as("legacyId"),
+        sql<
+          string[]
+        >`array(select tool.name from plugin_server_tools tool where tool.plugin_id = plugin.id
+          and tool.version = version.version and tool.generation = placement.generation
+          and tool.status = 'active' order by tool.name)`.as("serverComponentToolNames"),
       ])
-      .where("component.ownerId", "=", owner)
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.deleting", "=", false)
+      .where("version.sandbox", "is not", null)
+      .where("version.server", "is not", null)
       .$if(plugin !== undefined, (query) =>
         plugin!.startsWith("app_server_")
-          ? query.where("mapping.legacyId", "=", plugin!.slice("app_server_".length))
-          : query.where("link.pluginId", "=", plugin!),
+          ? query.where(
+              sql<boolean>`coalesce(version.server->>'backendServerId', plugin.id) = ${plugin!.slice("app_server_".length)}`,
+            )
+          : query.where("plugin.id", "=", plugin!),
       )
       .execute();
   }
 
-  async serverPage(owner: UserId, pluginId: string, pinnedVersion?: number) {
-    const row = await this.database
-      .selectFrom("pluginActiveServerLinks as link")
-      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "link.pluginId")
-      .innerJoin("pluginRegistryVersions as version", (join) =>
+  serverPage(owner: UserId, pluginId: string, pinnedVersion?: number) {
+    return this.backends(owner, true)
+      .innerJoin("pluginServers as placement", (join) =>
         join
-          .onRef("version.pluginId", "=", "link.pluginId")
-          .onRef("version.version", "=", "link.version"),
+          .onRef("placement.pluginId", "=", "plugin.id")
+          .onRef("placement.version", "=", "version.version"),
       )
-      .select(["link.runtimePluginId", "link.runtimeVersion"])
-      .where("plugin.ownerId", "=", owner)
-      .where("link.pluginId", "=", pluginId)
-      .$if(pinnedVersion !== undefined, (query) => query.where("link.version", "=", pinnedVersion!))
-      .where("version.serverComponentId", "is not", null)
+      .select(["plugin.id as runtimePluginId", "version.version as runtimeVersion"])
+      .where("plugin.id", "=", pluginId)
+      .$if(pinnedVersion !== undefined, (query) =>
+        query.where("version.version", "=", pinnedVersion!),
+      )
       .where("version.pageSource", "=", "server")
+      .where("version.server", "is not", null)
       .executeTakeFirst();
-    return row;
   }
 
   componentBackend(owner: UserId, componentId: string) {
-    return this.database
-      .selectFrom("pluginServerComponents as component")
-      .innerJoin("pluginRegistryIds as mapping", "mapping.pluginId", "component.pluginId")
-      .innerJoin("pluginRegistryPlugins as runtime", "runtime.id", "component.pluginId")
-      .select(["mapping.kind", "mapping.legacyId", "mapping.packageId", "runtime.activeVersion"])
-      .where("component.ownerId", "=", owner)
-      .where("component.pluginId", "=", componentId)
-      .executeTakeFirst();
+    return this.backends(owner, true).where("plugin.id", "=", componentId).executeTakeFirst();
   }
 
-  async serverComponents(owner: UserId, pluginId: string) {
-    return this.database
-      .selectFrom("pluginServerComponents as component")
-      .innerJoin("pluginRegistryIds as mapping", "mapping.pluginId", "component.pluginId")
-      .innerJoin("pluginRegistryPlugins as runtime", "runtime.id", "component.pluginId")
-      .select(["mapping.kind", "mapping.legacyId", "mapping.packageId", "mapping.pluginId"])
-      .where("component.ownerId", "=", owner)
-      .where("component.parentPluginId", "=", pluginId)
-      .execute();
-  }
-
-  retainedServerBackend(owner: UserId, pluginId: string, deployment: string) {
-    return this.database
-      .selectFrom("pluginRegistryVersionIds as id")
-      .innerJoin("pluginRegistryVersions as version", (join) =>
-        join
-          .onRef("version.pluginId", "=", "id.pluginId")
-          .onRef("version.version", "=", "id.version"),
-      )
-      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "id.pluginId")
-      .innerJoin("pluginRegistryIds as mapping", "mapping.pluginId", "version.serverComponentId")
-      .innerJoin("pluginRegistryPlugins as runtime", "runtime.id", "mapping.pluginId")
-      .select([
-        "mapping.kind",
-        "mapping.legacyId",
-        "version.serverComponentVersion as runtimeVersion",
-        "runtime.activeVersion as currentRuntimeVersion",
-      ])
-      .where("plugin.ownerId", "=", owner)
-      .where("plugin.id", "=", pluginId)
-      .where("id.legacyVersionId", "=", deployment)
-      .executeTakeFirst();
-  }
-
-  async serverToolNames(owner: UserId, componentId: string) {
+  async serverToolNames(owner: UserId, pluginId: string) {
     const rows = await this.database
-      .selectFrom("pluginServerComponents as component")
-      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "component.pluginId")
-      .innerJoin("pluginServerTools as tool", (join) =>
+      .selectFrom("pluginServerTools as tool")
+      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "tool.pluginId")
+      .innerJoin("pluginServers as placement", (join) =>
         join
-          .onRef("tool.pluginId", "=", "plugin.id")
-          .onRef("tool.version", "=", "plugin.activeVersion"),
+          .onRef("placement.pluginId", "=", "plugin.id")
+          .onRef("placement.version", "=", "tool.version")
+          .onRef("placement.generation", "=", "tool.generation"),
       )
       .select("tool.name")
-      .where("component.ownerId", "=", owner)
-      .where("component.pluginId", "=", componentId)
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.id", "=", pluginId)
       .where("tool.status", "=", "active")
       .orderBy("tool.name")
       .execute();
@@ -281,40 +259,42 @@ export class PluginRegistryStore {
 
   packageServer(owner: UserId, packageId: string) {
     return this.database
-      .selectFrom("pluginRegistryIds as mapping")
-      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "mapping.pluginId")
+      .selectFrom("pluginRegistryPlugins as plugin")
       .select(["plugin.id", "plugin.activeVersion"])
-      .where("mapping.kind", "=", "local-server")
-      .where("mapping.packageId", "=", packageId)
+      .where(
+        sql<boolean>`plugin.source->>'packageId' = ${packageId}
+        and plugin.source->>'kind' is distinct from 'engine'`,
+      )
       .where("plugin.ownerId", "=", owner)
       .where("plugin.deleting", "=", false)
-      .orderBy("mapping.legacyId")
+      .orderBy("plugin.id")
       .executeTakeFirst();
   }
 
   async engineVersion(owner: UserId, pluginId: string, version: number) {
     const row = await this.database
-      .selectFrom("pluginRegistryVersionIds as backend")
-      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "backend.pluginId")
-      .innerJoin("pluginRegistryIds as mapping", "mapping.pluginId", "plugin.id")
-      .select("backend.legacyVersionId")
-      .where("mapping.kind", "=", "engine")
+      .selectFrom("pluginRegistryVersions as version")
+      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "version.pluginId")
+      .select("version.sandbox")
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", pluginId)
       .where("plugin.deleting", "=", false)
-      .where("backend.version", "=", version)
+      .where("version.version", "=", version)
+      .where("version.prunedAt", "is", null)
       .executeTakeFirst();
-    return row?.legacyVersionId;
+    return row?.sandbox?.deploymentId;
   }
 
   async enginePublishedVersion(owner: UserId, pluginId: string, deployment: string) {
     return this.database
-      .selectFrom("pluginRegistryVersionIds as version")
+      .selectFrom("pluginRegistryVersions as version")
       .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "version.pluginId")
       .select("version.version")
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", pluginId)
-      .where("version.legacyVersionId", "=", deployment)
+      .where(
+        sql<boolean>`version.sandbox is not null and version.sandbox->>'deploymentId' = ${deployment}`,
+      )
       .executeTakeFirst();
   }
 
@@ -348,23 +328,21 @@ export class PluginRegistryStore {
       .executeTakeFirst();
   }
 
-  async pageActivation(owner: UserId, pluginId: string, kind: "app" | "plugin") {
+  async pageActivation(owner: UserId, pluginId: string) {
     const row = await this.database
       .selectFrom("pluginRegistryPlugins as plugin")
       .select(["plugin.activeVersion as version", "plugin.activationGeneration as generation"])
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", pluginId)
       .where("plugin.deleting", "=", false)
-      .$if(kind === "plugin", (query) =>
-        query.where(({ not, exists, selectFrom }) =>
-          not(
-            exists(
-              selectFrom("pluginAgentSettings as settings")
-                .select("settings.pluginId")
-                .whereRef("settings.pluginId", "=", "plugin.id")
-                .whereRef("settings.ownerUserId", "=", "plugin.ownerId")
-                .where("settings.access", "=", "off"),
-            ),
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom("pluginAgentSettings as settings")
+              .select("settings.pluginId")
+              .whereRef("settings.pluginId", "=", "plugin.id")
+              .whereRef("settings.ownerUserId", "=", "plugin.ownerId")
+              .where("settings.access", "=", "off"),
           ),
         ),
       )
@@ -380,8 +358,10 @@ export class PluginRegistryStore {
           .onRef("version.pluginId", "=", "plugin.id")
           .onRef("version.version", "=", "plugin.activeVersion"),
       )
-      .leftJoin("pluginActiveServerLinks as link", (join) =>
-        join.onRef("link.pluginId", "=", "plugin.id").onRef("link.version", "=", "version.version"),
+      .leftJoin("pluginServers as placement", (join) =>
+        join
+          .onRef("placement.pluginId", "=", "plugin.id")
+          .onRef("placement.version", "=", "version.version"),
       )
       .select([
         "plugin.originConnectionId",
@@ -389,8 +369,10 @@ export class PluginRegistryStore {
         "plugin.namespace",
         "version.version",
         "version.sandbox",
-        "link.runtimePluginId",
-        "link.runtimeVersion",
+        "version.server",
+        "plugin.activationGeneration",
+        "placement.pluginId as runtimePluginId",
+        "placement.version as runtimeVersion",
       ])
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", id)
@@ -401,20 +383,17 @@ export class PluginRegistryStore {
 
   async enginePage(owner: UserId, id: string, deployment: string): Promise<boolean | undefined> {
     const row = await this.database
-      .selectFrom("pluginRegistryVersionIds as backend")
-      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "backend.pluginId")
-      .innerJoin("pluginRegistryVersions as version", (join) =>
-        join
-          .onRef("version.pluginId", "=", "backend.pluginId")
-          .onRef("version.version", "=", "backend.version"),
-      )
+      .selectFrom("pluginRegistryVersions as version")
+      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "version.pluginId")
       .select(
         sql<boolean | null>`case when version.page_source in ('pages', 'server') then true
         else (version.sandbox->>'hasPage')::boolean end`.as("hasPage"),
       )
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", id)
-      .where("backend.legacyVersionId", "=", deployment)
+      .where(
+        sql<boolean>`version.sandbox is not null and version.sandbox->>'deploymentId' = ${deployment}`,
+      )
       .executeTakeFirst();
     return row?.hasPage ?? undefined;
   }
@@ -447,27 +426,21 @@ export class PluginRegistryStore {
     return row?.pages;
   }
 
-  /** Normalize grants submitted by clients that still name the legacy provider. */
   async canonicalGrant(grant: AgentGrant): Promise<AgentGrant> {
-    if (
-      grant.scope !== "selected" ||
-      !grant.resources.some(
-        (resource) => resource.kind === "plugin" && resource.target.kind === "local-server",
-      )
-    )
-      return grant;
-    const result = await sql<{ grant: unknown }>`
-      select registry_canonical_grant(${JSON.stringify({
-        ...grant,
-        resources: grant.resources.map((resource) =>
-          resource.kind === "plugin" &&
-          resource.target.kind === "local-server" &&
-          AppIdSchema.safeParse(resource.target.serverId).success
-            ? { ...resource, target: { kind: "installed", pluginId: resource.target.serverId } }
-            : resource,
-        ),
-      })}::jsonb) as "grant"
-    `.execute(this.database);
-    return AgentGrantSchema.parse(result.rows[0]?.grant);
+    if (grant.scope === "everything") return grant;
+    const resources = await Promise.all(
+      grant.resources.map(async (resource) => {
+        if (resource.kind !== "plugin" || resource.target.kind !== "local-server") return resource;
+        const { serverId } = resource.target;
+        return {
+          ...resource,
+          target: {
+            kind: "installed" as const,
+            pluginId: (await this.localServerId(serverId)) ?? packagePluginId(serverId, "server"),
+          },
+        };
+      }),
+    );
+    return AgentGrantSchema.parse({ ...grant, resources });
   }
 }

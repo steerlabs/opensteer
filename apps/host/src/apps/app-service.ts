@@ -2485,7 +2485,12 @@ export class AppService {
     )
       return "contact-lost";
     try {
-      await this.#halt(attempt.runnerId, appId, attempt.generation, computer.connection);
+      await this.#halt(
+        attempt.runnerId,
+        parseAppId(attempt.transportResourceId ?? appId),
+        attempt.generation,
+        computer.connection,
+      );
       const record = await this.#options.apps.record(appId);
       if (record) this.#options.changed(record.ownerId, [appId], appRuntimeChange);
       return "ended";

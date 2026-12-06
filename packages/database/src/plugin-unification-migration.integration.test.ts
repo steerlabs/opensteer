@@ -23,6 +23,7 @@ import {
   pluginRegistryMigrationName,
   pluginServerCutoverMigrationName,
   pluginHostedVersionsMigrationName,
+  pluginFinalCutoverMigrationName,
 } from "./migrations.js";
 import { PluginRegistryStore } from "./plugin-registry-store.js";
 import { PluginStore } from "./plugin-store.js";
@@ -67,6 +68,18 @@ beforeEach(async (context) => {
   home = await seedPrivatePublisher(database);
 });
 
+function migrateStage4() {
+  return migrateToLatest(database, {
+    async getMigrations() {
+      return Object.fromEntries(
+        Object.entries(await migrationProvider().getMigrations()).filter(
+          ([name]) => name <= pluginHostedVersionsMigrationName,
+        ),
+      );
+    },
+  });
+}
+
 function registryVersions(pluginId: string) {
   return database
     .selectFrom("pluginRegistryVersions")
@@ -98,7 +111,7 @@ it("upgrades malformed legacy server grant entries without inventing a target", 
     );
     ids.push({ id: connection.id, grant });
   }
-  await migrateToLatest(database);
+  await migrateStage4();
   for (const { id, grant } of ids) {
     const row = await database
       .selectFrom("agentConnections")
@@ -514,7 +527,7 @@ it("preserves app, engine and runner estates and their backend identities across
   await sql`update plugin_servers set desired_state = 'running'
     from plugin_registry_ids mapping where plugin_servers.plugin_id = mapping.plugin_id
     and mapping.kind = 'local-server' and mapping.legacy_id = ${waiting.id}`.execute(database);
-  const result = await migrateToLatest(database);
+  const result = await migrateStage4();
   expect(result.results).toEqual([
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginConnectionsMigrationName, direction: "Up", status: "Success" },
@@ -827,11 +840,19 @@ it("preserves app, engine and runner estates and their backend identities across
     withdrawnAt: expect.any(Date),
     withdrawalReason: expect.stringContaining("retired"),
   });
-  expect((await new PluginStore(database).current(home.userId)).map(({ id }) => id).sort()).toEqual(
-    [multi.id, single.id].sort(),
-  );
+  expect(
+    (
+      await database
+        .selectFrom("pluginRegistryActivePackages as package")
+        .select("package.id")
+        .where("package.id", "!=", skills.id)
+        .execute()
+    )
+      .map(({ id }) => id)
+      .sort(),
+  ).toEqual([multi.id, single.id].sort());
 
-  expect((await migrateToLatest(database)).results).toEqual([]);
+  expect((await migrateStage4()).results).toEqual([]);
   expect(await all.execute()).toEqual(inventory);
   await sql`update plugin_engine.plugin_engine_apps set active_deployment = 'dpl_second' where id = ${engine}`.execute(
     database,
@@ -896,26 +917,49 @@ it("preserves app, engine and runner estates and their backend identities across
       )
     ).rows,
   ).toEqual(before);
-  await new LocalMcpServerStore(database).removeStoppedServer(home.userId, waiting.id);
+  await database.deleteFrom("integrationServers").where("id", "=", waiting.id).execute();
   expect(await registry.get(home.userId, waitingPlugin)).toBeUndefined();
   expect(await registry.get(home.userId, approvedPlugin)).toBeDefined();
-  expect(await registry.localServerId(waiting.id)).toBe(waitingPlugin);
   expect(
-    await registry.canonicalGrant({
-      scope: "selected",
-      tasks: false,
-      resources: [
-        { kind: "plugin", access: "read", target: { kind: "local-server", serverId: waiting.id } },
-      ],
-    }),
-  ).toMatchObject({
+    await database
+      .selectFrom("pluginRegistryIds")
+      .select("pluginId")
+      .where("legacyId", "=", waiting.id)
+      .executeTakeFirst(),
+  ).toEqual({ pluginId: waitingPlugin });
+  const grant = {
+    scope: "selected",
+    tasks: false,
     resources: [
-      { kind: "plugin", access: "read", target: { kind: "installed", pluginId: waitingPlugin } },
+      { kind: "plugin", access: "read", target: { kind: "local-server", serverId: waiting.id } },
     ],
-  });
+  };
+  expect(
+    (
+      await sql<{
+        grant: unknown;
+      }>`select registry_canonical_grant(${JSON.stringify(grant)}::jsonb) as "grant"`.execute(
+        database,
+      )
+    ).rows,
+  ).toEqual([
+    {
+      grant: {
+        scope: "selected",
+        tasks: false,
+        resources: [
+          {
+            kind: "plugin",
+            access: "read",
+            target: { kind: "installed", pluginId: waitingPlugin },
+          },
+        ],
+      },
+    },
+  ]);
 });
 
-it("reprojects direct servers on install, stop, rename and device removal", async () => {
+it("preserves direct servers through cutover, stop, rename and device removal", async () => {
   const installationId = await legacyInstallation(null);
   const server = await legacyServer(installationId, undefined, "approved");
   await migrateToLatest(database);
@@ -961,21 +1005,21 @@ it("reprojects direct servers on install, stop, rename and device removal", asyn
   ).toEqual([]);
   await local.requestState(home.userId, server.id, true);
   await database
-    .updateTable("integrationInstallations")
-    .set({ title: "Renamed" })
-    .where("id", "=", installationId)
+    .updateTable("pluginRegistryPlugins")
+    .set({ name: "Renamed" })
+    .where("id", "=", pluginId)
     .execute();
   expect(await registry.get(home.userId, pluginId)).toMatchObject({ name: "Renamed" });
   await database
-    .updateTable("integrationInstallations")
-    .set({ status: "disabled" })
-    .where("id", "=", installationId)
+    .updateTable("pluginServers")
+    .set({ status: "disabled", desiredState: "stopped" })
+    .where("pluginId", "=", pluginId)
     .execute();
   expect(await local.get(server.id)).toMatchObject({ running: false });
   await database
-    .updateTable("integrationInstallations")
+    .updateTable("pluginServers")
     .set({ status: "active" })
-    .where("id", "=", installationId)
+    .where("pluginId", "=", pluginId)
     .execute();
   await local.requestState(home.userId, server.id, true);
   const deviceId = (await getSelfDeviceId(database, home.runnerId))!;
@@ -991,9 +1035,9 @@ it("reprojects direct servers on install, stop, rename and device removal", asyn
     .where("id", "=", deviceId)
     .execute();
   await database
-    .updateTable("integrationServers")
-    .set({ statusDetail: "Refreshed after reconnect" })
-    .where("id", "=", server.id)
+    .updateTable("pluginServers")
+    .set({ lastError: "Refreshed after reconnect" })
+    .where("pluginId", "=", pluginId)
     .execute();
   expect(await local.get(server.id)).toMatchObject({ running: false, runtimeRequested: false });
   await local.requestState(home.userId, server.id, true);
@@ -1141,7 +1185,7 @@ it("records the origin once for both pages and server publications", async () =>
 it("boots with a published app whose active version is absent, projected without one", async () => {
   const id = appId();
   await legacyApp(id, 1);
-  expect((await migrateToLatest(database)).results).toEqual([
+  expect((await migrateStage4()).results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginConnectionsMigrationName, direction: "Up", status: "Success" },
@@ -1180,7 +1224,7 @@ it("migrates only approved active app pages to person-owned Supervised connectio
     database,
   );
 
-  await migrateToLatest(database);
+  await migrateStage4();
   expect(
     (
       await sql<{
@@ -1240,7 +1284,7 @@ it("boots with an active engine version owned by a different principal, projecte
     values (${id}, 'personal', 'code_owner', 'notes', 'Notes', 'foreign_deployment', ${archivedAt})`.execute(
     database,
   );
-  expect((await migrateToLatest(database)).results).toEqual([
+  expect((await migrateStage4()).results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginConnectionsMigrationName, direction: "Up", status: "Success" },
@@ -1260,3 +1304,332 @@ it("boots with an active engine version owned by a different principal, projecte
     ).rows,
   ).toEqual([{ id, activeDeployment: "foreign_deployment" }]);
 });
+
+async function publishedLegacyApp() {
+  const id = appId();
+  await legacyApp(id, 1);
+  await database
+    .insertInto("appVersions")
+    .values({
+      appId: id,
+      version: 1,
+      sha256: sha,
+      sizeBytes: 4,
+      bundle: null,
+      server: null,
+      createdByRun: home.runId,
+      publishKey: `publish:${id}`,
+      prunedAt: null,
+      createdAt: publishedAt,
+    })
+    .execute();
+  return id;
+}
+
+it("cuts over a staged Home, carrying tab membership, transcript references and newer KV", async () => {
+  const id = await publishedLegacyApp();
+  await database
+    .insertInto("appKv")
+    .values({ appId: id, key: "saved", value: 1, sizeBytes: 1, updatedAt: archivedAt })
+    .execute();
+  await sql`insert into personal_tabs (id, owner_id, kind, computer_id, title, app_id, opened_by)
+    values (${createId("tab")}, ${home.userId}, 'app', ${home.runnerId}, 'Page', ${id}, '{"kind":"person"}')`.execute(
+    database,
+  );
+  await sql`insert into transcript_items (id, thread_id, kind, app_id, position, visible, is_turn_start, view, created_at)
+    values (${`app:${id}`}, ${home.threadId}, 'app', ${id}, 1, true, false, '{"title":"Page","version":1}', ${publishedAt})`.execute(
+    database,
+  );
+  await migrateStage4();
+  await database
+    .updateTable("pluginKv")
+    .set({ value: 2, updatedAt: publishedAt })
+    .where("pluginId", "=", id)
+    .where("key", "=", "saved")
+    .execute();
+  await database
+    .insertInto("pluginKv")
+    .values({ pluginId: id, key: "newer", value: 3, sizeBytes: 1, updatedAt: publishedAt })
+    .execute();
+  expect((await migrateToLatest(database)).results).toEqual([
+    { migrationName: pluginFinalCutoverMigrationName, direction: "Up", status: "Success" },
+  ]);
+  expect(await database.selectFrom("personalTabs").select(["kind", "pluginId"]).execute()).toEqual([
+    { kind: "plugin", pluginId: id },
+  ]);
+  expect(
+    await database
+      .selectFrom("transcriptItems")
+      .select(["id", "kind", "pluginId"])
+      .where("pluginId", "=", id)
+      .execute(),
+  ).toEqual([{ id: `app:${id}`, kind: "plugin", pluginId: id }]);
+  expect(
+    await database
+      .selectFrom("pluginKv")
+      .select(["key", "value"])
+      .where("pluginId", "=", id)
+      .orderBy("key")
+      .execute(),
+  ).toEqual([
+    { key: "newer", value: 3 },
+    { key: "saved", value: 2 },
+  ]);
+  const {
+    rows: [tables],
+  } = await sql<{ legacy: string | null; canonical: string }>`
+    select to_regclass('public.apps')::text as legacy, to_regclass('public.plugin_registry_plugins')::text as canonical
+  `.execute(database);
+  expect(tables).toEqual({ legacy: null, canonical: "plugin_registry_plugins" });
+  expect((await migrateToLatest(database)).results).toEqual([]);
+});
+
+async function finalCutoverFixture() {
+  const id = await publishedLegacyApp();
+  const packageRow = await legacyPackage("cutover-package");
+  const installationId = await legacyInstallation(packageRow.id);
+  const runner = await legacyServer(installationId, packageRow.id, "approved");
+  const toolId = createIntegrationId("tool");
+  const encrypted = Buffer.from("stage-five-secret");
+  await sql`insert into integration_server_secrets (server_id, runner_id, encrypted_payload)
+    values (${runner.id}, ${home.runnerId}, ${encrypted})`.execute(database);
+  await sql`insert into integration_tools
+    (id, server_id, name, title, description, input_schema, annotations, schema_digest, definition_names, status)
+    values (${toolId}, ${runner.id}, 'read', 'Read', '', '{"type":"object"}', '{}', 'digest', array['fixture'], 'active')`.execute(
+    database,
+  );
+  await sql`insert into integration_tool_definitions (server_id, definitions)
+    values (${runner.id}, '{"fixture":{"type":"string"}}')`.execute(database);
+  const appAccessId = randomUUID();
+  await sql`insert into app_access (id, app_id, kind, granted_by, created_at)
+    values (${appAccessId}, ${id}, 'link', '{"kind":"person"}', ${publishedAt})`.execute(database);
+  await sql`insert into app_kv (app_id, key, value, size_bytes, updated_at)
+    values (${id}, 'saved', '1', 1, ${publishedAt})`.execute(database);
+  await sql`insert into app_servers (app_id, computer_id, port, desired_state, generation)
+    values (${id}, ${home.runnerId}, 55001, 'stopped', 1)`.execute(database);
+  const engine = appId();
+  await engineSchema();
+  await sql`insert into plugin_engine.plugin_engine_deployments (id, code, owner, build, created_at)
+    values ('stage-five-deployment', 'engine-code', 'personal', 'build', ${publishedAt})`.execute(
+    database,
+  );
+  await sql`insert into plugin_engine.plugin_engine_apps (id, owner, code, slug, name, active_deployment, created_at)
+    values (${engine}, 'personal', 'engine-code', 'stage-five', 'Engine fixture', 'stage-five-deployment', ${publishedAt})`.execute(
+    database,
+  );
+  await sql`create table plugin_engine.plugin_engine_schedules (
+    app text not null, name text not null, owner text not null, enabled boolean not null, approval_mode text not null
+  )`.execute(database);
+  await sql`insert into plugin_engine.plugin_engine_schedules values
+    (${engine}, 'manual', 'personal', true, 'browser'), (${engine}, 'automatic', 'personal', true, 'automatic'),
+    (${engine}, 'paused', 'personal', false, 'browser')`.execute(database);
+  const connection = await new AgentConnectionStore(database).create({
+    userId: home.userId,
+    label: "Legacy grant",
+    clientName: "Legacy client",
+    accessMode: "auto",
+    resource: "http://localhost/mcp",
+    grant: { scope: "everything" },
+  });
+  await migrateStage4();
+  const { pluginId } = await database
+    .selectFrom("pluginRegistryIds")
+    .select("pluginId")
+    .where("kind", "=", "local-server")
+    .where("legacyId", "=", runner.id)
+    .executeTakeFirstOrThrow();
+  return {
+    id,
+    pluginId,
+    runner,
+    toolId,
+    engine,
+    encrypted,
+    installationId,
+    connectionId: connection.id,
+    appAccessId,
+  };
+}
+
+it("retains Runner secrets and catalogue data, and migrates the schedule enabler ceilings", async () => {
+  const { pluginId, runner, encrypted, toolId, engine } = await finalCutoverFixture();
+  await migrateToLatest(database);
+  expect(await database.selectFrom("pluginServerSecrets").selectAll().execute()).toMatchObject([
+    { pluginId, sealedRecordId: runner.id, encryptedPayload: encrypted },
+  ]);
+  expect(
+    await database.selectFrom("pluginServerTools").select(["id", "pluginId"]).execute(),
+  ).toEqual([{ id: toolId, pluginId }]);
+  expect(
+    await database.selectFrom("pluginServerToolDefinitions").select("definitions").execute(),
+  ).toEqual([{ definitions: { fixture: { type: "string" } } }]);
+  expect(
+    await database
+      .selectFrom("pluginScheduleAuthority")
+      .select([
+        "pluginId",
+        "scheduleName",
+        "enablerConnectionId",
+        "admittedGrantRevision",
+        "modeCeiling",
+      ])
+      .orderBy("scheduleName")
+      .execute(),
+  ).toEqual([
+    {
+      pluginId: engine,
+      scheduleName: "automatic",
+      enablerConnectionId: null,
+      admittedGrantRevision: null,
+      modeCeiling: "full-access",
+    },
+    {
+      pluginId: engine,
+      scheduleName: "manual",
+      enablerConnectionId: null,
+      admittedGrantRevision: null,
+      modeCeiling: "approval-required",
+    },
+  ]);
+});
+type FinalCutoverFixture = Awaited<ReturnType<typeof finalCutoverFixture>>;
+
+it.each([
+  ["hosted migration is missing", () => sql`create table app_hosted_deployments (id text)`],
+  [
+    "app identity or active version differs",
+    ({ id }) => sql`update plugin_registry_plugins set name = 'Different' where id = ${id}`,
+  ],
+  [
+    "app version payload or receipt differs",
+    ({ id }) =>
+      sql`update plugin_registry_versions set pages = jsonb_set(pages, '{sizeBytes}', '7') where plugin_id = ${id}`,
+  ],
+  [
+    "active version is missing or pruned",
+    ({ engine }) =>
+      sql`update plugin_registry_versions set pruned_at = now() where plugin_id = ${engine}`,
+  ],
+  [
+    "app server placement differs",
+    ({ id }) => sql`update plugin_servers set generation = generation + 1 where plugin_id = ${id}`,
+  ],
+  [
+    "app access differs",
+    ({ appAccessId }) => sql`delete from plugin_access where id = ${appAccessId}`,
+  ],
+  ["plugin KV is missing app data", ({ id }) => sql`delete from plugin_kv where plugin_id = ${id}`],
+  [
+    "package or package version differs",
+    ({ pluginId }) =>
+      sql`update plugin_registry_versions set package_digest = 'wrong' where plugin_id = ${pluginId}`,
+  ],
+  [
+    "Runner server differs",
+    ({ pluginId }) =>
+      sql`update plugin_servers set generation = generation + 1 where plugin_id = ${pluginId}`,
+  ],
+  [
+    "Runner secret or authenticated record ID differs",
+    ({ pluginId }) =>
+      sql`update plugin_server_secrets set sealed_record_id = 'wrong' where plugin_id = ${pluginId}`,
+  ],
+  [
+    "Runner tool catalogue differs",
+    ({ toolId }) => sql`delete from plugin_server_tools where id = ${toolId}`,
+  ],
+  [
+    "Runner tool definitions differ",
+    ({ pluginId }) => sql`delete from plugin_server_tool_definitions where plugin_id = ${pluginId}`,
+  ],
+  [
+    "component is not settled",
+    ({ id }) =>
+      sql`insert into plugin_server_components (plugin_id, owner_id, backend_id, kind, pending_key)
+      values (${id}, ${home.userId}, ${id}, 'app', 'in-progress')`,
+  ],
+  [
+    "engine catalogue differs",
+    ({ engine }) => sql`update plugin_registry_plugins set name = 'Wrong' where id = ${engine}`,
+  ],
+  [
+    "grant or operation names a legacy plugin",
+    ({ connectionId, runner }) =>
+      sql`update agent_connections set "grant" = ${JSON.stringify({
+        scope: "selected",
+        tasks: false,
+        resources: [
+          { kind: "plugin", access: "read", target: { kind: "local-server", serverId: runner.id } },
+        ],
+      })}::jsonb where id = ${connectionId}`,
+  ],
+  [
+    "open attempt has no canonical resource",
+    ({ connectionId }) =>
+      sql`insert into plugin_server_attempts
+      (id, connection_id, admitted_grant_revision, admitted_access_mode, backend,
+       resource_id, generation, runner_id, runner_boot_id, runner_connection_id)
+      values (${randomUUID()}, ${connectionId}, 1, 'auto', 'mcp', 'isv_missing', 1,
+        ${home.runnerId}, 'boot', 'stream')`,
+  ],
+  [
+    "a Runner integration still has a dependent record",
+    ({ installationId }) =>
+      sql`insert into integration_grants (id, owner_user_id, installation_id, access, alias, is_default, status, created_by)
+      values (${createIntegrationId("grant")}, ${home.userId}, ${installationId}, 'read', 'Retained', false, 'active', ${home.userId})`,
+  ],
+  [
+    "transcript plugin reference is missing",
+    ({ id }) => sql`update transcript_items set app_id = ${`${id}-missing`} where app_id = ${id}`,
+  ],
+  [
+    "open tab plugin reference is missing",
+    ({ id }) =>
+      sql`insert into personal_tabs (id, owner_id, kind, computer_id, title, app_id, opened_by)
+      values (${createId("tab")}, ${home.userId}, 'app', ${home.runnerId}, 'Missing', ${`${id}-missing`}, '{"kind":"person"}')`,
+  ],
+  [
+    "server setup requests remain",
+    ({ runner }) =>
+      sql`insert into computer_app_setup_requests
+      (id, kind, deployment_id, owner_user_id, runner_id, definition_id, definition_digest, access, server)
+      select ${randomUUID()}, 'server', id, ${home.userId}, ${home.runnerId}, ${runner.id}, ${sha}, 'read-write',
+        ${JSON.stringify({ installationTitle: "Machine tools", name: "approved", launch: runner.launch, serverId: runner.id })}::jsonb
+      from deployments`,
+  ],
+] satisfies [string, (fixture: FinalCutoverFixture) => ReturnType<typeof sql>][])(
+  "rejects %s and keeps the source rows",
+  async (reason, damage) => {
+    const fixture = await finalCutoverFixture();
+    if (reason === "transcript plugin reference is missing") {
+      await sql`alter table transcript_items drop constraint transcript_items_app_id_fkey`.execute(
+        database,
+      );
+      await sql`insert into transcript_items (id, thread_id, kind, app_id, position, visible, is_turn_start, view, created_at)
+      values (${`app:${fixture.id}`}, ${home.threadId}, 'app', ${fixture.id}, 1, true, false,
+        '{"title":"Lost page","version":1}', ${publishedAt})`.execute(database);
+    }
+    await damage(fixture).execute(database);
+    await expect(migrateToLatest(database)).rejects.toHaveProperty(
+      "cause.message",
+      expect.stringContaining(reason),
+    );
+    expect(
+      await database.selectFrom("apps").select("id").where("id", "=", fixture.id).execute(),
+    ).toEqual([{ id: fixture.id }]);
+    expect(
+      await database
+        .selectFrom("appVersions")
+        .select("sha256")
+        .where("appId", "=", fixture.id)
+        .execute(),
+    ).toEqual([{ sha256: sha }]);
+    expect(
+      (
+        await sql`select 1 from kysely_migration where name = ${pluginFinalCutoverMigrationName}`.execute(
+          database,
+        )
+      ).rows,
+    ).toEqual([]);
+  },
+);

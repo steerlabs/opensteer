@@ -198,8 +198,12 @@ export const databaseLockOrder = [
   "attachments",
   "apps",
   "app_versions",
+  "plugin_registry_plugins",
+  "plugin_registry_versions",
   "ui_builds",
   "app_servers",
+  "plugin_servers",
+  "plugin_schedule_authority",
   // Written under its app's row, which serializes grants and revokes.
   "app_access",
   "plugin_access",
@@ -293,15 +297,9 @@ export const databaseLockOrder = [
   "plugin_server_attempts",
   // The deferred integration trigger writes generations at COMMIT, after Personal projections.
   "integration_authority_generations",
-  // Stage 1 mirrors legacy mutations before commit. Canonical writers take identity,
-  // version and placement in that order before dependent data.
   "plugin_registry_ids",
-  "plugin_registry_plugins",
-  "plugin_registry_versions",
   "plugin_registry_version_ids",
-  // Engine publication projects the new version and its backend ID before claiming the journal.
   "plugin_server_components",
-  "plugin_servers",
   "plugin_server_secrets",
   "plugin_server_tools",
   "plugin_server_tool_definitions",

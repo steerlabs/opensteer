@@ -1360,6 +1360,10 @@ async function revokeHeldConnection(
     family.filter((child) => child.id !== row.id),
     now,
   );
+  await tx
+    .deleteFrom("pluginScheduleAuthority")
+    .where("enablerConnectionId", "=", row.id)
+    .execute();
   const originated = await tx
     .selectFrom("threads")
     .select("id")

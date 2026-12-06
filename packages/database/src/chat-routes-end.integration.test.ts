@@ -1004,8 +1004,8 @@ describeStore("the update ends chat routes, and the work they ran keeps what it 
     const appCard = await database
       .selectFrom("transcriptItems")
       .select("view")
-      .where("appId", "=", app.appId)
-      .where("kind", "=", "app")
+      .where("pluginId", "=", app.appId)
+      .where("kind", "=", "plugin")
       .executeTakeFirstOrThrow();
     expect((appCard.view as { title?: string }).title).toBe(outsideName(rloWithWriting, 160));
 

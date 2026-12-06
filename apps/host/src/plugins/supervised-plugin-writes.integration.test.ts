@@ -11,6 +11,7 @@ import { personalWebBuildId } from "@opensteer/protocol";
 import { appBridgeRequestHeader, appBridgeTokenHeader } from "@opensteer/shared/appSdk";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { sql } from "kysely";
 import { writeWebDistributionManifest } from "../../../../scripts/write-web-distribution-manifest.mjs";
 import { RunFileRelay } from "../agents/run-file-relay.js";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
@@ -104,11 +105,15 @@ integration("an installed plugin's write under a supervised connection", () => {
     const files = [
       ...pluginFixtureFiles(1).filter((file) => file.path !== "index.ts"),
       { path: "ui/index.html", content: "<!doctype html><h1>Ticker page</h1>" },
-      { path: "migrations/0001_ticks.sql", content: "CREATE TABLE ticks (source TEXT NOT NULL);" },
+      {
+        path: "migrations/0001_ticks.sql",
+        content:
+          "CREATE TABLE ticks (source TEXT NOT NULL); CREATE TABLE firings (name TEXT NOT NULL);",
+      },
       {
         path: "index.ts",
         content: `
-import { defineApp, object, string, mutation, query, router } from "apps";
+import { defineApp, object, string, mutation, query, router, userInterval } from "apps";
 const tick = mutation({ input: object({ source: string() }) }, async ({ sql }, { source }) => {
   if (source === "confirmed failure") throw new Error("Ticker rejected the call");
   if (source === "oversize reply") {
@@ -119,7 +124,16 @@ const tick = mutation({ input: object({ source: string() }) }, async ({ sql }, {
 });
 const count = query({ input: object({}) }, async ({ sql }) =>
   sql.exec("SELECT COUNT(*) AS written FROM ticks").one().written);
-export default defineApp({}, { tools: router({ tick, count }) });`,
+const fire = mutation({ input: object({ name: string() }) }, async ({ sql }, { name }) => {
+  sql.exec("INSERT INTO firings (name) VALUES (?)", name);
+  if (name === "disconnect") await new Promise(resolve => setTimeout(resolve, 10000));
+  return name;
+});
+export default defineApp({}, { tools: router({ tick, count, fire }), schedules: {
+  personal: userInterval({ hours: 1 }, fire, { name: "personal" }),
+  supervised: userInterval({ hours: 1 }, fire, { name: "supervised" }),
+  disconnect: userInterval({ hours: 1 }, fire, { name: "disconnect" }),
+} });`,
       },
     ];
     const installed = (await host.runtime.plugins.install(
@@ -420,6 +434,11 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       terminalEvidenceAt: expect.any(Date),
     });
     expect(await testRpcData(host.origin, "plugins.call", call, owner)).toEqual(unknown);
+    const prior = await host.store.database
+      .selectFrom("pluginExecutions")
+      .select("id")
+      .orderBy("id")
+      .execute();
     const count = await testRpcData(
       host.origin,
       "plugins.call",
@@ -427,9 +446,12 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       owner,
     );
     expect(count.result).toMatchObject({
-      status: "completed",
-      data: { execution: { value: { ok: true, value: 1 } } },
+      execution: { value: { ok: true, value: 1 } },
     });
+    expect(count.result).not.toHaveProperty("executionId");
+    expect(
+      await host.store.database.selectFrom("pluginExecutions").select("id").orderBy("id").execute(),
+    ).toEqual(prior);
   });
 
   it("offers it, asks the person once, runs it once when allowed and not at all when refused", async () => {
@@ -716,5 +738,164 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
     expect((await tick(callLightPage, item.id)).json().result.structuredContent.error).toEqual(
       known.error,
     );
+  });
+  it("records a person’s schedule and admits its firing at Full access", async () => {
+    const database = host.store.database;
+    const config = {
+      type: "plugins.schedule.configure" as const,
+      pluginId,
+      schedule: "personal",
+      enabled: true,
+      idempotencyKey: randomUUID(),
+    };
+    await testRpcData(host.origin, "commands.dispatch", config, { headers: host.ownerHeaders });
+    expect(
+      await database
+        .selectFrom("pluginScheduleAuthority")
+        .selectAll()
+        .where("pluginId", "=", pluginId)
+        .where("scheduleName", "=", config.schedule)
+        .executeTakeFirst(),
+    ).toMatchObject({
+      enablerConnectionId: null,
+      admittedGrantRevision: null,
+      modeCeiling: "full-access",
+    });
+    const forceDue = () =>
+      sql`update plugin_engine.plugin_engine_schedules
+      set next_at = (now() at time zone 'UTC') - interval '1 second'
+      where app = ${pluginId} and name = 'personal'`.execute(database);
+    await forceDue();
+    await waitForCondition(async () =>
+      Boolean(
+        await database
+          .selectFrom("pluginExecutions")
+          .select("id")
+          .where("scheduledRunId", "is not", null)
+          .where("state", "=", "completed")
+          .executeTakeFirst(),
+      ),
+    );
+    const attempt = await database
+      .selectFrom("pluginExecutions")
+      .selectAll()
+      .where("scheduledRunId", "is not", null)
+      .where("state", "=", "completed")
+      .executeTakeFirstOrThrow();
+    expect(attempt).toMatchObject({
+      admittedAccessMode: "full-access",
+      handoff: true,
+      requestId: null,
+      terminalEvidenceAt: expect.any(Date),
+      contactLostAt: null,
+    });
+  });
+
+  it("uses the same Request for a Supervised enabler’s schedule and its approved firing", async () => {
+    const database = host.store.database;
+    const agent = await connectAgent(host, { scope: "everything" }, "approval-required");
+    close.unshift(() => agent.close());
+    const config = {
+      type: "plugins.schedule.configure",
+      pluginId,
+      schedule: "supervised",
+      enabled: true,
+      idempotencyKey: randomUUID(),
+    };
+    const proposed = await agent.call("opensteer_command", { command: config });
+    const commandRequest = z
+      .object({ status: z.literal("pending"), requestId: z.string() })
+      .parse(proposed.structuredContent);
+    await answerRequest(commandRequest.requestId, "allow");
+    expect(
+      await database
+        .selectFrom("pluginScheduleAuthority")
+        .selectAll()
+        .where("pluginId", "=", pluginId)
+        .where("scheduleName", "=", config.schedule)
+        .executeTakeFirst(),
+    ).toMatchObject({
+      enablerConnectionId: agent.id,
+      modeCeiling: "approval-required",
+      admittedGrantRevision: expect.any(Number),
+    });
+    await sql`update plugin_engine.plugin_engine_schedules
+      set next_at = (now() at time zone 'UTC') - interval '1 second'
+      where app = ${pluginId} and name = 'supervised'`.execute(database);
+    const firing = () =>
+      database
+        .selectFrom("pluginExecutions")
+        .selectAll()
+        .where("connectionId", "=", agent.id)
+        .where("scheduledRunId", "is not", null)
+        .executeTakeFirst();
+    await waitForCondition(async () => (await firing())?.state === "waiting");
+    const held = (await firing())!;
+    expect(held).toMatchObject({
+      handoff: false,
+      engineUnsent: true,
+      requestId: expect.any(String),
+    });
+    expect(await host.store.requests.get(held.requestId!)).toMatchObject({
+      kind: "plugin.approval",
+      status: "pending",
+    });
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "request.respond",
+        idempotencyKey: randomUUID(),
+        requestId: held.requestId!,
+        expectedRevision: (await host.store.requests.revision(held.requestId!))!,
+        response: { kind: "choice", optionId: "accept" },
+      },
+      { headers: host.ownerHeaders },
+    );
+    await waitForCondition(async () => (await firing())?.state === "completed");
+    expect(await firing()).toMatchObject({
+      id: held.id,
+      handoff: true,
+      admittedAccessMode: "approval-required",
+      terminalEvidenceAt: expect.any(Date),
+      contactLostAt: null,
+    });
+  });
+
+  it("stops an in-flight schedule and removes its enabler authority on Disconnect", async () => {
+    const database = host.store.database;
+    const agent = await connectAgent(host, { scope: "everything" });
+    close.unshift(() => agent.close());
+    const configured = await agent.call("opensteer_command", {
+      command: {
+        type: "plugins.schedule.configure",
+        pluginId,
+        schedule: "disconnect",
+        enabled: true,
+        idempotencyKey: randomUUID(),
+      },
+    });
+    expect(configured.structuredContent).toMatchObject({ status: "done" });
+    await sql`update plugin_engine.plugin_engine_schedules
+      set next_at = (now() at time zone 'UTC') - interval '1 second'
+      where app = ${pluginId} and name = 'disconnect'`.execute(database);
+    const firing = () =>
+      database
+        .selectFrom("pluginExecutions")
+        .selectAll()
+        .where("connectionId", "=", agent.id)
+        .where("scheduledRunId", "is not", null)
+        .executeTakeFirst();
+    await waitForCondition(async () => (await firing())?.handoff === true);
+    await new AgentConnectionStore(database).revoke(host.ownerId, agent.id);
+    expect(
+      await database
+        .selectFrom("pluginScheduleAuthority")
+        .selectAll()
+        .where("enablerConnectionId", "=", agent.id)
+        .execute(),
+    ).toEqual([]);
+    await waitForCondition(async () => Boolean((await firing())?.terminalEvidenceAt));
+    expect(await firing()).toMatchObject({ state: "interrupted", contactLostAt: expect.any(Date) });
   });
 });

@@ -239,11 +239,7 @@ interface AppGatewayOptions {
   bridge?: Pick<AppBridgeService, "info" | "rpc" | "openEvents">;
   identity: Pick<IdentityService, "isSessionCurrent">;
   plugins?: Pick<import("../plugins/plugin-pages.js").PluginPages, "response">;
-  pageActivation: (
-    owner: UserId,
-    pluginId: string,
-    kind: AppIdentity["kind"],
-  ) => Promise<Activation | undefined>;
+  pageActivation: (owner: UserId, pluginId: string) => Promise<Activation | undefined>;
   staticPages?: {
     readonly find: (
       owner: UserId,
@@ -1081,11 +1077,7 @@ export class AppGateway {
     if (identity.expiry <= Date.now()) throw new Error("App session ended");
     if (!(await this.#options.identity.isSessionCurrent(identity.sessionId, identity.userId)))
       throw new Error("App session ended");
-    const activation = await this.#options.pageActivation(
-      identity.userId,
-      identity.appId,
-      identity.kind,
-    );
+    const activation = await this.#options.pageActivation(identity.userId, identity.appId);
     if (
       !activation ||
       (identity.version !== undefined && activation.version !== identity.version) ||

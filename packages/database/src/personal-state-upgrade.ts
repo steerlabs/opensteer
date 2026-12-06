@@ -5,6 +5,7 @@ import { sql, type Kysely, type Transaction } from "kysely";
 import {
   type DeploymentId,
   type DeploymentKind,
+  type AppId,
   MessageIdSchema,
   teamWorkEndedCancelReason,
   type MessageAuthor,
@@ -23,7 +24,10 @@ import { describeTranscriptMessage, transcriptMessageTextBytes } from "./transcr
 import { messageEditFromRow } from "./thread-row-mappers.js";
 import { sidebarTaskSql } from "./sidebar-task.js";
 import { runOfflineSettlement } from "./personal-transaction.js";
-import { createNextPersonalTranscriptOrderIndex } from "./personal-state-schema.js";
+import {
+  createNextPersonalTranscriptOrderIndex,
+  type TranscriptItemKind,
+} from "./personal-state-schema.js";
 import { runNewsAt } from "./personal-attention-store.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { threadPathLinks } from "./store-primitives.js";
@@ -783,7 +787,6 @@ async function verifyConversion(tx: Tx, source: Source, cursor: UpgradeCursor) {
         .select([
           "id",
           "threadId",
-          "kind",
           "revision",
           "runId",
           "attemptId",
@@ -796,12 +799,15 @@ async function verifyConversion(tx: Tx, source: Source, cursor: UpgradeCursor) {
           "requestId",
           "executionNodeId",
           "delegationId",
-          "appId",
           "blockId",
           "bindingGeneration",
           "refs",
         ])
-        .select(sql<string>`coalesce(position,1)::text`.as("position"))
+        .select([
+          sql<TranscriptItemKind>`case when kind = 'app' then 'plugin' else kind end`.as("kind"),
+          sql<AppId | null>`app_id`.as("pluginId"),
+          sql<string>`coalesce(position,1)::text`.as("position"),
+        ])
         .where(sql<boolean>`id=any(${page!.ids}::text[])`)
         .execute()
     : [];

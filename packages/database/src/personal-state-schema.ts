@@ -164,7 +164,7 @@ export type TranscriptItemKind =
   | "node"
   | "assignment"
   | "delegation"
-  | "app"
+  | "plugin"
   | "reasoning"
   | "node-message"
   | "place";
@@ -186,7 +186,7 @@ export interface TranscriptItemTable {
   requestId: Generated<RequestId | null>;
   executionNodeId: Generated<ExecutionNodeId | null>;
   delegationId: Generated<DelegationId | null>;
-  appId: Generated<AppId | null>;
+  pluginId: Generated<AppId | null>;
   bindingGeneration: Generated<number | null>;
   blockId: Generated<string | null>;
   body: Generated<string | PlaceView | null>;

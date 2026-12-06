@@ -7,6 +7,7 @@ import {
   type ResourceAccessLevel,
 } from "@opensteer/core";
 import type { Kysely } from "kysely";
+import { pluginServerAccess } from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
 
 /**
@@ -73,10 +74,7 @@ export function localServerGrantAccess(
   grant: AgentGrant,
   serverId: string,
 ): ResourceAccessLevel | null {
-  return agentGrantAccess(grant, {
-    kind: "plugin",
-    target: { kind: "local-server", serverId },
-  });
+  return pluginServerAccess(grant, serverId);
 }
 
 /** What stands in for a place the grant does not reach, so the agent knows one was left out. */

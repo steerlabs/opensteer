@@ -31,7 +31,7 @@ import {
 } from "../contracts/schedules.ts";
 import { CallFailureSources, InvocationRun, type CallFailureSource } from "../contracts/runtime.ts";
 import { ScheduleAccessRevoked, ScheduleObservation } from "../contracts/scheduler.ts";
-import type { ScheduleDispatcher } from "../contracts/scheduler.ts";
+import type { ScheduleDispatcher, ScheduleDispatch } from "../contracts/scheduler.ts";
 import type { Credentials } from "../contracts/storage.ts";
 import type { PluginEngineDatabase } from "./storage.ts";
 import { database, query, transaction } from "./database.ts";
@@ -466,7 +466,6 @@ export const makeSchedules = (
     previous: ScheduleSettings,
     next: {
       readonly enabled: boolean;
-      readonly approvalMode?: ScheduleSettings["approvalMode"] | undefined;
       readonly timing: ScheduleSettings["timing"];
       readonly nextAt: Date | null;
       readonly revision: string;
@@ -479,7 +478,6 @@ export const makeSchedules = (
           set: {
             timing: next.timing,
             enabled: next.enabled,
-            approvalMode: next.approvalMode ?? previous.approvalMode,
             nextAt:
               next.enabled && previous.enabled && sameTiming(next.timing, previous.timing)
                 ? previous.nextAt
@@ -492,6 +490,156 @@ export const makeSchedules = (
       if (current.revision !== next.revision) return yield* new ScheduleConflict();
       return current;
     });
+  const runOccurrence = (
+    setting: ScheduleSettings,
+    claim: StoredScheduledRun,
+    time: Date,
+    authorize: Parameters<ScheduleDispatcher["tick"]>[0]["authorize"],
+    dispatch?: ScheduleDispatch,
+  ) => {
+    const conclude = (
+      status: ScheduledRun["status"],
+      failure: string | null = null,
+      source: CallFailureSource | null = null,
+    ) =>
+      finish(claim, status, failure, source).pipe(
+        Effect.andThen(dispatch?.settled(publicRun({ ...claim, status, failure })) ?? Effect.void),
+      );
+    const sources = observedSources();
+    return Effect.gen(function* () {
+      const nextKnownAt = yield* nextOccurrence(setting.timing, yield* now);
+      yield* query(() =>
+        db.updateMany("schedules", {
+          where: (b) =>
+            b.and(
+              b("id", "=", setting.id),
+              b("activeRun", "=", claim.id),
+              b("revision", "=", claim.id),
+            ),
+          set: { nextAt: nextKnownAt },
+        }),
+      );
+      yield* authorize({ ...setting, phase: "start" });
+      const accounts = yield* accountsFor(setting);
+      const declared = yield* definition(setting);
+      const nextAt = yield* nextOccurrence(declared.timing, yield* now);
+      yield* query(() =>
+        db.updateMany("schedules", {
+          where: (b) =>
+            b.and(
+              b("id", "=", setting.id),
+              b("activeRun", "=", claim.id),
+              b("revision", "=", claim.id),
+            ),
+          set: { nextAt, timing: declared.timing },
+        }),
+      );
+      // Only the app's active version runs anything: an occurrence whose declaration
+      // came from a version activated away since ends stale, unrun.
+      const active = yield* storedApp(db, { app: setting.app }).pipe(
+        Effect.map((app) => app.activeVersion),
+      );
+      if (active !== declared.version) return yield* finish(claim, "failed", "stale", "other");
+      const invocation = {
+        run: publicRun(claim),
+        version: declared.version,
+        tool: declared.tool,
+        input: declared.input,
+      };
+      const admission = yield* dispatch?.admit(invocation) ?? Effect.succeed("run" as const);
+      if (admission === "decline")
+        return yield* conclude("interrupted", "AccessRevoked", "runtime");
+      if (admission === "wait") {
+        yield* query(() =>
+          db.updateMany("scheduledRuns", {
+            where: (b) =>
+              b.and(
+                b("id", "=", claim.id),
+                b("revision", "=", claim.revision),
+                b("status", "=", "running"),
+              ),
+            set: {
+              status: "awaiting-approval",
+              expiresAt: claim.expiresAt ?? new Date(time.getTime() + 24 * 60 * 60 * 1000),
+            },
+          }),
+        );
+        return;
+      }
+      const call = Effect.gen(function* () {
+        const response = yield* tools.call({
+          app: setting.app,
+          version: declared.version,
+          accounts,
+          tool: declared.tool,
+          kind: "mutation",
+          input: declared.input,
+        });
+        if (response.status === "completed") return response;
+        return yield* tools.resume({
+          requestId: response.requestId,
+          owner: setting.owner,
+          response: { action: "accept" },
+        });
+      });
+      const response = yield* dispatch ? dispatch.execute(invocation, call) : call;
+      yield* complete(claim, response, sources.source);
+      const final = yield* readRun(claim.id).pipe(
+        Effect.catchTag("ScheduleNotFound", () => Effect.succeed(null)),
+      );
+      if (final && terminal(final.status))
+        yield* dispatch?.settled(publicRun(final)) ?? Effect.void;
+    }).pipe(
+      // The account's sign-in ended during this run. That is an account state the
+      // owner resolves by reconnecting, not a fault to report; later occurrences are
+      // skipped until then.
+      Effect.catchIf(Schema.is(OAuthReconnectRequired), () =>
+        Effect.annotateCurrentSpan("pluginEngine.schedule.skip_reason", "account_reconnect").pipe(
+          Effect.andThen(conclude("failed", "OAuthReconnectRequired", "other")),
+        ),
+      ),
+      Effect.withErrorReporting,
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          // Removed/invalid declarations require an explicit re-enable. Other
+          // failures leave the next ordinary occurrence, with no automatic retry.
+          yield* query(() =>
+            db.updateMany("schedules", {
+              where: (b) =>
+                b.and(
+                  b("id", "=", setting.id),
+                  b("activeRun", "=", claim.id),
+                  b("revision", "=", claim.id),
+                  Schema.is(ScheduleNotFound)(error) || Schema.is(ScheduleInvalid)(error)
+                    ? true
+                    : b("nextAt", "<=", time),
+                ),
+              set: { enabled: false, nextAt: null },
+            }),
+          );
+          yield* conclude("failed", diagnostic(error), sources.source(error));
+        }),
+      ),
+      Effect.onInterrupt(() => conclude("interrupted", "Interrupted", "runtime")),
+      // Every account the run resolves is checked against the saved actor; an app
+      // schedule has none and runs with the app's accounts.
+      Effect.provideService(CurrentActor, setting.actor ?? undefined),
+      Effect.provideService(CallFailureSources, sources.observe),
+      Effect.provideService(InvocationRun, claim.id),
+      Effect.withSpan("schedule.run", {
+        attributes: {
+          "pluginEngine.run.id": claim.id,
+          "pluginEngine.schedule.id": claim.scheduleId,
+          "pluginEngine.app.id": claim.app,
+          "pluginEngine.attempt.id": globalThis.crypto.randomUUID(),
+          "pluginEngine.schedule.lateness_ms": Math.max(
+            0,
+            time.getTime() - claim.scheduledAt.getTime(),
+          ),
+        },
+      }),
+    );
+  };
   const operations = {
     definitions: (input: typeof ScheduleInputs.definitions.Type) => definitions(input),
     list: (input: typeof ScheduleInputs.list.Type) =>
@@ -531,6 +679,8 @@ export const makeSchedules = (
             const previous = yield* findOwn(target);
             if (lifecycle?.beforeResourceWrite)
               yield* lifecycle.beforeResourceWrite(app.id, "schedule");
+            yield* lifecycle?.scheduleConfigured?.({ ...target, enabled: parsed.enabled }) ??
+              Effect.void;
             if (previous === null) {
               const created = ScheduleSettings.make({
                 id: ScheduleId.make(`sch_${revision}`),
@@ -540,10 +690,6 @@ export const makeSchedules = (
                 actor: target.actor,
                 timing,
                 enabled: parsed.enabled,
-                approvalMode:
-                  parsed.approvalMode ??
-                  (yield* lifecycle?.scheduleApprovalDefault ??
-                    Effect.succeed("automatic" as const)),
                 nextAt,
                 activeRun: null,
                 revision,
@@ -582,6 +728,11 @@ export const makeSchedules = (
             const current = yield* readCopy(parsed);
             if (lifecycle?.beforeResourceWrite)
               yield* lifecycle.beforeResourceWrite(saved.app, "schedule");
+            yield* lifecycle?.scheduleConfigured?.({
+              app: current.app,
+              name: current.name,
+              enabled: parsed.enabled,
+            }) ?? Effect.void;
             return yield* save(current, { ...parsed, timing, nextAt, revision });
           }),
         );
@@ -733,7 +884,7 @@ export const makeSchedules = (
       );
       return dates.length === 0 ? null : new Date(Math.min(...dates.map((date) => date.getTime())));
     }),
-    tick: ({ runner, authorize, execute, maxCandidates }) =>
+    tick: ({ runner, authorize, dispatch, execute, maxCandidates }) =>
       Effect.gen(function* () {
         const time = yield* now;
         const waiting = yield* query(() =>
@@ -744,6 +895,9 @@ export const makeSchedules = (
               b.or(
                 b("status", "=", "ready"),
                 b.and(b("status", "=", "awaiting-approval"), b("expiresAt", "<=", time)),
+                ...(dispatch
+                  ? [b.and(b("status", "=", "awaiting-approval"), b("requestId", "is", null))]
+                  : []),
               ),
           }),
         ).pipe(Effect.flatMap((rows) => parse(Schema.Array(StoredScheduledRun), rows)));
@@ -754,6 +908,37 @@ export const makeSchedules = (
               Effect.gen(function* () {
                 if (pending.expiresAt !== null && pending.expiresAt <= time) {
                   yield* finish(pending, "expired", "ApprovalExpired", "approval");
+                  yield* dispatch?.settled(publicRun({ ...pending, status: "expired" })) ??
+                    Effect.void;
+                  return;
+                }
+                if (
+                  dispatch &&
+                  pending.status === "awaiting-approval" &&
+                  pending.requestId === null
+                ) {
+                  if (!(yield* dispatch.decided(publicRun(pending)))) return;
+                  const settings = yield* readSettings(pending.scheduleId);
+                  const revision = yield* uuid;
+                  const claim = yield* transaction(db, () =>
+                    Effect.gen(function* () {
+                      yield* query(() =>
+                        db.updateMany("scheduledRuns", {
+                          where: (b) =>
+                            b.and(
+                              b("id", "=", pending.id),
+                              b("revision", "=", pending.revision),
+                              b("status", "=", "awaiting-approval"),
+                              b("requestId", "is", null),
+                            ),
+                          set: { status: "running", runner, revision },
+                        }),
+                      );
+                      const current = yield* readRun(pending.id);
+                      return current.revision === revision ? current : null;
+                    }),
+                  );
+                  if (claim) yield* runOccurrence(settings, claim, time, authorize, dispatch);
                   return;
                 }
                 if (pending.requestId === null || pending.answer === null) return;
@@ -945,173 +1130,7 @@ export const makeSchedules = (
                   }),
                 ).pipe(Effect.catchTags({ AppNotFound: () => retireMissingTarget(setting) }));
                 if (claim === null) return;
-                const sources = observedSources();
-                yield* Effect.gen(function* () {
-                  const nextKnownAt = yield* nextOccurrence(setting.timing, yield* now);
-                  yield* query(() =>
-                    db.updateMany("schedules", {
-                      where: (b) =>
-                        b.and(
-                          b("id", "=", setting.id),
-                          b("activeRun", "=", claim.id),
-                          b("revision", "=", claim.id),
-                        ),
-                      set: { nextAt: nextKnownAt },
-                    }),
-                  );
-                  yield* authorize({ ...setting, phase: "start" });
-                  const accounts = yield* accountsFor(setting);
-                  const declared = yield* definition(setting);
-                  const nextAt = yield* nextOccurrence(declared.timing, yield* now);
-                  yield* query(() =>
-                    db.updateMany("schedules", {
-                      where: (b) =>
-                        b.and(
-                          b("id", "=", setting.id),
-                          b("activeRun", "=", claim.id),
-                          b("revision", "=", claim.id),
-                        ),
-                      set: { nextAt, timing: declared.timing },
-                    }),
-                  );
-                  // Only the app's active version runs anything: an occurrence whose declaration
-                  // came from a version activated away since ends stale, unrun.
-                  const active = yield* storedApp(db, { app: setting.app }).pipe(
-                    Effect.map((app) => app.activeVersion),
-                  );
-                  if (active !== declared.version)
-                    return yield* finish(claim, "failed", "stale", "other");
-                  const response = yield* tools.call({
-                    app: setting.app,
-                    version: declared.version,
-                    accounts,
-                    tool: declared.tool,
-                    // Schedules only target mutations; defineApp checks this.
-                    kind: "mutation",
-                    input: declared.input,
-                  });
-                  if (response.status === "completed") {
-                    yield* response.toolError === true
-                      ? finish(claim, "failed", "McpToolError", "upstream")
-                      : finish(claim, "succeeded");
-                    return;
-                  }
-                  const readClaim = readSettings(setting.id).pipe(
-                    Effect.catchTag("ScheduleNotFound", () => Effect.succeed(null)),
-                    Effect.map((current) =>
-                      current?.enabled && current.activeRun === claim.id ? current : null,
-                    ),
-                  );
-                  let current = yield* readClaim;
-                  if (current?.approvalMode === "automatic") {
-                    yield* authorize({ ...current, phase: "resume" });
-                    current = yield* readClaim;
-                  }
-                  if (current?.approvalMode === "automatic") {
-                    yield* complete(
-                      claim,
-                      yield* tools.resume({
-                        requestId: response.requestId,
-                        owner: setting.owner,
-                        response: { action: "accept" },
-                      }),
-                      sources.source,
-                    );
-                  } else {
-                    // Serialized with reconcile by the app lock: a schedule removed while this
-                    // run started never leaves an approval waiting for review.
-                    const waiting = yield* transaction(db, () =>
-                      Effect.gen(function* () {
-                        yield* lockApp(db, { app: setting.app });
-                        const saved = yield* query(() =>
-                          db.findFirst("schedules", {
-                            select: ["id"],
-                            where: (b) =>
-                              b.and(
-                                b("id", "=", setting.id),
-                                b("activeRun", "=", claim.id),
-                                b("enabled", "=", true),
-                              ),
-                          }),
-                        );
-                        if (saved === null) return false;
-                        yield* query(() =>
-                          db.updateMany("scheduledRuns", {
-                            where: (b) =>
-                              b.and(b("id", "=", claim.id), b("status", "=", "running")),
-                            set: {
-                              status: "awaiting-approval",
-                              requestId: response.requestId,
-                              expiresAt: new Date(response.expiresAt),
-                            },
-                          }),
-                        );
-                        return true;
-                      }),
-                    );
-                    if (!waiting) {
-                      yield* tools.resume({
-                        requestId: response.requestId,
-                        owner: setting.owner,
-                        response: { action: "decline" },
-                      });
-                      yield* finish(claim, "cancelled");
-                    }
-                  }
-                }).pipe(
-                  // The account's sign-in ended during this run. That is an account state the
-                  // owner resolves by reconnecting, not a fault to report; later occurrences are
-                  // skipped until then.
-                  Effect.catchIf(Schema.is(OAuthReconnectRequired), () =>
-                    Effect.annotateCurrentSpan(
-                      "pluginEngine.schedule.skip_reason",
-                      "account_reconnect",
-                    ).pipe(
-                      Effect.andThen(finish(claim, "failed", "OAuthReconnectRequired", "other")),
-                    ),
-                  ),
-                  Effect.withErrorReporting,
-                  Effect.catch((error) =>
-                    Effect.gen(function* () {
-                      // Removed/invalid declarations require an explicit re-enable. Other
-                      // failures leave the next ordinary occurrence, with no automatic retry.
-                      yield* query(() =>
-                        db.updateMany("schedules", {
-                          where: (b) =>
-                            b.and(
-                              b("id", "=", setting.id),
-                              b("activeRun", "=", claim.id),
-                              b("revision", "=", claim.id),
-                              Schema.is(ScheduleNotFound)(error) ||
-                                Schema.is(ScheduleInvalid)(error)
-                                ? true
-                                : b("nextAt", "<=", time),
-                            ),
-                          set: { enabled: false, nextAt: null },
-                        }),
-                      );
-                      yield* finish(claim, "failed", diagnostic(error), sources.source(error));
-                    }),
-                  ),
-                  Effect.onInterrupt(() => finish(claim, "interrupted", "Interrupted", "runtime")),
-                  // Every account the run resolves is checked against the saved actor; an app
-                  // schedule has none and runs with the app's accounts.
-                  Effect.provideService(CurrentActor, setting.actor ?? undefined),
-                  Effect.provideService(CallFailureSources, sources.observe),
-                  Effect.provideService(InvocationRun, claim.id),
-                  Effect.withSpan("schedule.run", {
-                    attributes: {
-                      "pluginEngine.run.id": claim.id,
-                      "pluginEngine.schedule.id": claim.scheduleId,
-                      "pluginEngine.app.id": claim.app,
-                      "pluginEngine.attempt.id": globalThis.crypto.randomUUID(),
-                      "pluginEngine.schedule.lateness_ms": Math.max(
-                        0,
-                        time.getTime() - claim.scheduledAt.getTime(),
-                      ),
-                    },
-                  }),
-                );
+                yield* runOccurrence(setting, claim, time, authorize, dispatch);
               }).pipe(Effect.catchTag("ScheduleNotFound", () => Effect.void)),
             ),
           { concurrency: "unbounded" },

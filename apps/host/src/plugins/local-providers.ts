@@ -459,17 +459,20 @@ export class LocalProviders {
       await this.#options.store.listCallableTools({ ownerUserId: owner, kind: "person" })
     ).find((entry) => entry.server.id === backend.legacyId && entry.tool.name === tool);
     if (!callable) return undefined;
-    return (
-      args: Record<string, unknown>,
-      recordOwnerHandoff: NonNullable<ToolCaller["authorizeAtHandoff"]>,
-      signal: AbortSignal,
-    ) =>
-      this.#options.localServers.callTool(
-        callable,
-        args,
-        { kind: "person", run: null, recordOwnerHandoff },
-        signal,
-      );
+    return {
+      readOnly: integrationToolEffect(callable.tool.annotations) === "read",
+      call: (
+        args: Record<string, unknown>,
+        recordOwnerHandoff: NonNullable<ToolCaller["authorizeAtHandoff"]>,
+        signal: AbortSignal,
+      ) =>
+        this.#options.localServers.callTool(
+          callable,
+          args,
+          { kind: "person", run: null, recordOwnerHandoff },
+          signal,
+        ),
+    };
   }
 
   #withToolBlockers(
