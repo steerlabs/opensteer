@@ -2401,9 +2401,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
             "pages": {
               "additionalProperties": false,
               "properties": {
-                "bundle": {
-                  "type": "boolean",
-                },
                 "path": {
                   "maxLength": 4096,
                   "minLength": 1,
