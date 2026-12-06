@@ -2009,8 +2009,8 @@ export class ComputerAppHub {
     const error = message.error
       ? new ComputerMcpSessionError(message.error.code, message.error.message)
       : null;
-    if (error) session.closing?.reject(error);
-    else session.closing?.resolve();
+    // The fenced closed frame confirms the session ended. Its error explains the exit.
+    session.closing?.resolve();
     if (session.opening) {
       session.opening.reject(
         error ?? new ComputerMcpSessionError("failed", "The MCP server did not start."),

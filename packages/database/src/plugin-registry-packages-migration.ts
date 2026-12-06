@@ -11,6 +11,7 @@ declare
   descriptor jsonb;
   selected_version integer;
   pinned_version integer;
+  pinned_server jsonb;
   refresh_tools boolean;
 begin
   select s.*, i.plugin_id as package_key, i.title, i.description, i.provenance,
@@ -78,11 +79,28 @@ begin
   ${
     projectOrigin
       ? `
-  select version.version into pinned_version from plugin_registry_versions version
+  select version.version, version.server into pinned_version, pinned_server from plugin_registry_versions version
   where version.plugin_id = registered_id and version.version = legacy.runtime_version
     and version.pruned_at is null
-    and version.server->'launch' = descriptor->'launch'
-    and version.server->>'computerId' = runner_key;`
+    and version.server->'launch' = descriptor->'launch';
+  if pinned_version is not null and pinned_server->>'computerId' <> runner_key then
+    descriptor := jsonb_set(pinned_server, '{computerId}', to_jsonb(runner_key));
+    select version into selected_version from plugin_registry_versions
+      where plugin_id = registered_id and server = descriptor and pruned_at is null
+      order by version desc limit 1;
+    if selected_version is null then
+      insert into plugin_registry_versions
+        (plugin_id, version, server, package_digest, package_format, package_manifest, created_at)
+      select registered_id, plugin.latest_version + 1, descriptor, retained.package_digest,
+        retained.package_format, retained.package_manifest, legacy.updated_at
+      from plugin_registry_plugins plugin join plugin_registry_versions retained
+        on retained.plugin_id = plugin.id and retained.version = pinned_version
+      where plugin.id = registered_id
+      returning version into selected_version;
+      update plugin_registry_plugins set latest_version = selected_version where id = registered_id;
+    end if;
+    pinned_version := selected_version;
+  end if;`
       : ""
   }
   if pinned_version is not null then

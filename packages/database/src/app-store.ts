@@ -1096,12 +1096,6 @@ export class AppStore {
         );
       }
       mutation.bumpResource("tab");
-      if (input.server && input.scope.originConnectionId)
-        await tx
-          .updateTable("pluginRegistryPlugins")
-          .set({ originConnectionId: input.scope.originConnectionId })
-          .where("id", "=", app.id)
-          .execute();
       return { appId: app.id, version, retiredServer, revokedAccess };
     });
   }
@@ -1282,22 +1276,15 @@ export class AppStore {
     appId: AppId,
     generation: number,
     snapshotDigest: string | undefined,
-    authorize: AppAuthorization,
-    record?: AppAuthorization,
   ): Promise<boolean> {
-    return commitPersonalMutation(this.database, async (tx) => {
-      await authorize(tx);
-      const outcome = await tx
-        .updateTable("appServers")
-        .set({ launchPending: true, launchDigest: snapshotDigest ?? null })
-        .where("appId", "=", appId)
-        .where("generation", "=", generation)
-        .where("launchPending", "=", false)
-        .executeTakeFirst();
-      if (outcome.numUpdatedRows === 0n) return false;
-      await record?.(tx);
-      return true;
-    });
+    const outcome = await this.database
+      .updateTable("appServers")
+      .set({ launchPending: true, launchDigest: snapshotDigest ?? null })
+      .where("appId", "=", appId)
+      .where("generation", "=", generation)
+      .where("launchPending", "=", false)
+      .executeTakeFirst();
+    return outcome.numUpdatedRows !== 0n;
   }
 
   async confirmServerLaunch(appId: AppId, generation: number, error: string | null) {
@@ -1714,11 +1701,11 @@ export class AppStore {
         .executeTakeFirst();
       if (!target || target.prunedAt !== null)
         throw new OpensteerError({ code: "not_found", message: "App version not found" });
-      if (target.server || (!target.sha256 && !target.bundle))
+      if (target.server ? !target.server.snapshotDigest : !target.sha256 && !target.bundle)
         throw new OpensteerError({
           code: "conflict",
           reason: "app-rollback-server-unsupported",
-          message: "Only static HTML and bundle versions can be rolled back.",
+          message: "Only static pages and portable server snapshots can be rolled back.",
         });
       const pinned = targetVersion !== app.latestVersion;
       await tx
@@ -1736,6 +1723,8 @@ export class AppStore {
         .set((eb) => ({
           desiredState: "stopped",
           generation: eb("generation", "+", 1),
+          launchPending: false,
+          launchDigest: null,
           lastError: null,
         }))
         .where("appId", "=", app.id)
@@ -2186,6 +2175,20 @@ async function createApp(
       computerId: input.computerId,
       threadId: input.scope.threadId,
       runId: input.scope.runId,
+      originConnectionId:
+        input.scope.originConnectionId ??
+        (input.scope.runId
+          ? (
+              await tx
+                .selectFrom("runs")
+                .innerJoin("agentConnections", "agentConnections.id", "runs.connectionId")
+                .select("agentConnections.id")
+                .where("runs.id", "=", input.scope.runId)
+                .where("agentConnections.userId", "=", input.scope.userId)
+                .executeTakeFirst()
+            )?.id
+          : null) ??
+        null,
       // An agent names its app: the name enters clean, as every name from outside.
       name: outsideName(input.name, 160) || "App",
       creationKey: input.creationKey,

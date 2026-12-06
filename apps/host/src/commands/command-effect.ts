@@ -57,6 +57,14 @@ type IncompleteReceipt = UnknownReceipt & {
 type Receipt = DoneReceipt | FailedReceipt | IncompleteReceipt;
 type ResultRecord = Record<string, unknown> & { readonly type: string };
 
+const terminalFailures = new WeakSet<OpensteerError>();
+
+/** The exact destination supplied evidence that its requested effect failed. */
+export function confirmedCommandFailure(error: OpensteerError): OpensteerError {
+  terminalFailures.add(error);
+  return error;
+}
+
 function failed(
   message: string,
   result: NonNullable<FailedReceipt["result"]>,
@@ -212,6 +220,19 @@ export async function runCommandEffect<T>(input: {
   // One key, one attempt (K1): one that is running or may have happened is not sent again.
   if (begun?.kind === "prior" && begun.state !== "done")
     return { status: "unknown", error: new Error(`An attempt with this key is ${begun.state}`) };
+  if (begun?.kind === "prior" && input.attempt.type === "plugins.server.place") {
+    const receipt = begun.outcome;
+    if (
+      receipt?.status === "done" &&
+      isRecord(receipt.result) &&
+      receipt.result.type === input.attempt.type
+    )
+      return { status: "done", output: receipt.result as T, receipt };
+    return {
+      status: "unknown",
+      error: new Error("The original placement version was not recorded."),
+    };
+  }
   // One that is done is replayed by the handler's own lookup, with no second attempt.
   const id = begun?.kind === "begun" ? begun.id : null;
   // The attempt's receipt of what is already known: if it cannot be written, the caller is still
@@ -242,11 +263,21 @@ export async function runCommandEffect<T>(input: {
   try {
     output = await input.act(begun?.kind === "prior");
   } catch (error) {
-    const failed = isRaisedBeforeEffect(error) || (!outside && error instanceof OpensteerError);
-    await settle(failed ? "failed" : "unknown");
-    return failed ? { status: "failed", error } : { status: "unknown", error };
+    if (error instanceof OpensteerError && terminalFailures.has(error)) {
+      const receipt = failed(error.message, { type: input.attempt.type }, error.code);
+      await settle("failed", receipt);
+      return { status: "failed", error, receipt };
+    }
+    const rejected = isRaisedBeforeEffect(error) || (!outside && error instanceof OpensteerError);
+    await settle(rejected ? "failed" : "unknown");
+    return rejected ? { status: "failed", error } : { status: "unknown", error };
   }
-  const receipt = commandResultReceipt(input.attempt.type, output);
+  const receipt: Receipt | undefined =
+    input.attempt.type === "plugins.server.place" &&
+    isRecord(output) &&
+    typeof output.version === "number"
+      ? { status: "done", result: { type: input.attempt.type, version: output.version } }
+      : commandResultReceipt(input.attempt.type, output);
   if (receipt?.status === "failed") {
     await settle("failed", receipt);
     return {

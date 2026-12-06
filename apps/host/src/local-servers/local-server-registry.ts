@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import { pluginPackageFormat, snapshotLocalServerPackage } from "@opensteer/agent-plugins";
 import {
   OpensteerError,
+  raisedBeforeEffect,
   refused,
   type DeviceId,
   type RunnerId,
@@ -15,7 +16,6 @@ import { local_server_add } from "@opensteer/agent-tools/tools";
 import { fingerprint } from "../mcp/operations.js";
 import {
   admitExecution,
-  admitPluginServerCommand,
   admitServerPlacement,
   commandNotFoundMessage,
   type AdministrationCommandIdentity,
@@ -79,6 +79,9 @@ export class LocalServerRegistry {
       | "pluginComputer"
       | "removePluginData"
       | "requestState"
+      | "prepareServerStart"
+      | "retireServerSessions"
+      | "discoverServer"
       | "retainedServer"
       | "startRequestedServers"
       | "updateComputer"
@@ -135,13 +138,28 @@ export class LocalServerRegistry {
         runnerId,
       });
     let result: Awaited<ReturnType<typeof install>>;
-    if (input.folder)
+    if (input.folder) {
+      const source = await store.admitPluginSource(
+        actor.userId,
+        publication?.authority.subject ?? actor.subject ?? { kind: "person" },
+      );
+      if (source.answer === "not_found")
+        throw raisedBeforeEffect(refused("not_found", commandNotFoundMessage));
+      if (source.answer === "ask")
+        throw raisedBeforeEffect(refused("forbidden", "This needs the person in Opensteer."));
+      let installing = false;
       result = await withFolderPluginPackage({
         directory: input.folder,
         files: await this.#options.files(),
-        install,
+        install: (directory) => {
+          installing = true;
+          return install(directory);
+        },
+      }).catch((error: unknown) => {
+        if (!installing && error instanceof Error) throw raisedBeforeEffect(error);
+        throw error;
       });
-    else {
+    } else {
       const directory = await mkdtemp(join(tmpdir(), "opensteer-local-server-"));
       try {
         result = await install(directory);
@@ -281,8 +299,7 @@ export class LocalServerRegistry {
   }
 
   /**
-   * Installs, or updates by name for the same person, the registered package: its
-   * servers wait for that computer's approval of their exact launch.
+   * Installs or updates a package and records its admitted server start before opening it.
    */
   async installPackage(input: {
     readonly actorUserId: UserId;
@@ -320,6 +337,9 @@ export class LocalServerRegistry {
       pluginId,
       dataDirectory: `${this.#options.dataDirectory}/plugins/data`,
       directory: input.directory,
+    }).catch((error: unknown) => {
+      if (error instanceof Error) throw raisedBeforeEffect(refused("bad_request", error.message));
+      throw error;
     });
     if (plugin.manifest.name === "opensteer")
       throw refused("bad_request", "The plugin name opensteer is reserved");
@@ -332,17 +352,16 @@ export class LocalServerRegistry {
             await localServers.updateComputer(input, previousServers),
           )
         : null;
+    const runnerStart =
+      input.publication && runnerId
+        ? localServers.prepareServerStart(input.actorUserId, runnerId, input.publication)
+        : undefined;
     let originConnectionId: string | undefined;
     const admitPlacement = async (transaction: Kysely<DatabaseSchema>) => {
       if (runnerId === null) return;
       if (input.publication) {
-        const execution = await admitPluginServerCommand(
-          transaction,
-          input.actorUserId,
-          input.publication.authority.subject,
-          input.publication.command,
-        );
-        originConnectionId = execution.agentConnection?.agentConnectionId;
+        const execution = await runnerStart?.readmit(transaction);
+        originConnectionId = execution?.agentConnection?.agentConnectionId;
         return;
       }
       const execution = await admitExecution(transaction, {
@@ -359,6 +378,7 @@ export class LocalServerRegistry {
         });
     };
     const unchanged =
+      !input.publication &&
       previous &&
       currentPlugin?.versions.find((v) => v.id === currentPlugin.currentVersionId)?.digest ===
         basename(plugin.root) &&
@@ -393,7 +413,7 @@ export class LocalServerRegistry {
               await input.authorize?.();
               await scoped.plugins.recordSetupThread(pluginId, setupThreadId);
             }
-            return { installation: unchanged };
+            return { installation: unchanged, retiredSessions: [] };
           })()
         : await scoped.install({
             beforeInstall: async (transaction) => {
@@ -417,7 +437,8 @@ export class LocalServerRegistry {
                   transaction,
                 );
             },
-            ...(!input.publication ? { startRunnerServers: true as const } : {}),
+            startRunnerServers: true,
+            ...(runnerStart ? { runnerStart } : {}),
             retainedServer: (existing, discovered) =>
               localServers.retainedServer(existing, discovered),
             actorUserId: input.actorUserId,
@@ -446,16 +467,27 @@ export class LocalServerRegistry {
         : undefined;
       return { ...mutation, registration };
     };
-    const { result: mutation, applied } = input.administration
-      ? await store.administer(input.administration, persist)
-      : { result: await persist(store), applied: true };
+    const { result: mutation, applied } = await (
+      input.administration
+        ? store.administer(input.administration, persist)
+        : persist(store).then((result) => ({ result, applied: true }))
+    ).catch((error: unknown) => {
+      throw error instanceof Error ? raisedBeforeEffect(error) : error;
+    });
     if (applied && (!unchanged || setupThreadId !== undefined)) {
       if (!unchanged) {
+        for (const server of mutation.retiredSessions)
+          await localServers.retireServerSessions(server);
         await this.#options.onSettingsChanged({ installationId: mutation.installation.id });
         localServers.clients.invalidateInstallation(mutation.installation.id);
       }
       if (runnerId !== null) {
-        if (!unchanged)
+        if (input.publication && runnerStart?.attemptId()) {
+          const active = (await store.localMcp.list(mutation.installation.id)).find(
+            (server) => server.runtimeOwnerAttemptId === runnerStart.attemptId(),
+          );
+          if (active) await localServers.discoverServer(active.id, true);
+        } else if (!unchanged)
           localServers.startRequestedServers(
             (server) => server.installationId === mutation.installation.id,
           );
@@ -532,6 +564,8 @@ export class LocalServerRegistry {
     owner: UserId,
     mutation: Awaited<ReturnType<IntegrationPlatformStore["uninstall"]>>,
   ) {
+    for (const server of mutation.retiredSessions)
+      await this.#options.localServers.retireServerSessions(server);
     for (const serverId of mutation.removedServerIds) {
       await this.#options.onProviderRemoved?.(owner, `app_server_${serverId}`);
       this.#options.localServers.clients.dropServer(serverId);

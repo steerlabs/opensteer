@@ -73,6 +73,17 @@ describe("Agent home", () => {
     ).rejects.toThrow(/now resolves to/);
   });
 
+  it("resolves a device-owned server folder through filesystem aliases", async () => {
+    const f = await fixture();
+    const path = join(f.root, "server-folder");
+    await symlink(f.agentHome.path, path);
+    const folder = { ...f.agentHome, path };
+    await expect(f.manager.folder(folder, folder)).rejects.toThrow(/now resolves to/);
+    await expect(f.manager.folder(folder, folder, { sourceOnTarget: true })).resolves.toBe(
+      f.agentHome.path,
+    );
+  });
+
   it("only canonicalizes a provisional home and refuses to create an initialized home through a symlink", async () => {
     const f = await fixture();
     const alias = join(f.root, "alias");

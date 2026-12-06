@@ -19,7 +19,8 @@ create or replace function registry_app_version(item app_versions) returns void 
       when item.bundle is not null or item.sha256 is not null then 'pages' end,
     (select id from runs where id = item.created_by_run), case when item.created_by_run is not null
       then jsonb_build_array('app', item.created_by_run)::text end, item.publish_key,
-    item.pruned_at, item.created_at)
+    coalesce(item.pruned_at, case when item.server is null and item.bundle is null
+      and item.sha256 is null then item.created_at end), item.created_at)
   on conflict (plugin_id, version) do update set pages = excluded.pages, server = excluded.server,
     page_source = excluded.page_source, created_by_run = excluded.created_by_run, pruned_at = excluded.pruned_at
   where (plugin_registry_versions.pages, plugin_registry_versions.server, plugin_registry_versions.page_source,

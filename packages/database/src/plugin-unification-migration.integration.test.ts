@@ -26,6 +26,8 @@ import { PluginRegistryStore } from "./plugin-registry-store.js";
 import { PluginStore } from "./plugin-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import { emptyPublicSchema } from "./released-home.test-support.js";
+import { enrollTestRunner } from "./store.integration.test-support.js";
+import { OpensteerStore, personalComputerGrant } from "./store.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
 import { cloneTestDatabase } from "./test-database.test-support.js";
@@ -435,6 +437,7 @@ it("preserves app, engine and runner estates and their backend identities across
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
     { migrationName: "0150_managed_plugin_mcp", direction: "Up", status: "Success" },
     { migrationName: "0151_plugin_page_selection", direction: "Up", status: "Success" },
+    { migrationName: "0152_plugin_server_lifecycle", direction: "Up", status: "Success" },
   ]);
   const registry = new PluginRegistryStore(database);
   const all = database.selectFrom("pluginRegistryPlugins").selectAll().orderBy("id");
@@ -845,6 +848,107 @@ it("reprojects direct servers on install, stop, rename and device removal", asyn
     .where("id", "=", deviceId)
     .execute();
   expect(await local.get(server.id)).toMatchObject({ running: false, runtimeRequested: false });
+});
+
+it("moves a retained server and retires several placements in registry key order", async () => {
+  const source = await legacyPackage("movable");
+  const first = await legacyServer(await legacyInstallation(source.id), source.id, "approved");
+  const second = await legacyServer(await legacyInstallation(null), undefined, "approved");
+  const third = await legacyServer(await legacyInstallation(null), undefined, "approved");
+  await migrateToLatest(database);
+  const registry = new PluginRegistryStore(database);
+  const local = new LocalMcpServerStore(database);
+  const runnerId = createId("runner");
+  await database
+    .updateTable("personalRemoteAccess")
+    .set({ generation: 1, mode: "private", routeOrigin: "https://server-migration.test" })
+    .execute();
+  await enrollTestRunner(new OpensteerStore(database), {
+    allowedModules: personalComputerGrant,
+    createdBy: home.userId,
+    environmentId: createId("environment"),
+    name: "Remote server",
+    runnerId,
+    runnerKind: "local",
+    tokenSuffix: runnerId,
+  });
+  const firstId = (await registry.localServerId(first.id))!;
+  const base = (await registry.get(home.userId, firstId))!.activeVersion!;
+  await local.requestState(home.userId, first.id, false);
+  await local.place(home.userId, first.id, base, runnerId);
+  expect(await registry.get(home.userId, firstId)).toMatchObject({ activeVersion: base + 1 });
+  expect(await local.get(first.id)).toMatchObject({ runnerId, running: true });
+  const [moved] = await registryVersions(firstId);
+  expect(moved?.server).toMatchObject({ computerId: runnerId, launch: first.launch });
+  const deviceId = (await getSelfDeviceId(database, home.runnerId))!;
+  await database
+    .updateTable("devices")
+    .set({ removedAt: publishedAt })
+    .where("id", "=", deviceId)
+    .execute();
+  for (const { id } of [second, third])
+    expect(await local.get(id)).toMatchObject({ running: false, runtimeRequested: false });
+  expect(await local.get(first.id)).toMatchObject({ runnerId, running: true });
+});
+
+it("records the origin once for both pages and server publications", async () => {
+  await migrateToLatest(database);
+  const originConnectionId = `mcn_${randomUUID()}`;
+  await new AgentConnectionStore(database).createToken({
+    userId: home.userId,
+    connectionId: originConnectionId,
+    tokenHash: sha,
+    label: "Publisher",
+    accessMode: "full-access",
+    grant: { scope: "everything" },
+  });
+  const apps = new AppStore(database);
+  const registry = new PluginRegistryStore(database);
+  const person = { threadId: null, runId: null, userId: home.userId };
+  const agent = { ...person, originConnectionId };
+  const html = { sha256: sha, sizeBytes: 10 };
+  const pages = await apps.commit({ scope: agent, name: "Pages", publishKey: "pages", html });
+  expect(await registry.get(home.userId, pages.appId)).toMatchObject({ originConnectionId });
+  await apps.commit({
+    scope: person,
+    appId: pages.appId,
+    name: "Edited",
+    publishKey: "edited",
+    html,
+  });
+  expect(await registry.get(home.userId, pages.appId)).toMatchObject({ originConnectionId });
+  const reserved = await apps.reserve({
+    scope: person,
+    computerId: home.runnerId,
+    name: "Managed server",
+    creationKey: "server",
+  });
+  const agentHome = (await apps.authorizeRun(person)).agentHome;
+  const descriptor = { folder: agentHome, command: "serve" };
+  await apps.commit({
+    scope: person,
+    appId: reserved.appId,
+    name: "Managed server",
+    publishKey: "managed",
+    server: descriptor,
+    serverGeneration: reserved.generation,
+  });
+  const replaced = await apps.prepareServer({
+    scope: agent,
+    appId: reserved.appId,
+    computerId: home.runnerId,
+  });
+  await apps.commit({
+    scope: agent,
+    appId: reserved.appId,
+    name: "Replaced",
+    publishKey: "replaced",
+    server: descriptor,
+    serverGeneration: replaced.generation,
+  });
+  expect(await registry.get(home.userId, reserved.appId)).toMatchObject({
+    originConnectionId: null,
+  });
 });
 
 it("rolls back the migration when a published app's active version is absent", async () => {

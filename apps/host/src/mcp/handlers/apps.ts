@@ -30,13 +30,40 @@ export function appToolHandlers(
         command: { type: action === "start" ? "app.start" : "app.stop", appId: c.input.appId },
       },
     });
-    if (result.status === "done")
-      return { app: AppSchema.parse((result.result as { app: unknown }).app) };
+    const outcome = result.status === "answered" ? result.outcome : result;
+    if (outcome.status === "done" || outcome.status === "done-by-person") {
+      const data = "result" in outcome ? outcome.result : undefined;
+      const app = AppSchema.safeParse(
+        data && typeof data === "object" && "app" in data ? data.app : undefined,
+      );
+      if (app.success) return { app: app.data };
+      const reader =
+        c.caller.kind === "connection"
+          ? { kind: "connection" as const, caller: c.caller }
+          : actor(c.caller);
+      const current = (await apps.list(reader, undefined, c)).find(
+        ({ appId }) => appId === c.input.appId,
+      );
+      if (!current)
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      return { app: current };
+    }
+    const requestId = "requestId" in result ? result.requestId : undefined;
+    if (outcome.status === "pending")
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "asks-person",
+        message: "This needs the person in Opensteer.",
+        details: { requestId },
+      });
     throw new OpensteerError({
       code: "conflict",
-      reason: "asks-person",
-      message: "This needs the person in Opensteer.",
-      details: { requestId: result.requestId },
+      reason: outcome.status === "unknown" ? "outcome_unknown" : outcome.status,
+      message:
+        "message" in outcome && typeof outcome.message === "string"
+          ? outcome.message
+          : `The app ${action} request ended with status ${outcome.status}.`,
+      ...(requestId ? { details: { requestId } } : {}),
     });
   };
   return {

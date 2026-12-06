@@ -850,7 +850,12 @@ export class RunnerRuntime {
               digest: spec.snapshotDigest,
               fetchSnapshot: () => readComputerPluginPackage(spec.packageSource, signal),
             })
-          : options.agentHome.folder(spec.folder, spec.agentHome),
+          : options.agentHome.folder(spec.folder, spec.agentHome, {
+              sourceOnTarget:
+                spec.targetRunnerId === spec.folder.computerId &&
+                spec.agentHome.computerId === spec.folder.computerId &&
+                spec.agentHome.path === spec.folder.path,
+            }),
       planLaunch: (id) => this.#planProgramLaunch(id),
       terminate: (id, stopEngine) => this.#containment.terminate(id, stopEngine),
     });

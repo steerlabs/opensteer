@@ -1,3 +1,4 @@
+import { confirmedCommandFailure } from "../commands/command-effect.js";
 import { readdir, realpath } from "node:fs/promises";
 import { basename } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -23,17 +24,21 @@ import {
 } from "@opensteer/core";
 import {
   admitPluginServerCommand,
+  admitServerPlacement,
+  commandNotFoundMessage,
   recordPluginServerHandoff,
   type PluginServerHandoff,
   type PluginServerFence,
 } from "@opensteer/database";
 import type {
   CallableIntegrationTool,
+  DatabaseSchema,
   DiscoveredIntegrationServer,
   IntegrationGrantStore,
   InstallIntegrationInput,
   IntegrationPlatformStore,
 } from "@opensteer/database";
+import type { Kysely } from "kysely";
 import { integrationToolEffect } from "@opensteer/integration-core/effect";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { createIntegrationId, type IntegrationServerId } from "@opensteer/integration-core/ids";
@@ -105,7 +110,10 @@ export class LocalServerService {
    * The servers a computer runs whose tools are being listed, one listing per
    * server at a time, each listed once more when asked again meanwhile.
    */
-  readonly #discoveries = new Map<IntegrationServerId, { again: boolean; done: Promise<void> }>();
+  readonly #discoveries = new Map<
+    IntegrationServerId,
+    { again: boolean; strict: boolean; done: Promise<void> }
+  >();
   readonly #computerApps: Pick<
     ComputerAppHub,
     | "attached"
@@ -191,76 +199,135 @@ export class LocalServerService {
     );
   }
 
+  prepareServerStart(
+    owner: UserId,
+    runnerId: RunnerId,
+    command: { readonly authority: CommandAuthority; readonly command: Command },
+  ) {
+    let execution: Awaited<ReturnType<typeof admitPluginServerCommand>>;
+    let attemptId: string | null = null;
+    const fence = this.#computerApps.mcpServerFence(runnerId);
+    return {
+      attemptId: () => attemptId,
+      readmit: async (tx: Kysely<DatabaseSchema>) => {
+        execution = await admitPluginServerCommand(
+          tx,
+          owner,
+          command.authority.subject,
+          command.command,
+        );
+        if (command.command.type === "plugins.publish") {
+          const deviceId = command.command.parts.server?.targetDeviceId;
+          if (
+            !deviceId ||
+            (await admitServerPlacement(tx, execution, runnerId, { deviceId })).answer !== "now"
+          )
+            throw refused("not_found", commandNotFoundMessage);
+        }
+        if (
+          !fence ||
+          this.#computerApps.mcpServerFence(runnerId)?.runnerConnectionId !==
+            fence.runnerConnectionId
+        )
+          throw raisedBeforeEffect(
+            refused(
+              "runner_offline",
+              "That computer is offline. Retry when it is online. This start was not queued.",
+            ),
+          );
+        if (execution.agentConnection) attemptId = randomUUID();
+        return execution;
+      },
+      record: async (
+        tx: Kysely<DatabaseSchema>,
+        serverId: IntegrationServerId,
+        generation: number,
+      ) => {
+        if (fence && attemptId)
+          await recordPluginServerHandoff(
+            tx,
+            execution,
+            { ...fence, backend: "mcp", resourceId: serverId, generation },
+            attemptId,
+          );
+        return attemptId;
+      },
+    };
+  }
+
   async requestState(
     owner: UserId,
     serverId: IntegrationServerId,
     running: boolean,
     command?: { readonly authority: CommandAuthority; readonly command: Command },
   ) {
-    const server = await this.#store.localMcp.get(serverId);
-    if (!server?.runnerId) throw refused("not_found", "That item is unavailable.");
-    const runnerId = server.runnerId;
+    const named = await this.#store.localMcp.get(serverId);
+    if (!named?.runnerId)
+      throw raisedBeforeEffect(refused("not_found", "That item is unavailable."));
+    const runnerId = named.runnerId;
     await this.#computerApps.withRunnerAdmission(runnerId, async () => {
-      let execution: Awaited<ReturnType<typeof admitPluginServerCommand>>;
-      let id: string | null = null;
-      const fence = running && command ? this.#computerApps.mcpServerFence(runnerId) : undefined;
-      await this.#store.localMcp.requestState(
-        owner,
-        serverId,
-        running,
-        command && {
-          attemptId: () => id,
-          readmit: async (tx) => {
-            execution = await admitPluginServerCommand(
-              tx,
-              owner,
-              command.authority.subject,
-              command.command,
-            );
-            if (running && execution.agentConnection) {
-              if (!fence)
-                throw raisedBeforeEffect(
-                  refused(
-                    "runner_offline",
-                    "That computer is offline. Retry when it is online. This start was not queued.",
-                  ),
+      const server = await this.#store.localMcp.get(serverId);
+      if (server?.runnerId !== runnerId)
+        throw raisedBeforeEffect(refused("not_found", "That item is unavailable."));
+      const start =
+        running && command ? this.prepareServerStart(owner, runnerId, command) : undefined;
+      await this.#store.localMcp
+        .requestState(
+          owner,
+          serverId,
+          running,
+          command && {
+            attemptId: () => start?.attemptId() ?? null,
+            readmit: async (tx) => {
+              if (start) await start.readmit(tx);
+              else
+                await admitPluginServerCommand(
+                  tx,
+                  owner,
+                  command.authority.subject,
+                  command.command,
                 );
-              id = randomUUID();
-            }
+            },
+            record: async (tx, generation) => {
+              await start?.record(tx, serverId, generation);
+            },
           },
-          record: async (tx, generation) => {
-            if (fence && id)
-              await recordPluginServerHandoff(
-                tx,
-                execution,
-                {
-                  ...fence,
-                  backend: "mcp",
-                  resourceId: serverId,
-                  generation,
-                },
-                id,
-              );
-          },
-        },
-      );
-      try {
-        const previous =
-          server.runtimeOwnerAttemptId &&
-          (await this.#store.localMcp.connectionServerOwner(server.runtimeOwnerAttemptId));
-        if (previous && !previous.terminalEvidenceAt) {
-          await this.#computerApps.stopMcpServer(runnerId, serverId, previous);
-          await this.#store.localMcp.confirmConnectionServerStop(previous.id);
-        } else {
-          await this.#computerApps.stopMcpServer(runnerId, serverId);
-        }
-      } finally {
-        this.clients.dropServer(serverId);
-      }
+        )
+        .catch((error: unknown) => {
+          throw error instanceof Error ? raisedBeforeEffect(error) : error;
+        });
+      await this.#stopServerSessions(server);
     });
     this.#onConnectionsChanged();
-    await this.#onSettingsChanged({ installationId: server.installationId });
-    if (running) await this.discoverServer(serverId);
+    await this.#onSettingsChanged({ installationId: named.installationId });
+    if (running) await this.discoverServer(serverId, Boolean(command));
+  }
+
+  async retireServerSessions(
+    server: Pick<LocalServerRow, "runnerId" | "id" | "runtimeOwnerAttemptId">,
+  ) {
+    if (server.runnerId)
+      await this.#computerApps.withRunnerAdmission(server.runnerId, () =>
+        this.#stopServerSessions(server),
+      );
+  }
+
+  async #stopServerSessions(
+    server: Pick<LocalServerRow, "runnerId" | "id" | "runtimeOwnerAttemptId">,
+  ) {
+    this.clients.dropServer(server.id);
+    if (!server.runnerId) return;
+    const previous =
+      server.runtimeOwnerAttemptId &&
+      (await this.#store.localMcp.connectionServerOwner(server.runtimeOwnerAttemptId));
+    if (previous) {
+      if (!previous.terminalEvidenceAt) {
+        await this.#computerApps.stopMcpServer(server.runnerId, server.id, previous);
+        await this.#store.localMcp.confirmConnectionServerStop(previous.id);
+      }
+    } else {
+      await this.#computerApps.stopMcpServer(server.runnerId, server.id);
+    }
   }
 
   async stopConnectionServer(
@@ -428,24 +495,28 @@ export class LocalServerService {
    * Opens a requested server to record its tools. A computer that is offline opens it on
    * reconnect. A concurrent request schedules another pass over the latest stored state.
    */
-  async discoverServer(serverId: IntegrationServerId): Promise<void> {
+  async discoverServer(serverId: IntegrationServerId, strict = false): Promise<void> {
     if (this.clients.closed) return;
     const running = this.#discoveries.get(serverId);
     if (running) {
       running.again = true;
+      running.strict ||= strict;
       return running.done;
     }
-    const discovery = { again: false, done: Promise.resolve() };
+    const discovery = { again: false, strict, done: Promise.resolve() };
     this.#discoveries.set(serverId, discovery);
     discovery.done = this.#discoverRequested(serverId, discovery);
     return discovery.done;
   }
 
-  async #discoverRequested(serverId: IntegrationServerId, discovery: { again: boolean }) {
+  async #discoverRequested(
+    serverId: IntegrationServerId,
+    discovery: { again: boolean; strict: boolean },
+  ) {
     try {
       do {
         discovery.again = false;
-        await this.#discoverOnce(serverId);
+        await this.#discoverOnce(serverId, () => discovery.strict);
       } while (discovery.again && !this.clients.closed);
     } finally {
       this.#discoveries.delete(serverId);
@@ -455,7 +526,7 @@ export class LocalServerService {
     }
   }
 
-  async #discoverOnce(serverId: IntegrationServerId): Promise<void> {
+  async #discoverOnce(serverId: IntegrationServerId, strict: () => boolean): Promise<void> {
     const server = await this.#store.localMcp.get(serverId);
     if (this.clients.closed) return;
     if (
@@ -490,20 +561,23 @@ export class LocalServerService {
       if (signal.aborted) return;
       await this.#store.localMcp.recordTools({ launchDigest, serverId, tools, startKey });
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted && !strict()) return;
 
+      const detail =
+        error instanceof ComputerMcpSessionError && error.code === "offline" && !strict()
+          ? `${server.runnerName ?? "Its computer"} is offline; the server starts when it is back.`
+          : safeMessage(error, safeMessageOptions);
       const unknown =
         handedOff &&
         (!(error instanceof ComputerMcpSessionError) || error.code === "outcome-unknown");
       await this.#store.localMcp.recordFailure({
-        detail: unknown
-          ? "The previous server start is unconfirmed."
-          : error instanceof ComputerMcpSessionError && error.code === "offline"
-            ? `${server.runnerName ?? "Its computer"} is offline; the server starts when it is back.`
-            : safeMessage(error, safeMessageOptions),
+        detail: unknown ? "The previous server start is unconfirmed." : detail,
         launchDigest,
         serverId,
         ...(handedOff ? { startKey, unknown } : {}),
+        ...(server.runtimeOwnerAttemptId && !unknown
+          ? { failedAttemptId: server.runtimeOwnerAttemptId }
+          : {}),
       });
       if (unknown)
         throw new OpensteerError({
@@ -511,6 +585,10 @@ export class LocalServerService {
           reason: "outcome_unknown",
           message: "The computer did not confirm the plugin server started.",
         });
+      if (strict()) {
+        const failure = error instanceof OpensteerError ? error : refused("conflict", detail);
+        throw handedOff ? confirmedCommandFailure(failure) : raisedBeforeEffect(failure);
+      }
     } finally {
       this.clients.letGo(key, listing);
     }

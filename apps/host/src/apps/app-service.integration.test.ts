@@ -52,11 +52,12 @@ import { describeStore, enrollTestRunner } from "@opensteer/database/test-suppor
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import { startPersonalQueuedRunFixture } from "@opensteer/database/test-support/personal-run";
 import { AppService } from "./app-service.js";
-import { AppTunnelHub, type AppRunners } from "./app-tunnel-hub.js";
+import { AppTunnelError, AppTunnelHub, type AppRunners } from "./app-tunnel-hub.js";
 import { PluginOwnerApi, type PluginOwnerApiOptions } from "../plugins/plugin-owner-api.js";
 import { agentCommandDoor, agentCommandRegistry } from "../commands/agent-door.js";
 import type { AdministrationService } from "../administration/administration-service.js";
 import { dispatchCommand } from "../commands/dispatch.js";
+import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import { readVerifiedPluginSnapshot } from "@opensteer/agent-plugins";
 import { AppServerManager, launchPluginPackage, openAppTunnel } from "@opensteer/runner";
 import { Server as McpServer } from "@modelcontextprotocol/sdk/server/index.js";
@@ -654,6 +655,19 @@ describeStore("published app HTML", (it) => {
         },
       ]);
       expect(files.download).toHaveBeenCalledOnce();
+      await expect(
+        service.rollback(fixture.userId, published.appId, published.version),
+      ).resolves.toMatchObject({
+        version: published.version,
+        state: "stopped",
+        computerId: fixture.runnerId,
+      });
+      await service.start(actor, published.appId);
+      expect(home.starts.at(-1)).toMatchObject({
+        appId: published.appId,
+        version: published.version,
+        snapshotDigest: spec!.snapshotDigest,
+      });
       await service.stop(actor, deviceSource.appId);
     } finally {
       await remote.disconnect();
@@ -1541,6 +1555,117 @@ describeStore("app lifecycle admission", (it) => {
     });
     return { ...built, tunnels, controller, connection };
   }
+
+  it("settles rejected, confirmed failed, and lost HTTP publications from Runner evidence", async ({
+    storeFixture: { database, startRunFixture },
+  }) => {
+    const f = await startRunFixture("server-start-evidence");
+    const connections = new AgentConnectionStore(database);
+    const created = await connections.create({
+      userId: f.userId,
+      label: "Publisher",
+      clientName: "Publisher",
+      accessMode: "full-access",
+      resource: "http://localhost/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+      grant: { scope: "everything" },
+    });
+    await connections.connect(created.id, { accessHash: crypto.randomUUID() });
+    const caller = {
+      kind: "connection" as const,
+      key: `connection:${created.id}`,
+      connectionId: created.id,
+      userId: f.userId,
+      grant: { scope: "everything" } as const,
+      grantRevision: 1,
+      accessMode: "full-access" as const,
+    };
+    const b = await setup(database, f.agentHome);
+    const registry = new PluginRegistryStore(database);
+    const deviceId = await new IntegrationPlatformStore(database).requireSelfDeviceId(f.runnerId);
+    const plugins = new PluginOwnerApi({
+      published: { registry, apps: b.service, deviceRunner: async () => f.runnerId },
+      changed: () => {},
+    } as unknown as PluginOwnerApiOptions);
+    const door = agentCommandDoor({
+      database,
+      registry: agentCommandRegistry(
+        {} as AdministrationService,
+        undefined,
+        b.service,
+        undefined,
+        plugins,
+      ),
+      secretDigestKey: Buffer.alloc(32),
+    });
+    const command = (idempotencyKey: string, source = ".") => ({
+      type: "plugins.publish" as const,
+      idempotencyKey,
+      name: idempotencyKey,
+      parts: {
+        server: {
+          kind: "start" as const,
+          source,
+          start: "serve",
+          targetDeviceId: deviceId,
+          page: true,
+        },
+      },
+    });
+    const attempts = () =>
+      database
+        .selectFrom("pluginServerAttempts")
+        .selectAll()
+        .where("connectionId", "=", created.id)
+        .execute();
+    await expect(dispatchCommand(caller, command("offline"), door)).rejects.toMatchObject({
+      code: "runner_offline",
+    });
+    expect(await attempts()).toEqual([]);
+    await b.service.onRunnerConnected(f.runnerId);
+    await expect(
+      dispatchCommand(caller, command("bad-source", "../outside"), door),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    expect(await attempts()).toEqual([]);
+    b.tunnels.start.mockRejectedValueOnce(
+      new AppTunnelError("Health check failed", "server output"),
+    );
+    await expect(dispatchCommand(caller, command("failed"), door)).rejects.toMatchObject({
+      message: expect.stringContaining("server output"),
+    });
+    expect(await attempts()).toMatchObject([
+      { terminalEvidenceAt: expect.any(Date), contactLostAt: null },
+    ]);
+    b.tunnels.start.mockRejectedValueOnce(new Error("Contact lost"));
+    b.tunnels.stop.mockRejectedValueOnce(new Error("Contact lost"));
+    await expect(dispatchCommand(caller, command("unknown"), door)).rejects.toBeInstanceOf(
+      OperationOutcomeUnknown,
+    );
+    const lost = (await attempts()).find(({ terminalEvidenceAt }) => !terminalEvidenceAt);
+    const reservation = await database
+      .selectFrom("appServers")
+      .select("launchPending")
+      .where("appId", "=", lost!.resourceId as AppId)
+      .executeTakeFirstOrThrow();
+    expect(reservation.launchPending).toBe(true);
+    expect(lost?.terminalEvidenceAt).toBeNull();
+    expect(
+      (
+        await database
+          .selectFrom("commandAttempts")
+          .select(["idempotencyKey", "state"])
+          .where("callerKey", "=", caller.key)
+          .execute()
+      ).map(({ idempotencyKey, state }) => [idempotencyKey, state]),
+    ).toEqual(
+      expect.arrayContaining([
+        ["offline", "failed"],
+        ["bad-source", "failed"],
+        ["failed", "failed"],
+        ["unknown", "unknown"],
+      ]),
+    );
+  });
 
   for (const lost of [false, true]) {
     it(`records the connected server before the frame and ${lost ? "fences a lost stream" : "waits for Disconnect stop evidence"}`, async ({

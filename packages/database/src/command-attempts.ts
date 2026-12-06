@@ -22,7 +22,11 @@ export interface CommandAttemptInput {
 /** The attempt begun, or the earlier one of the same caller and key that answers instead (K1). */
 export type CommandAttemptBegin =
   | { readonly kind: "begun"; readonly id: string }
-  | { readonly kind: "prior"; readonly state: "running" | "unknown" | "done" };
+  | {
+      readonly kind: "prior";
+      readonly state: "running" | "unknown" | "done";
+      readonly outcome?: CommandRequestOutcome;
+    };
 
 /**
  * Records the attempt, in one transaction with the last admission (`readmit`, G3): nothing
@@ -62,7 +66,7 @@ export async function beginCommandAttempt(
     if (inserted) return { kind: "begun", id };
     const prior = await transaction
       .selectFrom("commandAttempts")
-      .select(["state", "type"])
+      .select(["state", "type", "outcome"])
       .where("requestedBy", "=", input.requestedBy)
       .where("callerKey", "=", input.callerKey)
       .where("idempotencyKey", "=", input.idempotencyKey)
@@ -70,7 +74,11 @@ export async function beginCommandAttempt(
       .executeTakeFirstOrThrow();
     // The key was used for another command: this one did nothing.
     if (prior.type !== input.type) throw idempotencyConflict(input.idempotencyKey);
-    return { kind: "prior", state: prior.state as "running" | "unknown" | "done" };
+    return {
+      kind: "prior",
+      state: prior.state as "running" | "unknown" | "done",
+      ...(prior.outcome ? { outcome: prior.outcome } : {}),
+    };
   });
 }
 

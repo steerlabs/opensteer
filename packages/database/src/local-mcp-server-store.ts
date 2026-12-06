@@ -282,7 +282,7 @@ export class LocalMcpServerStore {
         .selectFrom("pluginRegistryIds as mapping")
         .innerJoin("pluginServers as placement", "placement.pluginId", "mapping.pluginId")
         .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "placement.pluginId")
-        .select(["placement.version", "plugin.latestVersion"])
+        .select("placement.version")
         .where("mapping.kind", "=", "local-server")
         .where("mapping.legacyId", "=", serverId)
         .where("plugin.ownerId", "=", owner)
@@ -300,34 +300,12 @@ export class LocalMcpServerStore {
         throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
       const retained = await this.retainedVersion(owner, serverId, activate ?? version, tx);
       if (activate !== undefined && retained.runnerId !== runnerId) throw changedServer();
-      const moving = activate === undefined && retained.runnerId !== runnerId;
-      const runtimeVersion = moving ? placement.latestVersion + 1 : retained.version;
-      if (moving) {
-        const { pluginId, packageDigest, packageFormat, packageManifest, server } = retained;
-        await tx
-          .updateTable("pluginRegistryPlugins")
-          .set({ latestVersion: runtimeVersion })
-          .where("id", "=", pluginId)
-          .execute();
-        await tx
-          .insertInto("pluginRegistryVersions")
-          .values({
-            pluginId,
-            version: runtimeVersion,
-            server: jsonValue({ ...server, computerId: runnerId }),
-            packageDigest,
-            packageFormat,
-            packageManifest: packageManifest ? jsonValue(packageManifest) : null,
-            createdAt: new Date(),
-          })
-          .execute();
-      }
       const running = !readmit && activate === undefined;
       await tx
         .updateTable("integrationServers")
         .set((eb) => ({
           transport: jsonValue({ type: "runner", runnerId, launch: retained.launch }),
-          runtimeVersion,
+          runtimeVersion: retained.version,
           status: "needs-attention",
           statusDetail: running ? "Waiting to start on the computer that runs it." : "Stopped.",
           runtimeRequested: running,
@@ -716,11 +694,13 @@ export class LocalMcpServerStore {
     readonly serverId: IntegrationServerId;
     readonly startKey?: string;
     readonly unknown?: boolean;
+    readonly failedAttemptId?: string;
   }): Promise<void> {
     await commitPersonalMutation(this.#database, async (transaction) => {
       const server = await lockedRunning(transaction, input.serverId, input.launchDigest);
       if (!server || (input.startKey !== undefined && server.runtimeStartKey !== input.startKey))
         return;
+      if (input.failedAttemptId && server.runtimeOwnerAttemptId !== input.failedAttemptId) return;
       await transaction
         .updateTable("integrationServers")
         .set({
@@ -728,10 +708,14 @@ export class LocalMcpServerStore {
           statusDetail: input.detail.slice(0, 1_000),
           updatedAt: input.now ?? new Date(),
           runtimeStartKey: null,
-          ...(input.unknown ? { runtimeRequested: false } : {}),
+          ...(input.unknown || input.failedAttemptId ? { runtimeRequested: false } : {}),
         })
         .where("id", "=", input.serverId)
         .execute();
+      if (input.failedAttemptId) {
+        const attempt = await pluginServerAttempt(transaction, input.failedAttemptId);
+        if (attempt) await confirmPluginServerStop(transaction, attempt, true);
+      }
     });
   }
 }
@@ -941,10 +925,17 @@ async function lockedRunning(
   transaction: Transaction<DatabaseSchema>,
   serverId: IntegrationServerId,
   launchDigest: string,
-): Promise<{ readonly toolGeneration: number; readonly runtimeStartKey: string | null } | null> {
+) {
   const server = await transaction
     .selectFrom("integrationServers")
-    .select(["status", "toolGeneration", "transport", "runtimeRequested", "runtimeStartKey"])
+    .select([
+      "status",
+      "toolGeneration",
+      "transport",
+      "runtimeRequested",
+      "runtimeStartKey",
+      "runtimeOwnerAttemptId",
+    ])
     .where("id", "=", serverId)
     .forNoKeyUpdate()
     .executeTakeFirst();

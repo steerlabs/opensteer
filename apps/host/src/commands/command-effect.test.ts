@@ -284,4 +284,22 @@ describe("the one way a command acts (G4)", () => {
     ).toEqual({ status: "done", output: "replayed" });
     expect(settle).not.toHaveBeenCalled();
   });
+
+  it("replays the recorded placement version without consulting the current placement", async () => {
+    const act = vi.fn();
+    const result = { type: "plugins.server.place", version: 2 };
+    const receipt = { status: "done", result } as const;
+    expect(
+      await runCommandEffect({
+        row: commandTable["plugins.server.place"] as CommandRow,
+        attempt: { ...attempt, type: result.type },
+        attempts: {
+          begin: async () => ({ kind: "prior", state: "done", outcome: receipt }),
+          settle: vi.fn(),
+        },
+        act,
+      }),
+    ).toEqual({ status: "done", output: result, receipt });
+    expect(act).not.toHaveBeenCalled();
+  });
 });

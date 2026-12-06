@@ -1246,7 +1246,10 @@ export async function admitServerPlacement(
   database: Kysely<DatabaseSchema>,
   execution: Pick<ExecutionAuthority, "actor" | "ownerUserId" | "agentConnection" | "mode">,
   runnerId: RunnerId,
-  { readsFiles = false }: { readonly readsFiles?: boolean } = {},
+  {
+    readsFiles = false,
+    deviceId,
+  }: { readonly readsFiles?: boolean; readonly deviceId?: DeviceId } = {},
 ): Promise<CommandRuleAnswer> {
   const target = await database
     .selectFrom("deviceDrivers")
@@ -1259,6 +1262,7 @@ export async function admitServerPlacement(
     .where("devices.removedAt", "is", null)
     .where("runners.revokedAt", "is", null)
     .where("devices.kind", "not in", ["phone", "agent-phone"])
+    .$if(deviceId !== undefined, (query) => query.where("devices.id", "=", deviceId!))
     .where((eb) =>
       eb.or([
         eb("devices.ownerKind", "=", "deployment"),
@@ -1276,6 +1280,20 @@ export async function admitServerPlacement(
   )
     return { answer: "not_found" };
   return execution.mode === "full-access" ? { answer: "now" } : { answer: "ask", reason: "mode" };
+}
+
+export async function admitPluginHomeSource(
+  database: Kysely<DatabaseSchema>,
+  execution: Pick<ExecutionAuthority, "actor" | "ownerUserId" | "agentConnection" | "mode">,
+): Promise<CommandRuleAnswer> {
+  const home = await database
+    .selectFrom("personalSettings")
+    .select("agentHomeComputerId")
+    .where("ownerId", "=", execution.ownerUserId)
+    .executeTakeFirst();
+  return home
+    ? admitServerPlacement(database, execution, home.agentHomeComputerId, { readsFiles: true })
+    : { answer: "not_found" };
 }
 
 async function findPlacementRunner(database: Kysely<DatabaseSchema>, deviceId: DeviceId) {
@@ -2163,6 +2181,11 @@ export function commandHolds(type: CommandType, holder: CommandHolder): boolean 
     type === "plugins.server.place"
   )
     return grant.resources.some((entry) => entry.kind === "device");
+  if (
+    (type === "plugins.server.stop" || type === "app.stop") &&
+    grant.resources.some((entry) => entry.kind === "device")
+  )
+    return true;
   // A new thing has nothing to be outside of: admission reaches it, and a selected grant asks.
   if (row.scope === "new") return true;
   // Otherwise what it governs must be a kind this grant reaches some thing of.
@@ -2324,7 +2347,6 @@ async function commandReach(
       Boolean(command.parts.pages || command.parts.sandbox) ||
       (part?.kind === "start" && !part.sourceOnTarget) ||
       (part?.kind === "launch" && part.source !== undefined);
-    if (selected && (!part || readsHomeFiles)) return outOfReach;
     if (part) {
       const runnerId = await findPlacementRunner(database, part.targetDeviceId);
       if (
@@ -2337,47 +2359,56 @@ async function commandReach(
       )
         return outOfReach;
     }
-    if (connection && readsHomeFiles) {
-      const home = await database
-        .selectFrom("personalSettings")
-        .select("agentHomeComputerId")
-        .where("ownerId", "=", owner)
-        .executeTakeFirst();
-      if (
-        !home ||
-        (
-          await admitServerPlacement(database, execution, home.agentHomeComputerId, {
-            readsFiles: true,
-          })
-        ).answer === "not_found"
-      )
-        return outOfReach;
-    }
-    const plugin = command.pluginId
+    if (readsHomeFiles && (await admitPluginHomeSource(database, execution)).answer === "not_found")
+      return outOfReach;
+    const plugins = command.pluginId
       ? await database
           .selectFrom("pluginRegistryPlugins")
-          .select("originConnectionId")
-          .where("id", "=", command.pluginId)
-          .where("ownerId", "=", owner)
-          .where("deleting", "=", false)
-          .executeTakeFirst()
+          .leftJoin("pluginServers as placement", "placement.pluginId", "pluginRegistryPlugins.id")
+          .select([
+            "pluginRegistryPlugins.id",
+            "pluginRegistryPlugins.originConnectionId",
+            "placement.computerId",
+          ])
+          .where("pluginRegistryPlugins.id", "=", command.pluginId)
+          .where("pluginRegistryPlugins.ownerId", "=", owner)
+          .where("pluginRegistryPlugins.deleting", "=", false)
+          .execute()
       : !part || part.kind === "start"
-        ? undefined
+        ? []
         : await database
             .selectFrom("plugins as package")
             .leftJoin("pluginRegistryIds as mapping", "mapping.packageId", "package.id")
-            .leftJoin("pluginRegistryPlugins as plugin", "plugin.id", "mapping.pluginId")
-            .select("plugin.originConnectionId")
+            .leftJoin("pluginRegistryPlugins as plugin", (join) =>
+              join
+                .onRef("plugin.id", "=", "mapping.pluginId")
+                .onRef("plugin.ownerId", "=", "package.installedBy")
+                .on("plugin.deleting", "=", false),
+            )
+            .leftJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
+            .select(["plugin.id", "plugin.originConnectionId", "placement.computerId"])
             .where("package.name", "=", command.name)
             .where("package.installedBy", "=", owner)
-            .orderBy("plugin.originConnectionId", (order) => order.asc().nullsFirst())
-            .executeTakeFirst();
-    if (command.pluginId && !plugin) return outOfReach;
+            .execute();
+    if (command.pluginId && plugins.length === 0) return outOfReach;
+    for (const plugin of plugins) {
+      if (
+        !plugin.id ||
+        (authorizeTarget(execution, {
+          kind: "plugin",
+          target: { kind: "installed", pluginId: plugin.id },
+        }) !== "read-write" &&
+          (!plugin.computerId ||
+            (await admitServerPlacement(database, execution, plugin.computerId)).answer ===
+              "not_found"))
+      )
+        return outOfReach;
+    }
     return {
       ...inReach,
-      ownLineage: plugin
-        ? plugin.originConnectionId === (connection?.agentConnectionId ?? null)
-        : true,
+      ownLineage: plugins.every(
+        (plugin) => plugin.originConnectionId === (connection?.agentConnectionId ?? null),
+      ),
     };
   }
   if (
@@ -2394,12 +2425,18 @@ async function commandReach(
     const placement = await database
       .selectFrom("pluginServers as placement")
       .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "placement.pluginId")
+      .innerJoin("pluginRegistryVersions as version", (join) =>
+        join
+          .onRef("version.pluginId", "=", "placement.pluginId")
+          .onRef("version.version", "=", "placement.version"),
+      )
       .leftJoin("pluginRegistryIds as mapping", "mapping.pluginId", "plugin.id")
       .select([
         "placement.computerId",
         "plugin.originConnectionId",
         "mapping.legacyId",
         "mapping.kind",
+        "version.server",
       ])
       .where("plugin.id", "=", pluginId)
       .where("plugin.ownerId", "=", owner)
@@ -2427,6 +2464,15 @@ async function commandReach(
       if (!target) return outOfReach;
       const admission = await admitServerPlacement(database, execution, target);
       if (admission.answer === "not_found") return outOfReach;
+      if (
+        command.type === "plugins.server.place" &&
+        target !== placement.computerId &&
+        placement.server?.kind === "http" &&
+        !placement.server.spec.sourceOnTarget &&
+        !placement.server.spec.snapshotDigest &&
+        (await admitPluginHomeSource(database, execution)).answer === "not_found"
+      )
+        return outOfReach;
     } else if (
       !(
         ownLineage &&

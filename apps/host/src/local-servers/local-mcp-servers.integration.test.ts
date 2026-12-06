@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { IntegrationServerIdSchema } from "@opensteer/integration-core/ids";
 import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
 
 import { LocalMcpServers, prepareIntegrationsModule, type LocalMcpFrame } from "@opensteer/runner";
@@ -18,6 +19,11 @@ import {
   startFakeDesktop,
 } from "../computer-apps/computer-apps.test-support.js";
 import { failureMessage, pluginCall } from "../runtime/computer-apps.test-support.js";
+import { AgentConnectionStore, PluginRegistryStore } from "@opensteer/database";
+import { agentCommandDoor, agentCommandRegistry } from "../commands/agent-door.js";
+import { dispatchCommand } from "../commands/dispatch.js";
+import { PluginOwnerApi, type PluginOwnerApiOptions } from "../plugins/plugin-owner-api.js";
+import type { AdministrationService } from "../administration/administration-service.js";
 import {
   connectCallerMachine,
   configurePersonalRemoteAccess,
@@ -50,6 +56,225 @@ integration("MCP servers on a computer", () => {
   afterEach(async () => {
     await closeCurrent?.();
     closeCurrent = undefined;
+  }, 60_000);
+
+  it("registers a connected MCP launch and its attempt atomically, with no registration when offline", async () => {
+    const host = await startPrivateMachineHost(databaseUrl, { remoteAccess: true });
+    const closers: Array<() => Promise<void>> = [() => host.close()];
+    closeCurrent = async () => {
+      for (const close of closers) await close().catch(() => undefined);
+    };
+    const dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-mcp-publication-"));
+    const working = await pluginFixture(dataDirectory);
+    const prepared = await prepareIntegrationsModule({ dataDirectory, platform: "darwin" });
+    if (!prepared?.localMcp) throw new Error("The test Runner needs its local MCP module");
+    const runner = await connectComputerAppMachine(host, prepared.providers, {
+      desktop: { localMcp: prepared.localMcp },
+    });
+    closers.unshift(() => runner.close());
+    const { database: db } = host.store;
+    const deviceId = await host.store.requireSelfDeviceId(runner.runnerId);
+    const connections = new AgentConnectionStore(db);
+    const grant = {
+      scope: "selected" as const,
+      tasks: false,
+      resources: [{ kind: "device" as const, deviceId }],
+    };
+    const agent = await connections.create({
+      userId: host.ownerId,
+      label: "MCP publisher",
+      clientName: "MCP publisher",
+      accessMode: "full-access",
+      resource: "http://localhost/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+      grant,
+    });
+    await connections.connect(agent.id, { accessHash: randomUUID() });
+    const caller = {
+      kind: "connection" as const,
+      accessMode: "full-access" as const,
+      connectionId: agent.id,
+      key: `connection:${agent.id}`,
+      grantRevision: 1,
+      grant,
+      userId: host.ownerId,
+    };
+    const packages = host.runtime.localServers;
+    const plugins = new PluginOwnerApi({
+      published: {
+        registry: new PluginRegistryStore(db),
+        packages,
+        servers: packages.options.localServers,
+        deviceRunner: (id: typeof deviceId) => host.store.getDeviceSelfRunnerId(id),
+      },
+      changed: () => {},
+    } as unknown as PluginOwnerApiOptions);
+    const door = agentCommandDoor({
+      database: db,
+      secretDigestKey: Buffer.alloc(32),
+      registry: agentCommandRegistry(
+        {} as AdministrationService,
+        undefined,
+        undefined,
+        undefined,
+        plugins,
+      ),
+    });
+    const publish = (name: string) => ({
+      type: "plugins.publish" as const,
+      idempotencyKey: name,
+      name,
+      parts: {
+        server: {
+          kind: "launch" as const,
+          targetDeviceId: deviceId,
+          launch: { command: "opensteer-missing-executable-for-test" },
+        },
+      },
+    });
+    await waitForCondition(async () =>
+      Boolean(host.runtime.computerApps.mcpServerFence(runner.runnerId)),
+    );
+    await expect(
+      dispatchCommand(caller, publish("failed-launch-fixture"), door),
+    ).rejects.toMatchObject({
+      code: "conflict",
+    });
+    const attempt = await db
+      .selectFrom("pluginServerAttempts")
+      .selectAll()
+      .where("connectionId", "=", agent.id)
+      .executeTakeFirstOrThrow();
+    expect(attempt).toMatchObject({
+      backend: "mcp",
+      runnerId: runner.runnerId,
+      terminalEvidenceAt: expect.any(Date),
+      contactLostAt: null,
+    });
+    expect(
+      await db
+        .selectFrom("integrationServers")
+        .select(["runtimeOwnerAttemptId", "runtimeRequested"])
+        .where("id", "=", IntegrationServerIdSchema.parse(attempt.resourceId))
+        .executeTakeFirst(),
+    ).toEqual({
+      runtimeOwnerAttemptId: attempt.id,
+      runtimeRequested: false,
+    });
+    const invalid = publish("invalid-launch-fixture");
+    invalid.parts.server.launch.command = "/wrong/path/to/node";
+    await expect(dispatchCommand(caller, invalid, door)).rejects.toMatchObject({
+      code: "bad_request",
+      message: expect.stringContaining("bare executable"),
+    });
+    const startWorking = (key: string) =>
+      dispatchCommand(
+        caller,
+        {
+          type: "plugins.publish",
+          name: "working-launch-fixture",
+          idempotencyKey: key,
+          parts: {
+            server: {
+              kind: "launch",
+              targetDeviceId: deviceId,
+              launch: {
+                command: "node",
+                args: [join(working.plugin, "server.cjs")],
+                env: { ...working.registration.launch.env, FIXTURE_REVISION: key },
+              },
+            },
+          },
+        },
+        door,
+      );
+    const started = await startWorking("start-working");
+    expect(started).toMatchObject({ status: "done", output: { type: "plugins.publish" } });
+    const pluginId = (started as { output: { pluginId: string } }).output.pluginId;
+    const state = (terminal: boolean) =>
+      db
+        .selectFrom("pluginServerAttempts")
+        .selectAll()
+        .where("connectionId", "=", agent.id)
+        .where("terminalEvidenceAt", terminal ? "is not" : "is", null);
+    const firstStart = await state(false).executeTakeFirstOrThrow();
+    expect(await startWorking("replace-working")).toMatchObject({
+      status: "done",
+      output: { pluginId },
+    });
+    expect(await state(true).where("id", "=", firstStart.id).executeTakeFirst()).toMatchObject({
+      contactLostAt: null,
+    });
+    const replacement = await state(false).executeTakeFirstOrThrow();
+    await expect(
+      dispatchCommand(
+        caller,
+        {
+          type: "plugins.server.stop",
+          idempotencyKey: "stop-working",
+          pluginId,
+        },
+        door,
+      ),
+    ).resolves.toMatchObject({ status: "done" });
+    expect(await state(true).where("id", "=", replacement.id).executeTakeFirst()).toMatchObject({
+      contactLostAt: null,
+    });
+    expect(await state(false).execute()).toEqual([]);
+    await expect(
+      dispatchCommand(
+        caller,
+        {
+          type: "plugins.server.start",
+          idempotencyKey: "restart-working",
+          pluginId,
+        },
+        door,
+      ),
+    ).resolves.toMatchObject({ status: "done" });
+    const running = await state(false).executeTakeFirstOrThrow();
+    const backend = await new PluginRegistryStore(db).backend(host.ownerId, pluginId);
+    await packages.removePublishedServer(
+      { userId: host.ownerId },
+      {
+        serverId: IntegrationServerIdSchema.parse(running.resourceId),
+        packageId: backend!.packageId,
+      },
+      "remove-working",
+    );
+    expect(await state(true).where("id", "=", running.id).executeTakeFirst()).toMatchObject({
+      contactLostAt: null,
+    });
+    const allAttempts = await db
+      .selectFrom("pluginServerAttempts")
+      .select("id")
+      .where("connectionId", "=", agent.id)
+      .orderBy("id")
+      .execute();
+    await runner.close();
+    closers.shift();
+    await waitForCondition(async () => !host.runtime.computerApps.mcpServerFence(runner.runnerId));
+    await expect(
+      dispatchCommand(caller, publish("offline-launch-fixture"), door),
+    ).rejects.toMatchObject({
+      code: "runner_offline",
+      message: expect.stringContaining("not queued"),
+    });
+    expect(
+      await db
+        .selectFrom("plugins")
+        .select("id")
+        .where("name", "=", "offline-launch-fixture")
+        .execute(),
+    ).toEqual([]);
+    expect(
+      await db
+        .selectFrom("pluginServerAttempts")
+        .select("id")
+        .where("connectionId", "=", agent.id)
+        .orderBy("id")
+        .execute(),
+    ).toEqual(allAttempts);
   }, 60_000);
 
   it("runs a plugin's server on the Mac where it was placed, and nowhere else", async () => {

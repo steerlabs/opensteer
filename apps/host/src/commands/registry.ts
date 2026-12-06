@@ -124,12 +124,12 @@ export function pluginServerCommandHandler(
     return;
   return {
     accepts: "any",
-    run(_actor, command, { authority, context, replaying }) {
+    run(_actor, command, { authority, context }) {
       if (!plugins)
         throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
       const lifecycle = command as Command<typeof type>;
       return authority
-        ? plugins.serverCommand(lifecycle, authority, replaying)
+        ? plugins.serverCommand(lifecycle, authority)
         : plugins.command(lifecycle, context!);
     },
   };

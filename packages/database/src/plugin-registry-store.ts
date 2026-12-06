@@ -1,7 +1,19 @@
-import { AgentGrantSchema, AppIdSchema, type AgentGrant, type UserId } from "@opensteer/core";
+import {
+  AgentGrantSchema,
+  AppIdSchema,
+  refused,
+  type AgentGrant,
+  type UserId,
+} from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
-import { assertCommandAdmitted, type AuthoritySubject } from "./resource-access.js";
+import {
+  admitExecution,
+  admitPluginHomeSource,
+  assertCommandAdmitted,
+  commandNotFoundMessage,
+  type AuthoritySubject,
+} from "./resource-access.js";
 import type { Command } from "@opensteer/protocol/command-table";
 
 export class PluginRegistryStore {
@@ -71,8 +83,13 @@ export class PluginRegistryStore {
       .executeTakeFirst();
   }
 
-  admitPublication(ownerUserId: UserId, subject: AuthoritySubject, command: Command) {
-    return assertCommandAdmitted(this.database, { ownerUserId, subject, command });
+  async admitPublication(ownerUserId: UserId, subject: AuthoritySubject, command: Command) {
+    await assertCommandAdmitted(this.database, { ownerUserId, subject, command });
+    if (subject.kind === "person") {
+      const execution = await admitExecution(this.database, { ownerUserId, subject });
+      if ((await admitPluginHomeSource(this.database, execution)).answer !== "now")
+        throw refused("not_found", commandNotFoundMessage);
+    }
   }
 
   get(owner: UserId, id: string) {

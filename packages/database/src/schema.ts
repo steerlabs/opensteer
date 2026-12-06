@@ -2735,6 +2735,7 @@ export interface AppTable {
   computerId: RunnerId;
   threadId: ThreadId | null;
   runId: RunId | null;
+  originConnectionId: Generated<string | null>;
   name: string;
   creationKey: string | null;
   latestVersion: Generated<number>;
