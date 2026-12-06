@@ -2255,12 +2255,13 @@ function principalHoldsCommand(
   execution: ExecutionAuthority | undefined,
   type: CommandType,
 ): boolean {
+  const principal = execution?.agentConnection?.principalKind;
+  if (type === "plugins.connection.set") return principal === undefined || principal === "mcp";
   return (
-    execution?.agentConnection?.principalKind !== "plugin" ||
+    principal !== "plugin" ||
     (type !== "connection.authorize" &&
       type !== "connection.intent.create" &&
-      type !== "connection.token.create" &&
-      type !== "plugins.connection.set")
+      type !== "connection.token.create")
   );
 }
 
