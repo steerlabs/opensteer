@@ -114,6 +114,12 @@ export class DesktopUpdateExecutor {
         }
         if (!targetVersion) throw new Error("No desktop update target");
         await action.download(targetVersion);
+        const ready = this.#updater.state();
+        if (
+          ready.status &&
+          (ready.status !== "downloaded" || ready.availableVersion !== targetVersion)
+        )
+          throw new Error("The desktop update offer changed.");
         if (phase === "staged") await progress("installing");
         await action.restart(this.#install);
       });

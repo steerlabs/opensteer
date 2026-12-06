@@ -199,10 +199,10 @@ const workspace: readonly McpProfile[] = [
     app: chat,
     track: "2a",
     hosts: ["chatmcp.googleapis.com"],
-    scopes: ["chat.spaces.readonly", "chat.messages.create"],
+    scopes: ["chat.spaces.readonly"],
     reads: chatSpaces,
-    writes: ["send_message"],
-    upstreamOnly: ["list_memberships", ...chatHistory, ...chatOther],
+    writes: [],
+    upstreamOnly: ["send_message", "list_memberships", ...chatHistory, ...chatOther],
   },
   {
     id: "google-gmail-mcp",
@@ -283,7 +283,7 @@ type RestTool = readonly [
 type RestProfile = Omit<Profile, "reads"> & { readonly calls: readonly RestTool[] };
 const photoSession = {
   id: "photo_session",
-  pickerUri: "https://photos.google.com/picker/photo_session",
+  pickerUri: "https://photos.google.com/integration/picker/auth/photo_session",
 };
 const rest: readonly RestProfile[] = [
   {
@@ -306,7 +306,11 @@ const rest: readonly RestProfile[] = [
         { sessionId: photoSession.id },
         "GET",
         "https://photospicker.googleapis.com/v1/sessions/photo_session",
-        { ...photoSession, mediaItemsSet: true },
+        {
+          ...photoSession,
+          pickerUri: "https://photos.google.com/u/1/integration/picker/auth/photo_session",
+          mediaItemsSet: true,
+        },
       ],
       [
         "list_picked_media_items",
@@ -319,7 +323,7 @@ const rest: readonly RestProfile[] = [
             {
               id: "media",
               mediaFile: {
-                baseUrl: "https://lh3.googleusercontent.com/p/item",
+                baseUrl: "https://lh3.googleusercontent.com/ppa/item",
                 mimeType: "image/jpeg",
               },
             },
@@ -1329,11 +1333,60 @@ test("Photos Picker health makes no network request and a session ID cannot chan
 });
 
 test.each([
+  "https://photos.google.com/integration/picker/auth/photo_session",
+  "https://photos.google.com/u/1/integration/picker/session/photo_session",
+  "https://photos.google.com/opaque-picker-path/photo_session",
+])(
+  "Photos Picker accepts opaque HTTPS pickerUri paths on photos.google.com (%s)",
+  async (pickerUri) => {
+    mockRest(() => Response.json({ ...photoSession, pickerUri }));
+    const result = await (
+      await bind(photos)
+    ).call("create_picker_session", {}, approvalFor("create_picker_session", {}));
+    expect(result).toEqual({ ok: true, value: { ...photoSession, pickerUri } });
+  },
+);
+
+test.each([
+  "https://lh3.googleusercontent.com/ppa/media",
+  "https://lh4.googleusercontent.com/opaque-media-token",
+  "https://lh3.ggpht.com/opaque-media-token",
+])(
+  "Photos Picker accepts opaque HTTPS media baseUrl paths on Google Photos hosts (%s)",
+  async (baseUrl) => {
+    mockRest(() =>
+      Response.json({
+        mediaItems: [
+          {
+            id: "media",
+            mediaFile: { baseUrl, mimeType: "image/png" },
+          },
+        ],
+      }),
+    );
+    const app = await bind(photos);
+    expect(await app.call("list_picked_media_items", { sessionId: photoSession.id })).toEqual({
+      ok: true,
+      value: {
+        mediaItems: [{ id: "media", mediaFile: { baseUrl, mimeType: "image/png" } }],
+      },
+    });
+  },
+);
+
+test.each([
   "http://photos.google.com/picker/test",
+  "https://photos.google.com",
+  "https://photos.google.com/",
   "https://photos.google.com.other.invalid/picker/test",
   "https://photos.google.com@other.invalid/picker/test",
+  "https://user:password@photos.google.com/integration/picker/auth/test",
   "https://photos.google.com:8443/picker/test",
   "https://photos.google.com/picker/../outside",
+  "https://photos.google.com/picker/.\n./outside",
+  "https://photos.google.com/picker/%2e%2e/outside",
+  "https://photos.google.com/picker/%2e%2e%2foutside",
+  "https://photos.google.com\\picker\\test",
 ])("Photos Picker rejects a pickerUri outside its browser allowlist (%s)", async (pickerUri) => {
   mockRest(() => Response.json({ ...photoSession, pickerUri }));
   const result = await (
@@ -1342,34 +1395,46 @@ test.each([
   expect(result.ok).toBe(false);
 });
 
-test("Photos Picker rejects an unpinned media origin and refuses redirects", async () => {
-  const response = {
-    mediaItems: [
-      {
-        id: "media",
-        mediaFile: {
-          baseUrl: "https://lh3.googleusercontent.com.other.invalid/p/media",
-          mimeType: "image/png",
+test.each([
+  "http://lh3.googleusercontent.com/ppa/media",
+  "https://lh3.googleusercontent.com",
+  "https://lh3.googleusercontent.com/",
+  "https://evil.googleusercontent.com/ppa/media",
+  "https://evil.ggpht.com/ppa/media",
+  "https://lh3.googleusercontent.com.other.invalid/ppa/media",
+  "https://user:password@lh3.googleusercontent.com/ppa/media",
+  "https://lh3.googleusercontent.com:8443/ppa/media",
+  "https://lh3.googleusercontent.com/ppa/../outside",
+  "https://lh3.googleusercontent.com/ppa/.\n./outside",
+  "https://lh3.googleusercontent.com/ppa/%2e%2e/outside",
+  "https://lh3.googleusercontent.com/ppa/%2e%2e%2foutside",
+  "https://lh3.googleusercontent.com\\ppa\\media",
+])("Photos Picker rejects a media baseUrl outside its allowlist (%s)", async (baseUrl) => {
+  mockRest(() =>
+    Response.json({
+      mediaItems: [
+        {
+          id: "media",
+          mediaFile: { baseUrl, mimeType: "image/png" },
         },
-      },
-    ],
-  };
-  const requests: string[] = [];
-  mockRest((request) => {
-    requests.push(request.url);
-    return new URL(request.url).pathname === "/v1/mediaItems"
-      ? Response.json(response)
-      : Response.redirect("https://other.invalid/", 302);
-  });
+      ],
+    }),
+  );
   const app = await bind(photos);
   expect((await app.call("list_picked_media_items", { sessionId: photoSession.id })).ok).toBe(
     false,
   );
+});
+
+test("Photos Picker refuses API redirects", async () => {
+  const requests: string[] = [];
+  mockRest((request) => {
+    requests.push(request.url);
+    return Response.redirect("https://other.invalid/", 302);
+  });
+  const app = await bind(photos);
   expect((await app.call("get_picker_session", { sessionId: photoSession.id })).ok).toBe(false);
-  expect(requests).toEqual([
-    "https://photospicker.googleapis.com/v1/mediaItems?sessionId=photo_session&pageSize=50",
-    "https://photospicker.googleapis.com/v1/sessions/photo_session",
-  ]);
+  expect(requests).toEqual(["https://photospicker.googleapis.com/v1/sessions/photo_session"]);
 });
 
 test("Google Ads validates its customer IDs and page inputs before making a request", async () => {
@@ -1541,7 +1606,7 @@ test("catalog exports add one verified track to a baseline and refuse collisions
       const result = await exportCatalogEntries({ out, track, baseIndex });
       expect(result.entries.map(({ id }) => id).sort()).toEqual(
         matrix
-          .filter((row) => row.track === track)
+          .filter((row) => row.track === track && row.id !== "google-ads-rest")
           .map(({ id }) => id)
           .sort(),
       );

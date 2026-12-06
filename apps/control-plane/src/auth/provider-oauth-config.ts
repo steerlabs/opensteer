@@ -13,16 +13,26 @@ export type OAuthTokenResponseProfile = z.infer<typeof OAuthTokenResponseProfile
 export const OAuthIdTokenValidationSchema = z.enum(["issuer", "ignore"]);
 export type OAuthIdTokenValidation = z.infer<typeof OAuthIdTokenValidationSchema>;
 
-export const OAuthRevocationConfigSchema = z.strictObject({
-  clientAuth: OAuthClientAuthSchema,
+const revocationResponseFields = {
   errorPath: z.string().min(1).max(256).optional(),
   ignoredErrors: z.array(z.string().min(1).max(256)).max(8).optional(),
-  method: z.enum(["delete-json", "post-form"]),
   successPath: z.string().min(1).max(256).optional(),
-  tokenField: z.string().min(1).max(128),
-  tokenSource: z.enum(["access-token", "refresh-token-preferred"]),
   url: z.string().min(1).max(2_048),
-});
+};
+
+export const OAuthRevocationConfigSchema = z.discriminatedUnion("method", [
+  z.strictObject({
+    ...revocationResponseFields,
+    clientAuth: OAuthClientAuthSchema,
+    method: z.enum(["delete-json", "post-form"]),
+    tokenField: z.string().min(1).max(128),
+    tokenSource: z.enum(["access-token", "refresh-token-preferred"]),
+  }),
+  z.strictObject({
+    method: z.literal("post-bearer"),
+    url: z.literal("https://api.dropboxapi.com/2/auth/token/revoke"),
+  }),
+]);
 
 /**
  * The broker registry owns provider request settings and response profiles.

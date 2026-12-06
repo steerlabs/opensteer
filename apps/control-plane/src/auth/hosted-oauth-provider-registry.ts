@@ -24,6 +24,7 @@ const preexistingGoogleMcpProviders = new Set([
   "google-drive-mcp",
   "google-gmail-mcp",
 ]);
+const scopedProductivityProviders = new Set(["dropbox-files", "zoom-meetings"]);
 
 const googleProviderPolicies = new Map<
   string,
@@ -173,7 +174,10 @@ const googleProviderPolicies = new Map<
 ]);
 
 export function requiresExplicitOAuthProviderSelection(provider: string): boolean {
-  return googleProviderPolicies.has(provider) && !preexistingGoogleMcpProviders.has(provider);
+  return (
+    scopedProductivityProviders.has(provider) ||
+    (googleProviderPolicies.has(provider) && !preexistingGoogleMcpProviders.has(provider))
+  );
 }
 
 const googleAuthorizationUrl = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -377,7 +381,9 @@ export function registryOAuthConfig(
 ): OAuthMethodConfig {
   if (
     scopes.some((scope) => !application.allowedScopes.includes(scope)) ||
-    (googleProviderPolicies.has(application.provider) && scopes.length === 0)
+    ((googleProviderPolicies.has(application.provider) ||
+      scopedProductivityProviders.has(application.provider)) &&
+      scopes.length === 0)
   ) {
     throw new TypeError("Requested OAuth scopes exceed the provider registry");
   }
