@@ -206,4 +206,70 @@ describe("programmable page plugins client & mock", () => {
       client.dispose();
     }
   });
+
+  it("filters mock plugins by hasPage and query without RPC stubbing, including after renames", async () => {
+    const client = new MockHostClient({ latencyMs: 0 });
+    try {
+      const pageMatches = unwrapRpcResult(
+        await client.rpc["plugins.installed.list"]({ hasPage: true, query: "  SYNC " }),
+      );
+      expect(pageMatches.plugins?.map((plugin) => plugin.name)).toEqual(["Inventory sync"]);
+
+      const nonPageMatches = unwrapRpcResult(
+        await client.rpc["plugins.installed.list"]({ hasPage: false, query: "notes" }),
+      );
+      expect(nonPageMatches.plugins?.map((plugin) => plugin.id)).toEqual(["plg_notes_search"]);
+
+      // A page-bearing plugin does not show under hasPage: false, and an unmatched query returns [].
+      expect(
+        unwrapRpcResult(
+          await client.rpc["plugins.installed.list"]({ hasPage: false, query: "sync" }),
+        ).plugins,
+      ).toEqual([]);
+      expect(
+        unwrapRpcResult(
+          await client.rpc["plugins.installed.list"]({ hasPage: true, query: "no-such-plugin" }),
+        ).plugins,
+      ).toEqual([]);
+
+      // PluginsList uses the mock Host's filtered RPC directly and refreshes after plugins.rename.
+      const syncList = new PluginsList({
+        client,
+        filter: { hasPage: true, query: "  SYNC " },
+        revision: () => client.getSnapshot().pluginsRevision,
+        subscribe: (listener) => client.subscribe(listener),
+      });
+      const stockList = new PluginsList({
+        client,
+        filter: { hasPage: true, query: "stock" },
+        revision: () => client.getSnapshot().pluginsRevision,
+        subscribe: (listener) => client.subscribe(listener),
+      });
+      const stopSync = syncList.subscribe(() => undefined);
+      const stopStock = stockList.subscribe(() => undefined);
+      try {
+        await syncList.reload();
+        await stockList.reload();
+        expect(syncList.state.plugins?.map((plugin) => plugin.name)).toEqual(["Inventory sync"]);
+        expect(stockList.state.plugins).toEqual([]);
+
+        const inventoryId = syncList.state.plugins![0]!.id;
+        await client.dispatch({
+          type: "plugins.rename",
+          pluginId: inventoryId,
+          name: "Stock tracker",
+          idempotencyKey: "rename-filter-test",
+        });
+        await syncList.reload();
+        await stockList.reload();
+        expect(syncList.state.plugins).toEqual([]);
+        expect(stockList.state.plugins?.map((plugin) => plugin.name)).toEqual(["Stock tracker"]);
+      } finally {
+        stopSync();
+        stopStock();
+      }
+    } finally {
+      client.dispose();
+    }
+  });
 });

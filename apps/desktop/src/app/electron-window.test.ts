@@ -61,7 +61,7 @@ it("shows a foreground window before its page loads and keeps a login launch hid
 });
 
 it("hands only HTTP(S) links from the focused published-app frame back to the page, never to the system", () => {
-  const appUrl = `opensteer-app://view/v1/apps/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/#chart`;
+  const appUrl = `opensteer-app://view/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/#chart`;
   const contents = {
     focusedFrame: { url: appUrl },
     setWindowOpenHandler: vi.fn(),
@@ -105,7 +105,7 @@ it("hands only HTTP(S) links from the focused published-app frame back to the pa
 });
 
 it("keeps only same-prefix app frame navigations inside the renderer", () => {
-  const prefix = `opensteer-app://view/v1/apps/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/`;
+  const prefix = `opensteer-app://view/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/`;
   const contents = {
     focusedFrame: { url: prefix },
     setWindowOpenHandler: vi.fn(),

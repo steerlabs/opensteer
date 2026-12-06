@@ -156,18 +156,12 @@ function isRunning(plugin: Pick<PluginSummaryView, "server">): boolean {
   return plugin.server !== null && plugin.server.state === "running";
 }
 
-/** The plugins a filter and a typed search keep, in the list's own order. */
-export function filterApps<T extends Pick<PluginSummaryView, "name" | "server">>(
+/** The plugins a filter keeps, in the list's own order. Search goes through `usePluginsList({ query })`. */
+export function filterApps<T extends Pick<PluginSummaryView, "server">>(
   plugins: readonly T[],
   filter: AppsFilter,
-  query: string,
 ): T[] {
-  const words = query.trim().toLocaleLowerCase();
-  return plugins.filter(
-    (plugin) =>
-      (filter === "all" || (filter === "running" && isRunning(plugin))) &&
-      (words === "" || plugin.name.toLocaleLowerCase().includes(words)),
-  );
+  return filter === "all" ? [...plugins] : plugins.filter(isRunning);
 }
 
 /** How many page plugins there are and how many servers answer now. */

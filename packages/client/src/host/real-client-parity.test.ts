@@ -244,6 +244,8 @@ it("keeps open plugin views untouched on metadata-only host.plugins-changed noti
   const pluginId = "app_00000000-0000-4000-8000-000000000001";
   const otherId = "app_00000000-0000-4000-8000-000000000002";
   const [socket] = host.sockets;
+  const seen: unknown[] = [];
+  const stop = client.subscribePluginsChanged((notice) => seen.push(notice));
   const before = client.getSnapshot();
 
   // Hosted deploy progress / share-link updates carry viewPluginIds: [].
@@ -259,8 +261,30 @@ it("keeps open plugin views untouched on metadata-only host.plugins-changed noti
   );
   const afterMetadata = client.getSnapshot();
   expect(afterMetadata.pluginsRevision).toBe(before.pluginsRevision + 1);
+  expect(afterMetadata.pluginsResyncRevision).toBe(before.pluginsResyncRevision);
   expect(afterMetadata.pluginRecordVersions?.[otherId]).toBeUndefined();
   expect(afterMetadata.pluginViewVersions?.[pluginId]).toBe(before.pluginViewVersions?.[pluginId]);
+  expect(seen.at(-1)).toMatchObject({
+    type: "host.plugins-changed",
+    pluginIds: [pluginId],
+    viewPluginIds: [],
+  });
+
+  // Omitting viewPluginIds also updates only the named plugin record, never its open view.
+  socket!.deliver({
+    type: "host.plugins-changed",
+    pluginIds: [pluginId],
+  } as never);
+  await vi.waitFor(() =>
+    expect(client.getSnapshot().pluginRecordVersions?.[pluginId]).toBe(
+      (afterMetadata.pluginRecordVersions?.[pluginId] ?? 0) + 1,
+    ),
+  );
+  const afterRecordOnly = client.getSnapshot();
+  expect(afterRecordOnly.pluginsResyncRevision).toBe(afterMetadata.pluginsResyncRevision);
+  expect(afterRecordOnly.pluginViewVersions?.[pluginId]).toBe(
+    before.pluginViewVersions?.[pluginId],
+  );
 
   // Content/runtime updates name the plugin in viewPluginIds and bump its view version.
   socket!.deliver({
@@ -275,8 +299,20 @@ it("keeps open plugin views untouched on metadata-only host.plugins-changed noti
   );
   const afterView = client.getSnapshot();
   expect(afterView.pluginRecordVersions?.[pluginId]).toBe(
-    (afterMetadata.pluginRecordVersions?.[pluginId] ?? 0) + 1,
+    (afterRecordOnly.pluginRecordVersions?.[pluginId] ?? 0) + 1,
   );
+  expect(afterView.pluginViewVersions?.[otherId]).toBeUndefined();
+
+  // Omitting pluginIds resyncs every mounted record without reloading open views.
+  socket!.deliver({ type: "host.plugins-changed" } as never);
+  await vi.waitFor(() =>
+    expect(client.getSnapshot().pluginsResyncRevision).toBe(
+      (afterView.pluginsResyncRevision ?? 0) + 1,
+    ),
+  );
+  const afterBroad = client.getSnapshot();
+  expect(afterBroad.pluginsRevision).toBe(afterView.pluginsRevision + 1);
+  expect(afterBroad.pluginViewVersions?.[pluginId]).toBe(afterView.pluginViewVersions?.[pluginId]);
 
   // Reconnect after a notice gap resyncs the plugin list and open reads.
   const beforeReconnect = client.getSnapshot();
@@ -288,6 +324,7 @@ it("keeps open plugin views untouched on metadata-only host.plugins-changed noti
   );
   const afterReconnect = client.getSnapshot();
   expect(afterReconnect.pluginsRevision).toBeGreaterThan(beforeReconnect.pluginsRevision);
+  stop();
 });
 
 it("a warm start from cache claims no resource it does not hold, reads each once beside the attach", async () => {
