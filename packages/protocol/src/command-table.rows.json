@@ -2207,15 +2207,15 @@
             "a": "now",
             "b": "ask",
             "c": "now",
-            "d": "not_found"
+            "d": "now"
           }
         }
       ],
-      "step": "B",
-      "note": "The owner command delegates to the registered backend.",
+      "step": "A",
+      "note": "A held placement can publish in the caller’s own lineage.",
       "effect": {
         "where": "outside",
-        "why": "plugin-owner-api.ts:1087 publishes source and can start managed code",
+        "why": "plugin-owner-api.ts:1114 publishes source and records a connected server before Runner handoff",
         "ongoing": true
       }
     },
@@ -2235,18 +2235,18 @@
           }
         }
       ],
-      "step": "B",
-      "note": "The owner command delegates to the registered backend.",
+      "step": "A",
+      "note": "Starts an exact registered generation on the held computer.",
       "effect": {
         "where": "outside",
-        "why": "plugin-owner-api.ts:1231 starts a Runner process or loopback transport",
+        "why": "plugin-owner-api.ts:1091 starts a Runner process or loopback transport",
         "ongoing": true
       }
     },
     {
       "type": "plugins.server.place",
       "family": "plugins",
-      "governs": "a local server ← `pluginId`, `version`, `targetDeviceId`",
+      "governs": "a server ← `pluginId`, `version`, `targetDeviceId`",
       "faces": [
         {
           "when": null,
@@ -2259,11 +2259,11 @@
           }
         }
       ],
-      "step": "B",
-      "note": "Moves a retained local server launch to a named computer.",
+      "step": "A",
+      "note": "Fences the old generation and records the retained source on the named computer.",
       "effect": {
         "where": "outside",
-        "why": "plugin-owner-api.ts:1264 stops the old transport and starts the retained launch on the target",
+        "why": "plugin-owner-api.ts:1195 stops the old transport and may start the retained launch on the target",
         "ongoing": true
       }
     },
@@ -2283,11 +2283,11 @@
           }
         }
       ],
-      "step": "B",
-      "note": "The owner command delegates to the registered backend.",
+      "step": "A",
+      "note": "Stops the generation and waits for Runner evidence when connected.",
       "effect": {
         "where": "outside",
-        "why": "plugin-owner-api.ts:1232 stops a Runner process or closes a loopback transport",
+        "why": "plugin-owner-api.ts:1091 stops a Runner process or closes a loopback transport",
         "ongoing": false
       }
     },
@@ -3682,7 +3682,7 @@
         }
       ],
       "step": "A",
-      "note": "`AppActor` (`app-service.ts:51-53`); X11: an app server runs on, in no connection's Disconnect set, so a connection asks unless that lineage is its own",
+      "note": "`AppActor` (`app-service.ts:51-53`); a connected start records the app generation in its Disconnect set",
       "effect": {
         "where": "outside",
         "why": "app-routes.ts:61: the app's process",

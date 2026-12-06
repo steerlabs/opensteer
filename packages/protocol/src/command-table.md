@@ -129,10 +129,10 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Step | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `plugins.publish` | a plugin ← its proposed parts | widen-self | now | ask | now | nf | B | The owner command delegates to the registered backend. |
-| `plugins.server.start` | a server ← `pluginId` and its placement | widen-self | now | ask | now | now | B | The owner command delegates to the registered backend. |
-| `plugins.server.place` | a local server ← `pluginId`, `version`, `targetDeviceId` | widen-self | now | ask | now | now | B | Moves a retained local server launch to a named computer. |
-| `plugins.server.stop` | a server ← `pluginId` | narrow | now | ask | now | now | B | The owner command delegates to the registered backend. |
+| `plugins.publish` | a plugin ← its proposed parts | widen-self | now | ask | now | now | A | A held placement can publish in the caller’s own lineage. |
+| `plugins.server.start` | a server ← `pluginId` and its placement | widen-self | now | ask | now | now | A | Starts an exact registered generation on the held computer. |
+| `plugins.server.place` | a server ← `pluginId`, `version`, `targetDeviceId` | widen-self | now | ask | now | now | A | Fences the old generation and records the retained source on the named computer. |
+| `plugins.server.stop` | a server ← `pluginId` | narrow | now | ask | now | now | A | Stops the generation and waits for Runner evidence when connected. |
 | `plugins.install` | a plugin ← `source` | widen-self | now | ask | now | ask | A | `pauth:390`; (d): a new plugin is outside the grant, ask for more; X11: its code runs wherever the plugin is used, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: a grant holding nothing has no tool server today; a new plugin is outside the grant and the door asks for more (the table's (d)) |
 | `plugins.version.activate` | a plugin version ← `pluginId`,`versionId` | widen-self | now | ask | now | now | A | (d): a new version is a changed target (architecture: "A granted thing that changed is not granted"); X11: what the plugin's schedules and workflows run from now on, so a connection asks unless that lineage is its own; G2: it names a plugin that exists, so a selected grant holding it reaches it as admission does (no longer a new thing) |
 | `plugins.remove` | a plugin ← `pluginId` | destroy | now | ask | now | ask | A | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
@@ -201,7 +201,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `tab.group.delete` | a tab group ← `groupId` | preference | now | now | now | now | B | `deleteGroup(ownerId, …)` (`tab-service.ts:913`) |
 | `tab.group.close` | a tab group ← `groupId` | narrow | now | now | now | now | B | `closeGroup(actor, …)` (`tab-service.ts:1208`): closes the tabs the group has, so it answers as `tab.close` of them (added with the Electron smokes branch's command) |
 | `app.rename` | a published app ← `appId` | preference | now | ask | now | nf | B | `rename(ownerId, …)` (`app-service.ts:401`) |
-| `app.start` | an app server ← `appId` | widen-self | now | ask | now | nf | A | `AppActor` (`app-service.ts:51-53`); X11: an app server runs on, in no connection's Disconnect set, so a connection asks unless that lineage is its own |
+| `app.start` | an app server ← `appId` | widen-self | now | ask | now | nf | A | `AppActor` (`app-service.ts:51-53`); a connected start records the app generation in its Disconnect set |
 | `app.stop` | same | narrow | now | ask | now | nf | A | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `app.delete` | an app ← `appId` | destroy | now | ask | now | nf | A | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `app.access.grant` | an app's access list ← `appId` | widen-self | now | ask | now | nf | A | `app-service.ts` `grantAccess`; anyone with the link may open the app, so it widens who sees the person's data; X11: the link works on after the command, in no connection's Disconnect set, so a connection asks unless that lineage is its own |

@@ -194,6 +194,10 @@ const withoutTool: Readonly<Record<string, string>> = {
     "the messaging bridge tools were removed at 5766f3613; a chat account is another connection (X13)",
   "ui.publish": "the command door publishes interface builds",
   "ui.activate": "the command door activates interface builds",
+  "plugins.publish": "the canonical publication command has no legacy tool of the same shape",
+  "plugins.server.start": "legacy app_start uses the app.start alias",
+  "plugins.server.place": "only the canonical command moves a server",
+  "plugins.server.stop": "legacy app_stop uses the app.stop alias",
   "viewer.quietTasks.update": "no tool sets quiet-task days; only the person's settings screen",
   "viewer.timeZone.update": "no tool sets the time zone; only the person's apps send it",
   "integration.grant.revoke":
