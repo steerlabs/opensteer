@@ -308,6 +308,11 @@ test("carries a person's work from a database the released Home last migrated th
       "0147_ui_builds_contract",
       "0148_plugin_registry",
       "0149_plugin_server_cutover",
+      "0150_managed_plugin_mcp",
+      "0151_plugin_page_selection",
+      "0152_plugin_server_lifecycle",
+      "0153_plugin_packaged_pages",
+      "0154_retire_plugin_placements",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

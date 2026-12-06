@@ -1307,6 +1307,20 @@ async function findPlacementRunner(database: Kysely<DatabaseSchema>, deviceId: D
   return row?.runnerId;
 }
 
+async function reachesPluginForWrite(
+  database: Kysely<DatabaseSchema>,
+  execution: ExecutionAuthority,
+  pluginId: string,
+  computerId: RunnerId | null,
+) {
+  return (
+    authorizeTarget(execution, { kind: "plugin", target: { kind: "installed", pluginId } }) ===
+      "read-write" ||
+    (computerId !== null &&
+      (await admitServerPlacement(database, execution, computerId)).answer !== "not_found")
+  );
+}
+
 /**
  * Of these environments, the ones on which work may start for the person's own execution (no
  * grant) or a connection's lineage holding this effective grant: `admitExecutionComputer` for
@@ -2364,7 +2378,11 @@ async function commandReach(
     const plugins = command.pluginId
       ? await database
           .selectFrom("pluginRegistryPlugins")
-          .leftJoin("pluginServers as placement", "placement.pluginId", "pluginRegistryPlugins.id")
+          .leftJoin("pluginServers as placement", (join) =>
+            join
+              .onRef("placement.pluginId", "=", "pluginRegistryPlugins.id")
+              .onRef("placement.version", "=", "pluginRegistryPlugins.activeVersion"),
+          )
           .select([
             "pluginRegistryPlugins.id",
             "pluginRegistryPlugins.originConnectionId",
@@ -2385,7 +2403,11 @@ async function commandReach(
                 .onRef("plugin.ownerId", "=", "package.installedBy")
                 .on("plugin.deleting", "=", false),
             )
-            .leftJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
+            .leftJoin("pluginServers as placement", (join) =>
+              join
+                .onRef("placement.pluginId", "=", "plugin.id")
+                .onRef("placement.version", "=", "plugin.activeVersion"),
+            )
             .select(["plugin.id", "plugin.originConnectionId", "placement.computerId"])
             .where("package.name", "=", command.name)
             .where("package.installedBy", "=", owner)
@@ -2394,13 +2416,7 @@ async function commandReach(
     for (const plugin of plugins) {
       if (
         !plugin.id ||
-        (authorizeTarget(execution, {
-          kind: "plugin",
-          target: { kind: "installed", pluginId: plugin.id },
-        }) !== "read-write" &&
-          (!plugin.computerId ||
-            (await admitServerPlacement(database, execution, plugin.computerId)).answer ===
-              "not_found"))
+        !(await reachesPluginForWrite(database, execution, plugin.id, plugin.computerId))
       )
         return outOfReach;
     }
@@ -2447,13 +2463,7 @@ async function commandReach(
     const ownLineage = placement.originConnectionId === (connection?.agentConnectionId ?? null);
     if (
       command.type === "plugins.server.place" &&
-      selected &&
-      (await admitServerPlacement(database, execution, placement.computerId)).answer ===
-        "not_found" &&
-      authorizeTarget(execution, {
-        kind: "plugin",
-        target: { kind: "installed", pluginId },
-      }) !== "read-write"
+      !(await reachesPluginForWrite(database, execution, pluginId, placement.computerId))
     )
       return outOfReach;
     if (command.type !== "plugins.server.stop" && command.type !== "app.stop") {

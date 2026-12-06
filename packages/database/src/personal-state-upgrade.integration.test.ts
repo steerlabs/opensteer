@@ -169,6 +169,11 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         "0147_ui_builds_contract",
         "0148_plugin_registry",
         "0149_plugin_server_cutover",
+        "0150_managed_plugin_mcp",
+        "0151_plugin_page_selection",
+        "0152_plugin_server_lifecycle",
+        "0153_plugin_packaged_pages",
+        "0154_retire_plugin_placements",
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition

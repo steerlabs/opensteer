@@ -661,7 +661,7 @@ export function engineAccounts(options: {
         });
         const author = yield* InstallAuthor;
         const publication = yield* PublishSandbox;
-        if (publication && owner === "personal") {
+        if (publication) {
           yield* storage(sql`select public.registry_engine_app(${app.id})`);
           yield* storage(sql`update public.plugin_registry_versions as version set
               pages = ${publication.pages ? JSON.stringify(publication.pages) : null}::jsonb,
