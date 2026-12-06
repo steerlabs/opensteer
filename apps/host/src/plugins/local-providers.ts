@@ -102,8 +102,8 @@ export class LocalProviders {
     this.#options = options;
   }
 
-  async #components(owner: UserId) {
-    const rows = await this.#options.registry?.componentProviders(owner);
+  async #components(owner: UserId, plugin?: string) {
+    const rows = await this.#options.registry?.componentProviders(owner, plugin);
     return new Map((rows ?? []).map((row) => [`app_server_${row.legacyId}`, row]));
   }
 
@@ -184,7 +184,9 @@ export class LocalProviders {
     const session = this.#options.authority.session?.(input.caller);
     if (!caller || (caller.kind === "connection" && !session))
       throw failure("Local tools are called only from a task or its programs.");
-    const component = (await this.#components(caller.userId)).get(input.plugin);
+    const component = input.plugin.startsWith("app_server_")
+      ? (await this.#components(caller.userId, input.plugin)).get(input.plugin)
+      : undefined;
     if (component && (!component.id || !component.serverComponentToolNames?.includes(input.tool)))
       throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
     const managed = managedAppId(input.plugin);

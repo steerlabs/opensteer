@@ -91,6 +91,7 @@ export class LocalServerRegistry {
       | "pluginComputer"
       | "removePluginData"
       | "requestState"
+      | "stopForRemoval"
       | "prepareServerStart"
       | "retireServerSessions"
       | "discoverServer"
@@ -266,7 +267,7 @@ export class LocalServerRegistry {
       for (const { id } of installations) {
         for (const server of await store.localMcp.list(id)) {
           if (server.runnerId)
-            await this.#options.localServers.requestState(actor.userId, server.id, false);
+            await this.#options.localServers.stopForRemoval(actor.userId, server.id);
         }
       }
       const { result, applied } = await store.administer(administration, async (scoped) => {
@@ -313,7 +314,7 @@ export class LocalServerRegistry {
       await this.removePlugin(actor, backend.packageId, requestId);
       return;
     }
-    await localServers.requestState(actor.userId, server.id, false);
+    await localServers.stopForRemoval(actor.userId, server.id);
     await store.localMcp.removeStoppedServer(actor.userId, server.id);
     await this.#options.onProviderRemoved?.(actor.userId, `app_server_${server.id}`);
     this.#options.onConnectionsChanged();

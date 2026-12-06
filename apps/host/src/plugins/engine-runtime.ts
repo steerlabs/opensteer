@@ -128,6 +128,7 @@ import {
   engineAccounts,
   InstallAuthor,
   PublishSandbox,
+  ActivateSandbox,
   migrateEngineProduct,
 } from "./engine-accounts.js";
 import {
@@ -1267,11 +1268,13 @@ export async function startEngine(
           case "activate": {
             const input = operations.activate.input.parse(raw);
             const app = AppId.make(input.plugin);
-            const activated = yield* engine.apps.activate({
-              app,
-              version: VersionId.make(input.version),
-              owner,
-            });
+            const activated = yield* engine.apps
+              .activate({
+                app,
+                version: VersionId.make(input.version),
+                owner,
+              })
+              .pipe(Effect.provideService(ActivateSandbox, true));
             yield* reconcileEnginePage(app, VersionId.make(input.version));
             yield* publishTools(app);
             return activated;

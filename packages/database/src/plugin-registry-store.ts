@@ -244,25 +244,6 @@ export class PluginRegistryStore {
       .executeTakeFirst();
   }
 
-  async recordComponentPlacement(
-    owner: UserId,
-    pluginId: string,
-    version: number,
-    runtimeVersion: number,
-  ) {
-    const result = await sql`update plugin_registry_versions as version set
-        server_component_version = ${runtimeVersion}, server = source.server
-      from plugin_registry_plugins plugin, plugin_registry_versions source
-      where plugin.id = ${pluginId} and plugin.owner_id = ${owner}
-        and (version.plugin_id, version.version) = (plugin.id, ${version})
-        and plugin.active_version = version.version
-        and (source.plugin_id, source.version) = (version.server_component_id, ${runtimeVersion})`.execute(
-      this.database,
-    );
-    if (result.numAffectedRows !== 1n)
-      throw refused("conflict", "The plugin changed while moving its server.");
-  }
-
   async serverToolNames(owner: UserId, componentId: string) {
     const rows = await this.database
       .selectFrom("pluginServerComponents as component")

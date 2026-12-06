@@ -45,6 +45,7 @@ export class ComputerMcpTransport implements Transport {
   /** Aborted by `close`, ending a session the computer is still starting. */
   readonly #abandoned = new AbortController();
   #closed = false;
+  #closing: Promise<boolean> | undefined;
   #session: ComputerMcpSession | undefined;
 
   constructor(
@@ -154,11 +155,30 @@ export class ComputerMcpTransport implements Transport {
   }
 
   async close(): Promise<void> {
-    if (this.#closed) return;
+    await this.confirmClosed();
+  }
+
+  // The SDK closes the transport itself on an initialize error. Discovery can
+  // still await the outcome of that exact close, including an unconfirmed exit.
+  confirmClosed(): Promise<boolean> {
+    this.#closing ??= this.#close();
+    return this.#closing;
+  }
+
+  async #close(): Promise<boolean> {
+    if (this.#closed)
+      return this.closeError?.code !== "offline" && this.closeError?.code !== "outcome-unknown";
     this.#closed = true;
     this.#abandoned.abort();
-    await this.#session?.close();
-    this.onclose?.();
+    try {
+      if (!this.#session) return false;
+      await this.#session.close();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.onclose?.();
+    }
   }
 }
 

@@ -775,7 +775,13 @@ export class AppStore {
       const generation = Number(server.generation) + 1;
       await tx
         .updateTable("appServers")
-        .set({ desiredState: "stopped", generation, launchPending: false, lastError: null })
+        .set({
+          desiredState: "stopped",
+          generation,
+          launchPending: false,
+          launchDigest: null,
+          lastError: null,
+        })
         .where("appId", "=", app.id)
         .execute();
       return {
@@ -807,6 +813,7 @@ export class AppStore {
       readonly serverTools?: readonly AppMcpTool[];
       readonly stopAfterPublish?: boolean;
       readonly moveToComputer?: RunnerId;
+      readonly resumeAfterMove?: true;
     },
     authorize?: AppAuthorization,
   ): Promise<{
@@ -1042,7 +1049,7 @@ export class AppStore {
               ? {
                   computerId,
                   port: await allocatePort(tx, app.id, computerId),
-                  desiredState: "stopped",
+                  desiredState: input.resumeAfterMove ? "running" : "stopped",
                 }
               : { desiredState: input.stopAfterPublish ? "stopped" : "running" },
           )
@@ -1192,6 +1199,19 @@ export class AppStore {
         .where("generation", "=", generation)
         .execute();
     });
+  }
+
+  async hasConnectionStart(appId: AppId, generation: number): Promise<boolean> {
+    return Boolean(
+      await this.database
+        .selectFrom("pluginServerAttempts")
+        .select("id")
+        .where("backend", "=", "http")
+        .where("resourceId", "=", appId)
+        .where("generation", "=", generation)
+        .where("terminalEvidenceAt", "is", null)
+        .executeTakeFirst(),
+    );
   }
 
   /** A new transport cannot restart work admitted on a previous transport. */
@@ -1357,6 +1377,7 @@ export class AppStore {
           desiredState: "stopped",
           generation: eb("generation", "+", 1),
           launchPending: false,
+          launchDigest: null,
           lastError: "The previous server start is unconfirmed.",
         }))
         .where(
@@ -1385,7 +1406,11 @@ export class AppStore {
   }
 
   /** Withdraws only the failed generation's intent; newer lifecycle work keeps its authority. */
-  async cancelStart(appId: AppId, generation: number): Promise<void> {
+  async cancelStart(
+    appId: AppId,
+    generation: number,
+    lastError: string | null = null,
+  ): Promise<void> {
     await commitPersonalMutation(this.database, async (tx) => {
       await tx
         .updateTable("appServers")
@@ -1393,7 +1418,8 @@ export class AppStore {
           desiredState: "stopped",
           generation: generation + 1,
           launchPending: false,
-          lastError: null,
+          launchDigest: null,
+          lastError,
         })
         .where("appId", "=", appId)
         .where("generation", "=", generation)
@@ -1674,6 +1700,49 @@ export class AppStore {
     };
   }
 
+  async validateRollback(ownerId: UserId, appId: AppId, version: number, component: boolean) {
+    const app = await this.get(ownerId, appId);
+    await this.#rollbackTarget(this.database, app.id, app.computerId, version, component);
+    return app;
+  }
+
+  async #rollbackTarget(
+    db: Kysely<DatabaseSchema>,
+    appId: AppId,
+    computerId: RunnerId,
+    version: number,
+    component: boolean,
+  ) {
+    const target = await db
+      .selectFrom("appVersions")
+      .select(["server", "sha256", "bundle", "prunedAt"])
+      .where("appId", "=", appId)
+      .where("version", "=", version)
+      .executeTakeFirst();
+    if (!target || target.prunedAt !== null)
+      throw new OpensteerError({ code: "not_found", message: "App version not found" });
+    if (
+      target.server &&
+      !target.server.snapshotDigest &&
+      component &&
+      target.server.folder.computerId !== computerId
+    )
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "source-required",
+        message: "This version runs in place on its original computer.",
+      });
+    if (
+      target.server ? !target.server.snapshotDigest && !component : !target.sha256 && !target.bundle
+    )
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "app-rollback-server-unsupported",
+        message:
+          "Only static HTML and bundle versions can be rolled back without a server snapshot.",
+      });
+  }
+
   /**
    * Switches an app to an immutable version and stops the current server.
    * A retained server snapshot can be started explicitly after rollback.
@@ -1692,25 +1761,7 @@ export class AppStore {
     const id = parseAppId(appId);
     return commitPersonalMutation(this.database, async (tx, mutation) => {
       const app = await lockApp(tx, ownerId, id);
-      const target = await tx
-        .selectFrom("appVersions")
-        .select(["version", "server", "sha256", "bundle", "prunedAt"])
-        .where("appId", "=", app.id)
-        .where("version", "=", targetVersion)
-        .executeTakeFirst();
-      if (!target || target.prunedAt !== null)
-        throw new OpensteerError({ code: "not_found", message: "App version not found" });
-      if (
-        target.server
-          ? !target.server.snapshotDigest && !component
-          : !target.sha256 && !target.bundle
-      )
-        throw new OpensteerError({
-          code: "conflict",
-          reason: "app-rollback-server-unsupported",
-          message:
-            "Only static HTML and bundle versions can be rolled back without a server snapshot.",
-        });
+      await this.#rollbackTarget(tx, app.id, app.computerId, targetVersion, component);
       const pinned = targetVersion !== app.latestVersion;
       await tx
         .updateTable("apps")

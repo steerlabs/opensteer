@@ -106,6 +106,7 @@ begin
       returning version into selected_version;
       update plugin_registry_plugins set latest_version = selected_version where id = registered_id;
     end if;
+    ${retainRetiredPlacement ? "perform registry_link_component_move(registered_id, selected_version);" : ""}
     pinned_version := selected_version;
   end if;`
       : ""

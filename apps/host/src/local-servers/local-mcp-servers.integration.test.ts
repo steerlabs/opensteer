@@ -3,8 +3,7 @@ import { beforeEach } from "vitest";
 import { clearPersonalMachineFixture } from "../runtime/private-machine-host.test-support.js";
 /** Host-owner consent, exact launch binding, Runner execution and teardown on real sockets. */
 import { randomUUID } from "node:crypto";
-import { createServer } from "node:http";
-import { createConnection } from "node:net";
+import WebSocket from "ws";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -13,7 +12,16 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { IntegrationServerIdSchema } from "@opensteer/integration-core/ids";
 import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
 
-import { LocalMcpServers, prepareIntegrationsModule, type LocalMcpFrame } from "@opensteer/runner";
+import {
+  AppServerManager,
+  launchPluginPackage,
+  LocalMcpServers,
+  openAppTunnel,
+  prepareIntegrationsModule,
+  readComputerPluginPackage,
+  type LocalMcpFrame,
+} from "@opensteer/runner";
+import { createId } from "@opensteer/core";
 import { testRpcData } from "../server/test-host-api-request.js";
 import {
   connectComputerAppMachine,
@@ -27,7 +35,15 @@ import { dispatchCommand } from "../commands/dispatch.js";
 import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import { PluginOwnerApi, type PluginOwnerApiOptions } from "../plugins/plugin-owner-api.js";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
-import type { PluginCommand } from "@opensteer/protocol";
+import {
+  HostAppRequestSchema,
+  HostAppsSyncSchema,
+  RunnerDescriptorSchema,
+  runEventsCapability,
+  runnerIntegrationsProtocolVersion,
+  type AppRuntimeSpec,
+  type PluginCommand,
+} from "@opensteer/protocol";
 import { fileURLToPath } from "node:url";
 import { RunFileRelay } from "../agents/run-file-relay.js";
 import {
@@ -36,18 +52,150 @@ import {
 } from "../threads/home-files.test-support.js";
 import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
 import type { AdministrationService } from "../administration/administration-service.js";
-import { AppTunnelHub } from "../apps/app-tunnel-hub.js";
+import { AppService } from "../apps/app-service.js";
 import { RunnerRegistry } from "@opensteer/orchestration";
 import { sql } from "kysely";
 import {
+  closed,
   connectCallerMachine,
+  connectPrimary,
   configurePersonalRemoteAccess,
   createMachineAccessDatabase,
   dispatchCallerRun,
+  enrollmentToken,
   startPrivateMachineHost,
   waitForCondition,
   type MachineAccessHost,
 } from "../runtime/private-machine-host.test-support.js";
+
+/** A primary Runner socket with a real app process, signed snapshot, and WebSocket tunnel. */
+async function connectManagedAppRunner(host: MachineAccessHost, root: string, label: string) {
+  const runnerId = createId("runner");
+  const starts: AppRuntimeSpec[] = [];
+  const manager = new AppServerManager({
+    privateDirectory: join(root, "private"),
+    pluginDataDirectory: join(root, "data"),
+    resolveRoot: (spec, signal) =>
+      spec.snapshotDigest
+        ? launchPluginPackage({
+            stateDirectory: root,
+            digest: spec.snapshotDigest,
+            fetchSnapshot: () => readComputerPluginPackage(spec.packageSource, signal),
+          })
+        : Promise.resolve(spec.folder.path),
+    planLaunch: async () => (launch) => launch,
+    terminate: async (_executionId, stop) => {
+      await stop();
+      return "proven";
+    },
+  });
+  const descriptor = RunnerDescriptorSchema.parse({
+    runnerId,
+    bootId: `rbt_${randomUUID()}`,
+    name: label,
+    capabilities: [runEventsCapability],
+    modules: {
+      agents: { environmentIds: [createId("environment")], harnessDrivers: [] },
+      integrations: { platform: "darwin", protocolVersion: runnerIntegrationsProtocolVersion },
+    },
+    runnerKind: "local",
+    runtimeVersion: "integration",
+  });
+  const token = await enrollmentToken(host, {
+    allowedModules: ["agents", "integrations"],
+    idempotencyKey: `apps-${runnerId}`,
+    name: label,
+  });
+  const connect = async (previous?: Awaited<ReturnType<typeof connectPrimary>>) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${host.hostPort}/internal/v1/runners`);
+    const lifetime = new AbortController();
+    socket.once("close", () => lifetime.abort());
+    const requests = new Map<string, AbortController>();
+    socket.on("message", (data) => {
+      const frame: unknown = JSON.parse(data.toString());
+      const sync = HostAppsSyncSchema.safeParse(frame);
+      const app = HostAppRequestSchema.safeParse(frame);
+      const send = (value: unknown) => {
+        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(value));
+      };
+      if (sync.success) {
+        const { requestId, fence, apps } = sync.data;
+        const response = { type: "runner.apps.sync.result", requestId, fence };
+        void manager.sync(apps, lifetime.signal).then(
+          () => send({ ...response, ok: true }),
+          (error: Error) => send({ ...response, ok: false, error: error.message }),
+        );
+      }
+      if (!app.success) return;
+      const request = app.data;
+      if (request.type === "host.app.cancel") {
+        requests.get(request.requestId)?.abort();
+        return;
+      }
+      const control = new AbortController();
+      requests.set(request.requestId, control);
+      const signal = AbortSignal.any([control.signal, lifetime.signal]);
+      const { requestId, fence } = request;
+      const response = {
+        type: "runner.app.result",
+        requestId,
+        fence,
+        appId: "spec" in request ? request.spec.appId : request.appId,
+        generation: "spec" in request ? request.spec.generation : request.generation,
+      };
+      void (async () => {
+        if (request.type === "host.app.stop") {
+          await manager.stop(request.appId, request.generation, request.removePrepared);
+          return undefined;
+        }
+        if (request.type === "host.app.start") {
+          starts.push(request.spec);
+          return manager.start(request.spec, signal);
+        }
+        if (!manager.running(request.spec)) throw new Error("App is stopped");
+        const tunnel = await openAppTunnel(
+          { hostUrl: host.origin, mode: "development", controlCaPath: undefined },
+          request.ticket,
+          request.spec.port,
+          signal,
+          signal,
+        );
+        void tunnel.done.then(() => requests.delete(requestId));
+        return request.spec.port;
+      })().then(
+        (port) => {
+          if (request.type !== "host.app.connect") requests.delete(requestId);
+          send({ ...response, ok: true, ...(port === undefined ? {} : { port }) });
+        },
+        (error: Error) => {
+          requests.delete(requestId);
+          send({ ...response, ok: false, error: error.message });
+        },
+      );
+    });
+    return connectPrimary(
+      host.hostPort,
+      descriptor,
+      previous ? { privateKey: previous.privateKey } : { token },
+      socket,
+    );
+  };
+  let primary = await connect();
+  const disconnect = async () => {
+    primary.socket.close();
+    await closed(primary.socket);
+    await manager.stopAll();
+  };
+  return {
+    starts,
+    runnerId,
+    close: disconnect,
+    disconnect,
+    reconnect: async () => {
+      primary = await connect(primary);
+    },
+  };
+}
 
 const baseDatabaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
 // These need a PostgreSQL test database, which `pnpm test:integration` provides.
@@ -146,6 +294,17 @@ integration("MCP servers on a computer", () => {
         },
       },
     };
+    const homeId = await host.store.requireSelfDeviceId(host.agentHome.computerId);
+    const home = await db
+      .selectFrom("devices")
+      .select("accessPolicy")
+      .where("id", "=", homeId)
+      .executeTakeFirstOrThrow();
+    await db
+      .updateTable("devices")
+      .set({ accessPolicy: sql`${JSON.stringify({ ...home.accessPolicy, apps: false })}::jsonb` })
+      .where("id", "=", homeId)
+      .execute();
     const publisher = await connectAgent(host, { scope: "everything" });
     closers.unshift(() => publisher.close());
     const packages = host.runtime.localServers;
@@ -288,8 +447,24 @@ integration("MCP servers on a computer", () => {
     });
     expect(await registry.serverBackend(host.ownerId, id)).toMatchObject({ legacyId: serverId });
     expect(await runnerState()).toMatchObject({ runtimeRequested: false });
-    const destination = await connectComputerAppMachine(host, []);
+    expect(JSON.stringify(await state(publisher, "plugins.server.start"))).toContain(
+      '"status":"done"',
+    );
+    expect(await runnerState()).toMatchObject({ runtimeOwnerAttemptId: expect.any(String) });
+    const destinationWork = await mkdtemp(join(tmpdir(), "opensteer-composite-destination-"));
+    closers.push(() => rm(destinationWork, { recursive: true, force: true }));
+    const destinationModule = await prepareIntegrationsModule({
+      dataDirectory: destinationWork,
+      platform: "darwin",
+    });
+    if (!destinationModule?.localMcp) throw new Error("The destination needs its local MCP module");
+    const destination = await connectComputerAppMachine(host, destinationModule.providers, {
+      desktop: { localMcp: destinationModule.localMcp },
+    });
     closers.unshift(() => destination.close());
+    await waitForCondition(async () =>
+      Boolean(host.runtime.computerApps.mcpServerFence(destination.runnerId)),
+    );
     const destinationId = await host.store.requireSelfDeviceId(destination.runnerId);
     const move = await command({
       type: "plugins.server.place",
@@ -299,6 +474,13 @@ integration("MCP servers on a computer", () => {
       version: first.version,
     });
     expect(move).toMatchObject({ type: "plugins.server.place", version: first.version });
+    expect(await runnerState()).toMatchObject({
+      runnerId: destination.runnerId,
+      runtimeRequested: true,
+      runtimeOwnerAttemptId: null,
+      runtimeStartKey: null,
+    });
+    expect(JSON.stringify(await call(whole, "echo", { text: "counter" }))).toContain("counter:1");
     await command({
       type: "plugins.server.place",
       idempotencyKey: "composite-place-back",
@@ -338,6 +520,7 @@ integration("MCP servers on a computer", () => {
       ),
     );
     expect(await runnerState()).toMatchObject({ runtimeRequested: false });
+    await host.store.revokeRunner(runner.runnerId, host.ownerId);
     await command({ type: "plugins.remove", pluginId: id, idempotencyKey: "remove-composite" });
     expect(await registry.backend(host.ownerId, id)).toBeUndefined();
     expect(await runnerState()).toBeNull();
@@ -377,68 +560,72 @@ integration("MCP servers on a computer", () => {
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, file.content);
     }
-    const endpoint = createServer((request, reply) => {
-      if (request.url !== "/mcp" || request.method !== "POST") {
-        reply.writeHead(405).end();
-        return;
-      }
-      request.setEncoding("utf8");
-      let body = "";
-      request.on("data", (part: string) => {
-        body += part;
-      });
-      request.on("end", () => {
-        const message = JSON.parse(body) as { id?: number; method: string };
-        if (message.id === undefined) {
-          reply.writeHead(202).end();
+    const command = (body: PluginCommand) =>
+      testRpcData(host.origin, "commands.dispatch", body, { headers: host.ownerHeaders });
+    const db = host.store.database;
+    const registry = new PluginRegistryStore(db);
+    const folder = join(host.agentHome.path, "http-server");
+    await mkdir(folder);
+    const writeServer = (revision: number) =>
+      writeFile(
+        join(folder, "server.cjs"),
+        `
+      const { readFileSync, writeFileSync } = require("node:fs");
+      const { basename, dirname, join } = require("node:path");
+      const countFile = join(process.env.PLUGIN_DATA, "count");
+      const runner = basename(dirname(dirname(process.env.PLUGIN_DATA)));
+      require("node:http").createServer((request, reply) => {
+        if (request.url !== "/mcp" || request.method !== "POST") {
+          reply.writeHead(405).end();
           return;
         }
-        const result =
-          message.method === "initialize"
-            ? {
-                protocolVersion: "2025-03-26",
-                capabilities: { tools: {} },
-                serverInfo: { name: "fixture", version: "1" },
-              }
-            : message.method === "tools/list"
-              ? {
-                  tools: [
-                    {
-                      name: "status",
-                      inputSchema: { type: "object" },
-                      annotations: { readOnlyHint: true },
-                    },
-                  ],
-                }
-              : { content: [{ type: "text", text: "managed-http-ready" }] };
-        reply
-          .writeHead(200, { "content-type": "application/json" })
-          .end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
-      });
-    });
-    await new Promise<void>((resolve) => endpoint.listen(0, "127.0.0.1", resolve));
-    closers.push(() => new Promise<void>((resolve) => endpoint.close(() => resolve())));
-    const port = (endpoint.address() as { port: number }).port;
-    const sync = vi
-      .spyOn(AppTunnelHub.prototype, "sync")
-      .mockResolvedValue({ ok: true, states: [] } as never);
-    const start = vi
-      .spyOn(AppTunnelHub.prototype, "start")
-      .mockImplementation(async (_connection, spec) => spec.port);
-    const stop = vi.spyOn(AppTunnelHub.prototype, "stop").mockResolvedValue();
-    const tunnel = vi.spyOn(AppTunnelHub.prototype, "connect").mockImplementation(async () => ({
-      stream: createConnection({ host: "127.0.0.1", port }),
-      port,
-    }));
-    closers.unshift(async () => {
-      sync.mockRestore();
-      start.mockRestore();
-      stop.mockRestore();
-      tunnel.mockRestore();
-    });
-    const runner = await connectComputerAppMachine(host, []);
+        request.setEncoding("utf8");
+        let body = "";
+        request.on("data", (part) => { body += part; });
+        request.on("end", () => {
+          const { id, method, params } = JSON.parse(body);
+          if (id === undefined) {
+            reply.writeHead(202).end();
+            return;
+          }
+          const result = method === "initialize" ? {
+            protocolVersion: "2025-03-26",
+            capabilities: { tools: {} },
+            serverInfo: { name: "fixture", version: "1" },
+          } : method === "tools/list" ? { tools: [{
+            name: "status",
+            inputSchema: { type: "object" },
+            annotations: { readOnlyHint: true },
+          }] } : {
+            content: [{ type: "text", text: "managed-http-ready " + status(params) }]
+          };
+          reply.writeHead(200, { "content-type": "application/json" })
+            .end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+        });
+      }).listen(Number(process.env.PORT), "127.0.0.1");
+      function status(params) {
+        let count = 0;
+        try { count = Number(readFileSync(countFile, "utf8")); }
+        catch (error) { if (error.code !== "ENOENT") throw error; }
+        if (params.arguments?.increment) writeFileSync(countFile, String(++count));
+        return ["revision-${revision}", runner, "count-" + count].join(" ");
+      }
+    `,
+      );
+    await writeServer(1);
+    const runnersDirectory = await mkdtemp(join(tmpdir(), "opensteer-managed-http-"));
+    closers.push(() => rm(runnersDirectory, { recursive: true, force: true }));
+    const runner = await connectManagedAppRunner(host, join(runnersDirectory, "source"), "source");
     closers.unshift(() => runner.close());
     const deviceId = await host.store.requireSelfDeviceId(runner.runnerId);
+    const homeDevice = await host.store.requireSelfDeviceId(host.agentHome.computerId);
+    await db
+      .updateTable("devices")
+      .set({
+        accessPolicy: sql`jsonb_set(access_policy, '{apps}', 'false'::jsonb)`,
+      })
+      .where("id", "=", homeDevice)
+      .execute();
     const all = await connectAgent(host, { scope: "everything" });
     const device = await connectAgent(host, {
       scope: "selected",
@@ -452,7 +639,7 @@ integration("MCP servers on a computer", () => {
     const server = {
       kind: "start",
       targetDeviceId: deviceId,
-      source: ".",
+      source: "http-server",
       start: "node server.cjs",
       page: false,
       mcpPath: "/mcp",
@@ -508,13 +695,131 @@ integration("MCP servers on a computer", () => {
           caseName,
         ).toContain("managed-http-ready");
       }
-      if (composite) continue;
-      const db = host.store.database;
+      if (composite) {
+        const getBackend = () => registry.serverBackend(host.ownerId, pluginId);
+        const initial = (await getBackend())!;
+        const tool = (input: Record<string, unknown> = {}) =>
+          all.call("plugin_call", {
+            calls: { path, input },
+            operationKey: randomUUID(),
+          });
+        const start = async () =>
+          expect(
+            (
+              await all.call("opensteer_command", {
+                command: { type: "plugins.server.start", pluginId },
+              })
+            ).structuredContent,
+          ).toMatchObject({ status: "done" });
+        expect(JSON.stringify(await tool({ increment: true }))).toContain(
+          "revision-1 source count-1",
+        );
+        await writeServer(2);
+        const update: Extract<PluginCommand, { type: "plugins.publish" }> = {
+          type: "plugins.publish",
+          pluginId,
+          idempotencyKey: "http-update",
+          name: "HTTP combined",
+          parts: { server, sandbox: { path: "sandbox" } },
+        };
+        await expect(command(update)).resolves.toMatchObject({ pluginId, version: 2 });
+        expect(await getBackend()).toMatchObject({ legacyId: initial.legacyId, activeVersion: 2 });
+        await start();
+        expect(JSON.stringify(await tool())).toContain("revision-2 source count-1");
+        await command({
+          type: "plugins.version.activate",
+          pluginId,
+          version: 1,
+          idempotencyKey: "http-rollback",
+        });
+        expect(await getBackend()).toMatchObject({ legacyId: initial.legacyId, activeVersion: 1 });
+        await start();
+        expect(JSON.stringify(await tool())).toContain("revision-1 source count-1");
+
+        // Interrupt the publication after the staged version and its reservation are durable.
+        await writeServer(3);
+        const crash = vi.spyOn(host.runtime.plugins, "install").mockImplementationOnce(async () => {
+          await runner.disconnect();
+          throw new Error("Home interrupted after staging its server");
+        });
+        try {
+          await expect(
+            command({ ...update, idempotencyKey: "interrupted-http-update" }),
+          ).rejects.toThrow(/server could not be confirmed stopped/);
+        } finally {
+          crash.mockRestore();
+        }
+        expect(await registry.pendingServerComponents()).toMatchObject([
+          { parentPluginId: pluginId, restoreVersion: initial.runtimeVersion },
+        ]);
+        await runner.reconnect();
+        await waitForCondition(async () => (await registry.pendingServerComponents()).length === 0);
+        expect(await getBackend()).toMatchObject({
+          legacyId: initial.legacyId,
+          activeVersion: 1,
+          runtimeVersion: initial.runtimeVersion,
+        });
+        await expect(
+          command({ ...update, idempotencyKey: "interrupted-http-update" }),
+        ).rejects.toThrow(/rolled back|outcome_unknown/);
+        expect(await registry.pendingServerComponents()).toEqual([]);
+        await start();
+
+        const destination = await connectManagedAppRunner(
+          host,
+          join(runnersDirectory, "destination"),
+          "destination",
+        );
+        closers.unshift(() => destination.close());
+        const targetDeviceId = await host.store.requireSelfDeviceId(destination.runnerId);
+        await expect(
+          command({
+            type: "plugins.server.place",
+            pluginId,
+            version: 1,
+            targetDeviceId,
+            idempotencyKey: "http-move",
+          }),
+        ).resolves.toMatchObject({ type: "plugins.server.place", version: 1 });
+        expect(JSON.stringify(await tool())).toContain("revision-1 destination count-0");
+        expect(await getBackend()).toMatchObject({ activeVersion: 1, legacyId: initial.legacyId });
+        await host.store.revokeRunner(destination.runnerId, host.ownerId);
+        await command({ type: "plugins.remove", pluginId, idempotencyKey: "http-remove" });
+        expect(await registry.backend(host.ownerId, pluginId)).toBeUndefined();
+        expect(await registry.backend(host.ownerId, initial.runtimePluginId)).toBeUndefined();
+        continue;
+      }
       const row = await db
         .selectFrom("devices")
         .select("accessPolicy")
         .where("id", "=", deviceId)
         .executeTakeFirstOrThrow();
+      const switchApps = (enabled: boolean) =>
+        db
+          .updateTable("devices")
+          .set({
+            accessPolicy: sql`jsonb_set(access_policy, '{apps}', to_jsonb(${enabled}::boolean))`,
+          })
+          .where("id", "=", deviceId)
+          .execute();
+      const callManagedMcp = AppService.prototype.callManagedMcp;
+      const handoff = vi
+        .spyOn(AppService.prototype, "callManagedMcp")
+        .mockImplementationOnce(async function (this: AppService, input) {
+          await switchApps(false);
+          return callManagedMcp.call(this, input);
+        });
+      try {
+        const refused = JSON.stringify(
+          await all.call("plugin_call", { calls: { path, input: {} } }),
+        );
+        expect(refused).toMatch(/Apps.*(?:off|access)|(?:off|access).*Apps/i);
+        expect(refused).not.toMatch(/computerId|computer_access_request|in this Run/);
+        expect(refused).not.toContain("managed-http-ready");
+      } finally {
+        handoff.mockRestore();
+        await switchApps(true);
+      }
       const stopped = RunnerRegistry.prototype.agentsStoppedSince;
       for (const refusal of ["off", "stopped"] as const) {
         const activity = vi
@@ -531,7 +836,7 @@ integration("MCP servers on a computer", () => {
           })
           .where("id", "=", deviceId)
           .execute();
-        const callsBefore = start.mock.calls.length;
+        const callsBefore = runner.starts.length;
         try {
           for (const command of [
             { type: "plugins.server.start", pluginId },
@@ -541,7 +846,7 @@ integration("MCP servers on a computer", () => {
             const reply = await all.call("opensteer_command", { command });
             expect(JSON.stringify(reply)).toContain("not_found");
           }
-          expect(start).toHaveBeenCalledTimes(callsBefore);
+          expect(runner.starts).toHaveLength(callsBefore);
         } finally {
           activity.mockRestore();
           await db
@@ -561,6 +866,7 @@ integration("MCP servers on a computer", () => {
       for (const close of closers) await close().catch(() => undefined);
     };
     const dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-mcp-publication-"));
+    closers.push(() => rm(dataDirectory, { recursive: true, force: true }));
     const working = await pluginFixture(dataDirectory);
     const prepared = await prepareIntegrationsModule({ dataDirectory, platform: "darwin" });
     if (!prepared?.localMcp) throw new Error("The test Runner needs its local MCP module");
@@ -659,6 +965,76 @@ integration("MCP servers on a computer", () => {
       code: "bad_request",
       message: expect.stringContaining("bare executable"),
     });
+    const broken = join(dataDirectory, "broken.cjs");
+    await writeFile(
+      broken,
+      `
+      require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method } = JSON.parse(line);
+        if (id === undefined) return;
+        if (method === process.env.FAIL_METHOD) {
+          console.log(JSON.stringify({ jsonrpc: "2.0", id, error: {
+            code: -32602, message: "answered " + method
+          } }));
+          return;
+        }
+        const result = method === "initialize"
+          ? { protocolVersion: "2025-03-26", capabilities: { tools: {} },
+              serverInfo: { name: "broken", version: "1" } }
+          : { tools: [], nextCursor: "repeated" };
+        console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      });
+    `,
+    );
+    for (const [key, failMethod, message] of [
+      ["protocol-init", "initialize", /answered initialize/],
+      ["protocol-list", "tools/list", /answered tools\/list/],
+      ["protocol-catalog", "none", /same page twice/i],
+    ] as const) {
+      const before = await db
+        .selectFrom("pluginServerAttempts")
+        .select((eb) => eb.fn.countAll<number>().as("count"))
+        .where("connectionId", "=", agent.id)
+        .executeTakeFirstOrThrow();
+      const command = publish(key);
+      await expect(
+        dispatchCommand(
+          caller,
+          {
+            ...command,
+            parts: {
+              server: {
+                ...command.parts.server,
+                launch: { command: "node", args: [broken], env: { FAIL_METHOD: failMethod } },
+              },
+            },
+          },
+          door,
+        ),
+      ).rejects.toThrow(message);
+      expect(
+        await db
+          .selectFrom("commandAttempts")
+          .select("state")
+          .where("idempotencyKey", "=", key)
+          .executeTakeFirst(),
+      ).toEqual({ state: "failed" });
+      const attempts = await db
+        .selectFrom("pluginServerAttempts")
+        .selectAll()
+        .where("connectionId", "=", agent.id)
+        .execute();
+      expect(attempts).toHaveLength(Number(before.count) + 1);
+      expect(attempts).toEqual(
+        attempts.map(() =>
+          expect.objectContaining({
+            terminalEvidenceAt: expect.any(Date),
+            contactLostAt: null,
+          }),
+        ),
+      );
+      expect(await packages.list(host.ownerId)).toEqual([]);
+    }
     const startWorking = (key: string, pluginId?: string) =>
       dispatchCommand(
         caller,
@@ -806,6 +1182,25 @@ integration("MCP servers on a computer", () => {
         .orderBy("id")
         .execute(),
     ).toEqual(allAttempts);
+    await host.store.revokeRunner(runner.runnerId, host.ownerId);
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "plugins.remove",
+        pluginId: replacementTarget.output.pluginId,
+        idempotencyKey: "remove-retired",
+      },
+      { headers: host.ownerHeaders },
+    );
+    expect(
+      await new PluginRegistryStore(db).backend(host.ownerId, replacementTarget.output.pluginId),
+    ).toBeUndefined();
+    expect(
+      await packages.options.store.localMcp.get(
+        IntegrationServerIdSchema.parse(unretired.resourceId),
+      ),
+    ).toBeNull();
   }, 60_000);
 
   it("runs a plugin's server on the Mac where it was placed, and nowhere else", async () => {

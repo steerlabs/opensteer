@@ -367,7 +367,17 @@ export class AppService {
             : { runnerId: lifetime.targetRunnerId ?? (await this.#options.agentHome()).computerId };
         await this.#admit(actor, lifetime, placement);
         const replay = await this.#options.apps.publication(scope.runId, publishKey);
-        if (replay) return { replay };
+        if (replay) {
+          if (lifetime.stageServer) {
+            const active = await this.#options.apps.get(scope.userId, replay.appId);
+            if (active.version.version !== replay.version)
+              throw new OpensteerError({
+                code: "conflict",
+                message: "This server publication was rolled back. Use a new key to publish again.",
+              });
+          }
+          return { replay };
+        }
         const { agentHome } = await this.#options.apps.authorizeRun(scope);
         if (
           input.appId &&
@@ -466,7 +476,10 @@ export class AppService {
         await this.#admit(actor, lifetime, placement);
         const { connection } = await this.#ready(runnerId, lifetime.signal);
         if (lifetime.pages || !lifetime.sourceOnTarget)
-          await this.#admit(actor, lifetime, { runnerId: agentHome.computerId, readsFiles: true });
+          await this.#admit(actor, lifetime, {
+            runnerId: agentHome.computerId,
+            purpose: "files" as const,
+          });
         const pages = lifetime.pages ? await this.preparePages(lifetime.pages, lifetime) : {};
         if (!lifetime.sourceOnTarget && runnerId !== agentHome.computerId) {
           server = {
@@ -603,7 +616,7 @@ export class AppService {
     );
   }
 
-  /** Move a stopped generation using an immutable snapshot. Local data stays on its computer. */
+  /** Moves a server snapshot after confirming the old generation stopped. Local data stays put. */
   async place(
     actor: AppActor,
     appId: string,
@@ -613,7 +626,7 @@ export class AppService {
   ): Promise<number> {
     const owner = ownerOf(actor);
     const id = parseAppId(appId);
-    return this.#locks.run(id, async () => {
+    const move = await this.#locks.run(id, async () => {
       const placement = { runnerId: target };
       const scope = { threadId: null, runId: null, userId: owner };
       const callerKey = actor.kind === "command" ? actor.authority.caller.key : `person:${owner}`;
@@ -636,7 +649,7 @@ export class AppService {
         const home = await this.#options.agentHome();
         let descriptor = server;
         if (!server.snapshotDigest) {
-          await this.#admit(actor, {}, { runnerId: home.computerId, readsFiles: true });
+          await this.#admit(actor, {}, { runnerId: home.computerId, purpose: "files" as const });
           descriptor = {
             ...server,
             snapshotDigest: await this.#serverSnapshot(home, server.folder),
@@ -646,9 +659,14 @@ export class AppService {
       })().catch((error: unknown) => {
         throw raisedBeforeEffect(startFailure(error));
       });
-      if (prepared.version !== undefined) return prepared.version;
+      if (prepared.version !== undefined) return { version: prepared.version, resume: false };
       const { app, descriptor, old } = prepared;
       const authorize = this.#authorize(actor, {}, "read-write", placement);
+      const resume =
+        actor.kind === "person" &&
+        app.server?.desiredState === "running" &&
+        !app.server.lastError &&
+        (await this.#options.apps.hasConnectionStart(app.id, app.server.generation));
       const stopped = await this.#options.apps
         .setDesiredState(owner, id, "stopped", authorize)
         .catch((error: unknown) => {
@@ -674,14 +692,17 @@ export class AppService {
           server: descriptor,
           serverGeneration: stopped.server.generation,
           moveToComputer: target,
+          ...(resume ? { resumeAfterMove: true } : {}),
         },
         authorize,
       );
       if (result.revokedAccess.length) this.#endVisits(id, result.revokedAccess);
       this.#endBridge(id);
       this.#options.changed(owner, [id], appRuntimeChange);
-      return result.version;
+      return { version: result.version, resume };
     });
+    if (move.resume) await this.start({ kind: "person", ownerId: owner }, id);
+    return move.version;
   }
 
   async #publishPages(
@@ -693,7 +714,10 @@ export class AppService {
     lifetime: AppCallLifetime,
   ) {
     const { source, pages } = await (async () => {
-      const source = { runnerId: (await this.#options.agentHome()).computerId, readsFiles: true };
+      const source = {
+        runnerId: (await this.#options.agentHome()).computerId,
+        purpose: "files" as const,
+      };
       await this.#admit(actor, lifetime, source);
       return { source, pages: await this.preparePages(input, lifetime) };
     })().catch((error: unknown) => {
@@ -1868,6 +1892,14 @@ export class AppService {
     return this.#options.apps.checkApiAccess(ownerId, appId);
   }
 
+  async prepareRollback(ownerId: UserId, appId: string, version: number, component = true) {
+    const id = parseAppId(appId);
+    const app = await this.#options.apps.validateRollback(ownerId, id, version, component);
+    if (app.server && (component || app.server.desiredState === "running")) {
+      await this.stop({ kind: "person", ownerId }, id, { requireStop: true });
+    }
+  }
+
   async rollback(
     ownerId: UserId,
     appId: string,
@@ -1875,21 +1907,19 @@ export class AppService {
     options: { readonly component?: boolean } = {},
   ): Promise<App & { access: AppAccessView }> {
     const id = parseAppId(appId);
-    const { app, retiredServer, revokedAccess } = await this.#options.apps.rollback(
-      ownerId,
-      id,
-      version,
-      options.component,
-    );
-    if (retiredServer)
-      await this.#halt(app.computerId, app.id, retiredServer.generation).catch(() => {
-        if (options.component)
-          throw outcomeUnknown("The computer did not confirm the previous server stopped.");
-      });
-    if (revokedAccess.length) this.#endVisits(app.id, revokedAccess);
-    this.#endBridge(id);
-    this.#options.changed(ownerId, [id], appRuntimeChange);
-    return this.read(ownerId, id);
+    return this.#locks.run(id, async () => {
+      await this.prepareRollback(ownerId, id, version, options.component ?? false);
+      const { revokedAccess } = await this.#options.apps.rollback(
+        ownerId,
+        id,
+        version,
+        options.component,
+      );
+      if (revokedAccess.length) this.#endVisits(id, revokedAccess);
+      this.#endBridge(id);
+      this.#options.changed(ownerId, [id], appRuntimeChange);
+      return this.read(ownerId, id);
+    });
   }
 
   kvGet(ownerId: UserId, appId: string, key: string): Promise<AppKvEntry | null> {
@@ -2085,7 +2115,20 @@ export class AppService {
       }
     if (record.server)
       try {
-        await this.#halt(record.computerId, id, record.server.generation, undefined, true);
+        const placement = await admitServerPlacement(
+          this.#options.apps.database,
+          { actor: "person", ownerUserId: ownerId, agentConnection: null, mode: "full-access" },
+          record.computerId,
+          { purpose: "stop" },
+        );
+        if (placement.answer === "now")
+          await this.#halt(record.computerId, id, record.server.generation, undefined, true);
+        else
+          await Promise.all(
+            [...this.#mcpSessions.values()]
+              .filter(({ handoff }) => handoff.resourceId === id)
+              .map(({ session }) => session.close()),
+          );
       } catch {
         this.#options.changed(ownerId, [id], appRuntimeChange);
         throw outcomeUnknown(
@@ -2631,7 +2674,12 @@ export class AppService {
     required: "read" | "read-write" = "read-write",
     placement?:
       | { readonly command: Command }
-      | { readonly runnerId: RunnerId; readonly readsFiles?: boolean; readonly command?: Command },
+      | {
+          readonly runnerId: RunnerId;
+          readonly readsFiles?: boolean;
+          readonly purpose?: "files";
+          readonly command?: Command;
+        },
   ): AppAuthorization {
     return async (database) => {
       lifetime.signal?.throwIfAborted();
@@ -2726,7 +2774,7 @@ export class AppService {
     lifetime: AppCallLifetime,
     placement?:
       | { readonly command: Command }
-      | { readonly runnerId: RunnerId; readonly readsFiles?: boolean },
+      | { readonly runnerId: RunnerId; readonly readsFiles?: boolean; readonly purpose?: "files" },
     required: "read" | "read-write" = "read-write",
   ): Promise<void> {
     lifetime.signal?.throwIfAborted();
@@ -2761,7 +2809,8 @@ export class AppService {
     actor: AppActor,
     lifetime: AppCallLifetime,
     connection: AppRunnerConnection,
-    placement: { command: Command } | { runnerId: RunnerId; readsFiles?: boolean },
+    placement:
+      { command: Command } | { runnerId: RunnerId; readsFiles?: boolean; purpose?: "files" },
   ) {
     let execution: Awaited<ReturnType<typeof admitPluginServerCommand>> | undefined;
     return {
@@ -2827,8 +2876,12 @@ export class AppService {
       try {
         await this.#halt(runnerId, spec.appId, spec.generation - 1, connection);
       } catch {
-        if (handoff) await confirmPluginServerStop(this.#options.apps.database, handoff, true);
-        throw outcomeUnknown("The computer did not confirm the previous server stopped.");
+        const detail = "The computer did not confirm the previous server stopped.";
+        await commitPersonalMutation(this.#options.apps.database, async (tx) => {
+          await new AppStore(tx).cancelStart(spec.appId, spec.generation, detail);
+          if (handoff) await confirmPluginServerStop(tx, handoff, true);
+        });
+        throw outcomeUnknown(detail);
       }
     }
     try {

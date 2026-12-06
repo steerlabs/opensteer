@@ -1257,7 +1257,7 @@ export async function admitExecutionComputer(
 
 export type ServerComputerActivity = { readonly stopped?: boolean; readonly asleep?: boolean };
 
-/** Managed server code needs shell authority and a computer that accepts agent apps. */
+/** Server code and its source reads both need reach to the computer. Only code needs Apps and Agents. */
 export async function admitServerPlacement(
   database: Kysely<DatabaseSchema>,
   execution: Pick<ExecutionAuthority, "actor" | "ownerUserId" | "agentConnection" | "mode">,
@@ -1266,12 +1266,12 @@ export async function admitServerPlacement(
     readsFiles = false,
     deviceId,
     activity,
-    stopping = false,
+    purpose = "server",
   }: {
     readonly readsFiles?: boolean;
     readonly deviceId?: DeviceId;
     readonly activity?: ServerComputerActivity | undefined;
-    readonly stopping?: boolean;
+    readonly purpose?: "server" | "files" | "stop";
   } = {},
 ): Promise<CommandRuleAnswer> {
   const target = await database
@@ -1295,7 +1295,7 @@ export async function admitServerPlacement(
     .executeTakeFirst();
   if (!target) return { answer: "not_found" };
   const access = deviceAccess(target.accessPolicy);
-  if (readsFiles && !access.files) return { answer: "not_found" };
+  if ((readsFiles || purpose === "files") && !access.files) return { answer: "not_found" };
   if (execution.actor === "person") return { answer: "now" };
   const grant = execution.agentConnection?.grant;
   if (
@@ -1303,7 +1303,10 @@ export async function admitServerPlacement(
     (target.kind === "home" || !agentGrantAccess(grant, { kind: "shell", deviceId: target.id }))
   )
     return { answer: "not_found" };
-  if (!stopping && (!access.agents || !access.apps || activity?.stopped || activity?.asleep))
+  if (
+    purpose === "server" &&
+    (!access.agents || !access.apps || activity?.stopped || activity?.asleep)
+  )
     return { answer: "not_found" };
   return execution.mode === "full-access" ? { answer: "now" } : { answer: "ask", reason: "mode" };
 }
@@ -1318,7 +1321,7 @@ export async function admitPluginHomeSource(
     .where("ownerId", "=", execution.ownerUserId)
     .executeTakeFirst();
   return home
-    ? admitServerPlacement(database, execution, home.agentHomeComputerId, { readsFiles: true })
+    ? admitServerPlacement(database, execution, home.agentHomeComputerId, { purpose: "files" })
     : { answer: "not_found" };
 }
 
@@ -2435,7 +2438,7 @@ async function commandReach(
     } else if (
       !(
         ownLineage &&
-        (await admitServerPlacement(database, execution, placement.computerId, { stopping: true }))
+        (await admitServerPlacement(database, execution, placement.computerId, { purpose: "stop" }))
           .answer !== "not_found"
       ) &&
       authorizeTarget(execution, { kind: "plugin", target: { kind: "installed", pluginId } }) !==

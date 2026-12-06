@@ -61,6 +61,7 @@ import { LocalMcpSecrets } from "./local-mcp-secrets.js";
 import {
   McpClientPool,
   answeredMcpError,
+  McpToolCatalogError,
   connectMcpClient,
   listTools,
   localToolBlocked,
@@ -274,17 +275,20 @@ export class LocalServerService {
     serverId: IntegrationServerId,
     running: boolean,
     command?: { readonly authority: CommandAuthority; readonly command: Command },
+    removing = false,
   ) {
     const named = await this.#store.localMcp.get(serverId);
-    if (!named?.runnerId)
+    if (!named || (!named.runnerId && (!removing || running)))
       throw raisedBeforeEffect(refused("not_found", "That item is unavailable."));
     const runnerId = named.runnerId;
-    const attemptId = await this.#computerApps.withRunnerAdmission(runnerId, async () => {
+    const change = async () => {
       const server = await this.#store.localMcp.get(serverId);
-      if (server?.runnerId !== runnerId)
+      if (!server || server.runnerId !== runnerId)
         throw raisedBeforeEffect(refused("not_found", "That item is unavailable."));
       const start =
-        running && command ? this.prepareServerStart(owner, runnerId, command) : undefined;
+        running && command && runnerId
+          ? this.prepareServerStart(owner, runnerId, command)
+          : undefined;
       await this.#store.localMcp
         .requestState(
           owner,
@@ -306,23 +310,36 @@ export class LocalServerService {
               await start?.record(tx, serverId, generation);
             },
           },
+          removing,
         )
         .catch((error: unknown) => {
           throw error instanceof Error ? raisedBeforeEffect(error) : error;
         });
       try {
-        await this.#stopServerSessions(server);
+        await this.#stopServerSessions(server, removing && !server.deviceId);
       } catch (error) {
-        const next = running ? await this.#store.localMcp.get(serverId) : undefined;
+        const current = running || removing ? await this.#store.localMcp.get(serverId) : undefined;
+        if (removing && current && current.runnerId === runnerId && !current.deviceId) {
+          await this.#stopServerSessions(server, true);
+          return;
+        }
+        const next = running ? current : undefined;
         if (next?.toolGeneration === server.toolGeneration + 1 && next.runtimeRequested)
           await this.fenceUnsentStart(next);
         throw error;
       }
       return start?.attemptId();
-    });
+    };
+    const attemptId = runnerId
+      ? await this.#computerApps.withRunnerAdmission(runnerId, change)
+      : await change();
     this.#onConnectionsChanged();
     await this.#onSettingsChanged({ installationId: named.installationId });
     if (running) await this.discoverServer(serverId, command ? (attemptId ?? null) : undefined);
+  }
+
+  stopForRemoval(owner: UserId, serverId: IntegrationServerId) {
+    return this.requestState(owner, serverId, false, undefined, true);
   }
 
   async retireServerSessions(
@@ -346,20 +363,39 @@ export class LocalServerService {
 
   async #stopServerSessions(
     server: Pick<LocalServerRow, "runnerId" | "id" | "runtimeOwnerAttemptId">,
+    computerRemoved = false,
   ) {
     this.clients.dropServer(server.id);
     if (!server.runnerId) return;
+    if (computerRemoved) {
+      const fence = this.#computerApps.mcpServerFence(server.runnerId);
+      const stopped =
+        fence &&
+        (await this.#computerApps.stopMcpServer(server.runnerId, server.id).then(
+          () => true,
+          () => false,
+        ));
+      for (const attempt of await this.#store.localMcp.unsettledServerAttempts(server.id)) {
+        if (
+          stopped &&
+          fence.runnerConnectionId === attempt.runnerConnectionId &&
+          fence.runnerBootId === attempt.runnerBootId
+        )
+          await this.#store.localMcp.confirmConnectionServerStop(attempt.id);
+        else await this.#store.localMcp.recordConnectionServerContactLost(attempt.id);
+      }
+      return;
+    }
     const previous =
       server.runtimeOwnerAttemptId &&
       (await this.#store.localMcp.connectionServerOwner(server.runtimeOwnerAttemptId));
-    if (previous) {
-      if (!previous.terminalEvidenceAt) {
-        await this.#computerApps.stopMcpServer(server.runnerId, server.id, previous);
-        await this.#store.localMcp.confirmConnectionServerStop(previous.id);
-      }
-    } else {
-      await this.#computerApps.stopMcpServer(server.runnerId, server.id);
-    }
+    await this.#computerApps.stopMcpServer(
+      server.runnerId,
+      server.id,
+      previous && !previous.terminalEvidenceAt ? previous : undefined,
+    );
+    if (previous && !previous.terminalEvidenceAt)
+      await this.#store.localMcp.confirmConnectionServerStop(previous.id);
   }
 
   async stopConnectionServer(
@@ -417,23 +453,21 @@ export class LocalServerService {
     if (!command) await this.discoverServer(serverId);
   }
 
+  async prepareVersionActivation(owner: UserId, serverId: IntegrationServerId, version: number) {
+    const retained = await this.#store.localMcp.retainedVersion(owner, serverId, version);
+    await this.pluginComputer(retained.runnerId);
+    await this.requestState(owner, serverId, false);
+    return retained.runnerId;
+  }
+
   async activateVersion(
     owner: UserId,
     serverId: IntegrationServerId,
     active: number,
     version: number,
   ) {
-    const retained = await this.#store.localMcp.retainedVersion(owner, serverId, version);
-    await this.pluginComputer(retained.runnerId);
-    await this.requestState(owner, serverId, false);
-    await this.#store.localMcp.place(
-      owner,
-      serverId,
-      active,
-      retained.runnerId,
-      undefined,
-      version,
-    );
+    const runnerId = await this.prepareVersionActivation(owner, serverId, version);
+    await this.#store.localMcp.place(owner, serverId, active, runnerId, undefined, version);
   }
 
   /**
@@ -598,6 +632,7 @@ export class LocalServerService {
     const startKey = randomUUID();
     let handedOff = false;
     let fence: ReturnType<ComputerAppHub["mcpServerFence"]>;
+    let transport: ComputerMcpTransport | undefined;
     const listing = this.clients.open(key, server.installationId, async (signal) => ({
       client: await this.#connect(
         { id: serverId, transport: { launch: server.launch, runnerId, type: "runner" } },
@@ -606,6 +641,9 @@ export class LocalServerService {
           fence = this.#computerApps.mcpServerFence(runnerId);
           await this.#store.localMcp.beginDiscovery(server, startKey);
           handedOff = true;
+        },
+        (opened) => {
+          transport = opened;
         },
       ),
       computer: null,
@@ -626,15 +664,16 @@ export class LocalServerService {
       let unknown =
         handedOff &&
         (!(error instanceof ComputerMcpSessionError) || error.code === "outcome-unknown");
-      if (handedOff && answeredMcpError(error) && fence) {
-        try {
-          await (await listing.client).client.close();
-          unknown =
-            this.#computerApps.mcpServerFence(runnerId)?.runnerConnectionId !==
+      if (
+        handedOff &&
+        fence &&
+        transport &&
+        (answeredMcpError(error) || error instanceof McpToolCatalogError)
+      ) {
+        unknown =
+          !(await transport.confirmClosed()) ||
+          this.#computerApps.mcpServerFence(runnerId)?.runnerConnectionId !==
             fence.runnerConnectionId;
-        } catch {
-          // The Runner did not confirm close.
-        }
       }
       await this.#store.localMcp.recordFailure({
         detail: unknown ? "The previous server start is unconfirmed." : detail,
@@ -910,6 +949,7 @@ export class LocalServerService {
     server: Pick<IntegrationServer, "id" | "transport">,
     signal?: AbortSignal,
     beforeOpen?: () => Promise<void>,
+    onTransport?: (transport: ComputerMcpTransport) => void,
   ): Promise<Client> {
     const { transport } = server;
     const client = new Client(
@@ -970,6 +1010,7 @@ export class LocalServerService {
       secrets,
       serverId: server.id,
     });
+    onTransport?.(computer);
     return connectMcpClient(client, computer, signal, (error) => {
       this.inputRequests.forget(client);
       // The computer's own reason says more than the SDK's "Connection closed".

@@ -1172,6 +1172,8 @@ export async function installIntegrationInTransaction(
         statusDetail: null,
         updatedAt: now,
         runtimeRequested: false,
+        runtimeFailed: false,
+        runtimeStartKey: null,
         runtimeOwnerAttemptId: null,
       })
       .where("installationId", "=", installation.id)
@@ -1184,6 +1186,8 @@ export async function installIntegrationInTransaction(
         statusDetail: null,
         updatedAt: now,
         runtimeRequested: false,
+        runtimeFailed: false,
+        runtimeStartKey: null,
         runtimeOwnerAttemptId: null,
       })
       .where("installationId", "=", installation.id)

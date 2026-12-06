@@ -52,6 +52,9 @@ export const PublishSandbox = Context.Reference<SandboxPublication | undefined>(
   "opensteer/SandboxPublication",
   { defaultValue: () => undefined },
 );
+export const ActivateSandbox = Context.Reference<boolean>("opensteer/SandboxActivation", {
+  defaultValue: () => false,
+});
 const RemovingAccount = Context.Reference<string[] | undefined>("opensteer/RemovingAccount", {
   defaultValue: () => undefined,
 });
@@ -675,6 +678,10 @@ export function engineAccounts(options: {
         });
         const author = yield* InstallAuthor;
         const publication = yield* PublishSandbox;
+        if (yield* ActivateSandbox)
+          yield* storage(
+            sql`select public.registry_activate_stopped_component(${app.id}, ${version.id})`,
+          );
         if (publication) {
           yield* storage(sql`select public.registry_engine_app(${app.id})`);
           if (publication.server) {
@@ -688,6 +695,9 @@ export function engineAccounts(options: {
                 and (component.parent_plugin_id is null or component.parent_plugin_id = plugin.id)
                 and (backing.plugin_id, backing.version) = (component.plugin_id, ${server.version})
                 and backing.server is not null and backing.pruned_at is null
+                and exists (select 1 from public.plugin_servers placement where
+                  (placement.plugin_id, placement.version) = (backing.plugin_id, backing.version)
+                  and placement.desired_state = 'stopped')
               returning component.plugin_id`);
             if (!claimed[0]) yield* Effect.fail(new StorageError());
           }

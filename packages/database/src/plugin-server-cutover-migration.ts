@@ -209,6 +209,11 @@ create or replace function registry_app_version(item app_versions) returns void 
     (excluded.pages, excluded.server, excluded.page_source, excluded.created_by_run, excluded.pruned_at)
 $$;
 
+    -- Engine activation can enqueue these public mirrors from its private search path.
+    alter function mirror_registry_local_source() set search_path = public, pg_catalog;
+    alter function mirror_registry_app() set search_path = public, pg_catalog;
+    alter function opensteer_flush_integration_authority() set search_path = public, pg_catalog;
+
     create function registry_recheck_runner_placement() returns trigger language plpgsql as $$
     declare
       runner_key text;
@@ -271,6 +276,92 @@ $$;
     alter table plugin_registry_versions add column server_component_version integer;
     alter table plugin_registry_versions add column server_component_tool_names text[];
     create index plugin_registry_versions_server_component on plugin_registry_versions(server_component_id);
+
+    -- The mirrors commit the backing and its parent version's link together.
+    create function registry_link_component_move(backing text, moved_version integer)
+      returns void language sql as $$
+      update plugin_registry_versions target set
+        server_component_version = source.version, server = source.server
+      from plugin_server_components component
+      join plugin_registry_plugins parent on parent.id = component.parent_plugin_id
+      join plugin_registry_versions source on source.plugin_id = component.plugin_id
+      where component.plugin_id = backing and component.pending_key is null
+        and source.version = moved_version
+        and (target.plugin_id, target.version) = (parent.id, parent.active_version)
+        and target.server_component_id = component.plugin_id
+        and target.server_component_version is distinct from moved_version
+    $$;
+
+    create function registry_link_app_move() returns trigger language plpgsql as $$
+    begin
+      perform registry_link_component_move(new.app_id, active_version)
+      from plugin_registry_plugins where id = new.app_id;
+      return null;
+    end $$;
+
+    create constraint trigger registry_link_app_move after update of computer_id on app_servers
+      deferrable initially deferred for each row
+      when (old.computer_id is distinct from new.computer_id)
+      execute function registry_link_app_move();
+
+    -- The engine activation SQL calls this after the Host has stopped the previous
+    -- generation. Failing any guard rolls back the sandbox activation too.
+    create function registry_activate_stopped_component(parent_key text, deployment_key text)
+      returns void language plpgsql set search_path = public, pg_catalog as $$
+    declare
+      target record;
+    begin
+      if exists (select 1 from plugin_server_components
+        where parent_plugin_id = parent_key and pending_key is not null)
+      then raise exception 'The previous server publication is still being settled'; end if;
+
+      select component.kind, mapping.legacy_id, placement.version as current_version,
+        version.server_component_version as version, backing.server, runtime.owner_id
+      into target
+      from plugin_registry_version_ids deployment
+      join plugin_registry_versions version using (plugin_id, version)
+      join plugin_server_components component on component.plugin_id = version.server_component_id
+        and component.parent_plugin_id = parent_key
+      join plugin_registry_ids mapping on mapping.plugin_id = component.plugin_id
+      join plugin_registry_plugins runtime on runtime.id = component.plugin_id
+      left join plugin_servers placement on placement.plugin_id = component.plugin_id
+      left join plugin_registry_versions backing
+        on backing.plugin_id = component.plugin_id and backing.version = version.server_component_version
+        and backing.pruned_at is null
+      where deployment.plugin_id = parent_key and deployment.legacy_version_id = deployment_key;
+      if not found then return; end if;
+      if target.current_version = target.version then return; end if;
+      if target.server is null then raise exception 'The retained server version is unavailable'; end if;
+
+      if target.kind = 'app' then
+        -- Snapshots can run on the current computer. A folder can't move with a rollback.
+        update apps app set
+          active_version = case when app.latest_version <> target.version then target.version end,
+          active_version_base = case when app.latest_version <> target.version then app.latest_version end,
+          updated_at = now()
+        from app_servers server
+        where app.id = target.legacy_id and app.owner_id = target.owner_id and not app.deleting
+          and server.app_id = app.id and server.desired_state = 'stopped' and not server.launch_pending
+          and (target.server->'spec' ? 'snapshotDigest'
+            or target.server->'spec'->'folder'->>'computerId' = app.computer_id);
+      else
+        update integration_servers server set
+          transport = jsonb_build_object('type', 'runner', 'runnerId', target.server->>'computerId',
+            'launch', target.server->'launch'),
+          runtime_version = target.version, runtime_requested = false, runtime_failed = false,
+          runtime_start_key = null, runtime_owner_attempt_id = null,
+          status = 'needs-attention', status_detail = 'Stopped.', tool_generation = tool_generation + 1
+        where server.id = target.legacy_id and not server.runtime_requested
+          and exists (
+            select 1 from runners runner join device_drivers driver on driver.runner_id = runner.id
+            join devices device on device.id = driver.device_id
+            where runner.id = target.server->>'computerId' and runner.revoked_at is null
+              and driver.role = 'self' and driver.detached_at is null and device.removed_at is null
+              and (device.owner_kind = 'deployment' or device.owner_user_id = target.owner_id)
+          );
+      end if;
+      if not found then raise exception 'The server changed before activation'; end if;
+    end $$;
 
     create view plugin_active_server_links as
       select plugin.id as plugin_id, plugin.active_version as version,

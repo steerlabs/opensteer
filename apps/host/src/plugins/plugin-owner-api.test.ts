@@ -344,6 +344,7 @@ it("publishes and manages a server through its registry identity", async () => {
   const apps = {
     publish,
     preparePages: vi.fn(),
+    prepareRollback: vi.fn(),
     start: vi.fn(),
     stop: vi.fn(),
     delete: vi.fn(),
@@ -365,7 +366,12 @@ it("publishes and manages a server through its registry identity", async () => {
         admitPublication: vi.fn(),
         packageServer: vi.fn(),
       },
-      servers: { requestState: vi.fn(), place: vi.fn(), activateVersion: vi.fn() },
+      servers: {
+        requestState: vi.fn(),
+        place: vi.fn(),
+        activateVersion: vi.fn(),
+        prepareVersionActivation: vi.fn(),
+      },
       packages: { add: vi.fn(), removePlugin: vi.fn(), removePublishedServer: vi.fn() },
       deviceRunner: async () => runnerId,
     },
@@ -437,6 +443,7 @@ it("publishes an attached MCP server with static pages in the same registration"
     published: {
       apps: {
         preparePages,
+        prepareRollback: vi.fn(),
         publish: vi.fn(),
         start: vi.fn(),
         stop: vi.fn(),
@@ -451,7 +458,12 @@ it("publishes an attached MCP server with static pages in the same registration"
         admitPublication,
         packageServer: vi.fn(async () => ({ id: pluginId, activeVersion: 1 })),
       },
-      servers: { requestState: vi.fn(), place: vi.fn(), activateVersion: vi.fn() },
+      servers: {
+        requestState: vi.fn(),
+        place: vi.fn(),
+        activateVersion: vi.fn(),
+        prepareVersionActivation: vi.fn(),
+      },
       packages: { add: register, removePlugin: vi.fn(), removePublishedServer: vi.fn() },
       deviceRunner: async () => runnerId,
     },
