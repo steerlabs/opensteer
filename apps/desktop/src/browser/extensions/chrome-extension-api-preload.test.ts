@@ -208,7 +208,7 @@ describe("extension API preload", () => {
   it("reports callback errors through temporary runtime.lastError", async () => {
     const { chrome } = await install();
     const callback = vi.fn(() => chrome.runtime.lastError?.message);
-    chrome.runtime.getContexts({ frameIds: 0 }, callback);
+    void chrome.runtime.getContexts({ frameIds: 0 }, callback);
     await vi.waitFor(() => expect(callback.mock.results[0]?.value).toMatch(/frameIds/u));
     expect(chrome.runtime.lastError).toBeUndefined();
   });
