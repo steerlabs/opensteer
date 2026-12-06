@@ -3,7 +3,8 @@ import type {
   IntegrationConnectionSummary,
   ComputerAppSetupSummary as ComputerAppSetupRequest,
 } from "@opensteer/client/integrations";
-import { computerAppAnchorId } from "../devices/device-routes.js";
+import { Link } from "react-router";
+import { computerAppAnchorId, deviceDataToolsRoute } from "../devices/device-routes.js";
 import { ComputerSetupApprovals } from "./computer-app-approval.js";
 import { Icon } from "../icon.js";
 import { IntegrationIcon } from "../integration-icon.js";
@@ -815,6 +816,11 @@ function ManagePanel({
           >
             {onlineLocal ? "Set up" : "Send setup request"}
           </button>
+        ) : null}
+        {row.access !== null && row.connectionId ? (
+          <Link className="btn btn--small" to={deviceDataToolsRoute(machine.id, row.connectionId)}>
+            View tools
+          </Link>
         ) : null}
       </div>
 

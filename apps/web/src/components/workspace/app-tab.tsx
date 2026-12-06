@@ -2,9 +2,7 @@ import { useLocation } from "react-router";
 import type { ReactNode } from "react";
 import { threadMark, type HostClient, type PlaceItem } from "@opensteer/client/host";
 import { useApp, useAppView } from "@opensteer/client/react";
-import { AppControlsFor } from "../apps/app-access-controls.js";
 import { AppFrame, AppLoadFailure, AppLoading, useAppTheme } from "../apps/app-frame.js";
-import { AppShareFor } from "../apps/app-share.js";
 import { Icon } from "../icon.js";
 import { useToastToolbar } from "../toast.js";
 import { useTabCloser } from "./tab-closer.js";
@@ -44,7 +42,6 @@ export function AppTab({
       {selected ? (
         <AppTabBar
           directory={directory}
-          hostClient={hostClient}
           leading={leading}
           originTaskId={origin}
           place={place}
@@ -54,7 +51,7 @@ export function AppTab({
       {unavailable ? (
         <div className="place-state" role="status">
           <p className="place-state__title">{unavailable}</p>
-          <p className="place-state__detail">Start it from Apps to use it here.</p>
+          <p className="place-state__detail">Start the server in plugin settings.</p>
         </div>
       ) : view ? (
         <AppFrame
@@ -79,14 +76,12 @@ export function AppTab({
 
 function AppTabBar({
   directory,
-  hostClient,
   leading,
   originTaskId,
   place,
   trailing,
 }: {
   readonly directory: TaskDirectory;
-  readonly hostClient: HostClient;
   readonly leading: ReactNode;
   readonly originTaskId: string | null;
   readonly place: PlaceItem;
@@ -105,8 +100,6 @@ function AppTabBar({
       </span>
       <AppOrigin directory={directory} place={place} threadId={originTaskId} />
       <span className="computer-watch__spacer" />
-      {place.tab.appId ? <AppControlsFor appId={place.tab.appId} hostClient={hostClient} /> : null}
-      {place.tab.appId ? <AppShareFor appId={place.tab.appId} hostClient={hostClient} /> : null}
       <button
         aria-label="Close tab"
         className="icon-btn"

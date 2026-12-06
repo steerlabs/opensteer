@@ -1,16 +1,10 @@
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { useComputerAppApproval as useOwnerComputerAppApproval } from "@opensteer/client/react";
-import {
-  computerAppApprovalSecretFields,
-  localMcpSecretsToSend,
-  type ComputerAppApprovalReview,
-  type ComputerAppApprovalView,
-} from "@opensteer/client/integrations";
+import type { ComputerAppApprovalView } from "@opensteer/client/integrations";
 import type { HostClient } from "@opensteer/client/host";
 import { useId, useState } from "react";
 import { AppMark } from "./app-icons.js";
-import { LocalMcpSecretFields } from "./local-mcp-secret-fields.js";
 import { presentFailure } from "../use-action.js";
 
 /** Details live only while this owner is reviewing; no native approval bridge. */
@@ -19,13 +13,11 @@ export function useComputerAppApproval(hostClient: HostClient) {
   const dialog =
     review && view ? (
       <ApprovalDialog
-        // A new review starts with empty fields.
         key={review.request.id}
         answer={answer}
         busy={busy}
         close={close}
         error={error}
-        review={review}
         view={view}
       />
     ) : null;
@@ -33,38 +25,21 @@ export function useComputerAppApproval(hostClient: HostClient) {
 }
 
 function ApprovalDialog(props: {
-  readonly answer: (
-    decision: "allow" | "deny",
-    secrets?: Readonly<Record<string, string>>,
-  ) => Promise<void>;
+  readonly answer: (decision: "allow" | "deny") => Promise<void>;
   readonly busy: boolean;
   readonly close: () => void;
   readonly error: string | null;
-  readonly review: ComputerAppApprovalReview;
   readonly view: ComputerAppApprovalView;
 }) {
   const { view } = props;
   const titleId = useId();
-  const fields = computerAppApprovalSecretFields(props.review);
-  const [values, setValues] = useState<Readonly<Record<string, string>>>({});
-  const [invalid, setInvalid] = useState<string | null>(null);
-  const allow = () => {
-    const entered = localMcpSecretsToSend(fields, values);
-    if (!entered.ok) {
-      setInvalid(entered.message);
-      return;
-    }
-    setInvalid(null);
-    void props.answer("allow", entered.secrets);
-  };
-  const error = invalid ?? props.error;
   return (
     <Dialog
       footer={
         <>
-          {error ? (
+          {props.error ? (
             <p className="form-actions__error" role="alert">
-              {error}
+              {props.error}
             </p>
           ) : null}
           <button
@@ -75,7 +50,12 @@ function ApprovalDialog(props: {
           >
             Don't allow
           </button>
-          <button className="btn btn--primary" disabled={props.busy} onClick={allow} type="button">
+          <button
+            className="btn btn--primary"
+            disabled={props.busy}
+            onClick={() => void props.answer("allow")}
+            type="button"
+          >
             Allow
           </button>
         </>
@@ -110,12 +90,6 @@ function ApprovalDialog(props: {
           {view.warning}
         </p>
       ) : null}
-      <LocalMcpSecretFields
-        disabled={props.busy}
-        fields={fields}
-        onChange={(name, value) => setValues((current) => ({ ...current, [name]: value }))}
-        values={values}
-      />
       {view.details ? (
         <details className="app-approval__details">
           <summary>

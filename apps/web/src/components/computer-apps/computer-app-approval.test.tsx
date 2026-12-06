@@ -14,18 +14,11 @@ it("loads owner details only on review and clears them when the signed-in sessio
     data: {
       request: {
         id: "request",
-        kind: "server",
-        server: {
-          name: "Server",
-          installationTitle: "Plugin",
-          launch: {
-            type: "stdio",
-            command: "/private/owner-program",
-            args: [],
-            cwd: "/private",
-            env: { TOKEN: "owner-secret" },
-          },
-        },
+        kind: "app",
+        app: null,
+        access: "read",
+        definitionId: "calendar",
+        reason: "Owner-only setup details",
       },
       app: null,
     },
@@ -56,14 +49,12 @@ it("loads owner details only on review and clears them when the signed-in sessio
     await act(async () => root.render(<Review />));
     expect(rpc).not.toHaveBeenCalled();
     await act(async () => container.querySelector("button")?.click());
-    expect(container.textContent).toContain("/private/owner-program");
-    expect(container.textContent).toContain("owner-secret");
+    expect(container.textContent).toContain("Owner-only setup details");
     await act(async () => {
       owner = "another-owner";
       notify();
     });
-    expect(container.textContent).not.toContain("owner-secret");
-    expect(container.textContent).not.toContain("/private/owner-program");
+    expect(container.textContent).not.toContain("Owner-only setup details");
     expect(host.dispatch).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
@@ -71,34 +62,23 @@ it("loads owner details only on review and clears them when the signed-in sessio
   }
 });
 
-it("asks for a server's secrets, keeps saved ones blank, and sends only what was entered", async () => {
+it("approves a device app without collecting or sending secrets", async () => {
   const rpc = vi.fn(async () => ({
     ok: true,
     data: {
       request: {
         id: "request",
-        kind: "server",
-        server: {
-          name: "camera",
-          installationTitle: "Tapo",
-          launch: {
-            type: "stdio",
-            command: "node",
-            args: [],
-            cwd: "/plugin",
-            env: {},
-            secrets: [
-              { name: "CAMERA_PASSWORD", title: "Camera password" },
-              { name: "CAMERA_USER", title: "Camera user" },
-            ],
-          },
-        },
+        kind: "app",
+        app: null,
+        access: "read",
+        definitionId: "calendar",
       },
       app: null,
-      savedSecrets: ["CAMERA_USER"],
     },
   }));
-  const dispatch = vi.fn(async () => ({ type: "integration.computer.setup.respond" }));
+  const dispatch = vi.fn(async (_command: unknown) => ({
+    type: "integration.computer.setup.respond",
+  }));
   const host = {
     getSnapshot: () => ({ machines: [], user: { id: "owner" } }),
     subscribe: () => () => {},
@@ -123,29 +103,16 @@ it("asks for a server's secrets, keeps saved ones blank, and sends only what was
   try {
     await act(async () => root.render(<Review />));
     await act(async () => button("Review").click());
-    const fields = [...document.querySelectorAll<HTMLInputElement>("input")];
-    expect(fields.map(({ type }) => type)).toEqual(["password", "password"]);
-    expect(fields[1]?.placeholder).toBe("Saved. Leave blank to keep it.");
-    expect(document.body.textContent).toContain("Its program receives this as CAMERA_PASSWORD.");
-
-    await act(async () => button("Allow").click());
-    expect(document.body.textContent).toContain("Enter Camera password.");
-    expect(dispatch).not.toHaveBeenCalled();
-
-    await act(async () => {
-      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-      setValue.call(fields[0], "hunter2");
-      fields[0]!.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    expect(container.querySelector("input")).toBeNull();
     await act(async () => button("Allow").click());
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         decision: "allow",
-        secrets: { CAMERA_PASSWORD: "hunter2" },
         setupRequestId: "request",
         type: "integration.computer.setup.respond",
       }),
     );
+    expect(dispatch.mock.calls[0]?.[0]).not.toHaveProperty("secrets");
   } finally {
     await act(async () => root.unmount());
     container.remove();

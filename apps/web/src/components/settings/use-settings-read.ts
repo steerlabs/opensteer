@@ -1,5 +1,5 @@
 import { pluginChangeAffects } from "@opensteer/client/plugins";
-import type { PluginChange } from "@opensteer/protocol";
+import type { PluginResourceCategory } from "@opensteer/protocol";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { useMemo, useRef } from "react";
@@ -15,7 +15,10 @@ export function useSettingsRead<T>(
   read: () => Promise<T>,
   key: string,
   remember = false,
-  interest?: PluginChange,
+  interest?: {
+    readonly pluginId?: string;
+    readonly categories?: readonly PluginResourceCategory[];
+  },
   label = "settings",
   /** A personal resource whose revision also makes this read stale. */
   staleWith?: PersonalResourceKind,
@@ -34,8 +37,9 @@ export function useSettingsRead<T>(
         read: () => current.current(),
         subscribeInvalidation: (listener) => {
           const releasePlugins = hostClient.subscribePluginsChanged((change) => {
-            if (pluginChangeAffects(change, watched.current?.categories, watched.current?.pluginId))
-              listener();
+            const { categories, pluginId } = watched.current ?? {};
+            if (pluginId && change.pluginIds && !change.pluginIds.includes(pluginId)) return;
+            if (pluginChangeAffects(change, categories)) listener();
           });
           if (!staleWith) return releasePlugins;
           const releaseResource = hostClient.watchPersonalResource(staleWith, listener);

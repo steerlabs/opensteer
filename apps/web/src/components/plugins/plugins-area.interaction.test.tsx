@@ -199,6 +199,26 @@ async function webhookStep(host: MockHostClient, pluginId: string, webhookId: st
   return setup.data.step;
 }
 
+it("enables and disables schedules with one switch per schedule", async () => {
+  const { client } = await mount("/settings/plugins/installed/plg_linear");
+  const dispatch = vi.spyOn(client, "dispatch");
+  await until(() => text().includes("Close stale issues"), "the schedules loaded");
+  expect(text()).not.toContain("Run on its own");
+  expect(text()).not.toContain("Ask me each time");
+  const schedule = document.querySelector<HTMLInputElement>(
+    '[role="switch"][aria-label="Run Close stale issues"]',
+  );
+  expect(schedule?.checked).toBe(true);
+  await act(async () => schedule!.click());
+  expect(dispatch).toHaveBeenCalledWith({
+    enabled: false,
+    idempotencyKey: expect.any(String),
+    pluginId: "plg_linear",
+    schedule: "Close stale issues",
+    type: "plugins.schedule.configure",
+  });
+});
+
 it("finishes a manual webhook setup with the secret and field the service gave", async () => {
   const { client } = await mount("/settings/plugins/installed/plg_linear");
   await until(() => text().includes("Project updates"), "the Linear plugin loaded");
@@ -282,7 +302,7 @@ it("reaches every installed plugin past the first page", async () => {
       await press("Show more plugins");
       await until(() => !text().includes("Loading…"), "the next page loaded");
     }
-    expect(document.querySelectorAll('[role="listitem"][href*="plg_helper_"]')).toHaveLength(120);
+    expect(document.querySelectorAll('a[href*="plg_helper_"]')).toHaveLength(120);
     expect(text()).not.toContain("Show more plugins");
   } finally {
     window.history.replaceState(null, "", "/");

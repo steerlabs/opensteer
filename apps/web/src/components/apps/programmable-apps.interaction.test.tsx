@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
 import type { HostClient } from "@opensteer/client/host";
-import { AppsPage } from "./apps-page.js";
+import { PluginsArea } from "../plugins/plugins-area.js";
 
 const harness = vi.hoisted(() => ({ client: null as unknown as HostClient }));
 vi.mock("../app-shell.js", () => ({
@@ -27,25 +27,40 @@ afterEach(() => {
   globalThis.sessionStorage?.clear();
 });
 
-function clickButton(container: ParentNode, label: string) {
-  const buttons = [...container.querySelectorAll("button")];
-  const target = buttons.find(
-    (btn) => btn.textContent?.trim() === label || btn.getAttribute("aria-label")?.trim() === label,
+function versionRow(node: ParentNode, version: number) {
+  const found = [...node.querySelectorAll(".card__row")].find(
+    (row) => row.querySelector(".card__row-title")?.textContent === `Version ${version}`,
   );
-  if (!target) {
-    throw new Error(
-      `Button "${label}" not found. Available: ${buttons.map((b) => b.textContent?.trim() || b.getAttribute("aria-label")).join(", ")}`,
-    );
-  }
-  act(() => {
-    target.click();
-  });
+  expect(found).toBeDefined();
+  return found!;
 }
 
-describe("Web programmable apps", () => {
-  it("supports static version rollback without API or shell approval controls", async () => {
+describe("Web plugin versions", () => {
+  it("activates a retained version by number from Settings without launch approval controls", async () => {
     client = new MockHostClient({ latencyMs: 0 });
     await client.load();
+    await client.rpc["plugins.accounts.list"]({});
+    const rpc = client.rpc;
+    const read = async (...args: Parameters<HostClient["rpc"]["plugins.get"]>) => {
+      const result = await rpc["plugins.get"](...args);
+      if (!result.ok) return result;
+      return {
+        ...result,
+        data: {
+          ...result.data,
+          versions: result.data.versions.map((version) => ({
+            ...version,
+            version: Number(version.id.split("_").at(-1)),
+          })),
+        },
+      };
+    };
+    Object.defineProperty(client, "rpc", {
+      value: new Proxy(rpc, {
+        get: (target, name) => (name === "plugins.get" ? read : Reflect.get(target, name)),
+      }),
+    });
+    const dispatch = vi.spyOn(client, "dispatch");
     harness.client = client;
     const node = document.createElement("div");
     document.body.append(node);
@@ -53,33 +68,30 @@ describe("Web programmable apps", () => {
 
     await act(async () =>
       root!.render(
-        <MemoryRouter>
-          <AppsPage />
+        <MemoryRouter initialEntries={["/settings/plugins/installed/plg_linear"]}>
+          <PluginsArea />
         </MemoryRouter>,
       ),
     );
+    await vi.waitFor(() => expect(versionRow(node, 3).textContent).toContain("In use"));
+    expect(versionRow(node, 1).textContent).toContain("Use this version");
+    expect(node.textContent).not.toContain("Opensteer API access");
+    expect(node.textContent).not.toContain("Use as Home");
+    expect(node.textContent).not.toContain("Use as Sidebar");
 
-    await vi.waitFor(() => {
-      expect(node.textContent).toContain("LinkedIn Room");
+    await act(async () => versionRow(node, 1).querySelector("button")!.click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const confirm = [...dialog.querySelectorAll("button")].find(
+      (button) => button.textContent === "Use this version",
+    )!;
+    await act(async () => confirm.click());
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "plugins.version.activate",
+      idempotencyKey: expect.any(String),
+      pluginId: "plg_linear",
+      version: 1,
     });
-
-    // Open LinkedIn Room controls dialog from its menu
-    clickButton(node, "LinkedIn Room options");
-    clickButton(document.body, "Versions");
-    await vi.waitFor(() => {
-      expect(document.body.textContent).toContain("v2 · Current");
-      expect(document.body.textContent).toContain("v1");
-    });
-
-    expect(document.body.textContent).not.toContain("Opensteer API access");
-    expect(document.body.textContent).not.toContain("Use as Home");
-    expect(document.body.textContent).not.toContain("Use as Sidebar");
-
-    // Roll back to the retained v1.
-    clickButton(document.body, "Roll back");
-    await vi.waitFor(() => {
-      expect(document.body.textContent).toContain("v1 · Current");
-      expect(document.body.textContent).not.toContain("Version 1 needs approval");
-    });
+    await vi.waitFor(() => expect(versionRow(node, 1).textContent).toContain("In use"));
+    expect(node.textContent).not.toContain("Version 1 needs approval");
   });
 });

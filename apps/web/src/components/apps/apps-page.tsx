@@ -1,375 +1,172 @@
+import { memo, useState, type CSSProperties } from "react";
+import { Link } from "react-router";
 import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type FormEvent,
-} from "react";
-import {
-  appCloudStatus,
-  appCover,
-  appFacts,
-  appIsServer,
-  appIsShared,
-  appNoticeTitle,
-  appOrigin,
-  appServerControls,
-  appStatus,
-  appsFilters,
-  appsSummary,
-  filterApps,
+  formatTimeAgo,
   markColorPaint,
-  sameAppOrigin,
-  type AppAction,
-  type AppActionFailure,
-  type AppsFilter,
-  type AppsList,
-  type AppStatus,
+  threadInDirectory,
+  unwrapRpcResult,
   type HostClient,
 } from "@opensteer/client/host";
-import { useAppsList, useHostSelector } from "@opensteer/client/react";
-import type { App, AppId } from "@opensteer/core";
+import { useDebouncedValue, useHostSelector, usePagedList } from "@opensteer/client/react";
+import type { PluginSummaryView } from "@opensteer/protocol";
+import { useMinuteClock } from "../../ui-utils.js";
 import { useShell } from "../app-shell.js";
-import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { IconGlyph } from "../icon-glyph.js";
 import { LoadingRows } from "../loading-rows.js";
 import { PageTopbar } from "../page-header.js";
-import { SegmentedControl } from "../segmented-control.js";
-import { SurfaceMenu, type SurfaceMenuItem } from "../surface-menu.js";
-import { useMinuteClock } from "../../ui-utils.js";
+import { pluginPath } from "../plugins/plugins-area.js";
+import { SettingsError } from "../settings/primitives.js";
+import { useSettingsRead } from "../settings/use-settings-read.js";
+import { useToast } from "../toast.js";
+import { act, readWords, toastFailure } from "../use-action.js";
 import { AreaLink } from "../workspace/area-link.js";
 import { taskPath } from "../workspace/navigation.js";
 import { TaskMark } from "../workspace/task-mark.js";
 import { useOptionalWorkspace, type WorkspaceState } from "../workspace/workspace-context.js";
-import { AppControlsDialog, useAppControlsAvailable } from "./app-access-controls.js";
-import { AppShareDialog } from "./app-share.js";
 
-/**
- * A dialog the page holds for one app. It reads the app from the list, so it stays current and
- * closes when the app goes. `returnTo` is the tile's ⋯, where focus goes back on close: the menu
- * row that opened the dialog is gone by then.
- */
-type AppDialog = {
-  readonly kind: "share" | "controls" | "delete";
-  readonly appId: AppId;
-  readonly returnTo: HTMLElement | null;
-};
-
-/**
- * Every app the person published, whichever chat made it, as a grid of faces: pressing one opens
- * it as a tab. Each says only what it is doing now and where it came from; the rest of what can be
- * done to it (settings, sharing, its server, its name, deleting it) waits behind its ⋯. The list
- * is read only while this page is shown.
- */
 export function AppsPage() {
   const { hostClient, openMobileNavigation } = useShell();
   const workspace = useOptionalWorkspace();
-  const { list, state } = useAppsList(hostClient);
   const now = useMinuteClock();
-  const [filter, setFilter] = useState<AppsFilter>("all");
-  const [query, setQuery] = useState("");
-  const [dialog, setDialog] = useState<AppDialog | null>(null);
-  const apps = state.apps;
-  const shown = useMemo(
-    () => (apps === null ? null : filterApps(apps, filter, query)),
-    [apps, filter, query],
+  const [search, setSearch] = useState("");
+  const query = useDebouncedValue(search.trim());
+  const filter = { hasPage: true, ...(query ? { query } : {}) };
+  const first = useSettingsRead(
+    () => hostClient.rpc["plugins.installed.list"](filter).then(unwrapRpcResult),
+    `apps:${query}`,
+    false,
+    undefined,
+    "apps",
   );
-  const summary = apps === null ? null : appsSummary(apps);
-  const dialogApp = dialog ? (apps?.find((app) => app.appId === dialog.appId) ?? null) : null;
-  const search = useRef<HTMLInputElement | null>(null);
-  /** Where focus goes once the open dialog has closed. */
-  const refocus = useRef<HTMLElement | null>(null);
-  const closeDialog = (next: HTMLElement | null = dialog?.returnTo ?? null) => {
-    refocus.current = next;
-    setDialog(null);
-  };
-  // After the dialog's own cleanup: its ⋯ while that tile is still shown, else the search field
-  // (the tile left the filter, or the app is being deleted).
-  useEffect(() => {
-    if (dialog !== null) return;
-    const target = refocus.current;
-    refocus.current = null;
-    if (target) (target.isConnected ? target : search.current)?.focus();
-  }, [dialog]);
+  const cursor = first.data?.cursor ?? null;
+  const [openedMore, setOpenedMore] = useState<string | null>(null);
+  const showMore = cursor !== null && openedMore === cursor;
+  const more = usePagedList(
+    showMore
+      ? async (next) => {
+          const result = await hostClient.rpc["plugins.installed.page"]({
+            ...filter,
+            cursor: next ?? cursor,
+          }).then(unwrapRpcResult);
+          return { items: result.plugins, nextCursor: result.cursor };
+        }
+      : null,
+    `apps-more:${query}:${cursor}`,
+    hostClient,
+  );
+  const apps =
+    first.data?.plugins && showMore ? [...first.data.plugins, ...more.items] : first.data?.plugins;
+  const moreCursor = showMore ? more.nextCursor : cursor;
   return (
     <div className="page">
       <PageTopbar onOpenNavigation={openMobileNavigation} title="Apps" />
       <div className="page__inner apps-page">
         <header className="apps-head">
-          <div className="apps-head__words">
-            <h1 className="page__title">Apps</h1>
-            {summary && summary.total > 0 ? (
-              <p className="apps-head__summary">
-                {summary.total === 1 ? "1 app" : `${summary.total} apps`}
-                {summary.running > 0 ? (
-                  <span className="apps-head__running">
-                    <span aria-hidden="true" className="app-status__dot" />
-                    {summary.running} running
-                  </span>
-                ) : null}
-              </p>
-            ) : null}
-          </div>
-          {apps && apps.length > 0 ? (
-            <div className="apps-head__tools">
-              <label className="apps-search">
-                <Icon name="search" />
-                <input
-                  aria-label="Search apps"
-                  ref={search}
-                  onChange={(event) => setQuery(event.currentTarget.value)}
-                  placeholder="Search apps"
-                  type="search"
-                  value={query}
-                />
-              </label>
-              <SegmentedControl
-                ariaLabel="Show apps"
-                onChange={setFilter}
-                options={appsFilters}
-                value={filter}
-              />
-            </div>
-          ) : null}
+          <h1 className="page__title">Apps</h1>
+          <label className="apps-search">
+            <Icon name="search" />
+            <input
+              aria-label="Search apps"
+              maxLength={200}
+              onChange={(event) => setSearch(event.currentTarget.value)}
+              placeholder="Search apps"
+              type="search"
+              value={search}
+            />
+          </label>
         </header>
-        {state.error ? (
-          <p aria-live="assertive" className="notice notice--error" role="alert">
-            <Icon name="alert-circle" />
-            <span>{state.error}</span>
-            <button className="btn btn--small" onClick={() => void list.reload()} type="button">
-              Try again
-            </button>
-          </p>
+        <SettingsError message={first.error} />
+        {first.error ? (
+          <button className="btn btn--small" onClick={first.reload} type="button">
+            Try again
+          </button>
+        ) : !apps ? (
+          <LoadingRows label="Loading apps" />
         ) : null}
-        {state.notices.map((notice) =>
-          notice.message === null ? (
-            <p aria-live="polite" className="notice" key={notice.appId} role="status">
-              <Icon name="clock" />
-              <span>{appNoticeTitle(notice)}</span>
-            </p>
-          ) : (
-            <p
-              aria-live="assertive"
-              className="notice notice--error"
-              key={notice.appId}
-              role="alert"
-            >
-              <Icon name="alert-circle" />
-              <span>
-                {appNoticeTitle(notice)}: {notice.message}
-              </span>
-              <button
-                className="btn btn--small"
-                onClick={() => list.dismissFailure(notice.appId)}
-                type="button"
-              >
-                Dismiss
-              </button>
-            </p>
-          ),
-        )}
-        {apps === null && !state.error ? <LoadingRows label="Loading apps" /> : null}
         {apps?.length === 0 ? (
           <p className="apps-empty">
-            No apps yet. Ask your agent to build one, and it appears here.
+            {query ? "No apps match your search." : "No apps yet. Ask your agent to build one."}
           </p>
         ) : null}
-        {apps && apps.length > 0 && shown?.length === 0 ? (
-          <p className="apps-empty">
-            No apps match.{" "}
-            <button
-              className="btn btn--ghost btn--small"
-              onClick={() => {
-                setQuery("");
-                setFilter("all");
-              }}
-              type="button"
-            >
-              Show all apps
-            </button>
-          </p>
-        ) : null}
-        {shown && shown.length > 0 ? (
+        {apps && apps.length > 0 ? (
           <ul aria-label="Apps" className="apps-grid">
-            {shown.map((app) => (
+            {apps.map((plugin) => (
               <AppTile
-                app={app}
-                failure={state.failures.get(app.appId) ?? null}
                 hostClient={hostClient}
-                key={app.appId}
-                list={list}
+                key={plugin.id}
                 now={now}
-                onDialog={setDialog}
-                pending={state.pending.get(app.appId) ?? null}
+                plugin={plugin}
                 workspace={workspace}
               />
             ))}
           </ul>
         ) : null}
+        <SettingsError message={readWords(more.error)} />
+        {moreCursor || more.loading || more.error ? (
+          <button
+            className="btn btn--small"
+            disabled={more.loading || more.loadingMore}
+            onClick={() => {
+              if (!showMore) setOpenedMore(cursor);
+              else if (more.error) more.reload();
+              else more.more();
+            }}
+            type="button"
+          >
+            {more.loading || more.loadingMore ? "Loading…" : "Show more apps"}
+          </button>
+        ) : null}
       </div>
-      {dialog?.kind === "share" && dialogApp ? (
-        <AppShareDialog app={dialogApp} hostClient={hostClient} onClose={() => closeDialog()} />
-      ) : null}
-      {dialog?.kind === "controls" && dialogApp ? (
-        <AppControlsDialog app={dialogApp} hostClient={hostClient} onClose={() => closeDialog()} />
-      ) : null}
-      {dialog?.kind === "delete" && dialogApp ? (
-        <Dialog
-          footer={
-            <>
-              <button className="btn" onClick={() => closeDialog()} type="button">
-                Cancel
-              </button>
-              <button
-                className="btn btn--danger"
-                onClick={() => {
-                  void list.delete(dialogApp.appId);
-                  // Its tile is about to go, and its ⋯ with it.
-                  closeDialog(search.current);
-                }}
-                type="button"
-              >
-                Delete app
-              </button>
-            </>
-          }
-          labelledBy="app-delete-title"
-          onClose={() => closeDialog()}
-          title={`Delete ${dialogApp.name}?`}
-        >
-          <p className="browser-dialog__message">
-            {appIsServer(dialogApp) ? "Its server stops and its tab closes." : "Its tab closes."}{" "}
-            {dialogApp.hosted ? "Its cloud deployment and share links are also removed. " : ""}
-            Its folder and data stay on its computer.
-          </p>
-        </Dialog>
-      ) : null}
     </div>
   );
 }
 
+const serverStatus = {
+  running: { label: "Running", tone: "ok" },
+  stopped: { label: "Stopped", tone: "muted" },
+  failed: { label: "Failed", tone: "bad" },
+  offline: { label: "Offline", tone: "warn" },
+} satisfies Record<
+  NonNullable<PluginSummaryView["server"]>["state"],
+  { label: string; tone: string }
+>;
+
 const AppTile = memo(function AppTile({
-  app,
-  failure,
   hostClient,
-  list,
   now,
-  onDialog,
-  pending,
+  plugin,
   workspace,
 }: {
-  readonly app: App;
-  readonly failure: AppActionFailure | null;
   readonly hostClient: HostClient;
-  readonly list: AppsList;
-  /** The minute clock, so "Updated 5m ago" stays true while the page is open. */
   readonly now: number;
-  readonly onDialog: (dialog: AppDialog) => void;
-  readonly pending: AppAction | null;
+  readonly plugin: PluginSummaryView;
   readonly workspace: WorkspaceState | null;
 }) {
-  const [renaming, setRenaming] = useState(false);
-  const [name, setName] = useState(app.name);
-  const menuButton = useRef<HTMLButtonElement | null>(null);
-  const setMenuButton = useCallback((button: HTMLButtonElement | null) => {
-    menuButton.current = button;
-  }, []);
-  const origin = useHostSelector(
-    hostClient,
-    (snapshot) => appOrigin(snapshot, app.taskId),
-    sameAppOrigin,
+  const toast = useToast();
+  const [opening, setOpening] = useState(false);
+  const origin = useHostSelector(hostClient, (snapshot) =>
+    plugin.taskId ? threadInDirectory(plugin.taskId, snapshot) : undefined,
   );
-  // Which computer runs it is worth saying only once there is more than one.
-  const computer = useHostSelector(hostClient, (snapshot) =>
-    snapshot.machines.length > 1
-      ? (snapshot.machines.find((machine) => machine.id === app.computerId)?.name ?? null)
-      : null,
-  );
-  const controlsAvailable = useAppControlsAvailable(hostClient);
-  const busy = pending !== null;
-  const status = appStatus(app, pending);
-  const cloud = appCloudStatus(app);
-  const run = appServerControls(app);
-  const shared = appIsShared(app);
-  const facts = appFacts(app, { computer, now: new Date(now) });
-  const cover = appCover(app, origin?.mark ?? null);
-  const paint = markColorPaint[cover.color];
-  const show = (kind: AppDialog["kind"]) =>
-    onDialog({ kind, appId: app.appId, returnTo: menuButton.current });
-  const open = () => {
-    if (!workspace) return;
-    const place = workspace.nav.beginPlaceOperation();
-    void list.track(app.appId, "open", async () => {
-      const tab = await hostClient.openTab({ kind: "app", appId: app.appId });
-      place({ kind: "tab", tabId: tab.tabId });
-    });
-  };
-  const rename = (event: FormEvent) => {
-    event.preventDefault();
-    const next = name.trim();
-    setRenaming(false);
-    if (next && next !== app.name) void list.rename(app.appId, next);
-    else setName(app.name);
-  };
-  const menu: SurfaceMenuItem[] = [
-    { icon: "external-link", label: "Open", disabled: busy || !workspace, onSelect: open },
-    ...(controlsAvailable
-      ? [{ icon: "sliders" as const, label: "Versions", onSelect: () => show("controls") }]
-      : []),
-    {
-      icon: shared ? "link" : "share",
-      label: shared ? "Sharing" : "Share",
-      detail: shared ? "Anyone with the link" : undefined,
-      onSelect: () => show("share"),
-    },
-    ...(run.start
-      ? [
-          {
-            icon: "bolt" as const,
-            label: "Start server",
-            disabled: busy,
-            onSelect: () => void list.start(app.appId),
-          },
-        ]
-      : []),
-    ...(run.stop
-      ? [
-          {
-            icon: "stop" as const,
-            label: "Stop server",
-            disabled: busy,
-            onSelect: () => void list.stop(app.appId),
-          },
-        ]
-      : []),
-    {
-      icon: "pencil",
-      label: "Rename",
-      disabled: busy,
-      onSelect: () => {
-        setName(app.name);
-        setRenaming(true);
-      },
-    },
-    {
-      danger: true,
-      icon: "trash",
-      label: "Delete",
-      disabled: busy,
-      onSelect: () => show("delete"),
-    },
-  ];
+  const paint = markColorPaint[origin?.color ?? (plugin.server ? "teal" : "blue")];
+  const status = plugin.server ? serverStatus[plugin.server.state] : null;
   return (
-    <li aria-busy={busy} className="app-tile" data-app-id={app.appId}>
+    <li aria-busy={opening} className="app-tile">
       <button
-        aria-label={`Open ${app.name}`}
+        aria-label={`Open ${plugin.name}`}
         className="app-tile__cover"
-        disabled={busy || !workspace}
-        onClick={open}
+        disabled={opening || !workspace}
+        onClick={() => {
+          if (!workspace || opening) return;
+          setOpening(true);
+          const show = workspace.nav.beginPlaceOperation();
+          void act(hostClient, { label: "open this plugin", done: "opened" }, () =>
+            hostClient.openTab({ kind: "plugin", pluginId: plugin.id }),
+          )
+            .then((tab) => show({ kind: "tab", tabId: tab.tabId }))
+            .catch((reason: unknown) => toastFailure(toast)(reason))
+            .finally(() => setOpening(false));
+        }}
         style={
           {
             "--app-cover-from": paint.tile[0],
@@ -378,86 +175,40 @@ const AppTile = memo(function AppTile({
         }
         type="button"
       >
-        <span aria-hidden="true" className="app-tile__glyph">
-          <IconGlyph icon={cover.icon} />
+        <span aria-hidden className="app-tile__glyph">
+          <IconGlyph icon={origin?.icon ?? (plugin.server ? "server" : "document")} />
         </span>
       </button>
       <div className="app-tile__meta">
         <div className="app-tile__words">
-          {renaming ? (
-            <form className="app-tile__rename" onSubmit={rename}>
-              <input
-                aria-label="App name"
-                autoFocus
-                maxLength={160}
-                onBlur={rename}
-                onChange={(event) => setName(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    setName(app.name);
-                    setRenaming(false);
-                  }
-                }}
-                value={name}
-              />
-            </form>
-          ) : (
-            <h2 className="app-tile__name" title={app.name}>
-              {app.name}
-            </h2>
-          )}
+          <h2 className="app-tile__name" title={plugin.name}>
+            {plugin.name}
+          </h2>
           <p className="app-tile__line">
-            {status ? <StatusWords status={status} /> : null}
-            {cloud ? <StatusWords status={cloud} /> : null}
-            {facts.map((fact) => (
-              <span key={fact}>{fact}</span>
-            ))}
+            {status ? (
+              <span className={`app-status app-status--${status.tone}`}>
+                <span aria-hidden className="app-status__dot" />
+                {status.label}
+              </span>
+            ) : null}
+            <span>{formatTimeAgo(plugin.updatedAt, new Date(now))}</span>
           </p>
-          {origin === null ? (
-            <p className="app-tile__origin app-tile__origin--gone">Chat deleted</p>
-          ) : (
-            <AreaLink className="app-tile__origin" to={taskPath(origin.threadId)}>
-              <TaskMark mark={origin.mark} size={16} />
+          {origin ? (
+            <AreaLink className="app-tile__origin" to={taskPath(origin.id)}>
+              <TaskMark mark={{ icon: origin.icon, color: origin.color ?? null }} size={16} />
               <span>{origin.title || "Chat"}</span>
             </AreaLink>
-          )}
-        </div>
-        <div className="app-tile__actions">
-          {run.start && !busy ? (
-            <button
-              aria-label={`Start ${app.name}`}
-              className="btn btn--small"
-              onClick={() => void list.start(app.appId)}
-              type="button"
-            >
-              Start
-            </button>
           ) : null}
-          <SurfaceMenu buttonRef={setMenuButton} items={menu} label={`${app.name} options`} />
         </div>
+        <Link
+          aria-label={`Settings for ${plugin.name}`}
+          className="icon-btn"
+          to={pluginPath(plugin.id)}
+          title="Plugin settings"
+        >
+          <Icon name="settings" />
+        </Link>
       </div>
-      {failure ? (
-        <p className="app-tile__failure" role="alert">
-          <span>{failure.message}</span>
-          <button
-            aria-label="Dismiss"
-            className="icon-btn"
-            onClick={() => list.dismissFailure(app.appId)}
-            type="button"
-          >
-            <Icon name="close" />
-          </button>
-        </p>
-      ) : null}
     </li>
   );
 });
-
-function StatusWords({ status }: { readonly status: AppStatus }) {
-  return (
-    <span className={`app-status app-status--${status.tone}`}>
-      <span aria-hidden="true" className="app-status__dot" />
-      {status.label}
-    </span>
-  );
-}

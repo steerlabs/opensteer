@@ -33,14 +33,12 @@ import { SectionHeader, SettingsError, SettingsSegmented } from "../settings/pri
 import { useSettingsRead } from "../settings/use-settings-read.js";
 import { AgentHomeSkills } from "./agent-home-skills.js";
 import { DeviceAppRows, SetUpDeviceApp } from "./device-app-catalog.js";
-import { LocalTools, LocalToolPage } from "./local-tools.js";
 import { PluginAccounts } from "./plugin-accounts.js";
 import { PluginPage } from "./plugin-page.js";
 
 export const pluginsPath = "/settings/plugins";
 export const pluginPath = (pluginId: string) =>
   `${pluginsPath}/installed/${encodeURIComponent(pluginId)}`;
-export const localToolPath = (id: string) => `${pluginsPath}/on-device/${encodeURIComponent(id)}`;
 const skillsPath = `${pluginsPath}/skills`;
 export const pluginAccountsPath = `${pluginsPath}/accounts`;
 
@@ -80,8 +78,6 @@ export function PluginsArea() {
   if (suffix[0] === "catalog" || suffix[0] === "add") return <PluginCatalog />;
   if (suffix[0] === "installed" && suffix[1])
     return <PluginPage key={suffix[1]} pluginId={decodeURIComponent(suffix[1])} />;
-  if (suffix[0] === "on-device" && suffix[1])
-    return <LocalToolPage key={suffix[1]} id={decodeURIComponent(suffix[1])} />;
   if (suffix[0] === "skills") return <AgentHomeSkills />;
   if (suffix[0] === "accounts") return <PluginAccounts />;
   return <InstalledPlugins />;
@@ -112,7 +108,7 @@ function InstalledPlugins() {
     <div className="plugins-area">
       <SectionHeader
         title="Plugins"
-        lead="Tools your agents can use with your accounts, running on this computer."
+        lead="Manage the plugins your agents can use and the pages they publish."
         action={
           <Link className="btn btn--primary btn--small" to={`${pluginsPath}/catalog`}>
             <Icon name="plus" />
@@ -152,7 +148,6 @@ function InstalledPlugins() {
               <h2 className="settings-group__title">{group.title}</h2>
               <div
                 className={`card${group.id === "attention" ? " settings-plugin-attention" : ""}`}
-                role="list"
               >
                 {group.plugins.map((plugin) => (
                   <InstalledRow key={plugin.id} plugin={plugin} />
@@ -173,7 +168,6 @@ function InstalledPlugins() {
           ) : null}
         </>
       )}
-      {installed.data?.local.length ? <LocalTools tools={installed.data.local} /> : null}
       <section className="settings-group">
         <h2 className="settings-group__title">Your agent</h2>
         <div className="card">
@@ -242,7 +236,7 @@ function InstalledPlugins() {
 function InstalledRow({ plugin }: { readonly plugin: PluginSummaryView }) {
   const status = pluginStatusView(plugin);
   return (
-    <Link className="card__row plugins-row" role="listitem" to={pluginPath(plugin.id)}>
+    <Link className="card__row plugins-row" to={pluginPath(plugin.id)}>
       <PluginIcon iconRef={plugin.iconRef} id={plugin.slug} name={plugin.name} />
       <span className="card__row-body">
         <span className="card__row-title">{plugin.name}</span>

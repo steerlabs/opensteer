@@ -9,7 +9,6 @@ import {
 import { useOutboxTranscript } from "@opensteer/client/react";
 import { hostMessageOutbox, splitLocalMessages } from "@opensteer/client/host";
 import { useThreadVisits } from "@opensteer/client/react";
-import { ThreadServerApprovals } from "./computer-apps/thread-server-approvals.js";
 import type { PasswordsSetupOffer } from "@opensteer/client/host";
 import { readTail, type TailReading } from "@opensteer/shared/tailFollow";
 import {
@@ -1679,7 +1678,6 @@ const ThreadView = memo(function ThreadView({
                     />
                   </div>
                 )}
-                <ThreadServerApprovals threadId={thread.id} />
                 {/* Requests stay enabled offline; an answer then says it wasn't sent. */}
                 <RequestStack
                   composer={!voiceThread}
