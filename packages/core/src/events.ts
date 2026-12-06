@@ -1,5 +1,6 @@
 import { DeviceIdSchema } from "./devices.js";
 import { TabIdSchema } from "./ids.js";
+import { TabPluginIdSchema } from "./tabs.js";
 import { CompactionReturnHintSchema } from "./idle-compaction.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -198,6 +199,12 @@ const placeSiteSchema = z
 const eventDataSchemas = {
   "app.published": z.strictObject({
     appId: AppIdSchema,
+    version: z.number().int().positive(),
+    title: AppNameSchema,
+  }),
+  /** A Run published a plugin version with a page. */
+  "plugin.published": z.strictObject({
+    pluginId: TabPluginIdSchema,
     version: z.number().int().positive(),
     title: AppNameSchema,
   }),
@@ -479,6 +486,7 @@ const eventDataSchemas = {
 const {
   "place.entered": _hostPlaceEntered,
   "app.published": _hostAppPublished,
+  "plugin.published": _hostPluginPublished,
   ...runnerWritableEventDataSchemas
 } = eventDataSchemas;
 const runnerEventDataSchemas = {
@@ -525,6 +533,7 @@ const runnerEventDataSchemas = {
 
 const eventDataViewSchemas = {
   "app.published": z.object(eventDataSchemas["app.published"].shape),
+  "plugin.published": z.object(eventDataSchemas["plugin.published"].shape),
   "place.entered": z.object({
     ...eventDataSchemas["place.entered"].shape,
   }),
@@ -728,6 +737,7 @@ export const AgentEventSchema = z
     makeEventVariant("thread.access-mode-updated"),
     PlaceEnteredEventSchema,
     makeEventVariant("app.published").extend({ runId: RunIdSchema }),
+    makeEventVariant("plugin.published").extend({ runId: RunIdSchema }),
   ])
   .refine(
     (event) =>
@@ -786,6 +796,7 @@ export const AgentEventViewSchema = z
     makeEventViewVariant("thread.access-mode-updated"),
     PlaceEnteredEventViewSchema,
     makeEventViewVariant("app.published").extend({ runId: RunIdSchema }),
+    makeEventViewVariant("plugin.published").extend({ runId: RunIdSchema }),
   ])
   .refine(
     (event) =>

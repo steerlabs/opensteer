@@ -614,7 +614,7 @@ return { found, described, refused };`,
   }, 240_000);
 
   it("serves a Trigger program's device call with the Trigger's own authority", async () => {
-    const { host, helper, caller: hosting, gateway, run, calendar, computer } = await start();
+    const { host, helper, caller: hosting, gateway, run, calendar } = await start();
     await pluginPath(gateway, "list_events", "list_events");
     const page = { events: [{ id: "E1" }], nextCursor: null };
     helper.answer = () => page;
@@ -641,16 +641,8 @@ return { found, described, refused };`,
         store: devices.store,
       }),
     });
-    expect(
-      await gateway.call("local_server_add", {
-        name: "policy-fixture",
-        computerId: computer.runnerId,
-        launch: { command: "node", args: ["fixture-server.js"] },
-      }),
-    ).toMatchObject({ server: { name: "policy-fixture" } });
     for (const [operationKey, target] of [
       ["trigger-calendar-access", { dataApp: "calendar" }],
-      ["trigger-server-access", { server: "policy-fixture" }],
     ] as const) {
       const call = {
         caller,

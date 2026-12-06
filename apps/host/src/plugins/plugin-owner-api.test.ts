@@ -313,8 +313,39 @@ function setup(
       })),
     })),
   );
+  const engineIds = Array.from({ length: options.plugins ?? 3 }, (_, index) => `p${index}`);
+  const registry = {
+    enginePage: vi.fn(async () => undefined),
+    inventory: vi.fn(async (_owner: UserId, pluginId?: string) =>
+      engineIds
+        .filter((id) => pluginId === undefined || id === pluginId)
+        .map((id) => ({
+          id,
+          name: `Plugin ${id}`,
+          namespace: null,
+          threadId: null,
+          updatedAt: new Date(Date.UTC(2026, 9, 1)),
+          version: id === "p1" ? null : 2,
+          sandbox: true,
+          server: null,
+          hasPage: false,
+        })),
+    ),
+    versions: vi.fn(async (_owner: UserId, pluginId: string) =>
+      Array.from({ length: options.versions ?? 2 }, (_, index) => ({
+        version: (options.versions ?? 2) - index,
+        createdAt: new Date(
+          Date.UTC(2026, 9, 1) + ((options.versions ?? 2) - index - 1) * 3_600_000,
+        ),
+        createdByRun: null,
+        deploymentId: `${pluginId}-v${(options.versions ?? 2) - index}`,
+        active: (options.versions ?? 2) - index === 2,
+      })),
+    ),
+  };
   const api = new PluginOwnerApi({
     service: service as never,
+    registry: registry as never,
     ...(options.published ? { published: options.published } : {}),
     settings: store as never,
     accountLinked,
@@ -325,7 +356,7 @@ function setup(
     localTools,
     changed,
   });
-  return { api, service, store, settings, accountLinked, changed, localTools };
+  return { api, service, store, settings, accountLinked, changed, localTools, registry };
 }
 
 type Unkeyed = PluginCommand extends infer C
@@ -353,6 +384,12 @@ it("publishes and manages a server through its registry identity", async () => {
     deployHosted: vi.fn(),
     cancelHosted: vi.fn(),
     removeHosted: vi.fn(),
+    read: vi.fn(),
+    list: vi.fn(async () => []),
+    rename: vi.fn(),
+    grantAccess: vi.fn(),
+    revokeAccess: vi.fn(),
+    hostedLogs: vi.fn(),
   };
   const { api } = setup({
     published: {
@@ -374,6 +411,8 @@ it("publishes and manages a server through its registry identity", async () => {
         place: vi.fn(),
         activateVersion: vi.fn(),
         prepareVersionActivation: vi.fn(),
+        setServerSecrets: vi.fn(),
+        serverSecrets: vi.fn(),
       },
       packages: { add: vi.fn(), removePlugin: vi.fn(), removePublishedServer: vi.fn() },
       deviceRunner: async () => runnerId,
@@ -456,6 +495,12 @@ it("publishes an attached MCP server with static pages in the same registration"
         deployHosted: vi.fn(),
         cancelHosted: vi.fn(),
         removeHosted: vi.fn(),
+        read: vi.fn(),
+        list: vi.fn(async () => []),
+        rename: vi.fn(),
+        grantAccess: vi.fn(),
+        revokeAccess: vi.fn(),
+        hostedLogs: vi.fn(),
       },
       registry: {
         backend: vi.fn(),
@@ -469,6 +514,8 @@ it("publishes an attached MCP server with static pages in the same registration"
         place: vi.fn(),
         activateVersion: vi.fn(),
         prepareVersionActivation: vi.fn(),
+        setServerSecrets: vi.fn(),
+        serverSecrets: vi.fn(),
       },
       packages: { add: register, removePlugin: vi.fn(), removePublishedServer: vi.fn() },
       deviceRunner: async () => runnerId,
@@ -615,7 +662,7 @@ describe("the person's plugin API", () => {
     const result = await api.reads()["plugins.installed.list"]({}, context(ownerId));
     if (!result.ok) throw new Error("refused");
     const view = hostApi["plugins.installed.list"].success.parse(result.data);
-    expect(view).toMatchObject({ engine: { status: "starting" }, plugins: null, cursor: null });
+    expect(view).toMatchObject({ engine: { status: "starting" }, plugins: [], cursor: null });
     expect(view.local).toHaveLength(100);
     expect(view.local[0]).toEqual({
       id: "app_device_con0",
@@ -662,7 +709,7 @@ describe("the person's plugin API", () => {
     const { api } = setup({ engineDown: true });
     const result = await api.reads()["plugins.installed.list"]({}, context(ownerId));
     expect(result.ok && result.data).toMatchObject({
-      plugins: null,
+      plugins: [],
       local: [{ id: "app_device_con0" }],
     });
   });
@@ -1137,5 +1184,172 @@ describe("the person's plugin API", () => {
       { plugin: "p0", requirement: "linear", scope: "app", account: "acc1" },
       owner,
     );
+  });
+});
+
+describe("one catalogue for every plugin", () => {
+  it("lists installed plugins filtered by name and by whether they have a page", async () => {
+    const { api } = setup();
+    const reads = api.reads();
+    const named = await reads["plugins.installed.list"]({ query: "plugin p1" }, context(ownerId));
+    if (!named.ok) throw new Error("refused");
+    expect(named.data.plugins?.map(({ id }) => id)).toEqual(["p1"]);
+    expect(named.data.plugins?.[0]).toMatchObject({
+      version: null,
+      hasPage: false,
+      taskId: null,
+      server: null,
+    });
+    const paged = await reads["plugins.installed.list"]({ hasPage: true }, context(ownerId));
+    if (!paged.ok) throw new Error("refused");
+    expect(paged.data.plugins).toEqual([]);
+    const all = await reads["plugins.installed.list"]({ hasPage: false }, context(ownerId));
+    if (!all.ok) throw new Error("refused");
+    expect(all.data.plugins?.map(({ id }) => id).sort()).toEqual(["p0", "p1", "p2"]);
+  });
+
+  it("reads a device's data tools under Devices, and nothing that is not one", async () => {
+    const { api, localTools } = setup({ local: 2 });
+    const reads = api.reads();
+    const result = await reads["devices.data-tools.get"](
+      { id: "app_device_con1" },
+      context(ownerId),
+    );
+    if (!result.ok) throw new Error("refused");
+    expect(hostApi["devices.data-tools.get"].success.parse(result.data)).toMatchObject({
+      id: "app_device_con1",
+      unavailable: "Mac is offline.",
+      toolCount: 600,
+      access: "all",
+    });
+    localTools.mockClear();
+    await expect(
+      reads["devices.data-tools.get"]({ id: "p0" }, context(ownerId)),
+    ).rejects.toMatchObject({ code: "not_found" });
+    expect(localTools).not.toHaveBeenCalled();
+    await expect(
+      reads["devices.data-tools.get"]({ id: "app_device_con1" }, context(strangerId)),
+    ).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("pages a plugin's numbered versions from the registry, newest first", async () => {
+    const { api } = setup({ versions: 75 });
+    const reads = api.reads();
+    const first = await reads["plugins.versions.list"]({ pluginId: "p0" }, context(ownerId));
+    if (!first.ok) throw new Error("refused");
+    const view = hostApi["plugins.versions.list"].success.parse(first.data);
+    expect(view.versions).toHaveLength(50);
+    expect(view.versions[0]).toMatchObject({ version: 75, id: "p0-v75", active: false });
+    expect(view.versions.find(({ version }) => version === 2)).toBeUndefined();
+    const rest = await reads["plugins.versions.list"](
+      { pluginId: "p0", cursor: view.cursor! },
+      context(ownerId),
+    );
+    if (!rest.ok) throw new Error("refused");
+    expect(rest.data.versions.map(({ version }) => version)).toEqual(
+      Array.from({ length: 25 }, (_, index) => 25 - index),
+    );
+    expect(rest.data.versions.find(({ version }) => version === 2)?.active).toBe(true);
+    expect(rest.data.cursor).toBeNull();
+    await expect(
+      reads["plugins.versions.list"]({ pluginId: "gone" }, context(ownerId)),
+    ).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("takes a sandbox plugin's name from its source", async () => {
+    const { api } = setup();
+    await expect(
+      run(api, { type: "plugins.rename", pluginId: "p0", name: "Renamed" }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+  });
+
+  it("shares, renames and reads the cloud logs of an app-backed plugin under its plugin ID", async () => {
+    const pluginId = AppIdSchema.parse(`app_${crypto.randomUUID()}`);
+    const legacyId = AppIdSchema.parse(`app_${crypto.randomUUID()}`);
+    const accessId = crypto.randomUUID();
+    const apps = {
+      publish: vi.fn(),
+      preparePages: vi.fn(),
+      prepareRollback: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+      delete: vi.fn(),
+      rollback: vi.fn(),
+      place: vi.fn(),
+      deployHosted: vi.fn(),
+      cancelHosted: vi.fn(),
+      removeHosted: vi.fn(),
+      read: vi.fn(),
+      list: vi.fn(async () => []),
+      rename: vi.fn(async () => undefined),
+      grantAccess: vi.fn(async () => ({
+        appId: legacyId,
+        accessId,
+        createdAt: "2026-11-01T00:00:00.000Z",
+        expiresAt: null,
+      })),
+      revokeAccess: vi.fn(async () => ({ appId: legacyId, revoked: 1 })),
+      hostedLogs: vi.fn(async () => ({
+        appId: legacyId,
+        deploymentId: "dep",
+        logs: "ready",
+        truncated: false,
+      })),
+    };
+    const { api, changed } = setup({
+      published: {
+        apps: apps as never,
+        registry: {
+          backend: async () => ({ kind: "app", legacyId, packageId: null, activeVersion: 1 }),
+          engineVersion: vi.fn(),
+          enginePublishedVersion: vi.fn(),
+          admitPublication: vi.fn(),
+          packageServer: vi.fn(),
+        },
+        servers: {
+          requestState: vi.fn(),
+          place: vi.fn(),
+          activateVersion: vi.fn(),
+          prepareVersionActivation: vi.fn(),
+          setServerSecrets: vi.fn(),
+          serverSecrets: vi.fn(),
+        },
+        packages: { add: vi.fn(), removePlugin: vi.fn(), removePublishedServer: vi.fn() },
+        deviceRunner: async () => createId("runner"),
+      },
+    });
+    const person = { kind: "person", ownerId };
+    await expect(
+      run(api, { type: "plugins.share.grant", pluginId, kind: "link" }),
+    ).resolves.toMatchObject({
+      type: "plugins.share.grant",
+      pluginId,
+      shared: true,
+      accessId,
+    });
+    expect(apps.grantAccess).toHaveBeenCalledWith(
+      person,
+      expect.objectContaining({ type: "plugins.share.grant", pluginId: legacyId }),
+    );
+    await expect(run(api, { type: "plugins.share.revoke", pluginId, accessId })).resolves.toEqual({
+      type: "plugins.share.revoke",
+      revoked: 1,
+    });
+    await expect(run(api, { type: "plugins.rename", pluginId, name: "Budget" })).resolves.toEqual({
+      type: "plugins.rename",
+    });
+    expect(apps.rename).toHaveBeenCalledWith(ownerId, legacyId, "Budget");
+    expect(changed).toHaveBeenCalledWith(ownerId, { pluginIds: [pluginId] });
+    const logs = await api.reads()["plugins.hosted.logs"]({ pluginId }, context(ownerId));
+    expect(logs.ok && logs.data).toEqual({
+      pluginId,
+      deploymentId: "dep",
+      logs: "ready",
+      truncated: false,
+    });
+    const secrets = await api
+      .reads()
+      ["plugins.server.secrets.list"]({ pluginId }, context(ownerId));
+    expect(secrets.ok && secrets.data).toEqual({ secrets: [] });
   });
 });

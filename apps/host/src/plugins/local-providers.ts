@@ -72,7 +72,7 @@ type Located = PluginHostProvider & {
   readonly serverId: string;
   readonly connectionId: string | null;
   readonly transport: "computer" | "runner";
-  /** What app_access_request names this provider by: a data app's name or a server's. */
+  /** A data app's name for app_access_request, or a server's name. */
   readonly requestName: string;
   /** The app's own title, without its device. */
   readonly title: string;
@@ -479,7 +479,6 @@ export class LocalProviders {
     readOnlyConnections: ReadonlyMap<string, boolean>,
     canAsk: boolean,
     lookup: "discover" | "plugin_search",
-    connection: boolean,
   ): Located {
     // Every operation that cannot run carries its own reason, whether or not anything else of its
     // app can: a call is about that one operation (a read is never refused for a write's reason).
@@ -530,18 +529,11 @@ export class LocalProviders {
                 readOnlyConnections.get(provider.connectionId) === true,
               operation: tool.name,
               canAsk,
-              connection,
             })
           : // A local server's own state on its computer keeps each operation as it keeps the app,
             // in the same words and code (its app's line says it once).
             (provider.launchBlocked ??
-            localTargetBlocked(
-              state,
-              provider.name,
-              { server: provider.requestName },
-              canAsk,
-              connection,
-            ));
+            localTargetBlocked(state, provider.name, { server: provider.requestName }, canAsk));
       return [
         tool.name,
         blocked ??
@@ -682,7 +674,6 @@ export class LocalProviders {
                           computerId: connection.deviceId,
                         },
                         canAsk,
-                        connected,
                       ),
                 unavailable: ready
                   ? undefined
@@ -755,13 +746,12 @@ export class LocalProviders {
                     server: serverName,
                   },
                   canAsk,
-                  connected,
                 ) ??
                 (!runnerId
                   ? {
                       code: "setup_required",
                       message: `${entry.installation.title} has no computer to run on.`,
-                      next: "Call local_server_add again, choosing its computer.",
+                      next: "Publish the plugin again with opensteer_plugin_publish, choosing its computer.",
                     }
                   : undefined),
               unavailable:
@@ -790,7 +780,6 @@ export class LocalProviders {
             readOnlyConnections,
             canAsk,
             caller.kind === "connection" ? "discover" : "plugin_search",
-            connected,
           ),
         );
     // A data app its device cannot serve now (its Apps switch off, offline, asleep, stopped) reads

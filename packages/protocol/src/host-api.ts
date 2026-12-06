@@ -1940,6 +1940,21 @@ const hostApiGroup3 = defineRpc({
     pluginReads["plugins.get"].input,
     pluginReads["plugins.get"].output,
   ),
+  "devices.data-tools.get": declaration(
+    "GET",
+    pluginReads["devices.data-tools.get"].input,
+    pluginReads["devices.data-tools.get"].output,
+  ),
+  "plugins.hosted.logs": declaration(
+    "GET",
+    pluginReads["plugins.hosted.logs"].input,
+    pluginReads["plugins.hosted.logs"].output,
+  ),
+  "plugins.server.secrets.list": declaration(
+    "GET",
+    pluginReads["plugins.server.secrets.list"].input,
+    pluginReads["plugins.server.secrets.list"].output,
+  ),
   "plugins.tools.list": declaration(
     "GET",
     pluginReads["plugins.tools.list"].input,

@@ -23,7 +23,7 @@ import { AgentCallerResolver } from "../mcp/agent-caller.js";
 import { ProductToolHandlers } from "../mcp/handlers/product.js";
 import { traceQueries } from "../runtime/trace-queries.test-support.js";
 import { AppBridgeService } from "./app-bridge.js";
-import { AppGateway } from "./app-gateway.js";
+import { AppGateway, registryPages } from "./app-gateway.js";
 import { AppService } from "./app-service.js";
 import { AppTunnelHub, type AppRunners } from "./app-tunnel-hub.js";
 import { testHostApiContext } from "../server/test-host-api-context.js";
@@ -323,6 +323,13 @@ describeStore("programmable apps end-to-end", (it) => {
       });
       const gateway = new AppGateway({
         apps: service,
+        // Every page goes to the one page target; an app-backed page is its owner's app page.
+        plugins: {
+          response: async (input) => {
+            if (!input.userId) throw new Error("An owner's page names its owner");
+            return service.ownerPageResponse(input, input.userId);
+          },
+        },
         bridge,
         identity: { isSessionCurrent: async () => true },
         signingKey,
@@ -330,7 +337,7 @@ describeStore("programmable apps end-to-end", (it) => {
         deploymentId: createId("deployment"),
         realOrigins: true,
         appHostSuffix: suffix,
-        pageActivation: (...input) => registry.pageActivation(...input),
+        ...registryPages(registry),
         staticPages: {
           find: (owner, id, version) => registry.staticPage(owner, id, version, true),
           respond: (...input) => service.staticPageResponse(...input),
@@ -342,17 +349,21 @@ describeStore("programmable apps end-to-end", (it) => {
 
       try {
         const hostHeader = `${appOriginKey(appId)}.${suffix}`;
-        const entry = gateway.entryUrl(appId, session, "dark", {
-          host: "e2e.home.example.net",
-        })!;
-        const entryUrl = new URL(entry);
-        const login = await app.inject({
-          method: "GET",
-          url: entryUrl.pathname + entryUrl.search,
-          headers: { host: hostHeader },
-        });
-        expect(login.statusCode).toBe(303);
-        const ownerCookie = cookieOf(login);
+        // An entry pins the page's current activation: a new version ends it, a fresh entry
+        // follows.
+        const enter = async () => {
+          const entryUrl = new URL(
+            gateway.entryUrl(appId, session, "dark", { host: "e2e.home.example.net" })!,
+          );
+          const login = await app.inject({
+            method: "GET",
+            url: entryUrl.pathname + entryUrl.search,
+            headers: { host: hostHeader },
+          });
+          expect(login.statusCode).toBe(303);
+          return cookieOf(login);
+        };
+        let ownerCookie = await enter();
 
         // Owner sees v2 HTML with window.opensteer injected, a v2 bridge token, JS asset, and SPA fallback
         const rootDoc = await app.inject({
@@ -534,6 +545,13 @@ describeStore("programmable apps end-to-end", (it) => {
           version: 1,
           latestVersion: 2,
         });
+        const ended = await app.inject({
+          method: "GET",
+          url: "/",
+          headers: { host: hostHeader, cookie: ownerCookie, accept: "text/html" },
+        });
+        expect(ended.statusCode).toBe(403);
+        ownerCookie = await enter();
         const v1Doc = await app.inject({
           method: "GET",
           url: "/",

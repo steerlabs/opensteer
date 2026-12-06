@@ -31,6 +31,7 @@ function placeTitle(tab: Tab): string {
     case "phone":
       return tab.computer.name.trim() || "the phone";
     case "app":
+    case "plugin":
       return "the app";
   }
 }

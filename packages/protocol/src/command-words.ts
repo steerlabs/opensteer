@@ -103,6 +103,10 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "plugins.install": "Install a plugin",
   "plugins.version.activate": "Switch a plugin's version",
   "plugins.remove": "Remove a plugin",
+  "plugins.rename": "Rename a plugin",
+  "plugins.share.grant": "Share a plugin's page with anyone who has the link",
+  "plugins.share.revoke": "Stop sharing a plugin's page",
+  "plugins.server.secrets.set": "Enter a plugin server's secrets",
   "plugins.server.start": "Start a plugin server",
   "plugins.server.place": "Move a plugin server",
   "plugins.server.stop": "Stop a plugin server",
@@ -467,6 +471,8 @@ export function commandGives(
       return "That app could use this device's data.";
     case "app.access.grant":
       return "Anyone who has the link could open this app, without an Opensteer account, until you turn the link off.";
+    case "plugins.share.grant":
+      return "Anyone who has the link could open this plugin's page, without an Opensteer account, until you turn the link off.";
     case "app.host.deploy":
       return "A snapshot of this app's folder would be built and run in Opensteer's cloud.";
     case "plugins.hosted.deploy":

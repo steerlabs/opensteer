@@ -660,7 +660,8 @@ export class HttpHostClient {
       }
       this.#viewers.set(tab.tabId, viewer, this.#snapshot.machines);
       if (viewer.kind === "page") this.#bindPage(tab, viewer.sessionId);
-      else if (viewer.kind !== "app") this.#acceptOwnerView(viewer.view, wake);
+      else if (viewer.kind !== "app" && viewer.kind !== "plugin")
+        this.#acceptOwnerView(viewer.view, wake);
       else this.#update(this.#snapshot);
     },
   });

@@ -44,7 +44,6 @@ export function createIntegrationMcpFixture(options: {
     devices,
     product: unavailable as never,
     triggers: unavailable as never,
-    apps: unavailable as never,
   });
   return new OpensteerMcpService({
     handlers,

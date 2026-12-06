@@ -20,7 +20,10 @@ const unavailable = () =>
 const owner = { caller: "personal", mode: "automatic" } as const;
 type PageResponseInput = Parameters<AppService["response"]>[0];
 
-/** A second gateway target, with the same owner viewing boundary and response isolation. */
+/**
+ * Every plugin's page, whatever part serves it: the one page target behind the gateway and the
+ * capability path, with the same owner viewing boundary and response isolation.
+ */
 export class PluginPages {
   readonly #views = new Map<string, { plugin: string; user: UserId }>();
   readonly #tokens = new Map<string, string>();
@@ -29,7 +32,9 @@ export class PluginPages {
     service: PluginService;
     assertOwner: (user: UserId) => Promise<void>;
     access: (user: UserId, plugin: string) => Promise<"all" | "read-only" | "off">;
-    registry?: Pick<PluginRegistryStore, "get" | "engineVersion">;
+    registry?: Pick<PluginRegistryStore, "get" | "engineVersion" | "backend">;
+    /** A page the app runtime serves: its pages and its server. */
+    apps?: Pick<AppService, "ownerPageResponse">;
     staticPages?: {
       readonly find: PluginRegistryStore["staticPage"];
       readonly respond: AppService["staticPageResponse"];
@@ -50,10 +55,16 @@ export class PluginPages {
   }
   async authorize(user: UserId, plugin: string) {
     await this.options.assertOwner(user);
-    if ((await this.options.access(user, plugin)) === "off") throw unavailable();
     const target = await this.options.registry?.get(user, plugin);
     const version = target?.activeVersion ?? undefined;
     if (this.options.registry && version === undefined) throw unavailable();
+    // Which pages Off closes is the registry's page activation rule, not decided here.
+    const backend = await this.options.registry?.backend(user, plugin);
+    if (backend?.kind === "app") {
+      if (!this.options.apps) throw unavailable();
+      return { app: backend.legacyId, version };
+    }
+    if ((await this.options.access(user, plugin)) === "off") throw unavailable();
     const pages = await this.options.staticPages?.find(user, plugin, version);
     if (pages) return { pages, version };
     const server = await this.options.serverPages?.find(user, plugin, version);
@@ -87,6 +98,8 @@ export class PluginPages {
       : (await this.authorizeView(input.appId, input.token ?? "")).user;
     if (!user) throw unavailable();
     const source = await this.authorize(user, input.appId);
+    if (source.app)
+      return this.options.apps!.ownerPageResponse({ ...input, appId: source.app }, user);
     const token =
       source.version === undefined ? undefined : input.mintBridgeToken?.(source.version);
     if (source.pages) return this.options.staticPages!.respond(input, source.pages, token);

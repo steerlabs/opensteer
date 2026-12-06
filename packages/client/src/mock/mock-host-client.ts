@@ -6377,6 +6377,12 @@ class MockHostState {
       catalog.revealPage(opened.tabId);
       return opened.tabId;
     }
+    if (target.kind === "plugin")
+      throw new HostClientRequestError({
+        code: "not_found",
+        status: 404,
+        message: "That item is unavailable.",
+      });
     const held = catalog.singleton(target);
     if (held) return held.tabId;
     if (target.kind === "app") {
@@ -6481,7 +6487,7 @@ class MockHostState {
             kind: "app",
             app: { bundleId: native.bundleId!, displayName: native.appName!, teamId: null },
           });
-    return done({ kind: tab.kind, view });
+    return done({ kind: tab.kind === "phone" ? "phone" : "window", view });
   }
   /** As the real client does on `host.apps.changed`: refreshes records, and reloads views only for `viewAppIds`. */
   appsChanged(options?: {

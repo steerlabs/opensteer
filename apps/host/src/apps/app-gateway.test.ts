@@ -162,11 +162,13 @@ async function fixture(
   const makeGateway = () =>
     new AppGateway({
       apps,
+      plugins: apps,
       identity: { isSessionCurrent: async (sessionId) => !ended.has(sessionId) },
       signingKey,
       canonicalOrigin: networked?.canonical ?? "http://127.0.0.1:1234",
       deploymentId,
       realOrigins: true,
+      pageBacking: async () => "app" as const,
       pageActivation: async () =>
         member ? (currentPage ? await currentPage() : { version: 1, generation: 1 }) : undefined,
       ...(networked ? { appHostSuffix: networked.suffix } : {}),
@@ -252,23 +254,22 @@ it("ends a versioned owner page at handover and accepts a fresh entry for the ne
   let generation = 1;
   const f = await fixture(undefined, async () => ({ version: current, generation }));
   try {
-    const ticket = (version: number) =>
-      new URL(
-        f.gateway.entryUrl(appId, session, "dark", { host: "127.0.0.1:1234" }, "app", version)!,
-      );
-    const entry = ticket(1);
+    // A fresh entry pins the activation current when it is redeemed.
+    const ticket = () =>
+      new URL(f.gateway.entryUrl(appId, session, "dark", { host: "127.0.0.1:1234" })!);
+    const entry = ticket();
     const cookie = cookieOf(await f.inject(entry.pathname + entry.search));
     expect((await f.inject("/", cookie)).statusCode).toBe(200);
     current = 2;
     generation = 2;
     expect((await f.inject("/", cookie)).statusCode).toBe(403);
-    const next = ticket(2);
+    const next = ticket();
     const replacement = cookieOf(await f.inject(next.pathname + next.search));
     expect((await f.inject("/", replacement)).statusCode).toBe(200);
     current = 1;
     generation = 3;
     expect((await f.inject("/", cookie)).statusCode).toBe(403);
-    const restored = ticket(1);
+    const restored = ticket();
     const restoredCookie = cookieOf(await f.inject(restored.pathname + restored.search));
     expect((await f.inject("/", restoredCookie)).statusCode).toBe(200);
   } finally {
@@ -843,7 +844,8 @@ it("upgrades an app's sockets on a suffix Home from its own origin only, never t
 
 it("gives a shared Deployment no real origin, which would hold one person's logins", () => {
   const gateway = new AppGateway({
-    apps: { response: vi.fn(), connect: vi.fn(), onRevoked: vi.fn() },
+    apps: { connect: vi.fn(), onRevoked: vi.fn() },
+    plugins: { response: vi.fn() },
     pageActivation: vi.fn(),
     identity: { isSessionCurrent: async () => true },
     signingKey,
@@ -857,7 +859,8 @@ it("gives a shared Deployment no real origin, which would hold one person's logi
 it("opens no app on a networked Home, which has no address apart from its own", async () => {
   const response = vi.fn();
   const gateway = new AppGateway({
-    apps: { response, connect: vi.fn(), onRevoked: vi.fn() },
+    apps: { connect: vi.fn(), onRevoked: vi.fn() },
+    plugins: { response },
     pageActivation: vi.fn(),
     identity: { isSessionCurrent: async () => true },
     signingKey,

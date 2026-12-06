@@ -31,11 +31,6 @@ export const agentToolFamilies: Readonly<Record<AgentToolName, ToolFamily>> = {
   tab_close: browser,
   tab_organize: browser,
   tab_group_update: browser,
-  app_publish: settings,
-  app_list: settings,
-  app_start: settings,
-  app_stop: settings,
-  app_delete: settings,
   computer_list: computer,
   computer_use: computer,
   computer_apps: computer,
@@ -59,13 +54,13 @@ export const agentToolFamilies: Readonly<Record<AgentToolName, ToolFamily>> = {
   plugin_resume: plugins,
   opensteer_plugin_list: settings,
   opensteer_plugin_install: settings,
+  opensteer_plugin_publish: settings,
+  opensteer_plugin_start: settings,
+  opensteer_plugin_stop: settings,
   opensteer_plugin_export: settings,
   opensteer_plugin_activate: settings,
   opensteer_plugin_remove: settings,
   plugin_account_request: "widen",
-  local_server_add: settings,
-  local_server_list: plugins,
-  local_server_remove: settings,
   opensteer_request_list: tasks,
   opensteer_request_read: tasks,
   opensteer_request_answer: tasks,
@@ -107,10 +102,6 @@ export function grantOffersTool(
   accessMode: ThreadAccessMode,
 ): boolean {
   if (!grant) return true;
-  // A local server is a folder package on the person's computer, running outside any
-  // connection's Disconnect set: your own agents' only, as the table's plugins.install folder
-  // source is (B8). Work under a connection's grant is offered neither tool.
-  if (name === "local_server_add" || name === "local_server_remove") return false;
   const family = agentToolFamilies[name];
   if (grant.scope === "everything")
     return accessMode === "full-access" || family === "widen" || family === "owner-context"

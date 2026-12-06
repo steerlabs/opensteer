@@ -29,6 +29,7 @@ export function placeItemKey(place: PlaceItem): string | null {
         ? `app:${place.device.machineId}:${place.tab.bundleId.toLowerCase()}`
         : null;
     case "app":
+    case "plugin":
       return null;
   }
 }

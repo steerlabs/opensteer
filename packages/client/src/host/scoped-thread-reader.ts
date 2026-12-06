@@ -903,6 +903,7 @@ function matchesBody(item: TranscriptItem, body: NonNullable<TranscriptItemResul
       return body.kind === "place";
     case "request":
     case "app":
+    case "plugin":
       return false;
   }
 }

@@ -31,7 +31,7 @@ import { PluginOwnerApi } from "../apps/host/src/plugins/plugin-owner-api.js";
 import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
 import { PluginPages } from "../apps/host/src/plugins/plugin-pages.js";
 import { registerPluginWebhookRoutes } from "../apps/host/src/plugins/plugin-webhook-routes.js";
-import { AppGateway } from "../apps/host/src/apps/app-gateway.js";
+import { AppGateway, registryPages } from "../apps/host/src/apps/app-gateway.js";
 import { registerAppRoutes } from "../apps/host/src/apps/app-routes.js";
 import { cacheRunPlugins } from "../apps/runner/src/skills/plugin-cache.js";
 import { PluginPackageService } from "../apps/host/src/local-servers/plugin-package-service.js";
@@ -306,6 +306,7 @@ beforeEach(async (testContext) => {
   });
   api = new PluginOwnerApi({
     service,
+    registry: new PluginRegistryStore(database),
     settings: records,
     assertOwner: (user) => requirePersonalOwner(database, user),
     accountLinked: async () => {},
@@ -342,6 +343,7 @@ beforeEach(async (testContext) => {
 const freshOwnerApi = () =>
   new PluginOwnerApi({
     service,
+    registry: new PluginRegistryStore(database),
     settings: records,
     assertOwner: (user) => requirePersonalOwner(database, user),
     accountLinked: async () => {},
@@ -367,6 +369,7 @@ test("account creation returns its original ID after owner cache loss and an eng
   };
   const failedResponse = new PluginOwnerApi({
     service,
+    registry: new PluginRegistryStore(database),
     settings: records,
     assertOwner: (user) => requirePersonalOwner(database, user),
     accountLinked: async () => {},
@@ -915,7 +918,7 @@ test("a page uses its isolated gateway authority, calls tools as owner and never
     apps,
     plugins: pages,
     identity: { isSessionCurrent: async () => true },
-    pageActivation: (...args) => new PluginRegistryStore(database).pageActivation(...args),
+    ...registryPages(new PluginRegistryStore(database)),
     signingKey: new Uint8Array(32).fill(8),
     canonicalOrigin: "http://localhost:8799",
     deploymentId: createId("deployment"),

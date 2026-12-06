@@ -23,7 +23,7 @@ import {
   type OpensteerStore,
 } from "@opensteer/database";
 import {
-  app_list,
+  opensteer_plugin_list,
   opensteer_automation_list,
   opensteer_request_list,
   opensteer_task_list,
@@ -808,17 +808,27 @@ export class AppBridgeService {
       }
       case "apps.list": {
         const { query } = parseOrBadRequest(appsListParamsSchema, rawParams);
-        const { apps } = app_list.output.parse(
-          await tool("app_list", query?.trim() ? { query } : {}),
+        // An app is a plugin with a page: the SDK's summary of each, from the one plugin list.
+        const { plugins } = opensteer_plugin_list.output.parse(
+          await tool("opensteer_plugin_list", {
+            hasPage: true,
+            ...(query?.trim() ? { query: query.trim() } : {}),
+          }),
         );
         return {
-          apps: apps.map(({ appId, name, kind, state, version }) => ({
-            appId,
-            name,
-            kind,
-            state,
-            version,
-          })),
+          apps: plugins.flatMap(({ id, name, server, version }) =>
+            version === null
+              ? []
+              : [
+                  {
+                    appId: id,
+                    name,
+                    kind: server ? ("server" as const) : ("html" as const),
+                    state: server?.state ?? "running",
+                    version,
+                  },
+                ],
+          ),
         };
       }
       case "automations.list": {

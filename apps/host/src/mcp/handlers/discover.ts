@@ -471,7 +471,13 @@ export function discoverHandler(
         opensteer_plugin_list.output,
       );
       return {
-        items: [...result.plugins, ...result.local].map((plugin): DiscoverItem => {
+        // A plugin with only a page has no tools to discover.
+        items: [
+          ...result.plugins.flatMap((plugin) =>
+            plugin.slug === null ? [] : [{ ...plugin, slug: plugin.slug }],
+          ),
+          ...result.local,
+        ].map((plugin): DiscoverItem => {
           const pluginId = localToolPath(plugin.slug);
           const { blocked } = plugin;
           return {

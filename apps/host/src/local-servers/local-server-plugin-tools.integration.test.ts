@@ -23,13 +23,15 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { LocalMcpServers } from "@opensteer/runner";
-import { createId, DeviceIdSchema, type RequestId } from "@opensteer/core";
-import { computer_list, local_server_add } from "@opensteer/agent-tools/tools";
+import { createId, DeviceIdSchema, refused, type RequestId, type ThreadId } from "@opensteer/core";
+import { computer_list } from "@opensteer/agent-tools/tools";
 import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
 import { DeviceDriverResolver } from "../computer-use/device-drivers.js";
 import { ComputerMcpTransport } from "./computer-mcp-transport.js";
 import { DeviceService } from "../devices/device-service.js";
 import { LocalServerService } from "./local-server-service.js";
+import type { LocalServerRegistration } from "./local-server-registry.js";
+import { mcpToolCallId } from "../mcp/call-id.js";
 import {
   connectionCredentialPrefix,
   credentialHash,
@@ -233,20 +235,21 @@ integration("local servers as plugin tools", () => {
     closers.unshift(() => run.complete());
     const gateway = await integrationGateway(run.integrationTools);
     closers.unshift(() => gateway.close());
+    const registrations = localServers(host, run);
     const { computers } = computer_list.output.parse(await gateway.call("computer_list", {}));
     const byName = (name: string) =>
       DeviceIdSchema.parse(computers.find((computer) => computer.name === name)?.computerId);
     const computerId = byName("Second Mac");
     expect(computerId).toBe(id);
     const launch = { name: "fixture-placement", url: "http://127.0.0.1:12345/mcp" };
-    expect(await gateway.call("local_server_add", { ...launch, computerId })).toMatchObject({
+    expect(await registrations.add({ ...launch, computerId })).toMatchObject({
       server: { computerId: id, state: "approved" },
     });
-    expect(await gateway.call("local_server_list", {})).toMatchObject({
+    expect(await registrations.list()).toMatchObject({
       servers: [{ name: launch.name, computerId: id }],
     });
     await expect(
-      gateway.call("local_server_add", {
+      registrations.add({
         ...launch,
         name: "wrong-device",
         computerId: byName("Screen-only iPhone"),
@@ -310,7 +313,7 @@ integration("local servers as plugin tools", () => {
           queued.resolve("uninstalled");
           return uninstall.call(this, input);
         });
-      const removing = gateway.call("local_server_remove", { name: launch.name });
+      const removing = registrations.remove({ name: launch.name });
       void removing.catch(() => {});
       try {
         expect(
@@ -339,17 +342,14 @@ integration("local servers as plugin tools", () => {
         opened.mockRestore();
       }
     }
-    expect(await gateway.call("local_server_list", {})).toEqual({ servers: [] });
+    expect(await registrations.list()).toEqual({ servers: [] });
 
     // Lose the first responses, then let the person replace the registration.
-    const add = (args: Record<string, unknown>) =>
-      gateway
-        .call("local_server_add", args)
-        .then(local_server_add.output.required({ server: true }).parse);
+    const add = (args: Parameters<typeof registrations.add>[0]) => registrations.add(args);
     const input = { ...launch, computerId, operationKey: randomUUID() };
     const removal = { name: launch.name, operationKey: randomUUID() };
     const first = await add(input);
-    await expect(gateway.call("local_server_remove", removal)).resolves.toEqual({ ok: true });
+    await expect(registrations.remove(removal)).resolves.toEqual({ ok: true });
     const replacementUrl = "http://127.0.0.1:12346/mcp";
     const discovery = Promise.withResolvers<void>();
     const open = hub.openMcpSession.bind(hub);
@@ -365,33 +365,30 @@ integration("local servers as plugin tools", () => {
         operationKey: randomUUID(),
       });
       expect(replacement.server.pluginId).not.toBe(first.server.pluginId);
-      await expect(gateway.call("local_server_remove", removal)).resolves.toEqual({ ok: true });
-      await expect(gateway.call("local_server_list", {})).resolves.toEqual({
+      await expect(registrations.remove(removal)).resolves.toEqual({ ok: true });
+      await expect(registrations.list()).resolves.toEqual({
         servers: [replacement.server],
       });
       await expect(add(input)).resolves.toEqual(first);
-      await expect(gateway.call("local_server_list", {})).resolves.toEqual({
+      await expect(registrations.list()).resolves.toEqual({
         servers: [replacement.server],
       });
     } finally {
       holdDiscovery.mockRestore();
       discovery.resolve();
     }
-    for (const [tool, args] of [
-      ["local_server_add", { ...input, url: "http://127.0.0.1:12347/mcp" }],
-      ["local_server_remove", { ...removal, name: "other-server" }],
-    ] as const)
-      expect(await gateway.callRaw(tool, args)).toMatchObject({
-        isError: true,
-        structuredContent: { error: { code: "conflict" } },
-      });
+    for (const attempt of [
+      () => registrations.add({ ...input, url: "http://127.0.0.1:12347/mcp" }),
+      () => registrations.remove({ ...removal, name: "other-server" }),
+    ])
+      await expect(attempt()).rejects.toMatchObject({ code: "conflict" });
     const current = (await host.runtime.localServers.options.store.localMcp.list())[0]!;
     const canonical = await new PluginRegistryStore(database).localServerId(current.id);
     expect(canonical).toBeDefined();
     await dispatch(host, { type: "plugins.server.stop", pluginId: canonical });
     const reopen = vi.spyOn(ComputerAppHub.prototype, "openMcpSession");
     try {
-      expect(await gateway.call("local_server_list", {})).toMatchObject({
+      expect(await registrations.list()).toMatchObject({
         servers: [{ state: "unavailable", detail: "Stopped." }],
       });
       await gateway.call("plugin_search", { query: launch.name });
@@ -418,8 +415,9 @@ integration("local servers as plugin tools", () => {
     closers.unshift(() => run.complete());
     const gateway = await integrationGateway(run.integrationTools);
     closers.unshift(() => gateway.close());
+    const registrations = localServers(host, run);
     const add = (url: string) =>
-      gateway.call("local_server_add", { name: "twin", computerId: computer.runnerId, url });
+      registrations.add({ name: "twin", computerId: DeviceIdSchema.parse(computer.runnerId), url });
     await add("http://127.0.0.1:12351/mcp");
     // What migration 0036 leaves when one person had two plugins of one name: the later is
     // renamed, while its package manifest still says the old name.
@@ -429,16 +427,17 @@ integration("local servers as plugin tools", () => {
       .where("name", "=", "twin")
       .execute();
     await add("http://127.0.0.1:12352/mcp");
-    const { servers } = (await gateway.call("local_server_list", {})) as {
-      servers: { name: string; path: string }[];
-    };
+    const { servers } = await registrations.list();
     expect(servers.map(({ name }) => name).toSorted()).toEqual(["twin", "twin-000000bb"]);
-    const { local } = (await gateway.call("opensteer_plugin_list", {})) as {
-      local: { id: string; slug: string }[];
+    // A registered server lists as a plugin of the registry, by the slug its tools are found by.
+    const { plugins } = (await gateway.call("opensteer_plugin_list", {})) as {
+      plugins: { id: string; slug: string | null }[];
     };
+    const registry = new PluginRegistryStore(host.store.database);
     for (const server of await host.runtime.localServers.options.store.localMcp.list()) {
       const listed = servers.find(({ name }) => name === server.pluginName);
-      const found = local.find(({ id }) => id === `app_server_${server.id}`);
+      const pluginId = await registry.localServerId(server.id);
+      const found = plugins.find(({ id }) => id === pluginId);
       expect(listed?.path).toContain(`"${found?.slug}"`);
     }
   }, 60_000);
@@ -464,11 +463,12 @@ integration("local servers as plugin tools", () => {
     closers.unshift(() => run.complete());
     const gateway = await integrationGateway(run.integrationTools);
     closers.unshift(() => gateway.close());
-    const added = (await gateway.call("local_server_add", {
+    const registrations = localServers(host, run);
+    const added = await registrations.add({
       name: "tv",
-      computerId: computer.runnerId,
+      computerId: DeviceIdSchema.parse(computer.runnerId),
       launch: { command: "node", args: [program] },
-    })) as { server: { path: string } };
+    });
     const status = `${added.server.path}.status`;
     const database = host.store.database;
     const callable = () =>
@@ -547,7 +547,7 @@ integration("local servers as plugin tools", () => {
       ]),
     );
     expect(await database.selectFrom("pluginVersions").select("id").execute()).toHaveLength(2);
-    expect(await gateway.call("local_server_list", {})).toMatchObject({
+    expect(await registrations.list()).toMatchObject({
       servers: [{ name: "tv", state: "approved" }],
     });
     expect(
@@ -558,9 +558,9 @@ integration("local servers as plugin tools", () => {
     const pluginId = (await registry.localServerId(installed.id))!;
     const prior = (await registry.backend(host.ownerId, pluginId))?.activeVersion;
     expect(prior).toBeGreaterThan(0);
-    await gateway.call("local_server_add", {
+    await registrations.add({
       name: "tv",
-      computerId: computer.runnerId,
+      computerId: DeviceIdSchema.parse(computer.runnerId),
       launch: { command: "node", args: [program], env: { PLUGIN_FIXTURE_REVISION: "replacement" } },
     });
     expect((await registry.backend(host.ownerId, pluginId))?.activeVersion).toBeGreaterThan(prior!);
@@ -597,9 +597,10 @@ integration("local servers as plugin tools", () => {
     closers.unshift(() => gateway.close());
 
     // The agent registers the server on the Mac, where discovery starts it.
-    const added = await gateway.call("local_server_add", {
+    const registrations = localServers(host, first);
+    const added = await registrations.add({
       name: "tv",
-      computerId: computer.runnerId,
+      computerId: DeviceIdSchema.parse(computer.runnerId),
       launch: { command: "node", args: [server] },
       device: { name: "Living room TV", kind: "tv" },
     });
@@ -613,9 +614,9 @@ integration("local servers as plugin tools", () => {
     });
     const pair = `${(added as { server: { path: string } }).server.path}.pair`;
     expect(
-      await gateway.call("local_server_add", {
+      await registrations.add({
         name: "tv",
-        computerId: computer.runnerId,
+        computerId: DeviceIdSchema.parse(computer.runnerId),
         launch: { command: "node", args: [server] },
         device: { name: "Living room TV", kind: "tv" },
       }),
@@ -652,7 +653,7 @@ integration("local servers as plugin tools", () => {
           blocked: {
             code: "access_required",
             message: expect.any(String),
-            next: expect.stringContaining('"server":"tv","access":"read-write"'),
+            next: "Ask the person to allow read-write access to this server in Plugins in Opensteer.",
           },
         },
       ],
@@ -665,7 +666,7 @@ integration("local servers as plugin tools", () => {
     ]);
     expect(items.find((item) => item.blocked)?.blocked).toMatchObject({
       code: "access_required",
-      next: expect.stringContaining('"server":"tv","access":"read"'),
+      next: "Ask the person to allow read access to this server in Plugins in Opensteer.",
     });
     await dispatch(host, {
       type: "integration.grant.create",
@@ -683,7 +684,10 @@ integration("local servers as plugin tools", () => {
     expect(
       (readable.items as { path: string; blocked?: unknown }[]).find((item) => item.path === pair),
     ).toMatchObject({
-      blocked: { code: "access_required", next: expect.stringContaining('"server":"tv"') },
+      blocked: {
+        code: "access_required",
+        next: "Ask the person to allow read-write access to this server in Plugins in Opensteer.",
+      },
     });
     expect(
       (readable.items as { path: string; blocked?: unknown }[]).find((item) =>
@@ -692,7 +696,9 @@ integration("local servers as plugin tools", () => {
     ).not.toHaveProperty("blocked");
     expect(
       JSON.stringify(await gateway.callRaw("plugin_call", { calls: { path: pair, input: {} } })),
-    ).toContain("app_access_request");
+    ).toContain(
+      "Ask the person to allow read-write access to this server in Plugins in Opensteer.",
+    );
     await expect(readFile(join(work, "calls"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     await dispatch(host, {
       type: "integration.grant.create",
@@ -704,7 +710,7 @@ integration("local servers as plugin tools", () => {
         isDefault: true,
       },
     });
-    expect(await gateway.call("local_server_list", {})).toMatchObject({
+    expect(await registrations.list()).toMatchObject({
       servers: [{ name: "tv", state: "approved", device: { name: "Living room TV" } }],
     });
     await vi.waitFor(
@@ -953,12 +959,12 @@ integration("local servers as plugin tools", () => {
               });
       const attempt = (
         operation === "add"
-          ? gateway.call("local_server_add", {
+          ? registrations.add({
               name: "later",
-              computerId: computer.runnerId,
+              computerId: DeviceIdSchema.parse(computer.runnerId),
               launch: { command: "node", args: [server] },
             })
-          : gateway.call("local_server_remove", { name: "tv" })
+          : registrations.remove({ name: "tv" })
       ).then(
         (value) => ({ value }),
         (error: unknown) => ({ error }),
@@ -974,7 +980,7 @@ integration("local servers as plugin tools", () => {
         });
         release.resolve();
         expect(await attempt).toHaveProperty("error");
-        expect(await gateway.call("local_server_list", {})).toMatchObject({
+        expect(await registrations.list()).toMatchObject({
           servers: [{ name: "tv" }],
         });
       } finally {
@@ -992,7 +998,7 @@ integration("local servers as plugin tools", () => {
     // Removed: its tools are gone and its data removal reaches the Mac.
     const pendingRemoval = call(otherGateway, "pair-b", "pending-removal");
     const ending = await pendingInput(host);
-    await gateway.call("local_server_remove", { name: "tv" });
+    await registrations.remove({ name: "tv" });
     expect(await host.store.requests.get(ending.id)).toMatchObject({
       status: "cancelled",
       cancellationReason: "plugin-interrupted",
@@ -1000,7 +1006,7 @@ integration("local servers as plugin tools", () => {
     await withTimeout(pendingRemoval, 10_000, {
       timeoutError: () => new Error("Removed server's call remained pending"),
     });
-    expect(await gateway.call("local_server_list", {})).toEqual({ servers: [] });
+    expect(await registrations.list()).toEqual({ servers: [] });
     const after = await gateway.call("plugin_search", { query: "pair" });
     expect(after.items).toEqual([]);
     expect(
@@ -1012,6 +1018,51 @@ integration("local servers as plugin tools", () => {
     ).toEqual([{ runnerId: computer.runnerId }]);
   }, 300_000);
 });
+
+/**
+ * Registering, listing and removing a local server by name, as the task's tools did before a
+ * server became a plugin's part: the same registry, one administration key per operation key
+ * (so a repeated key replays and a changed one conflicts), the task's own binding as the subject,
+ * and its live Full access checked again before a change is written.
+ */
+function localServers(
+  host: MachineAccessHost,
+  run: { readonly runId: string; readonly threadId: ThreadId },
+) {
+  const registry = host.runtime.localServers;
+  const key = `run:${run.runId}`;
+  const requestId = (tool: string, operationKey: string | undefined) =>
+    mcpToolCallId(key, operationKey ?? randomUUID(), "operation", tool);
+  const live = async () => {
+    const thread = await host.store.getThreadForOwner(run.threadId, host.ownerId);
+    if (thread?.accessMode !== "full-access")
+      throw refused("forbidden", "Changing settings requires full-access");
+  };
+  return {
+    add: ({
+      operationKey,
+      ...registration
+    }: LocalServerRegistration & { readonly operationKey?: string }) =>
+      registry.add(
+        {
+          userId: host.ownerId,
+          threadId: run.threadId,
+          subject: { kind: "binding", bindingId: key },
+        },
+        registration,
+        requestId("local_server_add", operationKey),
+        live,
+      ),
+    list: async () => ({ servers: await registry.list(host.ownerId) }),
+    remove: ({ name, operationKey }: { readonly name: string; readonly operationKey?: string }) =>
+      registry.remove(
+        { userId: host.ownerId },
+        name,
+        requestId("local_server_remove", operationKey),
+        live,
+      ),
+  };
+}
 
 /** The person's form answer through the same command every client sends. */
 async function respond(

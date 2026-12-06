@@ -1,5 +1,4 @@
 import { OpensteerError } from "@opensteer/core";
-import { z } from "zod";
 import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import { runCommandEffect, type CommandAttempts } from "./command-effect.js";
 import { sanitizeCommandRequestWithSecretDigests } from "./secret-digest.js";
@@ -217,8 +216,7 @@ export async function dispatchCommand(
   if (holder === "gone" || !commandHolds(command.type as CommandType, holder)) throw notFound();
   // A type it holds is read with its schema; what is wrong with it may be said. A value only the
   // person types is left out by the agent, so a schema that requires it reads the rest without it.
-  // Under a connection's grant (the scope just read says so) the own-agents-only kinds are absent.
-  const parsed = parseHeld(row, command, holder.scope !== null);
+  const parsed = parseHeld(row, command);
   if (!parsed.success) {
     const customReason = parsed.error.issues.find(
       (issue) =>
@@ -381,40 +379,13 @@ export function isCommandAuthority(value: unknown): value is CommandAuthority {
   return typeof value === "object" && value !== null && authorities.has(value);
 }
 
-const connectionVariants = new Map<string, readonly z.ZodObject[]>();
-/**
- * A command's schemas as a caller may send them: under a connection's grant, without the kinds
- * only your own agents send, so such a kind reads like one the schema does not know.
- */
-export function commandVariants(type: string, underConnection: boolean): readonly z.ZodObject[] {
-  const all = commandSchemaVariants(type);
-  const hidden = Object.hasOwn(commandTable, type)
-    ? ((commandRow(type as CommandType) as CommandRow).ownAgentsOnly ?? [])
-    : [];
-  if (!underConnection || hidden.length === 0) return all;
-  const cached = connectionVariants.get(type);
-  if (cached) return cached;
-  const narrowed = all.map((variant) =>
-    hidden.reduce((schema, { field, kind }) => {
-      const union = variant.shape[field] as z.ZodDiscriminatedUnion<z.ZodObject[]> | undefined;
-      if (!union) return schema;
-      const kept = union.options.filter(
-        (option) => (option.shape.kind as z.ZodLiteral<string>).value !== kind,
-      );
-      return schema.extend({ [field]: z.discriminatedUnion("kind", kept as never) });
-    }, variant),
-  );
-  connectionVariants.set(type, narrowed);
-  return narrowed;
-}
-
 /**
  * Reads a command with its own schema, leaving out each secret field it does not carry: the one
  * rule, shared with the Home's reading of a stored proposal (`parseCommandArguments`).
  */
-function parseHeld(_row: CommandRow, command: HostApiCommand, underConnection: boolean) {
+function parseHeld(_row: CommandRow, command: HostApiCommand) {
   return parseCommandArguments(command as never, {
-    variants: commandVariants(command.type, underConnection),
+    variants: commandSchemaVariants(command.type),
   });
 }
 

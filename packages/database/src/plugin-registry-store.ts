@@ -447,6 +447,70 @@ export class PluginRegistryStore {
     return row?.pages;
   }
 
+  /**
+   * Every plugin the owner has, with what its active version holds: the one inventory the plugin
+   * lists read. A plugin whose active version is pruned or missing lists with no version.
+   */
+  inventory(owner: UserId, pluginId?: string) {
+    return (
+      this.database
+        .selectFrom("pluginRegistryPlugins as plugin")
+        .leftJoin("pluginRegistryVersions as version", (join) =>
+          join
+            .onRef("version.pluginId", "=", "plugin.id")
+            .onRef("version.version", "=", "plugin.activeVersion")
+            .on("version.prunedAt", "is", null),
+        )
+        .select([
+          "plugin.id",
+          "plugin.name",
+          "plugin.namespace",
+          "plugin.threadId",
+          "plugin.updatedAt",
+          "version.version",
+          sql<boolean>`coalesce(version.sandbox is not null, false)`.as("sandbox"),
+          sql<"http" | "stdio" | "attach" | null>`version.server->>'kind'`.as("server"),
+          sql<boolean>`coalesce(version.page_source is not null
+          or (version.sandbox->>'hasPage')::boolean, false)`.as("hasPage"),
+        ])
+        .where("plugin.ownerId", "=", owner)
+        .where("plugin.deleting", "=", false)
+        .$if(pluginId !== undefined, (query) => query.where("plugin.id", "=", pluginId!))
+        // A composite plugin's server component is part of its parent, never a plugin of its own.
+        .where(({ not, exists, selectFrom }) =>
+          not(
+            exists(
+              selectFrom("pluginServerComponents as component")
+                .select("component.pluginId")
+                .whereRef("component.pluginId", "=", "plugin.id"),
+            ),
+          ),
+        )
+        .orderBy("plugin.id")
+        .execute()
+    );
+  }
+
+  /** One plugin's kept versions, newest first, whatever parts each holds. */
+  versions(owner: UserId, pluginId: string) {
+    return this.database
+      .selectFrom("pluginRegistryVersions as version")
+      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "version.pluginId")
+      .select([
+        "version.version",
+        "version.createdAt",
+        "version.createdByRun",
+        sql<string | null>`version.sandbox->>'deploymentId'`.as("deploymentId"),
+        sql<boolean>`version.version is not distinct from plugin.active_version`.as("active"),
+      ])
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.id", "=", pluginId)
+      .where("plugin.deleting", "=", false)
+      .where("version.prunedAt", "is", null)
+      .orderBy("version.version", "desc")
+      .execute();
+  }
+
   /** Normalize grants submitted by clients that still name the legacy provider. */
   async canonicalGrant(grant: AgentGrant): Promise<AgentGrant> {
     if (

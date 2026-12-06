@@ -368,7 +368,6 @@ export class ProductToolsTestClient {
       ) as never,
       product,
       devices: unavailable as never,
-      apps: unavailable as never,
       triggers: new TriggerToolHandlers(
         options.triggers ?? (unavailable as AgentTriggerManager),
         options.store,

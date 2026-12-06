@@ -5,6 +5,7 @@ import { appTunnelMaxFrameBytes } from "@opensteer/protocol";
 import { appCorsHeaders } from "./app-proxy.js";
 import { AppIdSchema, type AppId, type UserId } from "@opensteer/core";
 import {
+  appShareNext,
   rpcSuccess,
   type AppCommand,
   type AppCommandResult,
@@ -48,14 +49,7 @@ export function createAppHandlers(
       const session = requireSession(context);
       gateway?.requireAppAddress();
       const view = await apps.view(session.user.id, input.appId, input.theme);
-      const entryUrl = gateway?.entryUrl(
-        input.appId,
-        session,
-        input.theme,
-        context.headers,
-        "app",
-        view.app.version,
-      );
+      const entryUrl = gateway?.entryUrl(input.appId, session, input.theme, context.headers);
       return rpcSuccess({ ...view, ...(entryUrl ? { entryUrl } : {}) });
     },
     "apps.versions": async (input: { appId: AppId }, context: HostApiServerContext) =>
@@ -85,9 +79,14 @@ export async function handleAppCommand(
   const actor = { kind: "person", ownerId } as const;
   switch (command.type) {
     case "app.access.grant":
-      return apps.grantAccess(actor, command);
+      return {
+        type: command.type,
+        shared: true,
+        next: appShareNext,
+        ...(await apps.grantAccess(actor, command)),
+      };
     case "app.access.revoke":
-      return apps.revokeAccess(actor, command);
+      return { type: command.type, ...(await apps.revokeAccess(actor, command)) };
     case "app.host.deploy":
       return { type: command.type, app: (await apps.deployHosted(actor, command)).app };
     case "app.host.cancel":

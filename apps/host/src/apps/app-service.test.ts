@@ -340,7 +340,7 @@ it("scopes change effects per mutation and suppresses duplicate unchanged runner
   expect(changed).toHaveBeenCalledTimes(2);
 });
 
-it("maps AppChangeEffect into host.apps.changed and tab notifications via dispatchAppChange", () => {
+it("maps AppChangeEffect into host.apps.changed, host.plugins-changed and tab notifications via dispatchAppChange", () => {
   const ownerId = createId("user");
   const appId = `app_${crypto.randomUUID()}` as AppId;
   const notifyRealtime = vi.fn();
@@ -350,31 +350,120 @@ it("maps AppChangeEffect into host.apps.changed and tab notifications via dispat
 
   // Metadata-only change skips view reloads, surface refetches, and tab projections.
   dispatchAppChange(targets, ownerId, [appId], { view: false, tab: false });
-  expect(notifyRealtime).toHaveBeenLastCalledWith(ownerId, {
+  expect(notifyRealtime).toHaveBeenNthCalledWith(1, ownerId, {
     type: "host.apps.changed",
     appIds: [appId],
     viewAppIds: [],
+  });
+  expect(notifyRealtime).toHaveBeenNthCalledWith(2, ownerId, {
+    type: "host.plugins-changed",
+    pluginIds: [appId],
+    viewPluginIds: [],
   });
   expect(notifyTabs).not.toHaveBeenCalled();
   expect(announceTabResource).not.toHaveBeenCalled();
 
   // Rename updates tabs and surfaces without reloading open app views.
   dispatchAppChange(targets, ownerId, [appId], { view: false, tab: true });
-  expect(notifyRealtime).toHaveBeenLastCalledWith(ownerId, {
+  expect(notifyRealtime).toHaveBeenNthCalledWith(3, ownerId, {
     type: "host.apps.changed",
     appIds: [appId],
     viewAppIds: [],
+  });
+  expect(notifyRealtime).toHaveBeenNthCalledWith(4, ownerId, {
+    type: "host.plugins-changed",
+    pluginIds: [appId],
+    viewPluginIds: [],
   });
   expect(notifyTabs).toHaveBeenCalledTimes(1);
   expect(announceTabResource).toHaveBeenCalledTimes(1);
 
   // Omitted effect defaults to full view + tab + surface invalidation.
   dispatchAppChange(targets, ownerId, [appId]);
-  expect(notifyRealtime).toHaveBeenLastCalledWith(ownerId, {
+  expect(notifyRealtime).toHaveBeenNthCalledWith(5, ownerId, {
     type: "host.apps.changed",
     appIds: [appId],
     viewAppIds: [appId],
   });
+  expect(notifyRealtime).toHaveBeenNthCalledWith(6, ownerId, {
+    type: "host.plugins-changed",
+    pluginIds: [appId],
+    viewPluginIds: [appId],
+  });
   expect(notifyTabs).toHaveBeenCalledTimes(2);
   expect(announceTabResource).toHaveBeenCalledTimes(2);
+});
+
+it("reads a pages path by its form: an .html file is one page, anything else a folder", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-pages-form-"));
+  // Agent home: a built site folder, one page, and a text file.
+  const tree: Record<string, { name: string; kind: "file" | "directory"; body?: string }[]> = {
+    "": [
+      { name: "site", kind: "directory" },
+      { name: "chart.html", kind: "file", body: "<p>Chart</p>" },
+      { name: "notes.txt", kind: "file", body: "notes" },
+    ],
+    site: [
+      { name: "index.html", kind: "file", body: "<p>Site</p>" },
+      { name: "app.js", kind: "file", body: "console.log(1)" },
+    ],
+  };
+  const bodies = new Map<string, string>();
+  const files = {
+    list: vi.fn(async ({ parentKey }: { parentKey: string }) => ({
+      rootScope: "home",
+      cursor: null,
+      entries: (tree[parentKey] ?? []).map(({ name, kind, body }) => {
+        const key = parentKey ? `${parentKey}/${name}` : name;
+        if (body !== undefined) bodies.set(key, body);
+        return { name, kind, key, revision: "r1", sizeBytes: body?.length ?? 0 };
+      }),
+    })),
+    download: vi.fn(async (key: string) => new Response(bodies.get(key) ?? "")),
+  };
+  const app = serverApp();
+  const f = fixture(app);
+  const service = new AppService({
+    dataDirectory: directory,
+    apps: f.apps as unknown as AppStore,
+    files: files as unknown as ConstructorParameters<typeof AppService>[0]["files"],
+    agentHome: async () => ({ computerId: app.computerId, path: "/fixture/home" }),
+    tokens: { reauthorize: async (scope) => scope },
+    tunnels: f.tunnels as unknown as ConstructorParameters<typeof AppService>[0]["tunnels"],
+    tabs: { removeTabs: async () => [] },
+    changed: vi.fn(),
+  });
+  try {
+    // A folder holding index.html publishes as a bundle with no flag.
+    const folder = await service.preparePages({ path: "site" }, {});
+    expect("bundle" in folder && Object.keys(folder.bundle.manifest).sort()).toEqual([
+      "app.js",
+      "index.html",
+    ]);
+    // An .html file publishes as one page.
+    const page = await service.preparePages({ path: "chart.html" }, {});
+    expect("html" in page && page.html.sizeBytes).toBe("<p>Chart</p>".length);
+    // A path that is neither says what is wrong with it, and never suggests a server.
+    const refusals = await Promise.all(
+      ["notes.txt", "missing"].map((path) =>
+        service.preparePages({ path }, {}).then(
+          () => null,
+          (error: unknown) => error,
+        ),
+      ),
+    );
+    expect(refusals).toEqual([
+      expect.objectContaining({
+        code: "bad_request",
+        message: "notes.txt is a file, not a folder",
+      }),
+      expect.objectContaining({
+        code: "not_found",
+        message: "No folder is at missing in Agent home",
+      }),
+    ]);
+    for (const refusal of refusals) expect(String(refusal)).not.toMatch(/start|server/u);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

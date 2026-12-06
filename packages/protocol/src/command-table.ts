@@ -210,12 +210,6 @@ export interface CommandRow<K extends CommandType = CommandType> {
    */
   readonly agentMaySet?: readonly string[];
   /**
-   * Kinds of a top-level input field that only your own agents send: under a connection's grant
-   * the schema has no such kind, in its listing and at the door, so one sent anyway reads like any
-   * kind the schema does not know (rule 5).
-   */
-  readonly ownAgentsOnly?: readonly { readonly field: string; readonly kind: string }[];
-  /**
    * The faces that answer an ask the person already has (a Request, a consent, a setup, a plugin
    * approval) and what they answer. An agent's ask on such a face points at that ask; it never
    * opens another one.
@@ -1087,8 +1081,6 @@ export const commandTable: CommandTable = {
     step: "A",
     // Its code runs later wherever the plugin is used, in no connection's lineage (X11).
     faces: one("widen-self", { lineage: true }),
-    // A folder is inside Agent home, which only your own agents' tasks have.
-    ownAgentsOnly: [{ field: "source", kind: "folder" }],
     governsKinds: ["plugin"],
     governs: () => resource("plugin"),
   },
@@ -1109,6 +1101,42 @@ export const commandTable: CommandTable = {
     faces: one("destroy"),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.rename": {
+    family: "plugins",
+    scope: "nameable",
+    step: "B",
+    faces: one("preference"),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.share.grant": {
+    family: "plugins",
+    scope: "nameable",
+    step: "A",
+    // Anyone with the link may open the page: it widens who sees the person's data, and the link
+    // works on after the command, in no connection's Disconnect set (X11). Full access runs now;
+    // below it, and for a connection, the person is asked.
+    faces: one("widen-self", { lineage: true }),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.share.revoke": {
+    family: "plugins",
+    scope: "nameable",
+    step: "A",
+    faces: one("narrow"),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.server.secrets.set": {
+    family: "plugins",
+    scope: "nameable",
+    step: "none",
+    faces: one("secret"),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+    secretFields: ["secrets"],
   },
   "plugins.server.start": {
     family: "plugins",

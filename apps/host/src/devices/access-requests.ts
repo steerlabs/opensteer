@@ -65,9 +65,9 @@ export function dataAppName(definition: Pick<IntegrationDefinition, "id">): stri
 }
 
 /**
- * Asking for, and answering, access to a device data app on a Mac or iPhone or to a local
- * server: one `integration.access` Request, answered on the person's card by installing the
- * device app, choosing its computer or server, and granting access in the same transaction.
+ * Asking for, and answering, access to a device data app on a Mac or iPhone: one
+ * `integration.access` Request, answered on the person's card by installing the device app,
+ * choosing its computer or server, and granting access in the same transaction.
  */
 export class AccessRequests {
   readonly #definitions: readonly IntegrationDefinition[];
@@ -142,26 +142,6 @@ export class AccessRequests {
         requestedServerId: installed.servers.length === 1 ? installed.servers[0]!.id : null,
       });
     return this.#grantOrRequest(asker, input.access, installed, requestedConnectionId);
-  }
-
-  async requestLocalServer(
-    asker: AccessAsker,
-    input: { readonly server: string; readonly access: IntegrationAccess },
-  ): Promise<AccessRequestOutcome> {
-    const plugin = (await this.#store.plugins.list()).find(
-      ({ name, installedBy }) => name === input.server && installedBy === asker.requestedBy,
-    );
-    const entry = plugin
-      ? (await this.#inventory(asker)).find(
-          ({ installation }) => installation.pluginId === plugin.id,
-        )
-      : undefined;
-    if (!entry)
-      throw refused(
-        "not_found",
-        `No local server is named ${input.server}. local_server_list lists the registered names.`,
-      );
-    return this.#grantOrRequest(asker, input.access, entry, null);
   }
 
   /** The person's answer on an `integration.access` card. */

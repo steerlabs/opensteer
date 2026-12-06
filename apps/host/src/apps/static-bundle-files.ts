@@ -53,11 +53,14 @@ export async function staticBundleFiles(
       break;
     }
     if (!found)
-      throw new OpensteerError({ code: "not_found", message: "Static bundle folder not found" });
+      throw new OpensteerError({
+        code: "not_found",
+        message: `No folder is at ${folder} in Agent home`,
+      });
     if (found.kind !== "directory") {
       throw new OpensteerError({
         code: "bad_request",
-        message: "Static bundle path must be a folder",
+        message: `${folder} is a file, not a folder`,
       });
     }
     rootKey = found.key;

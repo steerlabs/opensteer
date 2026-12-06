@@ -5,17 +5,7 @@ import {
   type PersonalCommitReaction,
 } from "../packages/database/src/personal-mutation.js";
 import { beforeAll, afterAll, afterEach, test, expect, vi } from "vitest";
-import {
-  mkdtemp,
-  realpath,
-  rm,
-  mkdir,
-  writeFile,
-  readFile,
-  rename,
-  stat,
-  symlink,
-} from "node:fs/promises";
+import { mkdtemp, realpath, rm, mkdir, writeFile, readFile, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -39,6 +29,7 @@ import {
   PluginAgentStore,
   type PluginExecutionRecord,
   TriggerStore,
+  PluginRegistryStore,
   AgentConnectionStore,
   beginAgentSession,
   settleOrphanedAgentOperations,
@@ -258,6 +249,33 @@ function createPluginExecutions(service: PluginService) {
   });
 }
 
+/**
+ * The registry's side of the agent's plugin list: every plugin here is one the engine runs, so
+ * an agent's removal goes through the engine and version numbers map to the engine's versions.
+ */
+function pluginOwner() {
+  const registry = new PluginRegistryStore(database);
+  const api = new PluginOwnerApi({
+    service,
+    registry,
+    settings: records,
+    assertOwner: async () => {},
+    accountLinked: async () => {},
+    cancelPlugin: (owner, plugin) => executions.cancelPlugin(owner, plugin),
+    changed: () => {},
+  });
+  return {
+    agentInventory: api.agentInventory.bind(api),
+    agentVersions: api.agentVersions.bind(api),
+    removeAsAgent: async () => false,
+    engineVersion: (
+      owner: Parameters<PluginRegistryStore["engineVersion"]>[0],
+      pluginId: string,
+      version: number,
+    ) => registry.engineVersion(owner, pluginId, version),
+  };
+}
+
 function createPluginMcp() {
   handlers = new PluginToolHandlers({
     sessions: () => sessions,
@@ -266,8 +284,7 @@ function createPluginMcp() {
     executions,
     store,
     settings: records,
-    folder: async (_c, d) =>
-      withFolderPluginPackage({ directory: d, files: homeFiles, install: pluginSourceFiles }),
+    owner: () => pluginOwner(),
     exportFiles: async (_c, d, f, authorize, signal) => {
       await exportWait?.();
       return exportPluginSource(homeFiles, d, f.files, authorize, signal);
@@ -2501,6 +2518,7 @@ test.each(["off", "remove", "unlink", "delete account"] as const)(
     }
     const api = new PluginOwnerApi({
       service,
+      registry: new PluginRegistryStore(database),
       settings: records,
       assertOwner: async () => {},
       accountLinked: async () => {},
@@ -2878,7 +2896,7 @@ test("account Request pins disclosure and a person-reviewed link fulfils it", as
   expect(await continuationMessage(fulfilled, {} as never)).toContain("plugin_search");
 });
 
-test("folder build errors are data; a fixed draft deploys a version and can roll back", async () => {
+test("a draft's build errors are data; an agent rolls back by version number and exports it", async () => {
   const caller = await run("full-access");
   const folder = "draft";
   await mkdir(join(directory, folder));
@@ -2887,59 +2905,55 @@ test("folder build errors are data; a fixed draft deploys a version and can roll
       join(directory, folder, file.path),
       file.path === "index.ts" ? "invalid TypeScript [" : file.content,
     );
-  expect(
-    await call(caller, "opensteer_plugin_install", { source: "folder", directory: folder }),
-  ).toMatchObject({ status: "build-error", error: expect.any(Object) });
+  // A draft in Agent home as a publication reads it; versions reach the engine as files.
+  const install = async (input: { name?: string; plugin?: string; key?: string }) =>
+    service.install(
+      {
+        ...(await withFolderPluginPackage({
+          directory: folder,
+          files: homeFiles,
+          install: pluginSourceFiles,
+        })),
+        ...input,
+      },
+      ownerContext,
+    );
+  expect(await install({})).toMatchObject({ status: "build-error", error: expect.any(Object) });
   const binary = Buffer.from([0, 255, 128, 10, 0, 127, 42]);
   await mkdir(join(directory, folder, "ui", "public"), { recursive: true });
   await writeFile(join(directory, folder, "ui", "public", "page-asset.bin"), binary);
   const source = pluginFixtureFiles(1).find((f) => f.path === "index.ts")!;
   await writeFile(join(directory, folder, "index.ts"), source.content);
   const installKey = randomUUID();
-  const installInput = { source: "folder", directory: folder, name: "Draft" };
-  const first = await call(
-    caller,
-    "opensteer_plugin_install",
-    {
-      source: "folder",
-      directory: folder,
-      name: "Draft",
-    },
-    false,
-    installKey,
+  const first = await install({ name: "Draft", key: installKey });
+  expect(await install({ name: "Draft", key: installKey })).toEqual(first);
+  await expect(install({ name: "Opensteer" })).rejects.toThrow(
+    "The plugin name opensteer is reserved",
   );
-  expect(await call(caller, "opensteer_plugin_install", installInput, false, installKey)).toEqual(
-    first,
-  );
-  // The receipt answers before the folder is read: a moved draft cannot hide the finished install.
-  await rename(join(directory, folder), join(directory, "draft-moved"));
-  try {
-    expect(await call(caller, "opensteer_plugin_install", installInput, false, installKey)).toEqual(
-      first,
-    );
-  } finally {
-    await rename(join(directory, "draft-moved"), join(directory, folder));
-  }
-  await expect(
-    call(caller, "opensteer_plugin_install", {
-      source: "folder",
-      directory: folder,
-      name: "Opensteer",
-    }),
-  ).rejects.toThrow("The plugin name opensteer is reserved");
+  if (first.status !== "installed") throw new Error("The fixed draft did not install");
   const deployed = record.parse(first.plugin);
   const version = record.parse(first.version);
   await writeFile(
     join(directory, folder, "index.ts"),
     source.content.replace("amount + 1", "amount + 2"),
   );
-  const second = await call(caller, "opensteer_plugin_install", {
-    source: "folder",
-    directory: folder,
-    pluginId: deployed.id,
-  });
+  const second = await install({ plugin: z.string().parse(deployed.id) });
+  if (second.status !== "installed") throw new Error("The second draft did not install");
   expect(record.parse(second.version).id).not.toBe(version.id);
-  await call(caller, "opensteer_plugin_activate", { pluginId: deployed.id, versionId: version.id });
+  // The agent names versions by number, newest first.
+  expect(await call(caller, "opensteer_plugin_list", { pluginId: deployed.id })).toMatchObject({
+    plugins: [
+      {
+        id: deployed.id,
+        version: 2,
+        versions: [
+          { version: 2, active: true },
+          { version: 1, active: false },
+        ],
+      },
+    ],
+  });
+  await call(caller, "opensteer_plugin_activate", { pluginId: deployed.id, version: 1 });
   expect(
     (await service.detail({ plugin: z.string().parse(deployed.id) }, ownerContext)).plugin
       .activeVersion,

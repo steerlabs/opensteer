@@ -112,6 +112,8 @@ describe("the command registry", () => {
       "plugins.hosted.deploy",
       "plugins.hosted.cancel",
       "plugins.hosted.remove",
+      "plugins.share.grant",
+      "plugins.share.revoke",
     ]);
     for (const type of Object.keys(commandTable) as CommandType[]) {
       routed.family.length = 0;

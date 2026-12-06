@@ -10,7 +10,7 @@ import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { appOriginKey } from "@opensteer/shared/appFrame";
 import { closeHttpServerNow } from "@opensteer/shared/httpServer";
 import { appCertificateNames, registerAppCertificateRoute } from "./app-certificate.js";
-import { AppGateway } from "./app-gateway.js";
+import { AppGateway, registryPages } from "./app-gateway.js";
 import { testHostApiContext } from "../server/test-host-api-context.js";
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -911,12 +911,14 @@ describeStore("published app HTML", (it) => {
       identity,
       signingKey: Buffer.alloc(32, 5),
       canonicalOrigin: "http://127.0.0.1:1234",
-      pageActivation: (...args) => new PluginRegistryStore(database).pageActivation(...args),
+      ...registryPages(new PluginRegistryStore(database)),
       apps: {
         onRevoked: () => () => undefined,
         connect: async () => {
           throw new Error("Not a server app");
         },
+      },
+      plugins: {
         response: async (input) => ({
           status: 200,
           headers: { "content-type": "text/event-stream" },
@@ -1049,12 +1051,14 @@ describeStore("published app HTML", (it) => {
       identity,
       signingKey: Buffer.alloc(32, 5),
       canonicalOrigin: home,
-      pageActivation: (...args) => new PluginRegistryStore(database).pageActivation(...args),
+      ...registryPages(new PluginRegistryStore(database)),
       apps: {
         onRevoked: () => () => undefined,
         connect: async () => {
           throw new Error("Not a server app");
         },
+      },
+      plugins: {
         response: async () => ({
           status: 200,
           headers: { "content-type": "text/html" },

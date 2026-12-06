@@ -629,7 +629,7 @@ beforeAll(async () => {
     settings: records,
     authority,
     executions,
-    folder: async () => {
+    owner: () => {
       throw new Error("unused");
     },
     exportFiles: async () => {

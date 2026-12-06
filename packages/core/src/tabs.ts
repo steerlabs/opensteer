@@ -23,6 +23,8 @@ export {
 } from "./ids.js";
 
 export const tabsMaxPerOwner = 1000;
+/** A plugin whose page a tab shows. */
+export const TabPluginIdSchema = z.string().min(1).max(200);
 export const tabGroupsMaxPerOwner = 200;
 export const tabsMaxPerMutation = 500;
 export const tabLayoutMaxBytes = 128 * 1024;
@@ -38,7 +40,7 @@ export const TabGroupColorSchema = z.enum([
   "orange",
 ]);
 export type TabGroupColor = z.infer<typeof TabGroupColorSchema>;
-export const TabKindSchema = z.enum(["page", "window", "phone", "app"]);
+export const TabKindSchema = z.enum(["page", "window", "phone", "app", "plugin"]);
 export type TabKind = z.infer<typeof TabKindSchema>;
 export const TabStateSchema = z.enum(["open", "asleep", "unavailable"]);
 export type TabState = z.infer<typeof TabStateSchema>;
@@ -142,7 +144,13 @@ export const DeviceTabTargetSchema = z.union([
   }),
   z.strictObject({
     kind: z.literal("app"),
-    appId: AppIdSchema.describe("App ID from app_list or app_publish."),
+    appId: AppIdSchema.describe("Plugin ID of a plugin with a page, from opensteer_plugin_list."),
+  }),
+  z.strictObject({
+    kind: z.literal("plugin"),
+    pluginId: TabPluginIdSchema.describe(
+      "Plugin ID from opensteer_plugin_list or opensteer_plugin_publish; the plugin must have a page.",
+    ),
   }),
 ]);
 export type DeviceTabTarget = z.infer<typeof DeviceTabTargetSchema>;
@@ -200,6 +208,7 @@ export const TabSchema = z
     appName: z.string().max(512).optional(),
     bundleId: z.string().max(255).optional(),
     appId: AppIdSchema.optional(),
+    pluginId: TabPluginIdSchema.optional(),
     iconRef: z.string().max(128).nullable().optional(),
   })
   .superRefine((tab, ctx) => {
@@ -209,8 +218,9 @@ export const TabSchema = z
       window: ["appName", "bundleId"],
       phone: [],
       app: ["appId"],
+      plugin: ["pluginId"],
     } as const;
-    for (const field of ["url", "profile", "appName", "bundleId", "appId"] as const) {
+    for (const field of ["url", "profile", "appName", "bundleId", "appId", "pluginId"] as const) {
       const required: readonly string[] = fields[tab.kind];
       if (required.includes(field) !== (tab[field] !== undefined))
         invalid(`${tab.kind} tab has invalid ${field}.`);

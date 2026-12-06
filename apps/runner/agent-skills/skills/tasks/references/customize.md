@@ -24,6 +24,12 @@ Use `ui.activate` with an older `buildId` to roll back or `buildId: null` for th
 interface. Open `/?safe-mode=1` to use the standard interface in this browser and
 `/?safe-mode=0` to leave safe mode.
 
+The desktop app shows the Home's web interface, so it picks up the published web build too.
+
+A custom interface can use plugins: call a plugin's declared tools with the `plugins.call` RPC
+(`callPluginTool` in `packages/client`) and embed a plugin's page with `plugins.page.view`, which
+returns the page's path for an iframe. Both act as the signed-in person.
+
 To build and publish your own phone interface, read [customize mobile](customize-mobile.md).
 
 ## Settings (`<Agent home>/settings.json`)

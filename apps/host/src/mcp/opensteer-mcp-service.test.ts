@@ -1713,7 +1713,7 @@ describe("Opensteer MCP spine", () => {
       f.service.callTool(
         "run",
         "opensteer_plugin_install",
-        { source: "folder", directory: "plugin" },
+        { source: "catalog", catalogId: "plugin" },
         { operationKey: "settings" },
       ),
     ).rejects.toThrow("requires full-access");

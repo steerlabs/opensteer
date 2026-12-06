@@ -489,7 +489,8 @@ describe("the command rule, generated from the table", () => {
       // cancel and its removal (`plugins.hosted.*`) count in a and c; a selected grant covering
       // the plugin counts the publish and the cancel, and is asked for the removal (destroy).
       // Connection binding has an agent handler for a plugin in the publisher's lineage.
-    }).toEqual({ a: 68, b: 19, c: 63, d: 31 });
+      // Sharing a plugin's page by link and ending it (`plugins.share.*`) count in a, c and d.
+    }).toEqual({ a: 70, b: 19, c: 65, d: 33 });
   });
 });
 

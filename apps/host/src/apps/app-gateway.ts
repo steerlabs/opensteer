@@ -56,7 +56,6 @@ const loopbackParents = ["localhost", "127.0.0.1"];
 const identitySchema = z
   .strictObject({
     appId: AppIdSchema,
-    kind: z.enum(["app", "plugin"]),
     origin: z.string(),
     userId: UserIdSchema,
     sessionId: AuthSessionIdSchema,
@@ -65,10 +64,8 @@ const identitySchema = z
     generation: z.number().int().positive().optional(),
     expiry: z.number().int(),
   })
-  .refine(
-    ({ kind, version, generation }) =>
-      generation !== undefined || (kind === "app" && version === undefined),
-  );
+  // A signed page identity holds one activation of its plugin: a new version ends it.
+  .refine(({ version, generation }) => version !== undefined && generation !== undefined);
 type AppIdentity = z.infer<typeof identitySchema>;
 const bridgeTokenSchema = z.strictObject({
   appId: AppIdSchema,
@@ -92,6 +89,21 @@ type Admitted = {
   readonly staticPage?: StaticPage;
 };
 type UpgradeListener = (request: IncomingMessage, socket: Duplex, head: Buffer) => void;
+
+/** A plugin's active page and who serves it, as the registry has them, for the gateway. */
+export function registryPages(
+  registry: Pick<import("@opensteer/database").PluginRegistryStore, "backend" | "pageActivation">,
+) {
+  return {
+    // One rule for every plugin's page, whatever part serves it.
+    pageActivation: (owner: UserId, pluginId: string) =>
+      registry.pageActivation(owner, pluginId, "plugin"),
+    pageBacking: async (owner: UserId, pluginId: string) =>
+      (await registry.backend(owner, pluginId))?.kind === "app"
+        ? ("app" as const)
+        : ("plugin" as const),
+  };
+}
 
 /** Said when a Host has no address apart from its own to open an app on. */
 export const appAddressUnavailableReason = "app-address-unavailable";
@@ -234,16 +246,15 @@ function ownPath(path: string, origin: string): string {
 }
 
 interface AppGatewayOptions {
-  apps: Pick<AppService, "response" | "connect" | "onRevoked">;
+  apps: Pick<AppService, "connect" | "onRevoked">;
   /** Same-origin owner API bridge (`/__opensteer/*`). Absent disables bridge endpoints. */
   bridge?: Pick<AppBridgeService, "info" | "rpc" | "openEvents">;
   identity: Pick<IdentityService, "isSessionCurrent">;
   plugins?: Pick<import("../plugins/plugin-pages.js").PluginPages, "response">;
-  pageActivation: (
-    owner: UserId,
-    pluginId: string,
-    kind: AppIdentity["kind"],
-  ) => Promise<Activation | undefined>;
+  /** The plugin's active page, keyed by its ID alone, whatever part serves it. */
+  pageActivation: (owner: UserId, pluginId: string) => Promise<Activation | undefined>;
+  /** Whether the app runtime serves a plugin's page, and so may hold its sockets. */
+  pageBacking?: (owner: UserId, pluginId: string) => Promise<"app" | "plugin">;
   staticPages?: {
     readonly find: (
       owner: UserId,
@@ -306,8 +317,6 @@ export class AppGateway {
     session: AuthenticatedSession,
     theme: AppTheme,
     headers: Readonly<Record<string, string | readonly string[] | undefined>>,
-    kind: "app" | "plugin" = "app",
-    version?: number,
   ): string | undefined {
     if (!this.#options.realOrigins) return undefined;
     const canonical = new URL(this.#options.canonicalOrigin);
@@ -343,12 +352,10 @@ export class AppGateway {
     this.#tickets.set(ticket, {
       identity: {
         appId,
-        kind,
         origin,
         userId: session.user.id,
         sessionId: session.id,
         theme,
-        ...(version !== undefined ? { version } : {}),
         expiry: now + cookieLifetime,
       },
       expiry: now + 60_000,
@@ -500,8 +507,9 @@ export class AppGateway {
       if (!this.#isolated(request, mode.origin, true)) throw new Error("App upgrade refused");
       const { identity, admitted, cookie, path, entry } = await this.#admit(request, mode);
       if (bridgeSubpath(path) !== null) throw new Error("App bridge does not accept upgrades");
-      // Only the owner's app has sockets; a plugin page has none.
-      if (identity.kind !== "app") throw new Error("Only an owner's app uses app tunnels");
+      // Only a page the app runtime serves has sockets; a sandbox page has none.
+      if ((await this.#options.pageBacking?.(admitted.userId, identity.appId)) !== "app")
+        throw new Error("Only an owner's app uses app tunnels");
       this.#recheck(identity, controller, socket);
       const { stream, port } = await this.#options.apps.connect(
         identity.appId,
@@ -944,14 +952,11 @@ export class AppGateway {
       ) {
         const admitted = await this.#authorize(entry.identity);
         admittedNow = {
-          identity:
-            entry.identity.version !== undefined || entry.identity.kind === "plugin"
-              ? {
-                  ...entry.identity,
-                  version: admitted.activation.version,
-                  generation: admitted.activation.generation,
-                }
-              : entry.identity,
+          identity: {
+            ...entry.identity,
+            version: admitted.activation.version,
+            generation: admitted.activation.generation,
+          },
           admitted,
         };
         minted = true;
@@ -1008,7 +1013,7 @@ export class AppGateway {
         admitted.staticPage,
         mintBridgeToken?.(admitted.activation.version),
       );
-    const service = identity.kind === "plugin" ? this.#options.plugins : this.#options.apps;
+    const service = this.#options.plugins;
     if (!service) throw new Error("App target is unavailable");
     return service.response({
       ...input,
@@ -1081,11 +1086,7 @@ export class AppGateway {
     if (identity.expiry <= Date.now()) throw new Error("App session ended");
     if (!(await this.#options.identity.isSessionCurrent(identity.sessionId, identity.userId)))
       throw new Error("App session ended");
-    const activation = await this.#options.pageActivation(
-      identity.userId,
-      identity.appId,
-      identity.kind,
-    );
+    const activation = await this.#options.pageActivation(identity.userId, identity.appId);
     if (
       !activation ||
       (identity.version !== undefined && activation.version !== identity.version) ||

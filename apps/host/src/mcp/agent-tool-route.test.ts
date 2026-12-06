@@ -67,12 +67,12 @@ function fixture(grant?: AgentGrant) {
     total: 0,
     nextCursor: null,
   }));
-  const settingsHandler = vi.fn(async (_call: ToolCall<"local_server_remove">) => ({
+  const settingsHandler = vi.fn(async (_call: ToolCall<"opensteer_plugin_remove">) => ({
     ok: true as const,
   }));
   const service = new OpensteerMcpService({
     callers,
-    handlers: { computer_apps: handler, local_server_remove: settingsHandler },
+    handlers: { computer_apps: handler, opensteer_plugin_remove: settingsHandler },
     store: {
       readTask: async () => thread,
       threadOrigins: async () => new Map(),
@@ -391,8 +391,8 @@ it("re-authenticates a native Run after activity.start so a mode lowered during 
   const pending = f.call({
     callId: crypto.randomUUID(),
     // A settings tool this release still has: the administration tools became the door (A5).
-    name: "local_server_remove",
-    input: { name: "parity-server" },
+    name: "opensteer_plugin_remove",
+    input: { pluginId: "parity-plugin" },
   });
   await withTimeout(entered.promise, 1_000, {
     timeoutError: () => new Error("activity.start did not begin"),

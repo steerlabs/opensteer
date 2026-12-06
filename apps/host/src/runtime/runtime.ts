@@ -4071,6 +4071,7 @@ export async function createHostRuntime(
         respond: (input, user, server, version) =>
           apps.componentPageResponse(input, user, server, version),
       },
+      apps,
     });
     const pluginTools = new PluginToolHandlers({
       service: pluginService,
@@ -4082,10 +4083,7 @@ export async function createHostRuntime(
       settings: pluginAgentStore,
       removed: (plugin) => pluginPages.forget(plugin),
       changed: pluginsChanged,
-      folder: async (caller, directory) => {
-        requirePluginRun(caller);
-        return withFolderPluginPackage({ directory, files, install: pluginSourceFiles });
-      },
+      owner: () => pluginOwnerApi,
       exportFiles: async (caller, directory, source, authorize, signal) => {
         requirePluginRun(caller);
         await exportPluginSource(files, directory, source.files, authorize, signal);
@@ -4242,8 +4240,6 @@ export async function createHostRuntime(
           secretDigestKey: commandSecretDigestKey,
         }),
         plugins: pluginTools,
-        localServers: localServerRegistry,
-        apps,
         tabs: new TabToolHandlers(tabs, agentSessions, (owner, grant) =>
           grantedDeviceApprovals(store.database, owner, grant),
         ),

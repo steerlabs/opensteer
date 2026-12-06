@@ -6,7 +6,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { AgentGrant, ThreadAccessMode, ThreadId } from "@opensteer/core";
 import type { ShellSessionId } from "@opensteer/protocol";
-import { AgentConnectionStore, IntegrationPlatformStore } from "@opensteer/database";
+import { AgentConnectionStore } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { testReadyHarnessCatalog } from "@opensteer/database/test-support/store";
 import {
@@ -29,7 +29,6 @@ import { TriggerService } from "../triggers/trigger-service.js";
 import { TabService } from "../tabs/tab-service.js";
 import { AppService } from "../apps/app-service.js";
 import { LocalServerRegistry } from "../local-servers/local-server-registry.js";
-import { PluginToolHandlers } from "../mcp/handlers/plugins.js";
 import { startBrowserRuntime } from "../browser/browser-runtime.test-support.js";
 import { agentCommandAdmission, agentCommandScope, dispatchCommand } from "./dispatch.js";
 import type { CommandRegistry } from "./registry.js";
@@ -137,22 +136,12 @@ const decided: Readonly<Record<string, string>> = {
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
   "assignment.cancel / everything":
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
-  "app.stop / everything":
-    "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
-  "app.delete / everything":
-    "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
   "app.access.grant / own-full":
     "the test's Home has no address other people can reach: the grant was admitted and then refused there (conflict), as app.start is by the offline apps computer",
-  "app.start / own-full":
-    "the test's apps computer is offline: the start was admitted and then refused there (computer_offline), as tab.open (profile) is by the test's browser",
   "plugins.remove / everything":
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
   "plugins.install / selected-not":
     "differs from the tool at f4d789f84: a grant holding nothing has no tool server today; a new plugin is outside the grant and the door asks for more (the table's (d))",
-  "plugin.remove / everything":
-    "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
-  "plugins.install (folder) / own-full":
-    "the test's computer serves no Agent home files: the folder install was admitted and then refused reading the folder (conflict), as app.start is by the offline apps computer",
   "tab.organize (into a new group) / everything":
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
   "tab.group.update (rename) / everything":
@@ -196,9 +185,17 @@ const withoutTool: Readonly<Record<string, string>> = {
   "ui.activate": "the command door activates interface builds",
   "plugins.publish": "the canonical publication command has no legacy tool of the same shape",
   "plugins.connection.set": "plugin bindings are configured through the command door",
-  "plugins.server.start": "legacy app_start uses the app.start alias",
+  "plugins.server.start":
+    "opensteer_plugin_start sends this command through the door itself: there is no other tool path to compare",
   "plugins.server.place": "only the canonical command moves a server",
-  "plugins.server.stop": "legacy app_stop uses the app.stop alias",
+  "plugins.share.grant": "no tool shares a page; added directly through opensteer_command",
+  "plugins.share.revoke": "no tool ends a page's share; added directly through opensteer_command",
+  "plugins.server.stop":
+    "opensteer_plugin_stop sends this command through the door itself: there is no other tool path to compare",
+  "app.start": "app_start was removed: a plugin's server starts with plugins.server.start",
+  "app.stop": "app_stop was removed: a plugin's server stops with plugins.server.stop",
+  "app.delete": "app_delete was removed: opensteer_plugin_remove removes the plugin",
+  "plugin.remove": "local_server_remove was removed: opensteer_plugin_remove removes the plugin",
   "viewer.quietTasks.update": "no tool sets quiet-task days; only the person's settings screen",
   "viewer.timeZone.update": "no tool sets the time zone; only the person's apps send it",
   "integration.grant.revoke":
@@ -560,53 +557,6 @@ async function setUpParity() {
         adopting = false;
       }
     };
-    /**
-     * An app the Full agent published on the apps computer, fresh for each caller, its server
-     * running or stopped as the scenario needs, or with no server: deleting an app that has one
-     * waits for its computer to stop it, and this computer is offline.
-     */
-    const apps = {} as Record<Caller, string>;
-    let appPort = 49_152;
-    const app = async (caller: Caller, desiredState: "running" | "stopped" | null) => {
-      const id = `app_${randomUUID()}` as never;
-      await host.store.database
-        .insertInto("apps")
-        .values({
-          id,
-          computerId: appsComputer.runnerId,
-          ownerId: owner,
-          threadId: null,
-          runId: null,
-          name: `Parity app ${caller}`,
-          creationKey: id,
-          latestVersion: 1,
-        })
-        .execute();
-      if (desiredState)
-        await host.store.database
-          .insertInto("appServers")
-          .values({
-            appId: id,
-            computerId: appsComputer.runnerId,
-            port: (appPort += 1),
-            desiredState,
-            lastError: null,
-          })
-          .execute();
-      await host.store.database
-        .insertInto("appVersions")
-        .values({
-          appId: id,
-          version: 1,
-          sha256: null,
-          sizeBytes: null,
-          server: { folder: "/parity/app", command: "node app.js" } as never,
-          createdByRun: full.runId as never,
-          publishKey: id,
-        })
-        .execute();
-      return (apps[caller] = id);
-    };
     /** A page app the Full agent published, fresh for each caller: what sharing acts on. */
     const pages = {} as Record<Caller, string>;
     const page = async (caller: Caller) => {
@@ -717,25 +667,6 @@ export default defineApp({}, { tools: router({ tick }),
         personally,
       )) as { id: string };
       return (workflowRuns[caller] = started.id);
-    };
-    /**
-     * A local server the person registered, one per caller, on no computer yet: removing it asks
-     * nothing of a computer. Its record is the one registering writes.
-     */
-    const localServers = {} as Record<Caller, { name: string; pluginId: string }>;
-    const registered = async (caller: Caller) => {
-      const name = `parity-server-${caller}`;
-      const pluginId = randomUUID();
-      await new IntegrationPlatformStore(host.store.database).plugins.install({
-        id: pluginId,
-        name,
-        actorUserId: owner,
-        source: { directory: `/parity/${name}` },
-        digest: name,
-        packageFormat: "opensteer.plugin-package/2",
-        manifest: { name },
-      });
-      return (localServers[caller] = { name, pluginId });
     };
     /** The messages each caller's queue scenario acts on, made as its arguments are. */
     const queued = {} as Record<Caller, { first: string; second?: string }>;
@@ -1012,40 +943,12 @@ export default defineApp({}, { tools: router({ tick }),
         command: (c) => ({ type: "assignment.cancel", assignmentId: delegations[c] }),
       },
       {
-        name: "app.start",
-        tool: "app_start",
-        args: async (c) => ({ appId: await app(c, "stopped") }),
-        command: (c) => ({ type: "app.start", appId: apps[c] }),
-      },
-      {
-        name: "app.stop",
-        tool: "app_stop",
-        args: async (c) => ({ appId: await app(c, "running") }),
-        command: (c) => ({ type: "app.stop", appId: apps[c] }),
-      },
-      {
-        name: "app.delete",
-        tool: "app_delete",
-        args: async (c) => ({ appId: await app(c, null) }),
-        command: (c) => ({ type: "app.delete", appId: apps[c] }),
-      },
-      {
         name: "plugins.install",
         tool: "opensteer_plugin_install",
         args: () => ({ source: "catalog", catalogId: "fixture" }),
         command: () => ({
           type: "plugins.install",
           source: { kind: "catalog", catalogId: "fixture" },
-        }),
-      },
-      {
-        name: "plugins.install (folder)",
-        tool: "opensteer_plugin_install",
-        unknownToConnections: true,
-        args: () => ({ source: "folder", directory: "parity-draft" }),
-        command: () => ({
-          type: "plugins.install",
-          source: { kind: "folder", directory: "parity-draft" },
         }),
       },
       {
@@ -1056,7 +959,8 @@ export default defineApp({}, { tools: router({ tick }),
             { plugin: secondVersion.pluginId, version: secondVersion.versionId },
             personally,
           ),
-        args: () => ({ pluginId: firstVersion.pluginId, versionId: firstVersion.versionId }),
+        // An agent names the version by its number: the first install is version 1.
+        args: () => ({ pluginId: firstVersion.pluginId, version: 1 }),
         command: () => ({
           type: "plugins.version.activate",
           pluginId: firstVersion.pluginId,
@@ -1119,12 +1023,6 @@ export default defineApp({}, { tools: router({ tick }),
           pluginId: featured.pluginId,
           runId: workflowRuns[c],
         }),
-      },
-      {
-        name: "plugin.remove",
-        tool: "local_server_remove",
-        args: async (c) => ({ name: (await registered(c)).name }),
-        command: (c) => ({ type: "plugin.remove", pluginId: localServers[c]?.pluginId }),
       },
       {
         name: "thread.rename",
@@ -1666,20 +1564,6 @@ export default defineApp({}, { tools: router({ tick }),
         type: `app.${method}`,
         appId,
       }));
-    // A folder install is caught where the tool reads it, before the folder is read.
-    intercept(PluginToolHandlers.prototype, "install", ([call]) => {
-      const i = (call as { input: Record<string, unknown> }).input;
-      if (i.source !== "folder") return undefined;
-      return {
-        type: "plugins.install",
-        source: {
-          kind: "folder",
-          directory: i.directory,
-          ...(i.name ? { name: i.name } : {}),
-          ...(i.pluginId ? { pluginId: i.pluginId } : {}),
-        },
-      };
-    });
     // The Home's plugin service holds its operations as fields: they are caught on the instance.
     intercept(plugins, "install", ([input]) => {
       const i = input as { kind: string; id?: string };

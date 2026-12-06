@@ -384,6 +384,7 @@ function placeName(surface: SurfaceItem): string | null {
     case "window":
       return surface.tab.appName ?? surface.title;
     case "app":
+    case "plugin":
       return surface.title;
   }
 }

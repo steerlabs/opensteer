@@ -50,7 +50,7 @@ function fixture() {
       selectedAuth: "oauth",
       authNote: "Keep this",
     },
-    tool: "local_server_add",
+    tool: "opensteer_plugin_publish",
     admittedAt: Date.now(),
     steersAtAdmission: 0,
     limitMs: 45_000,
