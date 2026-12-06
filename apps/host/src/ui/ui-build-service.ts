@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { appBundleMaxBytes, OpensteerError, raisedBeforeEffect } from "@opensteer/core";
 import {
@@ -15,14 +15,12 @@ import { hostApiVersion, minimumHostApiVersion } from "@opensteer/deployment-aut
 import {
   UiBuildFileSchema,
   UiBuildIdSchema,
-  UiPhoneRuntimeVersionsSchema,
   uiBuildAuthorLabelMax,
   uiBuildMaximumBytes,
   uiBuildMaximumFiles,
   type UiBuild,
   type UiBuildFile,
   type UiBuildManifest,
-  type UiPhoneRuntimeVersions,
   type UiPlatform,
   type UiState,
 } from "@opensteer/protocol";
@@ -35,13 +33,13 @@ import {
   mobileExportProblem,
   type ActiveMobileUiBuild,
   type MobileUiBuildSource,
-  type MobileUiPlatform,
 } from "./expo-updates.js";
 import { staticBundleFiles } from "../apps/static-bundle-files.js";
 import type { Actor } from "../commands/actor.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
 import { staticContentType } from "../server/static-distribution.js";
 import type { AgentHomeFiles } from "../threads/agent-home-files.js";
+import { PhoneRuntimes } from "./phone-runtimes.js";
 import { hostSourceRevision } from "./source-revision.js";
 
 export type UiCommand = Command<"ui.publish" | "ui.activate">;
@@ -59,8 +57,6 @@ const mobileExportFiles = ["metadata.json", "expoConfig.json"];
 const invalid = (message: string) => new OpensteerError({ code: "bad_request", message });
 const notFound = () =>
   new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-/** A phone that keeps reporting the same runtime refreshes when it was seen at most this often. */
-const runtimeSeenRefreshMs = 24 * 60 * 60 * 1_000;
 
 export class UiBuildService {
   readonly #database: Kysely<DatabaseSchema>;
@@ -73,8 +69,7 @@ export class UiBuildService {
   #manifests = new Map<string, StoredManifest>();
   #web: Promise<{ active: WebBuild | null; kept: WebBuild[] }> | undefined;
   #mobile: Promise<ActiveMobileUiBuild | null> | undefined;
-  #phones: Promise<UiPhoneRuntimeVersions> | undefined;
-  #phonesWrite: Promise<void> = Promise.resolve();
+  readonly #phones: PhoneRuntimes;
 
   constructor(options: {
     database: Kysely<DatabaseSchema>;
@@ -84,6 +79,7 @@ export class UiBuildService {
     this.#database = options.database;
     this.#directory = join(options.dataDirectory, "ui-builds");
     this.#files = options.files;
+    this.#phones = new PhoneRuntimes(this.#directory);
   }
 
   async get(owner: Actor["userId"]): Promise<UiState> {
@@ -98,9 +94,7 @@ export class UiBuildService {
       platforms[row.platform].builds.push(build);
       if (row.active) platforms[row.platform].active = build;
     }
-    // A phone's report a moment ago is part of what it reads.
-    await this.#phonesWrite;
-    const phones = await this.#phoneRuntimes();
+    const phones = await this.#phones.read();
     if (phones.ios || phones.android) platforms.mobile.phoneRuntimeVersions = phones;
     return { sourceRevision: this.#sourceRevision, hostApiVersion, platforms };
   }
@@ -189,55 +183,8 @@ export class UiBuildService {
         return this.#mobile;
       },
       open: (file) => createReadStream(this.blobPath(file.sha256)),
-      sawRuntime: (platform, runtimeVersion) => {
-        this.#phonesWrite = this.#phonesWrite
-          .then(() => this.#sawRuntime(platform, runtimeVersion))
-          .catch((error: unknown) =>
-            console.warn("Could not record the runtime version a phone reported", error),
-          );
-      },
+      sawRuntime: (platform, runtimeVersion) => this.#phones.saw(platform, runtimeVersion),
     };
-  }
-
-  /**
-   * The runtime version each platform's phones last reported, kept beside the builds: what an
-   * agent publishes for. It is only ever refreshed by the next phone that checks in, so a file
-   * written when it changes (and at most daily otherwise) is all it needs.
-   */
-  #phoneRuntimes(): Promise<UiPhoneRuntimeVersions> {
-    this.#phones ??= readFile(this.#phonesPath, "utf8").then(
-      (text) => {
-        const parsed = UiPhoneRuntimeVersionsSchema.safeParse(JSON.parse(text));
-        return parsed.success ? parsed.data : {};
-      },
-      () => ({}),
-    );
-    return this.#phones;
-  }
-
-  get #phonesPath() {
-    return join(this.#directory, "phone-runtime-versions.json");
-  }
-
-  async #sawRuntime(platform: MobileUiPlatform, runtimeVersion: string) {
-    const phones = await this.#phoneRuntimes();
-    const seen = phones[platform];
-    const now = new Date();
-    if (
-      seen?.runtimeVersion === runtimeVersion &&
-      now.getTime() - Date.parse(seen.seenAt) < runtimeSeenRefreshMs
-    )
-      return;
-    const next = { ...phones, [platform]: { runtimeVersion, seenAt: now.toISOString() } };
-    this.#phones = Promise.resolve(next);
-    await mkdir(this.#directory, { recursive: true, mode: 0o700 });
-    const partial = `${this.#phonesPath}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(partial, JSON.stringify(next), { mode: 0o600 });
-      await rename(partial, this.#phonesPath);
-    } finally {
-      await rm(partial, { force: true });
-    }
   }
 
   async command(

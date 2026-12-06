@@ -1941,6 +1941,26 @@ describe("MobileClient attachment reconciliation", () => {
     client.dispose();
   });
 
+  it("forgets the mobile UI of the Home the phone went back to the list from", async () => {
+    const port = testPort({ held: true });
+    const homeUi = {
+      follow: vi.fn(),
+      forget: vi.fn(),
+      useStandard: vi.fn(async () => undefined),
+      idle: async () => undefined,
+    };
+    const { client } = open(port.factory, undefined, { homeUi });
+    await client.catalog.upsert(
+      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
+    );
+    await client.initialize();
+    await client.select(serverId);
+    await settle();
+    await client.deselect();
+    expect(homeUi.forget.mock.calls).toEqual([[serverId]]);
+    client.dispose();
+  });
+
   it("clears the selection when the attached Deployment leaves the list", async () => {
     const port = testPort({ held: true });
     const { client } = open(port.factory);

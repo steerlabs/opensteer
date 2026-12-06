@@ -44,13 +44,19 @@ const UiPhoneRuntimeSchema = z.object({
   seenAt: z.iso.datetime(),
 });
 
+/** The most distinct runtimes the Home remembers per platform. */
+export const uiPhoneRuntimesPerPlatform = 8;
+
+const UiPhoneRuntimesSchema = z.array(UiPhoneRuntimeSchema).min(1).max(uiPhoneRuntimesPerPlatform);
+
 /**
- * The runtime version the owner's phones last reported running, per platform: what a mobile
- * build must be made for to reach them.
+ * The distinct runtime versions the owner's phones reported running, per platform, most recently
+ * seen first: what a mobile build must be made for to reach them. A build names one runtime per
+ * platform, so a phone on any other runtime keeps the standard interface.
  */
 export const UiPhoneRuntimeVersionsSchema = z.object({
-  ios: UiPhoneRuntimeSchema.optional(),
-  android: UiPhoneRuntimeSchema.optional(),
+  ios: UiPhoneRuntimesSchema.optional(),
+  android: UiPhoneRuntimesSchema.optional(),
 });
 export type UiPhoneRuntimeVersions = z.infer<typeof UiPhoneRuntimeVersionsSchema>;
 

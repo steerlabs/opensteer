@@ -1,3 +1,4 @@
+import type { PrivateFilesystem } from "@opensteer/client/connections";
 import { z } from "zod";
 import type { HostFetch } from "./host-network.js";
 
@@ -80,9 +81,55 @@ const CredentialSchema = z.object({
   buildId: z.string().min(1).max(64).nullable(),
 });
 
+/**
+ * Which Home's URL the override names, kept across launches: expo-updates keeps the override but
+ * cannot say whose it is, and a Home can be signed out of or removed before this launch follows
+ * it.
+ */
+export interface HomeUiOverrideOwner {
+  read(): Promise<string | null>;
+  write(deploymentId: string | null): Promise<void>;
+}
+
+const OverrideOwnerFileSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  deploymentId: z.string().min(1).max(128).nullable(),
+});
+
+/** The owner on record in a private file; one that cannot be read names no Home. */
+export function homeUiOverrideOwnerFile(options: {
+  readonly filePath: string;
+  readonly privateFiles: PrivateFilesystem;
+}): HomeUiOverrideOwner {
+  return {
+    async read() {
+      try {
+        const stored = await options.privateFiles.readFile(options.filePath, 1_024);
+        if (stored === null) return null;
+        const parsed = OverrideOwnerFileSchema.safeParse(
+          JSON.parse(new TextDecoder().decode(stored)) as unknown,
+        );
+        return parsed.success ? parsed.data.deploymentId : null;
+      } catch {
+        return null;
+      }
+    },
+    async write(deploymentId) {
+      await options.privateFiles.writeFileAtomic(
+        options.filePath,
+        JSON.stringify({ schemaVersion: 1, deploymentId }),
+      );
+    },
+  };
+}
+
+/** Answers that say this Home serves this phone no mobile UI, rather than "not now". */
+const refusals = new Set([401, 403, 404]);
+
 export function createHomeUiUpdates(options: {
   readonly updates: ExpoUpdatesPort;
   readonly platform: "ios" | "android";
+  readonly owner: HomeUiOverrideOwner;
   /** Where a failure is noted; it never reaches the person, who keeps what is running. */
   readonly report?: (error: unknown) => void;
 }): HomeUiUpdates {
@@ -97,13 +144,18 @@ export function createHomeUiUpdates(options: {
     updates.isEmbeddedLaunch || updates.isEmergencyLaunch
       ? null
       : (updates.updateId?.toLowerCase() ?? null);
-  const standard = () => updates.setUpdateURLAndRequestHeadersOverride(null);
+  // Cleared before its owner is forgotten, and its owner recorded before it is set: whatever a
+  // launch ends between, the owner on record never misses an override that is set.
+  const standard = async () => {
+    updates.setUpdateURLAndRequestHeadersOverride(null);
+    await options.owner.write(null);
+  };
 
   // expo-updates found nothing it may launch under the Home's URL (the Home told it "standard",
   // or the build crashed) and fell back to the embedded bundle: this one. Without the override
   // the embedded update launches normally again; following the Home sets it again if it serves
   // a build.
-  if (updates.isEnabled && updates.isEmergencyLaunch) standard();
+  if (updates.isEnabled && updates.isEmergencyLaunch) enqueue(standard);
 
   return {
     follow(deploymentId, client) {
@@ -122,17 +174,20 @@ export function createHomeUiUpdates(options: {
         });
         if (!response.ok) {
           await response.body?.cancel();
-          // A Home that answers but serves this phone no mobile UI serves it the stock one; a
-          // Home that cannot be reached throws above and changes nothing.
-          if (mine === generation) standard();
+          // A Home that refuses this phone its mobile UI serves it the stock one. One that is
+          // restarting or busy (5xx, 429), like one that cannot be reached (which throws above),
+          // changes nothing: the native check at the next launch hears from it again.
+          if (mine === generation && refusals.has(response.status)) await standard();
           return;
         }
         const { requestHeaders, buildId } = CredentialSchema.parse(await response.json());
         if (mine !== generation) return;
         if (buildId === null) {
-          standard();
+          await standard();
           return;
         }
+        await options.owner.write(deploymentId);
+        if (mine !== generation) return;
         updates.setUpdateURLAndRequestHeadersOverride({
           updateUrl: new URL(homeUiUpdatesPath, host.origin).href,
           requestHeaders,
@@ -141,9 +196,11 @@ export function createHomeUiUpdates(options: {
         const check = await updates.checkForUpdateAsync();
         if (mine !== generation) return;
         if (check.isAvailable) await updates.fetchUpdateAsync();
-        // The Home changed its mind since: its answer's filters already keep the build out.
+        // The Home serves the standard interface again since it issued the key. A check keeps
+        // no manifest filters (only the native check at launch and a fetch do), so the override
+        // is cleared here.
         else if (check.isRollBackToEmbedded || check.reason?.startsWith("rollback") === true)
-          standard();
+          await standard();
       });
     },
 
@@ -151,20 +208,29 @@ export function createHomeUiUpdates(options: {
       if (!updates.isEnabled) return;
       // A follow still in flight must not set the override again.
       ++generation;
-      standard();
+      await standard();
       // Without the override no downloaded build is launchable, so the reload opens the
-      // embedded one. Should it fail, the next launch does.
+      // embedded one. It can fail or wait behind the launch's own check; the next launch opens
+      // the standard interface either way, and the caller says so.
       if (runningBuild() !== null) await updates.reloadAsync();
     },
 
     idle: () => queue,
 
     forget(deploymentId) {
-      if (!updates.isEnabled || followed !== deploymentId) return;
-      followed = null;
-      const mine = ++generation;
+      if (!updates.isEnabled) return;
+      if (followed === deploymentId) {
+        followed = null;
+        const mine = ++generation;
+        enqueue(async () => {
+          if (mine === generation) await standard();
+        });
+        return;
+      }
+      // Not followed in this launch (offline, its session ended, or another Home since): the
+      // override may still be the one it set at an earlier launch.
       enqueue(async () => {
-        if (mine === generation) updates.setUpdateURLAndRequestHeadersOverride(null);
+        if ((await options.owner.read()) === deploymentId) await standard();
       });
     },
   };

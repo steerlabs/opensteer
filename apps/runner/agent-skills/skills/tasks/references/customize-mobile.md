@@ -8,8 +8,11 @@ runtime version pins a build to the exact binaries it was made for.
 Run every step on the Home computer, in `<Agent home>`.
 
 1. Read `opensteer_state` with `area: "ui"` for the Home's `sourceRevision` and
-   `platforms.mobile.phoneRuntimeVersions`: the runtime version the person's iPhone and Android
-   phone last reported running, once each has opened Opensteer signed in to this Home.
+   `platforms.mobile.phoneRuntimeVersions`: per platform, the runtime versions the person's
+   phones reported running (most recently seen first), once each has opened Opensteer signed in
+   to this Home. A build is made for one runtime per platform; when a platform lists several,
+   pick the phone the person means (usually the first) and tell them the others keep the
+   standard interface until their app is updated to the same version.
 2. Clone `https://github.com/steerlabs/opensteer` into `<Agent home>/ui/opensteer` (fetch if it
    is already there) and run `git switch -c custom-mobile <sourceRevision>` in the clone.
 3. Edit only JavaScript and TypeScript under `apps/mobile` (and the workspace packages it
@@ -28,8 +31,8 @@ Run every step on the Home computer, in `<Agent home>`.
    `expoConfig.json` is required: the app reads its config from it while the build runs.
 
 5. Call `opensteer_command` with `type: "ui.publish"`, `platform: "mobile"`,
-   `path: "ui/mobile-dist"` and `runtimeVersions` set to the `runtimeVersion` of each platform
-   in `phoneRuntimeVersions`. Only for a platform no phone has reported yet, use what
+   `path: "ui/mobile-dist"` and `runtimeVersions` set to the `runtimeVersion` you picked for each
+   platform in `phoneRuntimeVersions`. Only for a platform no phone has reported yet, use what
    `pnpm --silent --filter @opensteer/mobile exec expo-updates runtimeversion:resolve --platform
 <ios|android>` prints in the clone; a released binary can differ from it (an Android build
    with push, for one), and a build for a runtime version no phone runs reaches no phone.
@@ -37,7 +40,8 @@ Run every step on the Home computer, in `<Agent home>`.
 
 A phone attached to the Home downloads the build in the background and opens it the next time
 Opensteer is opened; it never reloads while in use. A phone whose app has another runtime
-version keeps the standard interface. A build that crashes before its first screen is set aside:
+version keeps the standard interface: one build reaches the phones of one app version per
+platform. A build that crashes before its first screen is set aside:
 that launch ends, and the phone opens the standard interface from then on.
 
 After a Home update, rebase the branch onto the new `sourceRevision`, then export, resolve and
