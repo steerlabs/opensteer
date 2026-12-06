@@ -187,4 +187,28 @@ describe("useHostSelector", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("tolerates minimal stub snapshots whose tabs object omits subscribe", () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const snapshot = {
+      connection: "connected",
+      tabs: { rows: new Map() },
+    } as unknown as HostSnapshot;
+    const source: HostSnapshotSource = {
+      getSnapshot: () => snapshot,
+      subscribe: () => () => undefined,
+    };
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    function Screen() {
+      return useHostSelector(source, (current) => current.connection);
+    }
+    try {
+      act(() => root.render(createElement(Screen)));
+      expect(container.textContent).toBe("connected");
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
 });

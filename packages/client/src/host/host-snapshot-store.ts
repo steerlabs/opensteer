@@ -87,7 +87,7 @@ function createHostSnapshotStore(hostClient: HostSnapshotSource): HostSnapshotSt
 
   const observeTabs = () => {
     const store = rawSnapshot(hostClient.getSnapshot()).tabs;
-    if (!store) {
+    if (!store || typeof store.subscribe !== "function") {
       tabs?.unsubscribe();
       tabs = undefined;
       return;
