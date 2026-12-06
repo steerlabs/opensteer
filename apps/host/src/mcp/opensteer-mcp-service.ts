@@ -92,6 +92,18 @@ import { toolAccess } from "./tool-access.js";
 import { toolOperationKey } from "./operations.js";
 import { browserConnectCompletedNext } from "./handlers/browser.js";
 import { endedScriptOutput } from "./handlers/direct.js";
+import {
+  isProxyDirectTool,
+  MAX_PROXY_SCHEMA_BYTES,
+  searchDeferredTools,
+  stripAntigravityToolSummary,
+  TOOL_CALL,
+  TOOL_SEARCH,
+  toolCallAnnotations,
+  toolCallDefinition,
+  toolSearchAnnotations,
+  toolSearchDefinition,
+} from "./tool-exposure.js";
 import type { RealtimeHub } from "@opensteer/orchestration";
 import type { AgentToolHandlers, ToolCall } from "./handlers/types.js";
 
@@ -672,6 +684,7 @@ export class OpensteerMcpService {
     detachedSessionId?: string,
     longRequestHold = false,
   ): Promise<McpServer> {
+    const deferredProxy = caller.kind === "run" && caller.claims?.toolExposure === "deferred-proxy";
     const bindTool = (
       server: McpServer,
       toolName: string,
@@ -691,18 +704,24 @@ export class OpensteerMcpService {
           extra.requestId,
           toolName,
         );
-        const result = await this.callToolResult(extra.authInfo?.token ?? "", toolName, args, {
-          operationKey,
-          ...(call ? { keyed: (key: string) => (call.operationKey = key) } : {}),
-          signal:
-            disconnected instanceof AbortSignal
-              ? AbortSignal.any([extra.signal, disconnected])
-              : extra.signal,
-          longRequestHold,
-          ...(extra.authInfo?.extra?.caller
-            ? { caller: extra.authInfo.extra.caller as AgentCaller }
-            : {}),
-        });
+        const cleanedArgs = deferredProxy ? stripAntigravityToolSummary(args) : args;
+        const result = await this.callToolResult(
+          extra.authInfo?.token ?? "",
+          toolName,
+          cleanedArgs,
+          {
+            operationKey,
+            ...(call ? { keyed: (key: string) => (call.operationKey = key) } : {}),
+            signal:
+              disconnected instanceof AbortSignal
+                ? AbortSignal.any([extra.signal, disconnected])
+                : extra.signal,
+            longRequestHold,
+            ...(extra.authInfo?.extra?.caller
+              ? { caller: extra.authInfo.extra.caller as AgentCaller }
+              : {}),
+          },
+        );
         // The one place a result is written: once the session's authority has ended, only an
         // ending goes out (a stopped operation's unknown, or a refusal), never a result. A
         // result that completed in the meantime stays true in its operation's record.
@@ -776,6 +795,7 @@ export class OpensteerMcpService {
       { maxToolInputElements: 10_000 },
     );
     const advertisedTools: Tool[] = [];
+    const advertisedByName = new Map<string, Tool>();
     for (const tool of offered) {
       const annotations = agentToolAnnotations(tool);
       const registration = {
@@ -786,18 +806,165 @@ export class OpensteerMcpService {
         // refusal names its field; the SDK only hands the arguments through.
         inputSchema: z.looseObject({}),
       };
-      advertisedTools.push({
+      const advertised: Tool = {
         name: tool.name,
         ...registration,
         inputSchema: advertisedToolInputSchema(tool) as Tool["inputSchema"],
         execution: { taskSupport: "forbidden" },
-      });
+      };
+      advertisedTools.push(advertised);
+      advertisedByName.set(tool.name, advertised);
       bindTool(server, tool.name, registration);
     }
+
+    let listedTools: Tool[] = advertisedTools;
+    if (deferredProxy) {
+      const searchable = advertisedTools.map((tool) => ({
+        name: tool.name,
+        description: tool.description ?? "",
+        inputSchema: tool.inputSchema,
+      }));
+      server.registerTool(
+        TOOL_SEARCH,
+        {
+          annotations: toolSearchAnnotations,
+          description: toolSearchDefinition.description ?? "",
+          title: toolSearchAnnotations.title,
+          inputSchema: z.looseObject({}),
+        },
+        async (args, extra) => {
+          const call = extra.authInfo?.extra?.call as McpCall | undefined;
+          const record =
+            args && typeof args === "object" && !Array.isArray(args)
+              ? (args as Record<string, unknown>)
+              : undefined;
+          const query = typeof record?.query === "string" ? record.query.trim() : "";
+          const invalidQuery = (message: string) => ({
+            isError: true as const,
+            content: [{ type: "text" as const, text: message }],
+            structuredContent: { error: { code: "invalid_input", message } },
+          });
+          const result =
+            query.length === 0 || query.length > 500
+              ? invalidQuery("query must be a non-empty string up to 500 characters.")
+              : (() => {
+                  const tools = searchDeferredTools(searchable, query);
+                  if (tools === null) {
+                    return invalidQuery(
+                      "query must include letters or digits; try a tool name or keyword.",
+                    );
+                  }
+                  return {
+                    content: [{ type: "text" as const, text: JSON.stringify({ tools }) }],
+                    structuredContent: { tools },
+                  };
+                })();
+          return call?.ended ? receiptAfterAccessChange(result, await call.ended) : result;
+        },
+      );
+      server.registerTool(
+        TOOL_CALL,
+        {
+          annotations: toolCallAnnotations,
+          description: toolCallDefinition.description ?? "",
+          title: toolCallAnnotations.title,
+          inputSchema: z.looseObject({}),
+        },
+        async (args, extra) => {
+          const disconnected = extra.authInfo?.extra?.disconnected;
+          const call = extra.authInfo?.extra?.call as McpCall | undefined;
+          const record =
+            args && typeof args === "object" && !Array.isArray(args)
+              ? (args as Record<string, unknown>)
+              : undefined;
+          const innerName = typeof record?.name === "string" ? record.name.trim() : "";
+          const invalidProxy = (message: string) => ({
+            isError: true as const,
+            content: [{ type: "text" as const, text: message }],
+            structuredContent: { error: { code: "invalid_input", message } },
+          });
+          let result: Awaited<ReturnType<OpensteerMcpService["callToolResult"]>>;
+          if (innerName.length === 0) {
+            result = invalidProxy("name is required.");
+          } else if (innerName === TOOL_CALL || innerName === TOOL_SEARCH) {
+            result = invalidProxy(`Cannot invoke '${innerName}' via ${TOOL_CALL}.`);
+          } else {
+            const rawArgs = record?.arguments;
+            if (
+              rawArgs !== undefined &&
+              (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))
+            ) {
+              result = invalidProxy("arguments must be a JSON object.");
+            } else {
+              const cleanedArgs = stripAntigravityToolSummary(rawArgs ?? {});
+              const operationKey = mcpToolCallId(
+                caller.key,
+                detachedSessionId ?? extra.sessionId,
+                extra.requestId,
+                innerName,
+              );
+              const activeCaller =
+                (extra.authInfo?.extra?.caller as AgentCaller | undefined) ?? caller;
+              result = await this.callToolResult(
+                extra.authInfo?.token ?? "",
+                innerName,
+                cleanedArgs,
+                {
+                  operationKey,
+                  ...(call ? { keyed: (key: string) => (call.operationKey = key) } : {}),
+                  signal:
+                    disconnected instanceof AbortSignal
+                      ? AbortSignal.any([extra.signal, disconnected])
+                      : extra.signal,
+                  longRequestHold,
+                  ...(extra.authInfo?.extra?.caller
+                    ? { caller: extra.authInfo.extra.caller as AgentCaller }
+                    : {}),
+                },
+              );
+              const expected = advertisedByName.get(innerName);
+              const innerSpec = toolNamed(innerName, activeCaller);
+              // Attach the expected schema as a separate text block only when input parsing failed,
+              // keeping the primary JSON error text intact and avoiding noise on semantic refusals.
+              if (
+                result.isError &&
+                expected &&
+                innerSpec &&
+                !innerSpec.input.safeParse(cleanedArgs).success &&
+                Array.isArray(result.content)
+              ) {
+                const hint = `Expected inputSchema: ${JSON.stringify(expected.inputSchema)}`;
+                const currentBytes = result.content.reduce(
+                  (total, part) =>
+                    total +
+                    (part.type === "text" && typeof part.text === "string"
+                      ? Buffer.byteLength(part.text, "utf8")
+                      : 0),
+                  0,
+                );
+                if (currentBytes + Buffer.byteLength(hint, "utf8") <= MAX_PROXY_SCHEMA_BYTES) {
+                  result = {
+                    ...result,
+                    content: [...result.content, { type: "text" as const, text: hint }],
+                  };
+                }
+              }
+            }
+          }
+          return call?.ended ? receiptAfterAccessChange(result, await call.ended) : result;
+        },
+      );
+      listedTools = [
+        ...advertisedTools.filter((tool) => isProxyDirectTool(tool.name)),
+        toolSearchDefinition,
+        toolCallDefinition,
+      ];
+    }
+
     // A grant may imply no tools at all; the list is still served, empty.
-    if (!advertisedTools.length) server.server.registerCapabilities({ tools: {} });
+    if (!listedTools.length) server.server.registerCapabilities({ tools: {} });
     server.server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: advertisedTools,
+      tools: listedTools,
     }));
     return server;
   }
@@ -1297,11 +1464,16 @@ export class OpensteerMcpService {
   async #toolsFor(caller: AgentCaller) {
     const offered = toolsFor({
       ...caller,
-      // The same grant-derived set a lineage Run's dispatch plan carries.
+      // The same grant-derived set and driver capabilities a Run's dispatch plan carries.
       ...(callerLineage(caller) ? { grant: callerLineage(caller)!.grant } : {}),
+      ...(caller.kind === "run" && caller.claims?.capabilities
+        ? { capabilities: caller.claims.capabilities }
+        : {}),
       personalContext:
-        caller.kind === "connection" ||
-        lineageAllowsPersonalContext(caller.agentConnection ?? null),
+        caller.kind === "run" && caller.claims?.personalContext !== undefined
+          ? caller.claims.personalContext
+          : caller.kind === "connection" ||
+            lineageAllowsPersonalContext(caller.agentConnection ?? null),
     });
     const passwords = this.options.connectionPasswords;
     if (caller.kind !== "connection") return offered;

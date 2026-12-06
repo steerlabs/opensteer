@@ -196,6 +196,8 @@ import { RemotePersonalAccountGrantVerifier } from "../access/personal-account-g
 import { ManagedHomeClaimService } from "../identity/managed-home-claim.js";
 import { PersonalRemoteAccessService } from "../access/personal-remote-access-service.js";
 import type { AgentPhoneUpdateRelease } from "../agent-phone/update-release.js";
+import { runToolCapabilitiesFor } from "../agents/browser-capability.js";
+import { toolExposureForDriver } from "../mcp/tool-exposure.js";
 import { RunToolTokenService } from "../agents/run-tool-tokens.js";
 import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { AgentCallerResolver } from "../mcp/agent-caller.js";
@@ -2722,16 +2724,16 @@ export async function createHostRuntime(
         // A Run outliving its tokens gets fresh ones only from the boot that
         // holds it, and only while its grant stands.
         refreshRunCredentials: async (identity, runId) => {
-          const scope = await store.runCapabilityScope(runId);
+          const refresh = await store.runToolRefreshScope(runId);
           if (
-            !scope ||
-            scope.runnerId !== identity.runnerId ||
-            scope.runnerBootId !== identity.bootId
+            !refresh ||
+            refresh.scope.runnerId !== identity.runnerId ||
+            refresh.scope.runnerBootId !== identity.bootId
           ) {
             return { status: "refused" };
           }
           try {
-            await store.assertActiveGrant(scope);
+            await store.assertActiveGrant(refresh.scope);
           } catch (error) {
             // Only a refused authority is final; anything else is asked again.
             if (
@@ -2742,10 +2744,24 @@ export async function createHostRuntime(
             }
             throw error;
           }
+          const toolExposure = refresh.driverKind
+            ? toolExposureForDriver(refresh.driverKind)
+            : undefined;
+          const capabilities = runToolCapabilitiesFor({
+            driverKind: refresh.driverKind,
+            accessMode: refresh.accessMode,
+            personalContext: refresh.personalContext,
+            computerTool: identity.modules.agents?.computerTool === 1,
+          });
           return {
             credentials: {
-              agentTools: runToolTokens.issue(scope),
-              attachments: attachmentRunTokens.issue(scope),
+              agentTools: runToolTokens.issue({
+                ...refresh.scope,
+                capabilities,
+                personalContext: refresh.personalContext,
+                ...(toolExposure ? { toolExposure } : {}),
+              }),
+              attachments: attachmentRunTokens.issue(refresh.scope),
             },
             status: "issued",
           };

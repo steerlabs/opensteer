@@ -76,7 +76,12 @@ import type {
   AcpToolCall,
 } from "./types.js";
 import { parseElicitationForm, untitledAcpQuestionTitle } from "./elicitation-form.js";
-import { acpToolIdentity, isTerminalAcpToolCall, parseAcpToolCall } from "./tool-calls.js";
+import {
+  acpToolArguments,
+  acpToolIdentity,
+  isTerminalAcpToolCall,
+  parseAcpToolCall,
+} from "./tool-calls.js";
 
 interface AcpHarnessDependencies {
   readonly createClient?: typeof createAcpProtocolClient;
@@ -118,6 +123,8 @@ interface ActiveTurn {
   readonly runSignal: AbortSignal;
   /** Calls this turn announced and has not finished, keyed by node scope and call id. */
   readonly tools: Map<string, AcpToolCall>;
+  /** Calls whose `tool.started` has already been emitted in this turn. */
+  readonly startedTools: Set<string>;
   /** Calls this turn finished. A finished call absorbs every later frame for it. */
   readonly finishedTools: Set<string>;
   /** Prompt sequences whose `session/prompt` RPC has not settled yet. */
@@ -387,6 +394,7 @@ class AcpHarnessSession implements HarnessSession {
       terminal: false,
       stderrStart: this.#stderrPosition(),
       tools: new Map(),
+      startedTools: new Set(),
       finishedTools: new Set(),
     };
     this.#active = active;
@@ -1357,7 +1365,15 @@ class AcpHarnessSession implements HarnessSession {
     } else {
       active.tools.set(toolKey, merged);
     }
-    if (!earlier) {
+    const tool =
+      this.#options.hooks.toolIdentity?.(merged, this.#context) ?? acpToolIdentity(merged);
+    const waitingForProxyInput =
+      tool.namespace === "opensteer" &&
+      tool.name === "tool_call" &&
+      merged.rawInput === undefined &&
+      !terminal;
+    if (!active.startedTools.has(toolKey) && !waitingForProxyInput) {
+      active.startedTools.add(toolKey);
       if (!nodeKey) {
         this.#flushAssistant(active);
         this.#flushReasoning(active);
@@ -1366,10 +1382,9 @@ class AcpHarnessSession implements HarnessSession {
       this.#publish({
         data: {
           ...(nodeId ? { nodeId } : {}),
-          arguments: merged.rawInput,
+          arguments: acpToolArguments(merged, tool),
           callId: merged.id,
-          tool:
-            this.#options.hooks.toolIdentity?.(merged, this.#context) ?? acpToolIdentity(merged),
+          tool,
         },
         type: "tool.started",
       });
@@ -1429,6 +1444,29 @@ class AcpHarnessSession implements HarnessSession {
     for (const key of active.nodes.liveKeys()) this.#flushChild(active, key);
     this.#flushAssistant(active);
     this.#flushReasoning(active);
+    this.#flushPendingTools(active);
+  }
+
+  #flushPendingTools(active: ActiveTurn): void {
+    for (const [toolKey, merged] of active.tools) {
+      if (active.startedTools.has(toolKey)) continue;
+      active.startedTools.add(toolKey);
+      const [nodeKey] = JSON.parse(toolKey) as [string | null, string];
+      const nodeId = nodeKey ? active.nodes.nodeId(nodeKey) : undefined;
+      if (nodeKey && !nodeId) continue;
+      const tool =
+        this.#options.hooks.toolIdentity?.(merged, this.#context) ?? acpToolIdentity(merged);
+      if (nodeKey) active.nodes.progress(nodeKey, merged.title ?? "Running tool");
+      this.#publish({
+        data: {
+          ...(nodeId ? { nodeId } : {}),
+          arguments: acpToolArguments(merged, tool),
+          callId: merged.id,
+          tool,
+        },
+        type: "tool.started",
+      });
+    }
   }
 
   #flushHeldAssistant(active: ActiveTurn): void {

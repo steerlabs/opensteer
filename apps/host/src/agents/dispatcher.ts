@@ -1,4 +1,4 @@
-import { runHasBrowserPages } from "./browser-capability.js";
+import { runToolCapabilitiesFor } from "./browser-capability.js";
 import { promptCacheExpiresAt } from "@opensteer/core";
 import {
   connectionIsWaiting,
@@ -10,12 +10,12 @@ import {
   senderUnlinkedFailure,
 } from "@opensteer/database";
 import { agentToolsPlanForRun } from "./agent-tools-plan.js";
+import { toolExposureForDriver } from "../mcp/tool-exposure.js";
 import {
   ModelSelectionSchema,
   CommandIdSchema,
   OpensteerError,
   agentGrantAccess,
-  agentGrantToolFamilies,
   type ContentPart,
   placeInputFailure,
   runnerAgentToolsFailure,
@@ -545,7 +545,6 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     });
     const lineageGrant = authority.agentConnection?.grant;
     const selectedGrant = lineageGrant?.scope === "selected" ? lineageGrant : undefined;
-    const grantFamilies = selectedGrant ? agentGrantToolFamilies(selectedGrant) : null;
     const runAccessMode = authority.agentConnection ? authority.mode : context.run.accessMode;
     // A selected lineage reads only the places its grant reaches, in every message it is sent.
     const scrub = async <Message extends { readonly content: readonly ContentPart[] }>(
@@ -605,6 +604,14 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         throw error;
       });
     if (!binding) return;
+    const runCapabilities = runToolCapabilitiesFor({
+      driverKind: harness.driverKind,
+      accessMode: runAccessMode,
+      personalContext: context.personalContext,
+      computerTool: identity.modules.agents?.computerTool === 1,
+      ...(selectedGrant ? { selectedGrant } : {}),
+    });
+    const toolExposure = toolExposureForDriver(harness.driverKind);
     const toolsToken = this.#runToolTokens.issue({
       bindingGeneration: binding.bindingGeneration,
       grantId: binding.grantId,
@@ -614,6 +621,9 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       runnerBootId: identity.bootId,
       runnerId: identity.runnerId,
       threadId: context.thread.id,
+      capabilities: runCapabilities,
+      personalContext: context.personalContext,
+      ...(toolExposure ? { toolExposure } : {}),
     });
     const skillPolicy = await this.#skillPolicy(command.requestedBy);
     if (skillPolicy && !identity.capabilities.includes("settings-plugin-policy-v1")) {
@@ -660,20 +670,8 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     const homeSettings = context.personalContext
       ? await this.#store.getAgentHomeSettings(context.run.requestedBy)
       : null;
-    const browserGranted = !grantFamilies || grantFamilies.has("browser");
     const toolsPlan = agentToolsPlanForRun({
-      capabilities: {
-        tabs: context.personalContext && (browserGranted || grantFamilies!.has("tasks")),
-        pages:
-          context.personalContext &&
-          browserGranted &&
-          runHasBrowserPages(harness.driverKind, runAccessMode),
-        computerUse:
-          context.personalContext &&
-          identity.modules.agents?.computerTool === 1 &&
-          (!grantFamilies || grantFamilies.has("computer")),
-        apps: context.personalContext && !selectedGrant,
-      },
+      capabilities: runCapabilities,
       ...(lineageGrant ? { grant: lineageGrant } : {}),
       settingsError: homeSettings?.file.error,
       themeError: homeSettings?.uiTheme?.error,
@@ -683,6 +681,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       purpose: context.thread.purpose,
       personalContext: context.personalContext,
       accessMode: planAccessMode,
+      ...(toolExposure ? { toolExposure } : {}),
     });
     const maintenanceSnapshot = context.run.maintenance
       ? await this.#store.database

@@ -2704,7 +2704,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Start a top-level task of its own, such as one per scheduled run, with no parent or delegation. Its starting context is only message, so never include secrets. Nothing returns automatically; opensteer_task_wait waits on its taskId.",
+    "description": "Start a standalone top-level task of its own, such as one per scheduled run, with no parent or delegation; never a substitute for opensteer_task_delegate. Its starting context is only message, so never include secrets. Nothing returns automatically; opensteer_task_wait waits on its taskId.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3176,14 +3176,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
             "oneOf": [
               {
                 "properties": {
-                  "auto": {
-                    "type": "boolean",
-                  },
-                  "documentId": {
-                    "maxLength": 255,
-                    "minLength": 1,
-                    "type": "string",
-                  },
                   "sessionId": {
                     "pattern": "^bsn_[0-9a-f-]{36}$",
                     "type": "string",
@@ -3248,10 +3240,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                     ],
                     "type": "object",
                   },
-                  "auto": {
-                    "const": false,
-                    "type": "boolean",
-                  },
                   "machineId": {
                     "anyOf": [
                       {
@@ -3284,10 +3272,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               },
               {
                 "properties": {
-                  "auto": {
-                    "const": false,
-                    "type": "boolean",
-                  },
                   "display": {
                     "maxLength": 255,
                     "minLength": 1,

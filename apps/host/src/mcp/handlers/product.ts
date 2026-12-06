@@ -1638,15 +1638,6 @@ export class ProductToolHandlers {
     }
     const currentThread = callerThread(caller);
     const claims = callerContext(caller);
-    if (input.places)
-      input = {
-        ...input,
-        places: input.places.map((part) => {
-          if (part.type !== "browser-page") return part;
-          const { auto: _auto, documentId: _documentId, ...forwarded } = part;
-          return forwarded;
-        }),
-      };
     const requestId = operationId(
       caller,
       operationKey,

@@ -418,6 +418,7 @@
     "apps/host/src/mcp/request-result.ts",
     "apps/host/src/mcp/thread-items.ts",
     "apps/host/src/mcp/tool-access.ts",
+    "apps/host/src/mcp/tool-exposure.ts",
     "apps/host/src/mcp/tool-output.ts",
     "apps/host/src/media/media-hub.ts",
     "apps/host/src/media/media-routes.ts",

@@ -85,3 +85,21 @@ it("filters capability tools and invalidates a plan when driver reach changes", 
       .toolsRevision,
   ).not.toBe(ordinary.toolsRevision);
 });
+
+it("includes deferred-proxy instructions and revises warm plans while keeping full callable tool names", () => {
+  const input = {
+    url: "http://localhost/mcp",
+    token: "test",
+    purpose: "task" as const,
+    accessMode: "full-access" as const,
+    capabilities: { tabs: true, pages: true, computerUse: true, apps: true },
+  };
+  const ordinary = agentToolsPlanForRun(input);
+  const proxy = agentToolsPlanForRun({ ...input, toolExposure: "deferred-proxy" });
+  expect(proxy.tools).toEqual(ordinary.tools);
+  expect(proxy.toolsRevision).not.toBe(ordinary.toolsRevision);
+  expect(proxy.instructions).toContain("Only core Opensteer tools are declared directly.");
+  expect(proxy.instructions).toContain("`tool_search`");
+  expect(proxy.instructions).toContain("`tool_call({ name, arguments })`");
+  expect(ordinary.instructions).not.toContain("Only core Opensteer tools are declared directly.");
+});

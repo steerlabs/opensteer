@@ -1,6 +1,11 @@
 import { stripOpensteerToolPrefix, type ToolIdentity } from "@opensteer/core";
 import { opensteerToolIdentity, type HarnessSessionContext } from "@opensteer/harness";
-import { acpMcpTool, validToolIdentity, type AcpToolCall } from "@opensteer/harness-acp";
+import {
+  acpMcpTool,
+  unwrapOpensteerToolCallProxy,
+  validToolIdentity,
+  type AcpToolCall,
+} from "@opensteer/harness-acp";
 
 /** Where Antigravity's own tools are reported, as each engine reports its native tools. */
 export const antigravityToolNamespace = "antigravity";
@@ -29,7 +34,19 @@ export function antigravityToolIdentity(
   if (!name) return undefined;
   const stripped = stripOpensteerToolPrefix(name);
   if (stripped !== null) {
+    if (stripped === "tool_call") {
+      const unwrapped = unwrapOpensteerToolCallProxy(call.rawInput);
+      if (unwrapped) return validToolIdentity(opensteerToolIdentity("opensteer", unwrapped.tool));
+    }
     return validToolIdentity(opensteerToolIdentity("opensteer", stripped));
+  }
+  if (name === "tool_call") {
+    const unwrapped = unwrapOpensteerToolCallProxy(call.rawInput);
+    if (unwrapped) return validToolIdentity(opensteerToolIdentity("opensteer", unwrapped.tool));
+    return validToolIdentity(opensteerToolIdentity("opensteer", name));
+  }
+  if (name === "tool_search") {
+    return validToolIdentity(opensteerToolIdentity("opensteer", name));
   }
   return validToolIdentity(
     context.agentTools.tools.includes(name)
