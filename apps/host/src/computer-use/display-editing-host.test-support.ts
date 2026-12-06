@@ -11,9 +11,11 @@ import {
   type HostIntegrationsOperation,
   type HostIntegrationsDisplayStart,
   type DisplayViewerServerMessage,
+  DisplayStreamIdSchema,
 } from "@opensteer/protocol";
 import { RunnerAuthenticator } from "../agents/runner-authenticator.js";
 import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
+import type { NativeCapture, NativeCaptures } from "../media/native-captures.js";
 import { DisplayStreamHub } from "./display-stream-hub.js";
 import { registerComputerUseDisplayRoutes } from "./computer-use-display-routes.js";
 
@@ -90,18 +92,28 @@ export async function displayEditingHost(options: {
     onRunnerDetached: (id, reason) => hub.forgetRunner(id, reason),
     onDisplayEvent: (id, event) => hub.handlePhoneEvent(id, event),
   });
+  // A Mac window's picture is the media plane's: its capture is live, and control follows it.
+  const capture: NativeCapture = {
+    targetKey: `${runnerId}:${bindingId}`,
+    runnerId,
+    fence,
+    target: { kind: "mac-window", bindingId, ...(options.editing ? { editingVersion: 1 } : {}) },
+    streamId: DisplayStreamIdSchema.parse(`dsp_${randomUUID()}`),
+    sources: [source],
+    generation: 1,
+  };
   const emit = async (message: DisplayViewerServerMessage) => {
-    if (!start) throw new Error("No producer stream");
     if (options.mac) {
       await apps.handleMessage(peer, stream, {
         ...fence,
         type: "runner.integrations.mac-owner.event",
-        streamId: start.streamId,
+        streamId: capture.streamId,
         source,
         message,
       } as never);
       return;
     }
+    if (!start) throw new Error("No producer stream");
     const base = { ...fence, streamId: start.streamId, sessionId, geometry: 1 };
     if (message.type === "display.editing")
       await apps.handleMessage(peer, stream, {
@@ -126,23 +138,26 @@ export async function displayEditingHost(options: {
         ...(message.text ? { text: message.text } : {}),
       } as never);
   };
+  const nativeCaptures: NativeCaptures = {
+    resolve: async () => {
+      // The hub must finish installing its control before the fake helper reports a field.
+      if (options.editing)
+        setTimeout(() => {
+          void emit({ type: "display.editing", generation: 1, context }).catch((error) =>
+            failures.push(String(error)),
+          );
+        }, 0);
+      return capture;
+    },
+    capture: (targetKey) => (targetKey === capture.targetKey ? capture : null),
+    subscribe: () => () => undefined,
+  };
   const peer = {
     id: "viewer-journey-producer",
     close: () => undefined,
     send: async (message: HostIntegrationsOperation) => {
       sent.push(message);
-      if (message.type === "host.integrations.display.resolve") {
-        await apps.handleMessage(peer, stream, {
-          ...fence,
-          type: "runner.integrations.display.resolved",
-          requestId: message.requestId,
-          target: {
-            kind: "mac-window",
-            bindingId,
-            ...(options.editing && message.ownerInputVersion === 2 ? { editingVersion: 1 } : {}),
-          },
-        });
-      } else if (message.type === "host.integrations.display.start") {
+      if (message.type === "host.integrations.display.start") {
         start = message;
         // The hub must finish installing its stream before the fake producer answers.
         setTimeout(() => {
@@ -213,6 +228,7 @@ export async function displayEditingHost(options: {
   hub = new DisplayStreamHub({
     authenticator,
     computerApps: apps,
+    nativeCaptures,
     computerUse: {
       authorizeDisplay: async () => runnerId,
       isDisplaySessionLive: () => true,

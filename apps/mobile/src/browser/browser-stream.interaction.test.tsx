@@ -521,17 +521,16 @@ describe("a browser tab drawn by the media link", () => {
     expect(viewerRelease).toHaveBeenCalledTimes(3);
   });
 
-  it("watches a preview passively, holding no viewer when the Run's place owner does", () => {
-    const { hostClient, render, report } = setup(false);
-    const pictures: unknown[] = [];
-    render("live", true, { sharedWatch: true, onPicture: (picture) => pictures.push(picture) });
+  it("watches a page passively and labels its stale picture", () => {
+    const { hostClient, render, report, container } = setup(false);
+    render("live");
     expect(native.surface?.mode).toBe("watch");
     expect(hostClient.retainBrowserViewer).not.toHaveBeenCalled();
-    expect(hostClient.retainBrowserWatch).not.toHaveBeenCalled();
+    expect(hostClient.retainBrowserWatch).toHaveBeenCalledOnce();
     report();
-    expect(pictures.at(-1)).toEqual({ kind: "drawn", width: 800, height: 600, stale: false });
+    expect(container.textContent).not.toContain("Last picture");
     report({ phase: "connecting", stale: true });
-    expect(pictures.at(-1)).toEqual({ kind: "drawn", width: 800, height: 600, stale: true });
+    expect(container.textContent).toContain("Last picture");
   });
 
   it("refreshes its media credential when the native surface says it expired", async () => {
@@ -762,8 +761,8 @@ describe("the mock Home's page through the media surface stand-in", () => {
     const { MockHostClient, mockConnectedAgents } = await import("@opensteer/client/mock");
     const host = new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("seeded") });
     registerMobileMockMedia(host, {
-      read: (session, tab) => host.mockBrowserPicture(session, tab),
-      subscribe: (session, tab, listener) => host.subscribeBrowserWatch(session, tab, listener),
+      read: host.mockMediaPicture,
+      subscribe: host.subscribeMockMedia,
     });
     try {
       host.mockAgentWork({ question: false });

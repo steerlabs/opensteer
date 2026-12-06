@@ -30,6 +30,8 @@ import {
   DesktopUpdater,
   desktopUpdateCheckIntervalMs,
   desktopUpdateFirstCheckMs,
+  desktopUpdateResumeCooldownMs,
+  desktopUpdateResumeDelayMs,
   handOffDesktopUpdate,
 } from "./desktop-updater.js";
 
@@ -52,34 +54,52 @@ afterEach(() => {
   mocks.power.removeAllListeners();
 });
 
-it("checks every four hours and only checks on resume when the last attempt is stale", async () => {
+it("checks every hour and checks after wake once the resume cooldown has passed", async () => {
   vi.useFakeTimers();
   const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
   const controller = new AbortController();
-  const interval = 4 * 60 * 60_000;
   mocks.updater.checkForUpdates.mockResolvedValue(current);
   updater.start(controller.signal);
   try {
     await vi.advanceTimersByTimeAsync(desktopUpdateFirstCheckMs);
     expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(interval - 1);
+
+    // Waking inside the cooldown window does not trigger an extra check.
+    await vi.advanceTimersByTimeAsync(desktopUpdateResumeCooldownMs - 1);
     mocks.power.emit("resume");
+    await vi.advanceTimersByTimeAsync(desktopUpdateResumeDelayMs);
     expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
+
+    // Reaching the hourly poll interval triggers the next check.
+    await vi.advanceTimersByTimeAsync(
+      desktopUpdateCheckIntervalMs - desktopUpdateResumeCooldownMs + 1 - desktopUpdateResumeDelayMs,
+    );
     expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(2);
+
     await updater.check();
     expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(3);
 
-    // Wall time advances while the suspended process's timers do not.
-    vi.setSystemTime(Date.now() + interval - 1);
+    // Wall time advances while suspended; wake waits briefly for network recovery and coalesces bursts.
+    vi.setSystemTime(Date.now() + desktopUpdateResumeCooldownMs - 1);
     mocks.power.emit("resume");
+    await vi.advanceTimersByTimeAsync(desktopUpdateResumeDelayMs);
     expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(3);
-    vi.setSystemTime(Date.now() + 1);
+
+    vi.setSystemTime(Date.now() + desktopUpdateResumeCooldownMs);
     mocks.power.emit("resume");
-    await vi.advanceTimersByTimeAsync(0);
-    expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(4);
     mocks.power.emit("resume");
+    await vi.advanceTimersByTimeAsync(desktopUpdateResumeDelayMs - 1);
+    expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
     expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(4);
+
+    // A manual check during the wake delay satisfies the pending wake check.
+    vi.setSystemTime(Date.now() + desktopUpdateResumeCooldownMs);
+    mocks.power.emit("resume");
+    await updater.check();
+    expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(desktopUpdateResumeDelayMs);
+    expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(5);
   } finally {
     controller.abort();
   }
@@ -101,16 +121,18 @@ it.each([false, true])(
       await vi.advanceTimersByTimeAsync(desktopUpdateFirstCheckMs);
       const download = updater.download();
       expect(updater.state().status).toBe("downloading");
-      vi.setSystemTime(Date.now() + 5 * 60 * 60_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.updater.downloadUpdate).toHaveBeenCalledOnce();
+      vi.setSystemTime(Date.now() + desktopUpdateCheckIntervalMs + 60_000);
       mocks.power.emit("resume");
       mocks.power.emit("resume");
-      expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(1);
+      expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(2);
       const manual = manualCheck ? updater.check() : undefined;
       transfer.reject(new Error("offline"));
       await download;
       await manual;
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(2);
+      expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(3);
     } finally {
       controller.abort();
     }
@@ -122,16 +144,17 @@ it("spaces checks after a large backward clock adjustment", async () => {
   const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
   const controller = new AbortController();
   const schedule = vi.spyOn(globalThis, "setTimeout");
-  const interval = 4 * 60 * 60_000;
   mocks.updater.checkForUpdates.mockResolvedValue(current);
   updater.start(controller.signal);
   try {
     await vi.advanceTimersByTimeAsync(desktopUpdateFirstCheckMs);
     vi.setSystemTime(Date.now() - 4_000_000_000);
     schedule.mockClear();
-    await vi.advanceTimersByTimeAsync(interval);
-    expect(schedule.mock.calls.some(([, delay]) => (delay ?? 0) > interval)).toBe(false);
-    await vi.advanceTimersByTimeAsync(interval);
+    await vi.advanceTimersByTimeAsync(desktopUpdateCheckIntervalMs);
+    expect(
+      schedule.mock.calls.some(([, delay]) => (delay ?? 0) > desktopUpdateCheckIntervalMs),
+    ).toBe(false);
+    await vi.advanceTimersByTimeAsync(desktopUpdateCheckIntervalMs);
     expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(2);
   } finally {
     controller.abort();
@@ -215,10 +238,12 @@ it("checks on its own, downloads when asked, keeps downloaded on same offer, and
     return new Promise<void>((resolve) => (finish = resolve));
   });
   const downloading = updater.download();
+  expect(updater.state()).toMatchObject({ status: "downloading", downloadPercent: 0 });
+  await vi.advanceTimersByTimeAsync(0);
   expect(updater.state()).toMatchObject({ status: "downloading", downloadPercent: 41 });
-  // Checks wait while the download runs.
+  // Checks wait while the download runs (download ran one pre-transfer refresh).
   await vi.advanceTimersByTimeAsync(desktopUpdateCheckIntervalMs);
-  expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(5);
+  expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(6);
   mocks.updater.emit("update-downloaded");
   finish();
   await downloading;
@@ -231,13 +256,13 @@ it("checks on its own, downloads when asked, keeps downloaded on same offer, and
   // The check deferred while downloading runs as soon as download finishes, preserving downloaded
   // status because 0.1.398 is still the latest version.
   await vi.advanceTimersByTimeAsync(0);
-  expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(6);
+  expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(7);
   expect(updater.state()).toMatchObject({ status: "downloaded", availableVersion: "0.1.398" });
 
   // A newer release supersedes a stale downloaded build instead of pinning the user to it.
   mocks.updater.checkForUpdates.mockResolvedValue(offer("0.1.399"));
   await vi.advanceTimersByTimeAsync(desktopUpdateCheckIntervalMs);
-  expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(7);
+  expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(8);
   expect(updater.state()).toMatchObject({ status: "available", availableVersion: "0.1.399" });
 
   controller.abort();
@@ -796,5 +821,691 @@ it("wires nativeUpdater update-downloaded and error events through handOffDeskto
   ).rejects.toThrow("sync failure");
   expect(mocks.native.listenerCount("error")).toBe(0);
   expect(mocks.native.listenerCount("update-downloaded")).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("refreshes a stale offer to the latest release before downloading without UI status flicker", async () => {
+  const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+  await updater.check();
+  expect(updater.state()).toMatchObject({ status: "available", availableVersion: "0.1.397" });
+
+  const order: string[] = [];
+  const statuses: string[] = [];
+  updater.subscribe((state) => statuses.push(state.status));
+  mocks.updater.checkForUpdates.mockImplementationOnce(async () => {
+    order.push("check");
+    return offer("0.1.400");
+  });
+  mocks.updater.downloadUpdate.mockImplementationOnce(async () => {
+    order.push(`download:${updater.state().availableVersion}`);
+    return [];
+  });
+
+  await updater.download();
+  expect(order).toEqual(["check", "download:0.1.400"]);
+  expect(statuses).toEqual(["downloading", "downloading", "downloaded"]);
+  expect(updater.state()).toMatchObject({
+    status: "downloaded",
+    availableVersion: "0.1.400",
+    latestVersion: "0.1.400",
+    downloadPercent: null,
+  });
+});
+
+it("falls back to the cached offer when pre-download refresh fails and reports a check failure", async () => {
+  const failures: Array<{ reason: string; phase: string }> = [];
+  const updater = new DesktopUpdater({
+    updates: insider,
+    log: vi.fn(),
+    onFailure: (failure) => failures.push(failure),
+  });
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+  await updater.check();
+
+  mocks.updater.checkForUpdates.mockImplementationOnce(async () => {
+    const error = new Error("rate limited");
+    mocks.updater.emit("error", error);
+    throw error;
+  });
+  mocks.updater.downloadUpdate.mockResolvedValueOnce([]);
+
+  await updater.download();
+  expect(failures).toEqual([{ reason: "other", phase: "check" }]);
+  expect(mocks.updater.downloadUpdate).toHaveBeenCalledOnce();
+  expect(updater.state()).toMatchObject({ status: "downloaded", availableVersion: "0.1.397" });
+});
+
+it.each([
+  ["up-to-date", "0.1.396"],
+  ["ahead", "0.1.390"],
+] as const)(
+  "cancels local download cleanly when pre-download refresh reports %s",
+  async (expectedStatus, latestVersion) => {
+    const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+    await updater.check();
+
+    mocks.updater.checkForUpdates.mockResolvedValueOnce({
+      isUpdateAvailable: false,
+      updateInfo: { version: latestVersion },
+    });
+    await updater.download();
+
+    expect(mocks.updater.downloadUpdate).not.toHaveBeenCalled();
+    expect(updater.state()).toMatchObject({
+      status: expectedStatus,
+      availableVersion: null,
+      latestVersion,
+      downloadPercent: null,
+      failed: null,
+    });
+  },
+);
+
+it("refreshes to a newer release when retrying a failed download", async () => {
+  const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+  await updater.check();
+
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+  mocks.updater.downloadUpdate.mockRejectedValueOnce(new Error("connection reset"));
+  await updater.download();
+  expect(updater.state()).toMatchObject({
+    status: "error",
+    failed: "download",
+    availableVersion: "0.1.397",
+  });
+
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.399"));
+  mocks.updater.downloadUpdate.mockResolvedValueOnce([]);
+  await updater.download();
+  expect(updater.state()).toMatchObject({
+    status: "downloaded",
+    availableVersion: "0.1.399",
+    latestVersion: "0.1.399",
+  });
+});
+
+it("refreshes before local restart and upgrades to a newer release before installing", async () => {
+  const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+  await updater.check();
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+  mocks.updater.downloadUpdate.mockResolvedValueOnce([]);
+  await updater.download();
+  expect(updater.state()).toMatchObject({ status: "downloaded", availableVersion: "0.1.398" });
+
+  const statuses: string[] = [];
+  updater.subscribe((state) => statuses.push(state.status));
+  const install = vi.fn(async () => {});
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.400"));
+  mocks.updater.downloadUpdate.mockResolvedValueOnce([]);
+
+  await updater.restart(install);
+  expect(statuses).toEqual(["downloading", "downloaded"]);
+  expect(mocks.updater.downloadUpdate).toHaveBeenCalledTimes(2);
+  expect(install).toHaveBeenCalledOnce();
+  expect(updater.state()).toMatchObject({
+    status: "downloaded",
+    availableVersion: "0.1.400",
+    latestVersion: "0.1.400",
+  });
+});
+
+it("keeps an already-downloaded build on restart when feed is same, stale/older, or offline", async () => {
+  const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+  await updater.check();
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+  mocks.updater.downloadUpdate.mockResolvedValueOnce([]);
+  await updater.download();
+
+  // Stale feed returning an older version (0.1.397) must never downgrade a downloaded 0.1.398.
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+  const installStale = vi.fn(async () => {});
+  await updater.restart(installStale);
+  expect(installStale).toHaveBeenCalledOnce();
+  expect(mocks.updater.downloadUpdate).toHaveBeenCalledTimes(1);
+  expect(updater.state()).toMatchObject({ status: "downloaded", availableVersion: "0.1.398" });
+
+  // Offline check failure during restart still installs the already-downloaded build.
+  mocks.updater.checkForUpdates.mockRejectedValueOnce(new Error("offline"));
+  const installOffline = vi.fn(async () => {});
+  await updater.restart(installOffline);
+  expect(installOffline).toHaveBeenCalledOnce();
+  expect(mocks.updater.downloadUpdate).toHaveBeenCalledTimes(1);
+
+  // Background check returning an older stale feed entry also preserves downloaded 0.1.398.
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+  expect(await updater.check()).toMatchObject({
+    status: "downloaded",
+    availableVersion: "0.1.398",
+  });
+});
+
+it("preserves the offline-ready archive and handoff when a replacement transfer wipes pending/ and fails", async () => {
+  const { mkdtemp, mkdir, readFile, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const rootDir = await mkdtemp(path.join(tmpdir(), "opensteer-updater-preserve-"));
+  try {
+    const pendingDir = path.join(rootDir, "pending");
+    await mkdir(pendingDir, { recursive: true });
+    const firstZip = path.join(pendingDir, "Opensteer-0.1.398.zip");
+    await writeFile(firstZip, "valid-0.1.398-archive");
+
+    const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+    await updater.check();
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+    mocks.updater.downloadUpdate.mockImplementationOnce(async () => {
+      mocks.updater.emit("update-downloaded", { version: "0.1.398", downloadedFile: firstZip });
+      return [firstZip];
+    });
+    await updater.download();
+
+    // Refresh discovers 0.1.400, then electron-updater wipes pending/ on transfer failure.
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.400"));
+    mocks.updater.downloadUpdate.mockImplementationOnce(async () => {
+      await rm(pendingDir, { recursive: true, force: true });
+      throw new Error("checksum mismatch");
+    });
+
+    const install = vi.fn(async () => {
+      expect(await readFile(firstZip, "utf8")).toBe("valid-0.1.398-archive");
+    });
+    await updater.restart(install);
+    expect(install).toHaveBeenCalledOnce();
+    expect(updater.state()).toMatchObject({
+      status: "downloaded",
+      availableVersion: "0.1.398",
+    });
+  } finally {
+    await rm(rootDir, { force: true, recursive: true });
+  }
+});
+
+it("refuses cache recovery when feed returns an older version, errors offline, or emits a mismatched download", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const dir = await mkdtemp(path.join(tmpdir(), "opensteer-updater-recovery-"));
+  try {
+    const firstZip = path.join(dir, "0.1.398.zip");
+    const setupMissing = async () => {
+      await writeFile(firstZip, "zip1");
+      const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+      mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+      await updater.check();
+      mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+      mocks.updater.downloadUpdate.mockImplementationOnce(async () => {
+        mocks.updater.emit("update-downloaded", { version: "0.1.398", downloadedFile: firstZip });
+        return [firstZip];
+      });
+      await updater.download();
+      await rm(firstZip);
+      return updater;
+    };
+
+    // Case 1: recovery check returns stale older offer 0.1.397 -> refuse, and retrying Try Again
+    // also keeps the minimum-version floor so 0.1.397 can never be installed.
+    const u1 = await setupMissing();
+    const install1 = vi.fn(async () => {});
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+    await expect(u1.restart(install1)).rejects.toThrow("no longer ready");
+    expect(install1).not.toHaveBeenCalled();
+    expect(u1.state()).toMatchObject({ status: "error", failed: "download" });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+    await u1.download();
+    expect(mocks.updater.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(u1.state()).toMatchObject({ status: "error", failed: "download" });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.399"));
+    mocks.updater.downloadUpdate.mockImplementationOnce(async () => {
+      await writeFile(firstZip, "zip-399");
+      mocks.updater.emit("update-downloaded", { version: "0.1.399", downloadedFile: firstZip });
+      return [firstZip];
+    });
+    await u1.download();
+    expect(u1.state()).toMatchObject({ status: "downloaded", availableVersion: "0.1.399" });
+
+    // Case 2: recovery check fails offline -> must not fall back to stale cached offer.
+    const u2 = await setupMissing();
+    const install2 = vi.fn(async () => {});
+    mocks.updater.checkForUpdates.mockRejectedValueOnce(new Error("offline"));
+    await expect(u2.restart(install2)).rejects.toThrow("no longer ready");
+    expect(install2).not.toHaveBeenCalled();
+    expect(u2.state()).toMatchObject({ status: "error", failed: "download" });
+
+    // Case 3: download event reports wrong version 0.1.397 -> refuse handoff.
+    const u3 = await setupMissing();
+    const install3 = vi.fn(async () => {});
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+    mocks.updater.downloadUpdate.mockImplementationOnce(async () => {
+      mocks.updater.emit("update-downloaded", { version: "0.1.397", downloadedFile: firstZip });
+      return [firstZip];
+    });
+    await expect(u3.restart(install3)).rejects.toThrow("no longer ready");
+    expect(install3).not.toHaveBeenCalled();
+    expect(u3.state()).toMatchObject({ status: "error", failed: "download" });
+
+    // Case 4: missing archive detected during a regular check also sets the floor, refusing 0.1.397,
+    // and a regular check reporting no update clears the floor.
+    const u4 = await setupMissing();
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+    expect(await u4.check()).toMatchObject({
+      status: "error",
+      failed: "download",
+      availableVersion: "0.1.398",
+    });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+    await u4.download();
+    expect(u4.state()).toMatchObject({ status: "error", failed: "download" });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(current);
+    expect(await u4.check()).toMatchObject({ status: "up-to-date", availableVersion: null });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+    expect(await u4.check()).toMatchObject({ status: "available", availableVersion: "0.1.397" });
+
+    // Case 5: archive deleted after a newer offer (0.1.400) appeared, then Download's refresh
+    // discovers the missing archive while the feed serves stale 0.1.397 -> must refuse 0.1.397.
+    await writeFile(firstZip, "zip-398");
+    const u5 = new DesktopUpdater({ updates: insider, log: vi.fn() });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+    await u5.check();
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+    mocks.updater.downloadUpdate.mockImplementationOnce(async () => {
+      mocks.updater.emit("update-downloaded", { version: "0.1.398", downloadedFile: firstZip });
+      return [firstZip];
+    });
+    await u5.download();
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.400"));
+    expect(await u5.check()).toMatchObject({ status: "available", availableVersion: "0.1.400" });
+    await rm(firstZip);
+    const downloadsBefore = mocks.updater.downloadUpdate.mock.calls.length;
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+    await u5.download();
+    expect(mocks.updater.downloadUpdate).toHaveBeenCalledTimes(downloadsBefore);
+    expect(u5.state()).toMatchObject({
+      status: "error",
+      failed: "download",
+      availableVersion: "0.1.398",
+    });
+
+    // Case 6: Settings' "Check for updates" calls setChannel(currentChannel), which must keep
+    // the same-channel recovery floor instead of accepting stale 0.1.397.
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+    expect(await u5.setChannel("stable")).toMatchObject({
+      status: "error",
+      failed: "download",
+      availableVersion: "0.1.398",
+    });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+    await u5.download();
+    expect(mocks.updater.downloadUpdate).toHaveBeenCalledTimes(downloadsBefore);
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+});
+
+it("refuses a replayed remote staged action if an in-flight poll changes the offer before download", async () => {
+  const { DesktopUpdateExecutor } = await import("../connections/desktop-update-executor.js");
+  vi.useFakeTimers();
+  const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+  const controller = new AbortController();
+  const poll = Promise.withResolvers<ReturnType<typeof offer>>();
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+  updater.start(controller.signal);
+  await vi.advanceTimersByTimeAsync(desktopUpdateFirstCheckMs);
+  expect(updater.state()).toMatchObject({ status: "available", availableVersion: "0.1.398" });
+
+  // Start an hourly poll that will publish 0.1.400 while the replayed remote action enters download().
+  mocks.updater.checkForUpdates.mockReturnValueOnce(poll.promise);
+  await vi.advanceTimersByTimeAsync(desktopUpdateCheckIntervalMs);
+
+  let receive!: (
+    message: import("@opensteer/protocol/desktop-supervisor").DesktopSupervisorOutput,
+  ) => void;
+  const phases: string[] = [];
+  const install = vi.fn(async () => {});
+  const incarnationId = crypto.randomUUID();
+  const executor = new DesktopUpdateExecutor({
+    updater,
+    install,
+    supervisor: {
+      incarnationId,
+      subscribe: (listener: typeof receive) => {
+        receive = listener;
+        return () => {};
+      },
+      state: () => {},
+      acknowledge: async (
+        message: import("@opensteer/protocol/desktop-supervisor").DesktopUpdateProgress,
+      ) => {
+        phases.push(message.state);
+      },
+    } as unknown as import("../connections/desktop-supervisor.js").DesktopSupervisor,
+  });
+  try {
+    receive({
+      type: "desktop-update.operation",
+      operation: {
+        id: crypto.randomUUID(),
+        state: "staged",
+        intent: { action: "update" },
+        fromVersion: "0.1.396",
+        targetVersion: "0.1.398",
+        incarnationId,
+        detail: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    poll.resolve(offer("0.1.400"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.updater.downloadUpdate).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+    expect(phases).toEqual(["failed"]);
+  } finally {
+    controller.abort();
+    executor.stop();
+  }
+});
+
+it("completes Restart by upgrading when an in-flight background poll supersedes the staged build", async () => {
+  vi.useFakeTimers();
+  const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+  const controller = new AbortController();
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+  mocks.updater.downloadUpdate.mockResolvedValueOnce([]);
+  updater.start(controller.signal);
+  try {
+    await vi.advanceTimersByTimeAsync(desktopUpdateFirstCheckMs);
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+    await updater.download();
+    expect(updater.state()).toMatchObject({ status: "downloaded", availableVersion: "0.1.398" });
+
+    // An hourly background poll is in flight when the user clicks Restart.
+    const poll = Promise.withResolvers<ReturnType<typeof offer>>();
+    mocks.updater.checkForUpdates.mockReturnValueOnce(poll.promise);
+    await vi.advanceTimersByTimeAsync(desktopUpdateCheckIntervalMs);
+
+    const install = vi.fn(async () => {});
+    mocks.updater.downloadUpdate.mockResolvedValueOnce([]);
+    const restarting = updater.restart(install);
+
+    // Poll completes with newer 0.1.400; Restart should upgrade to 0.1.400 and install it.
+    poll.resolve(offer("0.1.400"));
+    await restarting;
+    expect(mocks.updater.downloadUpdate).toHaveBeenCalledTimes(2);
+    expect(install).toHaveBeenCalledOnce();
+    expect(updater.state()).toMatchObject({
+      status: "downloaded",
+      availableVersion: "0.1.400",
+    });
+  } finally {
+    controller.abort();
+  }
+});
+
+it("enforces the wake recovery delay even when resume fires while an hourly tick waits on a busy action", async () => {
+  vi.useFakeTimers();
+  const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+  const controller = new AbortController();
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+  updater.start(controller.signal);
+  try {
+    await vi.advanceTimersByTimeAsync(desktopUpdateFirstCheckMs);
+    const transfer = Promise.withResolvers<string[]>();
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+    mocks.updater.downloadUpdate.mockReturnValueOnce(transfer.promise);
+    const downloading = updater.download();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Hourly tick fires while download is busy, attaching to busy.then().
+    await vi.advanceTimersByTimeAsync(desktopUpdateCheckIntervalMs);
+    expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(2);
+
+    // Machine resumes while download is still busy, then download finishes right away.
+    mocks.power.emit("resume");
+    transfer.resolve([]);
+    await downloading;
+
+    // Check must NOT fire immediately after wake; it waits the full wake recovery delay.
+    await vi.advanceTimersByTimeAsync(desktopUpdateResumeDelayMs - 1);
+    expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(2);
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(3);
+  } finally {
+    controller.abort();
+  }
+});
+
+it("handles trimmed semver strings and never lets unparseable or older versions supersede a downloaded build", async () => {
+  const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+  await updater.check();
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+  mocks.updater.downloadUpdate.mockResolvedValueOnce([]);
+  await updater.download();
+
+  // Trimmed older version (which electron-updater accepts) must NOT supersede 0.1.398.
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer(" 0.1.397 "));
+  expect(await updater.check()).toMatchObject({
+    status: "downloaded",
+    availableVersion: "0.1.398",
+  });
+
+  // Unparseable / invalid SemVer strings must NOT supersede 0.1.398 either.
+  for (const invalid of [
+    "not-a-semver",
+    "0.1.400-rc!",
+    "0.1.400+",
+    "0.1.400-01",
+    "=0.1.400",
+    "vv0.1.400",
+  ]) {
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer(invalid));
+    expect(await updater.check()).toMatchObject({
+      status: "downloaded",
+      availableVersion: "0.1.398",
+    });
+  }
+
+  // Trimmed strictly newer version DOES supersede 0.1.398.
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer(" 0.1.399 "));
+  expect(await updater.check()).toMatchObject({
+    status: "available",
+    availableVersion: " 0.1.399 ",
+  });
+});
+
+it("refuses to invoke install if the archive vanishes during local refresh or before remote restart", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const dir = await mkdtemp(path.join(tmpdir(), "opensteer-updater-vanish-"));
+  try {
+    // Local: archive deleted while restart's refresh check is in flight.
+    const localZip = path.join(dir, "local.zip");
+    await writeFile(localZip, "local-zip");
+    const local = new DesktopUpdater({ updates: insider, log: vi.fn() });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+    await local.check();
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+    mocks.updater.downloadUpdate.mockImplementationOnce(async () => {
+      mocks.updater.emit("update-downloaded", { version: "0.1.398", downloadedFile: localZip });
+      return [localZip];
+    });
+    await local.download();
+
+    mocks.updater.checkForUpdates.mockImplementationOnce(async () => {
+      await rm(localZip);
+      return offer("0.1.398");
+    });
+    const localInstall = vi.fn(async () => {});
+    await expect(local.restart(localInstall)).rejects.toThrow("no longer ready");
+    expect(localInstall).not.toHaveBeenCalled();
+    expect(local.state()).toMatchObject({ status: "error", failed: "download" });
+
+    // Remote: archive deleted between remote download and remote restart.
+    const remoteZip = path.join(dir, "remote.zip");
+    await writeFile(remoteZip, "remote-zip");
+    const remote = new DesktopUpdater({ updates: insider, log: vi.fn() });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.450"));
+    mocks.updater.downloadUpdate.mockImplementationOnce(async () => {
+      mocks.updater.emit("update-downloaded", { version: "0.1.450", downloadedFile: remoteZip });
+      return [remoteZip];
+    });
+    const remoteInstall = vi.fn(async () => {});
+    await expect(
+      remote.remoteAction(async (action) => {
+        await action.check();
+        await action.download("0.1.450");
+        await rm(remoteZip);
+        await action.restart(remoteInstall);
+      }),
+    ).rejects.toThrow("no longer ready");
+    expect(remoteInstall).not.toHaveBeenCalled();
+
+    // Shutdown: archive deleted during a shutdown cleanup step is caught by verifyArchive before quitAndInstall.
+    const { EventEmitter } = await import("node:events");
+    const { DesktopShutdown } = await import("./desktop-shutdown.js");
+    const shutdownZip = path.join(dir, "shutdown.zip");
+    await writeFile(shutdownZip, "shutdown-zip");
+    const shutdownUpdater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+    await shutdownUpdater.check();
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+    mocks.updater.downloadUpdate.mockImplementationOnce(async () => {
+      mocks.updater.emit("update-downloaded", {
+        version: "0.1.398",
+        downloadedFile: shutdownZip,
+      });
+      return [shutdownZip];
+    });
+    await shutdownUpdater.download();
+
+    const appMock = Object.assign(new EventEmitter(), { exit: vi.fn() });
+    const recover = vi.fn();
+    const destroyWindows = vi.fn();
+    const shutdown = new DesktopShutdown({
+      application: appMock as unknown as Pick<import("electron").App, "on" | "exit">,
+      power: new EventEmitter() as unknown as Pick<import("electron").PowerMonitor, "on">,
+      log: vi.fn(),
+    });
+    shutdown.setUpdateRecovery(recover);
+    shutdown.add({
+      component: "cache-cleaner",
+      step: "delete-archive",
+      order: 1,
+      timeoutMs: 1_000,
+      stop: async () => {
+        await rm(shutdownZip);
+      },
+    });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+    await expect(
+      shutdownUpdater.restart(() =>
+        shutdown.requestUpdate((controls) =>
+          handOffDesktopUpdate({
+            isReady: () => shutdownUpdater.state().status === "downloaded",
+            verifyArchive: () => shutdownUpdater.hasReadyArchive(),
+            destroyWindows,
+            controls,
+          }),
+        ),
+      ),
+    ).rejects.toThrow("handoff failed");
+    expect(destroyWindows).not.toHaveBeenCalled();
+    expect(mocks.updater.quitAndInstall).not.toHaveBeenCalled();
+    expect(recover).toHaveBeenCalledOnce();
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+});
+
+it("re-downloads before restarting if the cached update archive was deleted from disk", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const dir = await mkdtemp(path.join(tmpdir(), "opensteer-updater-cache-"));
+  try {
+    const firstZip = path.join(dir, "0.1.398.zip");
+    const secondZip = path.join(dir, "0.1.400.zip");
+    await writeFile(firstZip, "zip1");
+    await writeFile(secondZip, "zip2");
+
+    const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+    await updater.check();
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.398"));
+    mocks.updater.downloadUpdate.mockImplementationOnce(async () => {
+      mocks.updater.emit("update-downloaded", { downloadedFile: firstZip });
+      return [firstZip];
+    });
+    await updater.download();
+
+    // Simulate a cache cleaner removing the downloaded zip before restart.
+    await rm(firstZip);
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.400"));
+    mocks.updater.downloadUpdate.mockImplementationOnce(async () => {
+      mocks.updater.emit("update-downloaded", { downloadedFile: secondZip });
+      return [secondZip];
+    });
+    const install = vi.fn(async () => {});
+    await updater.restart(install);
+
+    expect(mocks.updater.downloadUpdate).toHaveBeenCalledTimes(2);
+    expect(install).toHaveBeenCalledOnce();
+    expect(updater.state()).toMatchObject({
+      status: "downloaded",
+      availableVersion: "0.1.400",
+    });
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+});
+
+it("does not start transfer if shutdown arrives while pre-download refresh is in flight", async () => {
+  vi.useFakeTimers();
+  const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+  const controller = new AbortController();
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+  updater.start(controller.signal);
+  await vi.advanceTimersByTimeAsync(desktopUpdateFirstCheckMs);
+
+  const refresh = Promise.withResolvers<ReturnType<typeof offer>>();
+  mocks.updater.checkForUpdates.mockReturnValueOnce(refresh.promise);
+  const downloading = updater.download();
+  controller.abort();
+  refresh.resolve(offer("0.1.399"));
+  await downloading;
+
+  expect(mocks.updater.downloadUpdate).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("supersedes a stale downloaded update after wake from sleep", async () => {
+  vi.useFakeTimers();
+  const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+  const controller = new AbortController();
+  mocks.updater.checkForUpdates.mockResolvedValue(offer("0.1.397"));
+  mocks.updater.downloadUpdate.mockResolvedValue([]);
+  updater.start(controller.signal);
+  try {
+    await vi.advanceTimersByTimeAsync(desktopUpdateFirstCheckMs);
+    await updater.download();
+    expect(updater.state()).toMatchObject({ status: "downloaded", availableVersion: "0.1.397" });
+
+    mocks.updater.checkForUpdates.mockResolvedValue(offer("0.1.400"));
+    vi.setSystemTime(Date.now() + desktopUpdateResumeCooldownMs);
+    mocks.power.emit("resume");
+    await vi.advanceTimersByTimeAsync(desktopUpdateResumeDelayMs);
+    expect(updater.state()).toMatchObject({ status: "available", availableVersion: "0.1.400" });
+  } finally {
+    controller.abort();
+  }
   expect(vi.getTimerCount()).toBe(0);
 });

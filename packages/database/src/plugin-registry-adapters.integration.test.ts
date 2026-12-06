@@ -3,7 +3,7 @@ import { AppIdSchema, type AppHostedDeploymentId } from "@opensteer/core";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { sql, type Kysely } from "kysely";
 import { beforeEach, expect, it } from "vitest";
-import { AppStore, appVersionRetentionLimit } from "./app-store.js";
+import { AppStore, appVersionRetentionLimit, type AppHostedRecord } from "./app-store.js";
 import { createDatabase } from "./connection.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
 import { PluginRegistryStore } from "./plugin-registry-store.js";
@@ -162,13 +162,7 @@ async function expectMirrored(appId: string) {
       .where("pluginId", "=", appId)
       .orderBy("id")
       .execute(),
-  ).toEqual(
-    access.map(({ appId: pluginId, ...row }) => ({
-      ...row,
-      pluginId,
-      target: row.externalLink === null ? "home-pages" : "hosted",
-    })),
-  );
+  ).toEqual(access.map(({ appId: pluginId, ...row }) => ({ ...row, pluginId })));
   const kv = await database
     .selectFrom("appKv")
     .selectAll()
@@ -235,6 +229,34 @@ const html = (publishKey: string, appId?: string, hash = sha) =>
     html: { sha256: hash, sizeBytes: 10 },
   });
 
+/** A link is shared only through the hosted service: publish the page there, then grant. */
+async function share(appId: string) {
+  const at = new Date("2026-11-01T00:00:00Z");
+  await store.upsertHostedDeployment(p.userId, appId as never, {
+    deploymentId: `had_${randomUUID()}` as AppHostedDeploymentId,
+    kind: "static",
+    status: "live",
+    url: "https://shared.example.invalid",
+    live: { sourceVersion: 1, deployedAt: at },
+    operation: null,
+    failure: null,
+    persistentData: false,
+    envKeys: [],
+    unsharedAt: null,
+    cleanupAt: null,
+    archivedAt: null,
+    updatedAt: at,
+  });
+  return store.grantAccess({
+    ownerId: p.userId,
+    appId,
+    kind: "link",
+    expiresAt: null,
+    identity: identity("app.access.grant"),
+    externalLink: "https://shared.example.invalid/share/link",
+  });
+}
+
 it("projects publish with pruning, rollback, access, KV, hosted state and delete through AppStore", async () => {
   const { appId } = await html("first");
   await expectMirrored(appId);
@@ -259,12 +281,38 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
   expect(await registry.get(p.userId, appId)).toMatchObject({ activeVersion: 5 });
   await expectMirrored(appId);
 
+  await store.kvSet(p.userId, appId, "counter", { value: 1 });
+  await store.kvSet(p.userId, appId, "counter", { value: 2 });
+  await store.kvSet(p.userId, appId, "other", "x");
+  await store.kvDelete(p.userId, appId, "other");
+  await expectMirrored(appId);
+
+  // A link is shared only through the hosted service, so the page is published there first.
+  const publishedAt = new Date("2026-11-01T00:00:00Z");
+  const page: AppHostedRecord = {
+    deploymentId: `had_${randomUUID()}` as AppHostedDeploymentId,
+    kind: "static",
+    status: "live",
+    url: "https://page.example.invalid",
+    live: { sourceVersion: 5, deployedAt: publishedAt },
+    operation: null,
+    failure: null,
+    persistentData: false,
+    envKeys: [],
+    unsharedAt: null,
+    cleanupAt: null,
+    archivedAt: null,
+    updatedAt: publishedAt,
+  };
+  await store.upsertHostedDeployment(p.userId, appId, page);
+  await expectMirrored(appId);
   const granted = await store.grantAccess({
     ownerId: p.userId,
     appId,
     kind: "link",
     expiresAt: null,
     identity: identity("app.access.grant"),
+    externalLink: "https://page.example.invalid/share/link",
   });
   await expectMirrored(appId);
   await store.revokeAccess({
@@ -281,11 +329,43 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
       .executeTakeFirstOrThrow(),
   ).toMatchObject({ revokedAt: expect.any(Date) });
   await expectMirrored(appId);
-
-  await store.kvSet(p.userId, appId, "counter", { value: 1 });
-  await store.kvSet(p.userId, appId, "counter", { value: 2 });
-  await store.kvSet(p.userId, appId, "other", "x");
-  await store.kvDelete(p.userId, appId, "other");
+  // Unsharing while a newer upload is being cancelled, then archiving, each project.
+  const unsharedAt = new Date("2026-11-02T00:00:00Z");
+  const unshared: AppHostedRecord = {
+    ...page,
+    status: "unshared",
+    operation: { stage: "uploading", sourceVersion: 6, startedAt: unsharedAt, cancelling: true },
+    unsharedAt,
+    cleanupAt: unsharedAt,
+    updatedAt: unsharedAt,
+  };
+  expect(await store.updateHostedDeployment(p.userId, appId, unshared)).toBe("updated");
+  await expectMirrored(appId);
+  expect(
+    await database
+      .selectFrom("pluginHostedDeployments")
+      .select(["kind", "status", "operationCancelling", "unsharedAt", "cleanupAt", "archivedAt"])
+      .where("pluginId", "=", appId)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({
+    kind: "static",
+    status: "unshared",
+    operationCancelling: true,
+    unsharedAt,
+    cleanupAt: unsharedAt,
+    archivedAt: null,
+  });
+  const archivedAt = new Date("2026-11-03T00:00:00Z");
+  expect(
+    await store.updateHostedDeployment(p.userId, appId, {
+      ...unshared,
+      status: "archived",
+      live: null,
+      operation: null,
+      archivedAt,
+      updatedAt: archivedAt,
+    }),
+  ).toBe("updated");
   await expectMirrored(appId);
 
   // Hosted state belongs to a server app.
@@ -311,14 +391,19 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
       .execute(),
   ).toMatchObject([{ version: 1, desiredState: "running", port: reservation.port }]);
   const deployedAt = new Date("2026-11-01T00:00:00Z");
-  const hosted = {
+  const hosted: AppHostedRecord = {
     deploymentId: `had_${randomUUID()}` as AppHostedDeploymentId,
+    kind: "server",
+    status: "live",
     url: "https://hosted.example.invalid",
     live: { sourceVersion: 1, deployedAt },
     operation: { stage: "building" as const, sourceVersion: 1, startedAt: deployedAt },
     failure: null,
     persistentData: true,
     envKeys: ["KEY"],
+    unsharedAt: null,
+    cleanupAt: null,
+    archivedAt: null,
     updatedAt: deployedAt,
   };
   await store.upsertHostedDeployment(p.userId, server.appId, hosted);
@@ -327,19 +412,24 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
     await store.updateHostedDeployment(p.userId, server.appId, { ...hosted, operation: null }),
   ).toBe("updated");
   await expectMirrored(server.appId);
-  // Publishing HTML over the hosted server queues its cloud removal.
-  await html("over-hosted", server.appId);
-  await expectMirrored(server.appId);
-  expect(
-    await database.selectFrom("pluginHostedCleanupQueue").select("pluginId").execute(),
-  ).toEqual([{ pluginId: server.appId }]);
-  await store.completePendingHostedCleanup(server.appId);
-  expect(await database.selectFrom("pluginHostedCleanupQueue").selectAll().execute()).toEqual([]);
 
+  // Removing an app with a cloud copy queues its cloud removal, kept after the app is gone.
   await store.remove(appId, async () => []);
   await expectMirrored(appId);
   expect(await database.selectFrom("pluginKv").selectAll().execute()).toEqual([]);
   await expectMirrored(server.appId);
+  await store.remove(server.appId, async () => []);
+  await expectMirrored(server.appId);
+  expect(
+    await database
+      .selectFrom("pluginHostedCleanupQueue")
+      .select("pluginId")
+      .orderBy("pluginId")
+      .execute(),
+  ).toEqual([appId, server.appId].sort().map((pluginId) => ({ pluginId })));
+  await store.completePendingHostedCleanup(appId);
+  await store.completePendingHostedCleanup(server.appId);
+  expect(await database.selectFrom("pluginHostedCleanupQueue").selectAll().execute()).toEqual([]);
 });
 
 it("lets a writer create an app with its KV, access and hosted rows in one transaction", async () => {
@@ -379,10 +469,13 @@ it("lets a writer create an app with its KV, access and hosted rows in one trans
       .values({
         appId,
         deploymentId: `had_${randomUUID()}` as never,
+        kind: "server",
+        status: "live",
         url: "https://hosted.example.invalid",
         persistentData: false,
         envKeys: "[]" as never,
         liveVersion: 1,
+        operationCancelling: false,
         updatedAt: new Date(),
       })
       .execute();
@@ -453,13 +546,7 @@ it("commits every legacy-legal app row, projecting what the registry cannot hold
 
 it("writes nothing for a legacy update that changes no projected column", async () => {
   const { appId } = await html("first");
-  const granted = await store.grantAccess({
-    ownerId: p.userId,
-    appId,
-    kind: "link",
-    expiresAt: null,
-    identity: identity("app.access.grant"),
-  });
+  const granted = await share(appId);
   await store.kvSet(p.userId, appId, "counter", { value: 1 });
   for (let index = 2; index <= 4; index += 1) await html(`publish-${index}`, appId);
   const before = await registrySnapshot();
@@ -476,6 +563,8 @@ it("writes nothing for a legacy update that changes no projected column", async 
     database,
   );
   await sql`update app_kv set value = value where app_id = ${appId}`.execute(database);
+  await sql`update app_hosted_deployments set status = status, operation_cancelling = operation_cancelling
+    where app_id = ${appId}`.execute(database);
   expect(await registrySnapshot()).toEqual(before);
 
   // A projected change rewrites only its own row: the app, not every version.
@@ -493,13 +582,7 @@ it("writes nothing for a legacy update that changes no projected column", async 
 it("reruns the app and engine adapters over a projected Home without changing the registry", async () => {
   const { appId } = await html("first");
   await html("second", appId);
-  await store.grantAccess({
-    ownerId: p.userId,
-    appId,
-    kind: "link",
-    expiresAt: null,
-    identity: identity("app.access.grant"),
-  });
+  await share(appId);
   const before = await registrySnapshot();
   await sql`select registry_sync_app(id) from apps order by id`.execute(database);
   await sql`select install_engine_plugin_registry_adapter()`.execute(database);

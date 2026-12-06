@@ -14,6 +14,7 @@ export function useRunPlacePicture(
   threadId: string,
   runId: string | null,
   visible: boolean,
+  /** Whether this device can decode a phone's display stream; without it a phone opens none. */
   displayCapable: boolean,
 ) {
   const subscribe = useCallback(
@@ -32,6 +33,11 @@ export function useRunPlacePicture(
   return picture;
 }
 
+/**
+ * A phone place's display stream, attached for one decoder while `placeKey` is the conversation's
+ * place; null for a page or window place, whose picture is its media target. A phone's screen
+ * shows on the display socket until phones move to the media plane.
+ */
 export function useRunPlaceDisplay(client: HostClient, threadId: string, placeKey: string | null) {
   const subscribe = useCallback(
     (listener: () => void) => subscribeRunPlacePicture(client, threadId, listener),

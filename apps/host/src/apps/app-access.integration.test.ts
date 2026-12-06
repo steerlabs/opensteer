@@ -14,6 +14,14 @@ import {
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
+import {
+  DeployHostedAppMetadataSchema,
+  HostedAppIdSchema,
+  HostedAppKeySchema,
+  hostedAppShareLink,
+  hostPublishTokenPath,
+  type HostedAppSummary,
+} from "@opensteer/control-plane-protocol";
 import { AgentConnectionStore, type DatabaseSchema } from "@opensteer/database";
 import {
   cloneTestDatabase,
@@ -23,7 +31,7 @@ import { apiVersionHeaders } from "@opensteer/deployment-authority";
 import { appOriginKey } from "@opensteer/shared/appFrame";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { sql, type Kysely } from "kysely";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   connectionCredentialPrefix,
   credentialHash,
@@ -48,11 +56,13 @@ import { testRpcData } from "../server/test-host-api-request.js";
 
 const home = "https://home.example.test";
 const suffix = "home.apps.example.net";
+const accountIssuer = "https://account.opensteer.test";
+const publishOrigin = "https://publish.opensteerapp.test";
 const setupCode = randomBytes(32).toString("base64url");
 const mainToken = randomBytes(32).toString("base64url");
 const password = "correct horse battery staple";
 const page = "<!doctype html><title>Trip budget</title><h1>Trip budget for everyone</h1>";
-const noAddress = "This Home has no address other people can reach, so its apps can't be shared.";
+const signInRequired = "Sign in to your Opensteer account to share apps.";
 
 /** What the reverse proxy on a networked Home's own loopback interface forwards. */
 const throughProxy = {
@@ -62,12 +72,157 @@ const throughProxy = {
   ...apiVersionHeaders(),
 };
 
+function createFakeCloudPublishingFetch(): typeof fetch {
+  const apps = new Map<string, HostedAppSummary>();
+  return async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const method = (init?.method ?? "GET").toUpperCase();
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+
+    if (
+      url.origin === accountIssuer &&
+      url.pathname === hostPublishTokenPath &&
+      method === "POST"
+    ) {
+      return json({
+        enabled: true,
+        publishApiUrl: publishOrigin,
+        hostedAppsDomain: "opensteerapp.test",
+        token: "test.ed25519.publish-token-signature",
+        expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+        maxAppsPerAccount: 20,
+        maxArchiveBytes: 50 * 1_024 * 1_024,
+      });
+    }
+
+    if (url.origin === "https://r2.example.test" && method === "PUT") return new Response(null);
+
+    if (url.origin !== publishOrigin) {
+      return json({ error: { code: "not_found", message: "Unknown upstream" } }, 404);
+    }
+
+    if (url.pathname === "/v1/capabilities" && method === "GET") {
+      return json({
+        enabled: true,
+        hostedAppsDomain: "opensteerapp.test",
+        maxAppsPerAccount: 20,
+        maxArchiveBytes: 50 * 1_024 * 1_024,
+      });
+    }
+
+    const appMatch = /^\/v1\/apps\/([^/]+)(?:\/(.+))?$/u.exec(url.pathname);
+    if (!appMatch) return json({ error: { code: "not_found", message: "Not found" } }, 404);
+    const appId = decodeURIComponent(appMatch[1]!);
+    const sub = appMatch[2] ?? "";
+
+    if (!sub && method === "PUT") {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        name: string;
+        kind?: "static" | "server";
+      };
+      const existing = apps.get(appId);
+      if (existing) return json({ hostedApp: existing });
+      const appKey = HostedAppKeySchema.parse(
+        `appkey${randomUUID().replaceAll("-", "").slice(0, 18)}`,
+      );
+      const summary: HostedAppSummary = {
+        hostedAppId: HostedAppIdSchema.parse(`had_${randomUUID()}`),
+        appId: appId as never,
+        name: body.name,
+        kind: body.kind ?? "static",
+        status: "draft",
+        appKey,
+        url: `https://${appKey}.opensteerapp.test`,
+        live: null,
+        operation: null,
+        failure: null,
+        persistentData: false,
+        envKeys: [],
+        unsharedAt: null,
+        cleanupAt: null,
+        archivedAt: null,
+        updatedAt: new Date().toISOString(),
+        access: [],
+      };
+      apps.set(appId, summary);
+      return json({ hostedApp: summary });
+    }
+
+    if (sub === "upload" && method === "POST") {
+      return json({ uploadId: randomUUID(), url: "https://r2.example.test/archive" });
+    }
+
+    if (sub === "deploy" && method === "POST") {
+      const existing = apps.get(appId);
+      if (!existing) return json({ error: { code: "not_found", message: "Missing app" } }, 404);
+      const metadata = DeployHostedAppMetadataSchema.parse(JSON.parse(String(init?.body)).metadata);
+      const now = new Date().toISOString();
+      const updated: HostedAppSummary = {
+        ...existing,
+        kind: metadata.kind,
+        status: "live",
+        live: { sourceVersion: metadata.sourceVersion, deployedAt: now },
+        operation: null,
+        failure: null,
+        updatedAt: now,
+      };
+      apps.set(appId, updated);
+      return json({ hostedApp: updated });
+    }
+
+    if (sub === "access" && method === "POST") {
+      const existing = apps.get(appId);
+      if (!existing) return json({ error: { code: "not_found", message: "Missing app" } }, 404);
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        accessId: string;
+        expiresAt?: string;
+      };
+      const access = {
+        accessId: body.accessId,
+        link: hostedAppShareLink(existing.url, body.accessId, "cloudmac1234567890abcdef"),
+        createdAt: new Date().toISOString(),
+        lastUsedAt: null,
+        expiresAt: body.expiresAt ?? null,
+      };
+      apps.set(appId, { ...existing, access: [...existing.access, access] });
+      return json({ access });
+    }
+
+    if (sub === "access/revoke" && method === "POST") {
+      const existing = apps.get(appId);
+      if (!existing) return json({ revoked: 0, hostedApp: null });
+      const body = JSON.parse(String(init?.body ?? "{}")) as { accessId?: string };
+      const before = existing.access.length;
+      const remaining = body.accessId
+        ? existing.access.filter((entry) => entry.accessId !== body.accessId)
+        : [];
+      const updated: HostedAppSummary = { ...existing, access: remaining };
+      apps.set(appId, updated);
+      return json({ revoked: before - remaining.length, hostedApp: updated });
+    }
+
+    if (!sub && method === "DELETE") {
+      apps.delete(appId);
+      return json({ appId, deleted: true });
+    }
+
+    return json({ error: { code: "not_found", message: "Unhandled route" } }, 404);
+  };
+}
+
 /**
- * Sharing an app by link on a networked Home, end to end: the person's two commands through the
- * one door, the link at the real gateway decided by the real decision, a connected agent's grant
- * put to the person and approving it doing exactly that, and a grant that does not hold apps.
+ * Unified cloud sharing on a Personal Home, end to end:
+ * - Static apps publish through `app.host.deploy` to the standalone cloud publishing service and
+ *   mint `*.opensteerapp.test` share links through `app.access.grant` (never leaked into tables).
+ * - The Home's own gateway stays 100% private ("Only you") and refuses unauthenticated visitors.
+ * - A connected agent with `everything` goes through a person-approved Request; a grant without
+ *   apps reads as `not_found`.
  */
-it("shares a page app by link on a networked Home, and the gateway opens it to the link alone", async () => {
+it("publishes and shares a static app through Opensteer cloud while keeping the Home strictly private", async () => {
   const database = await cloneTestDatabase("host");
   const directory = await mkdtemp(join(tmpdir(), "opensteer-app-access-"));
   const port = await freePort();
@@ -90,8 +245,9 @@ it("shares a page app by link on a networked Home, and the gateway opens it to t
   });
   const close: (() => Promise<unknown>)[] = [];
   try {
+    const cloud = vi.fn(createFakeCloudPublishingFetch());
     const owned = await ownTestDatabaseProducer(database.url, async () => {
-      const runtime = await createHostRuntime(config);
+      const runtime = await createHostRuntime(config, { accountControlFetch: cloud });
       if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
       let closing: Promise<void> | undefined;
       return { runtime, close: () => (closing ??= runtime.close()) };
@@ -134,7 +290,25 @@ it("shares a page app by link on a networked Home, and the gateway opens it to t
       expect(answered.statusCode, answered.body).toBe(200);
       return answered.json<{ data: App }>().data;
     };
-    // The hosting computer enrolls, and the Home is the person's.
+
+    // Link an active Opensteer Account row so the Host can mint publish tokens.
+    const now = new Date();
+    await host.store.database
+      .insertInto("personalRemoteAccountLink")
+      .values({
+        singletonKey: "opensteer-account",
+        challengeId: `chl_${randomUUID()}`,
+        grantId: `grt_${randomUUID()}`,
+        issuer: accountIssuer,
+        hostCredential: `osc_${randomBytes(32).toString("base64url")}`,
+        linkGeneration: "1",
+        state: "active",
+        subject: `acct_${randomUUID()}`,
+        linkedAt: now,
+        updatedAt: now,
+      })
+      .execute();
+
     const main = await connectPrimary(
       port,
       RunnerDescriptorSchema.parse({
@@ -168,21 +342,21 @@ it("shares a page app by link on a networked Home, and the gateway opens it to t
       "Trip budget",
     );
     const appHost = `${appOriginKey(appId)}.${suffix}`;
-    const visit = (path: string, cookie?: string, method: "GET" | "HEAD" = "GET") =>
-      host.app.inject({
-        method,
-        url: path,
-        headers: { host: appHost, ...(cookie ? { cookie } : {}) },
-      });
-    expect(await read()).toMatchObject({ shared: false, access: { available: true, entries: [] } });
 
-    // The person: on, the link, a visitor with no Opensteer session opens it; off, and it is gone.
-    const granted = await person<Record<string, unknown>>({
+    expect(await read()).toMatchObject({
+      shared: false,
+      access: { available: false, hostedAvailable: true, entries: [] },
+    });
+
+    // Publish the static app to Opensteer cloud synchronously, then mint a share link.
+    await person({ type: "app.host.deploy", appId });
+    const grantCommand = {
       type: "app.access.grant",
       appId,
       kind: "link",
-    });
-    // The command's answer holds no link: the link is read with the app, by the person alone.
+      idempotencyKey: randomUUID(),
+    };
+    const granted = await person<Record<string, unknown>>(grantCommand);
     expect(granted).toEqual({
       type: "app.access.grant",
       appId,
@@ -194,53 +368,33 @@ it("shares a page app by link on a networked Home, and the gateway opens it to t
     });
     const viewed = await read();
     expect(viewed.shared).toBe(true);
+    expect(viewed.hosted?.kind).toBe("static");
+    expect(viewed.hosted?.status).toBe("live");
     expect(viewed.access?.entries).toEqual([
       expect.objectContaining({
         accessId: granted.accessId,
-        link: expect.stringMatching(/\?opensteer-share=/u),
+        link: expect.stringMatching(
+          /^https:\/\/appkey[a-z0-9]+\.opensteerapp\.test\/\?opensteer-share=/u,
+        ),
         grantedBy: { kind: "person" },
         lastUsedAt: null,
         expiresAt: null,
       }),
     ]);
-    const link = new URL(viewed.access!.entries[0]!.link);
-    expect(link.origin).toBe(`https://${appHost}`);
-    const unknown = await visit("/");
-    expect(unknown.statusCode).toBe(403);
-    const entered = await visit(link.pathname + link.search);
-    expect(entered.statusCode).toBe(303);
-    expect(entered.headers.location).toBe("/");
-    expect(entered.headers["referrer-policy"]).toBe("no-referrer");
-    const cookie = String(entered.headers["set-cookie"]).split(";")[0]!;
-    const opened = await visit("/", cookie);
-    expect(opened.statusCode).toBe(200);
-    expect(opened.body).toContain("Trip budget for everyone");
-    // The same link opens it again; its use is recorded where it is redeemed.
-    expect((await visit(link.pathname + link.search)).statusCode).toBe(303);
-    expect((await read()).access?.entries[0]?.lastUsedAt).toEqual(expect.any(String));
-    // The visitor's cookie is nothing on the Home's own name.
-    const homeRead = await host.app.inject({
-      method: "GET",
-      url: "/v1/auth/session",
-      headers: { ...throughProxy, origin: home, cookie },
-    });
-    expect(homeRead.body).not.toContain("owner@example.test");
 
-    // Making it private: one command; the cookie issued before it is refused exactly as no one.
-    expect(await person<{ revoked: number }>({ type: "app.access.revoke", appId })).toMatchObject({
-      revoked: 1,
+    // The Home's own gateway stays 100% private: visitors with or without share tokens get 403.
+    const link = new URL(viewed.access!.entries[0]!.link);
+    const visitorOnHome = await host.app.inject({
+      method: "GET",
+      url: link.pathname + link.search,
+      headers: { host: appHost },
     });
-    const sameAsUnknown = (response: Awaited<ReturnType<typeof visit>>) => {
-      const { date: _date, ...headers } = response.headers;
-      const { date: _unknownDate, ...unknownHeaders } = unknown.headers;
-      expect({ status: response.statusCode, headers, body: response.body }).toEqual({
-        status: unknown.statusCode,
-        headers: unknownHeaders,
-        body: unknown.body,
-      });
-    };
-    sameAsUnknown(await visit("/", cookie));
-    sameAsUnknown(await visit(link.pathname + link.search));
+    expect(visitorOnHome.statusCode).toBe(403);
+
+    // Revoking makes it private again.
+    const revokeCommand = { type: "app.access.revoke", appId, idempotencyKey: randomUUID() };
+    const revoked = await person<{ revoked: number }>(revokeCommand);
+    expect(revoked).toMatchObject({ revoked: 1 });
     expect(await read()).toMatchObject({ shared: false, access: { entries: [] } });
 
     // A connected agent with everything: a link would outlive its Disconnect, so the person is
@@ -283,7 +437,6 @@ it("shares a page app by link on a networked Home, and the gateway opens it to t
           .where("command", "is not", null)
           .executeTakeFirst()) ?? undefined,
     );
-    // What the person reads: the change in the Home's words, and what it gives to whom.
     expect(JSON.stringify(request.presentation)).toContain(
       "Share an app with anyone who has the link: “Trip budget”",
     );
@@ -298,8 +451,12 @@ it("shares a page app by link on a networked Home, and the gateway opens it to t
     expect(approved.access?.entries).toEqual([
       expect.objectContaining({ grantedBy: { kind: "person" } }),
     ]);
+    cloud.mockClear();
+    expect(await person(grantCommand)).toEqual(granted);
+    expect(await person(revokeCommand)).toEqual(revoked);
+    expect(cloud).not.toHaveBeenCalled();
+    expect((await read()).access?.entries).toEqual(approved.access?.entries);
     const approvedLink = new URL(approved.access!.entries[0]!.link);
-    expect((await visit(approvedLink.pathname + approvedLink.search)).statusCode).toBe(303);
     // No record holds a link: not the approved Request, its outcome or any message of a task.
     const value = approvedLink.searchParams.get("opensteer-share")!;
     for (const table of ["requests", "messages", "commands", "command_attempts"] as const) {
@@ -327,10 +484,10 @@ it("shares a page app by link on a networked Home, and the gateway opens it to t
 
 /**
  * Your own agents reach the same two commands through the same door, under the table's faces:
- * Full access acts now, Supervised asks. On a Home no one else can reach, sharing is refused in
- * one plain sentence, whoever asks; making an app private needs no address.
+ * Full access acts now, Supervised asks. Without a linked Opensteer account, sharing is refused
+ * in one plain sentence, whoever asks; making an app private works either way.
  */
-it("puts your own agents' sharing through the one door, and refuses it where no one else can reach the Home", async () => {
+it("puts your own agents' sharing through the one door, and refuses it without an Opensteer account", async () => {
   const database = await cloneTestDatabase("host");
   const close: (() => Promise<unknown>)[] = [];
   try {
@@ -388,10 +545,13 @@ it("puts your own agents' sharing through the one door, and refuses it where no 
         { type: "app.access.grant", idempotencyKey: randomUUID(), appId, kind: "link" } as never,
         { headers: host.ownerHeaders },
       ),
-    ).rejects.toThrow(JSON.stringify(noAddress).slice(1, -1));
+    ).rejects.toThrow(JSON.stringify(signInRequired).slice(1, -1));
     expect(
       await testRpcData(host.origin, "apps.get", { appId }, { headers: host.ownerHeaders }),
-    ).toMatchObject({ shared: false, access: { available: false, entries: [] } });
+    ).toMatchObject({
+      shared: false,
+      access: { available: false, hostedAvailable: false, entries: [] },
+    });
 
     // Full access: admitted now, so its handler answers, with the same sentence; revoking acts.
     const full = await runFor("full-access", "share-full");
@@ -401,15 +561,14 @@ it("puts your own agents' sharing through the one door, and refuses it where no 
     });
     expect((listed.structuredContent as { commands?: unknown } | undefined)?.commands).toEqual(
       expect.arrayContaining([
-        // This caller is one of your own agents in Full access: the listing says what the door
-        // answers it, now. A connection's listing says ask.
         expect.objectContaining({ type: "app.access.grant", answer: "now" }),
         expect.objectContaining({ type: "app.access.revoke", answer: "now" }),
+        expect.objectContaining({ type: "app.host.cancel", answer: "now" }),
       ]),
     );
     const refused = await full.callTool({ name: "opensteer_command", arguments: grant });
     expect(refused.isError).toBe(true);
-    expect(JSON.stringify(refused)).toContain(JSON.stringify(noAddress).slice(1, -1));
+    expect(JSON.stringify(refused)).toContain(JSON.stringify(signInRequired).slice(1, -1));
     expect(
       (
         await full.callTool({
@@ -519,7 +678,6 @@ function proxied(host: PersonalHostRuntime): typeof fetch {
   return async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     const method = init?.method ?? "GET";
-    // The client's optional standing stream is not this test's: it is declined, as some servers do.
     if (method === "GET") return new Response(null, { status: 405 });
     const headers: Record<string, string> = {};
     new Headers(init?.headers).forEach((value, name) => (headers[name] = value));

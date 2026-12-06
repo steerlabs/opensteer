@@ -1,4 +1,4 @@
-import { WindowIdSchema } from "@opensteer/core";
+import { TabIdSchema, WindowIdSchema } from "@opensteer/core";
 import {
   createId,
   OpensteerError,
@@ -198,6 +198,9 @@ function harness(
     readonly grantCheck?: () => Promise<void>;
     readonly stops?: ComputerUseStopLedger;
     readonly threadTitle?: (threadId: ThreadId, ownerUserId: UserId) => Promise<string | null>;
+    readonly resolveActor?: ComputerUseServiceOptions["resolveActor"];
+    readonly onPlaceActivity?: ComputerUseServiceOptions["onPlaceActivity"];
+    readonly findPlaceTab?: ComputerUseServiceOptions["findPlaceTab"];
   } = {},
 ): Harness {
   const outcomes: ComputerUseOutcome[] = [];
@@ -215,6 +218,9 @@ function harness(
     ...(options.expireSetupRequests ? { expireSetupRequests: options.expireSetupRequests } : {}),
     ...(options.onAuthorityRevoked ? { onAuthorityRevoked: options.onAuthorityRevoked } : {}),
     ...(options.onError ? { onError: options.onError } : {}),
+    ...(options.resolveActor ? { resolveActor: options.resolveActor } : {}),
+    ...(options.onPlaceActivity ? { onPlaceActivity: options.onPlaceActivity } : {}),
+    ...(options.findPlaceTab ? { findPlaceTab: options.findPlaceTab } : {}),
     listMachines: async () =>
       machines.map(({ name, platform, runnerId, definitionId }) => ({
         name,
@@ -788,6 +794,111 @@ describe("ComputerUseService", () => {
     test.now += 3_000;
     await act(test.service, callable, batch, context);
     expect(test.onSessionsChanged).toHaveBeenCalledTimes(3);
+  });
+
+  // Failure mode: the first bind's presence fires before the tab row exists and is dropped, and
+  // every later call reads the database to find the tab.
+  describe("presence by tab", () => {
+    const windowId = WindowIdSchema.parse("win_00000000-0000-4000-8000-000000000007");
+    const otherWindowId = WindowIdSchema.parse("win_00000000-0000-4000-8000-000000000008");
+    const tabId = TabIdSchema.parse("tab_window_notes");
+    const otherTabId = TabIdSchema.parse("tab_window_other");
+    const batch = { actions: [{ keys: "Escape", type: "key" as const }], snapshot: "obs-1" };
+    function presence(found: { tabId: typeof tabId; title: string } | null) {
+      const told: Parameters<NonNullable<ComputerUseServiceOptions["onPlaceActivity"]>>[0][] = [];
+      const reads: Parameters<NonNullable<ComputerUseServiceOptions["findPlaceTab"]>>[0][] = [];
+      const test = harness({
+        resolveActor: async () => ({ threadId: context.threadId }),
+        onPlaceActivity: (input) => told.push(input),
+        findPlaceTab: async (input) => {
+          reads.push(input);
+          return input.windowId === windowId ? found : null;
+        },
+      });
+      return { test, told, reads };
+    }
+
+    it("tells the first bind's presence once its tab exists, then by the tab without a read", async () => {
+      const { test, told, reads } = presence(null);
+      await observe(test.service, callable, context);
+      await vi.waitFor(() => expect(reads).toHaveLength(1));
+      expect(reads[0]).toEqual({ ownerId: ownerUserId, deviceId: runnerId, windowId });
+      expect(told).toEqual([]);
+      const actedAt = test.now;
+      test.now += 1_000;
+      test.service.placeTabBound({
+        runId: context.runId,
+        bindingGeneration: context.bindingGeneration,
+        deviceId: DeviceIdSchema.parse(runnerId),
+        windowId,
+        tabId,
+        title: "Groceries",
+      });
+      expect(told).toEqual([
+        {
+          ownerId: ownerUserId,
+          threadId: context.threadId,
+          runId: context.runId,
+          generation: context.bindingGeneration,
+          tabId,
+          title: "Groceries",
+          at: actedAt,
+          ended: false,
+        },
+      ]);
+      await act(test.service, callable, batch, context);
+      await observe(test.service, callable, context);
+      expect(told.map(({ tabId, ended }) => ({ tabId, ended }))).toEqual([
+        { tabId, ended: false },
+        { tabId, ended: false },
+        { tabId, ended: false },
+      ]);
+      expect(reads).toHaveLength(1);
+      test.service.closeForRun(context.runId);
+      expect(told.at(-1)).toMatchObject({ tabId, ended: true });
+    });
+
+    it("does not tell a bind's tab once the session's window moved on", async () => {
+      const { test, told } = presence(null);
+      await observe(test.service, callable, context);
+      test.service.placeTabBound({
+        runId: context.runId,
+        bindingGeneration: context.bindingGeneration,
+        deviceId: DeviceIdSchema.parse(runnerId),
+        windowId: otherWindowId,
+        tabId: otherTabId,
+        title: "Other",
+      });
+      expect(told).toEqual([]);
+    });
+
+    it("reads a pre-existing tab once as the target moves to it, and leaves the old one", async () => {
+      const { test, told, reads } = presence({ tabId, title: "Groceries" });
+      await observe(test.service, callable, context);
+      await vi.waitFor(() => expect(told).toHaveLength(1));
+      expect(told[0]).toMatchObject({ tabId, title: "Groceries", ended: false });
+      await act(test.service, callable, batch, context);
+      await act(test.service, callable, batch, context);
+      expect(reads).toHaveLength(1);
+      expect(told).toHaveLength(3);
+      // The agent moves to another window of the app, which has no tab: the first tab is left.
+      test.outcomes.push({
+        kind: "ok",
+        value: {
+          observation: observation({
+            window: { ...observation().window!, ref: "window-2", windowId: otherWindowId },
+          }),
+        },
+      });
+      await observe(test.service, callable, context);
+      expect(told.at(-1)).toMatchObject({ tabId, ended: true });
+      await vi.waitFor(() => expect(reads).toHaveLength(2));
+      expect(reads[1]).toMatchObject({ windowId: otherWindowId });
+      // Nothing is told for a window without a tab, and nothing is read again for it.
+      await act(test.service, callable, { ...batch, window: "window-2" }, context);
+      expect(told).toHaveLength(4);
+      expect(reads).toHaveLength(2);
+    });
   });
 
   it("lists only the Macs this person owns that report computer use ready", async () => {
@@ -2000,10 +2111,10 @@ describe("display sessions on an Android phone", () => {
           endDisplaySource: () => undefined,
         },
         computerApps: {
-          resolveDisplay: vi.fn(),
           displayStream,
           sendDisplay: vi.fn(async () => false),
         },
+        nativeCaptures: { resolve: vi.fn(), capture: () => null, subscribe: () => () => undefined },
         authenticator: { issueDisplayDataTicket: vi.fn(), verifyDisplayDataTicket: vi.fn() },
       });
       try {

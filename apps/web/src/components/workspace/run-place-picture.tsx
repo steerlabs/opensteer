@@ -64,10 +64,12 @@ export function useRunPlacePictures(): RunPlacePictures {
 }
 
 /**
- * Gives every form of a conversation's Run place one picture: the shared
- * owner's state, and for a Mac app or phone one decoder, so the head picture,
- * the row and the page hand the same pixels over without a new keyframe.
- * Only this decoder tells the owner when pixels are drawn or gone.
+ * Gives every form of a conversation's Run place one picture: the shared owner's state, whether
+ * its pixels count and are current. A page or Mac window form draws the place's media target
+ * itself (`PlacePicture`) and reports what it drew. A phone's screen shows on the display socket
+ * until phones move to the media plane: for a phone this scope holds one decoder, so the head
+ * picture, the row and the page hand the same pixels over without a new keyframe, and only this
+ * decoder tells the owner when a phone's pixels are drawn or gone.
  */
 export function RunPlacePictureScope({
   children,
@@ -78,7 +80,7 @@ export function RunPlacePictureScope({
   threadId,
 }: {
   readonly children: ReactNode;
-  /** How this browser decodes a Mac app or phone; null while unknown or where it cannot. */
+  /** How this browser decodes a phone's screen; null while unknown or where it cannot. */
   readonly decoding: HardwareAcceleration | null;
   /** Some form of the place is on screen. */
   readonly enabled: boolean;
@@ -144,8 +146,8 @@ export function RunPlacePictureScope({
 }
 
 /**
- * Whether this browser can decode a Mac app's or phone's picture, asked once
- * per page as soon as one might be shown: null while unknown or where it cannot.
+ * Whether this browser can decode a phone's display stream, asked once per page as soon as one
+ * might be shown: null while unknown or where it cannot.
  */
 export function useDisplayDecoding(wanted: boolean) {
   const [decoding, setDecoding] = useState(knownPhoneDisplayDecoding);
@@ -163,23 +165,20 @@ export function useDisplayDecoding(wanted: boolean) {
 }
 
 /**
- * A Mac app's or phone's picture, drawn by the conversation's one decoder.
- * A Mac window is asked for no more pixels than this canvas shows. The owner
- * counting a picture is not this canvas having one: until it draws, the
- * canvas stays hidden and says it has nothing, so its frame keeps a cover.
+ * A phone's screen, drawn by the conversation's one decoder. The owner counting a picture is not
+ * this canvas having one: until it draws, the canvas stays hidden and says it has nothing, so its
+ * frame keeps a cover.
  */
 export function RunPlaceCanvas({
   enabled,
-  mac,
   onPainted,
   usable,
 }: {
   readonly enabled: boolean;
-  readonly mac: boolean;
   readonly onPainted?: ((painted: boolean) => void) | undefined;
   readonly usable: boolean;
 }) {
-  const { display, kept, media } = useRunPlacePictures();
+  const { kept, media } = useRunPlacePictures();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [painted, setPainted] = useState(false);
   useLayoutEffect(() => {
@@ -192,19 +191,6 @@ export function RunPlaceCanvas({
     return media?.attach(canvas, () => setPainted(true));
   }, [enabled, kept, media]);
   useLayoutEffect(() => onPainted?.(painted), [onPainted, painted]);
-  useLayoutEffect(() => {
-    const canvas = canvasRef.current;
-    if (!mac || !enabled || !canvas || !display || typeof ResizeObserver === "undefined") return;
-    const update = () => {
-      const rect = canvas.getBoundingClientRect();
-      const side = Math.max(rect.width, rect.height) * window.devicePixelRatio;
-      if (side > 0) display.viewport(side);
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(canvas);
-    return () => observer.disconnect();
-  }, [display, enabled, mac]);
   return (
     <canvas
       className={usable && painted ? "place-canvas" : "place-canvas place-canvas--hidden"}

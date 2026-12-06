@@ -74,6 +74,7 @@ export const databaseLockOrder = [
   // Cloud session ownership precedes Account capacity, Deployment identity and origin.
   "advisory:cloud",
   "advisory:account-capacity",
+  "advisory:hosted-apps-account",
   "advisory:cloud-computer-backup-pool",
   "advisory:browser-pool-capacity",
   "advisory:cloud-computer-billing-reconcile",
@@ -348,6 +349,10 @@ export const databaseLockOrder = [
   "control-plane:agent_directory_entries",
   "control-plane:hosted_apps",
   "control-plane:hosted_app_access",
+  "published_app_account_revocations",
+  "published_apps",
+  "published_app_deploys",
+  "published_app_access",
 ] as const;
 
 export function databaseLockRank(resource: string): number {
@@ -373,6 +378,7 @@ export function advisoryLockResource(key: string, seed: number): string {
   if (key.startsWith("dep_")) return "advisory:deployment";
   const namespaced = {
     "opensteer:account-deployment-quota:": "account-capacity",
+    "hosted-apps:": "hosted-apps-account",
     "opensteer-connect:": "connect",
     "opensteer-cloud:": "cloud",
     "opensteer:notification-devices:": "notification-devices",

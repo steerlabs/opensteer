@@ -9,6 +9,7 @@
 import type { MediaLinkEstimator } from "./rate.js";
 
 export interface ViewerPacingLimits {
+  /** Bounds bookkeeping only: credit age and bytes bound latency. */
   readonly maxOutstandingFrames: number;
   readonly maxCreditBytes: number;
   readonly maxCreditAgeCeilingMs: number;
@@ -19,7 +20,8 @@ export interface ViewerPacingLimits {
 }
 
 export const defaultViewerPacingLimits: ViewerPacingLimits = {
-  maxOutstandingFrames: 6,
+  // A second at 60 fps: a round trip of frames fits on any link the age budget allows.
+  maxOutstandingFrames: 60,
   maxCreditBytes: 1_048_576,
   maxCreditAgeCeilingMs: 1_500,
   creditAgeSlackMs: 250,
@@ -37,6 +39,7 @@ export interface PacedFrame {
 interface OutstandingFrame {
   readonly epoch: number;
   readonly sequence: number;
+  readonly key: boolean;
   readonly bytes: number;
   readonly sentAtMs: number;
 }
@@ -63,6 +66,7 @@ export class ViewerStreamPacer {
   readonly #outstanding = new Map<bigint, OutstandingFrame>();
   #discarded: DiscardedFrame[] = [];
   #bytesInFlight = 0;
+  #keyBytesInFlight = 0;
   #waitingForKey = true;
   #stuckSinceMs: number | null = null;
   #keyframeRequestedAtMs = -Infinity;
@@ -117,11 +121,10 @@ export class ViewerStreamPacer {
     for (const [key, entry] of this.#outstanding) {
       if (entry.epoch < epoch) {
         this.#outstanding.delete(key);
-        this.#bytesInFlight -= entry.bytes;
+        this.#release(entry);
         removed = true;
       }
     }
-    this.#bytesInFlight = Math.max(0, this.#bytesInFlight);
     if (this.#discarded.length > 0) {
       this.#discarded = this.#discarded.filter((d) => d.epoch >= epoch);
     }
@@ -137,12 +140,7 @@ export class ViewerStreamPacer {
 
   withinCreditAge(nowMs: number): boolean {
     const oldest = this.#outstanding.values().next().value;
-    if (!oldest) return true;
-    const budget = Math.min(
-      this.#limits.maxCreditAgeCeilingMs,
-      this.#link.baseRttMs(nowMs) + this.#limits.creditAgeSlackMs,
-    );
-    return nowMs - oldest.sentAtMs <= budget;
+    return !oldest || nowMs - oldest.sentAtMs <= this.#creditAgeBudgetMs(nowMs);
   }
 
   /**
@@ -165,10 +163,12 @@ export class ViewerStreamPacer {
     this.#outstanding.set(frameKey(frame.epoch, frame.sequence), {
       epoch: frame.epoch,
       sequence: frame.sequence,
+      key: frame.key,
       bytes: frame.bytes,
       sentAtMs: nowMs,
     });
     this.#bytesInFlight += frame.bytes;
+    if (frame.key) this.#keyBytesInFlight += frame.bytes;
     this.#link.sent(this.#stream, frame.sequence, frame.bytes, nowMs, frame.epoch);
     return true;
   }
@@ -194,6 +194,7 @@ export class ViewerStreamPacer {
     this.#outstanding.clear();
     this.#link.forgetStream(this.#stream);
     this.#bytesInFlight = 0;
+    this.#keyBytesInFlight = 0;
     this.#waitingForKey = true;
     return { accepted: true, overflowed: false };
   }
@@ -214,11 +215,10 @@ export class ViewerStreamPacer {
     for (const [key, entry] of this.#outstanding) {
       if (compareEpochSeq(entry.epoch, entry.sequence, epoch, sequence) <= 0) {
         this.#outstanding.delete(key);
-        this.#bytesInFlight -= entry.bytes;
+        this.#release(entry);
         progressed = true;
       }
     }
-    this.#bytesInFlight = Math.max(0, this.#bytesInFlight);
     if (progressed) this.#stuckSinceMs = null;
     return progressed;
   }
@@ -235,12 +235,38 @@ export class ViewerStreamPacer {
     }
   }
 
+  /** How long the oldest frame may wait for its ACK: the path's round trip and a short queue. */
+  #creditAgeBudgetMs(nowMs: number): number {
+    return Math.min(
+      this.#limits.maxCreditAgeCeilingMs,
+      this.#link.baseRttMs(nowMs) + this.#limits.creditAgeSlackMs,
+    );
+  }
+
+  /**
+   * Frames go out while the oldest is within its age budget and their bytes fit what the
+   * link carries. Keyframe bytes the measured link delivers within that budget are not
+   * charged to the frames after them, and a keyframe, which replaces the chain, may overdraw
+   * the credit once: a keyframe larger than the credit then never forces the skip that would
+   * ask for another, while one the link cannot carry in time still counts in full.
+   */
   #hasCredit(bytes: number, nowMs: number, key: boolean): boolean {
+    const oldest = this.#outstanding.values().next().value;
+    if (!oldest) return true;
+    if (this.#outstanding.size >= this.#limits.maxOutstandingFrames) return false;
+    const budgetMs = this.#creditAgeBudgetMs(nowMs);
+    if (nowMs - oldest.sentAtMs > budgetMs) return false;
     const creditBytes = this.#link.creditBytes(nowMs, this.#limits.maxCreditBytes);
-    const frameWindowOk =
-      this.#outstanding.size < this.#limits.maxOutstandingFrames && this.withinCreditAge(nowMs);
-    const byteWindowOk =
-      this.#outstanding.size === 0 || key || this.#bytesInFlight + bytes <= creditBytes;
-    return frameWindowOk && byteWindowOk;
+    const bandwidth = this.#link.bandwidthBytesPerMs(nowMs);
+    const charged =
+      bandwidth !== null && this.#keyBytesInFlight <= bandwidth * budgetMs
+        ? this.#bytesInFlight - this.#keyBytesInFlight
+        : this.#bytesInFlight;
+    return charged + (key ? 0 : bytes) <= creditBytes;
+  }
+
+  #release(entry: OutstandingFrame): void {
+    this.#bytesInFlight = Math.max(0, this.#bytesInFlight - entry.bytes);
+    if (entry.key) this.#keyBytesInFlight = Math.max(0, this.#keyBytesInFlight - entry.bytes);
   }
 }

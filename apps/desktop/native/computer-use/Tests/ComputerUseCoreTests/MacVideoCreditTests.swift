@@ -127,6 +127,20 @@ final class MacVideoCreditTests: XCTestCase {
     XCTAssertEqual(credit.admit(now: 0.04, interval: 0), .submit(key: false), "Full cadence never waits")
   }
 
+  func testAnExplicitKeyStillOwedAfterCreditReturnsBypassesCadence() {
+    var credit = MacVideoCredit()
+    let interval = 1.0 / 15
+    XCTAssertEqual(credit.admit(now: 0, interval: interval), .submit(key: true))
+    credit.returned()
+    XCTAssertTrue(credit.reserve(sequence: 1, bytes: MacVideoCredit.maxOutstandingBytes, now: 0))
+    credit.needsKey = true
+    XCTAssertEqual(credit.admit(now: 0.001), .withheld("bytes"))
+    XCTAssertTrue(credit.needsKey)
+    XCTAssertNotNil(credit.acknowledge(1))
+    XCTAssertGreaterThan(credit.cadenceWait(now: 0.002, interval: interval), 0)
+    XCTAssertEqual(credit.admit(now: 0.002), .submit(key: true))
+  }
+
   /// The helper's media write queue follows the same rule as producer credit.
   func testMediaQueueTakesOneLargeFrameOnlyWhenEmpty() {
     let large = 1_048_576 + 4

@@ -54,6 +54,24 @@ afterEach(async () => {
 });
 
 describe("ComputerUseBridgeServer", () => {
+  it("forwards the exact expected task window through the bridge", async () => {
+    const h = await bridgeHarness();
+    const socket = await h.connect(h.token);
+    const expectedWindowId = "win_00000000-0000-4000-8000-000000000042";
+    const source = { kind: "task-session", sessionId: sessionA, appKey: "com.apple.notes" };
+    const result = {
+      target: { kind: "mac-window", bindingId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+      windowId: expectedWindowId,
+    };
+    h.reply("session.open", () => ({ sessionId: sessionA }));
+    h.reply("display.resolve", () => result);
+    await socket.call(1, "session.open", { sessionId: sessionA, threadTitle: null });
+    expect(await socket.call(2, "display.resolve", { source, expectedWindowId })).toMatchObject({
+      result,
+    });
+    expect(h.calls.at(-1)).toMatchObject(["display.resolve", { source, expectedWindowId }]);
+  });
+
   it.each([
     [undefined, 1],
     [1, undefined],

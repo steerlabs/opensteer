@@ -3,7 +3,7 @@ import { PLUGIN_REGISTRY_APPS_SQL } from "./plugin-registry-apps-migration.js";
 import { PLUGIN_REGISTRY_PACKAGES_SQL } from "./plugin-registry-packages-migration.js";
 import { PLUGIN_REGISTRY_ENGINE_SQL } from "./plugin-registry-engine-migration.js";
 
-export const pluginRegistryMigrationName = "0148_plugin_registry";
+export const pluginRegistryMigrationName = "0149_plugin_registry";
 
 const schema = `
 -- The legacy package tables keep their public names until the stage 5 cutover.

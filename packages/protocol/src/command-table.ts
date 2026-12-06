@@ -1593,7 +1593,6 @@ export const commandTable: CommandTable = {
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["app"],
     governs: (c) => resource("app", c.appId),
-    effect: "database",
   },
   "app.access.revoke": {
     family: "tabs-apps",
@@ -1602,20 +1601,27 @@ export const commandTable: CommandTable = {
     faces: one("narrow"),
     governsKinds: ["app"],
     governs: (c) => resource("app", c.appId),
-    effect: "database",
   },
   "app.host.deploy": {
     family: "tabs-apps",
     scope: "home",
     step: "A",
-    // Uploads the app's source snapshot to Opensteer's cloud and starts a hosted container that
-    // runs on after the command returns (X11). Optional `env` carries runtime secrets and is
+    // Uploads the app's snapshot (static HTML/bundle or server folder) to Opensteer's standalone
+    // hosted-apps publishing service (X11). Optional `env` carries runtime secrets and is
     // redacted from transcripts and stored Requests (`secretFields` + `agentMaySet`).
     faces: one("widen-self", { fullAccess: true, lineage: true }),
     governsKinds: ["app"],
     governs: (c) => resource("app", c.appId),
     secretFields: ["env"],
     agentMaySet: ["env"],
+  },
+  "app.host.cancel": {
+    family: "tabs-apps",
+    scope: "home",
+    step: "A",
+    faces: one("narrow"),
+    governsKinds: ["app"],
+    governs: (c) => resource("app", c.appId),
   },
   "app.host.remove": {
     family: "tabs-apps",

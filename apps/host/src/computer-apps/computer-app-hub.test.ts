@@ -2,6 +2,7 @@ import { createId, type RunnerId } from "@opensteer/core";
 import type { RunnerAuxiliaryStream } from "@opensteer/orchestration";
 import {
   agentSessionGuardsCapability,
+  DisplayStreamIdSchema,
   macOwnerViewVersion,
   mintComputerUseSessionId,
   runnerIntegrationsProtocolVersion,
@@ -486,6 +487,44 @@ describe("ComputerAppHub", () => {
       await attachMac(undefined);
       expect(hub.ownerViewReported(runnerId)).toBe(true);
       expect(hub.ownerViewSupported(runnerId)).toBe(false);
+    });
+
+    it("leaves a stream whose socket is already closing to its own close and reason", async () => {
+      const detached: string[] = [];
+      const owned = new ComputerAppHub({
+        knownDefinitionIds: () => known,
+        onChanged: () => undefined,
+        onRunnerDetached: (_id, reason) => detached.push(reason),
+      });
+      const closing = controlPeer({ notSubmitted: null });
+      const stream = integrationsStream({ runnerId });
+      owned.attach(closing, stream);
+      const stop = {
+        ...stream.fence,
+        module: "integrations" as const,
+        type: "host.integrations.media.stop" as const,
+        streamId: DisplayStreamIdSchema.parse(`dsp_${globalThis.crypto.randomUUID()}`),
+      };
+      expect(await owned.sendIntegrationsMediaControl(stop)).toBe(false);
+      // Its close names a Runner restarting, which every owner view is told.
+      expect(detached).toEqual([]);
+      expect(closing.closes).toEqual([]);
+      owned.detach(closing, "device-restarting");
+      expect(detached).toEqual(["device-restarting"]);
+
+      // A socket the Home must close itself (a slow consumer) is retired at once.
+      const slow = controlPeer({ notSubmitted: { code: 4009, reason: "slow module consumer" } });
+      const next = integrationsStream({ runnerId });
+      owned.attach(slow, next);
+      expect(
+        await owned.sendIntegrationsMediaControl({
+          ...stop,
+          ...next.fence,
+          module: "integrations",
+        }),
+      ).toBe(false);
+      expect(detached).toEqual(["device-restarting", "transport-disconnected"]);
+      expect(slow.closes).toEqual([{ code: 4009, reason: "slow module consumer" }]);
     });
 
     it.each([undefined, 1, macOwnerViewVersion + 1])(

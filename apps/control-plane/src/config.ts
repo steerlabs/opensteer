@@ -240,21 +240,11 @@ const AccountEnvironmentSchema = z
     OPENSTEER_FCM_SERVICE_ACCOUNT_JSON: FcmServiceAccountSchema.optional(),
     OPENSTEER_TELEMETRY_POSTHOG_API_KEY: z.string().trim().min(1).max(256).optional(),
     OPENSTEER_TELEMETRY_POSTHOG_HOST: BareOriginSchema.optional(),
+    OPENSTEER_HOSTED_APPS_PUBLISH_URL: BareOriginSchema.optional(),
     OPENSTEER_HOSTED_APPS_DOMAIN: DeploymentDomainSchema.optional(),
     OPENSTEER_HOSTED_APPS_DOMAIN_TRIAL: z.enum(["0", "1"]).optional(),
-    OPENSTEER_HOSTED_APPS_FLY_API_TOKEN: z.string().trim().min(1).max(2_048).optional(),
-    OPENSTEER_HOSTED_APPS_FLY_ORG: z.string().trim().min(1).max(120).optional(),
-    OPENSTEER_HOSTED_APPS_FLY_REGION: z
-      .string()
-      .trim()
-      .regex(/^[a-z]{3}$/u)
-      .optional(),
-    OPENSTEER_HOSTED_APPS_REGISTRY_PREFIX: z.string().trim().min(1).max(256).optional(),
-    OPENSTEER_HOSTED_APPS_PROXY_IMAGE: z.string().trim().min(1).max(512).optional(),
-    OPENSTEER_HOSTED_APPS_BUILDKIT_HOST: z.string().trim().min(1).max(512).optional(),
-    OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_CA: z.string().trim().min(1).max(32_768).optional(),
-    OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_CERT: z.string().trim().min(1).max(32_768).optional(),
-    OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_KEY: z.string().trim().min(1).max(32_768).optional(),
+    OPENSTEER_HOSTED_APPS_TOKEN_SIGNING_KEY: z.string().trim().min(1).max(16_384).optional(),
+    OPENSTEER_HOSTED_APPS_INTERNAL_TOKEN: z.string().trim().min(16).max(2_048).optional(),
     OPENSTEER_HOSTED_APPS_MAX_PER_ACCOUNT: z.coerce.number().int().min(1).max(500).optional(),
     OPENSTEER_CONTROL_PLANE_HOST: z.string().min(1).default("127.0.0.1"),
     OPENSTEER_CONTROL_PLANE_PORT: z.coerce.number().int().min(1).max(65_535).default(4142),
@@ -319,21 +309,13 @@ export interface ControlPlaneConfig {
     };
   };
   readonly cloudComputers?: CloudComputerConfig;
-  /** Cloud-hosted server apps (Railpack + Fly.io Machines + Edge Gateway). */
+  /** Thin bridge to the standalone `apps/hosted-apps` service (Ed25519 JWT minting + account deletion hook). */
   readonly hostedApps?: {
+    readonly publishApiUrl: string;
     readonly domain: string;
     readonly domainTrial: boolean;
-    readonly flyApiToken: string;
-    readonly flyOrgSlug: string;
-    readonly flyRegion: string;
-    readonly registryPrefix: string;
-    readonly proxyImage: string;
-    readonly buildkitHost?: string;
-    readonly buildkitTls?: {
-      readonly caPem: string;
-      readonly certPem: string;
-      readonly keyPem: string;
-    };
+    readonly tokenSigningKeyPem: string;
+    readonly internalToken: string;
     readonly maxAppsPerAccount: number;
   };
   /** Optional PostHog sink for validated, IP-stripped desktop telemetry batches. */
@@ -606,33 +588,15 @@ function hostedAppsConfig(
   parsed: z.infer<typeof AccountEnvironmentSchema>,
   cloudComputers: CloudComputerConfig | undefined,
 ): ControlPlaneConfig["hostedApps"] {
+  const publishUrl = parsed.OPENSTEER_HOSTED_APPS_PUBLISH_URL;
   const domain = parsed.OPENSTEER_HOSTED_APPS_DOMAIN;
-  const flyApiToken = parsed.OPENSTEER_HOSTED_APPS_FLY_API_TOKEN;
-  const flyOrgSlug = parsed.OPENSTEER_HOSTED_APPS_FLY_ORG;
-  const proxyImage = parsed.OPENSTEER_HOSTED_APPS_PROXY_IMAGE;
-  const buildkitTlsCa = parsed.OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_CA;
-  const buildkitTlsCert = parsed.OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_CERT;
-  const buildkitTlsKey = parsed.OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_KEY;
-  const anyBuildkitTls = Boolean(buildkitTlsCa || buildkitTlsCert || buildkitTlsKey);
-  const anySet = Boolean(
-    domain ||
-    flyApiToken ||
-    flyOrgSlug ||
-    proxyImage ||
-    parsed.OPENSTEER_HOSTED_APPS_FLY_REGION ||
-    parsed.OPENSTEER_HOSTED_APPS_REGISTRY_PREFIX ||
-    parsed.OPENSTEER_HOSTED_APPS_BUILDKIT_HOST ||
-    anyBuildkitTls,
-  );
+  const tokenSigningKeyPem = parsed.OPENSTEER_HOSTED_APPS_TOKEN_SIGNING_KEY;
+  const internalToken = parsed.OPENSTEER_HOSTED_APPS_INTERNAL_TOKEN;
+  const anySet = Boolean(publishUrl || domain || tokenSigningKeyPem || internalToken);
   if (!anySet) return undefined;
-  if (!domain || !flyApiToken || !flyOrgSlug || !proxyImage) {
+  if (!publishUrl || !domain || !tokenSigningKeyPem || !internalToken) {
     throw new Error(
-      "Hosted server apps require OPENSTEER_HOSTED_APPS_DOMAIN, OPENSTEER_HOSTED_APPS_FLY_API_TOKEN, OPENSTEER_HOSTED_APPS_FLY_ORG, and OPENSTEER_HOSTED_APPS_PROXY_IMAGE together",
-    );
-  }
-  if (anyBuildkitTls && (!buildkitTlsCa || !buildkitTlsCert || !buildkitTlsKey)) {
-    throw new Error(
-      "Hosted server apps BuildKit mTLS requires OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_CA, OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_CERT, and OPENSTEER_HOSTED_APPS_BUILDKIT_TLS_KEY together",
+      "Hosted app publishing requires OPENSTEER_HOSTED_APPS_PUBLISH_URL, OPENSTEER_HOSTED_APPS_DOMAIN, OPENSTEER_HOSTED_APPS_TOKEN_SIGNING_KEY, and OPENSTEER_HOSTED_APPS_INTERNAL_TOKEN together",
     );
   }
   const checked = validateCloudComputerAppsDomain({
@@ -649,25 +613,11 @@ function hostedAppsConfig(
     trialEnvName: "OPENSTEER_HOSTED_APPS_DOMAIN_TRIAL",
   });
   return {
+    publishApiUrl: publishUrl.origin,
     domain,
     domainTrial: checked.isTrial,
-    flyApiToken,
-    flyOrgSlug,
-    flyRegion: parsed.OPENSTEER_HOSTED_APPS_FLY_REGION ?? "iad",
-    registryPrefix: parsed.OPENSTEER_HOSTED_APPS_REGISTRY_PREFIX ?? "registry.fly.io",
-    proxyImage,
-    ...(parsed.OPENSTEER_HOSTED_APPS_BUILDKIT_HOST
-      ? { buildkitHost: parsed.OPENSTEER_HOSTED_APPS_BUILDKIT_HOST }
-      : {}),
-    ...(buildkitTlsCa && buildkitTlsCert && buildkitTlsKey
-      ? {
-          buildkitTls: {
-            caPem: buildkitTlsCa,
-            certPem: buildkitTlsCert,
-            keyPem: buildkitTlsKey,
-          },
-        }
-      : {}),
+    tokenSigningKeyPem,
+    internalToken,
     maxAppsPerAccount: parsed.OPENSTEER_HOSTED_APPS_MAX_PER_ACCOUNT ?? 20,
   };
 }

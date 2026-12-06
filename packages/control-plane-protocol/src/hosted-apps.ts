@@ -3,17 +3,23 @@ import {
   AppHostedEnvKeySchema,
   AppHostedEnvPatchSchema,
   AppHostedFailureSchema,
+  AppHostedKindSchema,
   AppHostedLiveSchema,
   AppHostedOperationSchema,
+  AppHostedStatusSchema,
   AppIdSchema,
   AppNameSchema,
+  DeploymentIdSchema,
   hostedAppMaxEnvVars,
 } from "@opensteer/core";
 import { z } from "zod";
-import { prefixedIdSchema } from "./account-id.js";
+import { ControlPlaneAccountIdSchema, prefixedIdSchema } from "./account-id.js";
 
 export const HostedAppIdSchema = prefixedIdSchema("had").brand<"HostedAppId">();
 export type HostedAppId = z.infer<typeof HostedAppIdSchema>;
+
+export const HostedAppDeployIdSchema = prefixedIdSchema("hdp").brand<"HostedAppDeployId">();
+export type HostedAppDeployId = z.infer<typeof HostedAppDeployIdSchema>;
 
 export const HostedAppKeySchema = z
   .string()
@@ -25,17 +31,65 @@ export const hostedAppMaxArchiveBytes = 50 * 1_024 * 1_024;
 export const hostedAppMaxDeployMetaBytes = 128 * 1_024;
 export const hostedAppDefaultMaxAppsPerAccount = 20;
 export const hostedAppShareQueryParam = "opensteer-share";
-export const hostedAppDeployContentType = "application/vnd.opensteer.hosted-app-deploy+bin";
+export const hostedAppUploadLifetimeSeconds = 5 * 60;
+export const hostedAppPublishTokenAudience = "opensteer-hosted-apps";
+export const hostedAppPublishTokenLifetimeSeconds = 15 * 60;
 
 const IsoDateTimeSchema = z.iso.datetime({ offset: true });
 
-export const hostedAppCapabilitiesPath = "/v1/host/hosted-apps/capabilities";
-/** Accepts a source archive and starts a deploy; it answers before the build does. */
-export const hostedAppDeployPath = "/v1/host/hosted-apps/deploy";
-export const hostedAppsListPath = "/v1/host/hosted-apps";
+/** Control Plane endpoint that mints a short-lived Ed25519 JWT for the standalone publishing service. */
+export const hostPublishTokenPath = "/v1/host/publish-token";
+
+export const HostPublishTokenClaimsSchema = z.strictObject({
+  tokenUse: z.literal(hostedAppPublishTokenAudience),
+  iss: z.url().max(512),
+  aud: z.literal(hostedAppPublishTokenAudience),
+  sub: ControlPlaneAccountIdSchema,
+  deploymentId: DeploymentIdSchema,
+  maxApps: z.number().int().positive().max(1_000),
+  iat: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  exp: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+});
+export type HostPublishTokenClaims = z.infer<typeof HostPublishTokenClaimsSchema>;
+
+export const HostPublishTokenResponseSchema = z.discriminatedUnion("enabled", [
+  z.object({
+    enabled: z.literal(true),
+    publishApiUrl: z.url().max(512),
+    hostedAppsDomain: z.string().min(1).max(253),
+    token: z
+      .string()
+      .min(32)
+      .max(8_192)
+      .regex(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u),
+    expiresAt: IsoDateTimeSchema,
+    maxAppsPerAccount: z.number().int().positive(),
+    maxArchiveBytes: z.number().int().positive(),
+  }),
+  z.object({
+    enabled: z.literal(false),
+  }),
+]);
+export type HostPublishTokenResponse = z.infer<typeof HostPublishTokenResponseSchema>;
+
+/** Standalone Hosted Apps service routes (`publish.opensteerapp.com`). */
+export const hostedAppCapabilitiesPath = "/v1/capabilities";
+export const hostedAppsListPath = "/v1/apps";
 
 export function hostedAppByAppIdPath(appId: string): string {
-  return `/v1/host/hosted-apps/${encodeURIComponent(appId)}`;
+  return `/v1/apps/${encodeURIComponent(appId)}`;
+}
+
+export function hostedAppDeployPath(appId: string): string {
+  return `${hostedAppByAppIdPath(appId)}/deploy`;
+}
+
+export function hostedAppUploadPath(appId: string): string {
+  return `${hostedAppByAppIdPath(appId)}/upload`;
+}
+
+export function hostedAppCancelPath(appId: string): string {
+  return `${hostedAppByAppIdPath(appId)}/cancel`;
 }
 
 export function hostedAppLogsPath(appId: string): string {
@@ -43,11 +97,15 @@ export function hostedAppLogsPath(appId: string): string {
 }
 
 export function hostedAppAccessGrantPath(appId: string): string {
-  return `${hostedAppByAppIdPath(appId)}/access/grant`;
+  return `${hostedAppByAppIdPath(appId)}/access`;
 }
 
 export function hostedAppAccessRevokePath(appId: string): string {
   return `${hostedAppByAppIdPath(appId)}/access/revoke`;
+}
+
+export function hostedAppInternalAccountDeletePath(accountId: string): string {
+  return `/internal/accounts/${encodeURIComponent(accountId)}`;
 }
 
 export function hostedAppShareLink(origin: string, accessId: string, mac: string): string {
@@ -70,15 +128,20 @@ export const HostedAppSummarySchema = z.object({
   appId: AppIdSchema,
   name: AppNameSchema,
   appKey: HostedAppKeySchema,
+  kind: AppHostedKindSchema,
+  status: AppHostedStatusSchema,
   url: z.url().max(1_024),
-  /** What links serve. Changes only once a new version answered a request. */
+  /** What links serve. Changes only once a new version answered a request (or static files landed in R2). */
   live: AppHostedLiveSchema.nullable(),
-  /** A deploy still running; the cloud owns it, so the Host only follows it. */
+  /** A deploy still running; the publishing service owns it, so the Host only follows it. */
   operation: AppHostedOperationSchema.nullable(),
   /** The last deploy that did not go live, until the next one starts. */
   failure: AppHostedFailureSchema.nullable(),
   persistentData: z.boolean(),
   envKeys: z.array(AppHostedEnvKeySchema).max(hostedAppMaxEnvVars),
+  unsharedAt: IsoDateTimeSchema.nullable(),
+  cleanupAt: IsoDateTimeSchema.nullable(),
+  archivedAt: IsoDateTimeSchema.nullable(),
   updatedAt: IsoDateTimeSchema,
   access: z.array(HostedAppAccessSummarySchema).max(50),
 });
@@ -89,31 +152,65 @@ export const HostedAppCapabilitiesResponseSchema = z.object({
   hostedAppsDomain: z.string().max(253).nullable(),
   maxAppsPerAccount: z.number().int().positive(),
   maxArchiveBytes: z.number().int().positive(),
+  unsharedGraceDays: z.number().int().positive().optional(),
+  idleArchiveDays: z.number().int().positive().optional(),
 });
 export type HostedAppCapabilitiesResponse = z.infer<typeof HostedAppCapabilitiesResponseSchema>;
 
-export const DeployHostedAppMetadataSchema = z.strictObject({
-  appId: AppIdSchema,
-  /** The registered cloud record this deploy expects to update; prevents resurrecting a deleted row. */
-  expectedHostedAppId: HostedAppIdSchema.optional(),
-  name: AppNameSchema,
-  sourceVersion: z.number().int().positive(),
-  sourceSha256: z.string().regex(/^[0-9a-f]{64}$/u),
-  startCommand: z.string().trim().min(1).max(16_384),
-  persistentData: z.boolean().optional(),
-  /** Changes to the saved environment: a value sets a key, null removes it, others stay. */
-  env: AppHostedEnvPatchSchema.optional(),
-});
+export const DeployHostedAppMetadataSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("static"),
+    appId: AppIdSchema,
+    expectedHostedAppId: HostedAppIdSchema.optional(),
+    name: AppNameSchema,
+    sourceVersion: z.number().int().positive(),
+    sourceSha256: z.string().regex(/^[0-9a-f]{64}$/u),
+  }),
+  z.strictObject({
+    kind: z.literal("server"),
+    appId: AppIdSchema,
+    expectedHostedAppId: HostedAppIdSchema.optional(),
+    name: AppNameSchema,
+    sourceVersion: z.number().int().positive(),
+    sourceSha256: z.string().regex(/^[0-9a-f]{64}$/u),
+    startCommand: z.string().trim().min(1).max(16_384),
+    persistentData: z.boolean().optional(),
+    env: AppHostedEnvPatchSchema.optional(),
+  }),
+]);
 export type DeployHostedAppMetadata = z.infer<typeof DeployHostedAppMetadataSchema>;
 
-/**
- * Gives an app its cloud record (its address and share-link secret) without deploying it, so a
- * link can be made at once while the first deploy is still on its way. `PUT` on the app's path.
- */
+export const HostedAppUploadRequestSchema = z.strictObject({
+  hostedAppId: HostedAppIdSchema,
+  sizeBytes: z.number().int().positive().max(hostedAppMaxArchiveBytes),
+});
+export const HostedAppUploadResponseSchema = z.strictObject({
+  uploadId: z.uuid(),
+  url: z.url(),
+});
+export const HostedAppDeployRequestSchema = z.strictObject({
+  metadata: DeployHostedAppMetadataSchema,
+  uploadId: z.uuid(),
+});
+
 export const RegisterHostedAppRequestSchema = z.strictObject({
   name: AppNameSchema,
+  kind: AppHostedKindSchema,
 });
 export type RegisterHostedAppRequest = z.infer<typeof RegisterHostedAppRequestSchema>;
+
+export const CancelHostedAppRequestSchema = z.strictObject({
+  /** When true and nothing has ever gone live, remove the cloud record immediately upon cancel. */
+  removeIfNeverLive: z.boolean().optional(),
+});
+export type CancelHostedAppRequest = z.infer<typeof CancelHostedAppRequestSchema>;
+
+export const CancelHostedAppResponseSchema = z.object({
+  cancelled: z.boolean(),
+  removed: z.boolean(),
+  hostedApp: HostedAppSummarySchema.nullable(),
+});
+export type CancelHostedAppResponse = z.infer<typeof CancelHostedAppResponseSchema>;
 
 export const DeployHostedAppResponseSchema = z.object({
   hostedApp: HostedAppSummarySchema,
@@ -162,60 +259,9 @@ export type RevokeHostedAppAccessRequest = z.infer<typeof RevokeHostedAppAccessR
 
 export const RevokeHostedAppAccessResponseSchema = z.object({
   revoked: z.number().int().min(0),
+  hostedApp: HostedAppSummarySchema.nullable().optional(),
 });
 export type RevokeHostedAppAccessResponse = z.infer<typeof RevokeHostedAppAccessResponseSchema>;
-
-/**
- * Encodes a hosted-app deploy request as a length-prefixed binary envelope:
- * [4-byte big-endian uint32 metadata JSON byte length][UTF-8 metadata JSON][raw .tar.gz bytes].
- * Avoids 33% base64 bloat on source archives while keeping env secrets out of HTTP headers.
- */
-export function encodeHostedAppDeployBody(
-  metadataInput: DeployHostedAppMetadata,
-  archive: Uint8Array,
-): Uint8Array {
-  const metadata = DeployHostedAppMetadataSchema.parse(metadataInput);
-  const metaBytes = new TextEncoder().encode(JSON.stringify(metadata));
-  if (metaBytes.byteLength > hostedAppMaxDeployMetaBytes) {
-    throw new RangeError("Hosted app deploy metadata exceeds limit");
-  }
-  if (archive.byteLength === 0 || archive.byteLength > hostedAppMaxArchiveBytes) {
-    throw new RangeError("Hosted app archive size is out of bounds");
-  }
-  const output = new Uint8Array(4 + metaBytes.byteLength + archive.byteLength);
-  const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
-  view.setUint32(0, metaBytes.byteLength, false);
-  output.set(metaBytes, 4);
-  output.set(archive, 4 + metaBytes.byteLength);
-  return output;
-}
-
-export function decodeHostedAppDeployBody(payload: Uint8Array): {
-  readonly metadata: DeployHostedAppMetadata;
-  readonly archive: Uint8Array;
-} {
-  if (payload.byteLength < 5) {
-    throw new Error("Hosted app deploy payload is truncated");
-  }
-  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-  const metaLength = view.getUint32(0, false);
-  if (metaLength === 0 || metaLength > hostedAppMaxDeployMetaBytes) {
-    throw new Error("Hosted app deploy metadata length is invalid");
-  }
-  const archiveOffset = 4 + metaLength;
-  if (archiveOffset >= payload.byteLength) {
-    throw new Error("Hosted app deploy payload is missing archive bytes");
-  }
-  const archive = payload.subarray(archiveOffset);
-  if (archive.byteLength > hostedAppMaxArchiveBytes) {
-    throw new Error("Hosted app archive exceeds size limit");
-  }
-  const metadataJson = new TextDecoder("utf-8", { fatal: true }).decode(
-    payload.subarray(4, archiveOffset),
-  );
-  const metadata = DeployHostedAppMetadataSchema.parse(JSON.parse(metadataJson));
-  return { metadata, archive };
-}
 
 const portableBinaries = new Set([
   "python",

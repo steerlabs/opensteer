@@ -4,15 +4,17 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
 import Fastify, { type FastifyInstance } from "fastify";
 import { chromium, type Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createId } from "../packages/core/src/index.js";
-import { appOriginKey } from "@opensteer/shared/appFrame";
-import { AppGateway } from "../apps/host/src/apps/app-gateway.js";
-import { appOriginHeaders } from "../apps/host/src/apps/app-proxy.js";
-import { appShareLinks } from "../apps/host/src/apps/app-share.js";
+import {
+  HostedAppIdSchema,
+  HostedAppKeySchema,
+  hostedAppShareLink,
+} from "../packages/control-plane-protocol/src/index.js";
+import { MemoryHostedAppsEventBus } from "../apps/hosted-apps/src/database/connection.js";
+import { HostedAppsEdgeGateway } from "../apps/hosted-apps/src/edge/gateway.js";
+import { MemoryObjectStorage } from "../apps/hosted-apps/src/storage/object-storage.js";
 
 /**
  * A share link at the real gateway, in a real Chromium: a fresh browser with no Opensteer session
@@ -20,17 +22,19 @@ import { appShareLinks } from "../apps/host/src/apps/app-share.js";
  */
 describe("a share link opens a page app to a browser with no Opensteer session", () => {
   const suffix = "apps.test";
-  const appId = "app_11111111-1111-4111-8111-111111111111";
-  const appHost = `${appOriginKey(appId)}.${suffix}`;
-  const owner = createId("user");
-  const signingKey = Buffer.alloc(32, 9);
-  const links = appShareLinks(signingKey, suffix);
+  const hostedAppId = HostedAppIdSchema.parse("had_11111111-1111-4111-8111-111111111111");
+  const appKey = HostedAppKeySchema.parse("tripbudgetabc123");
+  const appHost = `${appKey}.${suffix}`;
+  const staticPrefix = "static/trip-budget/";
+  const eventBus = new MemoryHostedAppsEventBus();
+  const storage = new MemoryObjectStorage();
+  const fastToken = "f".repeat(43);
+  const cookieMac = "e".repeat(43);
   let directory: string;
   let server: FastifyInstance;
+  let gateway: HostedAppsEdgeGateway;
   let browser: Browser;
-  /** The one decision, as the Home's table would answer it for this one app. */
-  const entries = new Map<string, { revoked: boolean }>();
-  const revocations = new Set<(id: string, accessIds?: readonly string[]) => void>();
+  const entries = new Set<string>();
 
   beforeAll(async () => {
     directory = await mkdtemp(join(tmpdir(), "opensteer-share-link-"));
@@ -61,48 +65,38 @@ describe("a share link opens a page app to a browser with no Opensteer session",
         cert: await readFile(join(directory, "cert.pem")),
       },
     });
-    new AppGateway({
-      apps: {
-        get: async () => {
-          throw new Error("No owner here");
+    await storage.put(`${staticPrefix}index.html`, Buffer.from("<h1>Trip budget</h1>"), {
+      contentType: "text/html; charset=utf-8",
+    });
+    gateway = new HostedAppsEdgeGateway({
+      store: {
+        async resolveEdgeAdmission(key, accessId, mac, purpose) {
+          if (
+            key !== appKey ||
+            !entries.has(accessId) ||
+            mac !== (purpose === "link" ? fastToken : cookieMac)
+          )
+            return null;
+          return {
+            kind: "admitted-static",
+            hostedAppId,
+            appKey,
+            accessId,
+            staticPrefix,
+            cookieValue: `${accessId}.${cookieMac}`,
+            expiresAt: null,
+          };
         },
-        connect: async () => {
-          throw new Error("Page apps have no sockets");
-        },
-        onRevoked: (listener) => {
-          revocations.add(listener);
-          return () => revocations.delete(listener);
-        },
-        response: async () => {
-          throw new Error("No owner here");
-        },
+        async recordVisitsBatch() {},
       },
-      visitors: {
-        admitVisitor: async (id, accessId) => {
-          const entry = entries.get(accessId);
-          if (id !== appId || !entry || entry.revoked) return null;
-          return { ownerId: owner, version: { version: 3, sha256: "a".repeat(64), sizeBytes: 10 } };
-        },
-        // The page version the decision admitted, as its owner's.
-        visitorResponse: async (input) => ({
-          status: 200,
-          headers: {
-            ...appOriginHeaders(input.originMode),
-            "content-type": "text/html; charset=utf-8",
-            "cache-control": "private, no-store",
-          },
-          body: Readable.from([
-            `<!doctype html><title>Trip budget</title><h1>Trip budget, version ${input.admission.version.version}, shared by ${input.admission.ownerId === owner ? "its owner" : "someone"}</h1>`,
-          ]),
-        }),
-      },
-      identity: { isSessionCurrent: async () => false },
-      signingKey,
-      canonicalOrigin: "https://home.test",
-      deploymentId: createId("deployment"),
-      realOrigins: true,
-      appHostSuffix: suffix,
-    }).installHttp(server);
+      storage,
+      eventBus,
+      hostedAppsDomain: suffix,
+    });
+    server.addHook("onRequest", async (request, reply) => {
+      reply.hijack();
+      await gateway.handleHttp(request.raw, reply.raw);
+    });
     await server.listen({ port: 0, host: "127.0.0.1" });
     const port = (server.server.address() as AddressInfo).port;
     browser = await chromium.launch({
@@ -118,34 +112,35 @@ describe("a share link opens a page app to a browser with no Opensteer session",
 
   afterAll(async () => {
     await browser?.close();
+    gateway?.close();
     await server?.close();
     await rm(directory, { recursive: true, force: true });
   });
 
   it("opens the app's page from the link, drops the link from the address, and stops at revoke", async () => {
     const accessId = randomUUID();
-    entries.set(accessId, { revoked: false });
-    const link = links.link(appId, accessId);
+    entries.add(accessId);
+    const link = hostedAppShareLink(`https://${appHost}`, accessId, fastToken);
     // A fresh browser: no Opensteer session, no cookie of the app's.
     const context = await browser.newContext({ ignoreHTTPSErrors: true });
     const page = await context.newPage();
     const opened = await page.goto(link);
     expect(opened?.status()).toBe(200);
     expect(page.url()).toBe(`https://${appHost}/`);
-    expect(await page.textContent("h1")).toBe("Trip budget, version 3, shared by its owner");
+    expect(await page.textContent("h1")).toBe("Trip budget");
     // The cookie is for the app's address alone, and its name is the gateway's.
     expect((await context.cookies(`https://${appHost}`)).map(({ name }) => name)).toEqual([
-      "__Host-opensteer-app",
+      "__Host-opensteer-app-share",
     ]);
     // A reload, with the cookie alone, opens it again.
     expect((await page.reload())?.status()).toBe(200);
 
     // Revoked: the next request is refused, as for anyone the Home never saw, and so is the link.
-    entries.get(accessId)!.revoked = true;
-    for (const listener of revocations) listener(appId, [accessId]);
+    entries.delete(accessId);
+    await eventBus.publish({ type: "access.revoked", hostedAppId, appKey, accessId });
     const refused = await page.reload();
     expect(refused?.status()).toBe(403);
-    expect(await page.textContent("body")).toContain("Open this app from Opensteer.");
+    expect(await page.textContent("body")).toContain("This link isn't active.");
     expect((await page.goto(link))?.status()).toBe(403);
     // A fresh browser with the link fares no better.
     const stranger = await browser.newContext({ ignoreHTTPSErrors: true });

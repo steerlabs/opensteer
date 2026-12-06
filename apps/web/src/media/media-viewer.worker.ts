@@ -21,6 +21,7 @@ import {
   type MediaConfigBody,
   type MediaFrameHeader,
   type MediaPosterHeader,
+  type MediaSubscribeTarget,
 } from "@opensteer/media";
 import {
   MediaLinkClient,
@@ -39,8 +40,7 @@ export type ViewerWorkerCommand =
   | {
       readonly type: "attach";
       readonly key: string;
-      readonly sessionId: string;
-      readonly surfaceId: string;
+      readonly target: MediaSubscribeTarget;
       readonly mode: "control" | "watch";
       readonly canvas: OffscreenCanvas;
       readonly viewLongSide: number;
@@ -62,13 +62,17 @@ export interface ViewerSurfaceSnapshot {
   /**
    * Set when `phase` is `failed`: `no-picture`, `asleep`, `update-required`, the viewer's own
    * `decoder-unsupported` (this browser cannot decode the stream) or `media-plane-unsupported`
-   * (the decode worker failed), or the Host's reason.
+   * (the decode worker failed), or the Host's reason; when `protected`, the Host's reason.
    */
   readonly reason?: string;
   /** No frame of the current subscription has been decoded: what the canvas shows is an earlier picture. */
   readonly stale: boolean;
-  /** What the canvas shows: nothing yet, the poster, or a decoded frame. */
+  /**
+   * What the canvas shows: nothing yet (or nothing again: a protected picture is cleared), the
+   * poster, or a decoded frame.
+   */
   readonly picture: "none" | "poster" | "frame";
+  /** The CONFIG of the frame drawn, once one is; before that, the newest CONFIG. */
   readonly config: MediaConfigBody | null;
   readonly displayedEpoch: number | null;
   readonly displayedGeometryRevision: number | null;
@@ -88,7 +92,7 @@ export type ViewerWorkerEvent =
       readonly reason: string;
     };
 
-/** This browser has no decoder for the stream's H.264: `readBrowserPicture` offers no Retry. */
+/** This browser has no decoder for the stream's H.264: `readMediaPicture` offers no Retry. */
 const decoderUnsupportedReason = "decoder-unsupported";
 
 const H264_DECODER_CONFIGS: readonly VideoDecoderConfig[] = [
@@ -233,6 +237,8 @@ export class StreamCanvasDecoder {
   } | null = null;
   #rafId: number | null = null;
   #jpegDecodeToken = 0;
+  /** Bumped each time the picture is cleared: a poster decoding since then is never drawn. */
+  #cleared = 0;
   #closed = false;
   /** This browser cannot decode the stream; nothing subscribes again. */
   #unplayable = false;
@@ -285,6 +291,7 @@ export class StreamCanvasDecoder {
   onState(state: MediaViewState): void {
     if (this.#closed) return;
     this.#state = state;
+    if (state.phase === "protected") this.#clearPicture();
     this.#publish();
   }
 
@@ -297,11 +304,12 @@ export class StreamCanvasDecoder {
   }
 
   onPoster(header: MediaPosterHeader, payload: Uint8Array): void {
-    if (this.#closed || this.#picture === "frame" || !this.#ctx) return;
+    if (this.#closed || this.#picture === "frame" || this.#protected() || !this.#ctx) return;
     const mime = header.mime === MediaPosterMime.WEBP ? "image/webp" : "image/jpeg";
+    const cleared = this.#cleared;
     void createImageBitmap(new Blob([payload.slice()], { type: mime }))
       .then((bitmap) => {
-        if (this.#closed || this.#picture === "frame") {
+        if (this.#closed || this.#picture === "frame" || cleared !== this.#cleared) {
           bitmap.close();
           return;
         }
@@ -315,6 +323,11 @@ export class StreamCanvasDecoder {
 
   onFrame(header: MediaFrameHeader, payload: Uint8Array): void {
     if (this.#closed) return;
+    // A protected picture stays off screen: a frame still in flight for it is acknowledged unseen.
+    if (this.#protected()) {
+      this.#handle?.decoded(header);
+      return;
+    }
     if (header.codec === MediaCodec.JPEG) {
       this.#decodeJpegFrame(header, payload);
       return;
@@ -504,6 +517,25 @@ export class StreamCanvasDecoder {
     this.#ctx.drawImage(bitmap, 0, 0, width, height);
   }
 
+  #protected(): boolean {
+    return this.#state.phase === "protected";
+  }
+
+  /**
+   * The producer withholds the picture (`protected`): nothing it showed stays on the canvas, and
+   * nothing decoded or decoding before now is drawn later. The next picture starts at a keyframe.
+   */
+  #clearPicture(): void {
+    this.#cleared += 1;
+    this.#jpegDecodeToken += 1;
+    this.#closeDecoder();
+    this.#ctx?.clearRect(0, 0, this.#canvas.width, this.#canvas.height);
+    this.#picture = "none";
+    this.#displayedConfig = null;
+    this.#displayedEpoch = null;
+    this.#displayedGeometryRevision = null;
+  }
+
   #askForKeyframe(): void {
     const now = performance.now();
     if (now - this.#lastKeyReqMs < 1_000) return;
@@ -573,8 +605,7 @@ function attachSurface(cmd: Extract<ViewerWorkerCommand, { type: "attach" }>): v
     emitState,
     (callbacks, viewLongSide) =>
       client.subscribe({
-        sessionId: cmd.sessionId,
-        surfaceId: cmd.surfaceId,
+        target: cmd.target,
         mode: cmd.mode,
         viewLongSide,
         callbacks,

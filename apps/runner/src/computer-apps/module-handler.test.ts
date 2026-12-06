@@ -26,7 +26,7 @@ import { ComputerUseHandler } from "./computer-use-handler.js";
 import { ComputerUseBridgeError } from "./computer-use-bridge-client.js";
 import { prepareIntegrationsModule } from "./prepare.js";
 import { IphoneScreenDriver } from "./iphone-screen-driver.js";
-import { ComputerAppModuleHandler } from "./module-handler.js";
+import { ComputerAppModuleHandler, type IntegrationsMediaUplink } from "./module-handler.js";
 import {
   ComputerAppError,
   type ComputerAppOperationInspection,
@@ -399,6 +399,79 @@ describe("ComputerAppModuleHandler", () => {
     expect(fixture.events).toEqual([]);
   });
 
+  it("binds its own media uplink to each attached stream and routes Mac media to it", async () => {
+    let handler: ComputerAppModuleHandler | undefined;
+    const calls: string[] = [];
+    const uplink: IntegrationsMediaUplink = {
+      connected: false,
+      sendRecord: () => false,
+      registerLocalStream: () => () => undefined,
+      onDisconnected: () => () => undefined,
+      activate: () => calls.push("activate"),
+      deactivate: () => calls.push("deactivate"),
+      // As `MediaUplink` does: the request goes out on the attached stream.
+      requestTicket: () => {
+        calls.push("request");
+        void handler?.requestMediaUplinkTicket();
+      },
+      connectWithTicket: async (ticket) => {
+        calls.push(`connect ${ticket}`);
+      },
+    };
+    const videoRequest = vi.fn(async () => ({}));
+    const mac = {
+      run: vi.fn(),
+      onEvent: vi.fn(),
+      onGrantsChanged: vi.fn(() => () => undefined),
+      onReadinessChanged: vi.fn(() => () => undefined),
+      onVideoEvent: vi.fn(() => () => undefined),
+      onPasswordEvent: vi.fn(),
+      negotiateLoginText: vi.fn(),
+      releaseSessions: vi.fn(),
+      videoRequest,
+      ownerViewKnown: () => true,
+      ownerViewVersion: () => undefined,
+    } as unknown as ComputerUseHandler;
+    const fixture = setup({ computerUse: mac, mediaUplink: uplink, stopped: true });
+    handler = fixture.handler;
+    expect(calls).toEqual(["deactivate", "activate", "request"]);
+    await fixture.handler.requestMediaUplinkTicket();
+    await eventually(() =>
+      expect(
+        fixture.events.filter((event) => event.type === "runner.integrations.media.uplink.request"),
+      ).toHaveLength(1),
+    );
+
+    // Owner views still get pictures while agents are stopped.
+    await fixture.handle({ type: "host.integrations.media.uplink", ticket: "a.b.c" });
+    expect(calls.at(-1)).toBe("connect a.b.c");
+    const streamId = "dsp_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    await fixture.handle({ type: "host.integrations.media.stop", streamId });
+    await eventually(() =>
+      expect(fixture.events).toContainEqual(
+        expect.objectContaining({ type: "runner.integrations.media.stopped", streamId }),
+      ),
+    );
+    expect(videoRequest).toHaveBeenCalledWith("display.stop", { streamId }, expect.any(Number));
+    // A Mac window's picture is never started as a display stream.
+    await fixture.handle({
+      type: "host.integrations.display.refresh",
+      display: "main",
+      streamId,
+    });
+    expect(videoRequest).toHaveBeenCalledTimes(1);
+
+    const next = fixture.openStream();
+    expect(calls.slice(-3)).toEqual(["deactivate", "activate", "request"]);
+    await eventually(() =>
+      expect(
+        next.events.filter((event) => event.type === "runner.integrations.media.uplink.request"),
+      ).toHaveLength(1),
+    );
+    fixture.handler.detach();
+    expect(calls.at(-1)).toBe("deactivate");
+  });
+
   it("returns from the frame handler before the provider resolves", async () => {
     const pending = deferred<ComputerAppValue>();
     const fixture = setup({ invoke: vi.fn(() => pending.promise) });
@@ -421,6 +494,7 @@ function setup(
   options: {
     readonly phoneScreens?: FakePhoneScreenDriver;
     readonly computerUse?: ComputerUseHandler;
+    readonly mediaUplink?: IntegrationsMediaUplink;
     readonly screenDrivers?: 1;
     readonly screenDriverStandby?: 1;
     readonly stopped?: true;
@@ -443,6 +517,7 @@ function setup(
     ...(options.stopped ? { stopped: true } : {}),
     ...(options.phoneScreens ? { phoneScreens: options.phoneScreens } : {}),
     ...(options.computerUse ? { computerUse: options.computerUse } : {}),
+    ...(options.mediaUplink ? { mediaUplink: options.mediaUplink } : {}),
   });
   handlers.push(handler);
   handler.attach(first.stream);

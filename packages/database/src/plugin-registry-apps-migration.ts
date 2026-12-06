@@ -18,8 +18,7 @@ create table plugin_access (
   expires_at timestamptz check (expires_at > created_at),
   revoked_at timestamptz,
   last_used_at timestamptz,
-  external_link text,
-  target text not null check (target in ('home-pages','hosted'))
+  external_link text
 );
 create index plugin_access_live on plugin_access(plugin_id) where revoked_at is null;
 
@@ -37,6 +36,8 @@ create table plugin_hosted_deployments (
   plugin_id text primary key references plugin_registry_plugins(id) on delete cascade
     deferrable initially deferred,
   deployment_id text not null check (deployment_id ~ '^had_[0-9a-f-]{36}$'),
+  kind text not null default 'server' check (kind in ('static','server')),
+  status text not null default 'draft' check (status in ('draft','live','unshared','archived')),
   url text not null,
   persistent_data boolean not null default false,
   env_keys jsonb not null default '[]'::jsonb,
@@ -46,10 +47,14 @@ create table plugin_hosted_deployments (
   operation_stage text check (operation_stage in ('packaging','uploading','building','starting','checking')),
   operation_version integer check (operation_version >= 1),
   operation_started_at timestamptz,
+  operation_cancelling boolean not null default false,
   failure_stage text check (failure_stage in ('packaging','uploading','building','starting','checking')),
   failure_version integer check (failure_version >= 1),
   failure_message text,
   failed_at timestamptz,
+  unshared_at timestamptz,
+  cleanup_at timestamptz,
+  archived_at timestamptz,
   live_source_digest text,
   operation_source_digest text,
   operation_id text,
@@ -250,19 +255,18 @@ create constraint trigger mirror_registry_app_update after update on app_servers
   execute function mirror_registry_app();
 
 insert into plugin_access
-  (id, plugin_id, kind, granted_by, created_at, expires_at, revoked_at, last_used_at, external_link, target)
-  select id, app_id, kind, granted_by, created_at, expires_at, revoked_at, last_used_at, external_link,
-    case when external_link is null then 'home-pages' else 'hosted' end
+  (id, plugin_id, kind, granted_by, created_at, expires_at, revoked_at, last_used_at, external_link)
+  select id, app_id, kind, granted_by, created_at, expires_at, revoked_at, last_used_at, external_link
   from app_access;
 insert into plugin_kv (plugin_id, key, value, size_bytes, updated_at)
   select app_id, key, value, size_bytes, updated_at from app_kv;
 insert into plugin_hosted_deployments
-  (plugin_id, deployment_id, url, persistent_data, env_keys, deployed_at, updated_at, live_version,
-   operation_stage, operation_version, operation_started_at, failure_stage, failure_version,
-   failure_message, failed_at)
-  select app_id, deployment_id, url, persistent_data, env_keys, deployed_at, updated_at, live_version,
-    operation_stage, operation_version, operation_started_at, failure_stage, failure_version,
-    failure_message, failed_at
+  (plugin_id, deployment_id, kind, status, url, persistent_data, env_keys, deployed_at, updated_at,
+   live_version, operation_stage, operation_version, operation_started_at, operation_cancelling,
+   failure_stage, failure_version, failure_message, failed_at, unshared_at, cleanup_at, archived_at)
+  select app_id, deployment_id, kind, status, url, persistent_data, env_keys, deployed_at, updated_at,
+    live_version, operation_stage, operation_version, operation_started_at, operation_cancelling,
+    failure_stage, failure_version, failure_message, failed_at, unshared_at, cleanup_at, archived_at
   from app_hosted_deployments;
 insert into plugin_hosted_cleanup_queue (plugin_id, created_at)
   select app_id, created_at from app_hosted_cleanup_queue;
@@ -274,9 +278,9 @@ begin
     if tg_op = 'DELETE' then delete from plugin_access where id = old.id;
     else
       insert into plugin_access
-        (id, plugin_id, kind, granted_by, created_at, expires_at, revoked_at, last_used_at, external_link, target)
+        (id, plugin_id, kind, granted_by, created_at, expires_at, revoked_at, last_used_at, external_link)
       values (new.id, new.app_id, new.kind, new.granted_by, new.created_at, new.expires_at, new.revoked_at,
-        new.last_used_at, new.external_link, case when new.external_link is null then 'home-pages' else 'hosted' end)
+        new.last_used_at, new.external_link)
       on conflict (id) do update set expires_at = excluded.expires_at, revoked_at = excluded.revoked_at,
         last_used_at = excluded.last_used_at, external_link = excluded.external_link
       where (plugin_access.expires_at, plugin_access.revoked_at, plugin_access.last_used_at,
@@ -297,30 +301,39 @@ begin
     if tg_op = 'DELETE' then delete from plugin_hosted_deployments where plugin_id = old.app_id;
     else
       insert into plugin_hosted_deployments
-        (plugin_id, deployment_id, url, persistent_data, env_keys, deployed_at, updated_at, live_version,
-         operation_stage, operation_version, operation_started_at, failure_stage, failure_version,
-         failure_message, failed_at)
-      values (new.app_id, new.deployment_id, new.url, new.persistent_data, new.env_keys, new.deployed_at,
-        new.updated_at, new.live_version, new.operation_stage, new.operation_version, new.operation_started_at,
-        new.failure_stage, new.failure_version, new.failure_message, new.failed_at)
+        (plugin_id, deployment_id, kind, status, url, persistent_data, env_keys, deployed_at, updated_at,
+         live_version, operation_stage, operation_version, operation_started_at, operation_cancelling,
+         failure_stage, failure_version, failure_message, failed_at, unshared_at, cleanup_at, archived_at)
+      values (new.app_id, new.deployment_id, new.kind, new.status, new.url, new.persistent_data, new.env_keys,
+        new.deployed_at, new.updated_at, new.live_version, new.operation_stage, new.operation_version,
+        new.operation_started_at, new.operation_cancelling, new.failure_stage, new.failure_version,
+        new.failure_message, new.failed_at, new.unshared_at, new.cleanup_at, new.archived_at)
       on conflict (plugin_id) do update set
-        deployment_id = excluded.deployment_id, url = excluded.url, persistent_data = excluded.persistent_data,
+        deployment_id = excluded.deployment_id, kind = excluded.kind, status = excluded.status,
+        url = excluded.url, persistent_data = excluded.persistent_data,
         env_keys = excluded.env_keys, deployed_at = excluded.deployed_at, updated_at = excluded.updated_at,
         live_version = excluded.live_version, operation_stage = excluded.operation_stage,
         operation_version = excluded.operation_version, operation_started_at = excluded.operation_started_at,
+        operation_cancelling = excluded.operation_cancelling,
         failure_stage = excluded.failure_stage, failure_version = excluded.failure_version,
-        failure_message = excluded.failure_message, failed_at = excluded.failed_at
-      where (plugin_hosted_deployments.deployment_id, plugin_hosted_deployments.url,
+        failure_message = excluded.failure_message, failed_at = excluded.failed_at,
+        unshared_at = excluded.unshared_at, cleanup_at = excluded.cleanup_at, archived_at = excluded.archived_at
+      where (plugin_hosted_deployments.deployment_id, plugin_hosted_deployments.kind,
+          plugin_hosted_deployments.status, plugin_hosted_deployments.url,
           plugin_hosted_deployments.persistent_data, plugin_hosted_deployments.env_keys,
           plugin_hosted_deployments.deployed_at, plugin_hosted_deployments.updated_at,
           plugin_hosted_deployments.live_version, plugin_hosted_deployments.operation_stage,
           plugin_hosted_deployments.operation_version, plugin_hosted_deployments.operation_started_at,
-          plugin_hosted_deployments.failure_stage, plugin_hosted_deployments.failure_version,
-          plugin_hosted_deployments.failure_message, plugin_hosted_deployments.failed_at)
-        is distinct from (excluded.deployment_id, excluded.url, excluded.persistent_data, excluded.env_keys,
-          excluded.deployed_at, excluded.updated_at, excluded.live_version, excluded.operation_stage,
-          excluded.operation_version, excluded.operation_started_at, excluded.failure_stage,
-          excluded.failure_version, excluded.failure_message, excluded.failed_at);
+          plugin_hosted_deployments.operation_cancelling, plugin_hosted_deployments.failure_stage,
+          plugin_hosted_deployments.failure_version, plugin_hosted_deployments.failure_message,
+          plugin_hosted_deployments.failed_at, plugin_hosted_deployments.unshared_at,
+          plugin_hosted_deployments.cleanup_at, plugin_hosted_deployments.archived_at)
+        is distinct from (excluded.deployment_id, excluded.kind, excluded.status, excluded.url,
+          excluded.persistent_data, excluded.env_keys, excluded.deployed_at, excluded.updated_at,
+          excluded.live_version, excluded.operation_stage, excluded.operation_version,
+          excluded.operation_started_at, excluded.operation_cancelling, excluded.failure_stage,
+          excluded.failure_version, excluded.failure_message, excluded.failed_at, excluded.unshared_at,
+          excluded.cleanup_at, excluded.archived_at);
     end if;
   when 'app_hosted_cleanup_queue' then
     if tg_op = 'DELETE' then delete from plugin_hosted_cleanup_queue where plugin_id = old.app_id;

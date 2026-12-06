@@ -1,0 +1,1152 @@
+import {
+  ControlPlaneAccountIdSchema,
+  hostedAppUploadPath,
+  type DeployHostedAppMetadata,
+  hostedAppDeployPath,
+  hostedAppAccessGrantPath,
+  hostedAppAccessRevokePath,
+  hostedAppByAppIdPath,
+  hostedAppCancelPath,
+  hostedAppInternalAccountDeletePath,
+  hostedAppLogsPath,
+  HostedAppSummarySchema,
+  type HostedAppSummary,
+} from "@opensteer/control-plane-protocol";
+import { AppIdSchema, DeploymentIdSchema } from "@opensteer/core";
+import {
+  cloneTestDatabase,
+  ownTestDatabaseProducer,
+} from "@opensteer/database/test-support/database";
+import { createAppArchive } from "@opensteer/shared/appArchive";
+import { withTimeout } from "@opensteer/shared/withTimeout";
+import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryHostedAppBuilder } from "./builder/builder.js";
+import { HostedAppSecretCipher } from "./crypto/cipher.js";
+import { PublishTokenVerifier, signPublishToken } from "./crypto/publish-token.js";
+import {
+  createHostedAppsDatabase,
+  MemoryHostedAppsEventBus,
+  PostgresHostedAppsEventBus,
+} from "./database/connection.js";
+import { migrateHostedAppsDatabase } from "./database/migrations.js";
+import { deployLeaseTtlMs, HostedAppsStore } from "./database/store.js";
+import { hostedAppEdgeAuthHeader, MemoryHostedAppRuntime } from "./runtime/fly-runtime.js";
+import { createHostedAppsServer } from "./server.js";
+import { MemoryObjectStorage } from "./storage/object-storage.js";
+import { HostedAppsWorker } from "./worker/worker.js";
+
+describe("apps/hosted-apps standalone service (integration)", () => {
+  const issuer = "https://accounts.opensteer.test";
+  const hostedAppsDomain = "opensteerapp.test";
+  const internalToken = "internal-secret-token-1234567890";
+  const keys = generateKeyPairSync("ed25519", {
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+  const edgeKey = randomBytes(32).toString("base64url");
+  const envKey = randomBytes(32).toString("base64url");
+
+  let db: ReturnType<typeof createHostedAppsDatabase>;
+  let databaseUrl: string;
+  let closeDatabase: () => Promise<void>;
+  let closeDatabaseConnection: () => Promise<void>;
+  let upstreamServer: http.Server;
+  let upstreamPort: number;
+  let lastUpstreamEdgeHeader: string | undefined;
+  let lastUpstreamCookieHeader: string | undefined;
+
+  function edgeRequest(
+    port: number,
+    path: string,
+    headers: Record<string, string>,
+  ): Promise<{
+    readonly status: number;
+    readonly headers: http.IncomingHttpHeaders;
+    readonly body: string;
+  }> {
+    return new Promise((resolve, reject) => {
+      const req = http.request({ host: "127.0.0.1", port, path, headers }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          }),
+        );
+      });
+      req.on("error", reject);
+      req.end();
+    });
+  }
+
+  beforeAll(async () => {
+    const fixture = await cloneTestDatabase("host");
+    databaseUrl = fixture.url;
+    closeDatabase = fixture.drop;
+    const producer = await ownTestDatabaseProducer(fixture.url, async () => {
+      const database = createHostedAppsDatabase({
+        connectionString: fixture.url,
+        maxConnections: 5,
+      });
+      return { database, close: () => database.close() };
+    });
+    db = producer.database;
+    closeDatabaseConnection = producer.close;
+    await migrateHostedAppsDatabase(db.database);
+
+    upstreamServer = http.createServer((req, res) => {
+      lastUpstreamEdgeHeader = req.headers[hostedAppEdgeAuthHeader] as string | undefined;
+      lastUpstreamCookieHeader = req.headers.cookie;
+      if (req.url === "/stream") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write("data: ready\n\n");
+        return;
+      }
+      res.writeHead(200, {
+        "content-type": "text/plain",
+        // Deliberately try to inject a parent-domain cookie to verify Edge strips it.
+        "set-cookie": [
+          "app_session=ok; Path=/; HttpOnly",
+          `evil=1; Domain=.${hostedAppsDomain}; Path=/`,
+        ],
+      });
+      res.end(`upstream:${req.url}`);
+    });
+    await new Promise<void>((resolve) => upstreamServer.listen(0, "127.0.0.1", resolve));
+    upstreamPort = (upstreamServer.address() as AddressInfo).port;
+  });
+
+  afterAll(async () => {
+    if (upstreamServer) {
+      await new Promise<void>((resolve) => upstreamServer.close(() => resolve()));
+    }
+    await closeDatabaseConnection?.();
+    await closeDatabase?.();
+  });
+
+  beforeEach(async () => {
+    lastUpstreamEdgeHeader = undefined;
+    lastUpstreamCookieHeader = undefined;
+    await db.database.deleteFrom("publishedApps").execute();
+  });
+
+  async function makeToken(
+    accountId = ControlPlaneAccountIdSchema.parse(`acct_${randomUUID()}`),
+    deploymentId = DeploymentIdSchema.parse(`dep_${randomUUID()}`),
+    maxApps = 20,
+  ) {
+    const signed = await signPublishToken({
+      privateKeyPem: keys.privateKey,
+      issuer,
+      accountId,
+      deploymentId,
+      maxApps,
+    });
+    return { accountId, deploymentId, token: signed.token };
+  }
+
+  async function createHarness(options?: {
+    nowRef?: { current: Date };
+    answers?: () => boolean;
+    onBuild?: (input: { signal?: AbortSignal }) => Promise<void>;
+    startWorker?: boolean;
+  }) {
+    const nowRef = options?.nowRef ?? { current: new Date() };
+    const eventBus = new MemoryHostedAppsEventBus();
+    const storage = new MemoryObjectStorage();
+    const edgeCipher = new HostedAppSecretCipher(edgeKey, "opensteer-hosted-app-edge-v1");
+    const envCipher = new HostedAppSecretCipher(envKey, "opensteer-hosted-app-env-v1");
+    const store = new HostedAppsStore(db.database, {
+      edgeCipher,
+      envCipher,
+      eventBus,
+      hostedAppsDomain,
+      hostedAppsScheme: "http",
+      unsharedGraceDays: 7,
+      idleArchiveDays: 30,
+      now: () => nowRef.current,
+    });
+    const builder = new MemoryHostedAppBuilder(
+      options?.onBuild ? { onBuild: options.onBuild } : undefined,
+    );
+    const runtime = new MemoryHostedAppRuntime({
+      upstreamUrlForApp: () => `http://127.0.0.1:${upstreamPort}`,
+      ...(options?.answers ? { answers: options.answers } : {}),
+    });
+    const worker = new HostedAppsWorker({
+      store,
+      storage,
+      builder,
+      runtime,
+      eventBus,
+      pollIntervalMs: 60_000,
+      reconcileIntervalMs: 60_000,
+      now: () => nowRef.current,
+    });
+    if (options?.startWorker !== false) worker.start();
+
+    const server = await createHostedAppsServer({
+      role: "all",
+      store,
+      storage,
+      hostedAppsDomain,
+      publishHost: "publish.opensteerapp.test",
+      secureCookies: false,
+      eventBus,
+      tokenVerifier: new PublishTokenVerifier({ publicKeyPem: keys.publicKey, issuer }),
+      runtime,
+      worker,
+      internalToken,
+    });
+    await server.app.listen({ host: "127.0.0.1", port: 0 });
+    const port = (server.app.server.address() as AddressInfo).port;
+    const control = async (
+      url: string,
+      init: { method?: "PUT" | "POST" | "DELETE"; headers: Record<string, string>; body?: string },
+    ) => {
+      const response = await server.app.inject({
+        url,
+        method: init.method ?? "GET",
+        headers: init.headers,
+        ...(init.body ? { payload: init.body } : {}),
+      });
+      return new Response(response.body, { status: response.statusCode });
+    };
+
+    return {
+      nowRef,
+      eventBus,
+      storage,
+      store,
+      builder,
+      runtime,
+      worker,
+      server,
+      control,
+      port,
+      async close() {
+        await worker.close();
+        await server.close();
+        await eventBus.close();
+      },
+    };
+  }
+
+  async function publish(
+    harness: Awaited<ReturnType<typeof createHarness>>,
+    token: string,
+    metadata: DeployHostedAppMetadata,
+    archive: Uint8Array,
+  ): Promise<Response> {
+    const headers = {
+      host: "publish.opensteerapp.test",
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    };
+    const register = await harness.control(hostedAppByAppIdPath(metadata.appId), {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ name: metadata.name, kind: metadata.kind }),
+    });
+    expect(register.status, await register.clone().text()).toBe(200);
+    const { hostedApp } = (await register.json()) as { hostedApp: HostedAppSummary };
+    const reserve = await harness.control(hostedAppUploadPath(metadata.appId), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ hostedAppId: hostedApp.hostedAppId, sizeBytes: archive.byteLength }),
+    });
+    expect(reserve.status, await reserve.clone().text()).toBe(200);
+    const { uploadId, url } = (await reserve.json()) as { uploadId: string; url: string };
+    const [, bucket, ...key] = new URL(url).pathname.split("/");
+    expect(bucket).toBe("archives");
+    await harness.storage.put(key.join("/"), archive);
+    return harness.control(hostedAppDeployPath(metadata.appId), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        metadata: { ...metadata, expectedHostedAppId: hostedApp.hostedAppId },
+        uploadId,
+      }),
+    });
+  }
+
+  it("publishes static bundles, serves them at the edge, and refuses revoked links and traversal", async () => {
+    const h = await createHarness();
+    const replicaBus = new PostgresHostedAppsEventBus(db.database, databaseUrl);
+    await replicaBus.start();
+    const replica = await createHostedAppsServer({
+      role: "edge",
+      store: h.store,
+      storage: h.storage,
+      hostedAppsDomain,
+      secureCookies: false,
+      eventBus: replicaBus,
+    });
+    await replica.app.listen({ host: "127.0.0.1", port: 0 });
+    const replicaPort = (replica.app.server.address() as AddressInfo).port;
+    try {
+      const { token } = await makeToken();
+      const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+      const archive = createAppArchive([
+        { path: "index.html", content: new TextEncoder().encode("<h1>Hello Static</h1>") },
+        { path: "assets/app.js", content: new TextEncoder().encode("console.log(1);") },
+      ]);
+      const deployRes = await publish(
+        h,
+        token,
+        {
+          kind: "static",
+          appId,
+          name: "Static Demo",
+          sourceVersion: 1,
+          sourceSha256: archive.sha256,
+        },
+        archive.archive,
+      );
+      expect(deployRes.status).toBe(200);
+      const { hostedApp } = (await deployRes.json()) as { hostedApp: HostedAppSummary };
+      expect(hostedApp.kind).toBe("static");
+      expect(hostedApp.status).toBe("live");
+      expect(hostedApp.live?.sourceVersion).toBe(1);
+      expect(h.runtime.deployments.size).toBe(0); // Zero Fly VMs for static apps!
+
+      const accessId = randomUUID();
+      const grantRes = await h.control(hostedAppAccessGrantPath(appId), {
+        method: "POST",
+        headers: {
+          host: "publish.opensteerapp.test",
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ accessId }),
+      });
+      expect(grantRes.status).toBe(200);
+      const { access } = (await grantRes.json()) as { access: { link: string } };
+      const linkUrl = new URL(access.link);
+
+      // 1. Redeem link -> 303 redirect stripping ?opensteer-share=... into HttpOnly cookie
+      const redeem = await edgeRequest(h.port, `${linkUrl.pathname}${linkUrl.search}`, {
+        host: `${hostedApp.appKey}.${hostedAppsDomain}`,
+      });
+      expect(redeem.status).toBe(303);
+      expect(redeem.headers.location).toBe("/");
+      const rawSetCookie = redeem.headers["set-cookie"]?.[0] ?? "";
+      const cookie = rawSetCookie.split(";")[0]!;
+
+      // 2. Serve index.html and JS asset from R2
+      const htmlRes = await edgeRequest(h.port, "/", {
+        host: `${hostedApp.appKey}.${hostedAppsDomain}`,
+        cookie,
+      });
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers["x-content-type-options"]).toBe("nosniff");
+      expect(htmlRes.body).toBe("<h1>Hello Static</h1>");
+
+      const routeHeaders = { host: `${hostedApp.appKey}.${hostedAppsDomain}`, cookie };
+      const navigation = await edgeRequest(h.port, "/settings", {
+        ...routeHeaders,
+        accept: "text/html",
+      });
+      expect(navigation.body).toBe(htmlRes.body);
+      expect((await edgeRequest(h.port, "/settings", routeHeaders)).status).toBe(404);
+
+      const jsRes = await edgeRequest(h.port, "/assets/app.js", {
+        host: `${hostedApp.appKey}.${hostedAppsDomain}`,
+        cookie,
+      });
+      expect(jsRes.status).toBe(200);
+      expect(jsRes.headers["content-type"]).toContain("text/javascript");
+
+      // 3. Traversal blocked
+      const traversal = await edgeRequest(h.port, "/..%2F..%2Fetc/passwd", {
+        host: `${hostedApp.appKey}.${hostedAppsDomain}`,
+        cookie,
+      });
+      expect(traversal.status).toBe(400);
+
+      const headers = { host: `${hostedApp.appKey}.${hostedAppsDomain}`, cookie };
+      expect((await edgeRequest(replicaPort, "/", headers)).status).toBe(200);
+
+      const expiringAccess = randomUUID();
+      const controlHeaders = {
+        host: "publish.opensteerapp.test",
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      };
+      const expiresAt = new Date(h.nowRef.current.getTime() + 60_000);
+      const expiringGrant = await h.control(hostedAppAccessGrantPath(appId), {
+        method: "POST",
+        headers: controlHeaders,
+        body: JSON.stringify({ accessId: expiringAccess, expiresAt: expiresAt.toISOString() }),
+      });
+      expect(expiringGrant.status).toBe(200);
+      h.nowRef.current = expiresAt;
+      const afterExpiry = await h.control(hostedAppByAppIdPath(appId), { headers: controlHeaders });
+      const afterExpiryBody = (await afterExpiry.json()) as { hostedApp: unknown };
+      expect(HostedAppSummarySchema.parse(afterExpiryBody.hostedApp).access).toEqual([
+        expect.objectContaining({ accessId }),
+      ]);
+
+      // A Postgres notification invalidates a second edge's warmed cache.
+      const revokeRes = await h.control(hostedAppAccessRevokePath(appId), {
+        method: "POST",
+        headers: {
+          host: "publish.opensteerapp.test",
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({}),
+      });
+      expect(revokeRes.status).toBe(200);
+
+      const afterRevoke = await edgeRequest(h.port, "/", {
+        host: `${hostedApp.appKey}.${hostedAppsDomain}`,
+        cookie,
+      });
+      expect(afterRevoke.status).toBe(403);
+      await vi.waitFor(async () => {
+        expect((await edgeRequest(replicaPort, "/", headers)).status).toBe(403);
+      });
+    } finally {
+      await replica.close();
+      await replicaBus.close();
+      await h.close();
+    }
+  });
+
+  it("retires partially prepared files and keeps the previously published page", async () => {
+    const h = await createHarness();
+    try {
+      const { token, accountId, deploymentId } = await makeToken();
+      const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+      const initial = createAppArchive([{ path: "index.html", content: Buffer.from("First") }]);
+      const metadata = {
+        kind: "static" as const,
+        appId,
+        name: "Page",
+        sourceVersion: 1,
+        sourceSha256: initial.sha256,
+      };
+      expect((await publish(h, token, metadata, initial.archive)).status).toBe(200);
+      const live = await h.store.getRow(accountId, deploymentId, appId);
+      h.nowRef.current = new Date(h.nowRef.current.getTime() + 1);
+      const replacement = createAppArchive([
+        { path: "index.html", content: Buffer.from("Second") },
+        { path: "app.js", content: Buffer.from("console.log('ready');") },
+      ]);
+      const put = h.storage.put.bind(h.storage);
+      vi.spyOn(h.storage, "put").mockImplementation(async (key, body, options) => {
+        if (key.endsWith("/app.js")) throw new Error("Object storage unavailable");
+        await put(key, body, options);
+      });
+      const refused = await publish(
+        h,
+        token,
+        { ...metadata, sourceVersion: 2, sourceSha256: replacement.sha256 },
+        replacement.archive,
+      );
+      expect(refused.status).toBe(500);
+      const failed = await h.store.getLatestDeploy(live!.id);
+      expect(failed?.status).toBe("failed");
+      expect(await h.storage.get(failed!.staticPrefix + "index.html")).not.toBeNull();
+      await h.worker.reconcileOnce();
+      expect(await h.storage.get(failed!.staticPrefix + "index.html")).not.toBeNull();
+      h.nowRef.current = new Date(failed!.leaseExpiresAt!.getTime());
+      await h.worker.reconcileOnce();
+      expect(await h.storage.get(failed!.staticPrefix + "index.html")).toBeNull();
+      expect((await h.store.getRow(accountId, deploymentId, appId))?.liveStaticPrefix).toBe(
+        live!.liveStaticPrefix,
+      );
+      expect(await h.storage.get(live!.liveStaticPrefix + "index.html")).not.toBeNull();
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("waits for a pending archive copy before removing a deleted app", async () => {
+    const h = await createHarness();
+    let finishCopy = () => {};
+    try {
+      const { token, accountId, deploymentId } = await makeToken();
+      const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+      const archive = createAppArchive([{ path: "server.js", content: Buffer.from("// server") }]);
+      const copy = h.storage.copy.bind(h.storage);
+      const pending = new Promise<void>((resolve) => {
+        finishCopy = resolve;
+      });
+      const copyArchive = vi.spyOn(h.storage, "copy").mockImplementation(async (source, key) => {
+        await pending;
+        await copy(source, key);
+      });
+      const publishing = publish(
+        h,
+        token,
+        {
+          kind: "server",
+          appId,
+          name: "Server",
+          sourceVersion: 1,
+          sourceSha256: archive.sha256,
+          startCommand: "node server.js",
+        },
+        archive.archive,
+      );
+      await vi.waitFor(() => expect(copyArchive).toHaveBeenCalled());
+      const app = await h.store.getRow(accountId, deploymentId, appId);
+      await h.store.markDeleting({ accountId, deploymentId, appId });
+      await h.worker.reconcileOnce();
+      expect(await h.store.getLatestDeploy(app!.id)).toMatchObject({ status: "preparing" });
+
+      finishCopy();
+      expect((await publishing).status).toBe(409);
+      const cancelled = await h.store.getLatestDeploy(app!.id);
+      expect(cancelled?.status).toBe("cancelled");
+      expect(await h.storage.get(cancelled!.archiveKey!)).not.toBeNull();
+      h.nowRef.current = new Date(cancelled!.leaseExpiresAt!.getTime());
+      await h.worker.reconcileOnce();
+      expect(await h.storage.get(cancelled!.archiveKey!)).toBeNull();
+      expect(await h.store.getRow(accountId, deploymentId, appId)).toBeNull();
+    } finally {
+      finishCopy();
+      await h.close();
+    }
+  });
+
+  it("closes a response stream when its share expires", async () => {
+    const h = await createHarness();
+    let request: http.ClientRequest | undefined;
+    try {
+      const { token } = await makeToken();
+      const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+      const archive = createAppArchive([{ path: "server.js", content: Buffer.from("// server") }]);
+      const deploy = await publish(
+        h,
+        token,
+        {
+          kind: "server",
+          appId,
+          name: "Stream",
+          sourceVersion: 1,
+          sourceSha256: archive.sha256,
+          startCommand: "node server.js",
+        },
+        archive.archive,
+      );
+      expect(deploy.status).toBe(200);
+      await h.worker.idle();
+      const grant = await h.control(hostedAppAccessGrantPath(appId), {
+        method: "POST",
+        headers: {
+          host: "publish.opensteerapp.test",
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          accessId: randomUUID(),
+          expiresAt: new Date(Date.now() + 2_000).toISOString(),
+        }),
+      });
+      expect(grant.status).toBe(200);
+      const { access } = (await grant.json()) as { access: { link: string } };
+      const link = new URL(access.link);
+      const redeemed = await edgeRequest(h.port, link.pathname + link.search, { host: link.host });
+      const cookie = redeemed.headers["set-cookie"]?.[0]?.split(";")[0];
+      expect(cookie).toBeDefined();
+      const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+        request = http.get(
+          {
+            hostname: "127.0.0.1",
+            port: h.port,
+            path: "/stream",
+            headers: { host: link.host, cookie },
+          },
+          resolve,
+        );
+        request.on("error", reject);
+      });
+      expect(response.statusCode).toBe(200);
+      const received: string[] = [];
+      response.setEncoding("utf8");
+      response.on("data", (chunk: string) => received.push(chunk));
+      await withTimeout(new Promise<void>((resolve) => response.once("close", resolve)), 4_000, {
+        timeoutError: () => new Error("The expired stream remained open"),
+      });
+      expect(received).toEqual(["data: ready\n\n"]);
+      expect(response.destroyed).toBe(true);
+    } finally {
+      request?.destroy();
+      await h.close();
+    }
+  });
+
+  it("retires the prior Machine and volume across a switch to static and back to server", async () => {
+    const h = await createHarness();
+    let finishRetirement = () => {};
+    try {
+      const { token, accountId, deploymentId } = await makeToken();
+      const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+      const server = createAppArchive([{ path: "server.js", content: Buffer.from("// server") }]);
+      const metadata = {
+        kind: "server" as const,
+        appId,
+        name: "Mixed app",
+        sourceVersion: 1,
+        sourceSha256: server.sha256,
+        startCommand: "node server.js",
+        persistentData: true,
+      };
+      expect((await publish(h, token, metadata, server.archive)).status).toBe(200);
+      await h.worker.idle();
+      const prior = await h.store.getRow(accountId, deploymentId, appId);
+      expect(prior?.flyVolumeId).toBeTruthy();
+
+      const retirement = new Promise<void>((resolve) => {
+        finishRetirement = resolve;
+      });
+      const destroyMachine = h.runtime.destroyMachine.bind(h.runtime);
+      const removeMachine = vi
+        .spyOn(h.runtime, "destroyMachine")
+        .mockImplementation(async (name, id) => {
+          if (id === prior?.flyMachineId) await retirement;
+          await destroyMachine(name, id);
+        });
+      const page = createAppArchive([{ path: "index.html", content: Buffer.from("Page") }]);
+      const pageDeploy = await publish(
+        h,
+        token,
+        {
+          kind: "static",
+          appId,
+          name: metadata.name,
+          sourceVersion: 2,
+          sourceSha256: page.sha256,
+        },
+        page.archive,
+      );
+      expect(pageDeploy.status).toBe(200);
+      await vi.waitFor(() => {
+        expect(removeMachine).toHaveBeenCalledWith(prior?.flyAppName, prior?.flyMachineId);
+      });
+
+      h.nowRef.current = new Date(h.nowRef.current.getTime() + 1);
+      expect(
+        (await publish(h, token, { ...metadata, sourceVersion: 3 }, server.archive)).status,
+      ).toBe(200);
+      await h.worker.idle();
+      finishRetirement();
+      await vi.waitFor(() => expect(h.runtime.deletedVolumes).toEqual([prior?.flyVolumeId]));
+      const current = await h.store.getRow(accountId, deploymentId, appId);
+      expect(current).toMatchObject({
+        kind: "server",
+        liveVersion: 3,
+        flyAppName: prior?.flyAppName,
+      });
+      expect(current?.flyMachineId).not.toBe(prior?.flyMachineId);
+      expect(h.runtime.deployments.get(current!.flyAppName!)).toMatchObject({
+        machineId: current?.flyMachineId,
+        volumeId: current?.flyVolumeId,
+      });
+      expect(h.runtime.destroyedApps).toEqual([]);
+    } finally {
+      finishRetirement();
+      await h.close();
+    }
+  });
+
+  it("proxies server apps, preserves persistent data when archived, and sweeps orphaned runtimes", async () => {
+    const nowRef = { current: new Date() };
+    const h = await createHarness({ nowRef });
+    try {
+      const { token } = await makeToken();
+      const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+      const archive = createAppArchive([
+        { path: "server.js", content: new TextEncoder().encode("console.log('ok');") },
+      ]);
+
+      const deployRes = await publish(
+        h,
+        token,
+        {
+          kind: "server",
+          appId,
+          name: "Server App",
+          sourceVersion: 1,
+          sourceSha256: archive.sha256,
+          startCommand: "node server.js",
+          persistentData: true,
+          env: { API_KEY: "super-secret" },
+        },
+        archive.archive,
+      );
+      expect(deployRes.status).toBe(200);
+      await h.worker.idle();
+
+      const getRes = await h.control(hostedAppByAppIdPath(appId), {
+        headers: { host: "publish.opensteerapp.test", authorization: `Bearer ${token}` },
+      });
+      const { hostedApp } = (await getRes.json()) as { hostedApp: HostedAppSummary };
+      expect(hostedApp.status).toBe("live");
+      expect(hostedApp.persistentData).toBe(true);
+      expect(hostedApp.envKeys).toEqual(["API_KEY"]);
+      expect(h.runtime.deployments.size).toBe(1);
+
+      // Grant link and verify Edge proxies to upstream injecting X-Opensteer-Edge-Auth,
+      // stripping share cookie, and filtering parent-domain Set-Cookie!
+      const accessId = randomUUID();
+      const grantRes = await h.control(hostedAppAccessGrantPath(appId), {
+        method: "POST",
+        headers: {
+          host: "publish.opensteerapp.test",
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ accessId }),
+      });
+      const { access } = (await grantRes.json()) as { access: { link: string } };
+      const linkUrl = new URL(access.link);
+      const redeem = await edgeRequest(h.port, `${linkUrl.pathname}${linkUrl.search}`, {
+        host: `${hostedApp.appKey}.${hostedAppsDomain}`,
+      });
+      expect(redeem.status).toBe(303);
+      const rawSetCookie = redeem.headers["set-cookie"]?.[0] ?? "";
+      const cookie = rawSetCookie.split(";")[0]!;
+
+      const proxied = await edgeRequest(h.port, "/hello", {
+        host: `${hostedApp.appKey}.${hostedAppsDomain}`,
+        cookie,
+      });
+      expect(proxied.status).toBe(200);
+      expect(proxied.body).toBe("upstream:/hello");
+      expect(lastUpstreamEdgeHeader).toBeTruthy();
+      expect(lastUpstreamCookieHeader).toBeUndefined();
+      const setCookies = Array.isArray(proxied.headers["set-cookie"])
+        ? proxied.headers["set-cookie"]
+        : proxied.headers["set-cookie"]
+          ? [proxied.headers["set-cookie"]]
+          : [];
+      expect(setCookies.some((c) => c.includes("app_session=ok"))).toBe(true);
+      expect(setCookies.some((c) => c.includes("evil=1"))).toBe(false);
+
+      // Flush batched visits so last_visited_at is recorded.
+      await h.server.gateway!.flushVisits();
+
+      // Advance clock 31 days with zero visits -> Reconciler archives server app!
+      nowRef.current = new Date(nowRef.current.getTime() + 31 * 24 * 60 * 60 * 1_000);
+      const rec = await h.worker.reconcileOnce();
+      expect(rec.archivedIdle).toBe(1);
+      expect(h.runtime.deployments.size).toBe(0);
+      expect(h.runtime.deletedVolumes).toHaveLength(0);
+      expect((await h.store.getSummaryById(hostedApp.hostedAppId))?.persistentData).toBe(true);
+
+      // Visitor opening archived link sees Sleeping (503) and NEVER triggers a build!
+      const buildsBefore = h.builder.builds.length;
+      const sleeping = await edgeRequest(h.port, "/", {
+        host: `${hostedApp.appKey}.${hostedAppsDomain}`,
+        cookie,
+      });
+      expect(sleeping.status).toBe(503);
+      expect(sleeping.body).toContain("Ask its owner to republish it in Opensteer");
+      expect(h.builder.builds.length).toBe(buildsBefore);
+
+      const republished = await publish(
+        h,
+        token,
+        {
+          kind: "server",
+          appId,
+          name: "Server App",
+          sourceVersion: 2,
+          sourceSha256: archive.sha256,
+          startCommand: "node server.js",
+          persistentData: false,
+        },
+        archive.archive,
+      );
+      expect(republished.status, await republished.text()).toBe(200);
+      await h.worker.idle();
+      expect(h.runtime.deletedVolumes).toHaveLength(1);
+      expect(
+        (
+          await edgeRequest(h.port, "/", {
+            host: `${hostedApp.appKey}.${hostedAppsDomain}`,
+            cookie,
+          })
+        ).status,
+      ).toBe(200);
+
+      const madePrivate = await h.control(hostedAppAccessRevokePath(appId), {
+        method: "POST",
+        headers: {
+          host: "publish.opensteerapp.test",
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: "{}",
+      });
+      expect(madePrivate.status).toBe(200);
+      const { hostedApp: privateApp } = (await madePrivate.json()) as {
+        hostedApp: HostedAppSummary;
+      };
+      const deadline = nowRef.current.getTime() + 7 * 86_400_000;
+      expect(privateApp.status).toBe("unshared");
+      expect(privateApp.cleanupAt).toBe(new Date(deadline).toISOString());
+      nowRef.current = new Date(deadline - 1);
+      expect((await h.worker.reconcileOnce()).tornDownUnshared).toBe(0);
+      nowRef.current = new Date(deadline);
+      expect((await h.worker.reconcileOnce()).tornDownUnshared).toBe(1);
+      expect(h.runtime.deployments.size).toBe(0);
+
+      // Plant an orphaned Fly app older than 5 minutes -> Reconciler sweeps it!
+      h.runtime.deployments.set("os-app-v2-orphaned1234567890", {
+        input: null as never,
+        imageRef: "x",
+        machineId: "mach_orphan",
+        volumeId: null,
+        upstreamUrl: "http://127.0.0.1:1",
+        logs: "",
+        createdAt: new Date(nowRef.current.getTime() - 10 * 60 * 1_000),
+      });
+      const sweep = await h.worker.reconcileOnce();
+      expect(sweep.sweptOrphans).toBe(1);
+      expect(h.runtime.deployments.has("os-app-v2-orphaned1234567890")).toBe(false);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("cancels an active build and fences Account deletion against existing publish tokens", async () => {
+    let releaseBuild!: () => void;
+    let buildStarted!: () => void;
+    const buildStartedPromise = new Promise<void>((r) => {
+      buildStarted = r;
+    });
+    const buildGate = new Promise<void>((r) => {
+      releaseBuild = r;
+    });
+
+    const h = await createHarness({
+      onBuild: async ({ signal }) => {
+        buildStarted();
+        await new Promise<void>((resolve, reject) => {
+          if (signal?.aborted) {
+            reject(new Error("aborted"));
+            return;
+          }
+          const onAbort = () => reject(new Error("aborted"));
+          signal?.addEventListener("abort", onAbort, { once: true });
+          void buildGate.then(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+          });
+        });
+      },
+    });
+    try {
+      const { token, accountId } = await makeToken();
+      const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+      const archive = createAppArchive([
+        { path: "server.js", content: new TextEncoder().encode("console.log('a');") },
+      ]);
+
+      const deployed = await publish(
+        h,
+        token,
+        {
+          kind: "server",
+          appId,
+          name: "Cancel Me",
+          sourceVersion: 1,
+          sourceSha256: archive.sha256,
+          startCommand: "node server.js",
+        },
+        archive.archive,
+      );
+      expect(deployed.status, await deployed.text()).toBe(200);
+      await withTimeout(buildStartedPromise, 5_000, {
+        timeoutError: () => new Error("Worker did not start the build"),
+      });
+
+      // Cancel mid-build with removeIfNeverLive=true!
+      const cancelRes = await h.control(hostedAppCancelPath(appId), {
+        method: "POST",
+        headers: {
+          host: "publish.opensteerapp.test",
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ removeIfNeverLive: true }),
+      });
+      expect(cancelRes.status).toBe(200);
+      await h.worker.idle();
+
+      // Cloud record and Fly resources are completely gone!
+      const afterCancel = await h.control(hostedAppByAppIdPath(appId), {
+        headers: { host: "publish.opensteerapp.test", authorization: `Bearer ${token}` },
+      });
+      expect(afterCancel.status).toBe(404);
+      expect(h.runtime.deployments.size).toBe(0);
+
+      // Account deletion hook removes apps cleanly with internal token (rejects bad token).
+      const badDel = await h.control(hostedAppInternalAccountDeletePath(accountId), {
+        method: "DELETE",
+        headers: {
+          host: "publish.opensteerapp.test",
+          authorization: "Bearer wrong",
+        },
+      });
+      expect(badDel.status).toBe(401);
+
+      const okDel = await h.control(hostedAppInternalAccountDeletePath(accountId), {
+        method: "DELETE",
+        headers: {
+          host: "publish.opensteerapp.test",
+          authorization: `Bearer ${internalToken}`,
+        },
+      });
+      expect(okDel.status).toBe(200);
+      const stale = await h.control(hostedAppByAppIdPath(appId), {
+        method: "PUT",
+        headers: {
+          host: "publish.opensteerapp.test",
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ name: "Deleted Account", kind: "static" }),
+      });
+      expect(stale.status).toBe(401);
+      releaseBuild();
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("immediately destroys Fly VM on failed first deploy while keeping build/runtime logs readable", async () => {
+    const h = await createHarness({ answers: () => false });
+    try {
+      const { token } = await makeToken();
+      const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+      const destroy = h.runtime.destroy.bind(h.runtime);
+      vi.spyOn(h.runtime, "destroy").mockImplementationOnce(async (resources) => {
+        const recorded = await db.database
+          .selectFrom("publishedAppDeploys")
+          .select("buildLogs")
+          .executeTakeFirstOrThrow();
+        expect(recorded.buildLogs).toContain("started node server.js");
+        await destroy(resources);
+      });
+      const archive = createAppArchive([
+        { path: "server.js", content: new TextEncoder().encode("process.exit(1);") },
+      ]);
+      const deployed = await publish(
+        h,
+        token,
+        {
+          kind: "server",
+          appId,
+          name: "Broken First Deploy",
+          sourceVersion: 1,
+          sourceSha256: archive.sha256,
+          startCommand: "node server.js",
+        },
+        archive.archive,
+      );
+      await h.worker.idle();
+
+      expect(deployed.status, await deployed.text()).toBe(200);
+
+      // Failed first deploy destroyed Fly VM immediately ($0 leak)!
+      expect(h.runtime.deployments.size).toBe(0);
+      expect(h.runtime.destroyedApps.length).toBe(1);
+
+      // Failure & logs are still preserved in Postgres for Fix / Logs!
+      const logsRes = await h.control(hostedAppLogsPath(appId), {
+        headers: { host: "publish.opensteerapp.test", authorization: `Bearer ${token}` },
+      });
+      expect(logsRes.status).toBe(200);
+      const logsPayload = (await logsRes.json()) as { logs: string };
+      expect(logsPayload.logs).toContain("Last deploy failed while checking");
+      expect(logsPayload.logs).toContain("started node server.js");
+    } finally {
+      await h.close();
+    }
+  });
+
+  it.each([true, false])(
+    "keeps the committed release when cancellation wins after health checks (persistentData=%s)",
+    async (persistentData) => {
+      const h = await createHarness();
+      try {
+        const { token, accountId, deploymentId } = await makeToken();
+        const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+        const archive = createAppArchive([
+          { path: "server.js", content: Buffer.from("// server") },
+        ]);
+        const metadata = {
+          kind: "server" as const,
+          appId,
+          name: "Release",
+          sourceVersion: 1,
+          sourceSha256: archive.sha256,
+          startCommand: "node server.js",
+          persistentData: true,
+        };
+        expect((await publish(h, token, metadata, archive.archive)).status).toBe(200);
+        await h.worker.idle();
+        const original = await h.store.getRow(accountId, deploymentId, appId);
+        expect(original?.liveVersion).toBe(1);
+        const runtimeName = original!.flyAppName!;
+        const destroyMachine = vi.spyOn(h.runtime, "destroyMachine");
+        const commit = h.store.markServerDeploySucceeded.bind(h.store);
+        vi.spyOn(h.store, "markServerDeploySucceeded").mockImplementationOnce(async (input) => {
+          expect(h.runtime.deployments.get(runtimeName)?.imageRef).toBe(input.imageRef);
+          expect(input.imageRef).not.toBe(original?.liveImageRef);
+          const serving = await h.store.getRow(accountId, deploymentId, appId);
+          expect(serving?.flyMachineId).toBe(original?.flyMachineId);
+          expect(serving?.flyVolumeId).toBe(original?.flyVolumeId);
+          if (persistentData) {
+            expect(input.flyMachineId).toBe(original?.flyMachineId);
+          } else {
+            expect(input.flyMachineId).not.toBe(original?.flyMachineId);
+            expect(input.flyVolumeId).toBeNull();
+          }
+
+          const cancelled = await h.control(hostedAppCancelPath(appId), {
+            method: "POST",
+            headers: {
+              host: "publish.opensteerapp.test",
+              authorization: `Bearer ${token}`,
+              "content-type": "application/json",
+            },
+            body: "{}",
+          });
+          expect(cancelled.status).toBe(200);
+          return commit(input);
+        });
+        h.nowRef.current = new Date(h.nowRef.current.getTime() + 1);
+        const replacing = await publish(
+          h,
+          token,
+          {
+            ...metadata,
+            sourceVersion: 2,
+            startCommand: "node replacement.js",
+            persistentData,
+          },
+          archive.archive,
+        );
+        expect(replacing.status).toBe(200);
+        await h.worker.idle();
+        expect(await h.store.getLatestDeploy(original!.id)).toMatchObject({ status: "cancelled" });
+        expect(h.runtime.deployments.get(runtimeName)).toMatchObject({
+          imageRef: original?.liveImageRef,
+          volumeId: original?.flyVolumeId,
+        });
+        expect((await h.store.getRow(accountId, deploymentId, appId))?.liveVersion).toBe(1);
+        expect(h.runtime.deletedVolumes).toEqual([]);
+        expect(destroyMachine).toHaveBeenCalledTimes(persistentData ? 0 : 1);
+        expect(destroyMachine).not.toHaveBeenCalledWith(runtimeName, original?.flyMachineId);
+
+        if (!persistentData) {
+          h.nowRef.current = new Date(h.nowRef.current.getTime() + 1);
+          expect(
+            (
+              await publish(
+                h,
+                token,
+                { ...metadata, sourceVersion: 3, persistentData },
+                archive.archive,
+              )
+            ).status,
+          ).toBe(200);
+          await h.worker.idle();
+          expect(await h.store.getRow(accountId, deploymentId, appId)).toMatchObject({
+            liveVersion: 3,
+            persistentData: false,
+            flyVolumeId: null,
+          });
+          expect(destroyMachine).toHaveBeenCalledWith(runtimeName, original?.flyMachineId);
+          expect(h.runtime.deletedVolumes).toEqual([original?.flyVolumeId]);
+        }
+      } finally {
+        await h.close();
+      }
+    },
+  );
+
+  it("closes an interrupted runtime after its lease expires and preserves committed data", async () => {
+    const h = await createHarness({ startWorker: false });
+    try {
+      const { token, accountId, deploymentId } = await makeToken();
+      const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+      const archive = createAppArchive([{ path: "server.js", content: Buffer.from("// server") }]);
+      const metadata = {
+        kind: "server" as const,
+        appId,
+        name: "Release",
+        sourceVersion: 1,
+        sourceSha256: archive.sha256,
+        startCommand: "node server.js",
+        persistentData: true,
+      };
+      expect((await publish(h, token, metadata, archive.archive)).status).toBe(200);
+      await h.worker.pump();
+      await h.worker.idle();
+      const original = await h.store.getRow(accountId, deploymentId, appId);
+      expect(original?.flyVolumeId).toBeTruthy();
+
+      h.nowRef.current = new Date(h.nowRef.current.getTime() + 1);
+      expect(
+        (await publish(h, token, { ...metadata, sourceVersion: 2 }, archive.archive)).status,
+      ).toBe(200);
+      const claimed = await h.store.claimNextQueuedDeploy("interrupted-worker");
+      expect(claimed).toBeTruthy();
+      const deployId = claimed!.deploy.id;
+      expect(await h.store.setDeployStage(deployId, "interrupted-worker", "checking")).toBe(true);
+      h.nowRef.current = new Date(h.nowRef.current.getTime() + deployLeaseTtlMs);
+      expect((await h.store.renewDeployLease(deployId, "interrupted-worker")).held).toBe(false);
+      expect(await h.store.setDeployStage(deployId, "interrupted-worker", "starting")).toBe(false);
+
+      expect((await h.worker.reconcileOnce()).reclaimedDeploys).toBe(1);
+      expect(await h.store.getLatestDeploy(original!.id)).toMatchObject({
+        status: "failed",
+        errorStage: "checking",
+      });
+      expect(await h.store.getRow(accountId, deploymentId, appId)).toMatchObject({
+        status: "archived",
+        flyMachineId: null,
+        flyUpstreamUrl: null,
+        flyVolumeId: original?.flyVolumeId,
+      });
+      expect(h.runtime.deployments.size).toBe(0);
+      expect(h.runtime.deletedVolumes).toEqual([]);
+
+      const draftId = AppIdSchema.parse(`app_${randomUUID()}`);
+      expect(
+        (await publish(h, token, { ...metadata, appId: draftId }, archive.archive)).status,
+      ).toBe(200);
+      const draft = await h.store.claimNextQueuedDeploy("interrupted-worker");
+      expect(draft?.app.appId).toBe(draftId);
+      const cancel = await h.control(hostedAppCancelPath(draftId), {
+        method: "POST",
+        headers: {
+          host: "publish.opensteerapp.test",
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ removeIfNeverLive: true }),
+      });
+      expect(cancel.status).toBe(200);
+      h.nowRef.current = new Date(h.nowRef.current.getTime() + deployLeaseTtlMs);
+      expect((await h.worker.reconcileOnce()).reclaimedDeploys).toBe(1);
+      expect(await h.store.getRow(accountId, deploymentId, draftId)).toBeNull();
+      expect(await h.storage.get(draft!.deploy.archiveKey!)).toBeNull();
+    } finally {
+      await h.close();
+    }
+  });
+});

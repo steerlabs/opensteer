@@ -108,11 +108,20 @@ export type DisplayEditingMessage = Exclude<
   { type: "display.state" | "display.power.result" }
 >;
 
-/** One view's hold on a pooled phone display socket. */
+/**
+ * One view's hold on a pooled display socket. A phone's socket carries its picture and its
+ * control. A Mac window's carries control alone (input, editing, clipboard): its picture comes
+ * over the media plane (`MediaLinkClient`), so the lease takes no frames, asks for no keyframe and
+ * says no viewport, and its input names the picture the view drew by that picture's
+ * `geometryRevision`.
+ */
 export interface DisplayLease {
   getSnapshot(): DisplaySnapshot;
   subscribe(listener: () => void): () => void;
-  /** Frames arrive in stream order; each must be marked done exactly when its decoder is. */
+  /**
+   * Frames arrive in stream order; each must be marked done exactly when its decoder is. A Mac
+   * window's lease has none.
+   */
   onFrame(listener: (frame: DisplayFrame) => void): () => void;
   /** Private editing context, batch receipts and copy results; never replayed. */
   onEditingMessage(listener: (message: DisplayEditingMessage) => void): () => void;
@@ -120,7 +129,8 @@ export interface DisplayLease {
   power(action: "wake" | "lock"): boolean;
   /**
    * Sends input in picture `geometry` while input is available, in batches the
-   * contract allows. False otherwise; events are dropped, never queued.
+   * contract allows. False otherwise; events are dropped, never queued. For a Mac
+   * window, `geometry` is the `geometryRevision` of the media picture the view drew.
    */
   input(
     geometry: number,
@@ -128,13 +138,14 @@ export interface DisplayLease {
     onSequence?: (sequence: number) => void,
     options?: { readonly atomic?: boolean; readonly inputDeadline?: number },
   ): boolean;
+  /** The largest picture this view shows; nothing for a Mac window, whose picture is media's. */
+  viewport(maxLongSide: number): void;
   /**
    * The decoder lost its state: asks the Host for a decodable start, and
    * again each coalescing interval while live until a keyframe arrives, a
    * bounded number of times. A socket that is not open carries no request;
-   * the next one's join replay starts at a keyframe anyway.
+   * the next one's join replay starts at a keyframe anyway. Nothing for a Mac window.
    */
-  viewport(maxLongSide: number): void;
   requestKeyframe(): void;
   /** Releases held input; the last view closes the socket. */
   release(): void;
@@ -204,6 +215,8 @@ interface Entry {
   inputSequence: number;
   disposed: boolean;
   autoWake: boolean;
+  /** A Mac window's control-only socket, once known (`DisplayStreams.#macWindow`). */
+  macWindow: boolean | null;
 }
 
 type Received =
@@ -413,6 +426,7 @@ export class DisplayStreams {
         inputSequence: 0,
         disposed: false,
         autoWake,
+        macWindow: null,
       };
       this.#entries.set(key, entry);
     }
@@ -493,9 +507,24 @@ export class DisplayStreams {
     };
   }
 
+  /**
+   * A Mac window's socket is control only: the Home sends its picture over the media plane, so
+   * the socket carries no frames, keyframe requests, viewport or acknowledgements. A task's
+   * session names its window by app; an owner view says what it shows once the Host lists it.
+   */
+  #macWindow(entry: Entry): boolean {
+    if (entry.macWindow !== null) return entry.macWindow;
+    const source = entry.target.source;
+    if (source.kind === "task-session") return (entry.macWindow = source.appKey !== undefined);
+    const view = this.#hostSnapshot?.machines
+      .flatMap((machine) => machine.computerUse?.ownerViews ?? [])
+      .find((view) => view.viewId === source.viewId && view.generation === source.generation);
+    return view ? (entry.macWindow = view.target.kind === "app") : false;
+  }
+
   #viewport(entry: Entry): void {
     const connection = entry.connection;
-    if (!connection || connection.socket.readyState !== 1) return;
+    if (!connection || connection.socket.readyState !== 1 || this.#macWindow(entry)) return;
     const requested = [...entry.leases].flatMap((lease) =>
       lease.maxLongSide === null ? [] : [lease.maxLongSide],
     );
@@ -649,6 +678,8 @@ export class DisplayStreams {
         return;
       }
       if (received.kind === "frame") {
+        // A Mac window's picture is the media plane's: its control socket owes no credit.
+        if (this.#macWindow(entry)) return;
         connection.framed = true;
         if (received.header.key) this.#keyframeArrived(entry, connection);
         this.#deliver(entry, connection, received);
@@ -755,7 +786,13 @@ export class DisplayStreams {
 
   #requestKeyframe(entry: Entry): void {
     const connection = entry.connection;
-    if (!connection || connection.socket.readyState !== 1 || connection.keyframe) return;
+    if (
+      !connection ||
+      connection.socket.readyState !== 1 ||
+      connection.keyframe ||
+      this.#macWindow(entry)
+    )
+      return;
     connection.keyframe = { attempts: 1, timer: null };
     send(connection, { type: "display.keyframe" });
     this.#scheduleKeyframeRequest(entry, connection);

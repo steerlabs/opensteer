@@ -3660,8 +3660,8 @@
       "step": "A",
       "note": "`app-service.ts` `grantAccess`; anyone with the link may open the app, so it widens who sees the person's data; X11: the link works on after the command, in no connection's Disconnect set, so a connection asks unless that lineage is its own",
       "effect": {
-        "where": "database",
-        "why": "app-store.ts:214: one transaction, the entry and the ledger row",
+        "where": "outside",
+        "why": "app-service.ts:890: asks the publishing service to create a share link before the Home records it",
         "ongoing": true
       }
     },
@@ -3684,8 +3684,8 @@
       "step": "A",
       "note": "`app-service.ts` `revokeAccess`: one entry, or every entry (make private); it only takes authority away",
       "effect": {
-        "where": "database",
-        "why": "app-store.ts:280: one transaction, the entries and the ledger row",
+        "where": "outside",
+        "why": "app-service.ts:947: revokes access in the publishing service before the Home reflects it",
         "ongoing": false
       }
     },
@@ -3706,11 +3706,35 @@
         }
       ],
       "step": "A",
-      "note": "`app-service.ts` `deployHosted`: snapshots the server app folder, uploads it to Opensteer's Control Plane, and runs it in an isolated cloud container; requires Full access and keeps running after the command returns (X11); optional `env` carries runtime secrets (`secretFields` + `agentMaySet`)",
+      "note": "`app-service.ts` `deployHosted`: snapshots the app (static HTML/bundle or server folder) and publishes it to Opensteer's standalone hosted-apps service; requires Full access and keeps running after the command returns (X11); optional `env` carries runtime secrets (`secretFields` + `agentMaySet`)",
       "effect": {
         "where": "outside",
-        "why": "app-routes.ts:70: deploys a cloud container via the Control Plane",
+        "why": "app-routes.ts:70: publishes the app to Opensteer's standalone hosted-apps service",
         "ongoing": true
+      }
+    },
+    {
+      "type": "app.host.cancel",
+      "family": "tabs-apps",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "narrow",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "`app-service.ts` `cancelHosted`: aborts an in-flight cloud publish and cleans up partial cloud resources",
+      "effect": {
+        "where": "outside",
+        "why": "app-routes.ts:70: cancels an active deploy on Opensteer's hosted-apps service",
+        "ongoing": false
       }
     },
     {
@@ -4152,7 +4176,8 @@
     "app.access.grant kind": "same class (widen-self): today only `link`, anyone who has the link (packages/protocol/src/apps.ts)",
     "app.access.grant expiresAt": "same class; omitted: the link works until it is revoked (app-store.ts grantAccess)",
     "app.access.revoke accessId": "same class (narrow); omitted: every entry ends, the app is private (app-store.ts revokeAccess)",
-    "app.host.deploy persistentData": "same class (widen-self, Full access); omitted: keeps existing persistent volume setting (default false on first deploy)",
-    "app.host.deploy env": "same class (widen-self, Full access, `secretFields` + `agentMaySet`); stripped from stored Requests; omitted: keeps existing hosted runtime env"
+    "app.host.deploy persistentData": "same class (widen-self, Full access); omitted: uses app version's persistentData declaration or keeps existing persistent volume setting",
+    "app.host.deploy env": "same class (widen-self, Full access, `secretFields` + `agentMaySet`); stripped from stored Requests; omitted: keeps existing hosted runtime env",
+    "app.host.cancel removeIfNeverLive": "same class (narrow); when true and nothing ever went live, also cleans up the draft cloud record on cancel"
   }
 }

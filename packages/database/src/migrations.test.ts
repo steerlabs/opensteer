@@ -10,6 +10,7 @@ import {
   tasksOnEveryComputerMigrationName,
   temporaryComputersMigrationName,
   sidebarTaskMigrationName,
+  appUnifiedHostedPublishingMigrationName,
   tabsAndAppsMigrationName,
   personalTeamBaselineName,
   teamKnowledgeNotesMigrationName,
@@ -137,6 +138,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     runsWithoutACountMigrationName,
     temporaryComputersMigrationName,
     sidebarTaskMigrationName,
+    appUnifiedHostedPublishingMigrationName,
     uiBuildsMigrationName,
     pluginRegistryMigrationName,
   ]);

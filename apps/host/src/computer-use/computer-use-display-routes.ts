@@ -5,8 +5,8 @@ import {
   displayViewerCloseCodes,
   ComputerUseSessionIdSchema,
   ComputerViewIdSchema,
-  type DisplaySource,
-  DisplaySourceSchema,
+  type DisplayProducerSource,
+  DisplayProducerSourceSchema,
   DisplayViewerClientMessageSchema,
   displayMaxEnvelopeBytes,
 } from "@opensteer/protocol";
@@ -36,7 +36,7 @@ export function registerComputerUseDisplayRoutes(
   const attachViewer = (
     socket: WebSocket,
     request: IncomingMessage,
-    source: DisplaySource,
+    source: DisplayProducerSource,
     login: AuthenticatedSession,
   ) => {
     installWebSocketLiveness(socket);
@@ -201,7 +201,7 @@ export function registerComputerUseDisplayRoutes(
         const login = await options.authenticator.authenticateSession(request.headers, {
           mutation: true,
         });
-        const source = DisplaySourceSchema.parse(
+        const source = DisplayProducerSourceSchema.parse(
           viewer
             ? {
                 kind: "task-session",

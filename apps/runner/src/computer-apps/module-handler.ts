@@ -13,11 +13,16 @@ import {
   type HostIntegrationsDeviceDrivers,
   type HostToIntegrationsModuleMessage,
   type HostIntegrationsWindowResolve,
+  type RunnerIntegrationsMediaUplinkRequest,
   type RunnerIntegrationsWindowResolved,
 } from "@opensteer/protocol";
 import { RunFiles } from "../attachments/run-files.js";
-import { MacWindowVideoRelay, type MacVideoEvent } from "./mac-window-video-relay.js";
-import type { RunnerTransportPolicy } from "@opensteer/runner-client";
+import {
+  MacWindowVideoRelay,
+  type MacVideoEvent,
+  type MacVideoUplink,
+} from "./mac-window-video-relay.js";
+import type { MediaUplink, RunnerTransportPolicy } from "@opensteer/runner-client";
 import type { RunnerIntegrationsComputerViewResult } from "@opensteer/protocol";
 import { validateJsonSchema } from "@opensteer/shared/jsonSchemaValidation";
 import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
@@ -66,6 +71,10 @@ import {
   type ComputerAppValue,
 } from "./provider.js";
 
+/** The integrations module's media uplink (`MediaUplink`), as this handler drives it. */
+export type IntegrationsMediaUplink = MacVideoUplink &
+  Pick<MediaUplink, "activate" | "deactivate" | "requestTicket" | "connectWithTicket">;
+
 export const computerAppStatusIntervalMs = 30_000;
 /** How soon a Mac whose helper has not answered yet looks again. */
 const ownerViewPendingRetryMs = 1_000;
@@ -82,6 +91,11 @@ export interface ComputerAppModuleHandlerOptions {
   readonly computerUse?: ComputerUseHandler;
   readonly phoneScreens?: PhoneScreenDriver;
   readonly videoTransport?: RunnerTransportPolicy;
+  /**
+   * This module's own media uplink, for this Mac's window pictures: active while a stream is
+   * attached, with its tickets asked for and answered on that stream.
+   */
+  readonly mediaUplink?: IntegrationsMediaUplink;
   /** The MCP servers this computer runs: the Host admits only the exact launch the owner approved. */
   readonly localMcp?: LocalMcpServers;
   readonly logger: RunnerLogger;
@@ -114,6 +128,7 @@ type OutboundEvent =
   | Pick<RunnerIntegrationsPasswordSignInResult, "type" | "requestId" | "result">
   | PhoneScreenDriverEvent
   | MacVideoEvent
+  | Pick<RunnerIntegrationsMediaUplinkRequest, "type">
   | Pick<RunnerIntegrationsComputerAppWindowsResult, "requestId" | "result" | "type">
   | Pick<
       RunnerIntegrationsComputerViewResult,
@@ -176,6 +191,9 @@ export class ComputerAppModuleHandler {
   readonly #screenPresence = new Map<string, string>();
   readonly #videoTransport: RunnerTransportPolicy | undefined;
   #video: MacWindowVideoRelay | undefined;
+  /** The last relay's teardown, which the next one's first start waits for. */
+  #videoSettled: Promise<void> = Promise.resolve();
+  readonly #mediaUplink: IntegrationsMediaUplink | undefined;
   readonly #localMcp: LocalMcpServers | undefined;
   readonly #logger: RunnerLogger;
   readonly #providers: readonly ComputerAppProvider[];
@@ -213,6 +231,7 @@ export class ComputerAppModuleHandler {
     this.#computerUse = options.computerUse;
     this.#phoneScreens = options.phoneScreens;
     this.#videoTransport = options.videoTransport;
+    this.#mediaUplink = options.mediaUplink;
     this.#localMcp = options.localMcp;
     this.#logger = options.logger;
     this.#providers = options.providers;
@@ -241,13 +260,19 @@ export class ComputerAppModuleHandler {
       });
     }
     this.#computerUse?.negotiateLoginText(stream.loginText === 1);
-    if (this.#computerUse && this.#videoTransport)
+    if (this.#computerUse && this.#mediaUplink) {
       this.#video = new MacWindowVideoRelay(
         this.#computerUse,
-        this.#videoTransport,
+        this.#mediaUplink,
         (event) => this.#send(stream, event),
-        (event, fields) => this.#logger.info(event, fields),
+        {
+          log: (event, fields) => this.#logger.info(event, fields),
+          settled: this.#videoSettled,
+        },
       );
+      this.#mediaUplink.activate();
+      this.#mediaUplink.requestTicket();
+    }
     this.#detachComputerUseEvents = this.#computerUse?.onEvent((event) => {
       const { kind: _kind, ...helperEvent } = event;
       void this.#send(stream, {
@@ -282,6 +307,13 @@ export class ComputerAppModuleHandler {
     this.#stopAttachedStream();
   }
 
+  /** Asks the Home for a one-use ticket for this module's media uplink. */
+  async requestMediaUplinkTicket(): Promise<void> {
+    const stream = this.#stream;
+    if (!stream) return;
+    await this.#send(stream, { type: "runner.integrations.media.uplink.request" });
+  }
+
   async handleFrame(frame: Buffer, isBinary: boolean): Promise<void> {
     if (isBinary) throw new Error("The integrations module accepts JSON messages only");
     if (frame.byteLength > computerAppMaxFrameBytes) {
@@ -307,13 +339,22 @@ export class ComputerAppModuleHandler {
       case "host.integrations.mac-owner.input-reset":
       case "host.integrations.mac-owner.input":
       case "host.integrations.display.resolve":
+      case "host.integrations.media.start":
+      case "host.integrations.media.demand":
+      case "host.integrations.media.refresh":
+      case "host.integrations.media.stop":
+        this.#video?.handle(message);
+        return;
+      case "host.integrations.media.uplink":
+        if (this.#video) void this.#mediaUplink?.connectWithTicket(message.ticket);
+        return;
+      // A Mac window's picture travels on the media uplink, never on display frames.
       case "host.integrations.display.start":
       case "host.integrations.display.demand":
       case "host.integrations.display.refresh":
       case "host.integrations.display.stop":
       case "host.integrations.display.input-reset":
       case "host.integrations.display.input":
-        this.#video?.handle(message);
         return;
       case "host.integrations.password-sign-in":
         void this.#passwordSignIn(message).catch(() => {
@@ -552,6 +593,12 @@ export class ComputerAppModuleHandler {
         return;
       case "host.integrations.computer-view":
         this.#registerComputerView(message);
+        return;
+      case "host.integrations.media.start":
+      case "host.integrations.media.demand":
+      case "host.integrations.media.refresh":
+      case "host.integrations.media.stop":
+      case "host.integrations.media.uplink":
         return;
       default:
         connection.display(message);
@@ -1348,7 +1395,8 @@ export class ComputerAppModuleHandler {
     this.#screenInFlight.clear();
     this.#screenConnection?.detach();
     this.#screenConnection = undefined;
-    this.#video?.close();
+    this.#mediaUplink?.deactivate();
+    if (this.#video) this.#videoSettled = this.#video.close();
     this.#video = undefined;
     this.#detachComputerUseEvents?.();
     this.#detachComputerUseEvents = undefined;
@@ -1451,6 +1499,8 @@ function isPersonFrame(message: HostToIntegrationsModuleMessage): boolean {
   switch (message.type) {
     case "host.integrations.display.start":
     case "host.integrations.display.demand":
+    case "host.integrations.media.start":
+    case "host.integrations.media.demand":
       return message.sources.every((source) => source.kind === "owner-view");
     case "host.integrations.display.input":
     case "host.integrations.display.input-reset":
@@ -1464,6 +1514,9 @@ function isPersonFrame(message: HostToIntegrationsModuleMessage): boolean {
     case "host.integrations.display.resolve":
     case "host.integrations.display.refresh":
     case "host.integrations.display.stop":
+    case "host.integrations.media.refresh":
+    case "host.integrations.media.stop":
+    case "host.integrations.media.uplink":
     case "host.integrations.password-sign-in":
     case "host.integrations.cancel":
       return true;

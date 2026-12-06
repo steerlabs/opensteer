@@ -43,6 +43,11 @@ import {
 export { temporaryComputersMigrationName } from "./temporary-computers-migration.js";
 import { SIDEBAR_TASK_SQL, sidebarTaskMigrationName } from "./sidebar-task-migration.js";
 export { sidebarTaskMigrationName } from "./sidebar-task-migration.js";
+import {
+  APP_UNIFIED_HOSTED_PUBLISHING_SQL,
+  appUnifiedHostedPublishingMigrationName,
+} from "./app-unified-hosted-migration.js";
+export { appUnifiedHostedPublishingMigrationName } from "./app-unified-hosted-migration.js";
 import { applyPluginRegistry, pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
@@ -1316,6 +1321,11 @@ export function migrationProvider(options?: {
               [sidebarTaskMigrationName]: {
                 async up(database) {
                   await sql.raw(SIDEBAR_TASK_SQL).execute(database);
+                },
+              },
+              [appUnifiedHostedPublishingMigrationName]: {
+                async up(database) {
+                  await sql.raw(APP_UNIFIED_HOSTED_PUBLISHING_SQL).execute(database);
                 },
               },
               [uiBuildsMigrationName]: {

@@ -1539,6 +1539,7 @@ await import(${JSON.stringify(fakeCodexAppServer)});`,
             browser.displayStarts,
             JSON.stringify({
               viewer: view.frames,
+              media: view.media.records,
               native: browser.nativeRequests,
             }),
           ).toHaveLength(1);
@@ -1657,7 +1658,7 @@ await import(${JSON.stringify(fakeCodexAppServer)});`,
         5_000,
         "owner display reopened while stopped",
       );
-      reopened.socket.terminate();
+      reopened.terminate();
 
       expect(await run(active, first)).toMatchObject({
         status: "failed",
@@ -1697,7 +1698,7 @@ await import(${JSON.stringify(fakeCodexAppServer)});`,
         .executeTakeFirstOrThrow();
       expect(pause.inputQueuePaused).toBe(true);
     } finally {
-      for (const viewer of viewers) viewer.socket.terminate();
+      for (const viewer of viewers) viewer.terminate();
       for (const restore of restoreViews) restore();
       shellData.close();
       await browser.close();

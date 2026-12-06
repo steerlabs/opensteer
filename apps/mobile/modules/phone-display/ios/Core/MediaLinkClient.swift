@@ -1,7 +1,7 @@
 import Foundation
 
 public enum MediaViewPhase: String {
-  case connecting, live, failed
+  case connecting, live, protected, failed
 }
 
 /// Everything a view needs to say about its subscription.
@@ -39,6 +39,10 @@ public struct MediaSubscriptionCallbacks {
 public protocol MediaSubscriptionToken: AnyObject {
   /// Call at decoder output for a frame `onFrame` delivered: acknowledges it and ends staleness.
   func decoded(_ header: MediaFrameHeader)
+  /// Call for a frame `onFrame` delivered that this view will not decode (no layer, waiting for a
+  /// keyframe, not drawn): it stops holding the acknowledgement for every other view of the same
+  /// picture. It neither ends staleness nor says a picture was drawn.
+  func released(_ header: MediaFrameHeader)
   /// The decoder lost its reference picture.
   func requestKeyframe()
   func setViewLongSide(_ longSide: Int)
@@ -77,8 +81,7 @@ public final class NativeMediaLinkPool {
     endpointUrl: String,
     authHeader: String,
     apiVersion: String,
-    sessionId: String,
-    surfaceId: String,
+    target: MediaSubscribeTarget,
     mode: String,
     viewLongSide: Int,
     callbacks: MediaSubscriptionCallbacks
@@ -105,8 +108,7 @@ public final class NativeMediaLinkPool {
         clients[key] = client
       }
       token = client.subscribeLocked(
-        sessionId: sessionId,
-        surfaceId: surfaceId,
+        target: target,
         mode: mode,
         viewLongSide: viewLongSide,
         callbacks: callbacks
@@ -120,11 +122,6 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
   private static let keyframeAfterMs = 1_000
   private static let noPictureAfterMs = 6_000
   private static let updateRequiredReason = "update-required"
-
-  private struct TargetKey: Hashable {
-    let sessionId: String
-    let surfaceId: String
-  }
 
   private struct FramePosition {
     let stream: UInt32
@@ -149,7 +146,7 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     /// The 6 s watchdog fired without the Host saying anything.
     var noPicture = false
     var watchdog: [DispatchWorkItem] = []
-    var lastAck: (epoch: UInt32, sequence: UInt32)?
+    var lastAck: FramePosition?
     var emitted: MediaViewState?
 
     init(
@@ -170,6 +167,10 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
       owner?.decoded(for: self, header: header)
     }
 
+    func released(_ header: MediaFrameHeader) {
+      owner?.released(for: self, header: header)
+    }
+
     func requestKeyframe() {
       owner?.requestKeyframe(for: self)
     }
@@ -183,35 +184,44 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     }
   }
 
+  private final class StreamHandle {
+    let stream: UInt32
+    var channels: [SharedChannel] = []
+    var config: MediaConfigBody?
+    var poster: (MediaPosterHeader, Data)?
+    var state: MediaStateBody?
+    var acknowledged: FramePosition?
+    var sentViewLongSide: Int
+
+    init(stream: UInt32, viewLongSide: Int) {
+      self.stream = stream
+      self.sentViewLongSide = viewLongSide
+    }
+  }
+
   private final class SharedChannel {
-    let targetKey: TargetKey
+    let target: MediaSubscribeTarget
     var requestId: String
-    let sessionId: String
-    let surfaceId: String
     var mode: String
     var viewLongSide: Int
-    var stream: UInt32?
+    weak var handle: StreamHandle?
+    var subscribedViewLongSide: Int?
+    var stream: UInt32? { handle?.stream }
     var phase: MediaViewPhase = .connecting
     var reason: String?
-    var lastConfig: MediaConfigBody?
-    var lastPoster: (MediaPosterHeader, Data)?
     var resubscribeWork: DispatchWorkItem?
     var resubscribeAttempts = 0
     var listeners: [ListenerHandle] = []
     var closed = false
 
     init(
-      targetKey: TargetKey,
+      target: MediaSubscribeTarget,
       requestId: String,
-      sessionId: String,
-      surfaceId: String,
       mode: String,
       viewLongSide: Int
     ) {
-      self.targetKey = targetKey
+      self.target = target
       self.requestId = requestId
-      self.sessionId = sessionId
-      self.surfaceId = surfaceId
       self.mode = mode
       self.viewLongSide = viewLongSide
     }
@@ -255,9 +265,9 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
   private var nextRequestId: UInt64 = 1
   private var reconnectAttempts = 0
   private var reconnectWork: DispatchWorkItem?
-  private var channelsByTarget: [TargetKey: SharedChannel] = [:]
+  private var channelsByTarget: [MediaSubscribeTarget: SharedChannel] = [:]
   private var channelsByRequest: [String: SharedChannel] = [:]
-  private var channelsByStream: [UInt32: SharedChannel] = [:]
+  private var handles: [UInt32: StreamHandle] = [:]
 
   init(
     endpointUrl: String,
@@ -298,16 +308,14 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
   }
 
   func subscribeLocked(
-    sessionId: String,
-    surfaceId: String,
+    target: MediaSubscribeTarget,
     mode: String,
     viewLongSide: Int,
     callbacks: MediaSubscriptionCallbacks
   ) -> MediaSubscriptionToken {
     let clamped = max(128, min(4096, viewLongSide))
-    let targetKey = TargetKey(sessionId: sessionId, surfaceId: surfaceId)
 
-    if let existing = channelsByTarget[targetKey], !existing.closed {
+    if let existing = channelsByTarget[target], !existing.closed {
       let handle = ListenerHandle(
         owner: self,
         channel: existing,
@@ -320,10 +328,10 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
       let demand = existing.recomputeDemand()
       publishLocked(handle)
       syncWatchdogLocked(handle)
-      if let cfg = existing.lastConfig {
+      if let cfg = existing.handle?.config {
         callbacks.onConfig(cfg)
       }
-      if let poster = existing.lastPoster {
+      if let poster = existing.handle?.poster {
         callbacks.onPoster(poster.0, poster.1)
       }
 
@@ -333,23 +341,10 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
       } else if socketOpen {
         if demand.modeChanged {
           resubscribeInPlaceLocked(existing)
-        } else if let stream = existing.stream {
-          if demand.viewChanged {
-            sendBinaryLocked(
-              MediaWire.encodeRate(
-                stream: stream,
-                maxBitrateBps: 0,
-                maxFps: 0,
-                maxLongSide: UInt16(existing.viewLongSide)
-              )
-            )
-          }
+        } else {
+          syncRateLocked(existing.handle)
           // The joining view has no reference picture: one keyframe paints it.
-          if existing.phase == .live {
-            sendBinaryLocked(
-              MediaWire.encodeKeyReq(stream: stream, epoch: existing.lastConfig?.epoch ?? 0)
-            )
-          }
+          if existing.phase == .live { sendKeyRequestLocked(existing) }
         }
       } else if !updateRequired {
         ensureConnectedLocked()
@@ -360,10 +355,8 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     let requestId = "ios_sub_\(nextRequestId)"
     nextRequestId += 1
     let channel = SharedChannel(
-      targetKey: targetKey,
+      target: target,
       requestId: requestId,
-      sessionId: sessionId,
-      surfaceId: surfaceId,
       mode: mode,
       viewLongSide: clamped
     )
@@ -380,7 +373,7 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     )
     callbacks.onAttached?(handle)
     channel.listeners.append(handle)
-    channelsByTarget[targetKey] = channel
+    channelsByTarget[target] = channel
     channelsByRequest[requestId] = channel
     publishLocked(handle)
     syncWatchdogLocked(handle)
@@ -400,37 +393,61 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     }
   }
 
+  private func released(for handle: ListenerHandle, header: MediaFrameHeader) {
+    queue.async { [weak self] in
+      self?.finishedLocked(handle, header: header, decoded: false)
+    }
+  }
+
   private func decodedLocked(_ handle: ListenerHandle, header: MediaFrameHeader) {
+    finishedLocked(handle, header: header, decoded: true)
+  }
+
+  /// A view is done with a delivered frame: it drew it (`decoded`) or will not (released).
+  private func finishedLocked(_ handle: ListenerHandle, header: MediaFrameHeader, decoded: Bool) {
     guard !handle.closed, let channel = handle.channel, !channel.closed,
       let first = handle.firstFrame, header.stream == first.stream, header.stream == channel.stream,
       first.precedes(epoch: header.epoch, sequence: header.sequence)
     else { return }
-    if handle.stale {
+    if decoded && handle.stale {
       handle.stale = false
       handle.noPicture = false
       syncWatchdogLocked(handle)
       publishLocked(handle)
     }
-    handle.lastAck = (header.epoch, header.sequence)
-    flushAckLocked(channel)
+    if handle.lastAck?.precedes(epoch: header.epoch, sequence: header.sequence) != false {
+      handle.lastAck = FramePosition(stream: header.stream, epoch: header.epoch, sequence: header.sequence)
+      flushAckLocked(channel.handle)
+    }
   }
 
-  /// ACKs the oldest picture any view has decoded, so a fast thumbnail never outruns the viewport.
-  private func flushAckLocked(_ channel: SharedChannel) {
-    guard socketOpen, let stream = channel.stream else { return }
-    var minAck: (epoch: UInt32, sequence: UInt32)?
-    for listener in channel.listeners where !listener.closed {
-      guard let ack = listener.lastAck else { continue }
-      if let current = minAck,
-        current.epoch < ack.epoch || (current.epoch == ack.epoch && current.sequence <= ack.sequence)
-      {
-        continue
+  /// Acknowledge the common decoder progress once, including across distinct requests.
+  private func flushAckLocked(_ handle: StreamHandle?) {
+    guard socketOpen, let handle else { return }
+    var earliest: FramePosition?
+    for channel in handle.channels {
+      for listener in channel.listeners where listener.firstFrame != nil {
+        guard let ack = listener.lastAck else { return }
+        if earliest?.precedes(epoch: ack.epoch, sequence: ack.sequence) != true { earliest = ack }
       }
-      minAck = ack
     }
-    if let minAck {
-      sendBinaryLocked(MediaWire.encodeAck(stream: stream, epoch: minAck.epoch, sequence: minAck.sequence))
-    }
+    guard let earliest else { return }
+    if let acknowledged = handle.acknowledged,
+      earliest.precedes(epoch: acknowledged.epoch, sequence: acknowledged.sequence) { return }
+    handle.acknowledged = earliest
+    sendBinaryLocked(MediaWire.encodeAck(stream: handle.stream, epoch: earliest.epoch, sequence: earliest.sequence))
+  }
+
+  private func syncRateLocked(_ handle: StreamHandle?) {
+    guard socketOpen, let handle else { return }
+    let consumers = handle.channels.flatMap(\.listeners)
+    let controls = consumers.filter { $0.mode == "control" }
+    guard let largest = (controls.isEmpty ? consumers : controls).map(\.viewLongSide).max() else { return }
+    let next = max(256, largest)
+    guard next != handle.sentViewLongSide else { return }
+    handle.sentViewLongSide = next
+    sendBinaryLocked(MediaWire.encodeRate(stream: handle.stream, maxBitrateBps: 0, maxFps: 0,
+      maxLongSide: UInt16(next)))
   }
 
   private func requestKeyframe(for handle: ListenerHandle) {
@@ -441,8 +458,8 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
   }
 
   private func sendKeyRequestLocked(_ channel: SharedChannel) {
-    guard socketOpen, let stream = channel.stream else { return }
-    sendBinaryLocked(MediaWire.encodeKeyReq(stream: stream, epoch: channel.lastConfig?.epoch ?? 0))
+    guard socketOpen, let handle = channel.handle, channel.phase != .protected else { return }
+    sendBinaryLocked(MediaWire.encodeKeyReq(stream: handle.stream, epoch: handle.config?.epoch ?? 0))
   }
 
   private func setViewLongSide(for handle: ListenerHandle, longSide: Int) {
@@ -451,17 +468,8 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
       guard let self, !handle.closed, let channel = handle.channel, !channel.closed else { return }
       if handle.viewLongSide == clamped { return }
       handle.viewLongSide = clamped
-      let demand = channel.recomputeDemand()
-      if demand.viewChanged, self.socketOpen, let stream = channel.stream {
-        self.sendBinaryLocked(
-          MediaWire.encodeRate(
-            stream: stream,
-            maxBitrateBps: 0,
-            maxFps: 0,
-            maxLongSide: UInt16(channel.viewLongSide)
-          )
-        )
-      }
+      _ = channel.recomputeDemand()
+      self.syncRateLocked(channel.handle)
     }
   }
 
@@ -488,18 +496,8 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
       if demand.modeChanged && !updateRequired && socketOpen {
         resubscribeInPlaceLocked(channel)
       } else {
-        if demand.viewChanged, socketOpen, let stream = channel.stream {
-          sendBinaryLocked(
-            MediaWire.encodeRate(
-              stream: stream,
-              maxBitrateBps: 0,
-              maxFps: 0,
-              maxLongSide: UInt16(channel.viewLongSide)
-            )
-          )
-        }
-        // Release any acknowledgement the departed view was holding back.
-        flushAckLocked(channel)
+        syncRateLocked(channel.handle)
+        flushAckLocked(channel.handle)
       }
       return
     }
@@ -508,25 +506,14 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     channel.closed = true
     channel.resubscribeWork?.cancel()
     channel.resubscribeWork = nil
-    if channelsByTarget[channel.targetKey] === channel {
-      channelsByTarget.removeValue(forKey: channel.targetKey)
+    if channelsByTarget[channel.target] === channel {
+      channelsByTarget.removeValue(forKey: channel.target)
     }
     if channelsByRequest[channel.requestId] === channel {
       channelsByRequest.removeValue(forKey: channel.requestId)
     }
-    let stream = channel.stream
-    if let stream, channelsByStream[stream] === channel {
-      channelsByStream.removeValue(forKey: stream)
-    }
-    if socketOpen {
-      if let encoded = try? MediaWire.encodeControl(
-        type: .unsubscribe,
-        stream: stream ?? 0,
-        body: MediaUnsubscribeBody(stream: stream, requestId: channel.requestId)
-      ) {
-        sendBinaryLocked(encoded)
-      }
-    }
+    sendUnsubscribeLocked(channel)
+    endHostSubscriptionLocked(channel)
     if channelsByTarget.isEmpty {
       closeSocketLocked(code: .normalClosure, reason: "Idle")
       onEmpty(self)
@@ -640,7 +627,7 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     socketOpen = false
     urlSession?.invalidateAndCancel()
     urlSession = nil
-    channelsByStream.removeAll()
+    handles.removeAll()
 
     if code == MediaWireConstants.updateRequiredCloseCode {
       requireUpdateLocked()
@@ -704,7 +691,7 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     task = nil
     urlSession?.invalidateAndCancel()
     urlSession = nil
-    channelsByStream.removeAll()
+    handles.removeAll()
   }
 
   private func scheduleResubscribeLocked(_ channel: SharedChannel) {
@@ -741,6 +728,8 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     if channelsByRequest[channel.requestId] === channel {
       channelsByRequest.removeValue(forKey: channel.requestId)
     }
+    sendUnsubscribeLocked(channel)
+    endHostSubscriptionLocked(channel)
     channel.requestId = "ios_sub_\(nextRequestId)"
     nextRequestId += 1
     channelsByRequest[channel.requestId] = channel
@@ -750,13 +739,13 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
   private func sendSubscribeLocked(_ channel: SharedChannel) {
     let body = MediaSubscribeBody(
       requestId: channel.requestId,
-      sessionId: channel.sessionId,
-      surfaceId: channel.surfaceId,
+      target: channel.target,
       mode: channel.mode,
       maxLongSide: maxDecodableLongSide,
       viewLongSide: channel.viewLongSide
     )
     if let data = try? MediaWire.encodeControl(type: .subscribe, stream: 0, body: body) {
+      channel.subscribedViewLongSide = channel.viewLongSide
       sendBinaryLocked(data)
     }
   }
@@ -771,32 +760,54 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     task.send(.data(data)) { _ in }
   }
 
+  private func sendUnsubscribeLocked(_ channel: SharedChannel) {
+    guard socketOpen, channel.subscribedViewLongSide != nil else { return }
+    let stream = channel.stream
+    if let record = try? MediaWire.encodeControl(type: .unsubscribe, stream: stream ?? 0,
+      body: MediaUnsubscribeBody(stream: stream, requestId: channel.requestId)) {
+      sendBinaryLocked(record)
+    }
+  }
+
+  private func detachLocked(_ channel: SharedChannel) {
+    guard let handle = channel.handle else { return }
+    channel.handle = nil
+    handle.channels.removeAll { $0 === channel }
+    guard handles[handle.stream] === handle else { return }
+    if handle.channels.isEmpty {
+      handles.removeValue(forKey: handle.stream)
+    } else {
+      flushAckLocked(handle)
+      syncRateLocked(handle)
+    }
+  }
+
   /// The channel's Host subscription ended: it subscribes again before it shows anything new.
   private func endHostSubscriptionLocked(_ channel: SharedChannel) {
-    if let stream = channel.stream, channelsByStream[stream] === channel {
-      channelsByStream.removeValue(forKey: stream)
-    }
-    channel.stream = nil
+    detachLocked(channel)
+    channel.subscribedViewLongSide = nil
     markStaleLocked(channel)
   }
 
   /// A Host subscription began or ended: every view is stale until it decodes one of its frames.
-  private func markStaleLocked(_ channel: SharedChannel) {
+  private func markStaleLocked(_ channel: SharedChannel, publish: Bool = true) {
     for listener in channel.listeners where !listener.closed {
       listener.firstFrame = nil
       listener.lastAck = nil
       if !listener.stale {
         listener.stale = true
-        syncWatchdogLocked(listener)
-        publishLocked(listener)
+        if publish {
+          syncWatchdogLocked(listener)
+          publishLocked(listener)
+        }
       }
     }
   }
 
   private func setPhaseLocked(_ channel: SharedChannel, _ phase: MediaViewPhase, reason: String? = nil) {
-    let recovered = channel.phase == .failed && phase != .failed
+    let recovered = phase == .protected || (channel.phase == .failed && phase != .failed)
     channel.phase = phase
-    channel.reason = phase == .failed ? reason : nil
+    channel.reason = phase == .failed || phase == .protected ? reason : nil
     for listener in channel.listeners where !listener.closed {
       // Once the Host has spoken again after a failure, the 6 s watchdog starts afresh.
       if recovered { listener.noPicture = false }
@@ -808,7 +819,9 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
   private func publishLocked(_ handle: ListenerHandle) {
     guard !handle.closed, let channel = handle.channel else { return }
     let next: MediaViewState
-    if channel.phase == .failed {
+    if channel.phase == .protected {
+      next = MediaViewState(phase: .protected, reason: channel.reason, stale: true)
+    } else if channel.phase == .failed {
       next = MediaViewState(phase: .failed, reason: channel.reason ?? "failed", stale: handle.stale)
     } else if handle.noPicture {
       next = MediaViewState(phase: .failed, reason: "no-picture", stale: handle.stale)
@@ -823,7 +836,8 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
   /// Runs the first-picture watchdog only while a view is stale and the Host has not said it failed.
   private func syncWatchdogLocked(_ handle: ListenerHandle) {
     let wanted =
-      !handle.closed && handle.stale && !handle.noPicture && handle.channel?.phase != .failed
+      !handle.closed && handle.stale && !handle.noPicture
+        && handle.channel?.phase != .failed && handle.channel?.phase != .protected
     guard wanted else {
       disarmWatchdogLocked(handle)
       return
@@ -863,73 +877,85 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
 
     switch record {
     case .frame(let header, let payload):
-      guard let channel = channelsByStream[header.stream], !channel.closed else { return }
-      for listener in channel.listeners where !listener.closed {
-        if listener.firstFrame == nil {
-          listener.firstFrame = FramePosition(
-            stream: header.stream,
-            epoch: header.epoch,
-            sequence: header.sequence
-          )
+      guard let handle = handles[header.stream], handle.state?.state != "protected" else { return }
+      for channel in handle.channels {
+        for listener in channel.listeners {
+          if listener.firstFrame == nil {
+            listener.firstFrame = FramePosition(stream: header.stream, epoch: header.epoch, sequence: header.sequence)
+          }
+          listener.callbacks.onFrame(header, payload)
         }
-        listener.callbacks.onFrame(header, payload)
       }
 
     case .poster(let header, let payload):
-      guard let channel = channelsByStream[header.stream], !channel.closed else { return }
-      channel.lastPoster = (header, payload)
-      for listener in channel.listeners where !listener.closed {
-        listener.callbacks.onPoster(header, payload)
-      }
+      guard let handle = handles[header.stream], handle.state?.state != "protected" else { return }
+      handle.poster = (header, payload)
+      for listener in handle.channels.flatMap(\.listeners) { listener.callbacks.onPoster(header, payload) }
 
     case .open(let stream, let body):
-      let channel = body.requestId.flatMap { channelsByRequest[$0] } ?? channelsByStream[stream]
-      guard let channel, !channel.closed else { return }
-      if let prev = channel.stream, prev != stream, channelsByStream[prev] === channel {
-        channelsByStream.removeValue(forKey: prev)
-      }
-      // Everything after OPEN belongs to this Host subscription; nothing before it counts.
+      guard let requestId = body.requestId, let channel = channelsByRequest[requestId],
+        let subscribedSize = channel.subscribedViewLongSide, channel.stream != stream
+      else { return }
+      detachLocked(channel)
       markStaleLocked(channel)
-      channel.stream = stream
       channel.resubscribeAttempts = 0
-      channelsByStream[stream] = channel
+      let alias = handles[stream]
+      let handle = alias ?? StreamHandle(stream: stream, viewLongSide: subscribedSize)
+      handle.channels.append(channel)
+      handles[stream] = handle
+      channel.handle = handle
+      if let state = handle.state { applyStateLocked(channel, state) }
+      if let config = handle.config {
+        for listener in channel.listeners { listener.callbacks.onConfig(config) }
+      }
+      if let (header, payload) = handle.poster {
+        for listener in channel.listeners { listener.callbacks.onPoster(header, payload) }
+      }
+      syncRateLocked(handle)
+      if alias != nil && channel.phase == .live { sendKeyRequestLocked(channel) }
 
     case .config(let stream, let body):
-      guard let channel = channelsByStream[stream], !channel.closed else { return }
-      channel.lastConfig = body
-      for listener in channel.listeners where !listener.closed {
-        listener.callbacks.onConfig(body)
-      }
+      guard let handle = handles[stream] else { return }
+      handle.config = body
+      for listener in handle.channels.flatMap(\.listeners) { listener.callbacks.onConfig(body) }
 
     case .state(let stream, let body):
-      guard let channel = channelsByStream[stream], !channel.closed else { return }
-      switch body.state {
-      case "starting": setPhaseLocked(channel, .connecting)
-      case "live": setPhaseLocked(channel, .live)
-      default: setPhaseLocked(channel, .failed, reason: body.reason ?? body.state)
-      }
+      guard let handle = handles[stream] else { return }
+      handle.state = body
+      if body.state == "protected" { handle.poster = nil }
+      for channel in handle.channels { applyStateLocked(channel, body) }
 
     case .close(let stream, let body):
-      let channel: SharedChannel?
-      if stream > 0 {
-        channel = channelsByStream[stream]
-      } else if let reqId = body.requestId {
-        channel = channelsByRequest[reqId]
+      let channels: [SharedChannel]
+      if let requestId = body.requestId {
+        channels = channelsByRequest[requestId].map { [$0] } ?? []
       } else {
-        channel = nil
+        channels = handles[stream]?.channels ?? []
       }
-      guard let channel, !channel.closed else { return }
-      endHostSubscriptionLocked(channel)
-      channel.lastConfig = nil
-      if body.tryAgain == true && !updateRequired {
-        setPhaseLocked(channel, .connecting)
-        scheduleResubscribeLocked(channel)
-      } else {
-        setPhaseLocked(channel, .failed, reason: body.reason ?? "closed")
+      for channel in channels {
+        endHostSubscriptionLocked(channel)
+        if body.tryAgain == true && !updateRequired {
+          setPhaseLocked(channel, .connecting)
+          scheduleResubscribeLocked(channel)
+        } else {
+          setPhaseLocked(channel, .failed, reason: body.reason ?? "closed")
+        }
       }
 
     case .ack, .keyReq, .rate, .subscribe, .unsubscribe:
       break
     }
   }
+  private func applyStateLocked(_ channel: SharedChannel, _ body: MediaStateBody) {
+    switch body.state {
+    case "starting": setPhaseLocked(channel, .connecting)
+    case "live": setPhaseLocked(channel, .live)
+    case "asleep": setPhaseLocked(channel, .failed, reason: "asleep")
+    case "protected":
+      markStaleLocked(channel, publish: false)
+      setPhaseLocked(channel, .protected, reason: body.reason)
+    default: setPhaseLocked(channel, .failed, reason: body.reason ?? body.state)
+    }
+  }
+
 }

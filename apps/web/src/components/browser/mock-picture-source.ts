@@ -1,21 +1,21 @@
 import type { MockHostClient } from "@opensteer/client/mock";
 import { MediaCodec, type MediaConfigBody } from "@opensteer/media";
 import type { ViewerSurfaceSnapshot } from "../../media/media-viewer-client.js";
-import type { BrowserPictureSource } from "./browser-picture.js";
+import type { MediaPictureSource } from "./browser-picture.js";
 
-type MockPicture = NonNullable<ReturnType<MockHostClient["mockBrowserPicture"]>>;
+type MockPicture = NonNullable<ReturnType<MockHostClient["mockMediaPicture"]>>;
+type MockPictures = Pick<MockHostClient, "mockMediaPicture" | "subscribeMockMedia">;
 
 /**
  * The mock Home's pictures, drawn the way the media viewer draws a real Home's: a subscription per
- * canvas, live once its picture is drawn, and stale (its last picture kept) while the mock has
- * none to show.
+ * canvas and media target, live once its picture is drawn, and stale (its last picture kept) while
+ * the mock has none to show. The mock Home resolves an owner view or a task's window to its
+ * window tab, as the Home does.
  */
-export function mockPictureSource(
-  client: Pick<MockHostClient, "mockBrowserPicture" | "subscribeBrowserWatch">,
-): BrowserPictureSource {
+export function mockPictureSource(client: MockPictures): MediaPictureSource {
   let attachments = 0;
   return {
-    attachCanvas(canvas, { sessionId, surfaceId, onState }) {
+    attachCanvas(canvas, { target, onState }) {
       const key = `mock_${++attachments}`;
       let shown: MockPicture | null = null;
       let config: MediaConfigBody | null = null;
@@ -31,7 +31,7 @@ export function mockPictureSource(
         displayedGeometryRevision: config?.geometryRevision ?? null,
       });
       const update = () => {
-        const picture = client.mockBrowserPicture(sessionId, surfaceId);
+        const picture = client.mockMediaPicture(target);
         if (picture === shown) return;
         shown = picture;
         if (!picture) {
@@ -45,7 +45,7 @@ export function mockPictureSource(
           onState(snapshot(true));
         });
       };
-      const stop = client.subscribeBrowserWatch(sessionId, surfaceId, update);
+      const stop = client.subscribeMockMedia(target, update);
       onState(snapshot(false));
       update();
       return {

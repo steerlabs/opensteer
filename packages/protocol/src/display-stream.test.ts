@@ -19,6 +19,19 @@ import {
   DisplayViewerControlSchema,
   displayViewerCloseCodes,
   isRetryableDisplayViewerClose,
+  DisplayDemandSchema,
+  DisplayProducerSourceSchema,
+  DisplaySourceSchema,
+  DisplayStreamReasonSchema,
+  OwnerViewDisplaySourceSchema,
+  TabDisplaySourceSchema,
+  TaskSessionDisplaySourceSchema,
+  decodeMacVideoAttachmentRecord,
+  decodeMacVideoPoster,
+  displaySourceKey,
+  encodeMacVideoPoster,
+  macVideoPosterMaxPayloadBytes,
+  MacVideoPosterHeaderSchema,
 } from "./display-stream.js";
 import {
   HostToIntegrationsModuleMessageSchema,
@@ -595,5 +608,110 @@ describe("phone owner control wire", () => {
         streamId,
       }).success,
     ).toBe(true);
+  });
+});
+
+describe("display sources", () => {
+  const task = { kind: "task-session", sessionId, appKey: "com.apple.Notes" } as const;
+  const owner = {
+    kind: "owner-view",
+    viewId: "cvw_44444444-4444-4444-8444-444444444444",
+    generation: 2,
+  } as const;
+  const tab = { kind: "tab", tabId: "tab_window_1" } as const;
+
+  it("names each source arm and keeps a tab away from producers", () => {
+    expect(TaskSessionDisplaySourceSchema.parse(task)).toEqual(task);
+    expect(OwnerViewDisplaySourceSchema.parse(owner)).toEqual(owner);
+    expect(TabDisplaySourceSchema.parse(tab)).toEqual(tab);
+    for (const source of [task, owner, tab]) {
+      expect(DisplaySourceSchema.parse(source)).toEqual(source);
+    }
+    expect(DisplayProducerSourceSchema.parse(task)).toEqual(task);
+    expect(DisplayProducerSourceSchema.parse(owner)).toEqual(owner);
+    expect(DisplayProducerSourceSchema.safeParse(tab).success).toBe(false);
+    expect(DisplayDemandSchema.safeParse([task, tab]).success).toBe(false);
+    for (const bad of [
+      { ...tab, extra: 1 },
+      { kind: "tab" },
+      { kind: "tab", tabId: "" },
+      { kind: "tab", tabId: "t".repeat(513) },
+      { kind: "window", tabId: "tab_1" },
+    ]) {
+      expect(DisplaySourceSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+
+  it("keys every arm distinctly", () => {
+    expect(displaySourceKey(TaskSessionDisplaySourceSchema.parse(task))).toBe(
+      `task:${sessionId}:com.apple.Notes`,
+    );
+    expect(displaySourceKey(OwnerViewDisplaySourceSchema.parse(owner))).toBe(
+      "owner:cvw_44444444-4444-4444-8444-444444444444:2",
+    );
+    expect(displaySourceKey(TabDisplaySourceSchema.parse(tab))).toBe("tab:tab_window_1");
+  });
+
+  it("reads why a native picture sleeps", () => {
+    for (const reason of ["window-not-current", "no-current-session"]) {
+      expect(DisplayStreamReasonSchema.parse(reason)).toBe(reason);
+    }
+  });
+});
+
+describe("helper attachment records", () => {
+  const poster = MacVideoPosterHeaderSchema.parse({
+    streamId,
+    generation: 4,
+    poster: "jpeg",
+    width: 640,
+    height: 360,
+  });
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+
+  it("round trips a poster in the frame envelope and tells it from a frame", () => {
+    const encoded = encodeMacVideoPoster(poster, jpeg);
+    // Same envelope: 4-byte big-endian header length, JSON header, payload.
+    expect(encoded).toEqual(envelope(poster, jpeg));
+    expect(decodeMacVideoPoster(encoded)).toEqual({ header: poster, payload: jpeg });
+    expect(decodeMacVideoAttachmentRecord(encoded)).toEqual({
+      kind: "poster",
+      header: poster,
+      payload: jpeg,
+    });
+    const frame = encodeDisplayMediaFrame(DisplayMediaFrameHeaderSchema.parse(mediaKey), jpeg);
+    expect(decodeMacVideoAttachmentRecord(frame)).toEqual({
+      kind: "frame",
+      header: mediaKey,
+      payload: jpeg,
+    });
+  });
+
+  it("refuses a malformed, oversize or unknown poster", () => {
+    for (const header of [
+      { ...poster, poster: "png" },
+      { ...poster, extra: 1 },
+      { ...poster, generation: 0 },
+      { ...poster, width: 641 },
+      { ...poster, height: 0 },
+      { ...poster, width: 1.5 },
+      { ...poster, streamId: "dsp_bad" },
+      { streamId, generation: 4, poster: "jpeg", width: 640 },
+    ]) {
+      expect(() => decodeMacVideoAttachmentRecord(envelope(header, jpeg))).toThrow();
+      expect(() => encodeMacVideoPoster(header as never, jpeg)).toThrow();
+    }
+    const limit = macVideoPosterMaxPayloadBytes;
+    expect(encodeMacVideoPoster(poster, new Uint8Array(limit)).byteLength).toBeGreaterThan(limit);
+    for (const payload of [new Uint8Array(), new Uint8Array(limit + 1)]) {
+      expect(() => encodeMacVideoPoster(poster, payload)).toThrow();
+    }
+    expect(() =>
+      decodeMacVideoAttachmentRecord(envelope(poster, new Uint8Array(limit + 1))),
+    ).toThrow();
+    // A frame header with a poster key is not a frame.
+    expect(() =>
+      decodeMacVideoAttachmentRecord(envelope({ ...mediaKey, poster: "jpeg" })),
+    ).toThrow();
   });
 });

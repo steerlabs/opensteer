@@ -250,22 +250,35 @@ it("preserves app, engine and runner estates and their backend identities across
   await sql`insert into app_kv (app_id, key, value, size_bytes)
     values (${html}, 'counter', '{"value":2}', 11)`.execute(database);
   const deploymentId = `had_${randomUUID()}`;
+  const staticDeploymentId = `had_${randomUUID()}`;
+  const archivedDeploymentId = `had_${randomUUID()}`;
   const hostedLink = "https://visitor.example.invalid/share/retained";
+  // A live server app mid-redeploy, a static app being unshared while its upload is cancelled, and
+  // an archived static app: every hosted kind and lifecycle state the standalone service records.
   await sql`insert into app_hosted_deployments
-    (app_id, deployment_id, url, persistent_data, env_keys, live_version, deployed_at, operation_stage,
-     operation_version, operation_started_at, failure_stage, failure_version, failure_message, failed_at)
-    values (${server}, ${deploymentId}, 'https://retained.example.invalid', true, '["KEY"]', 1, ${archivedAt},
-      'building', 1, ${publishedAt}, 'starting', 1, 'Exited', ${archivedAt})`.execute(database);
+    (app_id, deployment_id, kind, status, url, persistent_data, env_keys, live_version, deployed_at,
+     operation_stage, operation_version, operation_started_at, operation_cancelling, failure_stage,
+     failure_version, failure_message, failed_at, unshared_at, cleanup_at, archived_at)
+    values (${server}, ${deploymentId}, 'server', 'live', 'https://retained.example.invalid', true, '["KEY"]', 1,
+      ${archivedAt}, 'building', 1, ${publishedAt}, false, 'starting', 1, 'Exited', ${archivedAt}, null, null, null),
+      (${html}, ${staticDeploymentId}, 'static', 'unshared', 'https://static.example.invalid', false, '[]', 3,
+      ${archivedAt}, 'uploading', 3, ${publishedAt}, true, null, null, null, null, ${publishedAt}, ${publishedAt},
+      null),
+      (${bundle}, ${archivedDeploymentId}, 'static', 'archived', 'https://archived.example.invalid', false, '[]',
+      null, null, null, null, null, false, null, null, null, null, ${archivedAt}, ${archivedAt}, ${publishedAt})
+  `.execute(database);
   await sql`insert into app_hosted_cleanup_queue (app_id, created_at) values (${appId()}, ${publishedAt})`.execute(
     database,
   );
   const homeLinkId = randomUUID();
   const hostedLinkId = randomUUID();
-  await sql`insert into app_access (id, app_id, kind, granted_by, created_at, last_used_at, external_link)
-    values (${homeLinkId}, ${html}, 'link', '{"kind":"user-session"}', ${archivedAt}, ${publishedAt}, null),
-      (${hostedLinkId}, ${server}, 'link', '{"kind":"user-session"}', ${archivedAt}, null, ${hostedLink})`.execute(
-    database,
-  );
+  // A link shared from the Home itself was revoked when sharing moved to the hosted service.
+  await sql`insert into app_access
+    (id, app_id, kind, granted_by, created_at, last_used_at, external_link, revoked_at)
+    values (${homeLinkId}, ${html}, 'link', '{"kind":"user-session"}', ${archivedAt}, ${publishedAt}, null,
+      ${publishedAt}),
+      (${hostedLinkId}, ${server}, 'link', '{"kind":"user-session"}', ${archivedAt}, null, ${hostedLink},
+      null)`.execute(database);
   const deviceId = await getSelfDeviceId(database, home.runnerId);
   expect(deviceId).not.toBeNull();
   const openTab = createId("tab");
@@ -394,23 +407,65 @@ it("preserves app, engine and runner estates and their backend identities across
     { pluginId: html, key: "counter", value: { value: 2 }, sizeBytes: 11 },
   ]);
   expect(
-    await database.selectFrom("pluginAccess").selectAll().orderBy("target").execute(),
+    await database
+      .selectFrom("pluginAccess")
+      .selectAll()
+      .orderBy("externalLink", (order) => order.nullsFirst())
+      .execute(),
   ).toMatchObject([
-    { id: homeLinkId, pluginId: html, target: "home-pages", lastUsedAt: publishedAt },
-    { id: hostedLinkId, pluginId: server, target: "hosted", externalLink: hostedLink },
+    {
+      id: homeLinkId,
+      pluginId: html,
+      externalLink: null,
+      lastUsedAt: publishedAt,
+      revokedAt: publishedAt,
+    },
+    { id: hostedLinkId, pluginId: server, externalLink: hostedLink, revokedAt: null },
   ]);
-  expect(await database.selectFrom("pluginHostedDeployments").selectAll().execute()).toMatchObject([
+  expect(
+    await database.selectFrom("pluginHostedDeployments").selectAll().orderBy("url").execute(),
+  ).toMatchObject([
+    {
+      pluginId: bundle,
+      deploymentId: archivedDeploymentId,
+      kind: "static",
+      status: "archived",
+      liveVersion: null,
+      operationCancelling: false,
+      unsharedAt: archivedAt,
+      cleanupAt: archivedAt,
+      archivedAt: publishedAt,
+    },
     {
       pluginId: server,
       deploymentId,
+      kind: "server",
+      status: "live",
       envKeys: ["KEY"],
       persistentData: true,
       liveVersion: 1,
       operationVersion: 1,
       operationStage: "building",
+      operationCancelling: false,
       failureVersion: 1,
       failureMessage: "Exited",
+      unsharedAt: null,
+      cleanupAt: null,
+      archivedAt: null,
       liveSourceDigest: null,
+    },
+    {
+      pluginId: html,
+      deploymentId: staticDeploymentId,
+      kind: "static",
+      status: "unshared",
+      liveVersion: 3,
+      operationStage: "uploading",
+      operationVersion: 3,
+      operationCancelling: true,
+      unsharedAt: publishedAt,
+      cleanupAt: publishedAt,
+      archivedAt: null,
     },
   ]);
   expect(await database.selectFrom("pluginHostedCleanupQueue").selectAll().execute()).toHaveLength(

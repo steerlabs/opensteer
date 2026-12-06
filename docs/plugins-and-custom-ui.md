@@ -120,11 +120,12 @@ names its computer; it runs from its folder there, and when the folder is in Age
 computer the Home ships a snapshot of it (with `PLUGIN_DATA` kept on that computer across
 versions). Server tools join the plugin tool namespace as local server tools do today.
 
-**Hosting.** A plugin with an HTTP server part can be put in Opensteer's cloud (today's hosted
-apps: Railpack/Dockerfile build, Fly.io microVM, encrypted environment, optional `/data`, share
-links). A deploy records the plugin version it came from. Sharing a server always means hosting a
-copy; visitors never reach a person's computer. Pages parts share by link from a Home with a
-public address, as today.
+**Hosting.** Homes stay private: visitors never reach a Home or a person's computer. Sharing a
+plugin always means publishing a copy to Opensteer's hosted service (`apps/hosted-apps`) with
+credentials the Account issues. A pages part is served as static files from R2; an HTTP server part
+runs on its own Fly Machine (Railpack/Dockerfile build, encrypted environment, optional saved
+`/data`). A deploy records the plugin version it came from. Share links are issued and revoked by
+the hosted service only.
 
 **No approvals to run code.** Installing, publishing, starting and placing a server part are
 commands admitted by the authority rule. Placing a server on a computer needs what a shell there

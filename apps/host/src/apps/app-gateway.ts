@@ -17,14 +17,12 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { desktopHomeUiOrigin, desktopHostRouteOrigin } from "@opensteer/protocol/desktop";
-import type { AppVisitorAdmission } from "@opensteer/database";
 import type { IdentityService } from "@opensteer/identity";
 import {
   appIdFromAppHost,
   appIdFromHostname,
   appOriginHeader,
   appOriginKey,
-  appOriginShareParameter,
   appOriginTicketParameter,
   isAppOriginUrl,
   isUnderAppHostSuffix,
@@ -52,31 +50,18 @@ import {
 } from "./app-proxy.js";
 import type { AppBridgeService } from "./app-bridge.js";
 import type { AppService } from "./app-service.js";
-import { appShareLinks, type AppShareLinks } from "./app-share.js";
 
 const cookieLifetime = 30 * 24 * 60 * 60 * 1_000;
 const loopbackParents = ["localhost", "127.0.0.1"];
-const identitySchema = z.union([
-  // The owner, on their Home session.
-  z.strictObject({
-    appId: AppIdSchema,
-    kind: z.enum(["app", "plugin"]),
-    origin: z.string(),
-    userId: UserIdSchema,
-    sessionId: AuthSessionIdSchema,
-    theme: z.enum(["light", "dark"]),
-    expiry: z.number().int(),
-  }),
-  // A visitor: one entry of the app's access list, which the one decision reads on every
-  // request. Never a user of the Home: no session, and nothing but this app's own address.
-  z.strictObject({
-    appId: AppIdSchema,
-    kind: z.literal("visitor"),
-    origin: z.string(),
-    accessId: z.uuid(),
-    expiry: z.number().int(),
-  }),
-]);
+const identitySchema = z.strictObject({
+  appId: AppIdSchema,
+  kind: z.enum(["app", "plugin"]),
+  origin: z.string(),
+  userId: UserIdSchema,
+  sessionId: AuthSessionIdSchema,
+  theme: z.enum(["light", "dark"]),
+  expiry: z.number().int(),
+});
 type AppIdentity = z.infer<typeof identitySchema>;
 const bridgeTokenSchema = z.strictObject({
   appId: AppIdSchema,
@@ -87,19 +72,8 @@ const bridgeTokenSchema = z.strictObject({
 });
 type AppBridgeToken = z.infer<typeof bridgeTokenSchema>;
 const bridgeTokenDomain = "opensteer:app-bridge-token\0";
-/** Who a request is served as: the owner, or a visitor at the version the decision admitted. */
-type Admitted =
-  | { readonly kind: "owner"; readonly userId: UserId }
-  | { readonly kind: "visitor"; readonly admission: AppVisitorAdmission };
-/** A visitor's request, as the service answers it from the version that was decided. */
-export interface AppVisitorRequest {
-  readonly admission: AppVisitorAdmission;
-  readonly originMode: AppOriginMode;
-  readonly path: string;
-  readonly method: string;
-  readonly headers?: IncomingHttpHeaders;
-  readonly signal: AbortSignal;
-}
+/** Every request on this Home's app gateway is served strictly to the signed-in owner. */
+type Admitted = { readonly kind: "owner"; readonly userId: UserId };
 type UpgradeListener = (request: IncomingMessage, socket: Duplex, head: Buffer) => void;
 
 /** Said when a Host has no address apart from its own to open an app on. */
@@ -246,17 +220,6 @@ interface AppGatewayOptions {
   apps: Pick<AppService, "get" | "response" | "connect" | "onRevoked">;
   /** Same-origin owner API bridge (`/__opensteer/*`). Absent disables bridge endpoints. */
   bridge?: Pick<AppBridgeService, "info" | "rpc" | "openEvents">;
-  /** The one decision for anyone other than the owner (`admitAppVisitor`); none lets no one in. */
-  visitors?: {
-    /** `use`: a link being redeemed, whose use is recorded in the same statement. */
-    admitVisitor(
-      appId: string,
-      accessId: string,
-      use?: boolean,
-    ): Promise<AppVisitorAdmission | null>;
-    /** Exactly the admitted version, or a throw, which is the one refusal. */
-    visitorResponse(input: AppVisitorRequest): Promise<AppHttpResponse>;
-  };
   identity: Pick<IdentityService, "isSessionCurrent">;
   plugins?: Pick<import("../plugins/plugin-pages.js").PluginPages, "authorize" | "response">;
   signingKey: Uint8Array;
@@ -275,32 +238,21 @@ interface AppGatewayOptions {
 export class AppGateway {
   readonly #tickets = new Map<string, { identity: AppIdentity; expiry: number }>();
   readonly #sockets = new Map<Duplex, number>();
-  readonly #admitted = new Map<
-    string,
-    Set<{ controller: AbortController; socket: Duplex; accessId: string | null }>
-  >();
+  readonly #admitted = new Map<string, Set<{ controller: AbortController; socket: Duplex }>>();
   readonly #options: AppGatewayOptions;
   /** Desktop UI origins permitted to frame this Home's apps: stock desktop plus this Home's own UI. */
   readonly #desktopParents: readonly string[];
-  /** Share links exist only where other people can reach the apps: under an app host suffix. */
-  readonly #shares: AppShareLinks | undefined;
   constructor(options: AppGatewayOptions) {
     this.#options = options;
     this.#desktopParents = [desktopHostRouteOrigin, desktopHomeUiOrigin(options.deploymentId)];
-    this.#shares =
-      options.appHostSuffix === undefined
-        ? undefined
-        : appShareLinks(options.signingKey, options.appHostSuffix);
-    // Deleting an app ends its live responses and upgrades at once, not at the next recheck;
-    // ending entries of its access list ends the open responses of those entries' visitors.
+    // Deleting an app ends its live responses and upgrades at once, not at the next recheck.
     options.apps.onRevoked((appId, accessIds?: readonly string[]) => {
-      const ended = accessIds ? new Set(accessIds) : null;
+      if (accessIds) return;
       for (const entry of this.#admitted.get(appId) ?? []) {
-        if (ended && (entry.accessId === null || !ended.has(entry.accessId))) continue;
         entry.controller.abort();
         entry.socket.destroy();
       }
-      if (!ended) this.#admitted.delete(appId);
+      this.#admitted.delete(appId);
     });
   }
 
@@ -515,9 +467,8 @@ export class AppGateway {
       if (!this.#isolated(request, mode.origin, true)) throw new Error("App upgrade refused");
       const { identity, admitted, cookie, path, entry } = await this.#admit(request, mode);
       if (bridgeSubpath(path) !== null) throw new Error("App bridge does not accept upgrades");
-      // Only the owner's app has sockets: a plugin page has none, and a visitor opens only pages.
-      if (identity.kind !== "app" || admitted.kind !== "owner")
-        throw new Error("Only an owner's app uses app tunnels");
+      // Only the owner's app has sockets; a plugin page has none.
+      if (identity.kind !== "app") throw new Error("Only an owner's app uses app tunnels");
       this.#recheck(identity, controller, socket);
       const { stream, port } = await this.#options.apps.connect(
         identity.appId,
@@ -708,8 +659,8 @@ export class AppGateway {
       input.reply.end(input.method === "HEAD" ? undefined : text);
     };
 
-    // Never expose the bridge to visitors, plugin pages, or Hosts without a bridge configured.
-    if (input.identity.kind !== "app" || input.admitted.kind !== "owner" || !this.#options.bridge) {
+    // Never expose the bridge to plugin pages or Hosts without a bridge configured.
+    if (input.identity.kind !== "app" || !this.#options.bridge) {
       sendJson(404, { ok: false, error: { code: "not_found", message: "Not found" } });
       return;
     }
@@ -923,18 +874,14 @@ export class AppGateway {
     const named = (name: string) =>
       fields.filter((field) => field === name || field.startsWith(`${name}=`));
     const tickets = named(appOriginTicketParameter);
-    const shares = this.#shares ? named(appOriginShareParameter) : [];
     const valueOf = (field: string | undefined) =>
       field === undefined ? null : field.slice(field.indexOf("=") + 1 || field.length);
     const ticket = valueOf(tickets[0]);
-    const share = valueOf(shares[0]);
-    // On a networked Home a ticket or a share link is an entry, and an entry is a GET (that spends
-    // a ticket): any other request naming one neither spends it nor goes on with the cookie as if
-    // it were an entry. An entry names one way in, once.
-    const entryOnly =
-      this.#options.appHostSuffix !== undefined && tickets.length + shares.length > 0;
+    // On a networked Home a ticket is an entry, and an entry is a GET (that spends the ticket):
+    // any other request naming one neither spends it nor goes on with the cookie.
+    const entryOnly = this.#options.appHostSuffix !== undefined && tickets.length > 0;
     if (entryOnly && request.method !== "GET") throw new Error("An entry is a GET");
-    if (tickets.length + shares.length > 1) throw new Error("An entry names one way in");
+    if (tickets.length > 1) throw new Error("An entry names one way in");
     const fromCookie = async () => {
       const cookie = (request.headers.cookie ?? "")
         .split(/; ?/u)
@@ -958,59 +905,26 @@ export class AppGateway {
         admittedNow = { identity: entry.identity, admitted: await this.#authorize(entry.identity) };
         minted = true;
       } else if (entryOnly) throw new Error("App entry is not current");
-    } else if (share !== null) {
-      // Whoever this request already is, with a cookie that admits it now (the owner, or a
-      // visitor), stays so: the link only sends them on to the app's own path, no new cookie.
-      admittedNow = await fromCookie();
-      if (!admittedNow) {
-        admittedNow = await this.#visit(mode, share);
-        if (!admittedNow) throw new Error("App entry is not current");
-        minted = true;
-      }
     }
     if (!admittedNow) {
       admittedNow = await fromCookie();
       if (!admittedNow) throw new Error("App identity required");
     }
     const { identity, admitted } = admittedNow;
-    // Preserve the app's path and query bytes except for the entry parameters as spelled.
-    const kept = fields.filter((field) => !tickets.includes(field) && !shares.includes(field));
+    // Preserve the app's path and query bytes except for the entry parameter as spelled.
+    const kept = fields.filter((field) => !tickets.includes(field));
     const path = query < 0 ? raw : raw.slice(0, query) + (kept.length ? `?${kept.join("&")}` : "");
     return {
       identity,
       admitted,
       path,
-      entry: tickets.length + shares.length > 0,
+      entry: tickets.length > 0,
       cookie: minted
         ? `${appGatewayCookieName}=${this.#sign(identity)}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${cookieLifetime / 1_000}`
         : undefined,
     };
   }
-  /**
-   * A share link's entry: its value has this Home's mac for this app, and the one decision lets
-   * its entry in now, recording the use in the same statement. That one decision serves it: the
-   * visitor's cookie names the entry, which every later request decides again.
-   */
-  async #visit(
-    mode: AppOriginMode & { appId: string },
-    value: string,
-  ): Promise<{ identity: AppIdentity; admitted: Admitted } | undefined> {
-    const accessId = this.#shares?.accessId(mode.appId, value);
-    if (!accessId || !this.#options.visitors) return undefined;
-    const admission = await this.#options.visitors.admitVisitor(mode.appId, accessId, true);
-    if (!admission) return undefined;
-    return {
-      identity: {
-        appId: mode.appId,
-        kind: "visitor",
-        origin: mode.origin,
-        accessId,
-        expiry: Date.now() + cookieLifetime,
-      },
-      admitted: { kind: "visitor", admission },
-    };
-  }
-  /** The answer for an admitted request: the owner's app or plugin page, or the visitor's page. */
+  /** The answer for an admitted owner request: the owner's app or plugin page. */
   #respond(
     identity: AppIdentity,
     admitted: Admitted,
@@ -1023,11 +937,6 @@ export class AppGateway {
       readonly signal: AbortSignal;
     },
   ): Promise<AppHttpResponse> {
-    if (admitted.kind === "visitor") {
-      if (!this.#options.visitors) throw new Error("No visitors here");
-      return this.#options.visitors.visitorResponse({ ...input, admission: admitted.admission });
-    }
-    if (identity.kind === "visitor") throw new Error("A visitor is never served as the owner");
     if (identity.kind === "plugin") {
       if (!this.#options.plugins) throw new Error("App target is unavailable");
       return this.#options.plugins.response({
@@ -1113,17 +1022,9 @@ export class AppGateway {
       return undefined;
     }
   }
-  /** Who the app is served as, decided again on every request: the owner, or a visitor. */
+  /** Confirms the owner's session and app still exist on every request. */
   async #authorize(identity: AppIdentity): Promise<Admitted> {
     if (identity.expiry <= Date.now()) throw new Error("App session ended");
-    if (identity.kind === "visitor") {
-      const admission = await this.#options.visitors?.admitVisitor(
-        identity.appId,
-        identity.accessId,
-      );
-      if (!admission) throw new Error("App visit ended");
-      return { kind: "visitor", admission };
-    }
     if (!(await this.#options.identity.isSessionCurrent(identity.sessionId, identity.userId)))
       throw new Error("App session ended");
     if (identity.kind === "plugin") {
@@ -1153,11 +1054,7 @@ export class AppGateway {
   #recheck(identity: AppIdentity, controller: AbortController, socket: Duplex): void {
     if (controller.signal.aborted) return;
     const admitted = this.#admitted.get(identity.appId) ?? new Set();
-    const entry = {
-      controller,
-      socket,
-      accessId: identity.kind === "visitor" ? identity.accessId : null,
-    };
+    const entry = { controller, socket };
     admitted.add(entry);
     this.#admitted.set(identity.appId, admitted);
     controller.signal.addEventListener(

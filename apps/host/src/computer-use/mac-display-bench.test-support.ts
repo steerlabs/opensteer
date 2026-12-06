@@ -1,162 +1,193 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import websocket from "@fastify/websocket";
 import Fastify from "fastify";
 import { createId } from "@opensteer/core";
-import type { RunnerAuxiliaryStream } from "@opensteer/orchestration";
+import {
+  MediaRecordType,
+  decodeMediaRecord,
+  peekMediaRecord,
+  readAckRecord,
+  readFrameHeader,
+} from "@opensteer/media";
 import {
   RunnerAuxiliaryFrameFenceSchema,
+  sameRunnerAuxiliaryFence,
   type DisplayStreamId,
   type HostIntegrationsOperation,
 } from "@opensteer/protocol";
-import { z } from "zod";
-import WebSocket from "ws";
+import { MediaUplink } from "@opensteer/runner-client";
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
+import { vi } from "vitest";
 import { RunnerAuthenticator } from "../agents/runner-authenticator.js";
-import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
-import { DisplayStreamHub } from "./display-stream-hub.js";
-import { registerComputerUseDisplayRoutes } from "./computer-use-display-routes.js";
+import { TabStills } from "../browser/tab-stills.js";
+import { MediaHub } from "../media/media-hub.js";
+import { registerMediaRoutes } from "../media/media-routes.js";
+import { mediaRouter } from "../media/media-service.js";
+import { NativeMediaProvider } from "../media/native-media-provider.js";
+import { windowId } from "../media/native-media-provider.test-support.js";
 
-/**
- * The same in-process Mac binding/fence admission as display-stream-hub.test.ts.
- * `legacy` stands in for a desktop without the negotiated video profile.
- */
-export async function macHub(
-  onCommand: (message: HostIntegrationsOperation) => void,
-  { legacy = false }: { legacy?: boolean } = {},
-) {
+export async function macHub(onCommand: (operation: HostIntegrationsOperation) => void) {
   const app = Fastify();
-  const sockets: WebSocket[] = [];
-  const actors = new Map<string, ReturnType<typeof createId<"user">>>();
-  const actorLabels = new Map<string, string>();
-  const runnerId = createId("runner");
-  const source = { kind: "owner-view" as const, viewId: `cvw_${randomUUID()}`, generation: 1 };
-  const target = { kind: "mac-window" as const, bindingId: randomUUID() };
-  const fence = RunnerAuxiliaryFrameFenceSchema.extend({ module: z.literal("integrations") }).parse(
-    {
+  const ownerId = createId("user");
+  const computerId = createId("device");
+  const source = { kind: "owner-view", viewId: `cvw_${randomUUID()}`, generation: 1 } as const;
+  const target = { kind: "mac-window", bindingId: randomUUID() } as const;
+  const window = windowId();
+  const fence = {
+    ...RunnerAuxiliaryFrameFenceSchema.parse({
       auxiliaryStreamId: `rax_${randomUUID()}`,
       bootId: `rbt_${randomUUID()}`,
       connectionGeneration: 1,
       connectionId: `rcn_${randomUUID()}`,
       connectionLeaseId: `rls_${randomUUID()}`,
       module: "integrations",
-      runnerId,
-    },
-  );
-  const stream = {
-    auxiliaryStreamId: fence.auxiliaryStreamId,
-    fence,
-    identity: {
-      runnerId,
-      modules: {
-        integrations: {
-          platform: "darwin",
-          protocolVersion: 5,
-          computerUseVersion: 2,
-          ownerViewVersion: 3,
-          macWindowVideoVersion: 1,
-          ...(legacy ? {} : { displayProfile: 1 }),
-        },
-      },
-    },
-    streamLeaseExpiresAt: new Date(Date.now() + 900_000).toISOString(),
-  } as unknown as RunnerAuxiliaryStream;
+      runnerId: createId("runner"),
+    }),
+    module: "integrations" as const,
+  };
   const authenticator = new RunnerAuthenticator({
     issuancePrivateKey: generateKeyPairSync("ed25519").privateKey,
     store: {} as never,
   });
-  const apps = new ComputerAppHub({
-    knownDefinitionIds: () => new Set(),
-    onChanged: () => undefined,
-    onRunnerDetached: (id, reason) => hub.forgetRunner(id, reason),
-    onDisplayEvent: (id, event) => hub.handlePhoneEvent(id, event),
+  const hub = new MediaHub({
+    ...mediaRouter(
+      () => {
+        throw new Error("Expected a display target");
+      },
+      () => native,
+    ),
+    verifyUplinkTicket: (ticket) => authenticator.verifyMediaUplinkTicket(ticket),
+    isUplinkCurrent: (claims) => sameRunnerAuxiliaryFence(fence, claims),
+    onLog: (event, fields) => {
+      if (process.env.OPENSTEER_MAC_BENCH_TRACE) console.log(event, fields);
+    },
   });
-  const hub = new DisplayStreamHub({
-    authenticator,
-    computerApps: apps,
-    computerUse: {} as never,
+  const native = new NativeMediaProvider({
+    media: hub,
+    computerApps: {
+      displayStream: () => ({ mac: true, fence }),
+      integrationsMediaFence: () => fence,
+      resolveDisplay: async () => ({ target, windowId: window }),
+      sendDisplay: async (_fence, operation) => {
+        if (process.env.OPENSTEER_MAC_BENCH_TRACE) console.log(operation.type);
+        onCommand(operation);
+        return true;
+      },
+      sendIntegrationsMediaControl: async (operation) => {
+        onCommand(operation);
+        return true;
+      },
+    },
+    computerUse: {
+      authorizeDisplay: async () => {
+        throw new Error("Expected an owner view");
+      },
+      isDisplaySessionLive: () => false,
+      currentDisplaySourceForTab: () => null,
+    },
     computerViews: {
-      authorizeDisplay: async () => runnerId,
-      authorizeInput: async () => runnerId,
-      isDisplayLive: () => true,
+      authorizeDisplay: async (requested, actor) => {
+        if (
+          actor !== ownerId ||
+          requested.viewId !== source.viewId ||
+          requested.generation !== source.generation
+        )
+          throw new Error("Unknown benchmark view");
+        return { deviceId: computerId };
+      },
+      isDisplayLive: (requested, actor) =>
+        requested.viewId === source.viewId &&
+        requested.generation === source.generation &&
+        actor === ownerId,
       endDisplaySource: () => undefined,
     },
+    tabs: { get: async () => null, singleton: async () => null },
+    nativeTabs: { windowState: async () => ({ state: "open", usedBy: [] }) },
+    stills: new TabStills(),
   });
-  const peer = {
-    id: "synthetic-mac",
-    close: () => undefined,
-    send: async (message: HostIntegrationsOperation) => {
-      if (message.type === "host.integrations.display.resolve") {
-        queueMicrotask(() => {
-          void apps.handleMessage(peer, stream, {
-            ...fence,
-            type: "runner.integrations.display.resolved",
-            requestId: message.requestId,
-            target,
-          });
-        });
-      } else onCommand(message);
-    },
-  };
+  let uplink: MediaUplink | undefined;
+  const ackSamples = new Map<string, { at: number; delay: number }[]>();
+  const viewerStalls = new Map<string, number>();
+  const attach = hub.attachViewerSocket.bind(hub);
+  vi.spyOn(hub, "attachViewerSocket").mockImplementation((socket, identity) => {
+    const pending = new Map<number, number>();
+    const samples = ackSamples.get(identity.authSessionId) ?? [];
+    ackSamples.set(identity.authSessionId, samples);
+    const send = socket.send.bind(socket);
+    vi.spyOn(socket, "send").mockImplementation((data, ...args) => {
+      if (data instanceof Uint8Array) {
+        const { type } = peekMediaRecord(data);
+        if (type === MediaRecordType.FRAME)
+          pending.set(readFrameHeader(data).sequence, performance.now());
+        if (type === MediaRecordType.CLOSE) {
+          const record = decodeMediaRecord(data);
+          if (record.type === MediaRecordType.CLOSE && record.body.reason === "slow-viewer")
+            viewerStalls.set(
+              identity.authSessionId,
+              (viewerStalls.get(identity.authSessionId) ?? 0) + 1,
+            );
+        }
+      }
+      send(data, ...args);
+    });
+    socket.on("message", (raw, binary) => {
+      if (!binary) return;
+      const bytes = rawDataBuffer(raw);
+      if (peekMediaRecord(bytes).type !== MediaRecordType.ACK) return;
+      const { sequence } = readAckRecord(bytes);
+      const sent = pending.get(sequence);
+      const at = performance.now();
+      if (sent !== undefined) samples.push({ at, delay: at - sent });
+      for (const seq of pending.keys()) if (seq <= sequence) pending.delete(seq);
+    });
+    attach(socket, identity);
+  });
+
   const close = async () => {
-    hub.close();
-    for (const socket of sockets) socket.terminate();
+    native.close();
+    uplink?.deactivate();
     await withTimeout(app.close(), 10_000, {
       timeoutError: () => new Error("Mac benchmark Host did not close"),
     });
   };
   try {
-    await app.register(websocket);
-    apps.attach(peer, stream);
-    await apps.handleMessage(peer, stream, {
-      ...fence,
-      type: "runner.integrations.status",
-      apps: [],
-      displayAvailable: true,
-      ownerViewVersion: 3,
-    });
-    registerComputerUseDisplayRoutes(app, {
+    app.get("/", async (_request, reply) =>
+      reply.type("text/html").send("<!doctype html><html><body></body></html>"),
+    );
+    registerMediaRoutes(app, {
       hub,
       authenticator: {
-        authenticateSession: async (headers: { authorization?: string }) => {
-          const label = headers.authorization ?? "benchmark";
-          let actor = actors.get(label);
-          if (!actor) {
-            actor = createId("user");
-            actors.set(label, actor);
-            actorLabels.set(actor, label);
-          }
-          return {
-            id: label,
-            user: { id: actor },
-            expiresAt: new Date(Date.now() + 900_000).toISOString(),
-            absoluteExpiresAt: new Date(Date.now() + 900_000).toISOString(),
-          };
-        },
-      } as never,
+        authenticateSession: async (headers) => ({
+          id: headers.cookie ?? "benchmark",
+          user: { id: ownerId },
+        }),
+      },
     });
-    await withTimeout(app.listen({ host: "127.0.0.1", port: 0 }), 10_000, {
+    const origin = await withTimeout(app.listen({ host: "127.0.0.1", port: 0 }), 10_000, {
       timeoutError: () => new Error("Mac benchmark Host did not listen"),
     });
-    const address = app.server.address();
-    if (!address || typeof address === "string") throw new Error("No benchmark Host listener");
+    const producer = new MediaUplink({
+      transport: { hostOrigin: new URL(origin), mode: "production" },
+      requestTicket: async () => {
+        native.uplinkRequested(fence);
+        await producer.connectWithTicket(authenticator.issueMediaUplinkTicket(fence).ticket);
+      },
+    });
+    uplink = producer;
+    producer.activate();
+    producer.requestTicket();
     return {
-      hub,
-      actorLabels,
+      uplink: producer,
+      ackSamples,
+      viewerStalls,
       source,
-      sockets,
-      origin: `http://127.0.0.1:${address.port}`,
+      origin,
       close,
-      state: (streamId: DisplayStreamId) =>
-        apps.handleMessage(peer, stream, {
+      stopped: (streamId: DisplayStreamId) =>
+        native.handleEvent(computerId, {
           ...fence,
-          type: "runner.integrations.display.state",
-          display: "main",
+          type: "runner.integrations.media.stopped",
           streamId,
-          state: "live",
-          generation: 1,
-          width: 1512,
-          height: 982,
-          rotation: 0,
         }),
     };
   } catch (error) {

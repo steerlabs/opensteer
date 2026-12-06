@@ -5,6 +5,7 @@ import CoreGraphics
 /// One ownership decision shared by capture, tree, routing and video. Only
 /// resolve reads AX; consumers carry this immutable value across their awaits.
 struct WindowGroup: Sendable, Equatable {
+  static let minimized = HelperError(.unsupported, "The window is minimized; ask the person to restore it.")
   struct CaptureLayout: Sendable, Equatable {
     let root: ObservedWindow
     let members: [AppWindows.Entry]
@@ -62,9 +63,7 @@ struct WindowGroup: Sendable, Equatable {
     // A retained identity must see definitive lifetime loss before optional
     // metadata can fail. Missing destroy notifications cannot keep video alive.
     let live = try lifetime.read()
-    if live.minimized {
-      throw HelperError(.unsupported, "The window is minimized; ask the person to restore it.")
-    }
+    if live.minimized { throw minimized }
     guard live.hidden || live.entry.alpha > 0 else {
       throw HelperError(.unsupported, "This window is transparent; ask the person to show it.")
     }
