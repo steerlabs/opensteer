@@ -5,6 +5,7 @@ import {
   createDatabase,
   migrateToLatest,
   migrationProvider,
+  pluginConnectionsMigrationName,
   pluginRegistryMigrationName,
   pluginServerCutoverMigrationName,
   PluginRegistryStore,
@@ -235,6 +236,7 @@ it("migrates engine tables that predate the product tables, then installs the re
   expect((await migrateToLatest(database)).results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginConnectionsMigrationName, direction: "Up", status: "Success" },
   ]);
   const ownerId = await owner();
   expect(await registry.get(ownerId, id)).toMatchObject({ namespace: "notes", activeVersion: 1 });

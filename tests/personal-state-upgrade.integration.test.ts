@@ -6,6 +6,7 @@ import {
   createDatabase,
   migrateToLatest,
   migrationProvider,
+  pluginConnectionsMigrationName,
 } from "../packages/database/src/index.js";
 import { commandRequestsMigrationName } from "../packages/database/src/migrations.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
@@ -310,6 +311,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0148_ui_builds_contract",
       "0149_plugin_registry",
       "0150_plugin_server_cutover",
+      pluginConnectionsMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

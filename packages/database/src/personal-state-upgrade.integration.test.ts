@@ -9,6 +9,7 @@ import {
   migrateToLatest,
   migrationProvider,
   personalCurrentStateMigrationName,
+  pluginConnectionsMigrationName,
 } from "./migrations.js";
 import {
   answeredQuestionRecordsMigrationName,
@@ -171,6 +172,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         "0148_ui_builds_contract",
         "0149_plugin_registry",
         "0150_plugin_server_cutover",
+        pluginConnectionsMigrationName,
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition
