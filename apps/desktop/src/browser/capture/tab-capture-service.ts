@@ -280,7 +280,7 @@ export class TabCaptureService {
     const settled = Promise.withResolvers<void>();
     const timeout = setTimeout(
       () => this.#handleLoss(renderer, "acquire-timeout"),
-      this.#options.acquireTimeoutMs ?? 5_000,
+      this.#options.acquireTimeoutMs ?? 10_000,
     );
     timeout.unref();
     const acquire: ActiveAcquire = {

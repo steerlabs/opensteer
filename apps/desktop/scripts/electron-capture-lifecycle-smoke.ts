@@ -479,7 +479,10 @@ async function run(): Promise<void> {
     const service = new TabCaptureService({
       distDir,
       preloadPath,
-      onDiagnostic: (diagnostic) => serviceDiagnostics.push(diagnostic),
+      onDiagnostic: (diagnostic) => {
+        serviceDiagnostics.push(diagnostic);
+        progress("service-diagnostic", { diagnostic });
+      },
     });
     activeServices.push(service);
     await service.start();
@@ -504,7 +507,88 @@ async function run(): Promise<void> {
     const pageA = await createCapturedPage(`${origin}/a`, 640, 480);
     createdWindows.push(pageA);
 
-    const decoderWin = new BrowserWindow({
+    type EncodedPacket = { readonly b64: string; readonly key: boolean; readonly ts: number };
+    const bufferedStage1Packets: EncodedPacket[] = [];
+    let decoderWin: BrowserWindow | null = null;
+    let decoderReady = false;
+    let stage1Collecting = true;
+    let decodeChain = Promise.resolve();
+    const enqueuePacket = (packet: EncodedPacket) => {
+      const win = decoderWin;
+      if (!win || win.isDestroyed()) return;
+      decodeChain = decodeChain
+        .then(() =>
+          win.isDestroyed()
+            ? undefined
+            : win.webContents.executeJavaScript(
+                `window.__feed(${JSON.stringify(packet.b64)}, ${packet.key ? "true" : "false"}, ${packet.ts})`,
+              ),
+        )
+        .catch(() => undefined);
+    };
+    const onStage1Frame = (frame: ReceivedFrame, payload: Uint8Array) => {
+      if (!stage1Collecting || frame.codec !== MediaCodec.H264_ANNEX_B) return;
+      const packet: EncodedPacket = {
+        b64: Buffer.from(payload).toString("base64"),
+        key: frame.key,
+        ts: frame.sequence * 33_333,
+      };
+      if (decoderReady) {
+        enqueuePacket(packet);
+      } else {
+        bufferedStage1Packets.push(packet);
+      }
+    };
+
+    const leaseA = createLeaseHarness(service, "home-a", { onFrame: onStage1Frame });
+    activeLeases.push(leaseA);
+    const streamADiagnostics: TabStreamDiagnostic[] = [];
+    const streamA = createTabStreamForWindow({
+      lease: leaseA.lease,
+      win: pageA,
+      stream: 1,
+      surfaceId: "tab_a" as BrowserSurfaceId,
+      width: 640,
+      height: 480,
+      onDiagnostic: (d) => {
+        streamADiagnostics.push(d);
+        progress("stream-a-diagnostic", { diagnostic: d });
+      },
+    });
+    activeStreams.push(streamA);
+
+    await waitFor(
+      () =>
+        leaseA.opens.length >= 1 &&
+        leaseA.configs.length >= 1 &&
+        leaseA.frames.some(
+          (frame) =>
+            frame.key && frame.codec === MediaCodec.H264_ANNEX_B && frame.payloadLength > 0,
+        ),
+      15_000,
+      () =>
+        `stage-1 OPEN/CONFIG/keyframe (opens=${leaseA.opens.length}, configs=${leaseA.configs.length}, frames=${leaseA.frames.length}, streamDiag=${JSON.stringify(streamADiagnostics)}, serviceDiag=${JSON.stringify(serviceDiagnostics)})`,
+    );
+    const firstKeyA = leaseA.frames.find(
+      (frame) => frame.key && frame.codec === MediaCodec.H264_ANNEX_B,
+    )!;
+    assert.equal(leaseA.opens[0]!.codec, MediaCodec.H264_ANNEX_B);
+    assert(firstKeyA.config, "Expected CONFIG before first keyframe on Lease A");
+    assert.equal(firstKeyA.config.viewportWidth, 640);
+    assert.equal(firstKeyA.config.viewportHeight, 480);
+    assert(
+      matchesAspect(firstKeyA.width, firstKeyA.height, 640, 480),
+      `Expected 4:3 frame for Page A, got ${firstKeyA.width}x${firstKeyA.height}`,
+    );
+    assert.equal(
+      streamADiagnostics.length,
+      0,
+      `Expected zero stage-1 streamA diagnostics, got ${JSON.stringify(streamADiagnostics)} (serviceDiag=${JSON.stringify(serviceDiagnostics)})`,
+    );
+
+    // Open the headless VideoDecoder window after initial capture is live so it never contends
+    // with cold GPU/SwiftShader startup during Stage 1 acquire, then replay buffered packets.
+    decoderWin = new BrowserWindow({
       show: false,
       width: 64,
       height: 64,
@@ -520,66 +604,16 @@ async function run(): Promise<void> {
     });
     createdWindows.push(decoderWin);
     await decoderWin.loadURL(`${origin}/decoder`);
-    let decodeChain = Promise.resolve();
-    const feedDecoder = (frame: ReceivedFrame, payload: Uint8Array) => {
-      if (decoderWin.isDestroyed() || frame.codec !== MediaCodec.H264_ANNEX_B) return;
-      const b64 = Buffer.from(payload).toString("base64");
-      const ts = frame.sequence * 33_333;
-      decodeChain = decodeChain
-        .then(() =>
-          decoderWin.isDestroyed()
-            ? undefined
-            : decoderWin.webContents.executeJavaScript(
-                `window.__feed(${JSON.stringify(b64)}, ${frame.key ? "true" : "false"}, ${ts})`,
-              ),
-        )
-        .catch(() => undefined);
-    };
+    decoderReady = true;
+    for (const packet of bufferedStage1Packets.splice(0)) {
+      enqueuePacket(packet);
+    }
     const sampleDecoded = async () =>
-      (await decoderWin.webContents.executeJavaScript("window.__sample()")) as {
+      (await decoderWin!.webContents.executeJavaScript("window.__sample()")) as {
         readonly decodedCount: number;
         readonly lastError: string | null;
         readonly lastColor: { readonly r: number; readonly g: number; readonly b: number } | null;
       };
-
-    const leaseA = createLeaseHarness(service, "home-a", { onFrame: feedDecoder });
-    activeLeases.push(leaseA);
-    const streamADiagnostics: TabStreamDiagnostic[] = [];
-    const streamA = createTabStreamForWindow({
-      lease: leaseA.lease,
-      win: pageA,
-      stream: 1,
-      surfaceId: "tab_a" as BrowserSurfaceId,
-      width: 640,
-      height: 480,
-      onDiagnostic: (d) => streamADiagnostics.push(d),
-    });
-    activeStreams.push(streamA);
-
-    await waitFor(
-      () =>
-        leaseA.opens.length >= 1 &&
-        leaseA.configs.length >= 1 &&
-        leaseA.frames.some(
-          (frame) =>
-            frame.key && frame.codec === MediaCodec.H264_ANNEX_B && frame.payloadLength > 0,
-        ),
-      15_000,
-      () =>
-        `stage-1 OPEN/CONFIG/keyframe (opens=${leaseA.opens.length}, configs=${leaseA.configs.length}, frames=${leaseA.frames.length})`,
-    );
-    const firstKeyA = leaseA.frames.find(
-      (frame) => frame.key && frame.codec === MediaCodec.H264_ANNEX_B,
-    )!;
-    assert.equal(leaseA.opens[0]!.codec, MediaCodec.H264_ANNEX_B);
-    assert(firstKeyA.config, "Expected CONFIG before first keyframe on Lease A");
-    assert.equal(firstKeyA.config.viewportWidth, 640);
-    assert.equal(firstKeyA.config.viewportHeight, 480);
-    assert(
-      matchesAspect(firstKeyA.width, firstKeyA.height, 640, 480),
-      `Expected 4:3 frame for Page A, got ${firstKeyA.width}x${firstKeyA.height}`,
-    );
-    assert.equal(streamADiagnostics.length, 0);
 
     const waitForDecodedColor = async (
       accept: (color: { readonly r: number; readonly g: number; readonly b: number }) => boolean,
@@ -613,6 +647,8 @@ async function run(): Promise<void> {
       (c) => c.g > 110 && c.r < 90 && c.b < 110,
       "stage-1 decoded mutated green pixel",
     );
+    stage1Collecting = false;
+    decoderReady = false;
     await decodeChain;
     if (!decoderWin.isDestroyed()) decoderWin.destroy();
     progress("stage-1-passed", {
