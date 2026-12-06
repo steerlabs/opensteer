@@ -164,7 +164,7 @@ export class ExtensionWebNavigation {
       } else if (provisional.delete(key)) {
         return;
       }
-      const error = description || (code === -3 ? "ERR_ABORTED" : "ERR_FAILED");
+      const netError = description || (code === -3 ? "ERR_ABORTED" : "ERR_FAILED");
       emit("onErrorOccurred", url, {
         ...(frame
           ? frameDetails(frame)
@@ -175,7 +175,7 @@ export class ExtensionWebNavigation {
               documentLifecycle: "active",
             }),
         processId: processId ?? -1,
-        error: error.startsWith("net::") ? error : `net::${error}`,
+        error: netError.startsWith("net::") ? netError : `net::${netError}`,
       });
     };
     const onProvisionalError = onError.bind(null, true);

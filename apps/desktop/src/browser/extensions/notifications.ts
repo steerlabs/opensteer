@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { noFollowFlag } from "@opensteer/shared/privateFiles";
 import { Notification, nativeImage, type NativeImage } from "electron";
 import type { ExtensionRouter } from "./extension-router.js";
 import { isRecord, requireExtensionPermission, resolveExtensionFile } from "./permissions.js";
@@ -58,7 +59,7 @@ function readIconFile(extensionPath: string, iconUrl: string): Buffer {
     ) {
       throw new Error("Icon must be inside the extension directory.");
     }
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    fd = openSync(file, constants.O_RDONLY | noFollowFlag() | constants.O_NONBLOCK);
   } catch {
     throw new Error("Invalid notification iconUrl.");
   }
