@@ -40,6 +40,22 @@ import { readImageDimensions } from "./frame.js";
 
 export type TabStreamState = "idle" | "starting" | "live" | "failed";
 
+export type TabStreamDiagnostic =
+  | {
+      readonly event: "browser.stream.retry-scheduled";
+      readonly stream: number;
+      readonly surfaceId: BrowserSurfaceId;
+      readonly attempt: number;
+      readonly delayMs: number;
+      readonly reason: string;
+    }
+  | {
+      readonly event: "browser.stream.recovered";
+      readonly stream: number;
+      readonly surfaceId: BrowserSurfaceId;
+      readonly afterAttempts: number;
+    };
+
 export interface TabStreamBudget {
   readonly maxLongSide: number;
   readonly maxBitrateBps: number;
@@ -66,6 +82,7 @@ export interface TabStreamOptions {
    */
   readonly dialogOpen?: () => boolean;
   readonly sink?: TabStreamSink;
+  readonly onDiagnostic?: (diagnostic: TabStreamDiagnostic) => void;
   readonly onPageScale?: (scale: number) => void;
   readonly onClosed?: () => void;
   readonly minGeneration?: number;
@@ -142,6 +159,7 @@ export class TabStream {
   readonly #dialogOpen: () => boolean;
   readonly #subscribeLedger: (listener: () => void) => () => void;
   readonly #sink: TabStreamSink | undefined;
+  readonly #onDiagnostic: ((diagnostic: TabStreamDiagnostic) => void) | undefined;
   readonly #onPageScale: ((scale: number) => void) | undefined;
   readonly #onClosed: (() => void) | undefined;
   readonly #retryBaseMs: number;
@@ -158,6 +176,7 @@ export class TabStream {
   #reconciling = false;
   #reconcileQueued = false;
   #attempts = 0;
+  #lastFailureReason: string | null = null;
   #retryTimer: ReturnType<typeof setTimeout> | null = null;
   #unsubLedger: (() => void) | null = null;
   #unsubCapture: (() => void) | null = null;
@@ -182,6 +201,7 @@ export class TabStream {
     this.#dialogOpen = options.dialogOpen ?? (() => false);
     this.#subscribeLedger = options.subscribeLedger;
     this.#sink = options.sink;
+    this.#onDiagnostic = options.onDiagnostic;
     this.#onPageScale = options.onPageScale;
     this.#onClosed = options.onClosed;
     this.#sessionGen =
@@ -329,8 +349,21 @@ export class TabStream {
       if (this.#closed || this.#sessionGen !== startGen) return;
       this.#pictureOwed = owed;
       // Backoff grows until a session delivers, so one that never can is not restarted at full rate.
-      if (!owed) this.#attempts = 0;
+      let recoveredAfterAttempts = 0;
+      if (!owed) {
+        recoveredAfterAttempts = this.#attempts;
+        this.#attempts = 0;
+        this.#lastFailureReason = null;
+      }
       this.#syncPicture();
+      if (recoveredAfterAttempts > 0) {
+        this.#emitDiagnostic({
+          event: "browser.stream.recovered",
+          stream: this.stream,
+          surfaceId: this.surfaceId,
+          afterAttempts: recoveredAfterAttempts,
+        });
+      }
     };
 
     try {
@@ -546,16 +579,38 @@ export class TabStream {
     return sameMediaConfig(this.#lastConfig, readPageMediaConfig(binding, this.#readViewport()));
   }
 
-  #scheduleRetry(_reason: string): void {
+  #emitDiagnostic(diagnostic: TabStreamDiagnostic): void {
+    if (!this.#onDiagnostic) return;
+    try {
+      this.#onDiagnostic(diagnostic);
+    } catch {
+      // Diagnostic observers must never break stream reconciliation.
+    }
+  }
+
+  #scheduleRetry(reason: string): void {
     if (this.#closed || this.#retryTimer !== null) return;
     this.#state = "failed";
     const delay = Math.min(this.#retryMaxMs, this.#retryBaseMs * 2 ** Math.min(this.#attempts, 5));
-    this.#attempts += 1;
+    const attempt = this.#attempts + 1;
+    this.#attempts = attempt;
+    const reasonChanged = this.#lastFailureReason !== reason;
+    this.#lastFailureReason = reason;
     this.#retryTimer = setTimeout(() => {
       this.#retryTimer = null;
       if (!this.#closed) this.reconcile();
     }, delay);
     this.#retryTimer.unref?.();
+    if (attempt === 1 || (attempt & (attempt - 1)) === 0 || reasonChanged) {
+      this.#emitDiagnostic({
+        event: "browser.stream.retry-scheduled",
+        stream: this.stream,
+        surfaceId: this.surfaceId,
+        attempt,
+        delayMs: delay,
+        reason,
+      });
+    }
   }
 }
 

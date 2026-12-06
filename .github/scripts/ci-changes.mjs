@@ -25,6 +25,7 @@ export const lanes = [
   "native-windows",
   "android",
   "browser-journeys",
+  "electron-contract",
 ];
 const git = (root, args) =>
   execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -151,6 +152,21 @@ const androidSource = (p) =>
   p.startsWith("packages/browser-core/test-vectors/") ||
   p === "apps/mobile/modules/phone-browser/index.ts" ||
   p === "apps/mobile/modules/phone-browser/types.ts";
+// Real Electron capture lifecycle smoke: runs on full runs and whenever Electron or the
+// desktop capture / stream / media contract changes; unrelated PRs skip it completely.
+const electronContractEntry = "apps/desktop/scripts/electron-capture-lifecycle-smoke.ts";
+const electronContractInputs = [
+  "apps/desktop/package.json",
+  "apps/desktop/src/browser/capture",
+  "apps/desktop/src/browser/electron-browser-launcher.ts",
+  "apps/desktop/src/supervisor/local-browser-runtime.ts",
+  "apps/desktop/src/app/app-protocol.ts",
+  electronContractEntry,
+  "apps/desktop/scripts/tsup.electron-capture-lifecycle.config.ts",
+  "apps/desktop/scripts/test-support/smoke-guard.ts",
+  "packages/browser-runtime-core/src/stream",
+  "packages/media",
+];
 const nativeMac = JSON.parse(
   readFileSync(new URL("./ci-native-mac.json", import.meta.url), "utf8"),
 );
@@ -431,6 +447,7 @@ export function decide(
   let typecheckAll = full;
   let typecheckTests = false;
   let android = false;
+  let electronContractLockfile = false;
   if (full) reasons.push("full run");
   let scan;
   const index = () => {
@@ -475,13 +492,15 @@ export function decide(
         }
       }
       if (!lock || dirs.includes(".") || dirs.some((d) => !packages.some((p) => p.dir === d))) {
-        typecheckAll = whole.tests = true;
+        typecheckAll = whole.tests = electronContractLockfile = true;
         reasons.push("lockfile: root or unreadable importer changed");
       } else if (lock.other) {
         // Settings, catalogs, overrides and patches can reach any importer, with or without
         // importer edits alongside.
-        typecheckAll = whole.tests = true;
+        typecheckAll = whole.tests = electronContractLockfile = true;
         reasons.push("lockfile: settings, catalogs, overrides or patches changed");
+      } else if (dirs.includes("apps/desktop")) {
+        electronContractLockfile = true;
       }
       continue;
     }
@@ -592,6 +611,31 @@ export function decide(
     );
   }
   const universe = repo.tracked.length ? index().universe : { tests: [], integration: [] };
+  const electronContractClosure =
+    !everything && repo.tracked.includes(electronContractEntry)
+      ? importClosure([electronContractEntry], index().edges.files)
+      : undefined;
+  const electronContractPackages = new Set();
+  if (electronContractClosure) {
+    const names = new Set(packages.map((p) => p.name));
+    const { edges } = index();
+    for (const found of electronContractClosure) {
+      for (const name of edges.packages.get(found) ?? []) {
+        if (names.has(name) && name !== "@opensteer/desktop") {
+          electronContractPackages.add(name);
+        }
+      }
+    }
+  }
+  const electronContract =
+    everything ||
+    electronContractLockfile ||
+    [...electronContractPackages].some((name) => affected.has(name)) ||
+    files.some(
+      (file) =>
+        electronContractInputs.some((input) => under(file, input)) ||
+        electronContractClosure?.has(file) === true,
+    );
   const macTasks = nativeMacTasks(files, { full, narrow });
   const unit = selection.tests.length > 0;
   const integration = selection.integration.length > 0;
@@ -630,6 +674,7 @@ export function decide(
       "native-windows": nativeWindowsSelected(files, { full, narrow }),
       android: full || android || (!narrow && reaches("android")),
       "browser-journeys": whole["browser-journeys"] || reaches("browser-journeys") || rootBrowser,
+      "electron-contract": electronContract,
     },
   };
 }

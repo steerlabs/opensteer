@@ -17,7 +17,7 @@ import type {
   PageMediaStartRequest,
 } from "../browser/backend.js";
 import type { SurfaceBinding } from "../browser/surface-ledger.js";
-import { TabStream } from "./tab-stream.js";
+import { TabStream, type TabStreamDiagnostic } from "./tab-stream.js";
 
 /** A producer that asks nothing of the page, as one that already delivered its picture. */
 const quiet = { nudge: () => undefined, pushStill: () => undefined };
@@ -1024,5 +1024,235 @@ describe("TabStream CDP JPEG producer", () => {
       MediaRecordType.FRAME,
     ]);
     await cdp.stream.close();
+  });
+});
+
+describe("TabStream diagnostics", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const surfaceId = "tab_diag" as BrowserSurfaceId;
+
+  function createFailingStream(options: {
+    readonly failPlan: readonly (string | "live")[];
+    readonly onDiagnostic: (diagnostic: TabStreamDiagnostic) => void;
+    readonly retryBaseMs?: number;
+    readonly retryMaxMs?: number;
+  }) {
+    let call = 0;
+    const starts: PageMediaStartRequest[] = [];
+    const page = {
+      media: {
+        start: async (request: PageMediaStartRequest) => {
+          starts.push(request);
+          const step = options.failPlan[call++] ?? "live";
+          if (step !== "live") {
+            throw new Error(step);
+          }
+          return {
+            ...quiet,
+            updateConfig: () => undefined,
+            close: async () => undefined,
+          };
+        },
+      },
+    } as unknown as BrowserPage;
+    const binding = {
+      page,
+      surface: { id: surfaceId, geometryRevision: 1 },
+    } as unknown as SurfaceBinding;
+    const stream = new TabStream({
+      stream: 42,
+      surfaceId,
+      readBinding: () => binding,
+      readViewport: () => ({ width: 1280, height: 800 }),
+      subscribeLedger: () => () => undefined,
+      retryBaseMs: options.retryBaseMs ?? 100,
+      retryMaxMs: options.retryMaxMs ?? 1_000,
+      onDiagnostic: options.onDiagnostic,
+    });
+    return { stream, starts };
+  }
+
+  it("emits first failure with exact reason, attempt, and delayMs", async () => {
+    vi.useFakeTimers();
+    const diagnostics: TabStreamDiagnostic[] = [];
+    const { stream } = createFailingStream({
+      failPlan: ["capture-source-missing", "live"],
+      retryBaseMs: 250,
+      retryMaxMs: 5_000,
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+
+    stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(stream.state).toBe("failed");
+    expect(diagnostics).toEqual([
+      {
+        event: "browser.stream.retry-scheduled",
+        stream: 42,
+        surfaceId,
+        attempt: 1,
+        delayMs: 250,
+        reason: "capture-source-missing",
+      },
+    ]);
+
+    await stream.close();
+  });
+
+  it("throttles identical failures to power-of-two attempts and emits immediately on reason change", async () => {
+    vi.useFakeTimers();
+    const diagnostics: TabStreamDiagnostic[] = [];
+    // Attempts 1..8: identical "encoder-busy" on 1,2,3,4; changes to "gpu-lost" on 5; repeats "gpu-lost" on 6,7,8.
+    const { stream } = createFailingStream({
+      failPlan: [
+        "encoder-busy", // attempt 1 -> emit (delay 100)
+        "encoder-busy", // attempt 2 -> emit (pow2, delay 200)
+        "encoder-busy", // attempt 3 -> suppressed (delay 400)
+        "encoder-busy", // attempt 4 -> emit (pow2, delay 800)
+        "gpu-lost", // attempt 5 -> emit (reason changed, delay 1000)
+        "gpu-lost", // attempt 6 -> suppressed (delay 1000)
+        "gpu-lost", // attempt 7 -> suppressed (delay 1000)
+        "gpu-lost", // attempt 8 -> emit (pow2, delay 1000)
+        "gpu-lost", // attempt 9 -> suppressed (delay 1000)
+        "live",
+      ],
+      retryBaseMs: 100,
+      retryMaxMs: 1_000,
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+
+    stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    // Advance past all 9 failure delays (100 + 200 + 400 + 800 + 5*1000 = 6500 ms).
+    await vi.advanceTimersByTimeAsync(6_500);
+    expect(stream.state).toBe("live");
+
+    expect(diagnostics).toEqual([
+      {
+        event: "browser.stream.retry-scheduled",
+        stream: 42,
+        surfaceId,
+        attempt: 1,
+        delayMs: 100,
+        reason: "encoder-busy",
+      },
+      {
+        event: "browser.stream.retry-scheduled",
+        stream: 42,
+        surfaceId,
+        attempt: 2,
+        delayMs: 200,
+        reason: "encoder-busy",
+      },
+      {
+        event: "browser.stream.retry-scheduled",
+        stream: 42,
+        surfaceId,
+        attempt: 4,
+        delayMs: 800,
+        reason: "encoder-busy",
+      },
+      {
+        event: "browser.stream.retry-scheduled",
+        stream: 42,
+        surfaceId,
+        attempt: 5,
+        delayMs: 1_000,
+        reason: "gpu-lost",
+      },
+      {
+        event: "browser.stream.retry-scheduled",
+        stream: 42,
+        surfaceId,
+        attempt: 8,
+        delayMs: 1_000,
+        reason: "gpu-lost",
+      },
+    ]);
+
+    await stream.close();
+  });
+
+  it("emits recovered after picture delivery and resets attempt counter and reason for subsequent failures", async () => {
+    vi.useFakeTimers();
+    const diagnostics: TabStreamDiagnostic[] = [];
+    const { stream, starts } = createFailingStream({
+      failPlan: ["encoder-crashed", "encoder-crashed", "encoder-crashed", "live", "live"],
+      retryBaseMs: 100,
+      retryMaxMs: 1_000,
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+
+    stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    // Attempt 1 (100ms), attempt 2 (200ms), attempt 3 (400ms) -> 4th start goes live.
+    await vi.advanceTimersByTimeAsync(700);
+    expect(stream.state).toBe("live");
+    expect(starts).toHaveLength(4);
+    expect(diagnostics).toHaveLength(2); // attempts 1 and 2 (3 was throttled)
+
+    // Delivering a picture emits recovered with afterAttempts: 3.
+    starts[3]!.onPicture(false);
+    // Repeated picture deliveries while healthy do not re-emit recovered.
+    starts[3]!.onPicture(false);
+    expect(diagnostics.at(-1)).toEqual({
+      event: "browser.stream.recovered",
+      stream: 42,
+      surfaceId,
+      afterAttempts: 3,
+    });
+    expect(diagnostics).toHaveLength(3);
+
+    // A later failure with the same reason starts cleanly from attempt: 1 and base delay.
+    starts[3]!.onEnded("encoder-crashed");
+    expect(stream.state).toBe("failed");
+    expect(diagnostics.at(-1)).toEqual({
+      event: "browser.stream.retry-scheduled",
+      stream: 42,
+      surfaceId,
+      attempt: 1,
+      delayMs: 100,
+      reason: "encoder-crashed",
+    });
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(stream.state).toBe("live");
+    starts[4]!.onPicture(false);
+    expect(diagnostics.at(-1)).toEqual({
+      event: "browser.stream.recovered",
+      stream: 42,
+      surfaceId,
+      afterAttempts: 1,
+    });
+
+    await stream.close();
+  });
+
+  it("isolates throwing diagnostic callbacks so reconciliation and recovery still succeed", async () => {
+    vi.useFakeTimers();
+    const seen: string[] = [];
+    const { stream, starts } = createFailingStream({
+      failPlan: ["transient-error", "live"],
+      retryBaseMs: 50,
+      retryMaxMs: 500,
+      onDiagnostic: (d) => {
+        seen.push(d.event);
+        throw new Error("observer boom");
+      },
+    });
+
+    stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stream.state).toBe("failed");
+    expect(seen).toEqual(["browser.stream.retry-scheduled"]);
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(stream.state).toBe("live");
+    expect(() => starts[1]!.onPicture(false)).not.toThrow();
+    expect(seen).toEqual(["browser.stream.retry-scheduled", "browser.stream.recovered"]);
+
+    await stream.close();
   });
 });

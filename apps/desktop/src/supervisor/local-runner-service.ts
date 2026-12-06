@@ -866,7 +866,7 @@ export class LocalRunnerService {
   ): boolean {
     if (this.#shuttingDown) return false;
     for (const [deploymentId, slot] of this.#runners) {
-      if (!slot.child) continue;
+      if (!slot.child || slot.state === "stopping" || slot.stopPromise !== undefined) continue;
       if (runtimeId === `desktop-browser:${deploymentId}`) {
         try {
           slot.child.postMessage({ type: "runner.worker.media-port", stream }, [port]);

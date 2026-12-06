@@ -94,7 +94,7 @@ import { keyEventParameters } from "./key-codes.js";
 import { visualViewportMetricsSchema } from "./layout-metrics.js";
 import { DialogFollower } from "./dialog-follower.js";
 import { readPictureGeometry, resolvePicturePoint } from "./pointer.js";
-import { TabStream, type TabStreamSink } from "../stream/tab-stream.js";
+import { TabStream, type TabStreamDiagnostic, type TabStreamSink } from "../stream/tab-stream.js";
 import type { ScriptTarget } from "./script-targets.js";
 import { stageFileMethod, type SessionFiles } from "./session-files.js";
 import type {
@@ -142,6 +142,7 @@ interface BrowserControllerOptions {
   /** The saved-password sign-ins of the host this session runs inside. */
   signIns: HostSignIns;
   sink: BrowserControllerSink;
+  onStreamDiagnostic?: ((diagnostic: TabStreamDiagnostic) => void) | undefined;
 }
 
 interface CommandQueue {
@@ -369,6 +370,7 @@ export class BrowserController {
   private readonly viewerSubscriptions = new Map<BrowserSurfaceId, DialogFollower>();
   private readonly mediaStreams = new Map<number, TabStream>();
   private mediaSink: TabStreamSink | undefined;
+  private readonly onStreamDiagnostic: ((diagnostic: TabStreamDiagnostic) => void) | undefined;
 
   setMediaSink(sink: TabStreamSink | undefined): void {
     this.mediaSink = sink;
@@ -549,6 +551,7 @@ export class BrowserController {
       throw new Error("Browser queue limits must be positive safe integers.");
     }
     this.sink = options.sink;
+    this.onStreamDiagnostic = options.onStreamDiagnostic;
     this.sessionDialogs = new DialogFollower(options.ledger, undefined, (dialog) =>
       this.onDialogChanged(dialog),
     );
@@ -1941,6 +1944,7 @@ export class BrowserController {
         },
         ...(message.minGeneration !== undefined ? { minGeneration: message.minGeneration } : {}),
         ...(this.mediaSink ? { sink: this.mediaSink } : {}),
+        ...(this.onStreamDiagnostic ? { onDiagnostic: this.onStreamDiagnostic } : {}),
       });
       this.mediaStreams.set(message.stream, stream);
       this.syncRemoteEditing(message.surfaceId);

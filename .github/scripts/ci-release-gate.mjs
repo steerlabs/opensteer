@@ -19,6 +19,8 @@ export const releaseGating = {
   "native-mac": "The Mac app's native helpers, release-native proof and Darwin-only files.",
   android: "The Agent Phone APK the Mac app bundles.",
   "browser-journeys": "The web client and the bundled browser extension in real Chromium.",
+  "electron-contract":
+    "Real Electron capture service lifecycle, isolation and crash-recovery contract.",
 };
 export const notReleaseGating = {
   "native-windows": "No release publishes a Windows artifact; Windows runs from source.",

@@ -39,18 +39,43 @@ let notifySleeping: () => void = () => undefined;
 let notifyAwake: () => void = () => undefined;
 let wakeConnection: () => void = () => undefined;
 const pendingMediaPorts: Array<{ readonly stream: number; readonly port: MediaMessagePort }> = [];
+const closeMediaPort = (port: MediaMessagePort): void => {
+  try {
+    port.close?.();
+  } catch {
+    // Ignore ports that are already closed.
+  }
+};
+const drainPendingMediaPorts = (): void => {
+  for (const pending of pendingMediaPorts.splice(0)) {
+    closeMediaPort(pending.port);
+  }
+};
 let attachMediaStreamPort: (stream: number, port: MediaMessagePort) => void = (stream, port) => {
+  if (shutdown.signal.aborted) {
+    closeMediaPort(port);
+    return;
+  }
   pendingMediaPorts.push({ stream, port });
 };
 parent.on("message", (event) => {
   const value = event.data as { type?: unknown; restart?: unknown; stream?: unknown };
   if (value?.type === "runner.worker.media-port" && typeof value.stream === "number") {
     const port = event.ports?.[0] as MediaMessagePort | undefined;
-    if (port) attachMediaStreamPort(value.stream, port);
+    if (!port) return;
+    if (shutdown.signal.aborted) {
+      closeMediaPort(port);
+      return;
+    }
+    attachMediaStreamPort(value.stream, port);
     return;
   }
   if (value?.type === "runner.worker.stop") {
+    attachMediaStreamPort = (_stream, port) => {
+      closeMediaPort(port);
+    };
     shutdown.abort(new Error(value.restart === true ? "device-restarting" : "Runner stopping"));
+    drainPendingMediaPorts();
     deliverBootstrap(null);
     return;
   }
@@ -89,6 +114,10 @@ void delivered
         ? { agentsStoppedSince: bootstrap.agentsStoppedSince }
         : {}),
       control: (control) => {
+        if (shutdown.signal.aborted) {
+          drainPendingMediaPorts();
+          return;
+        }
         notifySleeping = control.notifySleeping;
         notifyAwake = control.notifyAwake;
         recheckEngines = control.recheckEngines;
@@ -153,6 +182,12 @@ void delivered
       type: "runner.worker.failed",
     });
     process.exitCode = 1;
+  })
+  .finally(() => {
+    drainPendingMediaPorts();
+    attachMediaStreamPort = (_stream, port) => {
+      closeMediaPort(port);
+    };
   });
 
 const safeMessageOptions = {

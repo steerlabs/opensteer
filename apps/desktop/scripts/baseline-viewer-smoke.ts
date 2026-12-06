@@ -57,6 +57,7 @@ import {
   handleSendHostWebSocket,
 } from "../src/bridge/methods/host.js";
 import { viewerClipboardHandlers } from "../src/bridge/methods/viewer-clipboard.js";
+import { TabCaptureService } from "../src/browser/capture/tab-capture-service.js";
 import { ElectronBrowserLauncher } from "../src/browser/electron-browser-launcher.js";
 import { MediaHub, mediaCloseCodes, targetKeyOf } from "../../host/src/media/media-hub.js";
 
@@ -342,28 +343,38 @@ async function main() {
       () => app.exit(1),
     );
   }, 120000);
+  let tabCapture: TabCaptureService | undefined;
   try {
     await app.whenReady();
+    const preloadPath = path.resolve("dist/browser-page-preload.cjs");
+    tabCapture = new TabCaptureService({
+      distDir: path.dirname(preloadPath),
+      preloadPath: path.join(path.dirname(preloadPath), "browser-media-encoder-preload.cjs"),
+    });
+    await tabCapture.start();
     launcher = new ElectronBrowserLauncher({
       downloads: {
         accept: () => undefined,
       },
-      pagePolicyPreloadPath: path.resolve("dist/browser-page-preload.cjs"),
-      mediaPortSink: {
-        attachMediaStreamPort: (stream, port) => {
-          mediaPorts.get(stream)?.close();
-          mediaPorts.set(stream, port);
-          port.on("message", (event) => {
-            const record = mediaRecord(event.data);
-            if (record && peekMediaRecord(record).stream === stream) mediaProducer.ingest(record);
-          });
-          port.on("close", () => {
-            if (mediaPorts.get(stream) === port) mediaPorts.delete(stream);
-          });
-          port.start();
-          return true;
+      pagePolicyPreloadPath: preloadPath,
+      mediaCapture: tabCapture.lease({
+        owner: "baseline-viewer-smoke",
+        portSink: {
+          attachMediaStreamPort: (stream, port) => {
+            mediaPorts.get(stream)?.close();
+            mediaPorts.set(stream, port);
+            port.on("message", (event) => {
+              const record = mediaRecord(event.data);
+              if (record && peekMediaRecord(record).stream === stream) mediaProducer.ingest(record);
+            });
+            port.on("close", () => {
+              if (mediaPorts.get(stream) === port) mediaPorts.delete(stream);
+            });
+            port.start();
+            return true;
+          },
         },
-      },
+      }),
     });
     const browserLauncher = launcher;
     await mock.load();
@@ -877,6 +888,7 @@ async function main() {
     await attachment?.close();
     await runtime?.shutdown();
     launcher?.close();
+    await tabCapture?.close();
     personalHost?.dispose();
     mock.dispose();
     await new Promise<void>((resolve) => wss.close(() => resolve()));

@@ -182,7 +182,14 @@ test("selection table: lanes, test files and typecheck scope per change", () => 
     {
       name: "unknown path fails open",
       files: ["mystery.txt"],
-      lanes: ["lint", "build-types", "tests", "integration", "browser-journeys"],
+      lanes: [
+        "lint",
+        "build-types",
+        "tests",
+        "integration",
+        "browser-journeys",
+        "electron-contract",
+      ],
       tests: unitAll,
       integration: ["apps/host/src/store.integration.test.ts", "tests/team.integration.test.ts"],
       typecheck: "all",
@@ -719,4 +726,99 @@ void test("plugin built-artifact tests select on resource and build inputs outsi
   const universe = laneUniverse(realFiles);
   for (const file of Object.keys(testExtraInputs))
     assert.ok(universe.integration.includes(file), file);
+});
+
+test("electron-contract runs on capture/stream/media/Electron changes and full runs, skipping unrelated PRs", () => {
+  for (const file of [
+    "apps/desktop/package.json",
+    "apps/desktop/src/browser/capture/tab-capture-service.ts",
+    "apps/desktop/src/browser/capture/encoder-worker.ts",
+    "apps/desktop/src/browser/electron-browser-launcher.ts",
+    "apps/desktop/src/supervisor/local-browser-runtime.ts",
+    "apps/desktop/src/app/app-protocol.ts",
+    "apps/desktop/scripts/electron-capture-lifecycle-smoke.ts",
+    "apps/desktop/scripts/tsup.electron-capture-lifecycle.config.ts",
+    "apps/desktop/scripts/test-support/smoke-guard.ts",
+    "packages/browser-runtime-core/src/stream/tab-stream.ts",
+    "packages/media/src/index.ts",
+    "packages/shared/src/withTimeout.ts",
+  ]) {
+    assert.equal(real([file]).lanes["electron-contract"], true, `${file} on PR`);
+    assert.equal(real([file], "push").lanes["electron-contract"], true, `${file} on main`);
+  }
+  for (const file of [
+    "docs/releases.md",
+    "apps/mobile/src/App.tsx",
+    "apps/web/src/app-model.ts",
+    "apps/control-plane/src/main.ts",
+    "apps/host/src/main.ts",
+    "packages/channel-slack/src/index.ts",
+  ]) {
+    assert.equal(real([file]).lanes["electron-contract"], false, `${file} should skip on PR`);
+  }
+  assert.equal(real([], "full").lanes["electron-contract"], true);
+  // Relative import-closure and workspace package detection select helpers & workspace deps imported by the lifecycle smoke.
+  const closureGraph = [
+    ...fixtureGraph,
+    { name: "desktop", dir: "apps/desktop", deps: [], coverage: [] },
+  ];
+  const closureRepo = repoWith({
+    "apps/desktop/scripts/electron-capture-lifecycle-smoke.ts":
+      'import { helper } from "./capture-helper.js";\nimport { x } from "core";',
+    "apps/desktop/scripts/capture-helper.ts": "export const helper = 1;",
+    "apps/desktop/scripts/unrelated.ts": "export const unrelated = 1;",
+    "packages/core/src/index.ts": "export const x = 1;",
+    "packages/leaf/src/index.ts": "export const y = 1;",
+  });
+  assert.equal(
+    decide(["apps/desktop/scripts/capture-helper.ts"], closureGraph, closureGraph, {
+      repo: closureRepo,
+    }).lanes["electron-contract"],
+    true,
+  );
+  assert.equal(
+    decide(["packages/core/src/index.ts"], closureGraph, closureGraph, {
+      repo: closureRepo,
+    }).lanes["electron-contract"],
+    true,
+  );
+  assert.equal(
+    decide(["packages/leaf/src/index.ts"], closureGraph, closureGraph, {
+      repo: closureRepo,
+    }).lanes["electron-contract"],
+    false,
+  );
+  assert.equal(
+    decide(["apps/desktop/scripts/unrelated.ts"], closureGraph, closureGraph, {
+      repo: closureRepo,
+    }).lanes["electron-contract"],
+    false,
+  );
+  // Lockfile changes touching apps/desktop trigger electron-contract; apps/web-only changes skip it.
+  const lockBase = [
+    "importers:",
+    "  apps/desktop:",
+    "    dependencies:",
+    "      electron:",
+    "        version: 45.5.0",
+    "  apps/web:",
+    "    dependencies:",
+    "      react:",
+    "        version: 19.0.0",
+    "",
+  ].join("\n");
+  const lockDesktop = lockBase.replace("45.5.0", "45.5.1");
+  const lockWeb = lockBase.replace("19.0.0", "19.1.0");
+  assert.equal(
+    decide(["pnpm-lock.yaml"], closureGraph, closureGraph, {
+      repo: repoWith({ "pnpm-lock.yaml": lockDesktop }, { "pnpm-lock.yaml": lockBase }),
+    }).lanes["electron-contract"],
+    true,
+  );
+  assert.equal(
+    decide(["pnpm-lock.yaml"], closureGraph, closureGraph, {
+      repo: repoWith({ "pnpm-lock.yaml": lockWeb }, { "pnpm-lock.yaml": lockBase }),
+    }).lanes["electron-contract"],
+    false,
+  );
 });

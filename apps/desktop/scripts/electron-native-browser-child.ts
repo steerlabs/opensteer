@@ -69,6 +69,7 @@ import { DesktopAccessProjection } from "../src/connections/access-projection.js
 import { DeploymentAccessService } from "../src/connections/deployment-access-service.js";
 import { DesktopHostTransport } from "../src/connections/host-transport.js";
 import { DesktopBrowserPresentationManager } from "../src/browser/browser-presentation.js";
+import { TabCaptureService } from "../src/browser/capture/tab-capture-service.js";
 import { electronPagePresentation } from "../src/browser/electron-browser-launcher.js";
 import { openDesktopPrivateFilesystemSync } from "../src/secrets/desktop-private-files.js";
 import { NativePersonalDeploymentCredentials } from "../src/secrets/personal-deployment-credentials.js";
@@ -516,6 +517,14 @@ async function main(): Promise<void> {
   });
   const encryptionKey = randomBytes(32);
   let manager: DesktopBrowserPresentationManager;
+  const tabCapture = new TabCaptureService({
+    distDir: path.join(desktop, "dist"),
+    preloadPath: path.join(desktop, "dist/browser-media-encoder-preload.cjs"),
+  });
+  await tabCapture.start();
+  cleanup.push(async function closeTabCaptureService() {
+    await tabCapture.close();
+  });
   const runtimeHandles: Awaited<ReturnType<typeof startLocalBrowserRuntime>>[] = [];
   const supervisor = new PersonalDeploymentSupervisor({
     passkeys: passkeyJourney,
@@ -553,6 +562,7 @@ async function main(): Promise<void> {
           runtimeId: input.runtimeId,
           logPath: path.join(run, "logs/browser-runtime.log"),
           registerPresentationSource: (source) => registerSource(manager, source),
+          tabCapture,
         });
         runtimeHandles.push(handle);
         return handle;
@@ -1421,15 +1431,17 @@ function prepareShutdown(): void {
     const personal = name === "stopPersonalSupervisor";
     const order = personal
       ? 40
-      : name === "destroyShell"
-        ? 70
-        : name === "disposePresentationManager"
-          ? 75
-          : name === "closeHostSockets"
-            ? 80
-            : name === "closeFixtureServer"
-              ? 85
-              : 10;
+      : name === "closeTabCaptureService"
+        ? 50
+        : name === "destroyShell"
+          ? 70
+          : name === "disposePresentationManager"
+            ? 75
+            : name === "closeHostSockets"
+              ? 80
+              : name === "closeFixtureServer"
+                ? 85
+                : 10;
     shutdown.add({
       component: personal ? "personal" : "fixture",
       step: name,
