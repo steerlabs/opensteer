@@ -101,7 +101,8 @@ it("keeps the active plugin version distinct through rollback and retention prun
       subject: { kind: "person" },
       connection: { grant: { scope: "everything" }, accessMode: "approval-required" },
     });
-    expect(await connections.pluginBinding(publisher.userId, v1.appId, 1)).toBeDefined();
+    const firstBinding = await connections.pluginBinding(publisher.userId, v1.appId, 1);
+    expect(firstBinding?.id).toEqual(expect.any(String));
     await store.commit({
       scope,
       appId: v1.appId,
@@ -112,12 +113,19 @@ it("keeps the active plugin version distinct through rollback and retention prun
     const afterV2 = await store.get(publisher.userId, v1.appId);
     expect(afterV2.version.version).toBe(2);
     expect(afterV2.latestVersion).toBe(2);
-    expect(await connections.pluginBinding(publisher.userId, v1.appId, 2)).toBeUndefined();
+    const secondBinding = await connections.pluginBinding(publisher.userId, v1.appId, 2);
+    expect(secondBinding?.id).toEqual(expect.any(String));
+    expect(secondBinding?.id).not.toBe(firstBinding?.id);
+    expect(await connections.pluginBinding(publisher.userId, v1.appId, 1)).toBeUndefined();
 
     const rolled = await store.rollback(publisher.userId, v1.appId, 1);
     expect(rolled.app.version.version).toBe(1);
     expect(rolled.app.latestVersion).toBe(2);
     expect((await store.get(publisher.userId, v1.appId)).version.version).toBe(1);
+    const restoredBinding = await connections.pluginBinding(publisher.userId, v1.appId, 1);
+    expect(restoredBinding?.id).toEqual(expect.any(String));
+    expect(new Set([firstBinding?.id, secondBinding?.id, restoredBinding?.id]).size).toBe(3);
+    expect(await connections.pluginBinding(publisher.userId, v1.appId, 2)).toBeUndefined();
 
     for (let i = 3; i <= appVersionRetentionLimit + 4; i++) {
       await store.commit({
@@ -132,6 +140,11 @@ it("keeps the active plugin version distinct through rollback and retention prun
     expect(versions.some((v) => v.version === 1)).toBe(false);
     expect(versions.some((v) => v.version === 2)).toBe(false);
     expect(versions).toHaveLength(appVersionRetentionLimit);
+    expect(await connections.pluginBinding(publisher.userId, v1.appId, 1)).toBeUndefined();
+    expect(await connections.pluginBinding(publisher.userId, v1.appId, 2)).toBeUndefined();
+    expect(
+      await connections.pluginBinding(publisher.userId, v1.appId, appVersionRetentionLimit + 4),
+    ).toBeDefined();
   });
 });
 
