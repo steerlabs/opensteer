@@ -156,12 +156,11 @@ export class PluginExecutions {
           code: "conflict",
           message: "This call key was used with different inputs.",
         });
-      if (row.contactLostAt) throw new OperationOutcomeUnknown();
       return {
         version,
         result: {
           executionId: row.id,
-          status: row.state,
+          status: row.contactLostAt ? "unknown" : row.state,
           ...(row.result ? { ...row.result } : {}),
           ...(row.reason ? { reason: row.reason } : {}),
         },
@@ -244,6 +243,7 @@ export class PluginExecutions {
     });
     if (reserved) return receipt(reserved);
     this.#submissions.set(id, submission);
+    let managedSubmitted = false;
     const beforeSend = async (engineProcess: EngineProcess | null) => {
       await commitPersonalMutation(database, async (tx) => {
         await readmit(tx, true);
@@ -288,6 +288,9 @@ export class PluginExecutions {
               authorize: async (tx) => {
                 await readmit(tx, true);
               },
+              onSubmitted: () => {
+                managedSubmitted = true;
+              },
               args: input.input,
               tool: input.tool,
               signal: lifetime,
@@ -312,6 +315,9 @@ export class PluginExecutions {
     } catch (error) {
       const lost =
         error instanceof OperationOutcomeUnknown ||
+        (managedSubmitted &&
+          error instanceof OpensteerError &&
+          error.reason === "outcome_unknown") ||
         (sandbox &&
           this.options.service.executionWasSent(id) &&
           error instanceof PluginServiceError &&
@@ -332,7 +338,7 @@ export class PluginExecutions {
           .where("id", "=", id)
           .where("terminalEvidenceAt", "is", null)
           .execute();
-      if (lost) throw new OperationOutcomeUnknown();
+      if (lost) return receipt((await this.options.records.execution(id))!);
       throw error;
     } finally {
       this.#submissions.delete(id);

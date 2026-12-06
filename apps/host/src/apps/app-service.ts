@@ -2368,6 +2368,7 @@ export class AppService {
     readonly subject: AuthoritySubject;
     readonly connectionId?: string;
     readonly authorize: (tx: Transaction<DatabaseSchema>) => Promise<void>;
+    readonly onSubmitted?: () => void;
     readonly tool: string;
     readonly args: Readonly<Record<string, unknown>>;
     readonly signal: AbortSignal;
@@ -2437,6 +2438,7 @@ export class AppService {
         const begin = async (tx: Transaction<DatabaseSchema>) => {
           await checkHandoff(tx);
           submitted = true;
+          input.onSubmitted?.();
           const sent = session.request((client) =>
             client.callTool({ name: input.tool, arguments: input.args }, undefined, { signal }),
           );
