@@ -685,6 +685,7 @@ export async function createHostRuntime(
     /** The connected agents' sessions, once made: the tab service, made first, tells them of closes. */
     let agentSessionsLate: AgentSessionService | undefined;
     let apps: AppService | undefined;
+    let settlePluginPublications: (() => Promise<void>) | undefined;
     const tabStore = new TabStore(database);
     const toolActivity = new AgentToolActivityStore(database);
     const store = new OpensteerStore(database, {
@@ -1234,6 +1235,7 @@ export async function createHostRuntime(
         tabs?.changed();
         announceResources("tab");
         localServers.computerRunnerAttached(runnerId);
+        void settlePluginPublications?.().catch(reportMutationFailure);
       },
     });
     computerUse = new ComputerUseService({
@@ -2422,6 +2424,10 @@ export async function createHostRuntime(
       computerApps,
       dataDirectory,
       isRunnerConnected,
+      runnerActivity: (runnerId) => ({
+        asleep: runnerRegistry?.isRunnerAsleep(runnerId) ?? false,
+        stopped: !!runnerRegistry?.agentsStoppedSince(runnerId),
+      }),
       onConnectionsChanged,
       onSettingsChanged,
       secretVault: integrationVault,
@@ -2619,7 +2625,11 @@ export async function createHostRuntime(
       store: integrationPlatformStore,
       devices,
       localServers,
-      ...(apps ? { managedApps: apps } : {}),
+      managedApps: {
+        managedMcpTools: (owner, appId) =>
+          requiredService(apps, "Apps").managedMcpTools(owner, appId),
+        callManagedMcp: (input) => requiredService(apps, "Apps").callManagedMcp(input),
+      },
       registry: new PluginRegistryStore(database),
       authority: pluginAuthority,
     });
@@ -3157,6 +3167,7 @@ export async function createHostRuntime(
             tabs?.changed();
             void apps
               ?.onRunnerConnected(identity.runnerId)
+              .then(() => settlePluginPublications?.())
               .catch((error) => app.log.warn({ err: error }, "App reconciliation failed"));
             notices.notify({ runnerId: identity.runnerId });
             // macOS applies a Full Disk Access grant only once the app has quit
@@ -4101,6 +4112,8 @@ export async function createHostRuntime(
         pluginExecutions?.cancelPlugin(owner, plugin) ?? Promise.resolve(),
       changed: pluginsChanged,
     });
+    await pluginOwnerApi.recoverServerPublications();
+    settlePluginPublications = () => pluginOwnerApi.settleServerPublications();
     pluginOAuth = new PluginOAuthService({
       plugins: pluginService,
       store: new PluginOAuthStore(database, integrationVault),

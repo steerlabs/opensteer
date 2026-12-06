@@ -23,6 +23,7 @@ export async function applyPluginServerCutover(database: Kysely<unknown>) {
       references agent_connections(id) on delete set null;
     alter table plugin_versions add column pages jsonb;
     alter table apps add column origin_connection_id text
+      references agent_connections(id) on delete set null
   `.execute(database);
   await sql`alter table integration_servers add column runtime_version integer`.execute(database);
   // Rebuild the legacy launch projection before taking its one cutover snapshot. On Homes
@@ -44,8 +45,11 @@ export async function applyPluginServerCutover(database: Kysely<unknown>) {
     select distinct 'local-server', named.entry->'target'->>'serverId',
       registry_local_id('server', named.entry->'target'->>'serverId')
     from agent_connections connection
-    cross join lateral jsonb_array_elements(connection."grant"->'resources') named(entry)
+    cross join lateral jsonb_array_elements(case
+      when jsonb_typeof(connection."grant"->'resources') = 'array' then connection."grant"->'resources'
+      else '[]'::jsonb end) named(entry)
     where named.entry->>'kind' = 'plugin' and named.entry->'target'->>'kind' = 'local-server'
+      and named.entry->'target'->>'serverId' is not null
     on conflict (kind, legacy_id) do nothing;
 
     -- The server selector pins a receipt to server-only authority when a version also
@@ -56,6 +60,7 @@ export async function applyPluginServerCutover(database: Kysely<unknown>) {
     from agent_operations operation
     where operation.target->'grant'->>'kind' = 'plugin'
       and operation.target->'grant'->'target'->>'kind' = 'local-server'
+      and operation.target->'grant'->'target'->>'serverId' is not null
     on conflict (kind, legacy_id) do nothing;
 
     update agent_operations operation set target = jsonb_set(operation.target, '{grant,target}',
@@ -73,7 +78,8 @@ export async function applyPluginServerCutover(database: Kysely<unknown>) {
 
     create function registry_canonical_grant(value jsonb) returns jsonb
       language sql stable strict as $$
-      select case when value->>'scope' <> 'selected' then value else
+      select case when value->>'scope' is distinct from 'selected'
+        or jsonb_typeof(value->'resources') is distinct from 'array' then value else
         jsonb_set(value, '{resources}', coalesce((
           select jsonb_agg(entry order by (entry->>'kind') collate "C",
             (entry->'target'->>'kind') collate "C", coalesce(
@@ -163,7 +169,8 @@ export async function applyPluginServerCutover(database: Kysely<unknown>) {
       values
         (app.id, app.owner_id, app.name, '{"kind":"app"}',
          (select id from threads where id = app.thread_id), (select id from runs where id = app.run_id),
-         app.creation_key, app.origin_connection_id, app.latest_version, app.active_version_base,
+         app.creation_key, (select id from agent_connections where id = app.origin_connection_id),
+         app.latest_version, app.active_version_base,
          app.deleting, app.created_at, app.updated_at)
       on conflict (id) do update set
         owner_id = excluded.owner_id, name = excluded.name, thread_id = excluded.thread_id,
@@ -249,14 +256,21 @@ $$;
 
     create table plugin_server_components (
       plugin_id text primary key,
-      owner_id text not null references users(id) on delete cascade
+      owner_id text not null references users(id) on delete cascade,
+      parent_plugin_id text unique references plugin_registry_plugins(id) on delete cascade,
+      backend_id text not null,
+      kind text not null check (kind in ('app', 'local-server')),
+      pending_key text,
+      restore_version integer
     );
     create index plugin_server_components_owner on plugin_server_components(owner_id);
+    create unique index plugin_server_components_pending on plugin_server_components(owner_id, pending_key)
+      where pending_key is not null;
     alter table plugin_registry_versions add column server_component_id text
       references plugin_server_components(plugin_id) deferrable initially deferred;
+    alter table plugin_registry_versions add column server_component_version integer;
     alter table plugin_registry_versions add column server_component_tool_names text[];
-    create unique index plugin_registry_versions_server_component
-      on plugin_registry_versions(server_component_id) where server_component_id is not null;
+    create index plugin_registry_versions_server_component on plugin_registry_versions(server_component_id);
 
     create view plugin_active_server_links as
       select plugin.id as plugin_id, plugin.active_version as version,
@@ -269,6 +283,6 @@ $$;
         on placement.plugin_id = coalesce(version.server_component_id, plugin.id)
       where not plugin.deleting and version.server is not null
         and not exists (select 1 from plugin_server_components c where c.plugin_id = plugin.id)
-        and (version.server_component_id is not null or placement.version = plugin.active_version);
+        and placement.version = coalesce(version.server_component_version, plugin.active_version);
   `.execute(database);
 }

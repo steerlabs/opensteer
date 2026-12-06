@@ -124,7 +124,14 @@ function tabCloseReceipt({ type, closed, failed: failures, groupClosed }: Result
  * status is not necessarily evidence about the command. The schema coverage test checks this table.
  */
 export const commandResultReceipts: Partial<
-  Record<CommandType, (output: ResultRecord) => Receipt | undefined>
+  Record<
+    CommandType,
+    | ((output: ResultRecord) => Receipt | undefined)
+    | {
+        readonly capture: (output: ResultRecord) => Receipt | undefined;
+        readonly replay: (result: unknown) => ResultRecord | undefined;
+      }
+  >
 > = {
   "machine.access.update": ({ type, outcome }) =>
     outcome === "conflict"
@@ -154,6 +161,16 @@ export const commandResultReceipts: Partial<
   },
   "tab.close": tabCloseReceipt,
   "tab.group.close": tabCloseReceipt,
+  "plugins.server.place": {
+    capture: (output) => {
+      const result = PluginCommandResultSchema.safeParse(output).data;
+      return result?.type === "plugins.server.place" ? { status: "done", result } : undefined;
+    },
+    replay: (output) => {
+      const result = PluginCommandResultSchema.safeParse(output).data;
+      return result?.type === "plugins.server.place" ? result : undefined;
+    },
+  },
   "plugins.install": (output) => {
     const command = PluginCommandResultSchema.safeParse(output).data;
     if (command?.type !== "plugins.install") return undefined;
@@ -179,10 +196,10 @@ export const commandResultReceipts: Partial<
   },
 };
 
-function commandResultReceipt(type: string, output: unknown): Receipt | undefined {
-  if (!isRecord(output) || output.type !== type || !Object.hasOwn(commandResultReceipts, type))
-    return undefined;
-  return commandResultReceipts[type as CommandType]?.({ ...output, type });
+function commandReceiptPolicy(type: string) {
+  return Object.hasOwn(commandResultReceipts, type)
+    ? commandResultReceipts[type as CommandType]
+    : undefined;
 }
 
 /**
@@ -224,17 +241,15 @@ export async function runCommandEffect<T>(input: {
   // One key, one attempt (K1): one that is running or may have happened is not sent again.
   if (begun?.kind === "prior" && begun.state !== "done")
     return { status: "unknown", error: new Error(`An attempt with this key is ${begun.state}`) };
-  if (begun?.kind === "prior" && input.attempt.type === "plugins.server.place") {
+  const policy = commandReceiptPolicy(input.attempt.type);
+  if (begun?.kind === "prior" && policy && typeof policy !== "function") {
     const receipt = begun.outcome;
-    if (
-      receipt?.status === "done" &&
-      isRecord(receipt.result) &&
-      receipt.result.type === input.attempt.type
-    )
-      return { status: "done", output: receipt.result as T, receipt };
+    const result = receipt?.status === "done" ? policy.replay(receipt.result) : undefined;
+    if (receipt?.status === "done" && result?.type === input.attempt.type)
+      return { status: "done", output: result as T, receipt };
     return {
       status: "unknown",
-      error: new Error("The original placement version was not recorded."),
+      error: new Error("The original command result was not recorded."),
     };
   }
   // One that is done is replayed by the handler's own lookup, with no second attempt.
@@ -280,12 +295,10 @@ export async function runCommandEffect<T>(input: {
     await settle(rejected ? "failed" : "unknown");
     return rejected ? { status: "failed", error } : { status: "unknown", error };
   }
-  const receipt: Receipt | undefined =
-    input.attempt.type === "plugins.server.place" &&
-    isRecord(output) &&
-    typeof output.version === "number"
-      ? { status: "done", result: { type: input.attempt.type, version: output.version } }
-      : commandResultReceipt(input.attempt.type, output);
+  const type = input.attempt.type;
+  const capture = typeof policy === "function" ? policy : policy?.capture;
+  const receipt =
+    isRecord(output) && output.type === type ? capture?.({ ...output, type }) : undefined;
   if (receipt?.status === "failed") {
     await settle("failed", receipt);
     return {

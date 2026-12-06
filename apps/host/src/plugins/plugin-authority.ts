@@ -294,7 +294,7 @@ export class PluginAuthority {
     signal?.throwIfAborted();
     const [settings, components] = await Promise.all([
       settingsStore.settings(owner),
-      new PluginRegistryStore(settingsStore.database).componentProviders(owner),
+      new PluginRegistryStore(settingsStore.database).componentProviders(owner, input.plugin),
     ]);
     const aliases = components.flatMap((row) =>
       row.id ? [{ ...row, id: row.id, alias: `app_server_${row.legacyId}` }] : [],

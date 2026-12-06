@@ -277,7 +277,14 @@ export const SandboxPublicationSchema = z.strictObject({
     })
     .optional(),
   originConnectionId: z.string().optional(),
-  server: z.strictObject({ componentId: id, toolNames: z.array(z.string()) }).optional(),
+  server: z
+    .strictObject({
+      componentId: id,
+      version: z.number().int().positive(),
+      pendingKey: z.string(),
+      toolNames: z.array(z.string()),
+    })
+    .optional(),
 });
 export type SandboxPublication = z.infer<typeof SandboxPublicationSchema>;
 

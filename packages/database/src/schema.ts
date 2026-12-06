@@ -1979,6 +1979,7 @@ export interface PluginRegistryVersionTable {
   >;
   pageSource: "sandbox" | "pages" | "server" | null;
   serverComponentId: Generated<string | null>;
+  serverComponentVersion: Generated<number | null>;
   serverComponentToolNames: Generated<string[] | null>;
   packageDigest: string | null;
   packageFormat: string | null;
@@ -2317,7 +2318,15 @@ export interface DatabaseSchema {
   appVersions: AppVersionTable;
   pluginRegistryPlugins: PluginRegistryPluginTable;
   pluginRegistryVersions: PluginRegistryVersionTable;
-  pluginServerComponents: { pluginId: string; ownerId: UserId };
+  pluginServerComponents: {
+    pluginId: string;
+    ownerId: UserId;
+    parentPluginId: string | null;
+    backendId: string;
+    kind: "app" | "local-server";
+    pendingKey: string | null;
+    restoreVersion: number | null;
+  };
   pluginActiveServerLinks: {
     pluginId: string;
     version: number;

@@ -1,8 +1,10 @@
-import { localNamespace } from "../plugins/provider-names.js";
+import { localNamespace, localToolPath } from "../plugins/provider-names.js";
 import { beforeEach } from "vitest";
 import { clearPersonalMachineFixture } from "../runtime/private-machine-host.test-support.js";
 /** Host-owner consent, exact launch binding, Runner execution and teardown on real sockets. */
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import { createConnection } from "node:net";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -34,6 +36,9 @@ import {
 } from "../threads/home-files.test-support.js";
 import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
 import type { AdministrationService } from "../administration/administration-service.js";
+import { AppTunnelHub } from "../apps/app-tunnel-hub.js";
+import { RunnerRegistry } from "@opensteer/orchestration";
+import { sql } from "kysely";
 import {
   connectCallerMachine,
   configurePersonalRemoteAccess,
@@ -136,13 +141,64 @@ integration("MCP servers on a computer", () => {
           launch: {
             command: "node",
             args: [join(fixture.plugin, "server.cjs")],
-            env: fixture.registration.launch.env,
+            env: { ...fixture.registration.launch.env, PLUGIN_COUNTER: "1" },
           },
         },
       },
     };
     const publisher = await connectAgent(host, { scope: "everything" });
     closers.unshift(() => publisher.close());
+    const packages = host.runtime.localServers;
+    const thrownInstall = vi
+      .spyOn(host.runtime.plugins, "install")
+      .mockRejectedValueOnce(new Error("Engine install fixture interrupted"));
+    try {
+      await expect(
+        command({ ...shape, name: "Throwing composite", idempotencyKey: "throwing-composite" }),
+      ).rejects.toThrow();
+    } finally {
+      thrownInstall.mockRestore();
+    }
+    expect(await db.selectFrom("pluginServerComponents").selectAll().execute()).toEqual([]);
+    expect(await packages.options.store.localMcp.list()).toEqual([]);
+
+    // Reconstruct a Home that shut down after writing the verified backing and before
+    // the engine transaction could claim the reservation.
+    const packageId = `iin_${randomUUID()}`;
+    const interrupted = await registry.reserveServerComponent(
+      host.ownerId,
+      undefined,
+      packageId,
+      "local-server",
+      "crash-fixture",
+    );
+    const staged = await packages.add(
+      { userId: host.ownerId },
+      {
+        name: "interrupted-composite",
+        computerId: deviceId,
+        launch: {
+          command: "node",
+          args: [join(fixture.plugin, "server.cjs")],
+          env: fixture.registration.launch.env,
+        },
+      },
+      "crash-fixture",
+      undefined,
+      { command: shape, componentPackageId: packageId },
+    );
+    expect(await registry.componentBackend(host.ownerId, interrupted.pluginId)).toBeDefined();
+    const restarted = new PluginOwnerApi({
+      service: host.runtime.plugins,
+      published: { registry, packages, servers: packages.options.localServers },
+      changed: () => {},
+    } as unknown as PluginOwnerApiOptions);
+    await restarted.recoverServerPublications();
+    expect(await registry.pendingServerComponents()).toEqual([]);
+    expect(await registry.componentBackend(host.ownerId, interrupted.pluginId)).toBeUndefined();
+    expect(await packages.options.store.plugins.list()).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: staged.server.pluginId })]),
+    );
     const published = await publisher.call("opensteer_command", { command: shape });
     expect(published.structuredContent).toMatchObject({
       status: "done",
@@ -194,6 +250,7 @@ integration("MCP servers on a computer", () => {
     expect(JSON.stringify(await call(device, "echo", { text: "Device only" }))).toContain(
       "echo: Device only",
     );
+    expect(JSON.stringify(await call(whole, "echo", { text: "counter" }))).toContain("counter:1");
     expect((await call(device, "read", { amount: 41 })).structuredContent).toMatchObject({
       error: { code: "not_found" },
     });
@@ -218,6 +275,11 @@ integration("MCP servers on a computer", () => {
     expect(second).toMatchObject({ pluginId: id, version: first.version + 1 });
     expect(await runnerState()).toMatchObject({ runtimeRequested: false });
     expect(JSON.stringify(await call(whole, "read", { amount: 41 }))).toContain("43");
+    expect((await registry.serverBackend(host.ownerId, id))?.legacyId).toBe(serverId);
+    expect(JSON.stringify(await state(publisher, "plugins.server.start"))).toContain(
+      '"status":"done"',
+    );
+    expect(JSON.stringify(await call(whole, "echo", { text: "counter" }))).toContain("counter:2");
     await command({
       type: "plugins.version.activate",
       idempotencyKey: "composite-rollback",
@@ -226,6 +288,24 @@ integration("MCP servers on a computer", () => {
     });
     expect(await registry.serverBackend(host.ownerId, id)).toMatchObject({ legacyId: serverId });
     expect(await runnerState()).toMatchObject({ runtimeRequested: false });
+    const destination = await connectComputerAppMachine(host, []);
+    closers.unshift(() => destination.close());
+    const destinationId = await host.store.requireSelfDeviceId(destination.runnerId);
+    const move = await command({
+      type: "plugins.server.place",
+      idempotencyKey: "composite-place",
+      pluginId: id,
+      targetDeviceId: destinationId,
+      version: first.version,
+    });
+    expect(move).toMatchObject({ type: "plugins.server.place", version: first.version });
+    await command({
+      type: "plugins.server.place",
+      idempotencyKey: "composite-place-back",
+      pluginId: id,
+      targetDeviceId: deviceId,
+      version: first.version,
+    });
     expect(JSON.stringify(await call(whole, "read", { amount: 41 }))).toContain("42");
     expect(JSON.stringify(await state(publisher, "plugins.server.start"))).toContain(
       '"status":"done"',
@@ -262,6 +342,217 @@ integration("MCP servers on a computer", () => {
     expect(await registry.backend(host.ownerId, id)).toBeUndefined();
     expect(await runnerState()).toBeNull();
   }, 180_000);
+
+  it("admits connected calls to standalone and composite managed HTTP tools through either entry point", async () => {
+    const { pluginFixtureFiles, pluginFixtureRegistry } = (await import(
+      fileURLToPath(new URL("../../../../scripts/plugin-engine/fixture.ts", import.meta.url))
+    )) as {
+      pluginFixtureFiles(revision: number): { path: string; content: string }[];
+      pluginFixtureRegistry(): Promise<{ origin: string; close(): Promise<void> }>;
+    };
+    const catalog = await pluginFixtureRegistry();
+    const closers: Array<() => Promise<unknown>> = [() => catalog.close()];
+    closeCurrent = async () => {
+      for (const close of closers) await close().catch(() => undefined);
+    };
+    const relay = new RunFileRelay();
+    let transport: HomeFilesTransport;
+    const host = await startPrivateMachineHost(databaseUrl, {
+      remoteAccess: true,
+      pluginEngine: { npmRegistry: catalog.origin, catalogUrl: `${catalog.origin}/catalog` },
+      homeFilesTransport: {
+        relay,
+        requestHomeFile: (...args) => transport.requestHomeFile(...args),
+      },
+    });
+    closers.unshift(() => host.close());
+    transport = createInProcessHomeFilesTransport({
+      relay,
+      runnerId: host.agentHome.computerId,
+      agentHomePath: host.agentHome.path,
+      helperBinary: testNativeFsHelperBinary,
+    }).transport;
+    for (const file of pluginFixtureFiles(1)) {
+      const path = join(host.agentHome.path, "sandbox", file.path);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, file.content);
+    }
+    const endpoint = createServer((request, reply) => {
+      if (request.url !== "/mcp" || request.method !== "POST") {
+        reply.writeHead(405).end();
+        return;
+      }
+      request.setEncoding("utf8");
+      let body = "";
+      request.on("data", (part: string) => {
+        body += part;
+      });
+      request.on("end", () => {
+        const message = JSON.parse(body) as { id?: number; method: string };
+        if (message.id === undefined) {
+          reply.writeHead(202).end();
+          return;
+        }
+        const result =
+          message.method === "initialize"
+            ? {
+                protocolVersion: "2025-03-26",
+                capabilities: { tools: {} },
+                serverInfo: { name: "fixture", version: "1" },
+              }
+            : message.method === "tools/list"
+              ? {
+                  tools: [
+                    {
+                      name: "status",
+                      inputSchema: { type: "object" },
+                      annotations: { readOnlyHint: true },
+                    },
+                  ],
+                }
+              : { content: [{ type: "text", text: "managed-http-ready" }] };
+        reply
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+      });
+    });
+    await new Promise<void>((resolve) => endpoint.listen(0, "127.0.0.1", resolve));
+    closers.push(() => new Promise<void>((resolve) => endpoint.close(() => resolve())));
+    const port = (endpoint.address() as { port: number }).port;
+    const sync = vi
+      .spyOn(AppTunnelHub.prototype, "sync")
+      .mockResolvedValue({ ok: true, states: [] } as never);
+    const start = vi
+      .spyOn(AppTunnelHub.prototype, "start")
+      .mockImplementation(async (_connection, spec) => spec.port);
+    const stop = vi.spyOn(AppTunnelHub.prototype, "stop").mockResolvedValue();
+    const tunnel = vi.spyOn(AppTunnelHub.prototype, "connect").mockImplementation(async () => ({
+      stream: createConnection({ host: "127.0.0.1", port }),
+      port,
+    }));
+    closers.unshift(async () => {
+      sync.mockRestore();
+      start.mockRestore();
+      stop.mockRestore();
+      tunnel.mockRestore();
+    });
+    const runner = await connectComputerAppMachine(host, []);
+    closers.unshift(() => runner.close());
+    const deviceId = await host.store.requireSelfDeviceId(runner.runnerId);
+    const all = await connectAgent(host, { scope: "everything" });
+    const device = await connectAgent(host, {
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "device", deviceId }],
+    });
+    closers.unshift(
+      () => all.close(),
+      () => device.close(),
+    );
+    const server = {
+      kind: "start",
+      targetDeviceId: deviceId,
+      source: ".",
+      start: "node server.cjs",
+      page: false,
+      mcpPath: "/mcp",
+    } as const;
+    for (const composite of [false, true]) {
+      const publication = await all.call("opensteer_command", {
+        command: {
+          type: "plugins.publish",
+          name: composite ? "HTTP combined" : "HTTP standalone",
+          parts: { server, ...(composite ? { sandbox: { path: "sandbox" } } : {}) },
+        },
+      });
+      expect(publication.structuredContent).toMatchObject({
+        status: "done",
+        result: { pluginId: expect.any(String) },
+      });
+      const { pluginId } = publication.structuredContent!.result as { pluginId: string };
+      if (composite)
+        expect(
+          (
+            await all.call("opensteer_command", {
+              command: { type: "plugins.server.start", pluginId },
+            })
+          ).structuredContent,
+        ).toMatchObject({ status: "done" });
+      const named = await connectAgent(host, {
+        scope: "selected",
+        tasks: false,
+        resources: [
+          { kind: "plugin", target: { kind: "installed", pluginId }, access: "read-write" },
+        ],
+      });
+      closers.unshift(() => named.close());
+      const slug = composite
+        ? "http-combined"
+        : localNamespace("http-standalone", `app_server_${pluginId}`);
+      const path = localToolPath(slug, "status");
+      for (const [grant, agent] of [
+        ["everything", all],
+        ["named", named],
+        ["device", device],
+      ] as const) {
+        const caseName = `${composite ? "composite" : "standalone"} with ${grant}`;
+        const response = await agent.call("plugin_call", { calls: { path, input: {} } });
+        expect(JSON.stringify(response), caseName).toContain("managed-http-ready");
+        expect(
+          JSON.stringify(
+            await agent.call("plugin_execute", {
+              namespace: localToolPath(slug),
+              code: `return await ${path}({});`,
+            }),
+          ),
+          caseName,
+        ).toContain("managed-http-ready");
+      }
+      if (composite) continue;
+      const db = host.store.database;
+      const row = await db
+        .selectFrom("devices")
+        .select("accessPolicy")
+        .where("id", "=", deviceId)
+        .executeTakeFirstOrThrow();
+      const stopped = RunnerRegistry.prototype.agentsStoppedSince;
+      for (const refusal of ["off", "stopped"] as const) {
+        const activity = vi
+          .spyOn(RunnerRegistry.prototype, "agentsStoppedSince")
+          .mockImplementation(function (this: RunnerRegistry, id, generation) {
+            return refusal === "stopped" && id === runner.runnerId
+              ? new Date()
+              : stopped.call(this, id, generation);
+          });
+        await db
+          .updateTable("devices")
+          .set({
+            accessPolicy: sql`${JSON.stringify({ ...row.accessPolicy, agents: refusal !== "off" })}::jsonb`,
+          })
+          .where("id", "=", deviceId)
+          .execute();
+        const callsBefore = start.mock.calls.length;
+        try {
+          for (const command of [
+            { type: "plugins.server.start", pluginId },
+            { type: "plugins.server.place", pluginId, version: 1, targetDeviceId: deviceId },
+            { type: "plugins.publish", name: "Refused server", parts: { server } },
+          ]) {
+            const reply = await all.call("opensteer_command", { command });
+            expect(JSON.stringify(reply)).toContain("not_found");
+          }
+          expect(start).toHaveBeenCalledTimes(callsBefore);
+        } finally {
+          activity.mockRestore();
+          await db
+            .updateTable("devices")
+            .set({ accessPolicy: sql`${JSON.stringify(row.accessPolicy)}::jsonb` })
+            .where("id", "=", deviceId)
+            .execute();
+        }
+      }
+    }
+  }, 120_000);
 
   it("registers a connected MCP launch and its attempt atomically, with no registration when offline", async () => {
     const host = await startPrivateMachineHost(databaseUrl, { remoteAccess: true });
@@ -1275,7 +1566,7 @@ async function pluginFixture(work: string) {
 
   await writeFile(
     join(plugin, "server.cjs"),
-    `const { appendFileSync, writeFileSync } = require("node:fs");
+    `const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 const { Server } = require(${sdk("server/index.js")});
 const { StdioServerTransport } = require(${sdk("server/stdio.js")});
 const { CallToolRequestSchema, ListToolsRequestSchema } = require(${sdk("types.js")});
@@ -1295,6 +1586,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
   ],
 }));
 server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+  if (params.name === "echo" && process.env.PLUGIN_COUNTER && params.arguments.text === "counter") {
+    const file = require("node:path").join(process.env.PLUGIN_DATA, "counter.txt");
+    const value = (existsSync(file) ? Number(readFileSync(file, "utf8")) : 0) + 1;
+    writeFileSync(file, String(value));
+    return { content: [{ text: "counter:" + value, type: "text" }] };
+  }
   if (params.name === "echo") return { content: [{ text: "echo: " + params.arguments.text, type: "text" }] };
   if (params.name === "note") {
     appendFileSync(process.env.NOTES_FILE, params.arguments.text + "\\n");

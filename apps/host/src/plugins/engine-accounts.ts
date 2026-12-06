@@ -677,18 +677,30 @@ export function engineAccounts(options: {
         const publication = yield* PublishSandbox;
         if (publication) {
           yield* storage(sql`select public.registry_engine_app(${app.id})`);
+          if (publication.server) {
+            const server = publication.server;
+            const claimed = yield* storage(sql<{ plugin_id: string }>`
+              update public.plugin_server_components component set
+                parent_plugin_id = plugin.id, pending_key = null, restore_version = null
+              from public.plugin_registry_plugins plugin, public.plugin_registry_versions backing
+              where plugin.id = ${app.id} and plugin.owner_id = component.owner_id
+                and component.plugin_id = ${server.componentId} and component.pending_key = ${server.pendingKey}
+                and (component.parent_plugin_id is null or component.parent_plugin_id = plugin.id)
+                and (backing.plugin_id, backing.version) = (component.plugin_id, ${server.version})
+                and backing.server is not null and backing.pruned_at is null
+              returning component.plugin_id`);
+            if (!claimed[0]) yield* Effect.fail(new StorageError());
+          }
           yield* storage(sql`update public.plugin_registry_versions as version set
               pages = ${publication.pages ? JSON.stringify(publication.pages) : null}::jsonb,
               page_source = ${publication.pageSource},
               server_component_id = ${publication.server?.componentId ?? null},
+              server_component_version = ${publication.server?.version ?? null},
               server_component_tool_names = case when ${publication.server?.componentId ?? null}::text is not null
                 then array(select jsonb_array_elements_text(${JSON.stringify(publication.server?.toolNames ?? [])}::jsonb)) end,
-              server = (select source.server from public.plugin_registry_plugins runtime
-                join public.plugin_registry_versions source on
-                  (source.plugin_id, source.version) = (runtime.id, runtime.active_version)
-                join public.plugin_server_components component on component.plugin_id = runtime.id
-                where runtime.id = ${publication.server?.componentId ?? null}
-                  and component.owner_id = runtime.owner_id and not runtime.deleting),
+              server = (select source.server from public.plugin_registry_versions source
+                where (source.plugin_id, source.version) =
+                  (${publication.server?.componentId ?? null}, ${publication.server?.version ?? null})),
               sandbox = jsonb_set(version.sandbox, '{hasPage}', to_jsonb(${publication.sandboxPage}::boolean))
             from public.plugin_registry_version_ids as mapping
             where (version.plugin_id, version.version) = (mapping.plugin_id, mapping.version)

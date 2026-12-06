@@ -17,7 +17,6 @@ import { local_server_add } from "@opensteer/agent-tools/tools";
 import { fingerprint } from "../mcp/operations.js";
 import {
   admitExecution,
-  admitServerPlacement,
   commandNotFoundMessage,
   type AdministrationCommandIdentity,
   type AuthoritySubject,
@@ -87,6 +86,8 @@ export class LocalServerRegistry {
     readonly localServers: Pick<
       LocalServerService,
       | "clients"
+      | "admitComputer"
+      | "fenceUnsentStart"
       | "pluginComputer"
       | "removePluginData"
       | "requestState"
@@ -131,9 +132,11 @@ export class LocalServerRegistry {
       ? await this.#options.store.getDeviceSelfRunnerId(input.computerId)
       : undefined;
     if (runnerId === null)
-      throw refused(
-        "bad_request",
-        "Local servers need a computer with its own Runner. A screen-only Device cannot run a server.",
+      throw raisedBeforeEffect(
+        refused(
+          "bad_request",
+          "Local servers need a computer with its own Runner. A screen-only Device cannot run a server.",
+        ),
       );
     const install = (directory: string) =>
       this.installPackage({
@@ -258,6 +261,14 @@ export class LocalServerRegistry {
       await Promise.all(installations.map(({ id }) => this.#installationDevices(id)))
     ).flat();
     const removed = await this.#options.devices.withDeviceAdmissions(devices, async () => {
+      await store.plugins.assertCanRemove(pluginId, actor);
+      await authorize?.();
+      for (const { id } of installations) {
+        for (const server of await store.localMcp.list(id)) {
+          if (server.runnerId)
+            await this.#options.localServers.requestState(actor.userId, server.id, false);
+        }
+      }
       const { result, applied } = await store.administer(administration, async (scoped) => {
         await scoped.plugins.assertCanRemove(pluginId, actor);
         await authorize?.();
@@ -358,7 +369,7 @@ export class LocalServerRegistry {
       throw error;
     });
     if (plugin.manifest.name === "opensteer")
-      throw refused("bad_request", "The plugin name opensteer is reserved");
+      throw raisedBeforeEffect(refused("bad_request", "The plugin name opensteer is reserved"));
     const previousServers = previous
       ? (await store.localMcp.list()).filter((s) => s.installationId === previous.id)
       : [];
@@ -366,9 +377,11 @@ export class LocalServerRegistry {
       throw raisedBeforeEffect(refused("not_found", commandNotFoundMessage));
     const runnerId =
       plugin.servers.length > 0
-        ? await localServers.pluginComputer(
-            await localServers.updateComputer(input, previousServers),
-          )
+        ? await localServers
+            .pluginComputer(await localServers.updateComputer(input, previousServers))
+            .catch((error: unknown) => {
+              throw error instanceof Error ? raisedBeforeEffect(error) : error;
+            })
         : null;
     const runnerStart =
       input.publication?.authority && runnerId
@@ -389,7 +402,7 @@ export class LocalServerRegistry {
         ownerUserId: input.actorUserId,
         subject: input.subject ?? { kind: "person" },
       });
-      const admission = await admitServerPlacement(transaction, execution, runnerId);
+      const admission = await localServers.admitComputer(transaction, execution, runnerId);
       if (admission.answer === "not_found") throw refused("not_found", commandNotFoundMessage);
       if (admission.answer === "ask" || execution.agentConnection)
         throw new OpensteerError({
@@ -511,19 +524,8 @@ export class LocalServerRegistry {
           await this.#options.onSettingsChanged({ installationId: mutation.installation.id });
           localServers.clients.invalidateInstallation(mutation.installation.id);
         } catch {
-          if (runnerStart) {
-            const attemptId = runnerStart.attemptId();
-            const active = (await store.localMcp.list(mutation.installation.id)).find(
-              (server) => server.runtimeOwnerAttemptId === attemptId,
-            );
-            if (active)
-              await store.localMcp.recordFailure({
-                serverId: active.id,
-                launchDigest: active.launchDigest,
-                detail: "The previous server did not confirm it stopped.",
-                stop: true,
-                ...(attemptId ? { failedAttemptId: attemptId } : {}),
-              });
+          for (const active of await store.localMcp.list(mutation.installation.id)) {
+            if (active.runtimeRequested) await localServers.fenceUnsentStart(active);
           }
           throw new OpensteerError({
             code: "conflict",
@@ -533,10 +535,10 @@ export class LocalServerRegistry {
         }
       }
       if (runnerId !== null) {
-        if (runnerStart) {
+        if (runnerStart || input.publication) {
+          const attemptId = runnerStart?.attemptId() ?? null;
           const active = (await store.localMcp.list(mutation.installation.id)).find(
-            (server) =>
-              server.runtimeRequested && server.runtimeOwnerAttemptId === runnerStart.attemptId(),
+            (server) => server.runtimeRequested && server.runtimeOwnerAttemptId === attemptId,
           );
           if (!active)
             throw refused("conflict", "The server changed before the start could be confirmed.");
@@ -565,14 +567,14 @@ export class LocalServerRegistry {
             }
             throw confirmedCommandFailure(error);
           }
-        } else if (componentPackageId) {
-          const [server] = await store.localMcp.list(mutation.installation.id);
-          if (server) await localServers.discoverServer(server.id, null);
         } else if (!unchanged)
           localServers.startRequestedServers(
             (server) => server.installationId === mutation.installation.id,
           );
         if (componentPackageId) {
+          const [server] = await store.localMcp.list(mutation.installation.id);
+          if (server?.runtimeRequested)
+            await localServers.requestState(input.actorUserId, server.id, false);
           await store.createGrant({
             ownerUserId: input.actorUserId,
             createdBy: input.actorUserId,

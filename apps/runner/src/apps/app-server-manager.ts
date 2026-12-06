@@ -322,7 +322,7 @@ export class AppServerManager {
             await releaseRoot?.();
           },
         );
-      }
+      } else await rm(join(this.#preparedRoot(), spec.appId), { recursive: true, force: true });
       const wrap = await this.#options.planLaunch(executionId, {
         environment,
         privateDirectory: launchDirectory,
@@ -455,6 +455,7 @@ export class AppServerManager {
     if (cached?.isDirectory()) {
       await rm(folder, { recursive: true, force: true });
       await cp(prepared, folder, copyOptions);
+      await this.#prunePrepared(cache, key);
       return;
     }
     if (cached) throw new Error("Invalid prepared server cache directory");
@@ -535,6 +536,13 @@ export class AppServerManager {
       await rename(staged, prepared);
     } finally {
       await rm(staged, { force: true, recursive: true });
+    }
+    await this.#prunePrepared(cache, key);
+  }
+
+  async #prunePrepared(cache: string, key: string) {
+    for (const entry of await readdir(cache)) {
+      if (entry !== key) await rm(join(cache, entry), { recursive: true, force: true });
     }
   }
 

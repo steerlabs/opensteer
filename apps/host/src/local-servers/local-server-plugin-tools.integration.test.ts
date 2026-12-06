@@ -350,20 +350,33 @@ integration("local servers as plugin tools", () => {
     const removal = { name: launch.name, operationKey: randomUUID() };
     const first = await add(input);
     await expect(gateway.call("local_server_remove", removal)).resolves.toEqual({ ok: true });
-    const replacement = await add({
-      ...input,
-      url: "http://127.0.0.1:12346/mcp",
-      operationKey: randomUUID(),
+    const replacementUrl = "http://127.0.0.1:12346/mcp";
+    const discovery = Promise.withResolvers<void>();
+    const open = hub.openMcpSession.bind(hub);
+    const holdDiscovery = vi.spyOn(hub, "openMcpSession").mockImplementation(async (request) => {
+      if (request.launch.type === "streamable-http" && request.launch.url === replacementUrl)
+        await discovery.promise;
+      return open(request);
     });
-    expect(replacement.server.pluginId).not.toBe(first.server.pluginId);
-    await expect(gateway.call("local_server_remove", removal)).resolves.toEqual({ ok: true });
-    await expect(gateway.call("local_server_list", {})).resolves.toEqual({
-      servers: [replacement.server],
-    });
-    await expect(add(input)).resolves.toEqual(first);
-    await expect(gateway.call("local_server_list", {})).resolves.toEqual({
-      servers: [replacement.server],
-    });
+    try {
+      const replacement = await add({
+        ...input,
+        url: replacementUrl,
+        operationKey: randomUUID(),
+      });
+      expect(replacement.server.pluginId).not.toBe(first.server.pluginId);
+      await expect(gateway.call("local_server_remove", removal)).resolves.toEqual({ ok: true });
+      await expect(gateway.call("local_server_list", {})).resolves.toEqual({
+        servers: [replacement.server],
+      });
+      await expect(add(input)).resolves.toEqual(first);
+      await expect(gateway.call("local_server_list", {})).resolves.toEqual({
+        servers: [replacement.server],
+      });
+    } finally {
+      holdDiscovery.mockRestore();
+      discovery.resolve();
+    }
     for (const [tool, args] of [
       ["local_server_add", { ...input, url: "http://127.0.0.1:12347/mcp" }],
       ["local_server_remove", { ...removal, name: "other-server" }],

@@ -805,6 +805,7 @@ export class AppStore {
       readonly server?: AppServerSpec;
       readonly serverGeneration?: number;
       readonly serverTools?: readonly AppMcpTool[];
+      readonly stopAfterPublish?: boolean;
       readonly moveToComputer?: RunnerId;
     },
     authorize?: AppAuthorization,
@@ -1043,7 +1044,7 @@ export class AppStore {
                   port: await allocatePort(tx, app.id, computerId),
                   desiredState: "stopped",
                 }
-              : { desiredState: "running" },
+              : { desiredState: input.stopAfterPublish ? "stopped" : "running" },
           )
           .where("appId", "=", app.id)
           .execute();
@@ -1195,38 +1196,45 @@ export class AppStore {
 
   /** A new transport cannot restart work admitted on a previous transport. */
   async abandonServerStream(computerId: RunnerId, connectionId: string, reconnect: boolean) {
-    await commitPersonalMutation(this.database, async (tx) => {
-      const attempts = await tx
-        .selectFrom("pluginServerAttempts")
-        .select(["id", "resourceId", "generation", "backend"])
-        .where("backend", "in", ["http", "http-mcp"])
-        .where("runnerId", "=", computerId)
-        .where("runnerConnectionId", reconnect ? "<>" : "=", connectionId)
-        .where("terminalEvidenceAt", "is", null)
-        .orderBy("resourceId")
-        .execute();
-      for (const { resourceId, generation } of attempts.filter(({ backend }) => backend === "http"))
-        await tx
-          .updateTable("appServers")
-          .set({
-            desiredState: "stopped",
-            generation: generation + 1,
-            launchPending: false,
-            launchDigest: null,
-            lastError: "The previous server start is unconfirmed.",
-          })
-          .where("appId", "=", resourceId as AppId)
-          .where("generation", "=", generation)
-          .execute();
-      const now = new Date();
-      for (const id of attempts.map(({ id }) => id).sort())
-        await tx
-          .updateTable("pluginServerAttempts")
-          .set({ terminalEvidenceAt: now, contactLostAt: now })
-          .where("id", "=", id)
-          .where("terminalEvidenceAt", "is", null)
-          .execute();
-    });
+    const attempts = await this.database
+      .selectFrom("pluginServerAttempts")
+      .select(["id", "resourceId", "generation", "backend"])
+      .where("backend", "in", ["http", "http-mcp"])
+      .where("runnerId", "=", computerId)
+      .where("runnerConnectionId", reconnect ? "<>" : "=", connectionId)
+      .where("terminalEvidenceAt", "is", null)
+      .orderBy("resourceId")
+      .orderBy("id")
+      .execute();
+    const resources = Map.groupBy(attempts, ({ resourceId }) => resourceId);
+    // Each app's deferred mirror takes its registry locks at commit.
+    for (const [appId, pending] of resources) {
+      await commitPersonalMutation(this.database, async (tx) => {
+        for (const { generation, backend } of pending) {
+          if (backend !== "http") continue;
+          await tx
+            .updateTable("appServers")
+            .set({
+              desiredState: "stopped",
+              generation: generation + 1,
+              launchPending: false,
+              launchDigest: null,
+              lastError: "The previous server start is unconfirmed.",
+            })
+            .where("appId", "=", appId as AppId)
+            .where("generation", "=", generation)
+            .execute();
+        }
+        const now = new Date();
+        for (const { id } of pending)
+          await tx
+            .updateTable("pluginServerAttempts")
+            .set({ terminalEvidenceAt: now, contactLostAt: now })
+            .where("id", "=", id)
+            .where("terminalEvidenceAt", "is", null)
+            .execute();
+      });
+    }
   }
 
   managedMcpTools(owner: UserId, appId?: string) {
@@ -1674,6 +1682,7 @@ export class AppStore {
     ownerId: UserId,
     appId: string,
     targetVersion: number,
+    component = false,
   ): Promise<{
     readonly app: PublishedApp;
     readonly retiredServer: { readonly generation: number } | null;
@@ -1691,7 +1700,11 @@ export class AppStore {
         .executeTakeFirst();
       if (!target || target.prunedAt !== null)
         throw new OpensteerError({ code: "not_found", message: "App version not found" });
-      if (target.server ? !target.server.snapshotDigest : !target.sha256 && !target.bundle)
+      if (
+        target.server
+          ? !target.server.snapshotDigest && !component
+          : !target.sha256 && !target.bundle
+      )
         throw new OpensteerError({
           code: "conflict",
           reason: "app-rollback-server-unsupported",

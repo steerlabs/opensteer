@@ -1991,7 +1991,16 @@ export class ComputerAppHub {
   }
 
   async #closeMcpSession(entry: AttachedIntegrations, sessionId: string, session: McpSessionEntry) {
-    if (session.closing) return session.closing.promise;
+    const unknown = () =>
+      new OpensteerError({
+        code: "conflict",
+        reason: "outcome_unknown",
+        message: "The computer did not confirm the plugin server stopped.",
+      });
+    if (session.closing)
+      return session.closing.promise.catch(() => {
+        throw unknown();
+      });
     if (entry.mcpSessions.get(sessionId) !== session) return;
     const closing = Promise.withResolvers<void>();
     session.closing = closing;
@@ -2009,11 +2018,7 @@ export class ComputerAppHub {
       });
     } catch (error) {
       closing.reject(error);
-      throw new OpensteerError({
-        code: "conflict",
-        reason: "outcome_unknown",
-        message: "The computer did not confirm the plugin server stopped.",
-      });
+      throw unknown();
     }
   }
 

@@ -51,6 +51,7 @@ import {
 import type { PluginService, PluginServiceState } from "./plugin-service.js";
 import { keysetPage } from "./keyset-page.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
+import { confirmedCommandFailure } from "../commands/command-effect.js";
 
 type ServerCommand = Extract<
   PluginCommand,
@@ -59,7 +60,7 @@ type ServerCommand = Extract<
 type PublishCommand = Extract<PluginCommand, { type: "plugins.publish" }>;
 type PlaceCommand = Extract<PluginCommand, { type: "plugins.server.place" }>;
 type PageSource = NonNullable<PublishCommand["pageSource"]>;
-type ServerComponent = { readonly id: string; readonly backendId: string };
+type ServerComponent = Awaited<ReturnType<PluginRegistryStore["reserveServerComponent"]>>;
 
 function invalidPublication(message: string) {
   return raisedBeforeEffect(new OpensteerError({ code: "bad_request", message }));
@@ -126,6 +127,10 @@ export interface PluginOwnerApiOptions {
           | "serverToolNames"
           | "componentBackend"
           | "sandboxPublication"
+          | "pendingServerComponents"
+          | "abandonServerComponent"
+          | "retainedServerBackend"
+          | "recordComponentPlacement"
         >
       >;
     readonly apps: Pick<
@@ -394,6 +399,7 @@ export class PluginOwnerApi {
   /** Retried commands from a weak connection resolve to the first attempt's result. */
   readonly #recent = new Map<string, Promise<PluginCommandResult>>();
   readonly #versions = new KeyedMutationQueue();
+  #interruptedPublications = new Map<string, ServerComponent>();
   /** A start begun for a list that went out without plugins; it tells the owner when it ends. */
   #warming: Promise<void> | undefined;
   constructor(options: PluginOwnerApiOptions) {
@@ -1136,8 +1142,9 @@ export class PluginOwnerApi {
 
   async #serverState(userId: UserId, command: ServerCommand, authority?: CommandAuthority) {
     const runtime = this.#options.published;
-    const backend = await (runtime?.registry.serverBackend?.(userId, command.pluginId) ??
-      runtime?.registry.backend(userId, command.pluginId));
+    const backend =
+      (await runtime?.registry.serverBackend?.(userId, command.pluginId)) ??
+      (await runtime?.registry.backend(userId, command.pluginId));
     const starting = command.type === "plugins.server.start";
     if (runtime && backend?.kind === "app") {
       await runtime.apps[starting ? "start" : "stop"](
@@ -1152,7 +1159,9 @@ export class PluginOwnerApi {
         ...(authority ? ([{ authority, command }] as const) : []),
       );
     } else {
-      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      throw raisedBeforeEffect(
+        new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
+      );
     }
     this.#options.changed(userId);
     return { type: command.type } as const;
@@ -1161,7 +1170,9 @@ export class PluginOwnerApi {
   async #publish(command: PublishCommand, userId: UserId, authority?: CommandAuthority) {
     const runtime = this.#options.published;
     if (!runtime)
-      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      throw raisedBeforeEffect(
+        new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
+      );
     const { sandbox } = command.parts;
     if (sandbox) return this.#publishSandbox(command, userId, runtime, sandbox.path, authority);
     return this.#publishServerOrPages(command, userId, runtime, authority);
@@ -1237,15 +1248,6 @@ export class PluginOwnerApi {
           code: "conflict",
           message: "The published server version is unavailable.",
         });
-      if (component) {
-        const backend = await runtime.registry.componentBackend?.(userId, component.id);
-        if (!backend || backend.kind !== "local-server")
-          throw new OpensteerError({
-            code: "conflict",
-            message: "The server component is unavailable.",
-          });
-        await this.#stopBackend(runtime, userId, backend);
-      }
       this.#options.changed(userId);
       return { type: command.type, pluginId: plugin.id, version: plugin.activeVersion };
     }
@@ -1262,7 +1264,11 @@ export class PluginOwnerApi {
       authority ? { kind: "command", authority, command } : { kind: "person", ownerId: userId },
       command.idempotencyKey,
       {
-        appId: component ? undefined : command.pluginId,
+        appId: component
+          ? component.restoreVersion === null
+            ? undefined
+            : component.backendId
+          : command.pluginId,
         name: command.name,
         ...(server
           ? { path: server.source, start: server.start }
@@ -1271,7 +1277,7 @@ export class PluginOwnerApi {
       target
         ? {
             targetRunnerId: target,
-            ...(component ? { componentId: component.backendId } : {}),
+            ...(component ? { componentId: component.backendId, stageServer: true } : {}),
             ...(server?.sourceOnTarget ? { sourceOnTarget: true } : {}),
             ...(server?.kind === "start" && server.prepare ? { prepare: server.prepare } : {}),
             ...(server?.kind === "start" && server.mcpPath ? { mcpPath: server.mcpPath } : {}),
@@ -1281,7 +1287,6 @@ export class PluginOwnerApi {
           }
         : {},
     );
-    if (component) await runtime.apps.stop({ kind: "person", ownerId: userId }, result.appId);
     this.#options.changed(userId);
     return { type: command.type, pluginId: result.appId, version: result.version };
   }
@@ -1328,58 +1333,92 @@ export class PluginOwnerApi {
       command.pluginId && registry.serverBackend
         ? await registry.serverBackend(userId, command.pluginId)
         : undefined;
-    let server: { componentId: string; toolNames: string[] } | undefined;
-    if (part) {
-      if (!registry.reserveServerComponent || !registry.serverToolNames)
-        throw invalidPublication("Server publication is unavailable.");
-      const hash = createHash("sha256").update(key).digest("hex");
-      const uuid = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
-      const backendId = `${part.kind === "start" ? "app" : "iin"}_${uuid}`;
-      const componentId = await registry.reserveServerComponent(
-        userId,
-        backendId,
-        part.kind === "start" ? "app" : "local-server",
-      );
-      await this.#publishServerOrPages(command, userId, runtime, authority, {
-        id: componentId,
-        backendId,
-      });
-      server = { componentId, toolNames: await registry.serverToolNames(userId, componentId) };
-    }
-    const result = await this.#call(
-      this.#options.service.install(
-        {
-          ...source.source,
-          ...(command.pluginId ? { plugin: command.pluginId } : {}),
-          name: command.name,
-          key,
-          publication: {
-            sandboxPage,
-            pageSource: pageSource ?? null,
-            ...(pages ? { pages } : {}),
-            ...(server ? { server } : {}),
-            ...(lineage && !command.pluginId
-              ? { originConnectionId: lineage.agentConnectionId }
-              : {}),
-          },
-        },
-        owner,
-        undefined,
-        authority
-          ? async () => {
-              await registry.admitPublication(userId, authority.subject, command);
-            }
-          : undefined,
-      ),
-    );
-    if (result.status !== "installed") {
-      if (server) {
-        const component = await registry.componentBackend?.(userId, server.componentId);
-        if (component) await this.#removeBackend(runtime, userId, component, key);
+    let component: ServerComponent | undefined;
+    const result = await (async () => {
+      let server:
+        | { componentId: string; version: number; pendingKey: string; toolNames: string[] }
+        | undefined;
+      if (part) {
+        if (!registry.reserveServerComponent || !registry.serverToolNames)
+          throw invalidPublication("Server publication is unavailable.");
+        const hash = createHash("sha256").update(key).digest("hex");
+        const uuid = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+        const backendId = `${part.kind === "start" ? "app" : "iin"}_${uuid}`;
+        component = await registry
+          .reserveServerComponent(
+            userId,
+            command.pluginId,
+            backendId,
+            part.kind === "start" ? "app" : "local-server",
+            key,
+          )
+          .catch((error: unknown) => {
+            throw error instanceof Error ? raisedBeforeEffect(error) : error;
+          });
+        const published = await this.#publishServerOrPages(
+          command,
+          userId,
+          runtime,
+          authority,
+          component,
+        );
+        server = {
+          componentId: component.pluginId,
+          version: published.version,
+          pendingKey: key,
+          toolNames: await registry.serverToolNames(userId, component.pluginId),
+        };
+      } else if (previousServer) {
+        await this.#stopBackend(runtime, userId, previousServer);
       }
-      const message = z.object({ message: z.string() }).safeParse(result.error).data?.message;
-      throw invalidPublication((message ?? "The sandbox did not build.").slice(0, 1_800));
-    }
+      const installed = await this.#call(
+        this.#options.service.install(
+          {
+            ...source.source,
+            ...(command.pluginId ? { plugin: command.pluginId } : {}),
+            name: command.name,
+            key,
+            publication: {
+              sandboxPage,
+              pageSource: pageSource ?? null,
+              ...(pages ? { pages } : {}),
+              ...(server ? { server } : {}),
+              ...(lineage && !command.pluginId
+                ? { originConnectionId: lineage.agentConnectionId }
+                : {}),
+            },
+          },
+          owner,
+          undefined,
+          authority
+            ? async () => {
+                await registry.admitPublication(userId, authority.subject, command);
+              }
+            : undefined,
+        ),
+      );
+      if (installed.status !== "installed") {
+        const message = z.object({ message: z.string() }).safeParse(installed.error).data?.message;
+        throw invalidPublication((message ?? "The sandbox did not build.").slice(0, 1_800));
+      }
+      return installed;
+    })().catch(async (error: unknown) => {
+      if (!component) throw error;
+      let discarded: boolean;
+      try {
+        discarded = await this.#discardComponent(runtime, component);
+      } catch {
+        this.#interruptedPublications.set(component.pluginId, component);
+        throw new OpensteerError({
+          code: "conflict",
+          reason: "outcome_unknown",
+          message: "The unpublished server could not be confirmed stopped.",
+        });
+      }
+      if (discarded && error instanceof OpensteerError && error.reason !== "outcome_unknown")
+        throw confirmedCommandFailure(error);
+      throw error;
+    });
     const version = await registry.enginePublishedVersion(
       userId,
       result.plugin.id,
@@ -1391,14 +1430,68 @@ export class PluginOwnerApi {
         message:
           "The plug-in engine committed the sandbox but its registry version is unavailable.",
       });
-    if (
-      previousServer &&
-      previousServer.activeVersion !== version.version &&
-      (await registry.backend(userId, result.plugin.id))?.activeVersion === version.version
-    )
-      await this.#stopBackend(runtime, userId, previousServer);
     this.#options.changed(userId);
     return { type: command.type, pluginId: result.plugin.id, version: version.version };
+  }
+
+  async recoverServerPublications() {
+    const runtime = this.#options.published;
+    if (!runtime?.registry.pendingServerComponents) return;
+    for (const component of await runtime.registry.pendingServerComponents())
+      this.#interruptedPublications.set(component.pluginId, component);
+    await this.settleServerPublications();
+  }
+
+  async settleServerPublications() {
+    const runtime = this.#options.published;
+    if (!runtime) return;
+    const pending = this.#interruptedPublications;
+    this.#interruptedPublications = new Map();
+    for (const component of pending.values()) {
+      try {
+        await this.#discardComponent(runtime, component);
+      } catch {
+        this.#interruptedPublications.set(component.pluginId, component);
+      }
+    }
+  }
+
+  async #discardComponent(
+    runtime: NonNullable<PluginOwnerApiOptions["published"]>,
+    component: ServerComponent,
+  ): Promise<boolean> {
+    const { registry, apps, servers } = runtime;
+    const pending = await registry.pendingServerComponents?.();
+    if (
+      !pending?.some(
+        (entry) =>
+          entry.pluginId === component.pluginId && entry.pendingKey === component.pendingKey,
+      )
+    )
+      return false;
+    const backend = await registry.componentBackend?.(component.ownerId, component.pluginId);
+    if (backend) {
+      const { ownerId } = component;
+      const { restoreVersion } = component;
+      if (restoreVersion === null) {
+        await this.#removeBackend(runtime, ownerId, backend, `${component.pendingKey}:abandon`);
+      } else {
+        await this.#stopBackend(runtime, ownerId, backend);
+        if (backend.activeVersion && backend.activeVersion !== restoreVersion) {
+          if (backend.kind === "app")
+            await apps.rollback(ownerId, backend.legacyId, restoreVersion, { component: true });
+          else if (backend.kind === "local-server")
+            await servers.activateVersion(
+              ownerId,
+              IntegrationServerIdSchema.parse(backend.legacyId),
+              backend.activeVersion,
+              restoreVersion,
+            );
+        }
+      }
+    }
+    await registry.abandonServerComponent?.(component);
+    return true;
   }
 
   async #stopBackend(
@@ -1407,7 +1500,7 @@ export class PluginOwnerApi {
     backend: { kind: string; legacyId: string },
   ) {
     if (backend.kind === "app")
-      await runtime.apps.stop({ kind: "person", ownerId }, backend.legacyId);
+      await runtime.apps.stop({ kind: "person", ownerId }, backend.legacyId, { requireStop: true });
     if (backend.kind === "local-server")
       await runtime.servers.requestState(
         ownerId,
@@ -1449,9 +1542,10 @@ export class PluginOwnerApi {
   }
 
   async #place(command: PlaceCommand, userId: UserId, authority?: CommandAuthority) {
-    const { runtime, backend, runnerId } = await (async () => {
+    const { runtime, backend, runnerId, link } = await (async () => {
       const runtime = this.#options.published;
-      const backend = await runtime?.registry.backend(userId, command.pluginId);
+      const link = await runtime?.registry.serverBackend?.(userId, command.pluginId);
+      const backend = link ?? (await runtime?.registry.backend(userId, command.pluginId));
       if (
         !runtime ||
         !backend?.activeVersion ||
@@ -1463,16 +1557,18 @@ export class PluginOwnerApi {
       const runnerId = await runtime.deviceRunner(command.targetDeviceId);
       if (!runnerId)
         throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-      return { runtime, backend, runnerId };
+      return { runtime, backend, runnerId, link };
     })().catch((error: unknown) => {
       throw error instanceof Error ? raisedBeforeEffect(error) : error;
     });
+    const composite = link && link.runtimePluginId !== command.pluginId;
+    const current = link?.runtimeVersion ?? command.version;
     let version: number | null | undefined;
     if (backend.kind === "app") {
       version = await runtime.apps.place(
         authority ? { kind: "command", authority, command } : { kind: "person", ownerId: userId },
         backend.legacyId,
-        command.version,
+        current,
         runnerId,
         command.idempotencyKey,
       );
@@ -1480,14 +1576,25 @@ export class PluginOwnerApi {
       await runtime.servers.place(
         userId,
         IntegrationServerIdSchema.parse(backend.legacyId),
-        command.version,
+        current,
         runnerId,
         ...(authority ? ([{ authority, command }] as const) : []),
       );
-      version = (await runtime.registry.backend(userId, command.pluginId))?.activeVersion;
+      version = composite
+        ? (await runtime.registry.componentBackend?.(userId, link.runtimePluginId))?.activeVersion
+        : (await runtime.registry.backend(userId, command.pluginId))?.activeVersion;
     }
     if (!version)
       throw new OpensteerError({ code: "conflict", message: "The new placement is unavailable." });
+    if (composite) {
+      await runtime.registry.recordComponentPlacement?.(
+        userId,
+        command.pluginId,
+        command.version,
+        version,
+      );
+      version = command.version;
+    }
     this.#options.changed(userId);
     return { type: command.type, version };
   }
@@ -1591,12 +1698,29 @@ export class PluginOwnerApi {
         }
         if (!versionId)
           throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-        await this.#call(service.activate({ plugin: command.pluginId, version: versionId }, owner));
-        if (runtime && previous) {
-          const active = await runtime.registry.serverBackend?.(userId, command.pluginId);
-          if (active?.legacyId !== previous.legacyId)
+        if (runtime) {
+          const target = await runtime.registry.retainedServerBackend?.(
+            userId,
+            command.pluginId,
+            versionId,
+          );
+          if (target?.runtimeVersion && target.runtimeVersion !== target.currentRuntimeVersion) {
+            if (target.kind === "app")
+              await runtime.apps.rollback(userId, target.legacyId, target.runtimeVersion, {
+                component: true,
+              });
+            else if (target.kind === "local-server" && target.currentRuntimeVersion)
+              await runtime.servers.activateVersion(
+                userId,
+                IntegrationServerIdSchema.parse(target.legacyId),
+                target.currentRuntimeVersion,
+                target.runtimeVersion,
+              );
+          } else if (!target && previous) {
             await this.#stopBackend(runtime, userId, previous);
+          }
         }
+        await this.#call(service.activate({ plugin: command.pluginId, version: versionId }, owner));
         changed();
         return { type: command.type };
       }

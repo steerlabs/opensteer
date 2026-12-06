@@ -76,7 +76,6 @@ type Located = PluginHostProvider & {
   readonly requestName: string;
   /** The app's own title, without its device. */
   readonly title: string;
-  readonly waitingForLaunchApproval?: true;
   /**
    * What a local server's own state on its computer keeps it from (waiting for the person's
    * approval, stopped, failed): its app's line and every operation's reason, from this one value.
@@ -135,7 +134,6 @@ export class LocalProviders {
           transport: _t,
           requestName: _r,
           title: _title,
-          waitingForLaunchApproval: _approval,
           launchBlocked: _launch,
           toolBlockers,
           ...provider
@@ -399,6 +397,8 @@ export class LocalProviders {
       });
       return hostToolResult(result, entry.provider.name, input.tool);
     } catch (error) {
+      const access = deviceAccessBlocked(error, caller.kind === "connection");
+      if (access) return { kind: "blocked", blocked: access };
       const refusal = agentToolFailure(error, tool.readOnly ? "read" : "write");
       if (refusal.code === internalToolFailureCode) throw error;
       const { code, message, next } = normalizeToolError(refusal);
@@ -439,7 +439,6 @@ export class LocalProviders {
         title: `${entry.name.slice(0, 240 - suffix.length)}${suffix}`,
         computer: entry.computer,
         unavailable: (entry.ownerUnavailable ?? entry.blocked?.message)?.slice(0, 1000) ?? null,
-        ...(entry.waitingForLaunchApproval ? { waitingForLaunchApproval: true as const } : {}),
         tools: entry.blocked
           ? []
           : entry.tools.map(({ name, readOnly }) => ({ name, readOnly: readOnly === true })),
@@ -917,7 +916,6 @@ function provider(input: {
   requestName: string;
   title: string;
   unavailable: string | undefined;
-  waitingForLaunchApproval?: true;
   launchBlocked?: Blocked;
   blocked?: Blocked | undefined;
   tools: PluginHostProvider["tools"];
@@ -944,7 +942,6 @@ function provider(input: {
     title: input.title,
     ...(input.phoneAddedAt ? { phoneAddedAt: input.phoneAddedAt } : {}),
     ...(input.unavailable ? { ownerUnavailable: input.unavailable } : {}),
-    ...(input.waitingForLaunchApproval ? { waitingForLaunchApproval: true as const } : {}),
     ...(input.launchBlocked ? { launchBlocked: input.launchBlocked } : {}),
     ...(input.blocked
       ? { blocked: input.blocked }

@@ -1255,7 +1255,9 @@ export async function admitExecutionComputer(
   return rows[0]?.admitted === true;
 }
 
-/** Managed server code needs the same computer authority as a shell. */
+export type ServerComputerActivity = { readonly stopped?: boolean; readonly asleep?: boolean };
+
+/** Managed server code needs shell authority and a computer that accepts agent apps. */
 export async function admitServerPlacement(
   database: Kysely<DatabaseSchema>,
   execution: Pick<ExecutionAuthority, "actor" | "ownerUserId" | "agentConnection" | "mode">,
@@ -1263,7 +1265,14 @@ export async function admitServerPlacement(
   {
     readsFiles = false,
     deviceId,
-  }: { readonly readsFiles?: boolean; readonly deviceId?: DeviceId } = {},
+    activity,
+    stopping = false,
+  }: {
+    readonly readsFiles?: boolean;
+    readonly deviceId?: DeviceId;
+    readonly activity?: ServerComputerActivity | undefined;
+    readonly stopping?: boolean;
+  } = {},
 ): Promise<CommandRuleAnswer> {
   const target = await database
     .selectFrom("deviceDrivers")
@@ -1284,14 +1293,17 @@ export async function admitServerPlacement(
       ]),
     )
     .executeTakeFirst();
-  if (!target || (readsFiles && !deviceAccess(target.accessPolicy).files))
-    return { answer: "not_found" };
+  if (!target) return { answer: "not_found" };
+  const access = deviceAccess(target.accessPolicy);
+  if (readsFiles && !access.files) return { answer: "not_found" };
   if (execution.actor === "person") return { answer: "now" };
   const grant = execution.agentConnection?.grant;
   if (
     grant?.scope === "selected" &&
     (target.kind === "home" || !agentGrantAccess(grant, { kind: "shell", deviceId: target.id }))
   )
+    return { answer: "not_found" };
+  if (!stopping && (!access.agents || !access.apps || activity?.stopped || activity?.asleep))
     return { answer: "not_found" };
   return execution.mode === "full-access" ? { answer: "now" } : { answer: "ask", reason: "mode" };
 }
@@ -2423,8 +2435,8 @@ async function commandReach(
     } else if (
       !(
         ownLineage &&
-        (await admitServerPlacement(database, execution, placement.computerId)).answer !==
-          "not_found"
+        (await admitServerPlacement(database, execution, placement.computerId, { stopping: true }))
+          .answer !== "not_found"
       ) &&
       authorizeTarget(execution, { kind: "plugin", target: { kind: "installed", pluginId } }) !==
         "read-write" &&

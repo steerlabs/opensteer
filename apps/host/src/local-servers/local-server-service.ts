@@ -29,6 +29,7 @@ import {
   recordPluginServerHandoff,
   type PluginServerHandoff,
   type PluginServerFence,
+  type ServerComputerActivity,
 } from "@opensteer/database";
 import type {
   CallableIntegrationTool,
@@ -127,6 +128,7 @@ export class LocalServerService {
   >;
   readonly #dataDirectory: string;
   readonly #isRunnerConnected: (runnerId: RunnerId) => boolean;
+  readonly #runnerActivity: (runnerId: RunnerId) => ServerComputerActivity | undefined;
   readonly #onConnectionsChanged: () => void;
   readonly #onSettingsChanged: (input: {
     installationId?: string;
@@ -153,6 +155,7 @@ export class LocalServerService {
     >;
     readonly dataDirectory: string;
     readonly isRunnerConnected: (runnerId: RunnerId) => boolean;
+    readonly runnerActivity?: (runnerId: RunnerId) => ServerComputerActivity;
     readonly onConnectionsChanged: () => void;
     readonly onSettingsChanged?: (input: {
       installationId?: string;
@@ -162,6 +165,7 @@ export class LocalServerService {
     readonly store: IntegrationPlatformStore;
   }) {
     this.#computerApps = options.computerApps;
+    this.#runnerActivity = options.runnerActivity ?? (() => undefined);
     this.#dataDirectory = options.dataDirectory;
     this.#isRunnerConnected = options.isRunnerConnected;
     this.#onConnectionsChanged = options.onConnectionsChanged;
@@ -199,6 +203,18 @@ export class LocalServerService {
     );
   }
 
+  admitComputer(
+    tx: Kysely<DatabaseSchema>,
+    execution: Parameters<typeof admitServerPlacement>[1],
+    runnerId: RunnerId,
+    deviceId?: DeviceId,
+  ) {
+    return admitServerPlacement(tx, execution, runnerId, {
+      ...(deviceId ? { deviceId } : {}),
+      activity: this.#runnerActivity(runnerId),
+    });
+  }
+
   prepareServerStart(
     owner: UserId,
     runnerId: RunnerId,
@@ -216,14 +232,12 @@ export class LocalServerService {
           command.authority.subject,
           command.command,
         );
-        if (command.command.type === "plugins.publish") {
-          const deviceId = command.command.parts.server?.targetDeviceId;
-          if (
-            !deviceId ||
-            (await admitServerPlacement(tx, execution, runnerId, { deviceId })).answer !== "now"
-          )
-            throw refused("not_found", commandNotFoundMessage);
-        }
+        const deviceId =
+          command.command.type === "plugins.publish"
+            ? command.command.parts.server?.targetDeviceId
+            : undefined;
+        if ((await this.admitComputer(tx, execution, runnerId, deviceId)).answer !== "now")
+          throw refused("not_found", commandNotFoundMessage);
         if (
           !fence ||
           this.#computerApps.mcpServerFence(runnerId)?.runnerConnectionId !==
@@ -296,7 +310,14 @@ export class LocalServerService {
         .catch((error: unknown) => {
           throw error instanceof Error ? raisedBeforeEffect(error) : error;
         });
-      await this.#stopServerSessions(server);
+      try {
+        await this.#stopServerSessions(server);
+      } catch (error) {
+        const next = running ? await this.#store.localMcp.get(serverId) : undefined;
+        if (next?.toolGeneration === server.toolGeneration + 1 && next.runtimeRequested)
+          await this.fenceUnsentStart(next);
+        throw error;
+      }
       return start?.attemptId();
     });
     this.#onConnectionsChanged();
@@ -311,6 +332,16 @@ export class LocalServerService {
       await this.#computerApps.withRunnerAdmission(server.runnerId, () =>
         this.#stopServerSessions(server),
       );
+  }
+
+  async fenceUnsentStart(server: LocalServerRow) {
+    await this.#store.localMcp.recordFailure({
+      serverId: server.id,
+      launchDigest: server.launchDigest,
+      detail: "The previous server did not confirm it stopped.",
+      stop: true,
+      ...(server.runtimeOwnerAttemptId ? { failedAttemptId: server.runtimeOwnerAttemptId } : {}),
+    });
   }
 
   async #stopServerSessions(
@@ -362,19 +393,27 @@ export class LocalServerService {
     runnerId: RunnerId,
     command?: { readonly authority: CommandAuthority; readonly command: Command },
   ) {
-    await this.pluginComputer(runnerId);
+    const admit =
+      command &&
+      (async (tx: Kysely<DatabaseSchema>) => {
+        const execution = await admitPluginServerCommand(
+          tx,
+          owner,
+          command.authority.subject,
+          command.command,
+        );
+        if ((await this.admitComputer(tx, execution, runnerId)).answer !== "now")
+          throw refused("not_found", commandNotFoundMessage);
+      });
+    try {
+      await this.pluginComputer(runnerId);
+      await this.#store.localMcp.retainedVersion(owner, serverId, version);
+      if (admit) await this.#store.withToolDispatch(admit);
+    } catch (error) {
+      throw error instanceof Error ? raisedBeforeEffect(error) : error;
+    }
     await this.requestState(owner, serverId, false, command);
-    await this.#store.localMcp.place(
-      owner,
-      serverId,
-      version,
-      runnerId,
-      command
-        ? async (tx) => {
-            await admitPluginServerCommand(tx, owner, command.authority.subject, command.command);
-          }
-        : undefined,
-    );
+    await this.#store.localMcp.place(owner, serverId, version, runnerId, admit);
     if (!command) await this.discoverServer(serverId);
   }
 
@@ -482,7 +521,8 @@ export class LocalServerService {
           !server.runtimeOwnerAttemptId &&
           which(server) &&
           server.status === "needs-attention" &&
-          server.running
+          server.running &&
+          !(await this.#store.localMcp.isStaged(server.id))
         ) {
           await this.discoverServer(server.id).catch((error: unknown) =>
             console.warn("An MCP server could not start on its computer", error),
@@ -568,6 +608,7 @@ export class LocalServerService {
       fingerprint: launchDigest,
     }));
     const { signal } = listing.cancel;
+    const fence = this.#computerApps.mcpServerFence(runnerId);
     try {
       const tools = await listTools((await listing.client).client);
       if (signal.aborted) return;
@@ -579,9 +620,19 @@ export class LocalServerService {
         error instanceof ComputerMcpSessionError && error.code === "offline" && !strict
           ? `${server.runnerName ?? "Its computer"} is offline; the server starts when it is back.`
           : safeMessage(error, safeMessageOptions);
-      const unknown =
+      let unknown =
         handedOff &&
         (!(error instanceof ComputerMcpSessionError) || error.code === "outcome-unknown");
+      if (handedOff && answeredMcpError(error) && fence) {
+        try {
+          await (await listing.client).client.close();
+          unknown =
+            this.#computerApps.mcpServerFence(runnerId)?.runnerConnectionId !==
+            fence.runnerConnectionId;
+        } catch {
+          // The Runner did not confirm close.
+        }
+      }
       await this.#store.localMcp.recordFailure({
         detail: unknown ? "The previous server start is unconfirmed." : detail,
         launchDigest,

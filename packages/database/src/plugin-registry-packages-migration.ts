@@ -475,8 +475,11 @@ end $$;
 insert into plugin_registry_ids (kind, legacy_id, plugin_id)
 select distinct 'local-server', entry->'target'->>'serverId',
   registry_local_id('server', entry->'target'->>'serverId')
-from agent_connections connection cross join lateral jsonb_array_elements(connection.grant::jsonb->'resources') resources(entry)
+from agent_connections connection cross join lateral jsonb_array_elements(case
+  when jsonb_typeof(connection.grant::jsonb->'resources') = 'array' then connection.grant::jsonb->'resources'
+  else '[]'::jsonb end) resources(entry)
 where entry->>'kind' = 'plugin' and entry->'target'->>'kind' = 'local-server'
+  and entry->'target'->>'serverId' is not null
   and not exists (select 1 from plugin_registry_ids where kind = 'local-server'
     and legacy_id = entry->'target'->>'serverId');
 

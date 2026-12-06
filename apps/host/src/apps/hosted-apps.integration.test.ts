@@ -330,6 +330,90 @@ function fakeHostedAppsClient() {
 }
 
 describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", (it) => {
+  it("keeps a hosted deployment running when local pages are published", async ({
+    storeFixture,
+  }) => {
+    const fixture = await storeFixture.startRunFixture("hosted-local-draft");
+    const store = new AppStore(storeFixture.database);
+    const hosted = fakeHostedAppsClient();
+    hosted.settleWith({ kind: "pending" });
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-hosted-local-draft-"));
+    const tunnels = new AppTunnelHub(offline);
+    vi.spyOn(tunnels, "connection").mockReturnValue({
+      connectionId: `rcn_${randomUUID()}` as import("@opensteer/protocol").RunnerConnectionId,
+      signal: new AbortController().signal,
+    });
+    vi.spyOn(tunnels, "sync").mockResolvedValue({ ok: true } as Awaited<
+      ReturnType<typeof tunnels.sync>
+    >);
+    vi.spyOn(tunnels, "stop").mockResolvedValue();
+    const service = new AppService({
+      dataDirectory: directory,
+      apps: store,
+      files: serverFolderFiles({
+        "server/server.cjs": "console.log('server')",
+        "draft.html": "<p>Draft</p>",
+      }),
+      agentHome: async () => fixture.agentHome,
+      tokens: { reauthorize: async (scope) => scope },
+      tunnels,
+      tabs: { removeTabs: async () => [] },
+      changed: () => undefined,
+      hostedApps: hosted.client,
+    });
+    const person = { kind: "person", ownerId: fixture.userId } as const;
+    const scope = { threadId: fixture.thread.id, runId: fixture.run.id, userId: fixture.userId };
+    try {
+      const reservation = await store.reserve({
+        scope,
+        name: "Hosted copy",
+        creationKey: randomUUID(),
+        computerId: fixture.runnerId,
+      });
+      const { appId } = await store.commit({
+        scope,
+        appId: reservation.appId,
+        name: "Hosted copy",
+        publishKey: randomUUID(),
+        serverGeneration: reservation.generation,
+        server: {
+          folder: { ...fixture.agentHome, path: join(fixture.agentHome.path, "server") },
+          command: "node server.cjs",
+        },
+      });
+      await service.onRunnerConnected(fixture.runnerId);
+      await service.deployHosted(person, {
+        type: "app.host.deploy",
+        appId,
+        idempotencyKey: randomUUID(),
+      });
+      await vi.waitFor(async () => {
+        expect((await service.read(fixture.userId, appId)).hosted?.operation?.stage).toBe(
+          "building",
+        );
+      });
+      await expect(
+        service.publish(person, randomUUID(), { appId, path: "draft.html", name: "Local draft" }),
+      ).resolves.toMatchObject({ appId, version: 2 });
+      expect((await service.read(fixture.userId, appId)).hosted?.operation).toMatchObject({
+        sourceVersion: 1,
+      });
+      hosted.settleWith({ kind: "live" });
+      await vi.waitFor(
+        async () => {
+          expect((await service.read(fixture.userId, appId)).hosted).toMatchObject({
+            live: { sourceVersion: 1 },
+            operation: null,
+          });
+        },
+        { timeout: 15_000 },
+      );
+    } finally {
+      await service.closeHostedOperations();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("keeps unhosted server apps private, deploys in the background, shares via a cloud link at once, keeps live through failures, and supports mid-deploy delete", async ({
     storeFixture,
   }) => {

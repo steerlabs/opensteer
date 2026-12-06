@@ -74,6 +74,46 @@ function registryVersions(pluginId: string) {
     .execute();
 }
 
+it("upgrades malformed legacy server grant entries without inventing a target", async () => {
+  const connections = new AgentConnectionStore(database);
+  const ids = [];
+  for (const resources of [
+    { unexpected: true },
+    [{ kind: "plugin", access: "read", target: { kind: "local-server", serverId: null } }],
+  ]) {
+    const connection = await connections.create({
+      userId: home.userId,
+      label: "Legacy malformed grant",
+      clientName: "Legacy client",
+      accessMode: "full-access",
+      resource: "http://localhost/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+      grant: { scope: "everything" },
+    });
+    const grant = { scope: "selected", tasks: false, resources };
+    await sql`update agent_connections set "grant" = ${JSON.stringify(grant)}::jsonb where id = ${connection.id}`.execute(
+      database,
+    );
+    ids.push({ id: connection.id, grant });
+  }
+  await migrateToLatest(database);
+  for (const { id, grant } of ids) {
+    const row = await database
+      .selectFrom("agentConnections")
+      .select("grant")
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+    expect(row.grant).toEqual(grant);
+  }
+  expect(
+    await database
+      .selectFrom("pluginRegistryIds")
+      .selectAll()
+      .where("kind", "=", "local-server")
+      .execute(),
+  ).toEqual([]);
+});
+
 async function legacyApp(
   id: ReturnType<typeof appId>,
   latestVersion: number,
