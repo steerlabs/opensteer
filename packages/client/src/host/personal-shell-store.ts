@@ -1,3 +1,4 @@
+import { sameTaskWork } from "./task-work-view.js";
 import type { ScopedHostMessage } from "@opensteer/protocol/personal-sync";
 
 type Frame = Extract<
@@ -47,9 +48,14 @@ function newer(prior: { readonly revision: string } | undefined, revision: strin
 
 export class PersonalShellStore {
   readonly #listeners = new Set<() => void>();
+  readonly #taskSequences = new WeakMap<Task, string>();
   #state = emptyShell;
 
   getSnapshot = () => this.#state;
+
+  taskSequence(row: Task) {
+    return this.#taskSequences.get(row);
+  }
 
   subscribe = (listener: () => void) => {
     this.#listeners.add(listener);
@@ -97,15 +103,10 @@ export class PersonalShellStore {
         // After `host.synchronized` a snapshot is the Host's inline repair of this scope.
         if (!("tasks" in frame.snapshot)) return false;
         const snapshot = frame.snapshot;
-        const sameViewer =
-          old.snapshot?.epoch === snapshot.epoch &&
-          old.snapshot.viewerId === snapshot.viewerId &&
-          old.snapshot.deploymentId === snapshot.deploymentId &&
-          old.snapshot.session?.sessionId === snapshot.session?.sessionId;
         const tasks = new Map(
           snapshot.tasks.map((task) => {
-            const prior = sameViewer ? old.tasks.get(task.id) : undefined;
-            return [task.id, prior?.revision === task.revision ? prior : task];
+            this.#taskSequences.set(task, frame.throughSequence);
+            return [task.id, task];
           }),
         );
         this.#replace({
@@ -137,9 +138,16 @@ export class PersonalShellStore {
               if (change.operation === "remove") {
                 taskChanges.push({ id, removed: true });
                 if (prior) (tasks ??= new Map(old.tasks)).delete(id);
-              } else if (newer(prior, change.value.revision)) {
-                taskChanges.push(change.value);
-                (tasks ??= new Map(old.tasks)).set(id, change.value);
+              } else {
+                const next = change.value;
+                if (
+                  newer(prior, next.revision) ||
+                  (prior?.revision === next.revision && !sameTaskWork(prior.work, next.work))
+                ) {
+                  this.#taskSequences.set(next, change.sequence);
+                  taskChanges.push(next);
+                  (tasks ??= new Map(old.tasks)).set(id, next);
+                }
               }
               break;
             }

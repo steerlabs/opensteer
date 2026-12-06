@@ -1,6 +1,12 @@
+import { idleTaskWork } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
-import type { EnvironmentSummary, RunQueueEntry } from "./client.js";
-import { threadStartHold, threadStartWait, threadStartsRunForMessage } from "./thread-activity.js";
+import type { EnvironmentSummary, RunQueueEntry, TranscriptEntry } from "./client.js";
+import {
+  threadActivity,
+  threadStartHold,
+  threadStartWait,
+  threadStartsRunForMessage,
+} from "./thread-activity.js";
 
 const thread = { id: "thr_1", inputQueuePaused: false, status: "idle" as const };
 const run = (status: RunQueueEntry["status"]): RunQueueEntry => ({
@@ -9,6 +15,37 @@ const run = (status: RunQueueEntry["status"]): RunQueueEntry => ({
   runOrdinal: 1,
   status,
   threadId: thread.id,
+});
+
+it("reads background work from the task even without a transcript or run queue", () => {
+  expect(
+    threadActivity({
+      entries: [],
+      runQueue: [],
+      thread: { ...thread, work: { ...idleTaskWork, phase: "background", subagents: 2 } },
+    }),
+  ).toBe("background");
+});
+
+it("ignores a background flag on a transcript Run", () => {
+  const running = run("running");
+  const entry: TranscriptEntry = {
+    kind: "run",
+    id: running.id,
+    runId: running.id,
+    status: "running",
+    background: true,
+    createdAt: running.createdAt,
+    error: null,
+    replyMessageId: null,
+  };
+  expect(
+    threadActivity({
+      entries: [entry],
+      runQueue: [running],
+      thread: { ...thread, status: "running", work: { ...idleTaskWork, phase: "turn" } },
+    }),
+  ).toBe("working");
 });
 
 describe("threadStartsRunForMessage", () => {

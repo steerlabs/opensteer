@@ -42,6 +42,7 @@ import {
   AssignmentSummarySchema,
   BrowserPageContentPartSchema,
   createId,
+  idleTaskWork,
   RunIdSchema,
   TabIdSchema,
   PlaceEnteredEventViewSchema,
@@ -1173,6 +1174,7 @@ function snapshotFor(input: {
   readonly queue?: readonly ThreadInputQueue["items"][number][];
   readonly requests?: readonly Request[];
   readonly run: { readonly id: string; readonly status: "running" | "waiting" } | null;
+  readonly work?: HostSnapshot["threads"][number]["work"];
   readonly threadId: string;
 }): TranscriptFixtureSnapshot {
   const status = input.run === null ? "idle" : input.run.status;
@@ -1227,7 +1229,12 @@ function snapshotFor(input: {
     threadVisits: {},
     threads: base.threads.map((thread) =>
       thread.id === input.threadId
-        ? { ...thread, inputQueuePaused: input.paused ?? false, status }
+        ? {
+            ...thread,
+            inputQueuePaused: input.paused ?? false,
+            status,
+            work: input.work ?? idleTaskWork,
+          }
         : thread,
     ),
     transcripts: { ...base.transcripts, [input.threadId]: [...input.entries] },
@@ -1342,6 +1349,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
       : { type: command.type, message: { id: createId("message") } },
   );
   const stopRun = vi.fn(async (_threadId: string) => undefined);
+  const stopTask = vi.fn(async (_threadId: string) => undefined);
   const resumeThreadInputQueue = vi.fn(async (_threadId: string) => undefined);
   const loadEarlierTranscript = vi.fn(
     async (_threadId: string, _options?: { readonly throughItemId?: string }) => {
@@ -1528,6 +1536,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
     },
     steerThreadInput: vi.fn(async () => undefined),
     stopRun,
+    stopTask,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -1608,6 +1617,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
     resumeThreadInputQueue,
     stopComputerSession,
     stopRun,
+    stopTask,
   };
 }
 
@@ -3593,6 +3603,7 @@ describe("a reply at work on a Mac", () => {
         machines,
         offline,
         run: { id: runId, status: "running" },
+        work: { ...idleTaskWork, phase: "background" },
         threadId: conversationId,
       });
 
@@ -4032,6 +4043,22 @@ describe("a task", () => {
     expect(button(container, "Stop this run").dataset["kind"]).toBe("stop");
     expect(hasButton(container, "Stop the reply")).toBe(false);
     expect(headers.at(-1)?.title).toBe(base.threads.find(({ id }) => id === workId)?.title);
+  });
+
+  it("stops an idle parent whose delegated tasks are working", async () => {
+    const snapshot = snapshotFor({ entries: [], run: null, threadId: workId });
+    const work = { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, working: 2 } };
+    const host = fakeHost({
+      ...snapshot,
+      threads: snapshot.threads.map((thread) =>
+        thread.id === workId ? { ...thread, work } : thread,
+      ),
+    });
+    const { container } = await mount(host, workId);
+    expect(text(container)).toContain("Waiting on 2 tasks");
+    await press(container, "Stop the task");
+    expect(host.stopTask).toHaveBeenCalledExactlyOnceWith(workId);
+    expect(host.stopRun).not.toHaveBeenCalled();
   });
 
   it("says an offline Stop didn't go out beside it, and lets the line go with the run", async () => {

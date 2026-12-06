@@ -504,6 +504,7 @@ export function createPersonalReads(
             failure: task.failurePreview,
             lastReply: task.lastReplyPreview,
             runQueued: task.runQueued,
+            work: task.work,
             retry: task.retry ?? null,
           });
           const bytes = Buffer.byteLength(JSON.stringify(entry)) + (tasks.length ? 1 : 0);

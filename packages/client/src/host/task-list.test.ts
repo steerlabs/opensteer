@@ -3,6 +3,7 @@ import { mergeTaskEntries } from "./task-entries.js";
 import { describe, expect, it } from "vitest";
 import {
   createId,
+  idleTaskWork,
   TabIdSchema,
   ThreadIdSchema,
   WaitingRequestSchema,
@@ -63,6 +64,38 @@ it("keeps unchanged TaskRow objects across machine presence updates", () => {
   expect(changed.working[0]).not.toBe(before.working[0]);
   expect(changed.working[0]?.tone).toBe("needs-you");
   expect(changed.ready[0]).toBe(before.ready[0]);
+});
+
+it("keeps outstanding work in the open activity group and counts only working tasks", () => {
+  const entries = [
+    {
+      ...entry(1, "Delegated", "idle", 1, 1),
+      work: { ...idleTaskWork, tasks: { working: 2, needsYou: 0, stalled: 0 } },
+    },
+    {
+      ...entry(2, "Stalled child", "idle", 2, 2),
+      work: { ...idleTaskWork, tasks: { working: 0, needsYou: 0, stalled: 1 } },
+    },
+    {
+      ...entry(3, "Command", "running", 3, 3),
+      work: { ...idleTaskWork, phase: "commands" as const, commands: 1 },
+    },
+  ].map(({ work, ...row }) => ({ ...row, thread: { ...row.thread, work } }));
+  const source = snapshot(entries);
+  expect(taskList(source)).toMatchObject({
+    working: [
+      { tone: "working", line: "Waiting on 2 tasks", badge: 2, stopped: false, quiet: false },
+      { tone: "idle", line: "1 task stopped", badge: 0, stopped: false, quiet: false },
+      { tone: "idle", line: "1 command running", badge: 0, stopped: false, quiet: false },
+    ],
+    running: 1,
+    ready: [],
+  });
+  expect(liveWork(source)).toMatchObject([
+    { title: "Delegated", statusLine: "Waiting on 2 tasks" },
+    { title: "Stalled child", statusLine: "1 task stopped" },
+    { title: "Command", state: "idle", statusLine: "1 command running" },
+  ]);
 });
 
 function entry(

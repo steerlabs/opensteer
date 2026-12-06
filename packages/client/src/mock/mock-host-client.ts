@@ -202,6 +202,7 @@ import {
   RequestIdSchema,
   RequestSchema,
   ResolvedRequestSchema,
+  RunIdSchema,
   RunSchema,
   RunnerIdSchema,
   SequenceSchema,
@@ -424,6 +425,7 @@ import {
   type MockPlacesWorld,
 } from "./mock-places.js";
 import { mockGeneratedTaskIcon, seedMockTaskMarks } from "./mock-task-marks.js";
+import { idleTaskWork, taskWorkOutstanding, type TaskWork } from "@opensteer/core";
 import { withToolStep } from "./mock-tool-step.js";
 
 async function* binaryChunks(body: Blob, signal?: AbortSignal): AsyncIterable<Uint8Array> {
@@ -1897,6 +1899,7 @@ export interface MockHostClientOptions {
   referenceResolveFailureId?: ReferenceId;
   /** `seeded`, or one task holding a single scene of the subagent design. */
   subagents?: "seeded" | "absent" | MockSubagentScene;
+  taskWork?: "seeded";
   desktopUpdates?: MockDesktopUpdateScenario;
   /** The plugin side's state, as the web's `?mock-plugins=` picks it. */
   plugins?: MockPluginScenario;
@@ -3745,6 +3748,8 @@ async function executeMockCommand(
     case "node.stop":
       await client.stopNode(command.threadId, command.nodeId);
       return rpcSuccess({ type: command.type, wasDuplicate: false });
+    case "thread.stop":
+      return rpcSuccess({ type: command.type, ...(await client.stopTask(command.threadId)) });
     case "run.interrupt":
       await client.stopRun(command.threadId, command.runId);
       return rpcSuccess({ type: command.type, wasDuplicate: false });
@@ -3962,6 +3967,7 @@ function mockTaskPageEntry({ thread, failure, lastReply }: TaskEntry) {
     externalWork: thread.externalWork,
     runQueued: thread.runQueued,
     retry: thread.retry ?? null,
+    work: thread.work,
   });
 }
 
@@ -3970,6 +3976,7 @@ function mockRecentTask(thread: ThreadSummary) {
     thread.doneAt === null &&
     thread.status !== "running" &&
     thread.status !== "waiting" &&
+    !taskWorkOutstanding(thread.work) &&
     !isConnectedAgentTask(thread)
   );
 }
@@ -6276,6 +6283,14 @@ export class MockHostClient implements HostClient {
     this.#places.command(sessionId, command);
   }
 
+  async stopTask(threadId: string): Promise<void> {
+    await this.dispatch({
+      idempotencyKey: `mock-task-stop:${crypto.randomUUID()}`,
+      threadId,
+      type: "thread.stop",
+    });
+  }
+
   async stopNode(threadId: string, nodeId: string): Promise<void> {
     await this.#state.stopNode(threadId, nodeId);
   }
@@ -8540,6 +8555,15 @@ class MockHostState {
       ),
     };
     this.seedChatTasks();
+    if (!firstRun && options.taskWork === "seeded") {
+      this.snapshot = {
+        ...this.snapshot,
+        threads: [
+          ...this.snapshot.threads,
+          ...mockWorkThreads(this.snapshot.threads[0]!, this.now()),
+        ],
+      };
+    }
     this.snapshot = {
       ...this.snapshot,
       threads: this.snapshot.threads.map((thread) => ({
@@ -13795,6 +13819,7 @@ class MockHostState {
       pendingRequests: 0,
       purpose: "task",
       status: "idle",
+      work: idleTaskWork,
       title: (input.title ? outsideName(input.title, 240) : "") || "New task",
       icon: null,
       color: this.allocateMarkColor("thread"),
@@ -14663,6 +14688,52 @@ class MockHostState {
     });
   }
 
+  async stopTask(threadId: string) {
+    if (!this.snapshot.threads.some(({ id }) => id === threadId))
+      throw new Error("Thread not found.");
+    const reached = new Set([threadId]);
+    for (const parent of reached) {
+      for (const edge of this.assignments.values()) {
+        if (
+          edge.parentThreadId === parent &&
+          (edge.status === "open" ||
+            ((edge.status === "completed" || edge.status === "failed") &&
+              edge.returnStatus === "pending"))
+        )
+          reached.add(edge.workerThreadId);
+      }
+    }
+    const interruptedRunIds = [];
+    for (const id of reached) {
+      const thread = this.snapshot.threads.find((item) => item.id === id);
+      if (!thread || thread.purpose === "voice") continue;
+      const runId =
+        this.activeRuns.get(id)?.id ??
+        threadStopTarget({ runQueue: this.snapshot.runQueue, thread })?.id;
+      if (runId) {
+        await this.stopRun(id, runId);
+        interruptedRunIds.push(RunIdSchema.parse(runId));
+      } else if (!thread.inputQueuePaused) {
+        this.update(
+          this.withInputQueue(
+            {
+              ...this.snapshot,
+              threads: this.snapshot.threads.map((item) =>
+                item.id === id ? { ...item, inputQueuePaused: true } : item,
+              ),
+            },
+            id,
+          ),
+        );
+      }
+    }
+    return {
+      interruptedRunIds: interruptedRunIds.sort(),
+      stopRequested: false,
+      wasDuplicate: false,
+    };
+  }
+
   async stopRun(threadId: string, expectedRunId?: string): Promise<void> {
     const active = this.activeRuns.get(threadId);
     const thread = this.snapshot.threads.find(({ id }) => id === threadId);
@@ -15483,7 +15554,11 @@ class MockHostState {
 
   private activeTaskEntries(tasks: TaskListState | null): readonly TaskEntry[] {
     const entries = (tasks?.entries ?? []).filter(
-      ({ thread }) => thread.status === "running" || thread.status === "waiting",
+      ({ thread }) =>
+        thread.doneAt === null &&
+        (thread.status === "running" ||
+          thread.status === "waiting" ||
+          taskWorkOutstanding(thread.work)),
     );
     const held = this.snapshot.activeTasks;
     return held.length === entries.length && held.every((entry, index) => entry === entries[index])
@@ -15904,7 +15979,10 @@ function firstRunWorld(snapshot: HostSnapshot): HostSnapshot {
 }
 
 function withMockThreadMarks(
-  threads: readonly (Omit<ThreadSummary, "icon" | "color" | "doneAt" | "doneReason" | "askedAt"> & {
+  threads: readonly (Omit<
+    ThreadSummary,
+    "icon" | "color" | "doneAt" | "doneReason" | "askedAt" | "work"
+  > & {
     readonly doneAt?: string | null;
     readonly doneReason?: ThreadSummary["doneReason"];
   })[],
@@ -15912,10 +15990,42 @@ function withMockThreadMarks(
   return threads.map((thread, index) => ({
     ...thread,
     askedAt: thread.createdAt,
+    work: idleTaskWork,
     doneAt: thread.doneAt ?? null,
     doneReason: thread.doneReason ?? null,
     icon: thread.purpose === "voice" ? null : mockGeneratedTaskIcon(thread.title),
     color: markColorAllocationOrder[index % markColorAllocationOrder.length]!,
+  }));
+}
+
+function mockWorkThreads(template: ThreadSummary, now: Date): ThreadSummary[] {
+  const scenes: readonly [string, ThreadSummary["status"], TaskWork][] = [
+    ["Review checkout changes", "running", { ...idleTaskWork, phase: "background", subagents: 2 }],
+    ["Plan the launch", "idle", { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, working: 2 } }],
+    [
+      "Gather customer feedback",
+      "idle",
+      { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, stalled: 1 } },
+    ],
+    ["Preview the storefront", "running", { ...idleTaskWork, phase: "commands", commands: 1 }],
+  ];
+  const at = now.toISOString();
+  return scenes.map(([title, status, work]) => ({
+    ...template,
+    id: createId("thread"),
+    title,
+    status,
+    work,
+    createdAt: at,
+    askedAt: at,
+    updatedAt: at,
+    pendingRequests: 0,
+    parentThreadId: null,
+    listed: true,
+    inputQueuePaused: false,
+    unread: false,
+    doneAt: null,
+    doneReason: null,
   }));
 }
 

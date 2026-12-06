@@ -177,18 +177,19 @@ export const Composer = memo(function Composer(props: {
   const [sending, setSending] = useState(false);
   // What Send came to, beside the bar: a message that couldn't be written down here.
   const [failure, setFailure] = useState<ActionLineValue | null>(null);
-  const stopAction = useScreenAction<string, void>(
+  const stopAction = useScreenAction<string | null, void>(
     props.hostClient,
-    `run-stop:${threadId}:${props.stopRunId ?? ""}`,
+    props.stopRunId ? `run-stop:${threadId}:${props.stopRunId}` : `task-stop:${threadId}`,
     {
-      label: "stop this run",
+      label: props.stopRunId ? "stop this run" : "stop this task",
       done: "stopped",
-      // Stop ends the task's current work, whichever Run that is by the time it lands.
-      execute: async () => {
+      execute: async (runId) => {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-        await props.hostClient.stopRun(threadId);
+        if (runId === null) await hostClient.stopTask(threadId);
+        else await hostClient.stopRun(threadId);
       },
       reconcile: async (runId) => {
+        if (runId === null) return null;
         const detail = props.hostClient.getThreadTranscript(threadId)?.getSnapshot();
         if (!detail?.synchronized) return null;
         const running = detail.runQueue.some(
@@ -522,7 +523,7 @@ export const Composer = memo(function Composer(props: {
   };
 
   const stop = async (): Promise<void> => {
-    if (stopping || props.runStopping || !props.stopRunId) return;
+    if (stopping || props.runStopping || !props.running) return;
     await stopAction.run(props.stopRunId);
   };
 

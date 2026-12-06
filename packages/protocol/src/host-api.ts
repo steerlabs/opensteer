@@ -749,6 +749,11 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("run.interrupt"),
   }),
   z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    threadId: ThreadIdSchema,
+    type: z.literal("thread.stop"),
+  }),
+  z.strictObject({
     type: z.literal("node.stop"),
     idempotencyKey: idempotencyKeySchema,
     nodeId: ExecutionNodeIdSchema,
@@ -1467,6 +1472,14 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     type: z.literal("execution.preferences.remember"),
   }),
   z.object({ type: z.literal("run.interrupt"), wasDuplicate: z.boolean() }),
+  z.object({
+    type: z.literal("thread.stop"),
+    /** Runs whose interrupts were recorded, including those awaiting confirmation. */
+    interruptedRunIds: z.array(RunIdSchema),
+    /** At least one Run still needed Runner confirmation when the receipt was recorded. */
+    stopRequested: z.boolean(),
+    wasDuplicate: z.boolean(),
+  }),
   z.object({ type: z.literal("node.stop"), wasDuplicate: z.boolean() }),
   z.object({ type: z.literal("request.respond") }),
   z.object({

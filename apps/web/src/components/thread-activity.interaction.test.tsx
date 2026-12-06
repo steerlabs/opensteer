@@ -52,7 +52,14 @@ async function renderScenario(scenario: ThreadActivityScenario): Promise<HTMLEle
   const base = client.getSnapshot();
   const summary = base.threads.find(({ id }) => id === thread.id);
   const harness = base.harnesses.find(({ id }) => id === summary?.harnessInstanceId);
-  if (!harness) throw new Error("The seeded Thread's account is missing.");
+  if (!summary || !harness) throw new Error("The seeded Thread's account is missing.");
+  const next = { ...summary, status: scenario.status, work: scenario.work ?? summary.work };
+  const tasks = base.tasks && {
+    ...base.tasks,
+    entries: base.tasks.entries.map((entry) =>
+      entry.thread.id === thread.id ? { ...entry, thread: next } : entry,
+    ),
+  };
   vi.spyOn(client, "getSnapshot").mockReturnValue({
     ...base,
     connection: "connected",
@@ -62,9 +69,11 @@ async function renderScenario(scenario: ThreadActivityScenario): Promise<HTMLEle
     // The scenario's own transcript says what the Run waits for; no card docks over it.
     requests: { ...base.requests, [thread.id]: [] },
     runQueue: [...scenario.runQueue],
-    threads: base.threads.map((candidate) =>
-      candidate.id === thread.id ? { ...candidate, status: scenario.status } : candidate,
+    tasks,
+    activeTasks: base.activeTasks.map((entry) =>
+      entry.thread.id === thread.id ? { ...entry, thread: next } : entry,
     ),
+    threads: base.threads.map((candidate) => (candidate.id === thread.id ? next : candidate)),
     threadVisits: {},
     transcripts: { ...base.transcripts, [thread.id]: [...scenario.entries] },
   });
@@ -106,6 +115,34 @@ describe("a Thread's activity on the web", () => {
       );
     },
   );
+
+  it("shows delegated work on the sidebar and stops an idle parent from its composer and menu", async () => {
+    const scenario = threadActivityScenarios(thread).find(({ work }) => work?.tasks.working === 2)!;
+    const node = await renderScenario(scenario);
+    const stopTask = vi.spyOn(client!, "stopTask").mockResolvedValue(undefined);
+    const stopRun = vi.spyOn(client!, "stopRun");
+    const row = node.querySelector(`[data-slot="sidebar-task"][data-thread-id="${thread.id}"]`);
+    expect(row?.querySelector(".side-task__work")?.textContent).toBe("Waiting on 2 tasks");
+    expect(row?.querySelector(".side-task__work-count")?.textContent).toBe("2");
+
+    const composer = node.querySelector<HTMLButtonElement>(".composer__stop")!;
+    await act(async () => composer.click());
+    expect(stopTask).toHaveBeenCalledExactlyOnceWith(thread.id);
+
+    await act(async () => node.querySelector<HTMLButtonElement>(".conv-header__menu")!.click());
+    const menuStop = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent === "Stop task…",
+    );
+    expect(menuStop).toBeDefined();
+    await act(async () => menuStop!.click());
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent === "Stop task",
+    );
+    expect(confirm).toBeDefined();
+    await act(async () => confirm!.click());
+    expect(stopTask.mock.calls).toEqual([[thread.id], [thread.id]]);
+    expect(stopRun).not.toHaveBeenCalled();
+  });
 
   it("stops a Run still waiting for its AI account to get ready", async () => {
     const waiting = threadActivityScenarios(thread).find(

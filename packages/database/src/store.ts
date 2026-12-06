@@ -189,6 +189,7 @@ import { type CommandRow, type DatabaseSchema, type PendingCommandRow } from "./
 import { readPersonalTaskPage } from "./personal-task-store.js";
 import { drainRunFinish } from "./run-finalization.js";
 import { lockCommandIdempotency, threadPathLinks, type ChannelLinks } from "./store-primitives.js";
+import * as taskStop from "./task-stop.js";
 import * as taskDone from "./task-done.js";
 import * as quietTasks from "./quiet-tasks.js";
 import { readThreadHistory, type ThreadHistoryQuery } from "./thread-history.js";
@@ -1647,6 +1648,13 @@ export class OpensteerStore {
     readonly thread: Thread;
   }> {
     return threadStore.resumeThreadInputQueue(this.#database, input);
+  }
+  taskStopScope(input: taskStop.TaskStopInput) {
+    return taskStop.taskStopScope(this.#database, input);
+  }
+  async stopTask(input: taskStop.TaskStopInput, admittedThreadIds: ReadonlySet<ThreadId>) {
+    const result = await taskStop.stopTask(this.#database, this.#links, input, admittedThreadIds);
+    return result && this.#announceRevokedGrants(result);
   }
   doneScopeThreadIds(threadId: ThreadId): Promise<readonly ThreadId[]> {
     return taskDone.doneScopeThreadIds(this.#database, threadId);

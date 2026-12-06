@@ -1,6 +1,7 @@
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
 import { lockPersonalSyncState } from "./personal-transaction.js";
 import { createId, type AssignmentId } from "@opensteer/core";
+import type { PendingAgentEventV2 } from "@opensteer/protocol";
 
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { sql } from "kysely";
@@ -98,31 +99,21 @@ async function deliveryFixture(storeFixture: StoreFixture, suffix: string) {
         status: "running",
       },
     });
+    const emit = <T extends PendingAgentEventV2>(detail: Pick<T, "ordinal" | "type" | "data">) =>
+      commit({ ...event, ...detail });
+    const reply = (ordinal: number, text: string) =>
+      emit({
+        ordinal,
+        type: "assistant.message",
+        data: { content: [{ type: "text", text }], messageId: createId("message") },
+      });
     return {
       ...task,
+      emit,
+      reply,
       settle: async (text: string) => {
-        await commit({
-          ...event,
-          ordinal: 1,
-          type: "assistant.message",
-          data: {
-            content: [
-              {
-                type: "text",
-                text,
-              },
-            ],
-            messageId: createId("message"),
-          },
-        });
-        await commit({
-          ...event,
-          ordinal: 2,
-          type: "run.completed",
-          data: {
-            status: "completed",
-          },
-        });
+        await reply(1, text);
+        await emit({ ordinal: 2, type: "run.completed", data: { status: "completed" } });
       },
     };
   };
@@ -198,6 +189,124 @@ async function deliveryFixture(storeFixture: StoreFixture, suffix: string) {
   };
 }
 describeStore("Assignment result delivery", (it) => {
+  for (const awaited of [false, true]) {
+    it(`delivers a background assignment while its command lives (awaited: ${awaited})`, async ({
+      storeFixture,
+    }) => {
+      const s = await deliveryFixture(storeFixture, "return-background");
+      const task = await s.delegate("Background command");
+      const nodeId = createId("executionNode");
+      let ordinal = 1;
+      await task.emit({
+        ordinal: ordinal++,
+        type: "node.started",
+        data: {
+          nodeId,
+          kind: "task",
+          ...(awaited ? { awaited } : {}),
+          model: null,
+          nativeRef: "command-1",
+          originCallId: null,
+          parentNodeId: null,
+          prompt: null,
+          sessionRef: null,
+          title: "Background command",
+        },
+      });
+      await task.reply(ordinal++, "The turn's answer.");
+      await task.emit({
+        ordinal: ordinal++,
+        type: "run.phase",
+        data: { phase: "background", holdsCompletion: awaited },
+      });
+      // Runner activity checkpoints preserve the current classification.
+      await task.emit({ ordinal: ordinal++, type: "run.phase", data: { phase: "background" } });
+      const readRun = () =>
+        s.database
+          .selectFrom("runs")
+          .select([
+            "backgroundDeadlineAt",
+            "backgroundHoldsCompletion",
+            "phase",
+            "status",
+            "revision",
+          ])
+          .where("id", "=", task.run.id)
+          .executeTakeFirstOrThrow();
+      const readNode = async () => {
+        const page = await readTranscriptPage(s.database, {
+          viewerId: s.f.userId,
+          scope: { kind: "thread", threadId: task.thread.id },
+        });
+        if (page.kind !== "page") throw new Error("Expected worker history");
+        const card = page.items.find(
+          (item) => item.kind === "node" && item.executionNodeId === nodeId,
+        );
+        return card?.kind === "node" ? card.node : null;
+      };
+      const background = await readRun();
+      expect(background).toMatchObject({
+        backgroundDeadlineAt: expect.any(Date),
+        backgroundHoldsCompletion: awaited,
+        phase: "background",
+        status: "running",
+      });
+      expect(await readNode()).toMatchObject({ awaited, status: "running" });
+      if (awaited) {
+        expect((await s.read(task.assignment.id)).assignment.status).toBe("open");
+        expect(await s.returns()).toEqual([]);
+        await task.emit({
+          ordinal: ordinal++,
+          type: "node.updated",
+          data: { nodeId, awaited: false },
+        });
+        await task.emit({
+          ordinal: ordinal++,
+          type: "run.phase",
+          data: { phase: "background", holdsCompletion: false },
+        });
+        expect((await readRun()).revision).not.toBe(background.revision);
+      }
+
+      await expect(s.store.drainAssignmentReturn(task.assignment.id)).resolves.toBe("settled");
+      const [returned] = await s.returns();
+      expect(returned?.content).toMatchObject([
+        { text: expect.stringContaining("The turn's answer.") },
+      ]);
+      expect(await readRun()).toMatchObject({
+        backgroundHoldsCompletion: false,
+        phase: "background",
+        status: "running",
+      });
+      expect(await readNode()).toMatchObject({ awaited: false, status: "running" });
+      const assignmentResult = () =>
+        s.database
+          .selectFrom("delegations")
+          .select(["finishedAt", "resultRunId", "resultStatus", "resultText", "status"])
+          .where("id", "=", task.assignment.id)
+          .executeTakeFirstOrThrow();
+      const settled = await assignmentResult();
+      expect(settled).toMatchObject({
+        resultRunId: task.run.id,
+        resultText: "The turn's answer.",
+        resultStatus: "delivered",
+        status: "completed",
+      });
+
+      await task.emit({ ordinal: ordinal++, type: "run.phase", data: { phase: "turn" } });
+      await task.emit({
+        ordinal: ordinal++,
+        type: "node.completed",
+        data: { nodeId, status: "completed", result: "The command ended.", usage: null },
+      });
+      await task.reply(ordinal++, "The command's later answer.");
+      await task.emit({ ordinal, type: "run.completed", data: { status: "completed" } });
+      await expect(s.store.drainAssignmentReturn(task.assignment.id)).resolves.toBe("settled");
+      expect(await assignmentResult()).toEqual(settled);
+      expect(await s.returns()).toEqual([returned]);
+      expect((await readRun()).status).toBe("completed");
+    });
+  }
   for (const kind of ["trigger", "watch"] as const) {
     it(`groups ${kind} siblings by their occurrence or observation`, async ({ storeFixture }) => {
       const s = await deliveryFixture(storeFixture, `return-${kind}-groups`);

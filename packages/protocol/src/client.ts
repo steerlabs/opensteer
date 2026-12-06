@@ -27,6 +27,7 @@ import {
   readableRequestList,
   RunRetryViewSchema,
   SequenceSchema,
+  TaskWorkSchema,
   ThreadRunQueueEntryViewSchema,
   ThreadIdSchema,
   ThreadViewSchema,
@@ -209,6 +210,7 @@ export const TaskEntryViewSchema = z.object({
   runQueued: z.boolean().optional(),
   /** Active provider retry on the task's executing Run, when retrying. */
   retry: RunRetryViewSchema.nullable().optional(),
+  work: TaskWorkSchema.optional(),
 });
 export type TaskEntryView = z.infer<typeof TaskEntryViewSchema>;
 
@@ -221,6 +223,7 @@ export function taskPageEntryView({
   externalWork,
   runQueued,
   retry,
+  work,
 }: Omit<TaskEntryView, "externalWork" | "originConnectionId"> & {
   externalWork?: TaskEntryView["externalWork"] | null;
   originConnectionId?: string | null | undefined;
@@ -232,6 +235,7 @@ export function taskPageEntryView({
     lastReply: lastReply?.slice(0, taskLineMaxLength) ?? null,
     ...(runQueued === undefined ? {} : { runQueued }),
     ...(retry === undefined ? {} : { retry }),
+    ...(work === undefined ? {} : { work }),
   };
 }
 

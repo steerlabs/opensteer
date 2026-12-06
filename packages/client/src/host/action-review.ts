@@ -3,10 +3,12 @@ import { assignmentPresentation } from "./assignment-presentation.js";
 import { hostSnapshotStore } from "./host-snapshot-store.js";
 import { heldThread, taskCanBeDone } from "./task-list.js";
 import { threadStopTarget } from "./thread-activity.js";
+import { taskWorkView } from "./task-work-view.js";
 
 export type ReviewedAction =
   | { readonly kind: "stop-node"; readonly threadId: string; readonly nodeId: string }
   | { readonly kind: "stop-run"; readonly threadId: string }
+  | { readonly kind: "stop-task"; readonly threadId: string }
   | { readonly kind: "stop-assignment"; readonly assignmentId: string }
   | { readonly kind: "task-done"; readonly threadId: string; readonly done: boolean }
   | { readonly kind: "close-view"; readonly viewId: string; readonly generation: number };
@@ -105,6 +107,12 @@ function actionState(
       const runId = stopTarget(action.threadId);
       return runId ? JSON.stringify([viewer, action, runId]) : null;
     }
+    case "stop-task": {
+      const thread = heldThread(snapshot, action.threadId);
+      return thread && taskWorkView(thread).stoppable && stopTarget(action.threadId) === null
+        ? JSON.stringify([viewer, action])
+        : null;
+    }
     case "stop-assignment": {
       const assignment = snapshot.assignments[action.assignmentId];
       if (!assignment) return null;
@@ -162,6 +170,8 @@ async function performAction(client: HostClient, action: ReviewedAction): Promis
       return client.stopNode(action.threadId, action.nodeId);
     case "stop-run":
       return client.stopRun(action.threadId);
+    case "stop-task":
+      return client.stopTask(action.threadId);
     case "stop-assignment":
       return client.cancelAssignment(action.assignmentId);
     case "task-done":

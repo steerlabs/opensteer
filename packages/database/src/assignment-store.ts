@@ -1,5 +1,9 @@
 import { isOfflineSettlement, personalTransactionDatabase } from "./personal-transaction.js";
-import { commitPersonalMutation, wakeExecutionCommands } from "./personal-mutation.js";
+import {
+  commitPersonalMutation,
+  markDelegationTaskWorkChanged,
+  wakeExecutionCommands,
+} from "./personal-mutation.js";
 import { publishThreadCard } from "./message-visibility.js";
 import { transcriptPreview } from "./transcript-store.js";
 import { refreshInputQueue } from "./waiting-inputs.js";
@@ -529,6 +533,7 @@ export async function settleAssignmentAfterRun(
     .where("status", "=", "open")
     .returningAll()
     .executeTakeFirstOrThrow();
+  markDelegationTaskWorkChanged(transaction, finished);
   await publishAssignmentSummaries(transaction, finished, true);
 }
 export interface AssignmentMutationResult {
@@ -888,7 +893,7 @@ export async function cancelAssignmentRowsInTransaction(
   now: Date,
 ) {
   if (!ids.length) return [];
-  return await transaction
+  const cancelled = await transaction
     .updateTable("delegations")
     .set((expression) => ({
       finishedAt: now,
@@ -902,4 +907,6 @@ export async function cancelAssignmentRowsInTransaction(
     .where("status", "=", "open")
     .returningAll()
     .execute();
+  for (const edge of cancelled) markDelegationTaskWorkChanged(transaction, edge);
+  return cancelled;
 }

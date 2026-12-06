@@ -3,6 +3,8 @@ import {
   type MenuBarMachine,
   type MenuBarRecordFacts,
 } from "@opensteer/client/computers";
+import { idleTaskWork } from "@opensteer/core";
+import { taskWorkView } from "@opensteer/client/host";
 import type { DesktopRunnerStateSchema, HostApiClient, MachineSummary } from "@opensteer/protocol";
 import type { z } from "zod";
 import { hostApiData } from "../connections/desktop-host-api.js";
@@ -46,7 +48,12 @@ export async function readHome(
   ]);
   const runnerId = input.runnerId;
   const tasks = (shell?.tasks ?? [])
-    .filter((task) => task.status === "running" || task.status === "waiting")
+    .filter(
+      (task) =>
+        task.status === "running" ||
+        task.status === "waiting" ||
+        taskWorkView({ work: task.work ?? idleTaskWork }).outstanding,
+    )
     .map((task) => {
       const connection = task.externalWork?.connection;
       return {

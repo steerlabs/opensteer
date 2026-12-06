@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { text } from "node:stream/consumers";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type {
   AccountInfo,
   ModelInfo,
@@ -839,10 +841,11 @@ describe("Claude Agent SDK harness", () => {
     });
     expect(sdk.calls[0]?.options.allowedTools).toEqual([
       "ToolSearch",
+      "mcp__opensteer-local__background_wait",
       ...sessionContext.agentTools.tools.map((name) => `mcp__opensteer__${name}`),
     ]);
     for (const call of sdk.calls) {
-      expect(Object.keys(call.options.mcpServers ?? {})).toEqual(["opensteer"]);
+      expect(Object.keys(call.options.mcpServers ?? {})).toEqual(["opensteer-local", "opensteer"]);
       expect(call.options.allowedTools).toEqual(sdk.calls[0]?.options.allowedTools);
     }
     const pluginPath = await realpath(
@@ -2125,6 +2128,167 @@ describe("Claude Agent SDK harness", () => {
 
     expect(phases(observer.events)).toEqual(["background", "turn"]);
     expect(replies(observer.events)).toEqual(["Started the long job.", "Here is Friday too."]);
+    expect(normalizedTypes(observer.events).at(-1)).toBe("run.completed");
+    await adapter.close();
+  });
+
+  it("marks and clears live commands through the SDK server even when the roster arrives first", async () => {
+    const called: { kind: string; result: unknown }[] = [];
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      const frame = (subtype: string, data: Record<string, unknown>) =>
+        message({
+          type: "system",
+          subtype,
+          session_id: sessionId,
+          uuid: randomProviderUuid(),
+          ...data,
+        });
+      const server = parameters.options.mcpServers?.["opensteer-local"];
+      const command = {
+        task_id: "command-1",
+        task_type: "local_bash",
+        description: "Monitor build",
+      };
+      return generatedQuery(async function* () {
+        if (server?.type !== "sdk") throw new Error("Expected the local MCP server");
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        const client = new Client({ name: "claude-test", version: "1" });
+        await server.instance.connect(serverTransport);
+        await client.connect(clientTransport);
+        const wait = (ids: string[], waiting?: boolean) =>
+          client.callTool({
+            name: "background_wait",
+            arguments: { ids, ...(waiting === undefined ? {} : { waiting }) },
+          });
+        try {
+          yield initMessage(sessionId);
+          yield frame("background_tasks_changed", { tasks: [command] });
+          called.push({ kind: "mark", result: await wait([command.task_id]) });
+          yield frame("task_started", {
+            ...command,
+            tool_use_id: "monitor-call",
+            is_backgrounded: true,
+          });
+          yield successMessage(sessionId, "Monitoring the build.");
+          called.push({ kind: "clear", result: await wait([command.task_id], false) });
+          called.push({ kind: "stale", result: await wait([command.task_id, "stale-id"]) });
+          yield frame("background_tasks_changed", { tasks: [] });
+          called.push({ kind: "removed", result: await wait([command.task_id]) });
+          yield frame("task_notification", {
+            task_id: command.task_id,
+            tool_use_id: "monitor-call",
+            status: "completed",
+            summary: "Build finished.",
+          });
+          yield initMessage(sessionId);
+          yield successMessage(sessionId, "The build passed.");
+        } finally {
+          await client.close();
+          await server.instance.close();
+        }
+      });
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+    await send(session, "Monitor the build");
+    await session.stop();
+    await observer.done;
+
+    expect(called).toEqual([
+      {
+        kind: "mark",
+        result: { content: [{ type: "text", text: "Marked background commands awaited." }] },
+      },
+      {
+        kind: "clear",
+        result: { content: [{ type: "text", text: "Cleared background command waits." }] },
+      },
+      {
+        kind: "stale",
+        result: {
+          isError: true,
+          content: [
+            { type: "text", text: expect.stringContaining("stale-id. Live IDs: command-1.") },
+          ],
+        },
+      },
+      {
+        kind: "removed",
+        result: {
+          isError: true,
+          content: [
+            { type: "text", text: expect.stringContaining("command-1. Live IDs: (none).") },
+          ],
+        },
+      },
+    ]);
+    expect(
+      observer.events.filter((event) => event.type === "run.phase").map((event) => event.data),
+    ).toEqual([
+      { phase: "background", holdsCompletion: true },
+      { phase: "background", holdsCompletion: false },
+      { phase: "background", holdsCompletion: true },
+      { phase: "turn" },
+    ]);
+    const nodes = observer.events.filter((event) => event.type.startsWith("node."));
+    expect(nodes).toMatchObject([
+      {
+        type: "node.started",
+        data: { kind: "task", nativeRef: "command-1", title: "Monitor build" },
+      },
+      { type: "node.updated", data: { awaited: true } },
+      { type: "node.updated", data: { originCallId: "monitor-call" } },
+      { type: "node.updated", data: { awaited: false } },
+      { type: "node.completed", data: { status: "completed", result: "Build finished." } },
+    ]);
+    expect(replies(observer.events)).toEqual(["Monitoring the build.", "The build passed."]);
+    await adapter.close();
+  });
+
+  it("stops holding completion when the subagent ends and only the unmarked command remains", async () => {
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      const frame = (subtype: string, data: Record<string, unknown>) =>
+        message({
+          type: "system",
+          subtype,
+          session_id: sessionId,
+          uuid: randomProviderUuid(),
+          ...data,
+        });
+      const agent = { task_id: "agent-1", task_type: "local_agent", description: "Research" };
+      const command = { task_id: "command-1", task_type: "local_bash", description: "Dev server" };
+      return generatedQuery(async function* () {
+        yield initMessage(sessionId);
+        yield frame("task_started", { ...agent, tool_use_id: "agent-call", is_backgrounded: true });
+        yield frame("background_tasks_changed", { tasks: [agent, command] });
+        yield successMessage(sessionId, "The dev server is running.");
+        yield frame("task_notification", {
+          task_id: agent.task_id,
+          status: "completed",
+          skip_transcript: true,
+        });
+        yield frame("background_tasks_changed", { tasks: [command] });
+        yield frame("task_notification", {
+          task_id: command.task_id,
+          status: "completed",
+          skip_transcript: true,
+        });
+      });
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+    await send(session, "Start the dev server and research the issue");
+    await session.stop();
+    await observer.done;
+
+    expect(
+      observer.events.filter((event) => event.type === "run.phase").map((event) => event.data),
+    ).toEqual([
+      { phase: "background", holdsCompletion: true },
+      { phase: "background", holdsCompletion: false },
+    ]);
     expect(normalizedTypes(observer.events).at(-1)).toBe("run.completed");
     await adapter.close();
   });
@@ -5728,9 +5892,8 @@ describe("whose configuration Claude Code starts with", () => {
     expect(options.settingSources).toEqual(["project"]);
     expect(options.projectConfigRoot?.startsWith(fixture.context.threadStateDirectory)).toBe(true);
     expect(options.skills).toEqual(["opensteer:projects"]);
-    // No MCP server but Opensteer's, and none of the person's.
     expect(options.strictMcpConfig).toBe(true);
-    expect(Object.keys(options.mcpServers ?? {})).toEqual(["opensteer"]);
+    expect(Object.keys(options.mcpServers ?? {})).toEqual(["opensteer-local", "opensteer"]);
     expect(options.tools).not.toContain("WebSearch");
     expect(options.tools).not.toContain("WebFetch");
     expect(options.managedSettings).toEqual({
@@ -5745,9 +5908,10 @@ describe("whose configuration Claude Code starts with", () => {
       CLAUDE_CODE_DISABLE_WORKFLOWS: "1",
       ENABLE_CLAUDEAI_MCP_SERVERS: "false",
     });
-    // The instruction file it gets is what it got before: the Run's own.
     expect(options.systemPrompt).toMatchObject({
-      append: "Opensteer platform guide.\n\nFollow workspace policy.",
+      append: expect.stringMatching(
+        /Opensteer platform guide\.[\s\S]+background_wait[\s\S]+Follow workspace policy\./u,
+      ),
     });
     // Shell approval hook plus call-time unknown-tool approval guard.
     expect(options.hooks?.PreToolUse).toHaveLength(2);
@@ -5792,7 +5956,9 @@ describe("whose configuration Claude Code starts with", () => {
     expect(options.permissionMode).toBe("default");
     expect(options.allowDangerouslySkipPermissions).toBeUndefined();
     expect(options.systemPrompt).toMatchObject({
-      append: "Opensteer platform guide.\n\nFollow workspace policy.",
+      append: expect.stringMatching(
+        /Opensteer platform guide\.[\s\S]+background_wait[\s\S]+Follow workspace policy\./u,
+      ),
     });
     // Opensteer enforces the task's approval mode through its PreToolUse shell and unknown-tool guards.
     expect(options.hooks?.PreToolUse).toHaveLength(2);

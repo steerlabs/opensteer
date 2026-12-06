@@ -1799,6 +1799,8 @@ export async function admitCommand(
       (row.governs as (command: Command) => CommandResource)(input.command),
       input.command,
     );
+    if (input.command.type === "thread.stop" && !reach.ownWork)
+      return { execution, reach: outOfReach };
     // A connected agent's lineage starts work on a computer other than the Home's own only where
     // it holds what a shell there needs (`lineageHoldsComputer`): a new task there, or anything
     // that starts or steers work in a task or automation there. A command that only takes
@@ -2054,6 +2056,23 @@ export async function assertCommandAdmitted(
   });
 }
 
+/** Tree Stop uses the same task reach and mode ceiling for each worker as for its root. */
+export async function admitsTaskStopWorker(
+  database: Kysely<DatabaseSchema>,
+  execution: ExecutionAuthority,
+  command: Command<"thread.stop">,
+): Promise<boolean> {
+  const row = commandRow(command.type);
+  const reach = await commandReach(
+    database,
+    execution,
+    row as CommandRow,
+    row.governs(command),
+    command,
+  );
+  return reach.reach && reach.ownWork;
+}
+
 function commandFaceFor(
   row: CommandRow,
   input: { readonly command: Command; readonly stored?: CommandStoredFace | undefined },
@@ -2146,7 +2165,11 @@ async function commandReach(
     }
     return {
       reach: true,
-      ownWork: own(thread.accessMode),
+      ownWork: own(
+        command.type === "thread.stop" && connection && lineage === connection.agentConnectionId
+          ? minThreadAccessMode(thread.accessMode, connection.accessMode)
+          : thread.accessMode,
+      ),
       // A connection's own lineage, or for your own agents the person's (no connection).
       ownLineage: lineage === (connection ? connection.agentConnectionId : null),
       taskMode: thread.accessMode,

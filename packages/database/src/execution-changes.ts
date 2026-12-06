@@ -152,7 +152,10 @@ export async function recordExecutionRunChange(
     .where("id", "=", input.runId)
     .returning("environmentId")
     .executeTakeFirstOrThrow();
-  if (input.transition !== "usage-limit") await publishTranscriptRun(tx, mutation, input.runId);
+  if (input.transition !== "usage-limit") {
+    mutation.taskWorkChanged(input.threadId);
+    await publishTranscriptRun(tx, mutation, input.runId);
+  }
   await publishRunQueue(tx, input.threadId);
   mutation.react({ type: "runChanged", environmentId: run.environmentId, ...input });
 }

@@ -1,4 +1,10 @@
-import { OpensteerError, type Message, type RunId, type Run } from "@opensteer/core";
+import {
+  OpensteerError,
+  nonTerminalRunStatuses,
+  type Message,
+  type RunId,
+  type Run,
+} from "@opensteer/core";
 import { threadWaitMaxMs } from "@opensteer/agent-tools/tools";
 export interface ThreadWaitSnapshot {
   readonly connected: boolean;
@@ -11,6 +17,7 @@ export interface ThreadWaitSnapshot {
     readonly id: RunId;
     readonly status: Run["status"];
   };
+  readonly runHoldsCompletion?: boolean;
   readonly messages: readonly Message[];
   /** Messages after these were not read yet. */
   readonly hasMore?: boolean;
@@ -102,12 +109,12 @@ export class ThreadWaitService {
               Math.max(1, value.authorityExpiresAt - Date.now()),
             );
           reading = false;
+          const runStatus = value.run?.status;
+          const holdsCompletion =
+            value.runHoldsCompletion ??
+            nonTerminalRunStatuses.some((status) => status === runStatus);
           if (dirty) read();
-          else if (
-            value.settled ??
-            (!value.run || ["completed", "failed", "interrupted"].includes(value.run.status))
-          )
-            finish("settled");
+          else if (value.settled ?? !holdsCompletion) finish("settled");
           else if (!value.connected) finish("offline");
           else if (value.pendingRequest || value.messages.length) finish("running");
         }, fail);

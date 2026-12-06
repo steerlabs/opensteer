@@ -22,11 +22,15 @@ import {
 } from "@opensteer/shared/safeMessage";
 import { ClaudeContextMeasurement } from "./context-measurement.js";
 import { mergeEnvironment } from "@opensteer/shared/userEnvironment";
+import { MutationQueue } from "@opensteer/shared/mutationQueue";
+import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import {
+  createSdkMcpServer,
+  tool,
   query as anthropicQuery,
   startup as anthropicStartup,
   type AccountInfo,
@@ -188,6 +192,7 @@ function claudeKnownTools(platform: NodeJS.Platform = process.platform): Readonl
     ...claudeShellTools(platform),
     ...claudeDelegationTools,
     claudeTaskStopTool,
+    backgroundWaitTool,
   ]);
 }
 
@@ -242,7 +247,9 @@ const claudeEffortOptionId = "effort";
  */
 const claudeEngineDefaultEffort = "default";
 const claudeFastModeOptionId = "fast";
-const opensteerMcpServerNames = new Set(["opensteer"]);
+const localMcpServerName = "opensteer-local";
+const backgroundWaitTool = `mcp__${localMcpServerName}__background_wait`;
+const opensteerMcpServerNames = new Set(["opensteer", localMcpServerName]);
 const currentRunContextHeading = "Opensteer current Run context — computer inventory:";
 const claudeManagedBoundarySettings = Object.freeze({
   disableAllHooks: true,
@@ -399,6 +406,8 @@ interface ActiveTurn {
   /** Live background tasks, by task id: the roster Claude replaces on every change. */
   readonly background: Set<string>;
   readonly backgroundSeen: Set<string>;
+  readonly finishedBackgroundCommands: Set<string>;
+  backgroundHoldsCompletion?: boolean;
   readonly retry: ProviderRetryTracker;
   /** Ends the Run once a woken turn did not come. */
   endTimer?: NodeJS.Timeout;
@@ -1555,6 +1564,8 @@ class ClaudeHarnessSession implements HarnessSession {
   readonly #lifetimeAbortListener: () => void;
   readonly #onClose: (session: ClaudeHarnessSession) => void;
   readonly #pendingRequests = new Map<RequestId, PendingProviderRequest>();
+  /** Changes to the background roster and the SDK tool use the same queue. */
+  readonly #backgroundChanges = new MutationQueue();
   readonly #skillPlugin: ClaudeSkillPlugin | undefined;
   readonly #startedToolCalls = new Set<string>();
   readonly #openRootToolCalls = new Set<string>();
@@ -1723,6 +1734,7 @@ class ClaudeHarnessSession implements HarnessSession {
       workflows,
       background: new Set(),
       backgroundSeen: new Set(),
+      finishedBackgroundCommands: new Set(),
       retry: new ProviderRetryTracker({
         publish: (event) => this.#publish(event),
         onBudgetExceeded: (record) => {
@@ -1908,7 +1920,22 @@ class ClaudeHarnessSession implements HarnessSession {
           this.#reusable = false;
           continue;
         }
-        await this.#handleMessage(message, active);
+        if (
+          message.type === "system" &&
+          (message.subtype === "background_tasks_changed" ||
+            message.subtype === "task_started" ||
+            message.subtype === "task_updated" ||
+            message.subtype === "task_notification")
+        ) {
+          await this.#backgroundChanges.run(async () => {
+            if (this.#live !== live) return;
+            await this.#handleMessage(message, active);
+            this.#publishBackgroundPhase(active);
+          });
+        } else {
+          await this.#handleMessage(message, active);
+          if (message.type === "user") this.#publishBackgroundPhase(active);
+        }
       }
     } catch (error) {
       if (this.#live === live && this.#activeTurn) this.#activeTurn.transportError = error;
@@ -2055,8 +2082,7 @@ class ClaudeHarnessSession implements HarnessSession {
         }
       } else {
         const abort = new AbortController();
-        const options = this.#queryOptions(environment, active);
-        options.abortController = abort;
+        const options = this.#queryOptions(environment, abort);
         const query = this.#dependencies.sdk.query({ options, prompt: active.input });
         const live = { query, input: active.input, abort, selection: this.#context.modelSelection };
         this.#live = live;
@@ -2263,19 +2289,19 @@ class ClaudeHarnessSession implements HarnessSession {
 
   #queryOptions(
     environment: Record<string, string | undefined>,
-    active: ActiveTurn,
+    abortController: AbortController,
   ): Omit<Options, "maxTurns" | "maxBudgetUsd"> {
     const access = claudeAccessModeConfiguration(this.#context.accessMode);
     const systemAppend = this.#systemPromptAppend();
     const opensteerTools = this.#context.agentTools.tools.map((name) => `mcp__opensteer__${name}`);
     const { options: selectedOptions } = this.#context.modelSelection;
     const options: Omit<Options, "maxTurns" | "maxBudgetUsd"> = {
-      abortController: active.abortController,
+      abortController,
       // The Host plan is the authority for product tools. Letting
       // Claude ask again would turn a durable capability decision into
       // provider-specific approval noise; the Host still reauthorizes every
       // actual call against the live Run binding.
-      allowedTools: [...new Set(["ToolSearch", ...opensteerTools])],
+      allowedTools: [...new Set(["ToolSearch", backgroundWaitTool, ...opensteerTools])],
       canUseTool: (name, input, options) => {
         const current = this.#activeTurn;
         return current
@@ -2310,6 +2336,17 @@ class ClaudeHarnessSession implements HarnessSession {
       includePartialMessages: true,
       managedSettings: claudeManagedBoundarySettings,
       mcpServers: {
+        [localMcpServerName]: createSdkMcpServer({
+          name: localMcpServerName,
+          tools: [
+            tool(
+              "background_wait",
+              "Mark or clear live background commands and monitors whose result you need before this task can finish. Use Claude task IDs. Returns immediately.",
+              { ids: z.array(z.string()), waiting: z.boolean().default(true) },
+              ({ ids, waiting }) => this.#waitForBackgroundCommands(abortController, ids, waiting),
+            ),
+          ],
+        }),
         opensteer: {
           alwaysLoad: false,
           timeout: heldToolCallTimeoutMs,
@@ -2398,6 +2435,53 @@ class ClaudeHarnessSession implements HarnessSession {
       ...(selectedOptions[claudeFastModeOptionId] === true ? { settings: { fastMode: true } } : {}),
     };
     return options;
+  }
+
+  #waitForBackgroundCommands(query: AbortController, ids: readonly string[], waiting: boolean) {
+    const active = this.#activeTurn;
+    return this.#backgroundChanges.run(async () => {
+      const current =
+        active &&
+        this.#activeTurn === active &&
+        this.#live?.abort === query &&
+        !active.maintenance &&
+        !active.terminal &&
+        !active.interrupted &&
+        !active.abortController.signal.aborted
+          ? active
+          : undefined;
+      const live = new Set(
+        current &&
+          [...current.background].filter(
+            (id) => current.nodes.state(`task:${id}`)?.kind === "task",
+          ),
+      );
+      const requested = new Set(ids);
+      const unknown = [...requested].filter((id) => !live.has(id));
+      if (!current || unknown.length > 0) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text: `Unknown or stale background command IDs: ${unknown.join(", ") || "(none)"}. Live IDs: ${[...live].join(", ") || "(none)"}.`,
+            },
+          ],
+        };
+      }
+      for (const id of requested) current.nodes.update(`task:${id}`, { awaited: waiting });
+      this.#publishBackgroundPhase(current);
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: waiting
+              ? "Marked background commands awaited."
+              : "Cleared background command waits.",
+          },
+        ],
+      };
+    });
   }
 
   #canUseTool(active: ActiveTurn): CanUseTool {
@@ -2732,10 +2816,8 @@ class ClaudeHarnessSession implements HarnessSession {
       const previous = new Set(active.background);
       active.background.clear();
       for (const task of message.tasks)
-        if (!task.ambient) {
-          active.background.add(task.task_id);
-          active.backgroundSeen.add(task.task_id);
-        }
+        if (!task.ambient)
+          this.#backgroundTask(active, task.task_id, task.description, null, task.task_type);
       for (const taskId of previous) {
         const key = active.agentCalls.get(taskId) ?? `task:${taskId}`;
         if (!active.background.has(taskId) && active.nodes.nodeId(key)) active.wakePending = true;
@@ -2995,12 +3077,25 @@ class ClaudeHarnessSession implements HarnessSession {
         active.queuedTurns
       ) {
         active.idle = true;
-        this.#publish({ data: { phase: "background" }, type: "run.phase" });
+        this.#publishBackgroundPhase(active, true);
         this.#endIfSettled(active);
         return;
       }
       this.#completeRun(active);
     }
+  }
+
+  #publishBackgroundPhase(active: ActiveTurn, entering = false): void {
+    if (!active.idle || active.terminal || active.interrupted) return;
+    const holdsCompletion =
+      active.wakePending ||
+      active.unanswered.size > 0 ||
+      active.queuedTurns ||
+      active.nodes.liveKeys().some((key) => active.nodes.state(key)?.kind !== "task") ||
+      [...active.background].some((id) => active.nodes.state(`task:${id}`)?.awaited !== false);
+    if (!entering && holdsCompletion === active.backgroundHoldsCompletion) return;
+    active.backgroundHoldsCompletion = holdsCompletion;
+    this.#publish({ data: { phase: "background", holdsCompletion }, type: "run.phase" });
   }
 
   #ensureRunStarted(active: ActiveTurn): void {
@@ -3065,16 +3160,21 @@ class ClaudeHarnessSession implements HarnessSession {
     toolUseId: string | null,
     taskType: string | null,
   ): void {
+    // The roster can announce a command before its start and finish bookends.
+    if (active.finishedBackgroundCommands.has(taskId)) return;
     active.background.add(taskId);
     active.backgroundSeen.add(taskId);
     if (active.agentCalls.has(taskId) || (toolUseId && active.nodes.nodeId(toolUseId))) return;
     if (taskType !== null && taskType !== "local_bash") return;
-    active.nodes.ensure(`task:${taskId}`, {
+    const key = `task:${taskId}`;
+    this.#ensureRunStarted(active);
+    active.nodes.ensure(key, {
       kind: "task",
       nativeRef: taskId,
       originCallId: toolUseId,
       title: description,
     });
+    if (toolUseId) active.nodes.update(key, { originCallId: toolUseId, title: description });
   }
 
   /** A background task finished; its notification may wake a turn of its own. */
@@ -3091,11 +3191,14 @@ class ClaudeHarnessSession implements HarnessSession {
         : message.status === "failed"
           ? "failed"
           : "interrupted";
+    const taskKey = `task:${message.task_id}`;
+    const command = active.nodes.nodeId(taskKey) !== undefined;
+    if (command) active.finishedBackgroundCommands.add(message.task_id);
     const callId = active.agentCalls.get(message.task_id) ?? message.tool_use_id;
     if (callId && active.workflowTasks.has(message.task_id))
       active.workflows.complete(callId, outcome, message.summary || undefined);
     else
-      active.nodes.complete(callId ?? `task:${message.task_id}`, outcome, {
+      active.nodes.complete(command ? taskKey : (callId ?? taskKey), outcome, {
         result: message.summary || null,
       });
     this.#endIfSettled(active);
@@ -3502,6 +3605,12 @@ class ClaudeHarnessSession implements HarnessSession {
         `Claude Code loaded an MCP server named opensteer from ${opensteer.source} settings in place of Opensteer's own`,
       );
     }
+    const local = message.mcp_servers.find(({ name }) => name === localMcpServerName);
+    if (local && local.source !== undefined && local.source !== "sdk") {
+      this.#markUnusable(
+        `Claude Code loaded an MCP server named ${localMcpServerName} from ${local.source} settings in place of Opensteer's own`,
+      );
+    }
     const unexpectedMcpServers = message.mcp_servers
       .map(({ name }) => name)
       .filter((name) => !opensteerMcpServerNames.has(name));
@@ -3549,7 +3658,12 @@ class ClaudeHarnessSession implements HarnessSession {
   }
 
   #systemPromptAppend(): string {
-    return [this.#context.platformGuide, this.#config.systemPrompt, this.#context.instructions]
+    return [
+      this.#context.platformGuide,
+      `Before ending a turn that still needs the result of a background command or monitor, call ${backgroundWaitTool} with its Claude task ID.`,
+      this.#config.systemPrompt,
+      this.#context.instructions,
+    ]
       .filter((value): value is string => Boolean(value))
       .join("\n\n");
   }

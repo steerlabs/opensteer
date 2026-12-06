@@ -10,6 +10,7 @@ import {
 } from "./personal-attention-store.js";
 import {
   commitPersonalMutation,
+  markDelegationTaskWorkChanged,
   wakeExecutionCommands,
   wakeRequestDeadlines,
 } from "./personal-mutation.js";
@@ -4110,7 +4111,8 @@ export async function ensureQueuedRun(
   await placeQueuedMessage(transaction, thread, seed.messageId, runId);
   await commitPersonalMutation(transaction, async (tx, mutation) => {
     mutation.react({ type: "continuationsChanged" });
-    if (!options.maintenance)
+    if (!options.maintenance) {
+      mutation.taskWorkChanged(thread.id);
       await writeExecutionItem(tx, mutation, {
         id: `run:${runId}`,
         kind: "run",
@@ -4123,6 +4125,7 @@ export async function ensureQueuedRun(
         isTurnStart: false,
         view: { status: "queued" },
       });
+    }
   });
   await publishRunQueue(transaction, thread.id, runId);
   await projectThreadState(transaction, thread.id, new Date(), true);
@@ -4486,6 +4489,7 @@ async function rewriteAssignmentReturn(
         .where("id", "=", member.id)
         .returningAll()
         .executeTakeFirstOrThrow();
+      markDelegationTaskWorkChanged(transaction, unavailable);
       await publishAssignmentSummaries(transaction, unavailable);
     }
   }
@@ -4574,6 +4578,7 @@ async function deliverAssignmentReturnTransaction(
       .where("resultStatus", "=", "pending")
       .returningAll()
       .executeTakeFirstOrThrow();
+    markDelegationTaskWorkChanged(transaction, settled);
     return publishAssignmentSummaries(transaction, settled);
   }
   const [worker, parent, requester, parentOpenAssignment] = await Promise.all([
@@ -4627,6 +4632,7 @@ async function deliverAssignmentReturnTransaction(
       .where("resultStatus", "=", "pending")
       .returningAll()
       .executeTakeFirstOrThrow();
+    markDelegationTaskWorkChanged(transaction, updated);
     return publishAssignmentSummaries(transaction, updated);
   }
   for (const wait of assignment.resultWaits) {
@@ -4691,6 +4697,7 @@ async function deliverAssignmentReturnTransaction(
       .where("id", "=", assignment.id)
       .returningAll()
       .executeTakeFirstOrThrow();
+    markDelegationTaskWorkChanged(transaction, updated);
     await rewriteAssignmentReturn(transaction, waiting, members, true);
     await publishAssignmentSummaries(transaction, updated);
     return;
@@ -4779,6 +4786,7 @@ async function deliverAssignmentReturnTransaction(
     .where("resultStatus", "=", "pending")
     .returningAll()
     .executeTakeFirstOrThrow();
+  markDelegationTaskWorkChanged(transaction, updated);
   await refreshInputQueue(transaction, parent.id, messageRow.id);
   if (policy === "queue") await ensureQueuedRun(transaction, parent);
   await publishAssignmentSummaries(transaction, updated);
@@ -5029,6 +5037,7 @@ export function readAssignmentResult(
             .where("id", "=", assignment.id)
             .returningAll()
             .executeTakeFirstOrThrow();
+          markDelegationTaskWorkChanged(transaction, assignment);
           await publishAssignmentSummaries(transaction, assignment);
         }
         if (!canRead) result = null;
@@ -5961,6 +5970,7 @@ export async function delegateThreadInTransaction(
     })
     .returningAll()
     .executeTakeFirstOrThrow();
+  markDelegationTaskWorkChanged(transaction, delegationRow);
   await publishAssignmentSummaries(transaction, delegationRow);
   const [assignedInput, assignedRun] = await Promise.all([
     transaction

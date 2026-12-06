@@ -1,8 +1,10 @@
 import { CommandTools } from "./handlers/commands.js";
+import { opensteer_task_list, opensteer_task_wait } from "@opensteer/agent-tools/tools";
 import {
   createId,
   DeviceIdSchema,
   TabIdSchema,
+  TaskWorkSchema,
   WindowIdSchema,
   type AgentGrant,
   type ExecutionNodeId,
@@ -23,7 +25,11 @@ import { expect, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { describeStore, testModelSelection } from "@opensteer/database/test-support/store";
+import {
+  describeStore,
+  pendingEvent,
+  testModelSelection,
+} from "@opensteer/database/test-support/store";
 import { startPersonalQueuedRunFixture } from "@opensteer/database/test-support/personal-run";
 import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
@@ -93,6 +99,55 @@ async function subagent(storeFixture: StoreFixture, runId: RunId): Promise<Execu
 
 describeStore("a selected connection reads only its own lineage", (it) => {
   const tasksOnly: AgentGrant = { scope: "selected", tasks: true, resources: [] };
+
+  it("settles a pinned task wait when its Run releases completion", async ({ storeFixture }) => {
+    const f = await storeFixture.startRunFixture("task-wait-completion");
+    const caller = await storeFixture.startRunFixture("task-wait-observer");
+    let subscribed = Promise.withResolvers<void>();
+    const url = await serveMcp(storeFixture, {
+      runScope: fixtureRunScope(caller),
+      subscribed: () => subscribed.resolve(),
+    });
+    const client = await runClient(url);
+    const phase = (ordinal: number, holdsCompletion: boolean) =>
+      storeFixture.store.commitRunnerEvent({
+        environmentId: f.environmentId,
+        runnerId: f.runnerId,
+        runnerBootId: f.runnerBootId,
+        event: pendingEvent({
+          type: "run.phase",
+          environmentId: f.environmentId,
+          bindingGeneration: f.bindingGeneration,
+          runId: f.run.id,
+          threadId: f.threadId,
+          ordinal,
+          data: { phase: "background", holdsCompletion },
+        }),
+      });
+    const wait = (timeoutMs: number) =>
+      client.callTool({
+        name: "opensteer_task_wait",
+        arguments: { taskId: f.threadId, timeoutMs },
+      });
+    await phase(1, true);
+    const holding = await wait(1_000);
+    expect(opensteer_task_wait.output.parse(holding.structuredContent)).toMatchObject({
+      status: "timed_out",
+      work: { phase: "background" },
+      run: { id: f.run.id, status: "running" },
+    });
+
+    subscribed = Promise.withResolvers<void>();
+    const waiting = wait(5_000);
+    await subscribed.promise;
+    await phase(2, false);
+    const released = await waiting;
+    expect(opensteer_task_wait.output.parse(released.structuredContent)).toMatchObject({
+      status: "settled",
+      work: { phase: "commands" },
+      run: { id: f.run.id, status: "running" },
+    });
+  });
 
   it("subagents, parent tasks and delegations outside it read as unknown or refused", async ({
     storeFixture,
@@ -258,6 +313,35 @@ describeStore("a selected connection reads only its own lineage", (it) => {
       task: [{ type: "text", text: "Sub-work" }],
       title: "Child of the connection's task",
     });
+    const readWork = async () => {
+      const read = await call("opensteer_task_read", { taskId: own });
+      const list = await runTool("opensteer_task_list", {});
+      const wait = await call("opensteer_task_wait", { taskId: own, timeoutMs: 1_000 });
+      const task = read.structuredContent as { task: { work: unknown } };
+      const page = opensteer_task_list.output.parse(list.structuredContent);
+      return [
+        TaskWorkSchema.parse(task.task.work),
+        TaskWorkSchema.parse(page.tasks.find(({ id }) => id === own)?.work),
+        TaskWorkSchema.parse(opensteer_task_wait.output.parse(wait.structuredContent).work),
+      ];
+    };
+    const visibleWork = await readWork();
+    for (const work of visibleWork)
+      expect(work.tasks).toEqual({ working: 1, needsYou: 0, stalled: 0 });
+    // A lineage-external worker must not contribute to any count.
+    const foreignRun = await storeFixture.database
+      .selectFrom("runs")
+      .select(["id", "seedInputId"])
+      .where("threadId", "=", foreign)
+      .executeTakeFirstOrThrow();
+    await sql`
+      insert into delegations (id, initial_input_message_id, objective, origin, status,
+        child_run_id, child_thread_id, parent_run_id, parent_thread_id, result_status)
+      values (${createId("delegation")}, ${foreignRun.seedInputId}, 'hidden', 'run', 'open',
+        ${foreignRun.id}, ${foreign}, ${ownRun.runId}, ${own}, 'pending')
+    `.execute(storeFixture.database);
+    expect(await readWork()).toEqual(visibleWork);
+
     const delegationId = child.assignment.id;
     const identifiers = { delegationId, taskId: child.thread.id, parentTaskId: own };
     expect((await waitForTask(child.thread.id)).structuredContent).toMatchObject({

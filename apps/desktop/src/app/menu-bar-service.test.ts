@@ -1,4 +1,4 @@
-import { createId } from "@opensteer/core";
+import { createId, idleTaskWork } from "@opensteer/core";
 import { MachineSummarySchema, type MachineSummary } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { activityIdle, DesktopActivity, type HomeHost } from "./desktop-activity.js";
@@ -497,6 +497,33 @@ describe("activity for quitting and updating", () => {
       deviceHomes: [],
       lines: ["Running: Book flights", "An agent is using apps on this Mac"],
     });
+    expect(activityIdle(snapshot)).toBe(false);
+  });
+
+  it("keeps a hosted Home active while an idle parent's tasks are working", async () => {
+    const { host } = fakeHost();
+    const withWork: HomeHost = {
+      ...host,
+      "personal.shell.get": async (...args) => {
+        const result = await host["personal.shell.get"](...args);
+        if (!result.ok) return result;
+        return {
+          ...result,
+          data: {
+            ...result.data,
+            tasks: result.data.tasks
+              .filter(({ status }) => status === "idle")
+              .map((task) => ({
+                ...task,
+                title: "Plan the launch",
+                work: { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, working: 2 } },
+              })),
+          },
+        };
+      },
+    };
+    const snapshot = await activity(withWork, {}).snapshot();
+    expect(snapshot.lines).toEqual(["Running: Plan the launch"]);
     expect(activityIdle(snapshot)).toBe(false);
   });
 

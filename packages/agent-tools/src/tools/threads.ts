@@ -81,7 +81,7 @@ export const opensteer_task_read = defineAgentTool({
   targetFields: ["taskId"],
   title: "Read a task",
   description:
-    "Read a task (omit taskId for this task) with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, recentRuns and recentPlaces; a recent place is not proof it is still open. messages returns published messages and settled non-secret questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
+    "Read a task (omit taskId for this task) with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, work, recentRuns and recentPlaces; a recent place is not proof it is still open. messages returns published messages and settled non-secret questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
   input: readInput,
   output: ThreadReadOutputSchema,
   access: "read",
@@ -92,7 +92,7 @@ export const opensteer_task_list = defineAgentTool({
   name: "opensteer_task_list",
   title: "List tasks",
   description:
-    "List reachable tasks, newest updated first, up to 50 per page. query searches titles and messages. parentTaskId lists tasks nested under or delegated by that task. delegationId and taskStatus can be null. changedSince lists tasks with new messages, settled questions or non-quiet Done changes after that time.",
+    "List reachable tasks with their work state, newest updated first, up to 50 per page. query searches titles and messages. parentTaskId lists tasks nested under or delegated by that task. delegationId and taskStatus can be null. changedSince lists tasks with new messages, settled questions or non-quiet Done changes after that time.",
   input: z.strictObject({
     changedSince: IsoDateTimeSchema.optional(),
     cursor: CursorSchema.optional(),
@@ -233,7 +233,7 @@ export const opensteer_task_interrupt = defineAgentTool({
   targetFields: ["taskId"],
   title: "Interrupt a task",
   description:
-    "Stop a task's current Run and pause its queue (omit taskId for this task); waiting inputs stay and an idle task is unaffected. opensteer_task_resume releases it; opensteer_delegation_cancel stops a delegation for good.",
+    "Stop a task's current Run and pause its queue (omit taskId for this task). If the task has no active Run, pause its queue and stop the work it delegated. opensteer_task_resume releases a paused queue; opensteer_delegation_cancel stops a delegation for good.",
   input: z.strictObject({ taskId: ThreadIdSchema.optional() }),
   output: ThreadInterruptOutputSchema,
   access: "write",
@@ -264,7 +264,7 @@ export const opensteer_task_wait = defineAgentTool({
   targetFields: ["taskId"],
   title: "Wait for a task",
   description:
-    "Wait until a task's Run settles, a Request is pending or the timeout passes; a timeout stops no work. You cannot wait on this task or a task you work for. When hasMore is true, wait again after the last message.",
+    "Wait until a task's Run settles or releases completion, a Request is pending, or the timeout passes. A timeout leaves the work running. You cannot wait on this task or a task you work for. When hasMore is true, wait again after the last message.",
   input: z.strictObject({
     taskId: ThreadIdSchema,
     afterMessageId: MessageIdSchema.optional().describe(

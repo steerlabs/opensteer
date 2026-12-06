@@ -24,7 +24,7 @@ import {
   runDatabaseTransactionOnce,
   withDatabaseTransaction,
 } from "./connection.js";
-import { inheritExecutionClock } from "./personal-transaction.js";
+import { inheritExecutionClock, isOfflineSettlement } from "./personal-transaction.js";
 import type {
   ClientChangeOperation,
   ClientEntityKind,
@@ -35,7 +35,12 @@ import type {
   TranscriptItemTable,
 } from "./personal-state-schema.js";
 import type { RevokedRunGrant } from "./run-grants.js";
-import { publishThreadSummary, writeThreadSummary } from "./thread-status.js";
+import {
+  publishThreadSummary,
+  publishThreadSummaryValues,
+  writeThreadSummary,
+} from "./thread-status.js";
+import { readTaskWorkClosure } from "./task-work.js";
 import { writeThreadQueues } from "./personal-queue-view.js";
 
 import { refreshAssignmentWorkerSummaries } from "./assignment-store.js";
@@ -250,6 +255,8 @@ class Mutation {
   #afterProjectionWrites?: ProjectionWrite[];
   readonly touchedThreads = new Set<ThreadId>();
   readonly #summaries = new Set<ThreadId>();
+  readonly taskWorkDirty = new Set<ThreadId>();
+  readonly summariesWritten = new Set<ThreadId>();
   readonly #queues = new Map<ThreadId, Set<MessageId>>();
   readonly #inputQueues = new Set<ThreadId>();
   readonly #counters = {
@@ -458,6 +465,9 @@ class Mutation {
     this.#queues.clear();
     return queues;
   }
+  taskWorkChanged(threadId: ThreadId) {
+    this.taskWorkDirty.add(threadId);
+  }
   deferSummary(threadId: ThreadId) {
     this.#summaries.add(threadId);
   }
@@ -466,6 +476,7 @@ class Mutation {
   }
   summaryWritten(threadId: ThreadId) {
     this.#summaries.delete(threadId);
+    this.summariesWritten.add(threadId);
   }
   takeSummaries() {
     const ids = [...this.#summaries].sort();
@@ -660,6 +671,7 @@ export type PersonalMutation = Pick<
   | "afterProjectionWrites"
   | "touchThread"
   | "deferSummary"
+  | "taskWorkChanged"
   | "deferQueue"
   | "firstInputQueueChange"
   | "summaryPending"
@@ -677,6 +689,18 @@ export function activePersonalMutation(
   tx: PersonalMutationTransaction,
 ): PersonalMutation | undefined {
   return active.get(tx);
+}
+
+export function markTaskWorkChanged(tx: PersonalMutationTransaction, threadId: ThreadId) {
+  activePersonalMutation(tx)?.taskWorkChanged(threadId);
+}
+
+export function markDelegationTaskWorkChanged(
+  tx: PersonalMutationTransaction,
+  edge: { readonly parentThreadId: ThreadId; readonly childThreadId: ThreadId },
+) {
+  markTaskWorkChanged(tx, edge.parentThreadId);
+  markTaskWorkChanged(tx, edge.childThreadId);
 }
 
 export async function commitPersonalMutation<Result>(
@@ -713,6 +737,7 @@ export async function commitPersonalMutation<Result>(
     const result = await action(tx, mutation);
     for (const id of [...mutation.touchedThreads].sort())
       if (await recountPendingRequests(tx, id)) {
+        mutation.taskWorkChanged(id);
         await publishThreadSummary(tx, id);
         await refreshAssignmentWorkerSummaries(tx, id);
       }
@@ -723,6 +748,17 @@ export async function commitPersonalMutation<Result>(
       const summaries = mutation.takeSummaries();
       for (const id of summaries) await writeThreadSummary(tx, id);
       if (!queues.length && !summaries.length) break;
+    }
+    if (
+      !isOfflineSettlement(tx) &&
+      (mutation.summariesWritten.size || mutation.taskWorkDirty.size)
+    ) {
+      const work = await readTaskWorkClosure(
+        tx,
+        [...mutation.taskWorkDirty],
+        [...mutation.summariesWritten],
+      );
+      await publishThreadSummaryValues(tx, mutation, mutation.summariesWritten, work);
     }
     const notice = await mutation.write(tx);
     if (mutation.authorityScopes.size) {

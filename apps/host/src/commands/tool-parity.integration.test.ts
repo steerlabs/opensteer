@@ -432,6 +432,21 @@ async function setUpParity() {
       const run = await accepted(threadId, key);
       return { threadId, runId: run.runId, run };
     };
+    const idleStopTargets = {} as Record<Caller, ThreadId>;
+    const idleStopTarget = async (caller: Caller) => {
+      const id = await task(
+        "Idle task Stop",
+        caller === "own-supervised" ? "approval-required" : "full-access",
+      );
+      if (caller.startsWith("selected-"))
+        await host.store.database
+          .updateTable("threads")
+          .set({ originConnectionId: covering.id })
+          .where("id", "=", id)
+          .execute();
+      idleStopTargets[caller] = id;
+      return id;
+    };
     const busyFull = await busyTask("parity-busy", "full-access");
     const busySupervised = await busyTask("parity-busy-supervised", "approval-required");
     const busyLineage = await busyTask("parity-busy-lineage", "full-access", covering.id);
@@ -966,6 +981,12 @@ export default defineApp({}, { tools: router({ tick }),
           threadId: stoppable[c]?.threadId,
           runId: stoppable[c]?.runId,
         }),
+      },
+      {
+        name: "thread.stop",
+        tool: "opensteer_task_interrupt",
+        args: async (c) => ({ taskId: await idleStopTarget(c) }),
+        command: (c) => ({ type: "thread.stop", threadId: idleStopTargets[c] }),
       },
       {
         name: "request.respond",
@@ -1748,7 +1769,7 @@ export default defineApp({}, { tools: router({ tick }),
       } = command as Record<string, unknown>;
       return rest;
     });
-    for (const method of ["cancel", "move", "steer", "resume", "interrupt"])
+    for (const method of ["cancel", "move", "steer", "resume", "interrupt", "stopTask"])
       intercept(ThreadService.prototype, method, ([, command]) => {
         const { idempotencyKey: _key, ...rest } = command as Record<string, unknown>;
         return rest;

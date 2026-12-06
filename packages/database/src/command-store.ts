@@ -1,7 +1,11 @@
 import { PersonalRevisionSchema } from "@opensteer/protocol/resources";
 import { assignmentWasCancelled, lineageExecutionStanding } from "./execution-authority.js";
 import { assertRequestRevision, refreshRequestState } from "./request-persistence.js";
-import { commitPersonalMutation, wakeExecutionCommands } from "./personal-mutation.js";
+import {
+  commitPersonalMutation,
+  markTaskWorkChanged,
+  wakeExecutionCommands,
+} from "./personal-mutation.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { assertRequestOriginMayContinue } from "./resource-access.js";
 import { environmentAgentsOff } from "./device-store.js";
@@ -565,6 +569,30 @@ type RunnerControlCommandType = (typeof runnerControlCommandTypes)[number];
 interface SucceededCommand {
   readonly revokedGrants: readonly RevokedRunGrant[];
 }
+async function settleClaimedCommand(
+  transaction: Transaction<DatabaseSchema>,
+  commandId: CommandRow["id"],
+  from: "dispatched" | "unknown",
+  status: "succeeded" | "failed",
+  now: Date,
+  failure?: object,
+) {
+  const settled = await transaction
+    .updateTable("commands")
+    .set({
+      lastError: failure ? jsonValue(failure) : null,
+      status,
+      updatedAt: now,
+    })
+    .where("id", "=", commandId)
+    .where("status", "=", from)
+    .returning(["type", "threadId"])
+    .executeTakeFirst();
+  if (from === "dispatched" && settled?.type === "run.interrupt" && settled.threadId)
+    markTaskWorkChanged(transaction, settled.threadId);
+  return settled;
+}
+
 async function succeedCommandInTransaction(
   transaction: Transaction<DatabaseSchema>,
   commandId: CommandRow["id"],
@@ -625,18 +653,9 @@ async function succeedCommandInTransaction(
     .where("id", "=", commandId)
     .forNoKeyUpdate()
     .executeTakeFirst();
-  if (!command || !["dispatched", "unknown"].includes(command.status)) return none;
+  if (!command || (command.status !== "dispatched" && command.status !== "unknown")) return none;
   const now = new Date();
-  await transaction
-    .updateTable("commands")
-    .set({
-      lastError: null,
-      status: "succeeded",
-      updatedAt: now,
-    })
-    .where("id", "=", commandId)
-    .where("status", "in", ["dispatched", "unknown"])
-    .execute();
+  await settleClaimedCommand(transaction, commandId, command.status, "succeeded", now);
   if (responsePayload && pending && observed.runId && observed.threadId && observed.environmentId) {
     const request = requestFromRow(pending);
     const resolved = await transaction
@@ -935,7 +954,6 @@ export async function enqueueRunnerControlInTransaction(
   links: ChannelLinks,
   input: RunnerControlInput,
 ) {
-  const controlPayload = canonicalRunnerControlInput(input);
   await lockCommandIdempotency(transaction, input.requestedBy, input.idempotencyKey);
   if (input.type === "run.interrupt")
     await lockThreadCaller(transaction, input.authority, [input.runId]);
@@ -947,6 +965,7 @@ export async function enqueueRunnerControlInTransaction(
     input.idempotencyKey,
   );
   if (existing) {
+    const controlPayload = canonicalRunnerControlInput(input);
     const comparableExistingPayload =
       input.type === "request.respond" ? omitRequestResponse(existing.payload) : existing.payload;
     if (
@@ -970,6 +989,26 @@ export async function enqueueRunnerControlInTransaction(
       wasDuplicate: true,
     };
   }
+  return applyRunnerControl(transaction, links, input);
+}
+
+/** The task Stop transaction holds the caller, Runs, threads and projection rows for the batch. */
+export function applyAdmittedTaskStopInterrupt(
+  transaction: Transaction<DatabaseSchema>,
+  links: ChannelLinks,
+  input: Extract<RunnerControlInput, { type: "run.interrupt" }>,
+  authoritySource: Readonly<Record<string, unknown>>,
+) {
+  return applyRunnerControl(transaction, links, input, authoritySource);
+}
+
+async function applyRunnerControl(
+  transaction: Transaction<DatabaseSchema>,
+  links: ChannelLinks,
+  input: RunnerControlInput,
+  taskStopAuthority?: Readonly<Record<string, unknown>>,
+) {
+  const controlPayload = canonicalRunnerControlInput(input);
   const thread = await transaction
     .selectFrom("threads")
     .select(["environmentId", "id", "originConnectionId", "purpose", "status"])
@@ -1058,7 +1097,7 @@ export async function enqueueRunnerControlInTransaction(
       });
     }
   }
-  if (input.type === "run.interrupt")
+  if (input.type === "run.interrupt" && !taskStopAuthority)
     await assertThreadCaller(transaction, input.authority, {
       threadId: input.threadId,
     });
@@ -1079,26 +1118,7 @@ export async function enqueueRunnerControlInTransaction(
       });
       await settleStoppedConversationInputs(transaction, input.runId);
     } else if (!input.keepQueueRunning) {
-      await transaction
-        .updateTable("threads")
-        .set({
-          inputQueuePaused: true,
-          inputQueuePausedBy: sql<UserId>`case
-              when input_queue_paused then input_queue_paused_by
-              else ${input.requestedBy}
-            end`,
-          updatedAt: new Date(),
-        })
-        .where("id", "=", thread.id)
-        .execute();
-      await commitPersonalMutation(transaction, async (tx, mutation) => {
-        await tx
-          .updateTable("threads")
-          .set({ inputQueueRevision: mutation.sequence, revision: mutation.sequence })
-          .where("id", "=", thread.id)
-          .execute();
-      });
-      await publishThreadQueues(transaction, thread.id);
+      await pauseThreadQueueForStop(transaction, thread.id, input.requestedBy);
     }
     // Finalizing a Run that ends here settles its Requests and Thread state.
     if (!endsHere) {
@@ -1111,14 +1131,13 @@ export async function enqueueRunnerControlInTransaction(
         cancelProposals: input.type === "run.interrupt",
       });
       // With nothing left to answer, the Run is running again until it stops.
-      await transaction
+      const resumed = await transaction
         .updateTable("runs")
-        .set({
-          status: "running",
-        })
+        .set({ status: "running" })
         .where("id", "=", input.runId)
         .where("status", "=", "waiting")
-        .execute();
+        .executeTakeFirst();
+      if (resumed.numUpdatedRows > 0n) markTaskWorkChanged(transaction, thread.id);
       await updateExecutionThread(transaction, thread.id, new Date());
     }
   }
@@ -1172,12 +1191,13 @@ export async function enqueueRunnerControlInTransaction(
   const command = await persistRunnerControlCommand(transaction, {
     actorPrincipalId,
     authoritySource: jsonValue(
-      input.type === "run.interrupt" && input.teamCancel
-        ? { kind: "team-cancel", ...input.teamCancel }
-        : callerAuthoritySource(
-            input.type === "request.respond" ? input.agentResponder?.authority : input.authority,
-            input.requestedBy,
-          ),
+      taskStopAuthority ??
+        (input.type === "run.interrupt" && input.teamCancel
+          ? { kind: "team-cancel", ...input.teamCancel }
+          : callerAuthoritySource(
+              input.type === "request.respond" ? input.agentResponder?.authority : input.authority,
+              input.requestedBy,
+            )),
     ),
     dispatcherId: null,
     environmentId: thread.environmentId,
@@ -1285,6 +1305,33 @@ export async function enqueueRunnerControlInTransaction(
     wasDuplicate: false,
   };
 }
+export async function pauseThreadQueueForStop(
+  transaction: Transaction<DatabaseSchema>,
+  threadId: ThreadId,
+  requestedBy: UserId,
+) {
+  await transaction
+    .updateTable("threads")
+    .set({
+      inputQueuePaused: true,
+      inputQueuePausedBy: sql<UserId>`case
+          when input_queue_paused then input_queue_paused_by
+          else ${requestedBy}
+        end`,
+      updatedAt: new Date(),
+    })
+    .where("id", "=", threadId)
+    .execute();
+  await commitPersonalMutation(transaction, async (tx, mutation) => {
+    await tx
+      .updateTable("threads")
+      .set({ inputQueueRevision: mutation.sequence, revision: mutation.sequence })
+      .where("id", "=", threadId)
+      .execute();
+  });
+  await publishThreadQueues(transaction, threadId);
+}
+
 export async function claimNextCommand(
   database: Kysely<DatabaseSchema>,
   environmentId: EnvironmentId,
@@ -2004,17 +2051,14 @@ export async function failCommand(
           .execute();
       }
       const now = new Date();
-      const failed = await transaction
-        .updateTable("commands")
-        .set({
-          lastError: jsonValue(failure),
-          status: "failed",
-          updatedAt: now,
-        })
-        .where("id", "=", commandId)
-        .where("status", "=", "dispatched")
-        .returning("type")
-        .executeTakeFirst();
+      const failed = await settleClaimedCommand(
+        transaction,
+        commandId,
+        "dispatched",
+        "failed",
+        now,
+        failure,
+      );
       if (failed?.type === "request.respond") {
         await transaction
           .updateTable("requests")
@@ -2096,6 +2140,10 @@ export async function persistRunnerControlCommand(
     .values(values)
     .returningAll()
     .executeTakeFirstOrThrow();
-  if (command.status === "pending") await wakeExecutionCommands(transaction);
+  if (command.status === "pending") {
+    if (command.type === "run.interrupt" && command.threadId)
+      markTaskWorkChanged(transaction, command.threadId);
+    await wakeExecutionCommands(transaction);
+  }
   return command;
 }

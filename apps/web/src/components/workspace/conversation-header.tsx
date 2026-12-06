@@ -10,6 +10,7 @@ import {
   sameFields,
   threadRequester,
   threadStopTarget,
+  taskWorkView,
   workerAssignment,
   type HostClient,
   type HostSnapshot,
@@ -362,7 +363,7 @@ function taskActionFacts(snapshot: HostSnapshot, threadId: string) {
     isDone: held?.doneAt != null,
     requester: assignment ? assignmentRequester(assignment, snapshot) : null,
     stopBlocked: presentation?.stopBlocked ?? null,
-    thread: snapshot.threads.find(({ id }) => id === threadId) ?? null,
+    thread: held,
   };
 }
 
@@ -395,7 +396,7 @@ function TaskActions({
     onConfirming(review !== null);
   }, [onConfirming, review]);
   const running = !handedOut && thread !== null && threadStopTarget({ runQueue, thread }) !== null;
-  const stoppable = handedOut || running;
+  const stoppable = handedOut || running || (thread !== null && taskWorkView(thread).stoppable);
   if (!stoppable && !canBeDone && onRename === null && onChangeIcon === null) return null;
   if (review) {
     return (
@@ -404,7 +405,9 @@ function TaskActions({
         <p className="task-stop__detail">
           {review.action.kind === "stop-assignment" && requester !== null
             ? `It stops for good, and ${requester} is told. Nothing it already did is undone.`
-            : "Its run stops now and it waits for you. Nothing it already did is undone."}
+            : review.action.kind === "stop-task"
+              ? "This stops its work and the tasks it handed out. Nothing it already did is undone."
+              : "Its run stops now and it waits for you. Nothing it already did is undone."}
         </p>
         <div className="task-stop__actions">
           <button autoFocus className="btn btn--small btn--ghost" onClick={dismiss} type="button">
@@ -464,7 +467,7 @@ function TaskActions({
               ask(
                 handedOut && assignmentId !== null
                   ? { kind: "stop-assignment", assignmentId }
-                  : { kind: "stop-run", threadId },
+                  : { kind: running ? "stop-run" : "stop-task", threadId },
               );
           }}
           type="button"

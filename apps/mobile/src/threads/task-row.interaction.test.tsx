@@ -391,6 +391,29 @@ it("gives the title the width under an amber ask: the attention mark stands for 
   expect(plain.querySelector('[data-symbol="exclamationmark.circle"]')).toBeNull();
 });
 
+it("shows delegated work and its count in the task row", () => {
+  const client = new MockHostClient({ latencyMs: 0, taskWork: "seeded" });
+  clients.push(client);
+  const work = taskList(client.getSnapshot()).working.find(
+    ({ title }) => title === "Plan the launch",
+  )!;
+  const view = render(
+    <TaskRowView
+      hostClient={null}
+      live
+      row={work}
+      shelf="open"
+      time={null}
+      selected={false}
+      onOpen={vi.fn()}
+      onSetDone={vi.fn()}
+    />,
+  );
+  expect(view.querySelector('button[aria-label*="Waiting on 2 tasks"]')).not.toBeNull();
+  expect(view.textContent).toContain("Waiting on 2 tasks");
+  expect(view.querySelector('[data-symbol="person.2"]')?.parentElement?.textContent).toContain("2");
+});
+
 it("repaints a memoized row on icon/color-only arrival and leaves unnamed or colourless marks on a neutral tile", () => {
   const original = row();
   const open = vi.fn();

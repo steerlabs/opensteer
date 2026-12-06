@@ -1,4 +1,4 @@
-import { AppIdSchema, createId, SequenceSchema, TabSchema } from "@opensteer/core";
+import { AppIdSchema, createId, idleTaskWork, SequenceSchema, TabSchema } from "@opensteer/core";
 import { afterEach, describe, expect, it, test, vi } from "vitest";
 import {
   personalChangesFrameMaxBytes,
@@ -2892,6 +2892,35 @@ test("acknowledges live text about every 32 KiB so a long reply keeps flowing, a
   const released = acks();
   for (let index = 0; index < 20; index++) live();
   expect(acks()).toBe(released);
+});
+
+test("same-revision work pushes move an idle task into and out of the active list", async () => {
+  const settled = { ...task, status: "idle" as const };
+  const host = scriptedHost({ tasks: [settled] });
+  const client = scriptedClient(host);
+  try {
+    client.activateThread(threadId);
+    await client.load();
+    await vi.waitFor(() =>
+      expect(client.getThreadTranscript(threadId)?.getSnapshot().synchronized).toBe(true),
+    );
+    expect(client.getSnapshot().activeTasks).toEqual([]);
+    const work = { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, working: 2 } };
+    const row = { ...settled, work };
+    host.commit([upsert("task", threadId, row)], {
+      threadId,
+      changes: [upsert("thread", threadId, detailThread(row))],
+    });
+    expect(client.getSnapshot().activeTasks).toMatchObject([
+      { thread: { id: threadId, revision: settled.revision, status: "idle", work } },
+    ]);
+    expect(heldThread(client.getSnapshot(), threadId)?.work).toEqual(work);
+    host.repairShell([settled]);
+    expect(client.getSnapshot().activeTasks).toEqual([]);
+    expect(heldThread(client.getSnapshot(), threadId)?.work).toEqual(idleTaskWork);
+  } finally {
+    client.dispose();
+  }
 });
 
 test("shows a task's new return hint from its republished thread value, with no read", async () => {

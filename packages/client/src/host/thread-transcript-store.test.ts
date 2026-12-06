@@ -1,4 +1,4 @@
-import { createId } from "@opensteer/core";
+import { createId, idleTaskWork } from "@opensteer/core";
 import { expect, test, vi } from "vitest";
 import { ItemTextStore } from "./item-text-store.js";
 import { displayedItemIds, ThreadTranscriptStore } from "./thread-transcript-store.js";
@@ -40,6 +40,45 @@ const item = {
   createdAt,
   view: { preview: "A" },
 };
+
+test("applies work changes from the detail feed at the same thread revision", () => {
+  const store = new ThreadTranscriptStore();
+  store.begin(1, false);
+  const base = { subscriptionId, generation: 1, scope };
+  const row = detailThread(thread);
+  const initial = {
+    thread: row,
+    items: [],
+    pendingRequests: [],
+    activeItems: [],
+    nextBefore: null,
+  };
+  store.apply({ ...base, type: "host.snapshot", throughSequence: "1", snapshot: initial });
+  const work = { ...idleTaskWork, phase: "background" as const, subagents: 2 };
+  expect(
+    store.apply({
+      ...base,
+      type: "host.changes",
+      fromSequence: "1",
+      throughSequence: "2",
+      changes: [
+        {
+          operation: "upsert",
+          entityKind: "thread",
+          entityId: row.id,
+          sequence: "2",
+          ordinal: 0,
+          value: { ...row, work },
+        },
+      ],
+    }),
+  ).toBe(true);
+  expect(store.getSnapshot().snapshot?.thread.work).toEqual(work);
+  expect(
+    store.apply({ ...base, type: "host.snapshot", throughSequence: "3", snapshot: initial }),
+  ).toBe(true);
+  expect(store.getSnapshot().snapshot?.thread.work).toBeUndefined();
+});
 
 test("applies a whole commit while retaining structural identities on a content update", () => {
   const store = new ThreadTranscriptStore();

@@ -266,6 +266,7 @@ export async function beginPersonalRunFinish(
     .set({ finishIntent: intent, providerRetry: null, revision: mutation.sequence })
     .where("id", "=", input.runId)
     .execute();
+  mutation.taskWorkChanged(run.threadId);
   if (run.providerRetry !== null) {
     await publishTranscriptRun(tx, mutation, input.runId);
     await publishThreadSummary(tx, run.threadId);
@@ -341,6 +342,7 @@ export async function advancePersonalRunFinish(
     .set({ finishIntent: null, revision: mutation.sequence })
     .where("id", "=", runId)
     .execute();
+  mutation.taskWorkChanged(run.threadId);
   await publishRunQueue(tx, run.threadId);
   return "settled" as const;
 }

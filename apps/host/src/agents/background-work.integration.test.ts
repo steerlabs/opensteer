@@ -1,3 +1,4 @@
+import { expectPublishedTaskWork } from "@opensteer/database/test-support/personal-state";
 import { setBackgroundDeadline } from "./execution-clock.test-support.js";
 import { openVerticalViewer } from "./vertical-stack.test-support.js";
 import { readTestResource } from "../server/test-host-api-request.js";
@@ -12,6 +13,7 @@ import { readTranscriptPage } from "@opensteer/database/personal-sync-store";
 import { PendingAgentEventV2Schema } from "@opensteer/protocol";
 import {
   harnessMinimumVersion,
+  idleTaskWork,
   ModelSelectionSchema,
   runBackgroundMaxMs,
   type RunId,
@@ -179,6 +181,13 @@ integration("Background work", () => {
     async () => {
       const { active, captureFile, release, runId, threadId } = await start(["--token-usage"]);
       expect((await runRow(active, runId)).status).toBe("running");
+      await expect(
+        expectPublishedTaskWork(active.host.store.database, threadId, { shell: true }),
+      ).resolves.toEqual({
+        ...idleTaskWork,
+        phase: "background",
+        subagents: 1,
+      });
       // What every client shows: the turn's reply, no typing, and that the
       // work carries on.
       const during = await clientView(active, threadId, runId);
@@ -230,6 +239,9 @@ integration("Background work", () => {
       });
       await release();
       await settled(active, runId);
+      await expect(
+        expectPublishedTaskWork(active.host.store.database, threadId, { shell: true }),
+      ).resolves.toEqual(idleTaskWork);
       // Both of the root's turns and every response of the child working
       // through them are this Run's; the child's are also its node's.
       const frames = await codexUsageFrames(captureFile);

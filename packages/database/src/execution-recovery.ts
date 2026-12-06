@@ -2,6 +2,7 @@ import { deleteTerminalRunReceipts } from "./personal-runner-receipts.js";
 import { drainAssignmentCancellation } from "./assignment-store.js";
 import {
   commitPersonalMutation,
+  markTaskWorkChanged,
   wakeExecutionCommands,
   wakeTriggerSchedules,
   wakeWatches,
@@ -316,6 +317,7 @@ export async function recoverThreadWorkQueues(database: Kysely<DatabaseSchema>):
         })
         .where("id", "=", run.id)
         .execute();
+      mutation.taskWorkChanged(run.threadId);
       deleteTerminalRunReceipts(transaction, mutation, run.id);
       await transaction
         .updateTable("commands")
@@ -1429,14 +1431,13 @@ async function stopRunWithoutPausing(
     resolvedAt: now,
     runId: run.id,
   });
-  await transaction
+  const resumed = await transaction
     .updateTable("runs")
-    .set({
-      status: "running",
-    })
+    .set({ status: "running" })
     .where("id", "=", run.id)
     .where("status", "=", "waiting")
-    .execute();
+    .executeTakeFirst();
+  if (resumed.numUpdatedRows > 0n) markTaskWorkChanged(transaction, run.threadId);
   await updateExecutionThread(transaction, run.threadId, now);
   const command = await transaction
     .insertInto("commands")

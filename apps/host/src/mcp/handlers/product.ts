@@ -2,6 +2,7 @@ import { sql } from "kysely";
 import {
   agentGrantAccess,
   commandAgentStatus,
+  idleTaskWork,
   isAbsoluteThreadFolder,
   normalizeThreadFolder,
   RunnerIdSchema,
@@ -23,7 +24,9 @@ import type { DeviceAccessService } from "../../administration/device-access-ser
 import { threadWaitMaxMs } from "@opensteer/agent-tools/tools";
 import { toolRequestAnswerer } from "@opensteer/agent-tools/outputs";
 import {
+  readAgentTaskWork,
   readAgentThreadRecent,
+  withPersonalReadTransaction,
   readAgentThreadActivity,
   encodeThreadHistoryCursor,
   isThreadHistoryCursor,
@@ -578,6 +581,17 @@ export class ProductToolHandlers {
     };
   }
 
+  #readTaskWork(caller: AgentCaller, threadIds: readonly ThreadId[]) {
+    return withPersonalReadTransaction(this.#store.database, (tx) =>
+      readAgentTaskWork(tx, threadIds, {
+        ownerId: caller.userId,
+        reader: callerReader(caller),
+        ...lineageOption(caller),
+        nativeOnly: caller.kind === "connection",
+      }),
+    );
+  }
+
   async opensteer_task_list({ caller, input }: ToolCall<"opensteer_task_list">) {
     const claims = { requestedBy: caller.userId };
 
@@ -601,8 +615,8 @@ export class ProductToolHandlers {
     const page = await this.#store.agentThreadPageForOwner({
       ...(parentThreadId ? { parentThreadId } : {}),
       ...(input.cursor ? { before: input.cursor } : {}),
-      // Reserve escaped link bytes before the database chooses the page's cursor.
-      maxBytes: 128 * 1_024 - input.limit * (6 * threadTitleMaxLength + 128),
+      // Reserve link and work bytes before the database chooses the page's cursor.
+      maxBytes: 128 * 1_024 - input.limit * (6 * threadTitleMaxLength + 320),
       maxItems: input.limit,
       ownerId: claims.requestedBy,
       ...(input.query ? { query: input.query } : {}),
@@ -618,6 +632,12 @@ export class ProductToolHandlers {
       reader: callerReader(caller),
       scopeId: caller.kind === "connection" ? caller.key : callerThread(caller).id,
     });
+    const work = page.threads.length
+      ? await this.#readTaskWork(
+          caller,
+          page.threads.map(({ id }) => id),
+        )
+      : undefined;
     const response = {
       threads: page.threads.map((summary) => ({
         assignmentId: summary.assignmentId,
@@ -625,6 +645,7 @@ export class ProductToolHandlers {
         environmentConnected: this.#isEnvironmentConnected(summary.environmentId),
         environmentId: summary.environmentId,
         id: summary.id,
+        work: work?.get(summary.id) ?? idleTaskWork,
         link: formatReferenceLink(summary.id, summary.title ?? "Task"),
         parentThreadId: summary.parentThreadId,
         pendingRequests: summary.pendingRequests,
@@ -701,9 +722,11 @@ export class ProductToolHandlers {
       reachedPending.map((request) => agentRequest(request, "list")),
       64 * 1024,
     );
+    const work = await this.#readTaskWork(caller, [thread.id]);
     const context = {
       thread: {
         ...thread,
+        work: work.get(thread.id) ?? idleTaskWork,
         ...(connectionAuthority && recent.pendingRequestCount !== undefined
           ? { pendingRequests: recent.pendingRequestCount }
           : {}),
@@ -914,21 +937,23 @@ export class ProductToolHandlers {
     );
     const previous = await this.#store.database
       .selectFrom("commands")
-      .select("runId")
+      .select(["runId", "type"])
       .where("requestedBy", "=", caller.userId)
       .where("idempotencyKey", "=", interruptKey)
-      .where("type", "=", "run.interrupt")
+      .where("type", "in", ["run.interrupt", "thread.stop"])
       .executeTakeFirst();
     const active = previous?.runId
       ? { id: previous.runId }
-      : await this.#store.database
-          .selectFrom("runs")
-          .select("id")
-          .where("threadId", "=", threadId)
-          .where("status", "in", ["queued", "starting", "running", "waiting"])
-          .orderBy("runOrdinal", "asc")
-          .limit(1)
-          .executeTakeFirst();
+      : previous?.type === "thread.stop"
+        ? undefined
+        : await this.#store.database
+            .selectFrom("runs")
+            .select("id")
+            .where("threadId", "=", threadId)
+            .where("status", "in", ["queued", "starting", "running", "waiting"])
+            .orderBy("runOrdinal", "asc")
+            .limit(1)
+            .executeTakeFirst();
     if (active)
       await this.#threads.interrupt(caller, {
         type: "run.interrupt",
@@ -936,8 +961,16 @@ export class ProductToolHandlers {
         runId: active.id,
         idempotencyKey: interruptKey,
       });
+    let interruptedRunId = active?.id ?? null;
+    if (!active && thread.purpose !== "voice") {
+      const command = { type: "thread.stop", threadId, idempotencyKey: interruptKey } as const;
+      const result = await this.#through(caller, command, (door) =>
+        this.#threads.stopTask(caller, command, door),
+      );
+      interruptedRunId = result.interruptedRunIds[0] ?? null;
+    }
     return {
-      interruptedRunId: active?.id ?? null,
+      interruptedRunId,
       link: formatReferenceLink(threadId, thread.title),
     };
   }
@@ -2350,12 +2383,14 @@ export class ProductToolHandlers {
               ...(call.signal ? { signal: call.signal } : {}),
             })
           : connectedTask;
+      const work = await this.#readTaskWork(caller, [threadId]);
       // Oldest first, so the last item is where the next wait resumes.
       const items = boundedThreadItems(
         result.messages.map((message) => messageItem(message, 20_000)),
       );
       return {
         status: result.status,
+        work: work.get(threadId) ?? idleTaskWork,
         ...(task ? { task: taskItem(task.assignment, task.result) } : {}),
         ...(result.run
           ? {

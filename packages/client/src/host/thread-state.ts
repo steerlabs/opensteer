@@ -1,5 +1,6 @@
 import { compareSequence, type Sequence } from "@opensteer/core";
 import type { ThreadSummary } from "./client.js";
+import { sameTaskWork } from "./task-work-view.js";
 
 const unloadedThreadLimit = 128;
 
@@ -18,7 +19,7 @@ const contextFields = [
 
 type ThreadContext = Pick<ThreadSummary, (typeof contextFields)[number]>;
 
-export type ThreadView = Pick<ThreadSummary, "title" | "icon"> &
+export type ThreadView = Pick<ThreadSummary, "title" | "icon" | "work"> &
   ThreadContext &
   Partial<
     Pick<
@@ -55,6 +56,8 @@ type ThreadState = OptionalThreadContext &
     readonly color?: ThreadSummary["color"] | undefined;
     readonly latestRunCompletedAt?: string | null | undefined;
     readonly stateSequence: Sequence;
+    readonly work?:
+      { readonly value: ThreadSummary["work"]; readonly sequence: Sequence } | undefined;
   };
 
 const stateFields = [
@@ -96,6 +99,7 @@ export class ThreadStateProjection {
     asOfSequence: Sequence,
     current?: ThreadSummary,
     compact?: CompactThreadFields,
+    workSequence?: Sequence,
   ): ThreadSummary {
     const accepted = this.#accept(
       summary.id,
@@ -111,6 +115,8 @@ export class ThreadStateProjection {
         }),
         compact: !!compact,
         stateSequence: asOfSequence,
+        work:
+          workSequence === undefined ? undefined : { value: summary.work, sequence: workSequence },
       },
       true,
     );
@@ -141,6 +147,7 @@ export class ThreadStateProjection {
           ? summary.latestRunCompletedAt
           : state.latestRunCompletedAt,
       status: state.status,
+      work: state.work?.value ?? summary.work,
       inputQueuePaused: state.inputQueuePaused ?? summary.inputQueuePaused,
       pendingRequests: state.pendingRequests,
       updatedAt,
@@ -158,6 +165,7 @@ export class ThreadStateProjection {
           ? thread.latestRunCompletedAt
           : state.latestRunCompletedAt,
       title: state?.title ?? thread.title,
+      work: state?.work?.value ?? thread.work,
       icon: state?.icon === undefined ? thread.icon : state.icon,
       color: state?.color === undefined ? thread.color : state.color,
       // A page counts only the Requests its reader may see, so the count stays the page's.
@@ -188,7 +196,17 @@ export class ThreadStateProjection {
   }
 
   #accept(id: string, incoming: ThreadState, loaded = false): AcceptedThreadState {
-    const previous = this.#loaded.get(id) ?? this.#unloaded.get(id);
+    let previous = this.#loaded.get(id) ?? this.#unloaded.get(id);
+    // Work can move at the same row revision. Compare the cuts that supplied it.
+    let work = previous?.work;
+    if (incoming.work && (!work || compareSequence(incoming.work.sequence, work.sequence) >= 0)) {
+      work = {
+        sequence: incoming.work.sequence,
+        value:
+          work && sameTaskWork(work.value, incoming.work.value) ? work.value : incoming.work.value,
+      };
+      if (previous) previous = { ...previous, work };
+    }
     const order = previous ? compareSequence(incoming.stateSequence, previous.stateSequence) : 1;
     if (previous && order < 0) return previous;
     let supplied = new Set(stateFields.filter((key) => incoming[key] !== undefined));
@@ -222,6 +240,7 @@ export class ThreadStateProjection {
       compact: incoming.compact,
       pendingRequests: incoming.pendingRequests,
       stateSequence: incoming.stateSequence,
+      work,
       supplied,
       updatedAt:
         previous && previous.updatedAt > incoming.updatedAt

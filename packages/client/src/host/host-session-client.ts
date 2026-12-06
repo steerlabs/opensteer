@@ -98,6 +98,8 @@ import {
   defaultTaskSymbol,
   emptyExecutionPreferences,
   zeroSequence,
+  idleTaskWork,
+  taskWorkOutstanding,
   type AssignmentSummary,
   type AssignmentView,
   type Attachment,
@@ -1793,6 +1795,7 @@ export class HttpHostClient {
             // The published revision: an open connected agent's task reads its activity again
             // when it moves, as for an operation refused with nothing sent.
             revision: row.revision,
+            work: row.work ?? idleTaskWork,
             agentSessionId: row.agentSessionId ?? null,
             externalWork: row.externalWork ?? null,
             endedOrigin: row.endedOrigin ?? null,
@@ -1800,6 +1803,9 @@ export class HttpHostClient {
             ...(row.retry === undefined ? {} : { retry: row.retry }),
           },
           SequenceSchema.parse(row.revision),
+          undefined,
+          undefined,
+          state.threadSequence ? SequenceSchema.parse(state.threadSequence) : undefined,
         );
         const threads = upsertThread(this.#snapshot.threads, thread);
         if (threads !== this.#snapshot.threads) this.#update({ ...this.#snapshot, threads });
@@ -2151,10 +2157,12 @@ export class HttpHostClient {
   #shellEntry(row: Parameters<typeof compactThread>[0]): TaskEntry {
     const cached = this.#shellEntries.get(row);
     if (cached) return cached;
+    const workSequence = this.#stream.shell.taskSequence(row);
     const thread = this.#reconcilePageThread(
       compactThread(row),
       SequenceSchema.parse(row.revision),
       row,
+      workSequence ? SequenceSchema.parse(workSequence) : undefined,
     );
     const entry = {
       thread,
@@ -2254,6 +2262,7 @@ export class HttpHostClient {
           removedUsage.add(row.id);
           continue;
         }
+        const workSequence = this.#stream.shell.taskSequence(row);
         if (held)
           this.#threadState.reconcile(
             {
@@ -2264,6 +2273,7 @@ export class HttpHostClient {
               ...(row.color === undefined ? {} : { color: row.color }),
               ...(row.folder === undefined ? {} : { folder: row.folder }),
               status: row.status,
+              work: row.work ?? idleTaskWork,
               doneAt: row.doneAt,
               doneReason: row.doneReason,
               latestRunCompletedAt: row.latestRunCompletedAt,
@@ -2279,6 +2289,7 @@ export class HttpHostClient {
             SequenceSchema.parse(row.revision),
             undefined,
             row,
+            workSequence ? SequenceSchema.parse(workSequence) : undefined,
           );
       }
     }
@@ -3916,6 +3927,14 @@ export class HttpHostClient {
     });
   }
 
+  async stopTask(threadId: string): Promise<void> {
+    await this.dispatch({
+      idempotencyKey: mutationIdempotencyKey("task-stop"),
+      threadId,
+      type: "thread.stop",
+    });
+  }
+
   async stopRun(threadId: string, expectedRunId?: string): Promise<void> {
     const thread = this.#snapshot.threads.find((item) => item.id === threadId);
     if (!thread) throw new Error("Thread not found.");
@@ -4590,11 +4609,7 @@ export class HttpHostClient {
   #settledInCut() {
     const state = this.#stream.shell.getSnapshot();
     const ids = new Set<string>();
-    const settled = (thread: { doneAt: string | null; status: string }) =>
-      thread.doneAt === null &&
-      thread.status !== "archived" &&
-      thread.status !== "running" &&
-      thread.status !== "waiting";
+    const settled = (thread: OpenTaskFacts) => isOpenTask(thread, "settled");
     for (const row of state.tasks.values()) if (settled(row)) ids.add(row.id);
     if (this.#openPages?.cut === this.#shellCut)
       for (const { thread } of this.#openPages.entries)
@@ -4665,9 +4680,10 @@ export class HttpHostClient {
       if (this.#removedTasks.has(entry.thread.id)) return [];
       const row = rows.get(entry.thread.id);
       if (row && BigInt(row.revision) > asOf) return [this.#shellEntry(row)];
-      const { originConnectionId, externalWork, ...task } = entry;
+      const { originConnectionId, externalWork, work, ...task } = entry;
       const thread = {
         ...toThreadSummary(entry.thread, this.#snapshot.environments, this.#snapshot.harnesses),
+        work: work ?? idleTaskWork,
         ...(originConnectionId ? { originConnectionId } : {}),
         ...(externalWork ? { externalWork } : {}),
       };
@@ -4683,6 +4699,8 @@ export class HttpHostClient {
                   ...(entry.runQueued === undefined ? {} : { runQueued: entry.runQueued }),
                   ...(entry.retry === undefined ? {} : { retry: entry.retry }),
                 },
+            page.asOfSequence,
+            undefined,
             page.asOfSequence,
           ),
         },
@@ -4781,7 +4799,7 @@ export class HttpHostClient {
               );
         if (!entry) continue;
         cache.byId.set(id, entry);
-        if (isOpenTask(entry)) insert(open, entry);
+        if (isOpenTask(entry.thread)) insert(open, entry);
         if (isActiveTask(entry)) insert(active, entry);
       }
       this.#openCache = { ...cache, tasks: state.tasks, open, active };
@@ -4799,7 +4817,7 @@ export class HttpHostClient {
     ])
       if (!byId.has(entry.thread.id)) byId.set(entry.thread.id, entry);
     const open = [...byId.values()]
-      .filter(isOpenTask)
+      .filter(({ thread }) => isOpenTask(thread))
       .sort((left, right) => compareTaskOrder(left.thread, right.thread));
     const active = open.filter(isActiveTask);
     this.#openCache = {
@@ -4813,8 +4831,19 @@ export class HttpHostClient {
     return { open, active };
   }
 
-  #reconcilePageThread(thread: ThreadSummary, sequence: Sequence, compact?: CompactThreadFields) {
-    const reconciled = this.#threadState.reconcile(thread, sequence, undefined, compact);
+  #reconcilePageThread(
+    thread: ThreadSummary,
+    sequence: Sequence,
+    compact?: CompactThreadFields,
+    workSequence?: Sequence,
+  ) {
+    const reconciled = this.#threadState.reconcile(
+      thread,
+      sequence,
+      undefined,
+      compact,
+      workSequence,
+    );
     return reconciled.pendingRequests === thread.pendingRequests
       ? reconciled
       : { ...reconciled, pendingRequests: thread.pendingRequests };
@@ -5992,6 +6021,7 @@ function compactThread(
     latestRunCompletedAt: row.latestRunCompletedAt,
     lastVisitedAt: null,
     status: row.status,
+    work: row.work ?? idleTaskWork,
     purpose: row.purpose,
     pendingRequests: row.pendingRequestCount,
     listed: true,
@@ -6052,6 +6082,7 @@ function toThreadSummary(
     runnerLabel: environment?.name ?? "Unavailable work location",
     ...(thread.startedByOther ? { startedByOther: true } : {}),
     status: thread.status,
+    work: idleTaskWork,
     title: thread.title,
     icon: thread.icon ?? null,
     color: thread.color ?? null,
@@ -6062,23 +6093,35 @@ function toThreadSummary(
 }
 
 /** Pages in a freshly read prefix share their continuation; newer Thread data wins duplicates. */
-/** Open tasks no Run is working on: the window the shell's 25 and the refill keep full. */
+/** The recent window holds open tasks with no active work. */
 function settledEntries(list: TaskListState | null) {
-  return (list?.entries ?? []).filter(
-    ({ thread }) => thread.status !== "running" && thread.status !== "waiting",
-  );
+  return (list?.entries ?? []).filter(({ thread }) => isOpenTask(thread, "settled"));
 }
 
 /** Rows a task page asks for: the Host's page size, within its response budget. */
 const taskPageSize = 50;
-function isOpenTask({ thread }: TaskEntry) {
-  return thread.doneAt === null && thread.status !== "archived";
+type OpenTaskFacts = Pick<ThreadSummary, "doneAt" | "status"> & {
+  readonly work?: ThreadSummary["work"] | undefined;
+};
+
+function isOpenTask(thread: OpenTaskFacts, window: "all" | "settled" = "all") {
+  return (
+    thread.doneAt === null &&
+    thread.status !== "archived" &&
+    (window === "all" || !hasActiveTaskWork(thread))
+  );
 }
 
-function isActiveTask(entry: TaskEntry) {
+function hasActiveTaskWork(thread: OpenTaskFacts) {
   return (
-    isOpenTask(entry) && (entry.thread.status === "running" || entry.thread.status === "waiting")
+    thread.status === "running" ||
+    thread.status === "waiting" ||
+    taskWorkOutstanding(thread.work ?? idleTaskWork)
   );
+}
+
+function isActiveTask({ thread }: TaskEntry) {
+  return isOpenTask(thread) && hasActiveTaskWork(thread);
 }
 
 /** Where `entry` belongs in a list sorted by task order. */

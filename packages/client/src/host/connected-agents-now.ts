@@ -1,4 +1,5 @@
 import {
+  idleTaskWork,
   agentGrantPluginTargetKey,
   type AgentLiveOperation,
   type AgentLiveWork,
@@ -26,8 +27,12 @@ import type { ThreadSummary, WaitingRequestView } from "./client.js";
 import { joinSentenceParts, named, plainSentence, type SentencePart } from "./sentence-parts.js";
 import { formatRelativeTime } from "./thread-list-model.js";
 import { requestsWaitingOn } from "./waiting-requests.js";
+import { taskWorkView } from "./task-work-view.js";
 
-export type ConnectedAgentNowTask = Pick<ThreadSummary, "id" | "status" | "externalWork">;
+/** A wire task row omits `work` while idle. */
+export type ConnectedAgentNowTask = Pick<ThreadSummary, "id" | "status" | "externalWork"> & {
+  readonly work?: ThreadSummary["work"] | undefined;
+};
 
 /**
  * Where a connected agent's open session stands, as far as the Home can prove it: `working` while
@@ -35,7 +40,7 @@ export type ConnectedAgentNowTask = Pick<ThreadSummary, "id" | "status" | "exter
  * `quiet` when its session is open but nothing of it runs. The agent's own thinking between calls
  * is never seen, so quiet is never called working.
  */
-export type ConnectedAgentNowState = "working" | "needs-you" | "quiet";
+export type ConnectedAgentNowState = "working" | "needs-you" | "active" | "quiet";
 
 export interface ConnectedAgentNow {
   readonly agent: SessionAgent;
@@ -84,7 +89,9 @@ export function connectedAgentsNow(input: {
       requestsWaitingOn(input.waitingRequests, task.id).find(
         ({ request }) => request.originatingAgentSessionId === work.sessionId,
       ) ?? null;
-    if (!waiting && task.status !== "running" && task.status !== "waiting") continue;
+    const taskWork = taskWorkView({ work: task.work ?? idleTaskWork });
+    if (!waiting && !taskWork.outstanding && task.status !== "running" && task.status !== "waiting")
+      continue;
     seen.add(work.sessionId);
     const live = sessionLiveWork(input.liveWork, task.id, work.sessionId);
     const exists = (target: AgentOperationTarget) =>
@@ -94,9 +101,11 @@ export function connectedAgentsNow(input: {
     const state: ConnectedAgentNowState =
       waiting || task.status === "waiting"
         ? "needs-you"
-        : sessionActing(live)
+        : sessionActing(live) || taskWork.tone === "working"
           ? "working"
-          : "quiet";
+          : taskWork.outstanding
+            ? "active"
+            : "quiet";
     // Running work includes each raw browser connection held open, by the target it controls.
     const newest = live?.operations?.at(-1);
     const asked = waiting?.request.agentOperation?.target;
@@ -110,9 +119,11 @@ export function connectedAgentsNow(input: {
       : null;
     const actionParts: readonly SentencePart[] = question
       ? [question]
-      : state === "working" && !watchUnavailable
-        ? liveActionParts(newest && exists(newest.target) ? newest : undefined)
-        : [];
+      : taskWork.line !== null
+        ? [taskWork.line]
+        : state === "working" && !watchUnavailable
+          ? liveActionParts(newest && exists(newest.target) ? newest : undefined)
+          : [];
     const entry: ConnectedAgentNow = {
       agent: sessionAgent(work.connection),
       connectionId: work.connection.id,
@@ -126,7 +137,7 @@ export function connectedAgentsNow(input: {
       lastActivityAt: live?.lastActivityAt ?? null,
       ...(watchUnavailable ? { watchUnavailable } : {}),
     };
-    (state === "needs-you" ? needsYou : state === "working" ? working : quiet).push(entry);
+    (state === "needs-you" ? needsYou : state === "quiet" ? quiet : working).push(entry);
   }
 
   const waitingConnections = new Map(needsYou.map((entry) => [entry.connectionId, entry]));
@@ -249,10 +260,17 @@ function headlineFor(
       : parts;
   }
 
-  if (working.length > 1) return [workWords("now.workingCount", { count: working.length })];
+  const hasNeutralWork = working.some((sessions) =>
+    sessions.every((entry) => entry.state === "active"),
+  );
+  if (working.length > 1)
+    return hasNeutralWork
+      ? [`${working.length} agents active`]
+      : [workWords("now.workingCount", { count: working.length })];
   const sessions = working[0];
   const only = sessions?.[0];
   if (!only) return [];
+  if (hasNeutralWork) return [connectedAgentNamePart(only.agent), " · Active"];
   const places = distinctAgentPlaces(sessions.flatMap((entry) => entry.places));
   if (places.length > 1)
     return singleAgentHeadline("now.workingInPlaces", only.agent, { count: places.length });
@@ -280,7 +298,9 @@ export function connectedAgentNowRow(
   // Quiet, its line says where it last worked and when, never that it works.
   const status = quiet
     ? plainSentence(connectedAgentQuietParts(entry), { quoteNames: false })
-    : workWords(needsYou ? "now.row.needsYou" : "now.row.working");
+    : entry.state === "active"
+      ? (entry.action ?? "Active")
+      : workWords(needsYou ? "now.row.needsYou" : "now.row.working");
   const placeLines = quiet
     ? []
     : entry.places.map((place) => agentPlaceParts(place, sharedDeviceName));
@@ -298,7 +318,7 @@ export function connectedAgentNowRow(
     detailParts: joinSentenceParts([
       [status],
       ...placeLines,
-      entry.actionParts,
+      entry.state === "active" ? [] : entry.actionParts,
       distinction ? [distinction] : [],
     ]),
     request: entry.waiting?.request ?? null,

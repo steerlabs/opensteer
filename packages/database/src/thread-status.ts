@@ -8,13 +8,18 @@ import {
   nonTerminalRunStatuses,
   type RunId,
   type ThreadId,
+  type TaskWork,
   type ExecutionNodeId,
 } from "@opensteer/core";
 import { plainTextExcerpt } from "@opensteer/shared/plainTextExcerpt";
 import { taskLineMaxLength } from "@opensteer/protocol";
 import { sql, type Kysely, type Transaction, type UpdateObject } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
-import { activePersonalMutation, commitPersonalMutation } from "./personal-mutation.js";
+import {
+  activePersonalMutation,
+  commitPersonalMutation,
+  type PersonalMutation,
+} from "./personal-mutation.js";
 import { isOfflineSettlement } from "./personal-transaction.js";
 import { refreshLatestRunCompletion, unreadTaskSql } from "./personal-attention-store.js";
 import { refreshAssignmentWorkerSummaries } from "./assignment-store.js";
@@ -28,6 +33,7 @@ import {
 import { detailThreadValue, endedOriginForThread, taskView } from "./personal-snapshot-store.js";
 import { publishThreadQueues } from "./personal-queue-view.js";
 import { isSidebarTask } from "./sidebar-task.js";
+import { readTaskWork } from "./task-work.js";
 
 type Tx = Transaction<DatabaseSchema>;
 
@@ -37,7 +43,7 @@ export async function publishThreadSummary(tx: Tx, threadId: ThreadId): Promise<
   await commitPersonalMutation(tx, async (_tx, mutation) => mutation.deferSummary(threadId));
 }
 
-/** Publishes the task now, folding the caller's own task update into the publishing one. */
+/** Stamps the summary revision, folding in any task update the caller needs immediately. */
 export async function writeThreadSummary(
   tx: Tx,
   threadId: ThreadId,
@@ -52,42 +58,69 @@ export async function writeThreadSummary(
       .executeTakeFirstOrThrow();
   return commitPersonalMutation(tx, async (tx, mutation) => {
     mutation.summaryWritten(threadId);
-    const row = await tx
+    return tx
       .updateTable("threads")
       .set({ ...changes, revision: mutation.sequence })
       .where("id", "=", threadId)
-      // The task row and the derived columns its `thread` value needs, in the one update.
-      .returningAll()
-      .returning(taskPageThreadSelections())
-      .returning(threadRunQueued.as("runQueued"))
-      .returning(taskExternalWorkSelection)
-      .returning(threadProviderRetry.as("retry"))
+      .returning("nextTranscriptPosition")
       .executeTakeFirstOrThrow();
+  });
+}
+
+/** Publishes final summaries, including derived work on ancestors whose rows did not change. */
+export async function publishThreadSummaryValues(
+  tx: Tx,
+  mutation: PersonalMutation,
+  summaries: ReadonlySet<ThreadId>,
+  work: ReadonlyMap<ThreadId, TaskWork>,
+) {
+  if (!work.size || isOfflineSettlement(tx)) return;
+  const rows = await tx
+    .selectFrom("threads")
+    .selectAll("threads")
+    .select(taskPageThreadSelections())
+    .select(threadRunQueued.as("runQueued"))
+    .select(taskExternalWorkSelection)
+    .select(threadProviderRetry.as("retry"))
+    .where("threads.id", "in", [...work.keys()])
+    .orderBy("threads.id")
+    .execute();
+  const threads = await taskPageThreadsFromRows(
+    tx,
+    rows.filter((row) => !row.removedAt),
+  );
+  const origins = new Map<string, Awaited<ReturnType<typeof endedOriginForThread>>>();
+  for (const row of rows) {
+    const threadId = row.id;
     const threadScope = `thread:${threadId}` as const;
-    const view = taskView(row);
-    const thread = row.removedAt
-      ? undefined
-      : (await taskPageThreadsFromRows(tx, [row])).get(threadId);
-    if (!thread) {
+    const view = taskView(row, work.get(threadId));
+    const thread = threads.get(threadId);
+    if (thread) {
+      const origin = row.originConnectionId;
+      if (origin !== null && !origins.has(origin))
+        origins.set(origin, await endedOriginForThread(tx, row.createdBy, origin));
+      mutation.change(
+        { scopeKey: threadScope, entityKind: "thread", entityId: threadId, operation: "upsert" },
+        () => ({
+          ...view,
+          thread,
+          endedOrigin: origin === null ? null : (origins.get(origin) ?? null),
+        }),
+      );
+    } else if (summaries.has(threadId)) {
       mutation.change({
         scopeKey: threadScope,
         entityKind: "thread",
         entityId: threadId,
         operation: "remove",
       });
-    } else {
-      const endedOrigin = await endedOriginForThread(tx, row.createdBy, row.originConnectionId);
-      mutation.change(
-        { scopeKey: threadScope, entityKind: "thread", entityId: threadId, operation: "upsert" },
-        () => ({ ...view, thread, endedOrigin }),
-      );
     }
     if (isSidebarTask(row) && row.status !== "archived" && !row.removedAt) {
       mutation.change(
         { scopeKey: "shell", entityKind: "task", entityId: threadId, operation: "upsert" },
         () => view,
       );
-    } else if (isSidebarTask(row)) {
+    } else if (isSidebarTask(row) && summaries.has(threadId)) {
       mutation.change({
         scopeKey: "shell",
         entityKind: "task",
@@ -95,8 +128,7 @@ export async function writeThreadSummary(
         operation: "remove",
       });
     }
-    return row;
-  });
+  }
 }
 
 export function replyPreview(content: readonly ContentPart[]) {
@@ -126,12 +158,18 @@ export function republishThreads(
       .where("removedAt", "is", null)
       .orderBy("id")
       .execute();
+    const work = await readTaskWork(
+      tx,
+      scopes.flatMap((scope) => (scope.kind === "node" ? [scope.threadId] : [])),
+    );
     for (const { id, createdBy } of live) {
       await publishThreadSummary(tx, id);
       const nodes = scopes.flatMap((scope) =>
         scope.kind === "node" && scope.threadId === id ? [scope.nodeId] : [],
       );
-      const value = nodes.length ? await detailThreadValue(tx, createdBy, id) : undefined;
+      const value = nodes.length
+        ? await detailThreadValue(tx, createdBy, id, work.get(id))
+        : undefined;
       for (const nodeId of value ? nodes : [])
         mutation.change(
           { scopeKey: `node:${nodeId}`, entityKind: "thread", entityId: id, operation: "upsert" },
@@ -298,7 +336,10 @@ export async function projectThreadState(
       current.latestRunCompletedAt?.getTime() !== thread.latestRunCompletedAt?.getTime()
     )
       await publishThreadSummary(tx, threadId);
-    if (status !== thread.status) await refreshAssignmentWorkerSummaries(tx, threadId);
+    if (status !== thread.status) {
+      mutation.taskWorkChanged(threadId);
+      await refreshAssignmentWorkerSummaries(tx, threadId);
+    }
   });
 }
 
