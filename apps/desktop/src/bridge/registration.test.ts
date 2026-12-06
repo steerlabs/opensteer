@@ -1321,11 +1321,28 @@ describe("a Home's own UI", () => {
     });
     const home = ipcEvent(`${homeOrigin}/`);
     try {
-      // A bridge call other than getDeploymentAccessSnapshot still counts as booted.
+      // A bridge call other than getDeploymentAccessSnapshot still counts as booted, and forwards documentToken.
       expect(await handlers.invoke(desktopBridgeChannels.getLocalVisibility, home, envelope)).toBe(
         true,
       );
       expect(homeUi.booted).toHaveBeenCalledExactlyOnceWith(homeOrigin);
+      homeUi.booted.mockClear();
+      expect(
+        await handlers.invoke(desktopBridgeChannels.getLocalVisibility, home, {
+          ...envelope,
+          documentToken: "doc-token-1",
+        }),
+      ).toBe(true);
+      expect(homeUi.booted).toHaveBeenCalledExactlyOnceWith(homeOrigin, "doc-token-1");
+
+      // A detached main frame is refused even if it still matches sender.mainFrame.
+      const detached = ipcEvent(`${homeOrigin}/`);
+      (detached.senderFrame as { detached?: boolean }).detached = true;
+      expect(
+        await settle(() =>
+          handlers.invoke(desktopBridgeChannels.getLocalVisibility, detached, envelope),
+        ),
+      ).toBeInstanceOf(Error);
 
       await handlers.invoke(desktopBridgeChannels.openHostWebSocket, home, {
         ...envelope,

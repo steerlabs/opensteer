@@ -205,7 +205,8 @@ export function createDesktopAppProtocolHandler(
       if (!allowed) return response(403, "Forbidden");
       if (url.pathname === "/media" || url.pathname.startsWith("/media/"))
         return routes.media ? routes.media(request) : response(404, "Not Found");
-      if (caller?.kind === "home") routes.onHomeUiBooted?.(caller.origin);
+      if (caller?.kind === "home" && !request.signal.aborted && !request.keepalive)
+        routes.onHomeUiBooted?.(caller.origin);
       return routes.host ? routes.host(request) : response(404, "Not Found");
     }
     if (request.method !== "GET" && request.method !== "HEAD")

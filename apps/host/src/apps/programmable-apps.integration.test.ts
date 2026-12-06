@@ -308,6 +308,7 @@ describeStore("programmable apps end-to-end", (it) => {
         identity: { isSessionCurrent: async () => true },
         signingKey,
         canonicalOrigin: "https://e2e.home.example.net",
+        deploymentId: createId("deployment"),
         realOrigins: true,
         appHostSuffix: suffix,
       });

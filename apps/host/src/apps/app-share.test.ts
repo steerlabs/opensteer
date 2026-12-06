@@ -131,6 +131,7 @@ async function fixture() {
     identity: { isSessionCurrent: async () => true },
     signingKey,
     canonicalOrigin: cloud.canonical,
+    deploymentId: createId("deployment"),
     realOrigins: true,
     appHostSuffix: cloud.suffix,
   });

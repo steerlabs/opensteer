@@ -658,6 +658,7 @@ export async function createHostServer(
     identity: dependencies.authenticator.identity,
     signingKey: dependencies.appOriginSigningKey,
     canonicalOrigin: dependencies.discovery.document.canonicalOrigin,
+    deploymentId: dependencies.discovery.document.deploymentId,
     realOrigins: dependencies.appRealOrigins,
     ...(dependencies.appHostSuffix ? { appHostSuffix: dependencies.appHostSuffix } : {}),
   });

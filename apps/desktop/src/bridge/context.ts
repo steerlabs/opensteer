@@ -34,6 +34,8 @@ import { DesktopSystemUiRequiredError } from "./desktop-bridge-tiers.js";
 
 export interface BridgeEnvelope {
   readonly bridgeToken: string;
+  /** Per-document token created once when the preload loads for a main-frame document. */
+  readonly documentToken?: string;
   readonly input?: unknown;
 }
 
@@ -86,7 +88,7 @@ export interface DesktopBridgeOptions {
     /** Whether the Home's own UI at `origin` is the one the window may show now. */
     readonly admits: (origin: string) => boolean;
     /** A document of the Home's own UI at `origin` started, as the stock app's boot does. */
-    readonly booted: (origin: string) => void;
+    readonly booted: (origin: string, documentToken?: string) => void;
   };
   readonly log?: (
     event: string,
@@ -295,7 +297,7 @@ export function assertAuthorizedRenderer(
     throw new Error("Desktop bridge capability is invalid.");
   }
   const frame = event.senderFrame;
-  if (!frame || frame !== event.sender.mainFrame) {
+  if (!frame || frame !== event.sender.mainFrame || frame.detached) {
     throw new Error("Desktop bridge calls are allowed only from the main application frame.");
   }
   const caller = admittedDesktopUi(frame.url, context.options.homeUi?.admits);
@@ -305,7 +307,11 @@ export function assertAuthorizedRenderer(
   if (caller.kind === "home") {
     if (!context.homeTierCalls.has(event)) throw new DesktopSystemUiRequiredError();
     // Any admitted bridge call shows the Home's own UI started running.
-    context.options.homeUi?.booted(caller.origin);
+    if (typeof envelope.documentToken === "string" && envelope.documentToken.length > 0) {
+      context.options.homeUi?.booted(caller.origin, envelope.documentToken);
+    } else {
+      context.options.homeUi?.booted(caller.origin);
+    }
   }
   return caller;
 }

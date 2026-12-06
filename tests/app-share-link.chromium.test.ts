@@ -99,6 +99,7 @@ describe("a share link opens a page app to a browser with no Opensteer session",
       identity: { isSessionCurrent: async () => false },
       signingKey,
       canonicalOrigin: "https://home.test",
+      deploymentId: createId("deployment"),
       realOrigins: true,
       appHostSuffix: suffix,
     }).installHttp(server);

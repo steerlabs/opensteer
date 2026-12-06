@@ -116,6 +116,7 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
     identity: { isSessionCurrent: vi.fn(async () => true) },
     signingKey,
     canonicalOrigin,
+    deploymentId: createId("deployment"),
     realOrigins: true,
     ...(suffix ? { appHostSuffix: suffix } : {}),
   });

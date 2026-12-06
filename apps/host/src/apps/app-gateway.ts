@@ -13,8 +13,10 @@ import {
   OpensteerError,
   UserIdSchema,
   type AuthenticatedSession,
+  type DeploymentId,
   type UserId,
 } from "@opensteer/core";
+import { desktopHomeUiOrigin, desktopHostRouteOrigin } from "@opensteer/protocol/desktop";
 import type { AppVisitorAdmission } from "@opensteer/database";
 import type { IdentityService } from "@opensteer/identity";
 import {
@@ -259,6 +261,8 @@ interface AppGatewayOptions {
   plugins?: Pick<import("../plugins/plugin-pages.js").PluginPages, "authorize" | "response">;
   signingKey: Uint8Array;
   canonicalOrigin: string;
+  /** This Home's own Deployment id, used to admit its custom desktop UI origin as a frame ancestor. */
+  deploymentId: DeploymentId;
   /** A real origin holds one person's logins and storage, so shared Deployments have none. */
   realOrigins: boolean;
   /**
@@ -276,10 +280,13 @@ export class AppGateway {
     Set<{ controller: AbortController; socket: Duplex; accessId: string | null }>
   >();
   readonly #options: AppGatewayOptions;
+  /** Desktop UI origins permitted to frame this Home's apps: stock desktop plus this Home's own UI. */
+  readonly #desktopParents: readonly string[];
   /** Share links exist only where other people can reach the apps: under an app host suffix. */
   readonly #shares: AppShareLinks | undefined;
   constructor(options: AppGatewayOptions) {
     this.#options = options;
+    this.#desktopParents = [desktopHostRouteOrigin, desktopHomeUiOrigin(options.deploymentId)];
     this.#shares =
       options.appHostSuffix === undefined
         ? undefined
@@ -591,7 +598,7 @@ export class AppGateway {
       return {
         appId,
         origin: `https://${appOriginKey(appId)}.${suffix}`,
-        parents: [new URL(this.#options.canonicalOrigin).origin, "app://opensteer"],
+        parents: [new URL(this.#options.canonicalOrigin).origin, ...this.#desktopParents],
       };
     }
     const forwarded = headers[appOriginHeader];
@@ -605,7 +612,7 @@ export class AppGateway {
       throw new Error("Invalid app authority");
     const url = new URL(origin);
     const appId = appIdFromHostname(url.hostname)!;
-    const parents = ["app://opensteer"];
+    const parents = [...this.#desktopParents];
     const connect = /^[a-z2-7]{26}-([0-9a-f]{32})\.(.+)$/u.exec(url.hostname);
     if (url.protocol === "https:" && connect) {
       const hex = connect[1]!;
@@ -622,7 +629,7 @@ export class AppGateway {
     try {
       return this.#authority(headers);
     } catch {
-      return { origin: "", parents: ["app://opensteer"] };
+      return { origin: "", parents: this.#desktopParents };
     }
   }
   #isolated(request: IncomingMessage, origin: string, upgrade: boolean): boolean {

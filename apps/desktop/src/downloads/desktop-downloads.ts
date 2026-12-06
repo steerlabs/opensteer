@@ -1,5 +1,6 @@
 import { app, shell, type DownloadItem, type Session, type WebContents } from "electron";
 import type { DeploymentId } from "@opensteer/core";
+import { admittedDesktopUi } from "../app/app-protocol.js";
 import { randomUUID } from "node:crypto";
 import { constants, existsSync, mkdirSync, rmSync } from "node:fs";
 import { copyFile, link, mkdir, rm } from "node:fs/promises";
@@ -41,6 +42,21 @@ export interface DesktopDownloadsOptions {
   readonly staging: string;
 }
 
+/**
+ * The Home a main-window download belongs to: tagged only when the initiating document
+ * (`item.getInitiatorOrigin()`) is that Home's currently admitted UI origin. Stock-window
+ * downloads and downloads with unknown provenance return null and remain visible only to
+ * Opensteer's own UI.
+ */
+export function desktopWindowDownloadOwner(
+  item: Pick<DownloadItem, "getInitiatorOrigin">,
+  admitsHomeUi: (origin: string) => boolean,
+): DeploymentId | null {
+  const initiator = typeof item.getInitiatorOrigin === "function" ? item.getInitiatorOrigin() : "";
+  const caller = admittedDesktopUi(initiator, admitsHomeUi);
+  return caller?.kind === "home" ? caller.deploymentId : null;
+}
+
 /** Owns downloads across page, tab and runtime lifetimes; paths never cross IPC. */
 export class DesktopDownloads {
   readonly #directory: () => string;
@@ -66,7 +82,9 @@ export class DesktopDownloads {
 
   accept(
     session: Session,
-    owner?: DeploymentId | ((contents: WebContents | undefined) => DeploymentId | null),
+    owner?:
+      | DeploymentId
+      | ((item: DownloadItem, contents: WebContents | undefined) => DeploymentId | null),
   ): void {
     if (this.#sessions.has(session)) return;
     this.#sessions.add(session);
@@ -92,7 +110,7 @@ export class DesktopDownloads {
       });
       const entry: Entry = {
         source: contents?.id,
-        deploymentId: resolveOwner(contents),
+        deploymentId: resolveOwner(item, contents),
         view,
         item,
         staged: null,

@@ -226,12 +226,27 @@ describe("a Home's own UI origin", () => {
       "host",
     );
     expect(onHomeUiBooted).toHaveBeenCalledExactlyOnceWith(home);
+    // Aborted or keepalive (unload beacon) /host/ requests do not count as a freshly booted document.
+    onHomeUiBooted.mockClear();
+    const aborted = new AbortController();
+    aborted.abort();
+    await handle(
+      Object.assign(new Request(`${home}/host/${homeId}/v1/rpc/x`, { signal: aborted.signal }), {
+        initiatorOrigin: home,
+      }),
+    );
+    await handle(
+      Object.assign(new Request(`${home}/host/${homeId}/v1/rpc/x`, { keepalive: true }), {
+        initiatorOrigin: home,
+      }),
+    );
+    expect(onHomeUiBooted).not.toHaveBeenCalled();
     expect(
       await (
         await handle(initiated(`${home}/host/error/00000000-0000-4000-8000-000000000001`, home))
       ).text(),
     ).toBe("host");
-    expect(host).toHaveBeenCalledTimes(2);
+    expect(host).toHaveBeenCalledTimes(4);
     expect(media).toHaveBeenCalledOnce();
   });
 
