@@ -1,3 +1,7 @@
+import { noDrafts, sameDraftSummary } from "../client/thread-drafts.js";
+import { useListScrolling } from "../lib/use-list-scrolling.js";
+import { useShowsLive } from "../ui/connection-live.js";
+import type { MobileClientState } from "../client/mobile-client.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import Animated from "react-native-reanimated";
 import { move } from "../ui/motion.js";
@@ -21,7 +25,7 @@ import {
   type TaskList,
   type TaskRow,
 } from "@opensteer/client/host";
-import { useTabStrip, useTabsSyncing } from "@opensteer/client/react";
+import { useSnapshotSelector, useTabStrip, useTabsSyncing } from "@opensteer/client/react";
 import type { TabId } from "@opensteer/core";
 import {
   memo,
@@ -41,6 +45,8 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   type TextInstance,
   View,
 } from "react-native";
@@ -57,16 +63,12 @@ import {
   type,
 } from "../theme.js";
 import { DeploymentMarkView } from "../threads/deployment-mark.js";
-import {
-  deploymentIdentity,
-  sameDeploymentIdentity,
-  type DeploymentIdentity,
-} from "../threads/deployment-identity.js";
+import { deploymentIdentity, sameDeploymentIdentity } from "../threads/deployment-identity.js";
 import { setTaskDone, taskTextInset, TaskRowView } from "../threads/task-row.js";
 import {
   useHostUserId,
   useMobileClient,
-  useMobileState,
+  useMobileSelector,
   useSavedSurface,
 } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
@@ -107,11 +109,12 @@ interface SidebarModel {
   /** The Host has sent its first page of tasks. */
   readonly loaded: boolean;
   readonly quietScope: string | null;
+  readonly selectedRowId: string | null;
 }
 
 /**
  * The shelves the drawer last drew, kept by the shell: the drawer and the
- * docked column are separate panels, and a closed one reads nothing, yet a task
+ * docked column are separate panels, and a task
  * opened from one must keep its place in whichever shows next.
  */
 export interface ShelfMemory {
@@ -152,9 +155,10 @@ function useSidebarModel(
     ) {
       return current.model;
     }
+    const selectedRowId = openThreadId === null ? null : listedRowThreadId(snapshot, openThreadId);
     const list = taskList(snapshot, {
       personTasksOnly: true,
-      openThreadId: openThreadId === null ? null : listedRowThreadId(snapshot, openThreadId),
+      openThreadId: selectedRowId,
       previous: shelves.list,
     });
     const model = {
@@ -162,6 +166,7 @@ function useSidebarModel(
       list,
       loaded: snapshot.tasks !== null,
       quietScope: quietSeenScope(snapshot),
+      selectedRowId,
     };
     cached.current = { model, snapshot, openThreadId };
     shelves.list = model.list;
@@ -190,41 +195,49 @@ function useDoneList(hostClient: HostClient | null): void {
   }, [hostClient]);
 }
 
-const noReplies: ReadonlySet<string> = new Set();
-
-/**
- * The tasks with an unsent reply, held until that set changes: the store
- * publishes every write, and a keystroke leaves it as it was.
- */
+/** The set of tasks with unsent replies changes only when a reply appears or clears. */
 function useUnsentReplies(deploymentId: string | null, userId: string | null): ReadonlySet<string> {
   const { drafts } = useMobileClient();
-  const cached = useRef(noReplies);
-  const read = useCallback((): ReadonlySet<string> => {
-    const next =
+  const source = useMemo(
+    () => ({
+      subscribe: (listener: () => void) => drafts.subscribeSummary(listener),
+      getSnapshot: () => drafts.getSummaryVersion(),
+    }),
+    [drafts],
+  );
+  const read = useCallback(
+    () =>
       deploymentId === null || userId === null
-        ? noReplies
-        : drafts.readDraftSummary(deploymentId, userId).threadIds;
-    const current = cached.current;
-    if (next.size !== current.size || [...next].some((id) => !current.has(id)))
-      cached.current = next;
-    return cached.current;
-  }, [deploymentId, drafts, userId]);
-  return useSyncExternalStore(drafts.subscribe, read, read);
+        ? noDrafts
+        : drafts.readDraftSummary(deploymentId, userId),
+    [deploymentId, drafts, userId],
+  );
+  return useSnapshotSelector(source, read, sameDraftSummary).threadIds;
 }
 
 /** The open Deployment's identity, held across unrelated client updates. */
-function useDeploymentIdentity(deploymentId: string | null): DeploymentIdentity | null {
-  const client = useMobileClient();
-  const cached = useRef<DeploymentIdentity | null>(null);
-  const read = useCallback((): DeploymentIdentity | null => {
-    if (deploymentId === null) return null;
-    const next = deploymentIdentity(client.getSnapshot().rows, deploymentId);
-    const current = cached.current;
-    if (current !== null && sameDeploymentIdentity(current, next)) return current;
-    cached.current = next;
-    return next;
-  }, [client, deploymentId]);
-  return useSyncExternalStore(client.subscribe, read, read);
+function useDeploymentIdentity(deploymentId: string | null) {
+  const select = useCallback(
+    ({ rows }: MobileClientState) => {
+      const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
+      return row === undefined
+        ? null
+        : {
+            identity: deploymentIdentity(rows, row.deploymentId),
+            status: row.status,
+          };
+    },
+    [deploymentId],
+  );
+  return useMobileSelector(
+    select,
+    (left, right) =>
+      left === right ||
+      (left !== null &&
+        right !== null &&
+        left.status === right.status &&
+        sameDeploymentIdentity(left.identity, right.identity)),
+  );
 }
 
 /**
@@ -259,27 +272,43 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   /** The conversation the reader is looking at, which may be drilled in under the selected task. */
   readonly viewedThreadId: string | null;
   readonly visible: boolean;
+  readonly width: number;
 }): ReactNode {
   const insets = useContentInsets();
-  const { rows, selection } = useMobileState();
   const { actions, deploymentId, destination, docked, selectedThreadId, visible } = props;
-  const tasksShown = visible;
-  const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
-  const hostClient =
-    deploymentId !== null && selection.deploymentId === deploymentId && row?.signIn === null
-      ? selection.hostClient
-      : null;
-  // Read only while the drawer is on screen: closed, it would otherwise
-  // rebuild every row on every streamed update for a list nobody can see.
-  const savedTasks = useSavedSurface(tasksShown ? deploymentId : null, "tasks");
+  const selectHost = useCallback(
+    ({ rows, selection }: MobileClientState) =>
+      deploymentId !== null &&
+      selection.deploymentId === deploymentId &&
+      rows.find((row) => row.deploymentId === deploymentId)?.signIn === null
+        ? selection.hostClient
+        : null,
+    [deploymentId],
+  );
+  const hostClient = useMobileSelector(selectHost);
+  const live = useShowsLive(hostClient?.connection ?? null);
+  const savedTasks = useSavedSurface(deploymentId, "tasks");
   const model = useSidebarModel(
-    tasksShown && savedTasks.source !== "saved" ? hostClient : null,
+    savedTasks.source !== "saved" ? hostClient : null,
     selectedThreadId,
     props.shelves,
   );
-  const identity = useDeploymentIdentity(deploymentId);
+  const rowWidth = Math.max(
+    0,
+    props.width -
+      insets.left -
+      (docked ? insets.right : 0) -
+      (Platform.OS === "android" && !docked ? StyleSheet.hairlineWidth : 0) -
+      2 * space[8],
+  );
+  const warmTask = useCallback(
+    (threadId: string) => hostClient?.warmThreadCheckpoint?.(threadId),
+    [hostClient],
+  );
+  const deployment = useDeploymentIdentity(deploymentId);
+  const identity = deployment?.identity ?? null;
   const userId = useHostUserId(hostClient);
-  const replies = useUnsentReplies(tasksShown ? deploymentId : null, userId);
+  const replies = useUnsentReplies(deploymentId, userId);
   const client = useMobileClient();
   const seen = useSyncExternalStore(
     client.quietSeen.subscribe,
@@ -291,6 +320,22 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   const [earlierFailed, setEarlierFailed] = useState(false);
   const heading = useRef<TextInstance>(null);
   const retained = useRetainedScroll(props.scroll);
+  const scrolling = useListScrolling();
+  const { onScrollEndDrag: rememberDrag, onMomentumScrollEnd: rememberFling } = retained;
+  const onScrollEndDrag = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      scrolling.onScrollEndDrag();
+      rememberDrag(event);
+    },
+    [rememberDrag, scrolling],
+  );
+  const onMomentumScrollEnd = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      scrolling.onScroll();
+      rememberFling(event);
+    },
+    [rememberFling, scrolling],
+  );
   // A screen reader lands on the drawer's own heading as it opens; the drawer
   // isolates it from what it covers while it is there. Docked, it appears with
   // the window and takes nobody's focus.
@@ -306,10 +351,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     },
     [actions, deploymentId],
   );
-  const selectedRowId = useMemo(() => {
-    if (hostClient === null || selectedThreadId === null) return selectedThreadId;
-    return listedRowThreadId(hostClient.getSnapshot(), selectedThreadId);
-  }, [hostClient, selectedThreadId]);
+  const selectedRowId = model?.selectedRowId ?? selectedThreadId;
   const viewed = useRef(props.viewedThreadId);
   viewed.current = props.viewedThreadId;
   // Done on the task in view moves on to the next one, if it is still in view.
@@ -352,9 +394,9 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   // Times are read as the list draws, so a row that has not changed still ages.
   const now = Date.now();
   const list = model?.list ?? null;
-  const shown = list === null ? [] : [...list.working, ...list.ready];
+  const shown = useMemo(() => (list === null ? [] : [...list.working, ...list.ready]), [list]);
   const origins = useTaskOrigins(
-    tasksShown ? hostClient : null,
+    hostClient,
     shown.some((row) => row.originConnectionId !== undefined),
   );
   const needsYou = needsPage?.count ?? 0;
@@ -399,8 +441,12 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         contentContainerStyle={styles.content}
         onContentSizeChange={retained.onContentSizeChange}
         onLayout={retained.onLayout}
-        onMomentumScrollEnd={retained.onMomentumScrollEnd}
-        onScrollEndDrag={retained.onScrollEndDrag}
+        onMomentumScrollEnd={onMomentumScrollEnd}
+        onScroll={scrolling.onScroll}
+        onScrollBeginDrag={scrolling.onScrollBeginDrag}
+        onScrollEndDrag={onScrollEndDrag}
+        onTouchCancel={scrolling.onTouchCancel}
+        scrollEventThrottle={16}
         ref={retained.ref}
         showsVerticalScrollIndicator={false}
         style={styles.scroll}
@@ -413,7 +459,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             <PlaceholderRows />
           </View>
         ) : null}
-        {deploymentId === null ? null : hostClient === null || !tasksShown ? (
+        {deploymentId === null ? null : hostClient === null ? (
           <DestinationRow
             accessibilityHint="Opens Tabs"
             current={destination === "Tabs"}
@@ -444,10 +490,14 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                   <TaskRowView
                     ask={task.tone === "needs-you" ? task.line : null}
                     drafted={unsentReply(task.threadId)}
+                    hostClient={hostClient}
+                    live={live}
                     onOpen={openTask}
+                    onPressIn={warmTask}
                     origin={origins.get(task.originConnectionId ?? "")}
                     onSetDone={moveTask}
                     row={task}
+                    rowWidth={rowWidth}
                     selected={task.threadId === selectedRowId}
                     shelf="open"
                     time={taskTime(task, now)}
@@ -505,7 +555,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           },
         ]}
       >
-        {identity === null || row === undefined ? (
+        {identity === null || deployment === null ? (
           <DestinationRow
             accessibilityHint="Opens Settings"
             current={false}
@@ -538,11 +588,11 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                 {identity.name}
               </AppText>
               <StatusDot
-                live={row.status === "connecting" || row.status === "reconnecting"}
-                tone={statusTone(row.status)}
+                live={deployment.status === "connecting" || deployment.status === "reconnecting"}
+                tone={statusTone(deployment.status)}
               />
               {/* Colour alone never carries a problem, so only being connected goes unsaid. */}
-              {row.status === "connected" ? null : (
+              {deployment.status === "connected" ? null : (
                 <AppText
                   maxFontSizeMultiplier={controlFontScaleLimit}
                   numberOfLines={1}

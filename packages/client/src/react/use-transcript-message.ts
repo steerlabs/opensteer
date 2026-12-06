@@ -2,7 +2,20 @@ import { useEffect, useState } from "react";
 import type { HostClient, MessageEntry } from "../host/client.js";
 import { hydrateTranscriptMessage } from "../host/transcript.js";
 import { useTranscriptBody } from "./use-transcript-body.js";
-import { useItemText, useThreadTranscript } from "./use-thread-transcript.js";
+import {
+  useItemText,
+  useThreadTranscriptSelector,
+  type ThreadTranscriptSnapshot,
+} from "./use-thread-transcript.js";
+
+const selectBodyScope = ({ generation, synchronized }: ThreadTranscriptSnapshot) => ({
+  generation,
+  synchronized,
+});
+const sameBodyScope = (
+  left: ReturnType<typeof selectBodyScope>,
+  right: ReturnType<typeof selectBodyScope>,
+) => left.generation === right.generation && left.synchronized === right.synchronized;
 
 export function useTranscriptMessage(
   client: HostClient | null,
@@ -16,7 +29,13 @@ export function useTranscriptMessage(
     itemId,
   );
   const needsBody = expanded && message.previewTruncated === true;
-  const transcript = useThreadTranscript(client, needsBody && itemId ? threadId : null, false);
+  const transcript = useThreadTranscriptSelector(
+    client,
+    needsBody && itemId ? threadId : null,
+    selectBodyScope,
+    sameBodyScope,
+    false,
+  );
   const body = useTranscriptBody({
     client,
     threadId,
@@ -66,9 +85,11 @@ export function useTranscriptText(input: {
     threadId && itemId ? client?.getThreadItemText(threadId, nodeId) : undefined,
     itemId,
   );
-  const transcript = useThreadTranscript(
+  const transcript = useThreadTranscriptSelector(
     client ?? null,
     input.expanded && !nodeId && itemId ? threadId : null,
+    selectBodyScope,
+    sameBodyScope,
     false,
   );
   const ready = nodeId !== undefined ? true : transcript.synchronized;

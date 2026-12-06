@@ -1,3 +1,4 @@
+import { useDraftVersion } from "../use-draft-version.js";
 import {
   attachablePlaces,
   composerShelf,
@@ -19,7 +20,7 @@ import {
 import type { HostClient, HostSnapshot, PlaceIcon, PlaceItem } from "@opensteer/client/host";
 import { useHostSelector, usePlaceList } from "@opensteer/client/react";
 import type { BrowserPageContentPart, PlaceContentPart } from "@opensteer/core";
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { pageIdentity } from "../../browser/surface-route.js";
 import type { ThreadDraftQuote, ThreadDraftStore } from "../../client/thread-drafts.js";
 import { failureWords } from "../../ui/client-feedback.js";
@@ -105,7 +106,7 @@ export function useDraftPlaces(input: {
   readonly offered?: BrowserPageContentPart | null;
 }): DraftPlaces {
   const { deploymentId, draftKey, drafts, hostClient, userId } = input;
-  useSyncExternalStore(drafts.subscribe, drafts.getVersion);
+  useDraftVersion(drafts, deploymentId, userId, draftKey);
   const chosen = drafts.readDraft(deploymentId, userId, draftKey)?.places ?? noPlaces;
   const all = usePlaceList(hostClient);
   const listed = useMemo(() => pickablePlaces(all, ""), [all]);

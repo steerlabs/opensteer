@@ -25,8 +25,16 @@ export function readTail(
   max: number,
   own: boolean,
 ): TailReading {
+  return { follows: followsTail(previous, offset, max, own), offset };
+}
+
+export function followsTail(
+  previous: TailReading,
+  offset: number,
+  max: number,
+  own: boolean,
+): boolean {
   const atFoot = offset >= max - foot;
   const up = offset < previous.offset;
-  const follows = previous.follows ? atFoot || !up : own && atFoot && !up;
-  return { follows, offset };
+  return previous.follows ? atFoot || !up : own && atFoot && !up;
 }

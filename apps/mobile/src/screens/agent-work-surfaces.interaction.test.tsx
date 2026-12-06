@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { sessionActingIn } from "@opensteer/client/host";
+import { sessionRowOf } from "../thread/agent-session-model.js";
 import { HostTransportError } from "@opensteer/client/connections";
 import { MockHostClient, mockAgentWorkThreads, mockConnectedAgents } from "@opensteer/client/mock";
 import { taskList, type TaskRow } from "@opensteer/client/host";
@@ -481,6 +483,13 @@ describe("a connected agent's task in Tasks, on the phone", () => {
       ) ?? ({ threadId, title: "Find flights to Lisbon", tone: "working" } as TaskRow);
     const page = await render(
       <TaskRowView
+        hostClient={client}
+        live
+        session={sessionRowOf(
+          client.getSnapshot(),
+          threadId,
+          sessionActingIn(client.getSnapshot(), threadId),
+        )}
         onOpen={() => undefined}
         onSetDone={() => undefined}
         row={row}

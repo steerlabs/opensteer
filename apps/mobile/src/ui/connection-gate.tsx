@@ -25,8 +25,8 @@ export interface ConnectionGateButton {
 /**
  * The one explanation while a screen has nothing usable to show. Connecting is
  * only a muted line; anything else has its symbol, title and a way on. It
- * waits a moment before it is seen, so a quick connect never flashes it, and a
- * change of state cross-fades its words without waiting again.
+ * holds the connecting line briefly so a quick connection never flashes it.
+ * An explicit state fades in immediately.
  */
 export const ConnectionGate = memo(function ConnectionGate(props: {
   /** Changes only when the meaning changes; it keys the cross-fade. */
@@ -41,11 +41,11 @@ export const ConnectionGate = memo(function ConnectionGate(props: {
   readonly below?: ReactNode;
 }): ReactNode {
   return (
-    <Animated.View entering={dim} style={styles.gate}>
+    <View style={styles.gate}>
       <Animated.View
         accessibilityLiveRegion="polite"
-        entering={appear}
-        exiting={exit}
+        entering={props.symbol === null ? dim : appear}
+        {...(props.symbol === null ? {} : { exiting: exit })}
         key={props.stateKey}
         style={styles.state}
       >
@@ -83,7 +83,7 @@ export const ConnectionGate = memo(function ConnectionGate(props: {
         ) : null}
         {props.below ?? null}
       </Animated.View>
-    </Animated.View>
+    </View>
   );
 });
 

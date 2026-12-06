@@ -47,6 +47,38 @@ const accountSource = {
 };
 
 describe("DeploymentCatalogStore", () => {
+  it("isolates cached data from callers and sees writes and file removal", async () => {
+    const files = new MemoryPrivateFilesystem();
+    const store = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles: files });
+    const saved = persistedDeployment({ name: "Saved Mac" });
+    const initial = {
+      ...emptyDeploymentCatalog(),
+      deployments: [saved],
+      revision: 1,
+      selectedDeploymentId: saved.authority.document.deploymentId,
+      updatedAt: saved.updatedAt,
+    };
+    const serialized = JSON.stringify(initial);
+    files.put(catalogPath, serialized);
+    const first = await store.load();
+    first.deployments[0]!.name = "Changed by the first caller";
+    files.put(catalogPath, serialized);
+    const cached = await store.load();
+    expect(cached).toEqual(initial);
+    cached.deployments[0]!.name = "Changed by the second caller";
+    await expect(store.load()).resolves.toEqual(initial);
+
+    const written = await store.remove(saved.authority.document.deploymentId);
+    expect(written.deployments).toEqual([]);
+    written.deployments.push(saved);
+    expect((await store.load()).deployments).toEqual([]);
+
+    files.put(catalogPath, serialized);
+    await expect(store.load()).resolves.toEqual(initial);
+    await files.removeFile(catalogPath);
+    await expect(store.load()).resolves.toEqual(emptyDeploymentCatalog());
+  });
+
   it("migrates a shape-compatible v4 routing cache without dropping its Deployment", async () => {
     const files = new MemoryPrivateFilesystem();
     const store = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles: files });

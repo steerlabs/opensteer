@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { fileCheckpointStorage } from "../client/personal-checkpoint-files.js";
 import {
   createDocumentPrivateFilesystem,
   type DocumentDirectory,
@@ -25,6 +26,7 @@ class MemoryDocumentFilesystem implements DocumentFilesystem {
   readonly files = new Map<string, Uint8Array>();
   readonly directories = new Set<string>([root.slice(0, -1)]);
   interrupt: (step: string) => void = () => undefined;
+  refused: (uri: string) => boolean = () => false;
   delayAsyncWrites = false;
 
   readonly directory = (uri: string): DocumentDirectory => ({
@@ -44,8 +46,9 @@ class MemoryDocumentFilesystem implements DocumentFilesystem {
     uri: string,
   ): DocumentFile & { write(content: string | Uint8Array): void | Promise<void> } => ({
     uri,
-    exists: this.files.has(uri),
+    exists: this.files.has(uri) && !this.refused(uri),
     bytes: async () => {
+      if (this.refused(uri)) throw new Error("You don’t have permission to view this file.");
       const bytes = this.files.get(uri);
       if (bytes === undefined) throw new Error(`${uri} does not exist.`);
       return bytes;
@@ -128,6 +131,51 @@ describe("createDocumentPrivateFilesystem", () => {
     await expect(files.readFile(catalog, 4)).rejects.toThrow(/size limit/u);
   });
 
+  it("distinguishes denied reads from actual absence despite a negative existence check", async () => {
+    const { files, platform } = open();
+    await expect(files.readFile(catalog, 1_024)).resolves.toBeNull();
+    await files.writeFileAtomic(catalog, "saved");
+    platform.refused = (uri) => uri === catalog;
+    await expect(files.readFile(catalog, 1_024)).rejects.toThrow("permission");
+    await expect(files.fileExists(catalog)).rejects.toThrow("permission");
+    await expect(files.removeFile(catalog)).rejects.toThrow("permission");
+    platform.refused = () => false;
+    expect(text(await files.readFile(catalog, 1_024))).toBe("saved");
+  });
+
+  it("refuses removeFile when a protected .old journal could otherwise resurrect the removed file", async () => {
+    const { files, platform } = open();
+    await files.writeFileAtomic(catalog, "current");
+    platform.files.set(`${catalog}.old`, new TextEncoder().encode("previous"));
+    platform.refused = (uri) => uri === `${catalog}.old`;
+    await expect(files.removeFile(catalog)).rejects.toThrow("permission");
+    expect(text(platform.files.get(catalog) ?? null)).toBe("current");
+    platform.refused = () => false;
+    expect(await files.removeFile(catalog)).toBe(true);
+    expect(await files.readFile(catalog, 1_024)).toBeNull();
+  });
+
+  it("keeps a checkpoint revoked when iOS reports its protected fence as nonexistent", async () => {
+    const { files, platform } = open();
+    const directory = `${root}checkpoints`;
+    const session = async () => ({ kind: "held", label: "login" }) as const;
+    const viewer = { deploymentId: "deployment", viewerId: "viewer" };
+    const key = JSON.stringify([72, viewer.deploymentId, viewer.viewerId, "epoch", "shell", null]);
+    const writer = fileCheckpointStorage(files, directory, session);
+    expect(await writer.write(key, "old", { ...viewer, fence: 0 })).toBe(true);
+    await files.writeFileAtomic(
+      `${directory}/fences.json`,
+      JSON.stringify({ all: 1, deployments: {}, viewers: {} }),
+    );
+    platform.refused = (uri) => uri === `${directory}/fences.json`;
+    const reopened = fileCheckpointStorage(files, directory, session);
+    expect(await reopened.read(key)).toBeNull();
+    expect(await reopened.write(key, "old writer", { ...viewer, fence: 0 })).toBe(false);
+    platform.refused = () => false;
+    expect(await reopened.read(key)).toBeNull();
+    expect(await reopened.write(key, "new writer", { ...viewer, fence: 1 })).toBe(true);
+  });
+
   it("claims a path exclusively", async () => {
     const { files } = open();
     await files.writeFileExclusive(catalog, "{}");
@@ -185,6 +233,19 @@ describe("createDocumentPrivateFilesystem", () => {
     platform.interrupt = () => undefined;
     expect(text(await files.readFile(catalog, 1_024))).toBe("second");
     expect([...platform.files.keys()]).toEqual([catalog]);
+  });
+
+  it("keeps a staged write when the commit marker is protected during recovery", async () => {
+    const { files, platform } = open();
+    await files.writeFileAtomic(catalog, "first");
+    dieAt(platform, `replace:${catalog}.new`);
+    await expect(files.writeFileAtomic(catalog, "second")).rejects.toThrow(/stopped this app/u);
+    platform.interrupt = () => undefined;
+    platform.refused = (uri) => uri === `${catalog}.old`;
+    await expect(files.readFile(catalog, 1_024)).rejects.toThrow("permission");
+    expect(platform.files.has(`${catalog}.new`)).toBe(true);
+    platform.refused = () => false;
+    expect(text(await files.readFile(catalog, 1_024))).toBe("second");
   });
 
   it("restores the previous content when only the superseded copy is left", async () => {

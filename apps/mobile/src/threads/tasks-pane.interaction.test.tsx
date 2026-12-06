@@ -48,8 +48,11 @@ vi.mock("../ui/primitives.js", () => ({
   SectionLabel: () => null,
 }));
 vi.mock("../ui/placeholder.js", () => ({ PlaceholderRows: () => null }));
-vi.mock("../ui/connection-live.js", () => ({ refreshNow: vi.fn() }));
-vi.mock("../ui/screen.js", () => ({ useListContentInsets: () => ({ paddingHorizontal: 16 }) }));
+vi.mock("../ui/connection-live.js", () => ({ refreshNow: vi.fn(), useShowsLive: () => true }));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaFrame: () => ({ width: 390 }) }));
+vi.mock("../ui/screen.js", () => ({
+  useListContentInsets: () => ({ paddingLeft: 16, paddingRight: 16, paddingBottom: 32 }),
+}));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("./task-row.js", () => ({
   setTaskDone: vi.fn(),

@@ -10,6 +10,7 @@ import {
   type ClientLifecycle,
   type ClientNetworkState,
   type ClientVisibility,
+  type RealtimeLiveness,
 } from "../host/lifecycle.js";
 import { classifyClientFailure, unrefTimer, type ClientFailure } from "./operation-error.js";
 import { HostTransportError } from "./host-transport-error.js";
@@ -63,12 +64,16 @@ export interface ClientSession {
 export interface ConnectionAttempt {
   readonly signal: AbortSignal;
   readonly epoch: number;
+  readonly intent: "automatic" | "explicit";
   admit?(lease: ConnectionLease): void;
   fail?(failure: ClientFailure): void;
+  /** A definitive answer to a detached handshake diagnostic during the same recovery. */
+  failWhileRecovering?(failure: ClientFailure): boolean;
   acceptScope(scope: ClientScope): void;
 }
 export interface ConnectionLease {
   readonly closed: Promise<ClientFailure>;
+  readonly liveness?: RealtimeLiveness;
   lastProgressAt?(): number;
   reconnectOnForeground?(): boolean;
   probe(signal: AbortSignal): Promise<void>;
@@ -92,7 +97,7 @@ export interface ConnectionControllerOptions {
   readonly presentation?: ConnectionPresentation;
   readonly keepAliveInBackground?: boolean | (() => boolean);
   readonly idleProbes?: boolean;
-  readonly liveness?: { readonly idleMs: number; readonly deadlineMs: number };
+  readonly liveness?: RealtimeLiveness;
   readonly backoff?: { readonly baseMs: number; readonly maximumMs: number };
 }
 
@@ -128,7 +133,7 @@ class SessionConnectionController implements ConnectionController {
   #probeFollowsNetwork = false;
   #lastProbeAt = 0;
   #backgroundAt: number | null = null;
-  #explicit = false;
+  #recovery = 0;
   #retryNotBefore = 0;
   #unreadable = 0;
 
@@ -170,19 +175,18 @@ class SessionConnectionController implements ConnectionController {
           )
             return;
           if (network === "offline") {
+            if (previous === "offline") return;
+            this.#recovery++;
             this.#cancel();
             if (this.#state.epoch === epoch + 1) this.#waiting();
             return;
           }
-          if (path === "same" && previous !== "offline") {
-            if (this.#lease) this.#checkLease(true);
-          } else if (!(
-            this.#controller &&
-            !this.#lease &&
-            previous === network &&
-            this.#unreadable > 0
-          ))
+          const regained = path === "reachable" || previous === "offline";
+          if (path === "changed" || (regained && !this.#controller)) this.#recovery++;
+          if (path === "changed" || regained || this.#retry) this.#attempt = 0;
+          if (path === "changed" || this.#retry || (regained && !this.#controller))
             this.#restart(false);
+          else if (this.#lease) this.#checkLease(true);
         }),
       );
   }
@@ -215,12 +219,14 @@ class SessionConnectionController implements ConnectionController {
     this.#restart(true);
   };
   stop = (): void => {
+    this.#recovery++;
     this.#desired = false;
     this.#cancel();
     this.#clearHold();
     this.#publish({ phase: "idle", trying: false, showInterruption: false, issue: null });
   };
   invalidateScope = (): void => {
+    this.#recovery++;
     this.#cancel(true);
     this.#clearHold();
     this.#publish({
@@ -294,11 +300,14 @@ class SessionConnectionController implements ConnectionController {
         }, this.#retryNotBefore - Date.now());
       return;
     }
-    if (explicit) this.#retryNotBefore = 0;
+    if (explicit) {
+      this.#retryNotBefore = 0;
+      this.#recovery++;
+    }
+    const recovery = this.#recovery;
     const epoch = this.#state.epoch + 1;
     this.#cancel();
     if (this.#state.epoch !== epoch) return;
-    this.#explicit = explicit;
     this.#waiting();
     if (this.#state.epoch !== epoch) return;
     if (!this.#desired || this.#suspended()) {
@@ -321,11 +330,10 @@ class SessionConnectionController implements ConnectionController {
         return;
       }
       if (this.#lease === lease) return;
+      this.#recovery++;
       this.#lease = lease;
       if (this.#unreadable) this.#attempt = 0;
       this.#unreadable = 0;
-      this.#retryNotBefore = 0;
-      this.#explicit = false;
       this.#clearHold();
       this.#publish({
         phase: "ready",
@@ -350,9 +358,22 @@ class SessionConnectionController implements ConnectionController {
       operation = this.#options.driver.connect({
         signal: controller.signal,
         epoch: this.#state.epoch,
+        intent: explicit ? "explicit" : "automatic",
         admit,
         fail: (failure) => {
-          if (current()) this.#failed(failure);
+          if (current()) this.#failed(failure, explicit && !this.#lease);
+        },
+        failWhileRecovering: (failure) => {
+          if (
+            recovery !== this.#recovery ||
+            failure.retryable ||
+            !this.#desired ||
+            this.#suspended() ||
+            this.#state.phase === "blocked"
+          )
+            return false;
+          this.#failed(failure);
+          return true;
         },
         acceptScope: (scope) => {
           if (current() && clientScopeKey(scope) !== clientScopeKey(this.#state.scope))
@@ -360,11 +381,11 @@ class SessionConnectionController implements ConnectionController {
         },
       });
     } catch (error) {
-      this.#failed(classifyClientFailure(error));
+      if (current()) this.#failed(classifyClientFailure(error), explicit);
       return;
     }
     void operation.then(admit, (error) => {
-      if (current()) this.#failed(classifyClientFailure(error));
+      if (current()) this.#failed(classifyClientFailure(error), explicit && !this.#lease);
     });
   }
   #waiting(patch?: Partial<ClientConnectionState>): void {
@@ -405,8 +426,7 @@ class SessionConnectionController implements ConnectionController {
       target: this.#state.target,
     };
   }
-  #failed(failure: ClientFailure): void {
-    const explicit = this.#explicit;
+  #failed(failure: ClientFailure, explicit = false): void {
     if (
       this.#state.phase === "ready" &&
       this.#state.lastConnectedAt !== null &&
@@ -438,7 +458,6 @@ class SessionConnectionController implements ConnectionController {
       });
       return;
     }
-    this.#explicit = false;
     this.#waiting({
       phase: "recovering",
       issue: this.#connectionIssue(failure.kind === "transport"),
@@ -467,6 +486,7 @@ class SessionConnectionController implements ConnectionController {
       showInterruption: this.#state.phase === "blocked" && this.#state.showInterruption,
     });
     if (!this.#keepsAlive()) {
+      this.#recovery++;
       if (this.#retry) clearTimeout(this.#retry);
       this.#retry = null;
       if (!this.#lease) this.#cancel();
@@ -481,6 +501,8 @@ class SessionConnectionController implements ConnectionController {
     if (this.#disposed) return;
     const duration = Date.now() - (this.#backgroundAt ?? Date.now());
     this.#backgroundAt = null;
+    this.#recovery++;
+    if (Date.now() >= this.#retryNotBefore || this.#unreadable === 0) this.#attempt = 0;
     this.#publish({ visibility: "foreground" });
     if (!this.#desired || this.#state.phase === "blocked") return;
     if (
@@ -496,7 +518,8 @@ class SessionConnectionController implements ConnectionController {
   #scheduleIdleProbe(): void {
     if (this.#options.idleProbes === false || this.#idle || !this.#lease || this.#suspended())
       return;
-    const idleMs = this.#options.liveness?.idleMs ?? realtimeIdleProbeMs;
+    const idleMs =
+      this.#lease.liveness?.idleMs ?? this.#options.liveness?.idleMs ?? realtimeIdleProbeMs;
     const last = Math.max(this.#lastProbeAt, this.#lease.lastProgressAt?.() ?? Date.now());
     const remaining = Math.max(1, idleMs - (Date.now() - last));
     this.#idle = setTimeout(() => {
@@ -517,11 +540,12 @@ class SessionConnectionController implements ConnectionController {
     const lease = this.#lease,
       controller = this.#controller;
     if (!lease || !controller || this.#probe || this.#suspended()) return;
+    const liveness = lease.liveness ?? this.#options.liveness;
     if (
       !force &&
       !followsNetwork &&
       lease.lastProgressAt &&
-      Date.now() - lease.lastProgressAt() < (this.#options.liveness?.idleMs ?? realtimeIdleProbeMs)
+      Date.now() - lease.lastProgressAt() < (liveness?.idleMs ?? realtimeIdleProbeMs)
     )
       return;
     const probe = new AbortController();
@@ -541,8 +565,8 @@ class SessionConnectionController implements ConnectionController {
             : new HostTransportError("timed-out"),
         ),
       force || followsNetwork
-        ? socketProbeDeadlineMs
-        : (this.#options.liveness?.deadlineMs ?? realtimeIdleProbeDeadlineMs),
+        ? (liveness?.urgentDeadlineMs ?? socketProbeDeadlineMs)
+        : (liveness?.deadlineMs ?? realtimeIdleProbeDeadlineMs),
     );
     unrefTimer(timer);
     const failed = new Promise<never>((_, reject) =>

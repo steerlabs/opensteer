@@ -1,5 +1,5 @@
 import { credentialStorageError } from "@opensteer/client/auth";
-import type { SecureStoreLike } from "./secure-record-store.js";
+import { registerSecureStoreDecorator, type SecureStoreLike } from "./secure-record-store.js";
 
 /** What a person reads when this phone's Keychain or Keystore refuses their sign-in. */
 export function signInStorageSentence(noun: "iPhone" | "phone"): string {
@@ -26,10 +26,10 @@ export function signInStorage(
       throw credentialStorageError(cause, signInStorageSentence(noun));
     }
   };
-  return {
+  return registerSecureStoreDecorator(store, {
     deleteItemAsync: (key) => plainly(() => store.deleteItemAsync(key)),
     getItemAsync: (key) => plainly(() => store.getItemAsync(key)),
     isAvailableAsync: () => plainly(() => store.isAvailableAsync()),
     setItemAsync: (key, value) => plainly(() => store.setItemAsync(key, value)),
-  };
+  });
 }

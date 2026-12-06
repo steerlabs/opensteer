@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clientLoginId,
   createConnectionController,
+  type ConnectionAttempt,
   type ConnectionLease,
 } from "./connection-controller.js";
 import { connectionNotice } from "./connection-notice.js";
@@ -44,9 +45,9 @@ function lifecycle() {
       state = { ...state, visibility: "foreground" };
       foreground.forEach((fn) => fn());
     },
-    network(value: ClientNetworkState) {
+    network(value: ClientNetworkState, path: ClientNetworkPath = "changed") {
       state = { ...state, network: value };
-      network.forEach((fn) => fn(value, "changed"));
+      network.forEach((fn) => fn(value, path));
     },
   };
 }
@@ -55,6 +56,133 @@ function lease(): ConnectionLease {
 }
 afterEach(() => vi.useRealTimers());
 describe("session recovery owner", () => {
+  it("keeps a young handshake on reachability validation and resets the sleeping backoff", async () => {
+    vi.useFakeTimers();
+    const life = lifecycle();
+    const attempts: ConnectionAttempt[] = [];
+    const failed = classifyClientFailure(new HostTransportError("unreachable"));
+    const connection = createConnectionController({
+      lifecycle: life.port,
+      random: () => 1,
+      backoff: { baseMs: 1_000, maximumMs: 12_000 },
+      driver: {
+        connect(attempt) {
+          attempts.push(attempt);
+          return new Promise(() => {});
+        },
+      },
+    });
+    try {
+      connection.start();
+      attempts[0]!.fail?.(failed);
+      await vi.advanceTimersByTimeAsync(1_000);
+      attempts[1]!.fail?.(failed);
+      await vi.advanceTimersByTimeAsync(5);
+      life.network("online", "reachable");
+      expect(attempts).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(1_000);
+      life.network("online", "reachable");
+      expect(attempts).toHaveLength(3);
+      expect(attempts[2]!.signal.aborted).toBe(false);
+      expect(connection.getSnapshot().pathRevision).toBe(0);
+      attempts[2]!.fail?.(failed);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(attempts).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toHaveLength(4);
+      life.network("online", "changed");
+      expect(attempts[3]!.signal.aborted).toBe(true);
+      expect(attempts).toHaveLength(5);
+    } finally {
+      connection.dispose();
+    }
+  });
+
+  it("keeps retry intent with its attempt and wakes a sleeping retry on a same-path signal", async () => {
+    vi.useFakeTimers();
+    const life = lifecycle();
+    const attempts: ConnectionAttempt[] = [];
+    const connection = createConnectionController({
+      lifecycle: life.port,
+      driver: {
+        connect(attempt) {
+          attempts.push(attempt);
+          return new Promise(() => {});
+        },
+      },
+    });
+    try {
+      connection.start();
+      connection.retry();
+      attempts[1]!.fail?.(classifyClientFailure(new HostTransportError("unreachable")));
+      life.network("online", "same");
+      expect(attempts.map(({ intent }) => intent)).toEqual(["automatic", "explicit", "automatic"]);
+    } finally {
+      connection.dispose();
+    }
+  });
+
+  it("keeps the unreadable-frame cooldown through reachability, path changes, and foreground", async () => {
+    vi.useFakeTimers();
+    const life = lifecycle();
+    const connect = vi.fn<(_: ConnectionAttempt) => Promise<ConnectionLease>>(
+      () => new Promise(() => {}),
+    );
+    const connection = createConnectionController({
+      lifecycle: life.port,
+      driver: { connect },
+      random: () => 1,
+      backoff: { baseMs: 300_000, maximumMs: 12_000 },
+    });
+    try {
+      connection.start();
+      connect.mock.calls[0]![0].fail?.(
+        classifyClientFailure(
+          new HostTransportError("unreachable", { reason: "unreadable-frame" }),
+        ),
+      );
+      life.network("online", "reachable");
+      life.network("online", "same");
+      life.network("online", "changed");
+      life.background();
+      life.foreground();
+      await vi.advanceTimersByTimeAsync(299_999);
+      expect(connect).toHaveBeenCalledOnce();
+      connection.retry();
+      expect(connect).toHaveBeenCalledTimes(2);
+      expect(connect.mock.calls[1]![0].intent).toBe("explicit");
+    } finally {
+      connection.dispose();
+    }
+  });
+
+  it("uses the active lease's urgent deadline for a same-path probe", async () => {
+    vi.useFakeTimers();
+    const life = lifecycle();
+    const probe = vi.fn(() => new Promise<void>(() => {}));
+    const connect = vi.fn(async () => ({
+      ...lease(),
+      liveness: { idleMs: 12_000, deadlineMs: 4_000, urgentDeadlineMs: 1_500 },
+      probe,
+    }));
+    const connection = createConnectionController({
+      lifecycle: life.port,
+      driver: { connect },
+      liveness: { idleMs: 25_000, deadlineMs: 10_000 },
+    });
+    try {
+      connection.start();
+      await vi.advanceTimersByTimeAsync(0);
+      life.network("online", "same");
+      expect(probe).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(connect).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(connect).toHaveBeenCalledTimes(2);
+    } finally {
+      connection.dispose();
+    }
+  });
   it.each(["network", "foreground"] as const)(
     "recovers a failed first attachment on %s",
     async (wake) => {

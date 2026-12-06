@@ -92,7 +92,8 @@ vi.mock("../ui/mobile-client-context.js", () => {
   const client = {
     drafts: {
       readDraftSummary: () => ({ threadIds: new Set() }),
-      subscribe: () => () => undefined,
+      subscribeSummary: () => () => undefined,
+      getSummaryVersion: () => 0,
     },
     getSnapshot: () => ({ rows: harness.rows }),
     quietSeen: quiet,
@@ -101,10 +102,11 @@ vi.mock("../ui/mobile-client-context.js", () => {
   return {
     useHostUserId: () => "usr_1",
     useMobileClient: () => client,
-    useMobileState: () => ({
-      rows: harness.rows,
-      selection: { deploymentId: "dep_1", hostClient: harness.host },
-    }),
+    useMobileSelector: (select: (snapshot: unknown) => unknown) =>
+      select({
+        rows: harness.rows,
+        selection: { deploymentId: "dep_1", hostClient: harness.host },
+      }),
     useSavedSurface: () => ({ source: "live" }),
   };
 });
@@ -171,6 +173,7 @@ async function panel(
     readonly docked?: boolean;
     readonly needsYou?: number;
     readonly named?: boolean;
+    readonly visible?: boolean;
   } = {},
 ) {
   harness.rows =
@@ -183,24 +186,29 @@ async function panel(
   document.body.append(container);
   const root = createRoot(container);
   roots.push(root);
-  await act(async () =>
-    root.render(
-      <SidebarPanel
-        actions={chosen}
-        clearanceBottom={0}
-        clearanceTop={0}
-        deploymentId="dep_1"
-        destination={options.destination ?? null}
-        docked={options.docked ?? false}
-        scroll={{ offset: 0 }}
-        selectedThreadId={null}
-        shelves={{ list: null }}
-        viewedThreadId={null}
-        visible
-      />,
-    ),
-  );
-  return { actions: chosen, container };
+  const scroll = { offset: 0 };
+  const shelves = { list: null };
+  const draw = (visible: boolean) =>
+    act(async () =>
+      root.render(
+        <SidebarPanel
+          actions={chosen}
+          clearanceBottom={0}
+          clearanceTop={0}
+          deploymentId="dep_1"
+          destination={options.destination ?? null}
+          docked={options.docked ?? false}
+          scroll={scroll}
+          selectedThreadId={null}
+          shelves={shelves}
+          viewedThreadId={null}
+          visible={visible}
+          width={340}
+        />,
+      ),
+    );
+  await draw(options.visible ?? true);
+  return { actions: chosen, container, draw };
 }
 
 function control(container: HTMLElement, label: RegExp): HTMLButtonElement {
@@ -210,6 +218,18 @@ function control(container: HTMLElement, label: RegExp): HTMLButtonElement {
   if (found.length !== 1) throw new Error(`${found.length} controls named ${label}`);
   return found[0]!;
 }
+
+it("keeps task rows mounted when the drawer opens and closes", async () => {
+  const { container, draw } = await panel({ visible: false });
+  const tasks = () => [...container.querySelectorAll("[data-task]")];
+  const held = tasks();
+  expect(held.length).toBeGreaterThan(0);
+  await draw(true);
+  expect(tasks().every((row, index) => row === held[index])).toBe(true);
+  await draw(false);
+  expect(tasks()).toHaveLength(held.length);
+  expect(tasks().every((row, index) => row === held[index])).toBe(true);
+});
 
 describe("the Tabs row", () => {
   it("counts the open tabs and opens Tabs, saying nothing of agents while none acts", async () => {

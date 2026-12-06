@@ -1,7 +1,11 @@
 import { z } from "zod";
 import type { BrowserPreferencesStorage } from "@opensteer/client/host";
+import { isMissingDocument } from "../platform/private-filesystem.js";
 
-/** Only explicit identity choices persist here; recent-site history has a separate owner. */
+const maxBytes = 64 * 1024;
+const schema = z.record(z.string().max(255), z.string().max(512));
+
+/** Only explicit identity choices persist here. Recent-site history has a separate owner. */
 export function createBrowsingChoiceStorage(file: {
   readonly exists: boolean;
   readonly size: number;
@@ -9,35 +13,95 @@ export function createBrowsingChoiceStorage(file: {
   create(options: { intermediates: boolean; overwrite: boolean }): void;
   writeSync(value: string): void;
 }): BrowserPreferencesStorage {
-  const schema = z.record(z.string().max(255), z.string().max(512));
-  const read = (): Record<string, string> => {
+  let confirmed: Record<string, string> | undefined;
+  let needsCreation = false;
+  let oversized = false;
+  const edits = new Map<string, string | null>();
+
+  const load = () => {
+    if (confirmed !== undefined) return;
+    let raw: string;
     try {
-      if (!file.exists || file.size > 64 * 1024) return {};
-      return schema.parse(JSON.parse(file.textSync()));
+      if (file.size > maxBytes) {
+        confirmed = {};
+        oversized = true;
+        return;
+      }
+      raw = file.textSync();
+    } catch (error) {
+      if (isMissingDocument(error)) {
+        confirmed = {};
+        needsCreation = true;
+      }
+      return;
+    }
+    if (new TextEncoder().encode(raw).byteLength > maxBytes) {
+      confirmed = {};
+      oversized = true;
+      return;
+    }
+    try {
+      confirmed = schema.parse(JSON.parse(raw));
     } catch {
-      return {};
+      confirmed = {};
     }
   };
-  const write = (value: Record<string, string>) => {
-    const encoded = JSON.stringify(value);
-    if (encoded.length > 64 * 1024) return;
-    if (!file.exists) file.create({ intermediates: true, overwrite: false });
-    file.writeSync(encoded);
+
+  const visible = () => {
+    const value = { ...confirmed };
+    for (const [key, choice] of edits) {
+      if (choice === null) delete value[key];
+      else value[key] = choice;
+    }
+    return value;
   };
+
+  const persist = () => {
+    if (confirmed === undefined || oversized || edits.size === 0) return;
+    const value = visible();
+    const encoded = JSON.stringify(value);
+    if (new TextEncoder().encode(encoded).byteLength > maxBytes) return;
+    if (needsCreation) {
+      // A file may have appeared since the read. If the claim fails, try reading it
+      // on the next access while keeping these edits in memory.
+      confirmed = undefined;
+      needsCreation = false;
+      file.create({ intermediates: true, overwrite: false });
+      confirmed = {};
+    }
+    file.writeSync(encoded);
+    confirmed = value;
+    edits.clear();
+  };
+
+  const read = () => {
+    if (confirmed === undefined) {
+      load();
+      try {
+        persist();
+      } catch {
+        // A recovered read may still have a refused write. Keep its choices in memory.
+      }
+    }
+    return edits.size === 0 ? (confirmed ?? {}) : visible();
+  };
+
   const supported = (key: string) =>
     key.startsWith("opensteer.browse-with.v1:") && key.length <= 255;
+  const update = (key: string, value: string | null) => {
+    edits.set(key, value);
+    load();
+    persist();
+  };
+
   return {
     keys: () => Object.keys(read()).filter(supported),
     getItem: (key) => (supported(key) ? (read()[key] ?? null) : null),
     setItem: (key, value) => {
-      if (supported(key) && value.length <= 512) write({ ...read(), [key]: value });
+      if (supported(key) && value.length <= 512) update(key, value);
     },
     removeItem: (key) => {
-      if (supported(key)) {
-        const data = read();
-        delete data[key];
-        write(data);
-      }
+      if (supported(key)) update(key, null);
     },
   };
 }

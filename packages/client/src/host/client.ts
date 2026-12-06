@@ -1313,6 +1313,8 @@ export interface HostClient extends TabsClient {
    * Returns the release; holds are counted.
    */
   observeThread(threadId: string): () => void;
+  /** Starts a local checkpoint read for a likely navigation without observing the Thread. */
+  warmThreadCheckpoint?(threadId: string): void;
   watchNode(threadId: string, nodeId: string): import("./node-detail.js").NodeDetailSubscription;
   /** Starts a Thread and remembers its selection and access mode as the person's latest choice. */
   createThread(input: CreateThreadInput, expectedLogin?: ClientScope): Promise<ThreadSummary>;

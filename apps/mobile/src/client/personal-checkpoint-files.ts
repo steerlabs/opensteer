@@ -1,114 +1,327 @@
 import type { ListingPrivateFilesystem } from "@opensteer/client/connections";
 import {
   checkpointFence,
-  checkpointKeyDeployment,
+  checkpointKeyViewer,
   noCheckpointFences,
   personalCheckpointMaxBytes,
   raiseCheckpointFence,
   type CheckpointFences,
   type CheckpointStorage,
 } from "@opensteer/client/host";
-import { DeploymentIdSchema, utf8ByteLength } from "@opensteer/core";
+import { DeploymentIdSchema } from "@opensteer/core";
+import { z } from "zod";
 import type { PersonalSessionStore } from "./personal-session-store.js";
 
 type Entry = { readonly savedAt: number; readonly bytes: number };
 const fencesName = "fences.json";
 const fencesMaxBytes = 64 * 1024;
+const headerMaxBytes = 4_096;
 const checkpointName = /^[0-9a-f]{16}\.json$/u;
 const journal = /\.(new|old)$/u;
+const count = z.number().int().nonnegative();
+const HeaderSchema = z.tuple([
+  z.literal(1),
+  z.string(),
+  count,
+  z.string().min(1),
+  count,
+  count.max(personalCheckpointMaxBytes),
+]);
+const FencesSchema = z.strictObject({
+  all: count,
+  deployments: z.record(z.string(), count),
+  viewers: z.record(z.string(), count),
+});
 
-/**
- * Which session this phone holds for a Deployment now, as an opaque label that changes with each
- * sign-in, or null when it holds none. The app's own session store answers.
- */
-export type CurrentCheckpointSession = (deploymentId: string) => Promise<string | null>;
+type CheckpointSession =
+  | { readonly kind: "held"; readonly label: string }
+  | { readonly kind: "none" }
+  | { readonly kind: "unknown" };
+export type CurrentCheckpointSession = (deploymentId: string) => Promise<CheckpointSession>;
 
-/**
- * The current session label from the phone's personal session store: present only while the
- * stored session is unexpired, and different for every sign-in (its login and absolute expiry;
- * never the token).
- */
+const noSession = { kind: "none" } as const;
+const unknownSession = { kind: "unknown" } as const;
+
+/** The opaque sign-in label, derived from one protected read and its absolute expiry. */
 export function personalSessionLabel(
-  sessions: Pick<PersonalSessionStore, "authorization" | "load">,
+  sessions: Pick<PersonalSessionStore, "load">,
   now: () => Date,
 ): CurrentCheckpointSession {
   return async (deploymentId) => {
     const id = DeploymentIdSchema.safeParse(deploymentId);
-    if (!id.success || (await sessions.authorization(id.data, now())) === null) return null;
-    const session = await sessions.load(id.data);
-    return session ? `${session.viewLoginId ?? ""}|${session.absoluteExpiresAt}` : null;
+    if (!id.success) return noSession;
+    try {
+      const session = await sessions.load(id.data);
+      if (!session || Date.parse(session.absoluteExpiresAt) <= now().getTime()) return noSession;
+      return { kind: "held", label: `${session.viewLoginId ?? ""}|${session.absoluteExpiresAt}` };
+    } catch {
+      return unknownSession;
+    }
   };
 }
 
-/**
- * Saved personal checkpoints as one private file per scope.
- *
- * The invariant: a checkpoint file exists, and is read, only for a Deployment this phone holds a
- * current session for, and only under that same session. Each file names its key, when it was
- * saved and the session it was saved under. Nothing depends on one write landing:
- * - a read or write checks the session store first;
- * - every start and every clear lists the directory and deletes whatever is not a checkpoint of
- *   the current session that the fences still allow — orphans, journals, records from before a
- *   clear, files of a Deployment signed out of;
- * - a clear tries the fence write and each deletion on its own, sweeps, and then reports any step
- *   that failed.
- * One process owns the directory.
- */
+type ReadHeader = (
+  path: string,
+  maxHeaderBytes: number,
+) => Promise<{ readonly prefix: Uint8Array; readonly size: number } | null>;
+
+/** One process owns the directory. Each atomic file holds its own session and fence. */
 export function fileCheckpointStorage(
   privateFiles: ListingPrivateFilesystem,
   directory: string,
   currentSession: CurrentCheckpointSession,
+  options: { readonly readHeader?: ReadHeader } = {},
 ): CheckpointStorage {
-  const pathOf = (key: string) => `${directory}/${fileName(key)}.json`;
+  const nameOf = (key: string) => `${fileName(key)}.json`;
   let fences: CheckpointFences = noCheckpointFences;
   let entries = new Map<string, Entry>();
-  const sessionOf = (key: string) => {
-    const deploymentId = checkpointKeyDeployment(key);
-    return deploymentId ? currentSession(deploymentId).catch(() => null) : Promise.resolve(null);
+  let pendingScan = new Map<string, Promise<void> | undefined>();
+  let pendingRemovals = new Map<string, Array<(key: string) => boolean>>();
+  const sessionOf = async (deploymentId: string) => {
+    try {
+      return await currentSession(deploymentId);
+    } catch {
+      return unknownSession;
+    }
   };
-  const sweep = async () => {
-    entries = await sweepDirectory(privateFiles, directory, fences, sessionOf);
+  const readHeader: ReadHeader =
+    options.readHeader ??
+    (async (path) => {
+      const file = await privateFiles.readFile(path, personalCheckpointMaxBytes + headerMaxBytes);
+      return file && { prefix: file.subarray(0, headerMaxBytes), size: file.byteLength };
+    });
+
+  const scanHeader = async (name: string, currentFences: CheckpointFences) => {
+    const file = await readHeader(`${directory}/${name}`, headerMaxBytes);
+    const held = file && parseHeader(file.prefix, file.size);
+    return held &&
+      name === nameOf(held.key) &&
+      held.fence === checkpointFence(currentFences, held.viewer)
+      ? held
+      : null;
   };
+
+  const sweep = async (currentFences: CheckpointFences) => {
+    const listed = await privateFiles.listFiles(directory);
+    const names = new Set(listed.map((name) => name.replace(journal, "")));
+    const sessions = new Map<string, Promise<CheckpointSession>>();
+    const kept = new Map<string, Entry>();
+    const pending = new Map<string, Promise<void> | undefined>();
+    const preserveJournals = new Set<string>();
+    const failures: unknown[] = [];
+    const remove = async (name: string) => {
+      await privateFiles.removeFile(`${directory}/${name}`).catch((error: unknown) => {
+        failures.push(error);
+      });
+    };
+    await Promise.all(
+      [...names].map(async (name) => {
+        if (name === fencesName) return;
+        if (checkpointName.test(name)) {
+          let held: ReturnType<typeof parseHeader>;
+          try {
+            held = await scanHeader(name, currentFences);
+          } catch (error) {
+            // An I/O refusal is no evidence about what the file contains.
+            failures.push(error);
+            preserveJournals.add(name);
+            pending.set(name, undefined);
+            return;
+          }
+          if (held) {
+            const id = held.viewer.deploymentId;
+            const lookup = sessions.get(id) ?? sessionOf(id);
+            sessions.set(id, lookup);
+            const session = await lookup;
+            if (session.kind === "unknown") preserveJournals.add(name);
+            if (
+              session.kind === "unknown" ||
+              (session.kind === "held" && session.label === held.session)
+            ) {
+              kept.set(held.key, { savedAt: held.savedAt, bytes: held.bytes });
+              return;
+            }
+          }
+        }
+        await remove(name);
+      }),
+    );
+    for (const name of listed) {
+      if (journal.test(name) && !preserveJournals.has(name.replace(journal, "")))
+        await remove(name);
+    }
+    return { kept, pending, failures };
+  };
+
+  const retryScan = (name: string): Promise<void> | undefined => {
+    const scan = pendingScan;
+    if (!scan.has(name)) return;
+    const running = scan.get(name);
+    if (running) return running;
+    const attempt = (async () => {
+      const held = await scanHeader(name, fences);
+      const session = held && (await sessionOf(held.viewer.deploymentId));
+      // A write, removal, or clear may have replaced this index entry during the read.
+      if (scan !== pendingScan || !scan.has(name)) return;
+      const filters = pendingRemovals.get(name);
+      if (held && filters?.some((matches) => matches(held.key))) {
+        await privateFiles.removeFile(`${directory}/${name}`);
+        if (scan === pendingScan) {
+          scan.delete(name);
+          pendingRemovals.delete(name);
+        }
+        return;
+      }
+      scan.delete(name);
+      pendingRemovals.delete(name);
+      if (
+        held &&
+        (session?.kind === "unknown" ||
+          (session?.kind === "held" && session.label === held.session)) &&
+        held.fence === checkpointFence(fences, held.viewer)
+      )
+        entries.set(held.key, { savedAt: held.savedAt, bytes: held.bytes });
+    })().catch(() => {
+      if (scan.has(name)) scan.set(name, undefined);
+    });
+    scan.set(name, attempt);
+    return attempt;
+  };
+
   let ready: Promise<void> | undefined;
-  // The first use sweeps, by when the session store can answer.
+  // Do not publish a starting fence until disk has answered. An I/O error
+  // keeps the storage unavailable until a later use can read the fences.
   const started = () =>
     (ready ??= (async () => {
-      fences = await readFences(privateFiles, `${directory}/${fencesName}`);
-      await sweep();
-    })()).catch(() => undefined);
+      const data = await privateFiles.readFile(`${directory}/${fencesName}`, fencesMaxBytes);
+      const loaded =
+        data === null
+          ? noCheckpointFences
+          : FencesSchema.parse(JSON.parse(new TextDecoder().decode(data)));
+      const { kept, pending } = await sweep(loaded);
+      fences = loaded;
+      entries = kept;
+      pendingScan = pending;
+      pendingRemovals = new Map();
+    })().catch((error: unknown) => {
+      ready = undefined;
+      throw error;
+    }));
+  const available = () =>
+    started().then(
+      () => true,
+      () => false,
+    );
+
   return {
     list: async () => {
-      await started();
+      const scan = pendingScan;
+      if (!(await available())) return [];
+      // Retry files already pending when this request began. Startup gets one pass.
+      if (scan === pendingScan && scan.size > 0) await Promise.all([...scan.keys()].map(retryScan));
       return [...entries].map(([key, entry]) => ({ key, ...entry }));
     },
     read: async (key) => {
-      await started();
-      if (!entries.has(key)) return null;
-      const held = await readCheckpoint(privateFiles, pathOf(key));
-      // The file names its key, and is read only under the session it was saved under.
-      if (held?.key !== key) return null;
-      const session = await sessionOf(key);
-      return session !== null && held.session === session ? held.value : null;
+      const scan = pendingScan;
+      if (!(await available())) return null;
+      const name = nameOf(key);
+      if (scan === pendingScan && scan.has(name)) await retryScan(name);
+      const entry = entries.get(key);
+      if (!entry) return null;
+      const file = await privateFiles
+        .readFile(`${directory}/${name}`, personalCheckpointMaxBytes + headerMaxBytes)
+        .catch(() => null);
+      const held = file && parseHeader(file.subarray(0, headerMaxBytes), file.byteLength);
+      if (!file || held?.key !== key) return null;
+      const session = await sessionOf(held.viewer.deploymentId);
+      if (
+        session.kind !== "held" ||
+        session.label !== held.session ||
+        held.fence !== checkpointFence(fences, held.viewer) ||
+        entries.get(key) !== entry
+      )
+        return null;
+      return new TextDecoder().decode(file.subarray(held.offset));
     },
     fences: async () => {
       await started();
       return fences;
     },
-    write: async (key, value, guard) => {
-      await started();
-      if (checkpointFence(fences, guard) !== guard.fence) return false;
-      const session = await sessionOf(key);
-      if (session === null || session.includes("\n")) return false;
+    write: async (key, value, guard, prepared) => {
+      if (!(await available())) return false;
+      const viewer = checkpointKeyViewer(key);
+      if (
+        !viewer ||
+        viewer.deploymentId !== guard.deploymentId ||
+        viewer.viewerId !== guard.viewerId ||
+        checkpointFence(fences, viewer) !== guard.fence
+      )
+        return false;
+      const session = await sessionOf(viewer.deploymentId);
+      if (
+        session.kind !== "held" ||
+        checkpointFence(fences, viewer) !== guard.fence ||
+        guard.isCurrent?.() === false
+      )
+        return false;
+      const encoder = new TextEncoder();
+      const body = prepared ?? encoder.encode(value);
+      if (body.byteLength > personalCheckpointMaxBytes) return false;
       const savedAt = Date.now();
-      await privateFiles.writeFileAtomic(pathOf(key), `${key}\n${savedAt}\n${session}\n${value}`);
-      entries.set(key, { savedAt, bytes: utf8ByteLength(value) });
+      const header = encoder.encode(
+        JSON.stringify([1, key, savedAt, session.label, guard.fence, body.byteLength]) + "\n",
+      );
+      if (header.byteLength > headerMaxBytes) return false;
+      const file = new Uint8Array(header.byteLength + body.byteLength);
+      file.set(header);
+      file.set(body, header.byteLength);
+      const name = nameOf(key);
+      await privateFiles.writeFileAtomic(`${directory}/${name}`, file);
+      pendingScan.delete(name);
+      pendingRemovals.delete(name);
+      entries.set(key, { savedAt, bytes: body.byteLength });
       return true;
     },
     remove: async (keys) => {
       await started();
       for (const key of keys) {
+        const name = nameOf(key);
+        await privateFiles.removeFile(`${directory}/${name}`);
         entries.delete(key);
-        await privateFiles.removeFile(pathOf(key));
+        pendingScan.delete(name);
+        pendingRemovals.delete(name);
+      }
+    },
+    removeMatching: async (matches) => {
+      await started();
+      // Register against all currently-pending files synchronously before any await so a
+      // concurrent retryScan cannot publish a matching entry while earlier deletes are in flight.
+      const scan = pendingScan;
+      for (const name of scan.keys()) {
+        const filters = pendingRemovals.get(name) ?? [];
+        filters.push(matches);
+        pendingRemovals.set(name, filters);
+      }
+      // Retry pending headers now so readable non-matching files survive while matching ones
+      // are deleted; any file that remains unreadable cannot be proved safe to keep across
+      // restarts or unrelated clears, so remove the disposable cache file on disk (failing
+      // removal if storage itself refuses deletion).
+      if (scan === pendingScan && scan.size > 0) {
+        await Promise.all([...scan.keys()].map(retryScan));
+      }
+      for (const key of [...entries.keys()].filter(matches)) {
+        const name = nameOf(key);
+        await privateFiles.removeFile(`${directory}/${name}`);
+        entries.delete(key);
+        pendingScan.delete(name);
+        pendingRemovals.delete(name);
+      }
+      if (scan === pendingScan && scan.size > 0) {
+        for (const name of scan.keys()) {
+          await privateFiles.removeFile(`${directory}/${name}`);
+          scan.delete(name);
+          pendingRemovals.delete(name);
+        }
       }
     },
     clear: async (matches, scope) => {
@@ -127,121 +340,36 @@ export function fileCheckpointStorage(
       );
       for (const key of [...entries.keys()].filter(matches)) {
         entries.delete(key);
-        await attempt(() => privateFiles.removeFile(pathOf(key)));
+        await attempt(() => privateFiles.removeFile(`${directory}/${nameOf(key)}`));
       }
-      await attempt(sweep);
+      await attempt(async () => {
+        const swept = await sweep(fences);
+        entries = swept.kept;
+        pendingScan = swept.pending;
+        pendingRemovals = new Map();
+        failures.push(...swept.failures);
+      });
       if (failures.length)
         throw new AggregateError(failures, "Saved private state could not all be cleared.");
     },
   };
 }
 
-/**
- * Deletes every file in the directory that is not a checkpoint saved under its Deployment's
- * current session and still allowed by `fences`, and returns the ones that are. A step that fails
- * does not stop the rest; the first failure is rethrown at the end.
- */
-async function sweepDirectory(
-  privateFiles: ListingPrivateFilesystem,
-  directory: string,
-  fences: CheckpointFences,
-  sessionOf: (key: string) => Promise<string | null>,
-): Promise<Map<string, Entry>> {
-  const kept = new Map<string, Entry>();
-  let failure: unknown;
-  const remove = async (path: string) => {
-    await privateFiles.removeFile(path).catch((error: unknown) => {
-      failure ??= error;
-    });
-  };
-  // A journal file stands for the file it was writing: reading that settles the journal.
-  const names = new Set(
-    (await privateFiles.listFiles(directory)).map((name) => name.replace(journal, "")),
-  );
-  for (const name of names) {
-    if (name === fencesName) continue;
-    const path = `${directory}/${name}`;
-    const held = checkpointName.test(name) ? await readCheckpoint(privateFiles, path) : null;
-    const valid =
-      held !== null &&
-      `${fileName(held.key)}.json` === name &&
-      validUnder(fences, held.value) &&
-      held.session === (await sessionOf(held.key));
-    if (valid) kept.set(held.key, { savedAt: held.savedAt, bytes: utf8ByteLength(held.value) });
-    else await remove(path);
-  }
-  // Whatever journal is still left belongs to no valid file.
-  for (const name of await privateFiles.listFiles(directory))
-    if (journal.test(name)) await remove(`${directory}/${name}`);
-  if (failure !== undefined) throw failure;
-  return kept;
-}
-
-/** A saved record names its viewer and the fence it was written under. */
-function validUnder(fences: CheckpointFences, value: string) {
+function parseHeader(prefix: Uint8Array, size: number) {
+  const end = prefix.indexOf(10);
+  if (end < 0) return null;
   try {
-    const record: unknown = JSON.parse(value);
-    if (!record || typeof record !== "object") return false;
-    const fence = Reflect.get(record, "fence");
-    const scope = Reflect.get(record, "scope");
-    if (typeof fence !== "number" || !scope || typeof scope !== "object") return false;
-    const deploymentId = Reflect.get(scope, "deploymentId");
-    const viewerId = Reflect.get(scope, "viewerId");
-    return (
-      typeof deploymentId === "string" &&
-      typeof viewerId === "string" &&
-      fence >= checkpointFence(fences, { deploymentId, viewerId })
+    const parsed = HeaderSchema.safeParse(
+      JSON.parse(new TextDecoder().decode(prefix.subarray(0, end))),
     );
+    if (!parsed.success) return null;
+    const [, key, savedAt, session, fence, bytes] = parsed.data;
+    const offset = end + 1;
+    const viewer = checkpointKeyViewer(key);
+    if (!viewer || offset + bytes !== size) return null;
+    return { key, viewer, savedAt, session, fence, bytes, offset };
   } catch {
-    return false;
-  }
-}
-
-async function readCheckpoint(
-  privateFiles: ListingPrivateFilesystem,
-  path: string,
-): Promise<{ key: string; savedAt: number; session: string; value: string } | null> {
-  const bytes = await privateFiles
-    .readFile(path, personalCheckpointMaxBytes + 4096)
-    .catch(() => null);
-  if (!bytes) return null;
-  const text = new TextDecoder().decode(bytes);
-  const lines: number[] = [];
-  for (let at = text.indexOf("\n"); at >= 0 && lines.length < 3; at = text.indexOf("\n", at + 1))
-    lines.push(at);
-  if (lines.length < 3) return null;
-  const [first, second, third] = lines as [number, number, number];
-  const savedAt = Number(text.slice(first + 1, second));
-  return Number.isFinite(savedAt)
-    ? {
-        key: text.slice(0, first),
-        savedAt,
-        session: text.slice(second + 1, third),
-        value: text.slice(third + 1),
-      }
-    : null;
-}
-
-async function readFences(
-  privateFiles: ListingPrivateFilesystem,
-  path: string,
-): Promise<CheckpointFences> {
-  const bytes = await privateFiles.readFile(path, fencesMaxBytes).catch(() => null);
-  if (!bytes) return noCheckpointFences;
-  try {
-    const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
-    if (!value || typeof value !== "object") return noCheckpointFences;
-    const all = Reflect.get(value, "all");
-    const deployments = Reflect.get(value, "deployments");
-    const viewers = Reflect.get(value, "viewers");
-    return {
-      all: typeof all === "number" ? all : 0,
-      deployments: deployments && typeof deployments === "object" ? deployments : {},
-      viewers: viewers && typeof viewers === "object" ? viewers : {},
-    };
-  } catch {
-    // Unreadable fences are never trusted lower than they were: everything saved goes.
-    return { all: Number.MAX_SAFE_INTEGER, deployments: {}, viewers: {} };
+    return null;
   }
 }
 

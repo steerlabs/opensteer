@@ -47,6 +47,15 @@ export interface PersonalSessionStore {
   save(session: PersonalRemoteSession): Promise<void>;
 }
 
+const mutationsByStore = new WeakMap<SecureRecordStore, Map<DeploymentId, MutationQueue>>();
+const parsedByStore = new WeakMap<
+  SecureRecordStore,
+  {
+    readonly entries: Map<DeploymentId, { raw: string; session: PersonalRemoteSession | null }>;
+    readonly generations: Map<DeploymentId, number>;
+  }
+>();
+
 export function createPersonalSessionStore(
   records: SecureRecordStore,
   options: {
@@ -55,25 +64,53 @@ export function createPersonalSessionStore(
     readonly changed?: (session: PersonalRemoteSession) => void;
   } = {},
 ): PersonalSessionStore {
-  const mutations = new MutationQueue();
+  const queues = mutationsByStore.get(records) ?? new Map<DeploymentId, MutationQueue>();
+  mutationsByStore.set(records, queues);
+  const mutations = (id: DeploymentId) => {
+    const queue = queues.get(id) ?? new MutationQueue();
+    queues.set(id, queue);
+    return queue;
+  };
+  const parsedState = parsedByStore.get(records) ?? {
+    entries: new Map<DeploymentId, { raw: string; session: PersonalRemoteSession | null }>(),
+    generations: new Map<DeploymentId, number>(),
+  };
+  parsedByStore.set(records, parsedState);
+  const parsedByRecord = parsedState.entries;
+  const generationOf = (deploymentId: DeploymentId): number =>
+    parsedState.generations.get(deploymentId) ?? 0;
+  const evictParsed = (deploymentId: DeploymentId): void => {
+    parsedState.generations.set(deploymentId, generationOf(deploymentId) + 1);
+    parsedByRecord.delete(deploymentId);
+  };
   const recordName = (deploymentId: DeploymentId): string => `personal.${deploymentId}`;
 
   const read = async (deploymentId: DeploymentId): Promise<PersonalRemoteSession | null> => {
+    const generation = generationOf(deploymentId);
     const stored = await records.read(recordName(deploymentId)).catch((error: unknown) => {
       throw credentialStorageError(error);
     });
-    if (stored === null) return null;
+    if (stored === null) {
+      if (generationOf(deploymentId) === generation) parsedByRecord.delete(deploymentId);
+      return null;
+    }
+    const memo = parsedByRecord.get(deploymentId);
+    if (memo?.raw === stored) return memo.session;
     let decoded: unknown;
     try {
       decoded = JSON.parse(stored);
     } catch {
-      return null;
+      decoded = null;
     }
     const parsed = PersonalRemoteSessionSchema.safeParse(decoded);
-    // A record this release cannot read is a session to establish again, not a
-    // fault: the pairing code that made it is one use and long gone anyway.
-    if (!parsed.success || parsed.data.deploymentId !== deploymentId) return null;
-    return parsed.data;
+    const session =
+      parsed.success && parsed.data.deploymentId === deploymentId
+        ? Object.freeze(parsed.data)
+        : null;
+    if (generationOf(deploymentId) === generation) {
+      parsedByRecord.set(deploymentId, { raw: stored, session });
+    }
+    return session;
   };
 
   return {
@@ -90,18 +127,28 @@ export function createPersonalSessionStore(
 
     clear: async (deploymentId) => {
       await options.beforeChange?.(deploymentId);
-      await mutations.run(() => {
+      await mutations(deploymentId).run(async () => {
         options.willChange?.(deploymentId);
-        return records.remove(recordName(deploymentId));
+        evictParsed(deploymentId);
+        try {
+          await records.remove(recordName(deploymentId));
+        } finally {
+          evictParsed(deploymentId);
+        }
       });
     },
 
     load: (deploymentId) =>
-      mutations.run(async () => {
+      mutations(deploymentId).run(async () => {
         const current = await read(deploymentId);
         if (!current || current.viewLoginId) return current;
         const upgraded = { ...current, viewLoginId: globalThis.crypto.randomUUID() };
-        await records.write(recordName(deploymentId), JSON.stringify(upgraded));
+        evictParsed(deploymentId);
+        try {
+          await records.write(recordName(deploymentId), JSON.stringify(upgraded));
+        } finally {
+          evictParsed(deploymentId);
+        }
         return upgraded;
       }),
 
@@ -111,13 +158,18 @@ export function createPersonalSessionStore(
         viewLoginId: session.viewLoginId ?? globalThis.crypto.randomUUID(),
       });
       await options.beforeChange?.(parsed.deploymentId);
-      await mutations.run(() => {
+      await mutations(parsed.deploymentId).run(async () => {
         options.willChange?.(parsed.deploymentId, parsed.viewLoginId);
-        return records
-          .write(recordName(parsed.deploymentId), JSON.stringify(parsed))
-          .catch((error: unknown) => {
-            throw credentialStorageError(error);
-          });
+        evictParsed(parsed.deploymentId);
+        try {
+          await records
+            .write(recordName(parsed.deploymentId), JSON.stringify(parsed))
+            .catch((error: unknown) => {
+              throw credentialStorageError(error);
+            });
+        } finally {
+          evictParsed(parsed.deploymentId);
+        }
       });
       options.changed?.(parsed);
     },

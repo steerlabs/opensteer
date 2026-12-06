@@ -20,6 +20,8 @@ import {
   unrefTimer,
 } from "../connections/operation-error.js";
 import { HostTransportError } from "../connections/host-transport-error.js";
+import { HostResponseDeadline } from "../connections/host-response-deadline.js";
+import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { assertMessageLogin, disposeMessageOutbox } from "./message-outbox.js";
 import { nameConnectionFromHost } from "./host-connection.js";
 import type { TranscriptItem } from "@opensteer/protocol/transcript";
@@ -112,6 +114,7 @@ import {
 import { apiVersionQueryParameter } from "@opensteer/deployment-authority";
 import {
   DisplayProducerSourceSchema,
+  HostApiErrorSchema,
   HostToClientMessageSchema,
   browserUsageRunBatchSize,
   includeDeviceAccessRequests,
@@ -150,10 +153,10 @@ import {
   resourceBackedFields,
   type RequestView,
 } from "./client.js";
-import { rawSnapshot, trackSnapshot, type SnapshotReader } from "./host-snapshot-store.js";
+import { trackSnapshot, type SnapshotReader } from "./host-snapshot-store.js";
 import { browserProfileHomeCommand } from "./browser-access.js";
 import type { ExecutionChoice, ExecutionSelection } from "./execution-preferences.js";
-import { createHttpHostApiClient } from "./host-api-client.js";
+import { createHttpHostApiClient, hostRpcGetRequest } from "./host-api-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
 import { RunPlaceStore, type RunPlace } from "./run-place.js";
 import { heldThread } from "./task-list.js";
@@ -162,6 +165,7 @@ import {
   type ClientLifecycle,
   type ClientNetworkState,
   type ClientVisibility,
+  type RealtimeLiveness,
 } from "./lifecycle.js";
 import { PlaceActivityStore } from "./place-activity.js";
 import { placeByKey } from "./places.js";
@@ -191,6 +195,9 @@ const scopedRealtimeTypes = new Set([
 
 type Fetch = typeof globalThis.fetch;
 type Timer = ReturnType<typeof globalThis.setTimeout>;
+const handshakeDiagnosticCooldownMs = 0;
+const handshakeDiagnosticDeadlineMs = 5_000;
+const realtimeAttachDeadlineMs = 15_000;
 
 interface SocketEventMap {
   close: CloseEvent;
@@ -250,8 +257,8 @@ export interface HttpHostClientOptions {
 
   readonly reconnectBaseDelayMs?: number;
   readonly reconnectMaxDelayMs?: number;
-  /** Watches delivery when a socket is proxied across the Desktop bridge. */
-  readonly realtimeLiveness?: { readonly idleMs: number; readonly deadlineMs: number };
+  /** Opening and probe deadlines for this platform's realtime transport. */
+  readonly realtimeLiveness?: RealtimeLiveness;
   /** Where a platform keeps a record of realtime frames this client could not read. */
   readonly reportRealtimeFrame?: (record: RealtimeFrameDiagnostic) => void;
 
@@ -300,10 +307,13 @@ export class HttpHostClient {
   readonly #stream: ScopedPersonalStream;
   readonly #prepareSocket: HttpHostClientOptions["prepareSocket"];
   #probe: { nonce: string; finish(): void; abort(): void } | undefined;
-  #checkingHandshake = false;
+  #handshakeDiagnostic:
+    { readonly controller: AbortController; readonly explicit: boolean } | undefined;
+  #handshakeDiagnosticAfter = 0;
   readonly #realtimeLiveness: HttpHostClientOptions["realtimeLiveness"];
   #lastRealtimeFrameAt = 0;
   #attachDeadline: Timer | undefined;
+  #openDeadline: Timer | undefined;
   readonly #reportRealtimeFrame: HttpHostClientOptions["reportRealtimeFrame"];
   #socket: WebSocketClient | null = null;
   readonly connection: ConnectionController;
@@ -384,16 +394,14 @@ export class HttpHostClient {
   readonly #fetch: Fetch;
   /** Each subscription is a reader: what its listener reads stays watched while it is subscribed. */
   readonly #listeners = new Map<() => void, ResourceInterest>();
-  /** A task's assignment reads, fenced by the viewer; and the tasks whose list is read. */
+  /** A task's assignment reads, fenced by its viewer and its synchronized detail. */
   readonly #assignmentReads = new FencedReads({ epoch: () => String(this.#viewerGeneration) });
-  readonly #assignmentsRead = new Set<string>();
+  readonly #detailReadsWaiting: (() => void)[] = [];
+  #detailReadsActive = 0;
   /** When each assignment was last pushed, by a counter a read notes as it begins. */
   readonly #assignmentPushes = new Map<string, number>();
-  /** Every task whose assignments were asked for under this viewer. */
-  readonly #assignmentKeys = new Set<string>();
   #assignmentPushCount = 0;
   readonly #automationReads = new Map<string, { again: boolean }>();
-  readonly #readAutomations = new Set<string>();
   /**
    * Per currently shown conversation whose browser usage has been freshly read
    * and not since invalidated, the Runs that read covered. Cleared whenever the
@@ -1045,6 +1053,13 @@ export class HttpHostClient {
     this.#unseen = this.#visibility === "background";
     this.#seen(this.#visibility === "foreground");
     const platform = options.lifecycle;
+    if (platform)
+      this.#lifecycleDisposers.push(
+        platform.onNetworkChange((state, path) => {
+          if (state === "offline" || path !== "same")
+            this.#resetHandshakeDiagnostic(path === "reachable" && state !== "offline");
+        }),
+      );
     if (platform?.onFreeze) this.#lifecycleDisposers.push(platform.onFreeze(() => this.#frozen()));
     if (platform?.onResume)
       this.#lifecycleDisposers.push(platform.onResume(() => this.#resumed(platform)));
@@ -1111,12 +1126,19 @@ export class HttpHostClient {
   readonly snapshotReader = (): SnapshotReader => {
     const interest = this.#resources.interest();
     const views = new WeakMap<HostSnapshot, HostSnapshot>();
+    const readKinds = new Set<PersonalResourceKind>();
     return {
       view: (snapshot) =>
-        trackSnapshot(rawSnapshot(snapshot), views, (field) => {
-          for (const kind of resourceKindsOf(field) ?? []) interest.hold(kind);
+        trackSnapshot(snapshot, views, (field) => {
+          for (const kind of resourceKindsOf(field) ?? []) {
+            readKinds.add(kind);
+            interest.hold(kind);
+          }
         }),
-      open: interest.open,
+      open: () => {
+        interest.open();
+        for (const kind of readKinds) interest.hold(kind);
+      },
       close: interest.close,
     };
   };
@@ -1530,6 +1552,11 @@ export class HttpHostClient {
     };
   }
 
+  warmThreadCheckpoint(threadId: string): void {
+    const id = ThreadIdSchema.safeParse(threadId);
+    if (id.success) this.#stream.warmThreadCheckpoint({ kind: "thread", threadId: id.data });
+  }
+
   getThreadTranscript(threadId: string) {
     return this.#reader(threadId);
   }
@@ -1664,11 +1691,8 @@ export class HttpHostClient {
     let previousThread:
       | NonNullable<ReturnType<typeof detail.transcript.getSnapshot>["snapshot"]>["thread"]
       | undefined;
-    let detailGeneration = 0;
     let subscribedGeneration = 0;
-    let readsDue = false;
     let subscribedRepairs = 0;
-    let reread = false;
     let previousAssignments:
       ReturnType<typeof detail.transcript.getSnapshot>["assignments"] | undefined;
     const clearPlaces = () => {
@@ -1731,32 +1755,22 @@ export class HttpHostClient {
         const threads = upsertThread(this.#snapshot.threads, thread);
         if (threads !== this.#snapshot.threads) this.#update({ ...this.#snapshot, threads });
       }
-      // Assignments and automations are read as the subscription opens, beside its snapshot.
-      if (detail.slot && subscribedGeneration !== state.generation) {
-        reread = subscribedGeneration !== 0;
+      if (!state.synchronized || !this.#showsThread(threadId)) return;
+      const refresh =
+        subscribedGeneration !== state.generation || subscribedRepairs !== state.repairs;
+      if (refresh && this.#snapshot.session === "authenticated") {
         subscribedGeneration = state.generation;
         subscribedRepairs = state.repairs;
-        readsDue = true;
-        // A new subscription (a reconnect, a resubscribe) may have skipped the change that ended
-        // an assignment: the task's assignments are read again, as after a repair.
-        if (reread) {
-          this.#assignmentsRead.delete(threadId);
-          this.#assignmentReads.changed(`assignments:${threadId}`);
-        }
-      } else if (state.repairs !== subscribedRepairs) {
-        // A repair replaced the scope: its assignments are read again, as on a new subscription.
-        subscribedRepairs = state.repairs;
-        this.#assignmentsRead.delete(threadId);
-        this.#assignmentReads.changed(`assignments:${threadId}`);
-        reread = true;
-        readsDue = true;
-      }
-      if (readsDue && this.#snapshot.session === "authenticated" && this.#showsThread(threadId)) {
-        readsDue = false;
+        // Side notices have their own revisions. Revalidate after synchronization even when
+        // this cut resumed at the same cursor, keeping the old answers visible until then.
+        this.#assignmentReads.stop(`assignments:${threadId}`);
+        this.#automationReads.delete(threadId);
+        this.#browserUsageReads.delete(threadId);
+        this.#browserUsageRead.delete(threadId);
         this.#ensureAssignments(threadId);
-        this.#ensureAutomations(threadId, reread);
+        this.#ensureAutomations(threadId);
+        this.#ensureBrowserUsage(threadId, "full");
       }
-      if (!state.synchronized || !this.#showsThread(threadId)) return;
       if (placeItems !== state.items || placeQueue !== state.snapshot?.queue) {
         placeItems = state.items;
         placeQueue = state.snapshot?.queue;
@@ -1795,13 +1809,7 @@ export class HttpHostClient {
         this.#runPlaces.flush();
       }
 
-      if (detailGeneration !== state.generation) {
-        detailGeneration = state.generation;
-        // Retained usage is for first paint only; always revalidate a task when shown or reattached.
-        this.#ensureBrowserUsage(threadId, "full");
-      } else if (this.#browserUsageRead.has(threadId)) {
-        this.#checkBrowserUsageRuns();
-      }
+      if (this.#browserUsageRead.has(threadId)) this.#checkBrowserUsageRuns();
     });
     this.#threadReaders.set(threadId, () => {
       release();
@@ -1819,9 +1827,7 @@ export class HttpHostClient {
 
   #clearDetailReads(threadId: string, dropBrowserUsage = false) {
     this.#assignmentReads.stop(`assignments:${threadId}`);
-    this.#assignmentsRead.delete(threadId);
     this.#automationReads.delete(threadId);
-    this.#readAutomations.delete(threadId);
     this.#browserUsageRead.delete(threadId);
     this.#browserUsageReads.delete(threadId);
     this.#browserUsageRunSources.delete(threadId);
@@ -1855,13 +1861,9 @@ export class HttpHostClient {
 
   #clearViewerReads() {
     // Every task's read stops, those still in flight as well as those that installed.
-    for (const threadId of this.#assignmentKeys)
-      this.#assignmentReads.stop(`assignments:${threadId}`);
-    this.#assignmentKeys.clear();
-    this.#assignmentsRead.clear();
+    this.#assignmentReads.stopAll();
     this.#assignmentPushes.clear();
     this.#automationReads.clear();
-    this.#readAutomations.clear();
     this.#browserUsageRead.clear();
     this.#browserUsageReads.clear();
     this.#browserUsageRunSources.clear();
@@ -2276,7 +2278,8 @@ export class HttpHostClient {
               replaced ? undefined : { tasks: old?.tasks, changes: state.taskChanges },
             )
           : undefined;
-      if (state.synchronized) this.#savedViewReadiness = { tasksReady: true };
+      if (state.synchronized && !this.#savedViewReadiness.tasksReady)
+        this.#savedViewReadiness = { tasksReady: true };
       this.#update(
         {
           ...this.#snapshot,
@@ -2856,50 +2859,73 @@ export class HttpHostClient {
   #ensureAssignments(threadId: string): void {
     if (this.#disposed || this.#snapshot.session !== "authenticated") return;
     const key = `assignments:${threadId}`;
-    if (this.#assignmentsRead.has(threadId) || this.#assignmentReads.busy(key)) return;
-    this.#assignmentKeys.add(threadId);
     void this.#assignmentReads
       .request(key, (read) => this.#readAssignments(threadId, read), {
-        observed: () => !this.#disposed && this.#showsThread(threadId),
+        observed: () => this.#detailReadSignal(threadId) !== undefined,
       })
       .catch(() => undefined);
   }
 
-  #ensureAutomations(threadId: string, again = false): void {
+  #detailReadSignal(threadId: string): AbortSignal | undefined {
+    if (this.#disposed || !this.#stream.ready || !this.#showsThread(threadId)) return undefined;
+    const scope = this.#detailScope(threadId);
+    const detail = scope && this.#stream.peekDetail(scope);
+    return detail?.transcript.getSnapshot().synchronized ? detail.controller?.signal : undefined;
+  }
+
+  async #readDetailSideChannel<Result>(signal: AbortSignal, read: () => Promise<Result>) {
+    signal.throwIfAborted();
+    if (this.#detailReadsActive < 2) this.#detailReadsActive++;
+    else await new Promise<void>((resolve) => this.#detailReadsWaiting.push(resolve));
+    try {
+      signal.throwIfAborted();
+      return await read();
+    } finally {
+      const next = this.#detailReadsWaiting.shift();
+      if (next) next();
+      else this.#detailReadsActive--;
+    }
+  }
+
+  #ensureAutomations(threadId: string): void {
     if (
       this.#disposed ||
       this.#snapshot.session !== "authenticated" ||
       !this.#capabilities?.includes("task-family-v1")
     )
       return;
+    const signal = this.#detailReadSignal(threadId);
+    if (!signal) return;
     const pending = this.#automationReads.get(threadId);
     if (pending) {
-      pending.again ||= again;
+      pending.again = true;
       return;
     }
-    if (!again && this.#readAutomations.has(threadId)) return;
     const read = { again: false };
     this.#automationReads.set(threadId, read);
-    void this.#loadAutomations(threadId, read)
+    void this.#loadAutomations(threadId, read, signal)
       .catch(() => undefined)
       .finally(() => {
         if (this.#automationReads.get(threadId) !== read) return;
         this.#automationReads.delete(threadId);
-        // A failure counts as read too, so a streaming conversation does not
-        // ask again with every event; opening it again does.
-        this.#readAutomations.add(threadId);
-        if (read.again) this.#ensureAutomations(threadId, true);
+        if (read.again) this.#ensureAutomations(threadId);
       });
   }
 
-  async #loadAutomations(threadId: string, read: { again: boolean }): Promise<void> {
+  async #loadAutomations(
+    threadId: string,
+    read: { again: boolean },
+    signal: AbortSignal,
+  ): Promise<void> {
     const generation = this.#viewerGeneration;
     const userId = this.#snapshot.user?.id;
     try {
       const response = unwrapRpcResult(
-        await this.rpc["triggers.list"]({ anchorThreadId: threadId }),
+        await this.#readDetailSideChannel(signal, () =>
+          this.rpc["triggers.list"]({ anchorThreadId: threadId }, { signal }),
+        ),
       );
-      if (!this.#viewerStillCurrent(generation, userId)) return;
+      if (signal.aborted || !this.#viewerStillCurrent(generation, userId)) return;
       if (this.#automationReads.get(threadId) !== read) return;
       const automations = familyAutomations(response.triggers, threadId);
       const held = this.#snapshot.threadAutomations[threadId] ?? [];
@@ -2933,25 +2959,31 @@ export class HttpHostClient {
    * has finished, even when the feed's update for it was skipped by a repair.
    */
   async #readAssignments(threadId: string, read: FencedRead): Promise<void> {
+    const detailSignal = this.#detailReadSignal(threadId);
+    if (!detailSignal) return;
+    const signal = AbortSignal.any([detailSignal, read.signal]);
     const startedAt = this.#assignmentPushCount;
     const list = async (open: boolean, before: string | null) => {
       try {
         const response = unwrapRpcResult(
-          await this.rpc["thread.assignments.list"](
-            {
-              ...includeDeviceAccessRequests,
-              threadId,
-              limit: 100,
-              ...(open ? { open } : {}),
-              ...(before === null ? {} : { before }),
-            },
-            { signal: read.signal },
+          await this.#readDetailSideChannel(signal, () =>
+            this.rpc["thread.assignments.list"](
+              {
+                ...includeDeviceAccessRequests,
+                threadId,
+                limit: 100,
+                ...(open ? { open } : {}),
+                ...(before === null ? {} : { before }),
+              },
+              { signal },
+            ),
           ),
         );
         if (response.threadId !== threadId) throw new Error("Assignment page Thread mismatch.");
         return response;
       } catch (error) {
-        if (read.current()) this.#denyOnRefusal(error, this.#assignmentsOfWorker(threadId));
+        if (!signal.aborted && read.current())
+          this.#denyOnRefusal(error, this.#assignmentsOfWorker(threadId));
         throw error;
       }
     };
@@ -2967,18 +2999,10 @@ export class HttpHostClient {
       } while (before !== null);
       complete = true;
     }
-    if (!read.current()) return;
+    if (signal.aborted || !read.current()) return;
     const prior = this.#snapshot.assignments;
     const assignments = mergeAssignments(prior, found);
-    let changed = false;
-    for (const assignment of found) {
-      const prev = prior[assignment.id];
-      const next = assignments[assignment.id];
-      if (next !== prev && (!prev || JSON.stringify(prev) !== JSON.stringify(next))) {
-        changed = true;
-        break;
-      }
-    }
+    let changed = found.some(({ id }) => assignments[id] !== prior[id]);
     if (complete) {
       const returned = new Set<string>(found.map(({ id }) => id));
       for (const [id, held] of Object.entries(assignments))
@@ -2994,7 +3018,6 @@ export class HttpHostClient {
           changed = true;
         }
     }
-    this.#assignmentsRead.add(threadId);
     if (changed) this.#update({ ...this.#snapshot, assignments });
   }
 
@@ -3030,7 +3053,7 @@ export class HttpHostClient {
   #refreshShownAutomations(deploymentId: string): void {
     for (const threadId of new Set([this.#activeThreadId, ...this.#observedThreads.keys()])) {
       if (threadId !== null && this.#threadDeployment.get(threadId) === deploymentId)
-        this.#ensureAutomations(threadId, true);
+        this.#ensureAutomations(threadId);
     }
   }
 
@@ -3046,16 +3069,11 @@ export class HttpHostClient {
       !this.#showsThread(threadId)
     )
       return;
-    if (!this.#stream.ready) return;
     // The Host's usage notices reach only a synchronized subscription, so a read starts only once
     // the task's is: one started earlier could miss a change announced before then. Nothing is
     // lost: each subscription's first synchronized state reads the task's usage whole.
-    const detailScope = this.#detailScope(threadId);
-    if (
-      !detailScope ||
-      !this.#stream.peekDetail(detailScope)?.transcript.getSnapshot().synchronized
-    )
-      return;
+    const signal = this.#detailReadSignal(threadId);
+    if (!signal) return;
     const pending = this.#browserUsageReads.get(threadId);
     if (pending) {
       if (mode === "full") pending.again = "full";
@@ -3078,7 +3096,7 @@ export class HttpHostClient {
         },
       });
     }
-    void this.#readBrowserUsage(threadId, scope ?? runIds, scope === null, read, startedAt)
+    void this.#readBrowserUsage(threadId, scope ?? runIds, scope === null, read, startedAt, signal)
       .catch(() => false)
       .then((settled) => {
         if (this.#browserUsageReads.get(threadId) !== read) return;
@@ -3114,11 +3132,13 @@ export class HttpHostClient {
     whole: boolean,
     read: { again: "full" | "missing" | null },
     startedAt: number,
+    signal: AbortSignal,
   ): Promise<boolean> {
     const generation = this.#viewerGeneration;
     const userId = this.#snapshot.user?.id;
     const deploymentId = this.#snapshot.deploymentId;
     const current = () =>
+      !signal.aborted &&
       this.#viewerStillCurrent(generation, userId) &&
       this.#snapshot.deploymentId === deploymentId &&
       this.#browserUsageReads.get(threadId) === read &&
@@ -3132,34 +3152,19 @@ export class HttpHostClient {
           .map((id) => RunIdSchema.parse(id)),
     );
     try {
-      const concurrency = 4;
-      for (let start = 0; start < batches.length; start += concurrency) {
-        // Wait for the whole wave to settle so an early failure cannot release the slot
-        // while sibling RPCs in the same wave are still in flight.
-        const results = await Promise.allSettled(
-          batches
-            .slice(start, start + concurrency)
-            .map((batch) =>
-              this.rpc["thread.browserUsage.get"]({ threadId, runIds: batch }).then(
-                unwrapRpcResult,
-              ),
-            ),
+      for (const batch of batches) {
+        const response = unwrapRpcResult(
+          await this.#readDetailSideChannel(signal, () =>
+            this.rpc["thread.browserUsage.get"]({ threadId, runIds: batch }, { signal }),
+          ),
         );
         if (!current()) return false;
-        const firstFailure = results.find(
-          (result): result is PromiseRejectedResult => result.status === "rejected",
-        );
-        if (firstFailure) throw firstFailure.reason;
-        for (const result of results) {
-          if (result.status !== "fulfilled") continue;
-          const response = result.value;
-          if (
-            response.threadId !== threadId ||
-            response.uses.some((use) => use.threadId !== threadId)
-          )
-            throw new Error("Browser usage Thread mismatch.");
-          for (const use of response.uses) uses.set(browserUseKey(use.sessionId, use), use);
-        }
+        if (
+          response.threadId !== threadId ||
+          response.uses.some((use) => use.threadId !== threadId)
+        )
+          throw new Error("Browser usage Thread mismatch.");
+        for (const use of response.uses) uses.set(browserUseKey(use.sessionId, use), use);
       }
     } catch (error) {
       if (!current()) return false;
@@ -4179,6 +4184,7 @@ export class HttpHostClient {
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#resetHandshakeDiagnostic();
     if (this.#doneCountTimer) clearTimeout(this.#doneCountTimer);
     // Their retries are gated on observation already; this also lets their timers go now.
     this.#taskReads.dispose();
@@ -4845,6 +4851,16 @@ export class HttpHostClient {
   #connectionChanged(state: ClientConnectionState, old: ClientConnectionState) {
     this.#network = state.network;
     this.#visibility = state.visibility;
+    if (
+      state.visibility !== old.visibility ||
+      state.route !== old.route ||
+      state.network === "offline" ||
+      state.phase === "ready" ||
+      state.phase === "idle"
+    )
+      this.#resetHandshakeDiagnostic();
+    else if (old.network === "offline") this.#resetHandshakeDiagnostic(true);
+    else if (state.phase === "blocked") this.#handshakeDiagnostic?.controller.abort();
     if (state.visibility === "background" && old.visibility !== "background") {
       this.#backgroundShellGeneration = this.#stream.shell.getSnapshot().generation;
       this.#stream.setBackground(true);
@@ -4864,6 +4880,14 @@ export class HttpHostClient {
           : state.network === "offline" || state.phase === "recovering"
             ? "offline"
             : "connecting";
+    if (
+      state.phase === "blocked" &&
+      state.issue?.code === "access-lost" &&
+      old.phase !== "blocked"
+    ) {
+      this.#stream.clear(true);
+      this.#forgetViewer({ connection });
+    }
     if (
       connection !== this.#snapshot.connection ||
       state.showInterruption !== this.#snapshot.connectionInterrupted ||
@@ -4940,6 +4964,7 @@ export class HttpHostClient {
   }
 
   openConnection(attempt: ConnectionAttempt): Promise<ConnectionLease> {
+    if (attempt.intent === "explicit") this.#resetHandshakeDiagnostic();
     const ready = Promise.withResolvers<ConnectionLease>();
     const closed = Promise.withResolvers<ReturnType<typeof classifyClientFailure>>();
     const loaded = Promise.withResolvers<void>();
@@ -4963,6 +4988,7 @@ export class HttpHostClient {
     const abort = () => fail(attempt.signal.reason);
     const lease: ConnectionLease = {
       closed: closed.promise,
+      ...(this.#realtimeLiveness ? { liveness: this.#realtimeLiveness } : {}),
       close,
       lastProgressAt: () => this.#lastRealtimeFrameAt,
       reconnectOnForeground: () =>
@@ -5044,26 +5070,93 @@ export class HttpHostClient {
     });
   }
 
-  async #diagnoseHandshake(signal: AbortSignal) {
-    if (this.#checkingHandshake || signal.aborted) return;
-    this.#checkingHandshake = true;
+  #resetHandshakeDiagnostic(keepExplicit = false) {
+    if (keepExplicit && this.#handshakeDiagnostic?.explicit) return;
+    this.#handshakeDiagnosticAfter = 0;
+    this.#handshakeDiagnostic?.controller.abort();
+    this.#handshakeDiagnostic = undefined;
+  }
+
+  async #diagnoseHandshake(signal?: AbortSignal): Promise<HostClientRequestError | undefined> {
+    if (this.#handshakeDiagnostic || Date.now() < this.#handshakeDiagnosticAfter) return undefined;
+    const cooldownMs =
+      this.#realtimeLiveness?.diagnosticCooldownMs ?? handshakeDiagnosticCooldownMs;
+    const diagnostic = { controller: new AbortController(), explicit: signal !== undefined };
+    this.#handshakeDiagnostic = diagnostic;
+    this.#handshakeDiagnosticAfter = Date.now() + cooldownMs;
+    const generation = this.#sessionGeneration;
+    const deadline = new HostResponseDeadline(
+      signal
+        ? AbortSignal.any([signal, diagnostic.controller.signal])
+        : diagnostic.controller.signal,
+    );
+    deadline.reset(handshakeDiagnosticDeadlineMs);
+    let resetCooldown = false;
     try {
-      const result = await this.rpc["personal.shell.get"]({}, { signal });
-      signal.throwIfAborted();
-      if (!result.ok && result.error.code === "unauthorized") this.#expireSession();
-      else if (
-        !result.ok &&
+      // This probe only needs refusal headers or a version error envelope. Its verdict is
+      // fenced by the connection before it may affect the session.
+      const { headers, url } = hostRpcGetRequest(
+        this.#baseUrl,
+        "personal.shell.get",
+        {},
+        scopedPersonalApiVersion,
+      );
+      const response = await deadline.wait(
+        this.#fetch(url, {
+          credentials: "include",
+          headers,
+          method: "GET",
+          signal: deadline.controller.signal,
+        }),
+      );
+      if (generation !== this.#sessionGeneration || deadline.controller.signal.aborted)
+        return undefined;
+      if (response.status === 401 || response.status === 403 || response.status === 426) {
+        void response.body?.cancel().catch(() => undefined);
+        if (response.status === 426) return updateRequired();
+        return sessionRefusal(response.status);
+      }
+      if (response.ok) {
+        void response.body?.cancel().catch(() => undefined);
+        return undefined;
+      }
+      const bytes = await deadline.wait(
+        readBoundedResponse(response, {
+          maximumBytes: 96 * 1024,
+          signal: deadline.controller.signal,
+          sizeError: () => new HostTransportError("response-too-large"),
+        }),
+      );
+      if (generation !== this.#sessionGeneration || deadline.controller.signal.aborted)
+        return undefined;
+      const body = JSON.parse(new TextDecoder().decode(bytes)) as {
+        readonly error?: unknown;
+      } | null;
+      const error = HostApiErrorSchema.safeParse(body?.error);
+      if (
+        error.success &&
         ["unsupported-version", "api-version-mismatch", "unknown-method"].includes(
-          result.error.reason ?? "",
+          error.data.reason ?? "",
         )
       )
-        this.#socketFailed(updateRequired());
-      else this.#socketFailed(new HostTransportError("unreachable"));
+        return updateRequired();
     } catch (error) {
-      if (!signal.aborted) this.#socketFailed(error);
+      // A replaced attachment should be diagnosed promptly on the next attempt;
+      // an ordinary unreachable error on the same attachment keeps its cooldown.
+      if (
+        this.#handshakeDiagnostic === diagnostic &&
+        error instanceof HostTransportError &&
+        error.code === "deployment-changed"
+      )
+        resetCooldown = true;
     } finally {
-      this.#checkingHandshake = false;
+      deadline.dispose();
+      if (this.#handshakeDiagnostic === diagnostic) {
+        this.#handshakeDiagnostic = undefined;
+        this.#handshakeDiagnosticAfter = resetCooldown ? 0 : Date.now() + cooldownMs;
+      }
     }
+    return undefined;
   }
 
   #resumeForeground() {
@@ -5080,11 +5173,40 @@ export class HttpHostClient {
     // Storage never holds the attach: past a short wait the socket attaches without a cursor, and
     // a read that lands later is dropped.
     const restored = this.#stream.restore().catch(() => undefined);
+    let handshakeFailed = false;
+    const failed = (error = new HostTransportError("unreachable"), reason?: string) => {
+      if (this.#stream.ready) {
+        this.#socketFailed(error, reason);
+        return;
+      }
+      if (handshakeFailed || attempt.signal.aborted) return;
+      handshakeFailed = true;
+      this.#clearSocketDeadlines();
+      if (attempt.intent === "explicit") {
+        void this.#diagnoseHandshake(attempt.signal).then((diagnosis) => {
+          if (attempt.signal.aborted) return;
+          this.#socketFailed(diagnosis ?? error, reason);
+          if (diagnosis?.code === "unauthorized") this.#expireSession();
+        });
+      } else {
+        const diagnosis = this.#diagnoseHandshake();
+        this.#socketFailed(error, reason);
+        void diagnosis.then((diagnosis) => {
+          if (!diagnosis) return;
+          if (
+            attempt.failWhileRecovering?.(classifyClientFailure(diagnosis)) &&
+            diagnosis.code === "unauthorized"
+          )
+            this.#expireSession();
+        });
+      }
+    };
     let socket: WebSocketClient;
     try {
       socket = this.#webSocketFactory(this.#webSocketUrl("/v1/realtime"));
     } catch {
-      throw new HostTransportError("unreachable");
+      failed();
+      return;
     }
     if (attempt.signal.aborted) {
       socket.close();
@@ -5092,15 +5214,20 @@ export class HttpHostClient {
     }
     this.#socket = socket;
     this.#lastRealtimeFrameAt = Date.now();
-    const liveness = this.#realtimeLiveness;
-    this.#attachDeadline = setTimeout(
-      () => {
-        if (this.#socket === socket)
-          this.#socketFailed(new HostTransportError("timed-out"), "Realtime channel silent");
-      },
-      liveness ? Math.min(15_000, liveness.idleMs + liveness.deadlineMs) : 15_000,
-    );
+    this.#openDeadline = setTimeout(() => {
+      if (this.#socket === socket)
+        failed(new HostTransportError("timed-out"), "Realtime socket did not open");
+    }, this.#realtimeLiveness?.openDeadlineMs ?? realtimeAttachDeadlineMs);
+    unrefTimer(this.#openDeadline);
     socket.addEventListener("open", () => {
+      if (this.#socket !== socket || handshakeFailed) return;
+      clearTimeout(this.#openDeadline);
+      this.#openDeadline = undefined;
+      this.#attachDeadline = setTimeout(() => {
+        if (this.#socket === socket)
+          failed(new HostTransportError("timed-out"), "Realtime channel silent");
+      }, realtimeAttachDeadlineMs);
+      unrefTimer(this.#attachDeadline);
       let waited: ReturnType<typeof setTimeout> | undefined;
       const ready = new Promise<void>((resolve) => {
         waited = setTimeout(resolve, savedStartWaitMs);
@@ -5108,18 +5235,18 @@ export class HttpHostClient {
       });
       void ready.then(() => {
         clearTimeout(waited);
-        if (this.#socket !== socket) return;
+        if (this.#socket !== socket || handshakeFailed) return;
         try {
           // Where agents work is told again on this socket as it attaches: nothing older is kept.
           this.#dropLiveWork();
           this.#stream.attach((message) => socket.send(JSON.stringify(message)));
         } catch {
-          this.#socketFailed();
+          failed();
         }
       });
     });
     socket.addEventListener("message", ({ data }) => {
-      if (this.#socket !== socket || typeof data !== "string") return;
+      if (this.#socket !== socket || handshakeFailed || typeof data !== "string") return;
       if (this.#realtimeLiveness) this.#lastRealtimeFrameAt = Date.now();
       const wireBytes = utf8ByteLength(data);
       if (wireBytes > personalDetailFrameMaxBytes) {
@@ -5164,12 +5291,9 @@ export class HttpHostClient {
     socket.addEventListener("close", (event) => {
       if (this.#socket !== socket) return;
       this.#quietLiveWork();
-      if (
-        event.code === 4401 ||
-        event.code === 4403 ||
-        (event.code === 4003 && event.reason === "Session ended")
-      )
+      if (event.code === 4401 || (event.code === 4003 && event.reason === "Session ended"))
         this.#expireSession();
+      else if (event.code === 4403) this.#socketFailed(sessionRefusal(403));
       else {
         const affected = affectedPersonalSubscriptions(event.reason ?? "");
         if (affected !== null) {
@@ -5189,14 +5313,12 @@ export class HttpHostClient {
           this.#clearAttachmentReads();
         }
         if (event.code === unsupportedVersionCloseCode) this.#socketFailed(updateRequired());
-        else if (!this.#stream.ready) void this.#diagnoseHandshake(attempt.signal);
-        else this.#socketFailed();
+        else failed();
       }
     });
     socket.addEventListener("error", () => {
       if (this.#socket !== socket) return;
-      if (this.#stream.ready) this.#socketFailed();
-      else void this.#diagnoseHandshake(attempt.signal);
+      failed();
     });
   }
 
@@ -5229,9 +5351,15 @@ export class HttpHostClient {
     socket?.close(1000, reason);
   }
 
-  #finishLoad() {
-    if (this.#attachDeadline) clearTimeout(this.#attachDeadline);
+  #clearSocketDeadlines() {
+    clearTimeout(this.#openDeadline);
+    clearTimeout(this.#attachDeadline);
+    this.#openDeadline = undefined;
     this.#attachDeadline = undefined;
+  }
+
+  #finishLoad() {
+    this.#clearSocketDeadlines();
     this.#resolveLoad?.();
     this.#resolveLoad = undefined;
     this.#load = undefined;
@@ -5382,7 +5510,7 @@ export class HttpHostClient {
 
   #expireSession() {
     if (this.#disposed || this.#snapshot.session === "authentication-required") return;
-    this.connection.invalidateScope();
+    if (this.connection.getSnapshot().issue?.code !== "sign-in") this.connection.invalidateScope();
     this.#closeSocket();
     this.#stream.clear(true);
     this.#forgetViewer({
@@ -5468,7 +5596,8 @@ export class HttpHostClient {
   #update(snapshot: HostSnapshot, projectThreadState = false): void {
     if (this.#disposed) return;
 
-    if (snapshot.session !== "authenticated") this.#savedViewReadiness = emptySavedViewReadiness();
+    if (snapshot.session !== "authenticated" && this.#savedViewReadiness.tasksReady)
+      this.#savedViewReadiness = emptySavedViewReadiness();
     if (
       !this.#capabilities?.includes("task-family-v1") &&
       Object.keys(snapshot.threadAutomations).length > 0
@@ -5670,7 +5799,13 @@ function mergeAssignments(
   const merged = { ...prior };
   for (const assignment of incoming) {
     const existing = merged[assignment.id];
-    if (!existing || assignment.revision >= existing.revision) merged[assignment.id] = assignment;
+    if (
+      !existing ||
+      assignment.revision > existing.revision ||
+      (assignment.revision === existing.revision &&
+        JSON.stringify(assignment) !== JSON.stringify(existing))
+    )
+      merged[assignment.id] = assignment;
   }
   return merged;
 }
@@ -6008,6 +6143,14 @@ function updateRequired(): HostClientRequestError {
     reason: "unsupported-version",
     retryable: false,
     status: 426,
+  });
+}
+
+function sessionRefusal(status: 401 | 403): HostClientRequestError {
+  return new HostClientRequestError({
+    code: status === 401 ? "unauthorized" : "forbidden",
+    message: status === 401 ? "Sign in to continue." : "You no longer have access to this Host.",
+    status,
   });
 }
 

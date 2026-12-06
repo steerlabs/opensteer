@@ -8,14 +8,24 @@ import {
   filterThreads,
   mainDoneTasks,
   sameTaskListSource,
+  sessionActingIn,
   taskAttention,
   taskList,
   taskTime,
+  threadInDirectory,
   type HostClient,
   type TaskRow,
 } from "@opensteer/client/host";
 import { useClientConnection, useHostSnapshot } from "@opensteer/client/react";
-import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -24,8 +34,11 @@ import {
   View,
   type ListRenderItemInfo,
 } from "react-native";
+import { useSafeAreaFrame } from "react-native-safe-area-context";
+import { useListScrolling } from "../lib/use-list-scrolling.js";
+import { sessionRowOf } from "../thread/agent-session-model.js";
 import { color, radius, space, touchTarget } from "../theme.js";
-import { refreshNow } from "../ui/connection-live.js";
+import { refreshNow, useShowsLive } from "../ui/connection-live.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, SectionLabel } from "../ui/primitives.js";
 import { useListContentInsets } from "../ui/screen.js";
@@ -74,6 +87,16 @@ export function TasksPane(props: {
   const doneOnly = props.done === true;
   const insets = useListContentInsets(space[32]);
   const { snapshot } = useHostSnapshot(hostClient, sameTaskListSource);
+  const { width } = useSafeAreaFrame();
+  const paddingLeft = Math.max(0, insets.paddingLeft - space[12]);
+  const paddingRight = Math.max(0, insets.paddingRight - space[12]);
+  const rowWidth = Math.max(0, width - paddingLeft - paddingRight);
+  const scrolling = useListScrolling();
+  const live = useShowsLive(hostClient.connection);
+  const warmTask = useCallback(
+    (threadId: string) => hostClient.warmThreadCheckpoint?.(threadId),
+    [hostClient],
+  );
   const { readyRevision } = useClientConnection(hostClient.connection);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -84,7 +107,11 @@ export function TasksPane(props: {
   // A Host that keeps Done newest Done first lists it apart; an older one
   // leaves it in the asked-ordered list.
   const keepsDone = snapshot.quietTasksAvailable === true && doneOnly;
-  const doneLoaded = keepsDone && personDoneTaskList(snapshot) !== null;
+  const doneList = useMemo(
+    () => (keepsDone ? personDoneTaskList(snapshot) : null),
+    [keepsDone, snapshot],
+  );
+  const doneLoaded = doneList !== null;
 
   // Asked again each time the connection is ready, until the list has come.
   useEffect(() => {
@@ -95,8 +122,21 @@ export function TasksPane(props: {
   const now = Date.now();
   const read = snapshot.tasks;
   const searching = query.trim() !== "";
-  const list = taskList(snapshot, { personTasksOnly: !searching });
-  const doneList = keepsDone ? personDoneTaskList(snapshot) : null;
+  const list = useMemo(
+    () => taskList(snapshot, { personTasksOnly: !searching }),
+    [searching, snapshot],
+  );
+  const sessions = useMemo(() => {
+    const rows = new Map<string, ReturnType<typeof sessionRowOf>>();
+    for (const row of [...list.working, ...list.ready, ...list.done]) {
+      if (!row.connectedAgentTask) continue;
+      const id = row.threadId;
+      const thread = threadInDirectory(id, snapshot);
+      if (thread !== null)
+        rows.set(id, sessionRowOf({ threads: [thread] }, id, sessionActingIn(snapshot, id)));
+    }
+    return rows;
+  }, [list, snapshot]);
   const doneAlone = doneOnly && keepsDone;
   const loaded = doneAlone ? doneList !== null : read !== null;
   const doneRows = keepsDone ? (doneList?.rows ?? []) : list.done;
@@ -249,10 +289,15 @@ export function TasksPane(props: {
         case "task":
           return (
             <TaskRowView
+              hostClient={hostClient}
+              live={live}
               onOpen={onOpenTask}
+              onPressIn={warmTask}
               origin={origins.get(item.row.originConnectionId ?? "")}
               onSetDone={moveTask}
               row={item.row}
+              rowWidth={rowWidth}
+              session={sessions.get(item.row.threadId)}
               selected={false}
               shelf={item.shelf}
               time={item.time}
@@ -260,7 +305,7 @@ export function TasksPane(props: {
           );
       }
     },
-    [moveTask, onOpenTask, origins],
+    [hostClient, live, moveTask, onOpenTask, origins, rowWidth, sessions, warmTask],
   );
 
   return (
@@ -272,8 +317,8 @@ export function TasksPane(props: {
         styles.content,
         {
           paddingBottom: insets.paddingBottom,
-          paddingLeft: Math.max(0, insets.paddingLeft - space[12]),
-          paddingRight: Math.max(0, insets.paddingRight - space[12]),
+          paddingLeft,
+          paddingRight,
         },
       ]}
       contentInsetAdjustmentBehavior="automatic"
@@ -318,7 +363,12 @@ export function TasksPane(props: {
           tintColor={color.muted}
         />
       }
+      onScroll={scrolling.onScroll}
+      onScrollBeginDrag={scrolling.onScrollBeginDrag}
+      onScrollEndDrag={scrolling.onScrollEndDrag}
+      onTouchCancel={scrolling.onTouchCancel}
       renderItem={renderItem}
+      scrollEventThrottle={16}
     />
   );
 }
