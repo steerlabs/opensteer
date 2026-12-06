@@ -609,29 +609,33 @@ export function mountCollaborate(root: HTMLElement): void {
     placePointer(you, event.clientX, event.clientY, bounds);
   });
 
+  function flushDrag(): void {
+    if (!pendingDrag || !drag) return;
+    const { clientX, clientY, altKey } = pendingDrag;
+    pendingDrag = null;
+    const dx = clientX - drag.clientX;
+    const dy = clientY - drag.clientY;
+    if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+    drag.moved = true;
+    // Reuse bounds captured at pointerdown so dragging performs zero read-after-write reflows.
+    moveChart(
+      drag.x + (dx / drag.bounds.width) * 100,
+      drag.y + (dy / drag.bounds.height) * 100,
+      !altKey,
+      drag.bounds,
+      drag.chartW,
+      drag.chartH,
+    );
+    placePointer(you, clientX, clientY, drag.bounds);
+  }
+
   chart.addEventListener("pointermove", (event) => {
     if (drag?.id !== event.pointerId) return;
     pendingDrag = { clientX: event.clientX, clientY: event.clientY, altKey: event.altKey };
     if (!dragRaf) {
       dragRaf = requestAnimationFrame(() => {
         dragRaf = 0;
-        if (!pendingDrag || !drag) return;
-        const { clientX, clientY, altKey } = pendingDrag;
-        pendingDrag = null;
-        const dx = clientX - drag.clientX;
-        const dy = clientY - drag.clientY;
-        if (!drag.moved && Math.hypot(dx, dy) < 3) return;
-        drag.moved = true;
-        // Reuse bounds captured at pointerdown so dragging performs zero read-after-write reflows.
-        moveChart(
-          drag.x + (dx / drag.bounds.width) * 100,
-          drag.y + (dy / drag.bounds.height) * 100,
-          !altKey,
-          drag.bounds,
-          drag.chartW,
-          drag.chartH,
-        );
-        placePointer(you, clientX, clientY, drag.bounds);
+        flushDrag();
       });
     }
   });
@@ -640,6 +644,7 @@ export function mountCollaborate(root: HTMLElement): void {
     if (drag?.id !== event.pointerId) return;
     cancelAnimationFrame(dragRaf);
     dragRaf = 0;
+    if (event.type === "pointerup") flushDrag();
     pendingDrag = null;
     alignPending = alignPending || drag.moved;
     drag = null;

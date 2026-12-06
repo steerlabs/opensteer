@@ -179,7 +179,17 @@
   min-height: 510px;
 }
 #ais {
-  min-height: 150px;
+  min-height: 158px;
+}
+@media (max-width: 780px) {
+  #why-demo {
+    min-height: calc(max(260px, (100vw - 40px) * 10.6 / 16) * 2 + 208px);
+  }
+}
+@media (max-width: 720px) {
+  #ais {
+    min-height: 260px;
+  }
 }
 .band h2,
 .closing h2 {

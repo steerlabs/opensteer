@@ -1574,7 +1574,12 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
     if (shouldRun === running) return;
     running = shouldRun;
     if (!started) {
-      if (!running) window.clearTimeout(introTimer);
+      window.clearTimeout(introTimer);
+      if (running) {
+        introTimer = window.setTimeout(() => {
+          if (running && !started) play(0);
+        }, OPENING);
+      }
       return;
     }
     for (const anim of root.getAnimations({ subtree: true })) {
@@ -1997,17 +2002,45 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
   }).observe(lens);
 
   upright.addEventListener("change", () => {
+    if (!started) {
+      aim = shotOf("mac", ROOM_FAR, upright.matches);
+      world.style.transform = camera(aim);
+      return;
+    }
     const story = STORIES[at];
     if (!story) return;
-    const look =
-      root.classList.contains("is-roaming") &&
-      story.reveal &&
-      (upright.matches || !story.revealUpright)
-        ? story.reveal
-        : story.look;
-    aim = { ...shotOf(story.thing, look, upright.matches), ...options.shot };
-    if (flight?.playState !== "running") world.style.transform = camera(aim);
-    if (started) frameUp(story);
+    if (inTake && story.take && flight) {
+      const currentTime = flight.currentTime;
+      shoot(
+        story.take.map(([ms, l]) => [
+          ms,
+          { ...shotOf(story.thing, l, upright.matches), ...options.shot },
+        ]),
+      );
+      if (flight && typeof currentTime === "number") flight.currentTime = currentTime;
+    } else {
+      const look =
+        story.device === "os-wake" && (reducedMotion || options.hold === "idle")
+          ? DESKTOP_HERO
+          : root.classList.contains("is-roaming") &&
+              story.reveal &&
+              (upright.matches || !story.revealUpright)
+            ? story.reveal
+            : story.look;
+      const target = { ...shotOf(story.thing, look, upright.matches), ...options.shot };
+      const timing = flight?.effect?.getComputedTiming();
+      const remaining =
+        flight &&
+        (flight.playState === "running" || flight.playState === "paused") &&
+        timing &&
+        typeof timing.duration === "number" &&
+        typeof timing.localTime === "number"
+          ? Math.max(0, timing.duration - timing.localTime)
+          : 0;
+      fly(target, remaining);
+    }
+    frameUp(story);
+    if (activeGuide) delete activeGuide.cached;
   });
 
   if (options.story !== undefined) {
@@ -2027,11 +2060,6 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
       if (now === seen) return;
       seen = now;
       syncPlayback();
-      if (seen && !started && !paused && !document.hidden) {
-        introTimer = window.setTimeout(() => {
-          if (seen && !paused && !document.hidden) play(0);
-        }, OPENING);
-      }
     },
     { threshold: 0.12 },
   ).observe(lens);
