@@ -1879,11 +1879,14 @@ export class MobileClient {
   }
 
   async #deselectNow(): Promise<void> {
+    // Back on the list, no Home is this phone's: the next launch is stock.
+    const left = this.#attachedDeploymentId ?? this.#selectionPreference ?? null;
     await this.#selectionFile.write(null);
     this.savedViews.select(null, null, () => false);
     this.#selectionPreference = null;
     this.#selectionFileLoaded = true;
     this.#releaseAttachment();
+    if (left !== null) this.#homeUi?.forget(left);
     await this.#republish();
   }
 

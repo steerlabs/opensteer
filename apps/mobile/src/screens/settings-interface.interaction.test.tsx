@@ -160,6 +160,19 @@ describe("Settings → Interface", () => {
     expect(button("Use standard interface")).toBeNull();
   });
 
+  it("asks the person to reopen Opensteer when this phone could not open it now", async () => {
+    openStandard.mockRejectedValueOnce(new Error("No update to reload into."));
+    const home = homeWith(build);
+    await render(home.client, runningBuild);
+    await act(async () => button("Use standard interface")?.click());
+    await act(async () => undefined);
+    expect(openStandard).toHaveBeenCalledOnce();
+    // The Home's choice stands: the next launch opens it.
+    expect(text()).toContain("Standard");
+    expect(text()).toContain("Reopen Opensteer to finish switching to the standard interface.");
+    expect(button("Use standard interface")).toBeNull();
+  });
+
   it("offers nothing to undo while the standard interface is active", async () => {
     await render(homeWith(null).client, runningStock);
     expect(text()).toContain("Standard");
