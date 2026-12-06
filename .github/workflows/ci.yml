@@ -643,9 +643,7 @@ jobs:
       - run: mkdir -p "$RUNNER_TEMP/evidence"
       - name: Install Electron binary
         shell: bash
-        env:
-          electron_config_cache: ${{ env.HOME }}/.cache/electron
-        run: (cd apps/desktop && node node_modules/electron/install.js)
+        run: (cd apps/desktop && electron_config_cache="$HOME/.cache/electron" node node_modules/electron/install.js) 2>&1 | tee "$RUNNER_TEMP/evidence/electron-install.log"
       - name: Run Electron capture lifecycle contract
         shell: bash
         run: |
