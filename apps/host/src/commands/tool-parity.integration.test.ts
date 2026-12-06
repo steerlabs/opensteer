@@ -29,6 +29,7 @@ import { TriggerService } from "../triggers/trigger-service.js";
 import { TabService } from "../tabs/tab-service.js";
 import { AppService } from "../apps/app-service.js";
 import { LocalServerRegistry } from "../local-servers/local-server-registry.js";
+import { CommandTools } from "../mcp/handlers/commands.js";
 import { PluginToolHandlers } from "../mcp/handlers/plugins.js";
 import { startBrowserRuntime } from "../browser/browser-runtime.test-support.js";
 import { agentCommandAdmission, agentCommandScope, dispatchCommand } from "./dispatch.js";
@@ -147,6 +148,10 @@ const decided: Readonly<Record<string, string>> = {
     "the test's apps computer is offline: the start was admitted and then refused there (computer_offline), as tab.open (profile) is by the test's browser",
   "plugins.remove / everything":
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
+  "plugins.workflow.start / own-supervised":
+    "the resource-update tool is offered for schedules in Supervised and still requires Full access for workflow actions",
+  "plugins.workflow.stop / own-supervised":
+    "the resource-update tool is offered for schedules in Supervised and still requires Full access for workflow actions",
   "plugins.install / selected-not":
     "differs from the tool at f4d789f84: a grant holding nothing has no tool server today; a new plugin is outside the grant and the door asks for more (the table's (d))",
   "plugin.remove / everything":
@@ -692,7 +697,7 @@ async function setUpParity() {
         .execute();
     };
     /** Its turn back, and the asks the scenario opened declined by the person. */
-    const settleAsks = async () => {
+    const settleAsks = async (commandType = "app.access.%") => {
       await host.store.database
         .updateTable("runs")
         .set({ phase: "turn" })
@@ -702,7 +707,7 @@ async function setUpParity() {
         .selectFrom("requests")
         .select("id")
         .where("status", "=", "pending")
-        .where(sql<string>`command->>'type'`, "like", "app.access.%")
+        .where(sql<string>`command->>'type'`, "like", commandType)
         .execute();
       for (const { id } of asks)
         await asPerson({
@@ -1115,14 +1120,16 @@ export default defineApp({}, { tools: router({ tick }),
       {
         name: "plugins.schedule.configure",
         tool: "opensteer_plugin_resource_update",
-        after: () =>
-          plugins.resourcesUpdate(
-            {
-              pluginId: featured.pluginId,
-              change: { action: "schedule.configure", schedule: "tick", enabled: false },
-            } as never,
-            personally,
-          ),
+        before: askAtOnce,
+        after: async () => {
+          await settleAsks("plugins.schedule.configure");
+          await asPerson({
+            type: "plugins.schedule.configure",
+            pluginId: featured.pluginId,
+            schedule: "tick",
+            enabled: false,
+          });
+        },
         args: () => ({
           pluginId: featured.pluginId,
           change: { action: "schedule.configure", schedule: "tick", enabled: true },
@@ -1736,6 +1743,10 @@ export default defineApp({}, { tools: router({ tick }),
       type: "plugins.remove",
       pluginId: (input as { plugin: string }).plugin,
     }));
+    intercept(CommandTools.prototype, "opensteer_command", ([call]) => {
+      const { command } = (call as { input: { command: Record<string, unknown> } }).input;
+      return command.type === "plugins.schedule.configure" ? command : undefined;
+    });
     intercept(plugins, "resourcesUpdate", ([input]) => {
       const { pluginId, change } = input as {
         pluginId: string;
@@ -1743,7 +1754,6 @@ export default defineApp({}, { tools: router({ tick }),
       };
       const { action, key: _key, ...rest } = change;
       const type = {
-        "schedule.configure": "plugins.schedule.configure",
         "workflow.start": "plugins.workflow.start",
         "workflow.stop": "plugins.workflow.stop",
         "webhook.remove": "plugins.webhook.remove",
