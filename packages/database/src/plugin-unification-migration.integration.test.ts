@@ -1030,7 +1030,7 @@ it("moves a retained server and retires several placements in registry key order
   expect(await registry.staticPage(home.userId, firstId)).toEqual(pages);
   const base = (await registry.get(home.userId, firstId))!.activeVersion!;
   await local.requestState(home.userId, first.id, false);
-  await local.place(home.userId, first.id, base, runnerId);
+  await local.place(home.userId, first.id, base, runnerId, { running: true });
   expect(await registry.get(home.userId, firstId)).toMatchObject({ activeVersion: base + 1 });
   expect(await local.get(first.id)).toMatchObject({ runnerId, running: true });
   const [moved] = await registryVersions(firstId);
@@ -1065,7 +1065,7 @@ it("moves a retained server and retires several placements in registry key order
     const pluginId = (await registry.localServerId(id))!;
     const version = (await registry.get(home.userId, pluginId))!.activeVersion!;
     await local.requestState(home.userId, id, false);
-    await local.place(home.userId, id, version, runnerId);
+    await local.place(home.userId, id, version, runnerId, { running: true });
     expect(await local.get(id)).toMatchObject({ runnerId, runtimeRequested: true });
   }
   await new OpensteerStore(database).revokeRunner(runnerId, home.userId);

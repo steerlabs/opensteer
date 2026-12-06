@@ -373,14 +373,14 @@ export interface InstallIntegrationMutation {
 interface RetiredRunnerSession {
   readonly id: IntegrationServerId;
   readonly runnerId: RunnerId;
-  readonly runtimeOwnerAttemptId: string | null;
+  readonly toolGeneration: number;
 }
 
 function retiredRunnerSessions(
   servers: readonly {
     id: IntegrationServerId;
     transport: unknown;
-    runtimeOwnerAttemptId: string | null;
+    toolGeneration: number;
   }[],
 ): RetiredRunnerSession[] {
   return servers.flatMap((server) => {
@@ -390,7 +390,7 @@ function retiredRunnerSessions(
           {
             id: server.id,
             runnerId: runnerId as RunnerId,
-            runtimeOwnerAttemptId: server.runtimeOwnerAttemptId,
+            toolGeneration: server.toolGeneration,
           },
         ]
       : [];
@@ -708,7 +708,7 @@ export async function uninstallIntegrationInTransaction(
   const now = new Date();
   const removedServers = await transaction
     .selectFrom("integrationServers")
-    .select(["id", "transport", "runtimeOwnerAttemptId"])
+    .select(["id", "transport", "toolGeneration"])
     .where("installationId", "=", installation.id)
     .orderBy("id", "asc")
     // FOR UPDATE: Uninstall deletes these integration servers.

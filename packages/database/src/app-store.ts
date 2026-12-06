@@ -813,12 +813,15 @@ export class AppStore {
       readonly serverTools?: readonly AppMcpTool[];
       readonly stopAfterPublish?: boolean;
       readonly moveToComputer?: RunnerId;
-      readonly resumeAfterMove?: true;
+      readonly resumeAfterMove?: {
+        readonly record?: (tx: Kysely<DatabaseSchema>) => Promise<void>;
+      };
     },
     authorize?: AppAuthorization,
   ): Promise<{
     readonly appId: AppId;
     readonly version: number;
+    readonly destinationPort?: number;
 
     readonly retiredServer: { readonly generation: number } | null;
     /** A server version closes the app to visitors: the entries it ended. */
@@ -1040,16 +1043,23 @@ export class AppStore {
             .where("version", "in", prunable)
             .execute();
       }
+      const destinationPort = input.moveToComputer
+        ? await allocatePort(tx, app.id, computerId)
+        : undefined;
       let retiredServer: { generation: number } | null = null;
       if (input.server)
         await tx
           .updateTable("appServers")
           .set(
-            input.moveToComputer
+            destinationPort !== undefined
               ? {
                   computerId,
-                  port: await allocatePort(tx, app.id, computerId),
+                  port: destinationPort,
                   desiredState: input.resumeAfterMove ? "running" : "stopped",
+                  launchPending: !!input.resumeAfterMove?.record,
+                  launchDigest: input.resumeAfterMove?.record
+                    ? (input.server.snapshotDigest ?? null)
+                    : null,
                 }
               : { desiredState: input.stopAfterPublish ? "stopped" : "running" },
           )
@@ -1095,7 +1105,14 @@ export class AppStore {
         );
       }
       mutation.bumpResource("tab");
-      return { appId: app.id, version, retiredServer, revokedAccess };
+      await input.resumeAfterMove?.record?.(tx);
+      return {
+        appId: app.id,
+        version,
+        retiredServer,
+        revokedAccess,
+        ...(destinationPort === undefined ? {} : { destinationPort }),
+      };
     });
   }
 
@@ -1199,19 +1216,6 @@ export class AppStore {
         .where("generation", "=", generation)
         .execute();
     });
-  }
-
-  async hasConnectionStart(appId: AppId, generation: number): Promise<boolean> {
-    return Boolean(
-      await this.database
-        .selectFrom("pluginServerAttempts")
-        .select("id")
-        .where("backend", "=", "http")
-        .where("resourceId", "=", appId)
-        .where("generation", "=", generation)
-        .where("terminalEvidenceAt", "is", null)
-        .executeTakeFirst(),
-    );
   }
 
   /** A new transport cannot restart work admitted on a previous transport. */

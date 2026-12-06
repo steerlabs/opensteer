@@ -773,6 +773,19 @@ describeStore("published app HTML", (it) => {
         .catch((error: unknown) => error);
       expect(offline).toMatchObject({ code: "runner_offline" });
       expect(isRaisedBeforeEffect(offline)).toBe(true);
+      // The placement is committed even if starting its server fails on the destination.
+      await home.connect();
+      remote.failNextStart("Destination start failed", "startup diagnostic");
+      await expect(
+        service.place(actor, published.appId, published.version, runnerId, "failed-destination"),
+      ).resolves.toBe(published.version + 2);
+      expect(home.serving(published.appId)).toBe(false);
+      expect(remote.serving(published.appId)).toBe(false);
+      expect(await result.store.get(fixture.userId, published.appId)).toMatchObject({
+        computerId: runnerId,
+        version: { version: published.version + 2 },
+        server: { lastError: expect.stringContaining("Destination start failed") },
+      });
     } finally {
       await remote.disconnect();
       await home.disconnect();

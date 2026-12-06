@@ -3922,11 +3922,12 @@ export async function createHostRuntime(
       },
     });
     const appStore = new AppStore(database);
+    const runnerActivity = (runnerId: RunnerId) => ({
+      asleep: runners.isRunnerAsleep(runnerId),
+      stopped: runners.agentsStoppedSince(runnerId) !== null,
+    });
     apps = new AppService({
-      runnerActivity: (runnerId) => ({
-        asleep: runners.isRunnerAsleep(runnerId),
-        stopped: runners.agentsStoppedSince(runnerId) !== null,
-      }),
+      runnerActivity,
       hostedApps: hostedAppsClient,
       tunnels: new AppTunnelHub(runners, (spec) => pluginPackages?.appSource(spec)),
       dataDirectory,
@@ -4055,7 +4056,7 @@ export async function createHostRuntime(
         (await personalSettings(database)).ownerId,
         { temporaryExpiry: { connectionGeneration } },
       );
-    const pluginRegistry = new PluginRegistryStore(database);
+    const pluginRegistry = new PluginRegistryStore(database, runnerActivity);
     const pluginPages = new PluginPages({
       service: pluginService,
       assertOwner: (userId) => requirePersonalOwner(database, userId),
