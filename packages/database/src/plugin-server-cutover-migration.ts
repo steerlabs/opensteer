@@ -13,9 +13,12 @@ export const pluginServerCutoverMigrationName = "0149_plugin_server_cutover";
 
 export async function applyPluginServerCutover(database: Kysely<unknown>) {
   await sql`
+    alter table app_servers alter constraint app_servers_app_id_computer_id_fkey
+      deferrable initially deferred;
     alter table plugins add column origin_connection_id text
       references agent_connections(id) on delete set null
   `.execute(database);
+  await sql`alter table integration_servers add column runtime_version integer`.execute(database);
   // Rebuild the legacy launch projection before taking its one cutover snapshot. On Homes
   // that already applied the registry migration, the projection can lag a device or install edit.
   await sql

@@ -523,6 +523,24 @@ integration("local servers as plugin tools", () => {
       await host.runtime.localServers.options.store.listComputerAppSetupRequests(host.ownerId),
     ).toEqual([]);
     await callable();
+    const registry = new PluginRegistryStore(database);
+    const pluginId = (await registry.localServerId(installed.id))!;
+    const prior = (await registry.backend(host.ownerId, pluginId))?.activeVersion;
+    expect(prior).toBeGreaterThan(0);
+    await gateway.call("local_server_add", {
+      name: "tv",
+      computerId: computer.runnerId,
+      launch: { command: "node", args: [program], env: { PLUGIN_FIXTURE_REVISION: "replacement" } },
+    });
+    expect((await registry.backend(host.ownerId, pluginId))?.activeVersion).toBeGreaterThan(prior!);
+    await dispatch(host, { type: "plugins.version.activate", pluginId, version: prior });
+    expect((await registry.backend(host.ownerId, pluginId))?.activeVersion).toBe(prior);
+    expect(await host.runtime.localServers.options.store.localMcp.get(installed.id)).toMatchObject({
+      runtimeRequested: false,
+      launch: { packageDigest: digest },
+    });
+    await dispatch(host, { type: "plugins.server.start", pluginId });
+    await callable();
   }, 90_000);
 
   it("starts after registration, asks each caller its own question and is removed with its data", async () => {

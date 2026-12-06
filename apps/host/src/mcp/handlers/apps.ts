@@ -1,18 +1,43 @@
+import { AppSchema, OpensteerError } from "@opensteer/core";
 import { appListItem, type AppActor, type AppService } from "../../apps/app-service.js";
 import type { AgentCaller } from "../agent-caller.js";
 import { requireRun } from "../operations.js";
-import type { AgentToolHandlers } from "./types.js";
+import type { AgentToolHandlers, ToolCall } from "./types.js";
+import type { CommandTools } from "./commands.js";
 
 type AppToolName = "app_publish" | "app_list" | "app_start" | "app_stop" | "app_delete";
 
 /** Agents reach the same person-owned lifecycle the Apps page uses. */
 export function appToolHandlers(
   apps: Pick<AppService, "publish" | "list" | "start" | "stop" | "delete">,
+  commands?: Pick<CommandTools, "opensteer_command">,
 ): Pick<AgentToolHandlers, AppToolName> {
   const actor = (caller: AgentCaller): AppActor => {
     if (caller.kind === "run") return { kind: "run", claims: caller.claims };
     if (caller.kind === "program") return { kind: "program", caller };
     return { kind: "run", claims: requireRun(caller).claims };
+  };
+  const lifecycle = async (
+    action: "start" | "stop",
+    c: ToolCall<"app_start"> | ToolCall<"app_stop">,
+  ) => {
+    if (!commands || (c.caller.kind !== "connection" && !c.caller.agentConnection))
+      return { app: await apps[action](actor(c.caller), c.input.appId, c) };
+    c.signal?.throwIfAborted();
+    const result = await commands.opensteer_command({
+      ...c,
+      input: {
+        command: { type: action === "start" ? "app.start" : "app.stop", appId: c.input.appId },
+      },
+    });
+    if (result.status === "done")
+      return { app: AppSchema.parse((result.result as { app: unknown }).app) };
+    throw new OpensteerError({
+      code: "conflict",
+      reason: "asks-person",
+      message: "This needs the person in Opensteer.",
+      details: { requestId: result.requestId },
+    });
   };
   return {
     app_publish: async (c) =>
@@ -35,8 +60,8 @@ export function appToolHandlers(
         )
       ).map(appListItem),
     }),
-    app_start: async (c) => ({ app: await apps.start(actor(c.caller), c.input.appId, c) }),
-    app_stop: async (c) => ({ app: await apps.stop(actor(c.caller), c.input.appId, c) }),
+    app_start: (c) => lifecycle("start", c),
+    app_stop: (c) => lifecycle("stop", c),
     app_delete: async (c) => {
       await apps.delete(actor(c.caller), c.input.appId, c);
       return { appId: c.input.appId, deleted: true as const };

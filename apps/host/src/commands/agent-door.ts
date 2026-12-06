@@ -35,6 +35,8 @@ export const agentAutomationTypes: ReadonlySet<CommandType> = new Set([
 
 /** The app commands a handler runs for agents as well as the person: access list and cloud hosting. */
 export const agentAppTypes: ReadonlySet<CommandType> = new Set([
+  "app.start",
+  "app.stop",
   "app.access.grant",
   "app.access.revoke",
   "app.host.deploy",
@@ -43,7 +45,13 @@ export const agentAppTypes: ReadonlySet<CommandType> = new Set([
 type AppDoorCommand = Extract<
   HostApiCommand,
   {
-    readonly type: "app.access.grant" | "app.access.revoke" | "app.host.deploy" | "app.host.remove";
+    readonly type:
+      | "app.start"
+      | "app.stop"
+      | "app.access.grant"
+      | "app.access.revoke"
+      | "app.host.deploy"
+      | "app.host.remove";
   }
 >;
 
@@ -63,7 +71,10 @@ export interface AgentAutomationExecutor {
 export function agentCommandRegistry(
   administration: AdministrationService,
   automations?: AgentAutomationExecutor,
-  apps?: Pick<AppService, "grantAccess" | "revokeAccess" | "deployHosted" | "removeHosted">,
+  apps?: Pick<
+    AppService,
+    "get" | "start" | "stop" | "grantAccess" | "revokeAccess" | "deployHosted" | "removeHosted"
+  >,
   ui?: Pick<UiBuildService, "command">,
   plugins?: PluginOwnerApi,
 ): CommandRegistry {
@@ -106,7 +117,10 @@ export function agentCommandRegistry(
                 run: async (
                   actor: { readonly kind: string },
                   command: unknown,
-                  { authority }: { readonly authority: CommandAuthority | null },
+                  {
+                    authority,
+                    replaying,
+                  }: { readonly authority: CommandAuthority | null; readonly replaying?: boolean },
                 ) => {
                   if (actor.kind === "person" || !authority)
                     throw new OpensteerError({
@@ -117,6 +131,17 @@ export function agentCommandRegistry(
                   const appCmd = command as AppDoorCommand;
                   const agentActor = { kind: "agent" as const, authority };
                   switch (appCmd.type) {
+                    case "app.start":
+                    case "app.stop":
+                      return {
+                        type: appCmd.type,
+                        app: replaying
+                          ? await apps.get(authority.caller.userId, appCmd.appId)
+                          : await apps[appCmd.type === "app.start" ? "start" : "stop"](
+                              { kind: "command", authority, command: appCmd },
+                              appCmd.appId,
+                            ),
+                      };
                     case "app.access.grant":
                       return apps.grantAccess(agentActor, appCmd);
                     case "app.access.revoke":

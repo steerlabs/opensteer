@@ -91,6 +91,9 @@ const registry = agentCommandRegistry(
   } as unknown as AdministrationService,
   undefined,
   {
+    get: async () => ({}) as never,
+    start: async () => ({}) as never,
+    stop: async () => ({}) as never,
     grantAccess: async (_actor, command) => ({ type: command.type }) as never,
     revokeAccess: async (_actor, command) => ({ type: command.type }) as never,
     deployHosted: async () => ({}) as never,

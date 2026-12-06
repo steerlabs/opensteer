@@ -769,6 +769,7 @@ export class AppStore {
       readonly bundle?: { readonly manifest: AppBundleManifest; readonly totalBytes: number };
       readonly server?: AppServerSpec;
       readonly serverGeneration?: number;
+      readonly moveToComputer?: RunnerId;
     },
     authorize?: AppAuthorization,
   ): Promise<{
@@ -851,12 +852,13 @@ export class AppStore {
         return { ...replay, retiredServer: null, revokedAccess: [] };
       }
 
+      const computerId = input.moveToComputer ?? app.computerId;
       if (input.server) {
         const inside = relative(agentHome.path, input.server.folder.path);
         const validSource = input.server.sourceOnTarget
-          ? input.server.folder.computerId === app.computerId && !input.server.snapshotDigest
+          ? input.server.folder.computerId === computerId && !input.server.snapshotDigest
           : input.server.folder.computerId === agentHome.computerId &&
-            (input.server.folder.computerId === app.computerId || !!input.server.snapshotDigest) &&
+            (input.server.folder.computerId === computerId || !!input.server.snapshotDigest) &&
             inside !== ".." &&
             !inside.startsWith(`..${sep}`) &&
             !inside.startsWith("../") &&
@@ -868,11 +870,15 @@ export class AppStore {
           });
         const server = await tx
           .selectFrom("appServers")
-          .select("generation")
+          .select(["generation", "desiredState"])
           .where("appId", "=", app.id)
           .executeTakeFirst();
         // A newer Start, Stop or publication replaced the server this call verified.
-        if (!server || Number(server.generation) !== input.serverGeneration)
+        if (
+          !server ||
+          Number(server.generation) !== input.serverGeneration ||
+          (input.moveToComputer && server.desiredState !== "stopped")
+        )
           throw new OpensteerError({
             code: "conflict",
             message: "The app changed while its server was starting. Check app_list and retry.",
@@ -893,6 +899,7 @@ export class AppStore {
           latestVersion: version,
           activeVersion: null,
           activeVersionBase: null,
+          ...(input.moveToComputer ? { computerId } : {}),
           updatedAt: now,
         })
         .where("id", "=", app.id)
@@ -949,7 +956,15 @@ export class AppStore {
       if (input.server)
         await tx
           .updateTable("appServers")
-          .set({ desiredState: "running" })
+          .set(
+            input.moveToComputer
+              ? {
+                  computerId,
+                  port: await allocatePort(tx, app.id, computerId),
+                  desiredState: "stopped",
+                }
+              : { desiredState: "running" },
+          )
           .where("appId", "=", app.id)
           .execute();
       else {

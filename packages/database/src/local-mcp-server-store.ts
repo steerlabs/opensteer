@@ -2,12 +2,22 @@ import { requireSelfDeviceId } from "./device-inventory-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { requestSettlementActor } from "./request-settlement.js";
 
-import { OpensteerError, type DeviceId, type RunnerId, type UserId } from "@opensteer/core";
+import {
+  OpensteerError,
+  RunnerIdSchema,
+  type DeviceId,
+  type RunnerId,
+  type UserId,
+} from "@opensteer/core";
 import {
   IntegrationServerTransportSchema,
   type IntegrationToolMaterial,
 } from "@opensteer/integration-core/models";
-import { localMcpLaunchSecrets, type LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
+import {
+  localMcpLaunchSecrets,
+  LocalMcpLaunchSchema,
+  type LocalMcpLaunch,
+} from "@opensteer/integration-core/local-mcp";
 import {
   type IntegrationInstallationId,
   type IntegrationServerId,
@@ -251,21 +261,31 @@ export class LocalMcpServerStore {
     });
   }
 
-  async place(owner: UserId, serverId: IntegrationServerId, version: number, runnerId: RunnerId) {
+  async place(
+    owner: UserId,
+    serverId: IntegrationServerId,
+    version: number,
+    runnerId: RunnerId,
+    readmit?: (tx: Transaction<DatabaseSchema>) => Promise<void>,
+    activate?: number,
+  ) {
     const named = await this.get(serverId);
     if (!named?.runnerId)
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
     const computers = [...new Set([named.runnerId, runnerId])].sort();
     await commitPersonalMutation(this.#database, async (tx) => {
+      await readmit?.(tx);
       for (const computer of computers) await lockComputer(tx, computer);
       await lockServer(tx, serverId);
       const current = (await records(tx, await serverRows(tx, serverId)))[0];
       const placement = await tx
         .selectFrom("pluginRegistryIds as mapping")
         .innerJoin("pluginServers as placement", "placement.pluginId", "mapping.pluginId")
-        .select("placement.version")
+        .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "placement.pluginId")
+        .select(["placement.version", "plugin.latestVersion"])
         .where("mapping.kind", "=", "local-server")
         .where("mapping.legacyId", "=", serverId)
+        .where("plugin.ownerId", "=", owner)
         .executeTakeFirst();
       if (
         current?.runnerId !== named.runnerId ||
@@ -278,18 +298,76 @@ export class LocalMcpServerStore {
         });
       if ((await machineOwnershipIn(tx, runnerId))?.effectiveOwner !== owner)
         throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      const retained = await this.retainedVersion(owner, serverId, activate ?? version, tx);
+      if (activate !== undefined && retained.runnerId !== runnerId) throw changedServer();
+      const moving = activate === undefined && retained.runnerId !== runnerId;
+      const runtimeVersion = moving ? placement.latestVersion + 1 : retained.version;
+      if (moving) {
+        const { pluginId, packageDigest, packageFormat, packageManifest, server } = retained;
+        await tx
+          .updateTable("pluginRegistryPlugins")
+          .set({ latestVersion: runtimeVersion })
+          .where("id", "=", pluginId)
+          .execute();
+        await tx
+          .insertInto("pluginRegistryVersions")
+          .values({
+            pluginId,
+            version: runtimeVersion,
+            server: jsonValue({ ...server, computerId: runnerId }),
+            packageDigest,
+            packageFormat,
+            packageManifest: packageManifest ? jsonValue(packageManifest) : null,
+            createdAt: new Date(),
+          })
+          .execute();
+      }
+      const running = !readmit && activate === undefined;
       await tx
         .updateTable("integrationServers")
         .set((eb) => ({
-          transport: jsonValue({ type: "runner", runnerId, launch: current.launch }),
+          transport: jsonValue({ type: "runner", runnerId, launch: retained.launch }),
+          runtimeVersion,
           status: "needs-attention",
-          statusDetail: "Waiting to start on the computer that runs it.",
-          runtimeRequested: true,
+          statusDetail: running ? "Waiting to start on the computer that runs it." : "Stopped.",
+          runtimeRequested: running,
           toolGeneration: eb("toolGeneration", "+", 1),
         }))
         .where("id", "=", serverId)
         .execute();
     });
+  }
+
+  async retainedVersion(
+    owner: UserId,
+    serverId: IntegrationServerId,
+    version: number,
+    db = this.#database,
+  ) {
+    const retained = await db
+      .selectFrom("pluginRegistryIds as mapping")
+      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "mapping.pluginId")
+      .innerJoin("pluginRegistryVersions as version", "version.pluginId", "plugin.id")
+      .selectAll("version")
+      .where("mapping.kind", "=", "local-server")
+      .where("mapping.legacyId", "=", serverId)
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.deleting", "=", false)
+      .where("version.version", "=", version)
+      .where("version.prunedAt", "is", null)
+      .executeTakeFirst();
+    if (!retained)
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    const server = retained.server?.kind === "http" ? null : retained.server;
+    const runner = RunnerIdSchema.safeParse(server?.computerId);
+    const launch = LocalMcpLaunchSchema.safeParse(server?.launch);
+    if (!server || !runner.success || !launch.success)
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "source-required",
+        message: "This version has no retained server placement.",
+      });
+    return { ...retained, server, runnerId: runner.data, launch: launch.data };
   }
 
   async removeStoppedServer(owner: UserId, serverId: IntegrationServerId) {

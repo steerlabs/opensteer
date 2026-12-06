@@ -1085,6 +1085,8 @@ export async function installIntegrationInTransaction(
             toolGeneration: existing.toolGeneration + 1,
             runtimeRequested,
             runtimeStartKey: null,
+            runtimeOwnerAttemptId: null,
+            runtimeVersion: null,
             transport: jsonValue(discovered.transport),
             updatedAt: now,
             // Consent belongs to the computer that gave it; another one is asked.

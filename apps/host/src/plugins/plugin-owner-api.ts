@@ -55,6 +55,7 @@ type ServerCommand = Extract<
   { type: "plugins.server.start" | "plugins.server.stop" }
 >;
 type PublishCommand = Extract<PluginCommand, { type: "plugins.publish" }>;
+type PlaceCommand = Extract<PluginCommand, { type: "plugins.server.place" }>;
 
 /**
  * The person's own authority over their plugins. Every call acts as the
@@ -93,11 +94,11 @@ export interface PluginOwnerApiOptions {
     readonly registry: Pick<PluginRegistryStore, "backend" | "engineVersion" | "packageServer">;
     readonly apps: Pick<
       import("../apps/app-service.js").AppService,
-      "start" | "stop" | "delete" | "rollback" | "publish"
+      "start" | "stop" | "delete" | "rollback" | "publish" | "place"
     >;
     readonly servers: Pick<
       import("../local-servers/local-server-service.js").LocalServerService,
-      "requestState" | "place"
+      "requestState" | "place" | "activateVersion"
     >;
     readonly packages: Pick<
       import("../local-servers/local-server-registry.js").LocalServerRegistry,
@@ -1075,13 +1076,16 @@ export class PluginOwnerApi {
   }
 
   async serverCommand(
-    command: ServerCommand | PublishCommand,
+    command: ServerCommand | PublishCommand | PlaceCommand,
     authority: CommandAuthority,
     replaying = false,
   ) {
-    return command.type === "plugins.publish"
-      ? this.#publish(command, authority.caller.userId, authority, replaying)
-      : this.#serverState(authority.caller.userId, command, authority);
+    const userId = authority.caller.userId;
+    if (command.type === "plugins.publish")
+      return this.#publish(command, userId, authority, replaying);
+    if (command.type === "plugins.server.place")
+      return this.#place(command, userId, authority, replaying);
+    return this.#serverState(userId, command, authority);
   }
 
   async #serverState(userId: UserId, command: ServerCommand, authority?: CommandAuthority) {
@@ -1188,6 +1192,51 @@ export class PluginOwnerApi {
     return { type: command.type, pluginId: result.appId, version: result.version };
   }
 
+  async #place(
+    command: PlaceCommand,
+    userId: UserId,
+    authority?: CommandAuthority,
+    replaying = false,
+  ) {
+    const runtime = this.#options.published;
+    const backend = await runtime?.registry.backend(userId, command.pluginId);
+    if (
+      !runtime ||
+      !backend?.activeVersion ||
+      (backend.kind !== "app" && backend.kind !== "local-server")
+    )
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    if (replaying) return { type: command.type, version: backend.activeVersion };
+    if (backend.activeVersion !== command.version)
+      throw new OpensteerError({ code: "conflict", message: "The server's version changed." });
+    const runnerId = await runtime.deviceRunner(command.targetDeviceId);
+    if (!runnerId)
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    let version: number | null | undefined;
+    if (backend.kind === "app") {
+      version = await runtime.apps.place(
+        authority ? { kind: "command", authority, command } : { kind: "person", ownerId: userId },
+        backend.legacyId,
+        command.version,
+        runnerId,
+        command.idempotencyKey,
+      );
+    } else {
+      await runtime.servers.place(
+        userId,
+        IntegrationServerIdSchema.parse(backend.legacyId),
+        command.version,
+        runnerId,
+        ...(authority ? ([{ authority, command }] as const) : []),
+      );
+      version = (await runtime.registry.backend(userId, command.pluginId))?.activeVersion;
+    }
+    if (!version)
+      throw new OpensteerError({ code: "conflict", message: "The new placement is unavailable." });
+    this.#options.changed(userId);
+    return { type: command.type, version };
+  }
+
   async #run(
     command: PluginCommand,
     userId: UserId,
@@ -1268,6 +1317,16 @@ export class PluginOwnerApi {
             await runtime.apps.rollback(userId, backend.legacyId, command.version);
             return { type: command.type };
           }
+          if (backend?.kind === "local-server" && backend.activeVersion) {
+            await runtime.servers.activateVersion(
+              userId,
+              IntegrationServerIdSchema.parse(backend.legacyId),
+              backend.activeVersion,
+              command.version,
+            );
+            changed();
+            return { type: command.type };
+          }
           versionId = await runtime.registry.engineVersion(
             userId,
             command.pluginId,
@@ -1314,29 +1373,8 @@ export class PluginOwnerApi {
       case "plugins.server.start":
       case "plugins.server.stop":
         return this.#serverState(userId, command);
-      case "plugins.server.place": {
-        const runtime = this.#options.published;
-        const backend = await runtime?.registry.backend(userId, command.pluginId);
-        const runnerId = runtime && (await runtime.deviceRunner(command.targetDeviceId));
-        if (!runtime || !runnerId || backend?.kind !== "local-server")
-          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-        if (backend.activeVersion !== command.version)
-          throw new OpensteerError({ code: "conflict", message: "The server's version changed." });
-        await runtime.servers.place(
-          userId,
-          IntegrationServerIdSchema.parse(backend.legacyId),
-          command.version,
-          runnerId,
-        );
-        const moved = await runtime.registry.backend(userId, command.pluginId);
-        if (!moved?.activeVersion)
-          throw new OpensteerError({
-            code: "conflict",
-            message: "The new placement is unavailable.",
-          });
-        changed();
-        return { type: command.type, version: moved.activeVersion };
-      }
+      case "plugins.server.place":
+        return this.#place(command, userId);
       case "plugins.access.set":
         await settings.setAccess(userId, command.pluginId, command.access);
         if (command.access === "off") await this.#options.cancelPlugin?.(userId, command.pluginId);

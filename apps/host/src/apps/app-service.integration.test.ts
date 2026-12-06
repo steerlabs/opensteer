@@ -188,11 +188,17 @@ describeStore("published app HTML", (it) => {
     const dataDirectory = await mkdtemp(join(tmpdir(), "app-server-snapshot-"));
     let service: AppService;
     const remote = fakeRunner(runnerId, () => service);
+    const home = fakeRunner(fixture.runnerId, () => service);
+    const runners = (id: RunnerId) => (id === runnerId ? remote.runners : home.runners);
     const files = htmlFiles(() => Buffer.from(html));
     const result = serviceFor(f.database, fixture.agentHome, {
       dataDirectory,
       files,
-      tunnels: new AppTunnelHub(remote.runners),
+      tunnels: new AppTunnelHub({
+        appConnection: (id) => runners(id).appConnection(id),
+        requestApp: (id, ...args) => runners(id).requestApp(id, ...args),
+        syncApps: (id, ...args) => runners(id).syncApps(id, ...args),
+      }),
     });
     service = result.service;
     await remote.connect();
@@ -271,9 +277,30 @@ describeStore("published app HTML", (it) => {
       });
       expect(inPlace.snapshotDigest).toBeUndefined();
       expect(files.download).toHaveBeenCalledOnce();
+      await home.connect();
+      await expect(
+        service.place(actor, published.appId, published.version, fixture.runnerId, "move"),
+      ).resolves.toBe(published.version + 1);
+      expect(remote.serving(published.appId)).toBe(false);
+      expect(home.serving(published.appId)).toBe(false);
+      const moved = await result.store.get(fixture.userId, published.appId);
+      expect(moved).toMatchObject({
+        computerId: fixture.runnerId,
+        server: { desiredState: "stopped" },
+      });
+      await service.start(actor, published.appId);
+      expect(home.starts).toMatchObject([
+        {
+          appId: published.appId,
+          snapshotDigest: spec!.snapshotDigest,
+          targetRunnerId: fixture.runnerId,
+        },
+      ]);
+      expect(files.download).toHaveBeenCalledOnce();
       await service.stop(actor, deviceSource.appId);
     } finally {
       await remote.disconnect();
+      await home.disconnect();
       await rm(dataDirectory, { recursive: true, force: true });
     }
   });
@@ -1196,7 +1223,7 @@ describeStore("app lifecycle admission", (it) => {
         registry: agentCommandRegistry(
           {} as AdministrationService,
           undefined,
-          undefined,
+          b.service,
           undefined,
           plugins,
         ),
@@ -1249,11 +1276,13 @@ describeStore("app lifecycle admission", (it) => {
             .select("id")
             .where("originConnectionId", "=", connection.id)
             .executeTakeFirstOrThrow();
-          const start = {
-            type: "plugins.server.start" as const,
-            idempotencyKey: "start",
-            pluginId: plugin.id,
-          };
+          const start = lost
+            ? { type: "app.start" as const, idempotencyKey: "start", appId: plugin.id }
+            : {
+                type: "plugins.server.start" as const,
+                idempotencyKey: "start",
+                pluginId: plugin.id,
+              };
           await b.service.stop({ kind: "person", ownerId: f.userId }, plugin.id);
           expect(await dispatchCommand(caller, start, door)).toMatchObject({ status: "done" });
           expect(await dispatchCommand(caller, start, door)).toMatchObject({ status: "done" });

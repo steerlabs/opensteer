@@ -1968,23 +1968,6 @@ export async function admitCommand(
       (row.governs as (command: Command) => CommandResource)(input.command),
       input.command,
     );
-    if (input.command.type === "app.start") {
-      const placement = await transaction
-        .selectFrom("pluginServers as placement")
-        .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "placement.pluginId")
-        .select("placement.computerId")
-        .where("plugin.id", "=", input.command.appId)
-        .where("plugin.ownerId", "=", execution.ownerUserId)
-        .where("plugin.deleting", "=", false)
-        .whereRef("plugin.activeVersion", "=", "placement.version")
-        .executeTakeFirst();
-      if (
-        !placement ||
-        (await admitServerPlacement(transaction, execution, placement.computerId)).answer ===
-          "not_found"
-      )
-        return { execution, reach: outOfReach };
-    }
     // A connected agent's lineage starts work on a computer other than the Home's own only where
     // it holds what a shell there needs (`lineageHoldsComputer`): a new task there, or anything
     // that starts or steers work in a task or automation there. A command that only takes
@@ -2008,7 +1991,9 @@ export async function admitCommand(
       : await withDatabaseTransaction(database, admit);
   const connection = execution.agentConnection;
   if (
-    (input.command.type === "app.start" || input.command.type === "plugins.publish") &&
+    (input.command.type === "app.start" ||
+      input.command.type === "app.stop" ||
+      input.command.type === "plugins.publish") &&
     !reach.reach
   )
     return { answer: "not_found", face: undefined, execution };
@@ -2380,10 +2365,16 @@ async function commandReach(
     };
   }
   if (
+    command.type === "app.start" ||
+    command.type === "app.stop" ||
     command.type === "plugins.server.start" ||
     command.type === "plugins.server.stop" ||
     command.type === "plugins.server.place"
   ) {
+    const pluginId =
+      command.type === "app.start" || command.type === "app.stop"
+        ? command.appId
+        : command.pluginId;
     const placement = await database
       .selectFrom("pluginServers as placement")
       .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "placement.pluginId")
@@ -2394,14 +2385,25 @@ async function commandReach(
         "mapping.legacyId",
         "mapping.kind",
       ])
-      .where("plugin.id", "=", command.pluginId)
+      .where("plugin.id", "=", pluginId)
       .where("plugin.ownerId", "=", owner)
       .where("plugin.deleting", "=", false)
       .whereRef("plugin.activeVersion", "=", "placement.version")
       .executeTakeFirst();
     if (!placement) return outOfReach;
     const ownLineage = placement.originConnectionId === (connection?.agentConnectionId ?? null);
-    if (command.type !== "plugins.server.stop") {
+    if (
+      command.type === "plugins.server.place" &&
+      selected &&
+      (await admitServerPlacement(database, execution, placement.computerId)).answer ===
+        "not_found" &&
+      authorizeTarget(execution, {
+        kind: "plugin",
+        target: { kind: "installed", pluginId },
+      }) !== "read-write"
+    )
+      return outOfReach;
+    if (command.type !== "plugins.server.stop" && command.type !== "app.stop") {
       const target =
         command.type === "plugins.server.place"
           ? await findPlacementRunner(database, command.targetDeviceId)
@@ -2420,7 +2422,7 @@ async function commandReach(
         target:
           placement.kind === "local-server" && placement.legacyId
             ? { kind: "local-server", serverId: placement.legacyId }
-            : { kind: "installed", pluginId: command.pluginId },
+            : { kind: "installed", pluginId },
       }) !== "read-write"
     )
       return outOfReach;

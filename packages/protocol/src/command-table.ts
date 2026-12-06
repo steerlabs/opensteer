@@ -1111,7 +1111,7 @@ export const commandTable: CommandTable = {
   "plugins.server.place": {
     family: "plugins",
     scope: "nameable",
-    step: "B",
+    step: "A",
     faces: one("widen-self", { fullAccess: true, lineage: true }),
     governsKinds: ["device"],
     governs: (c) => resource("plugin", c.pluginId),
@@ -1594,8 +1594,7 @@ export const commandTable: CommandTable = {
     family: "tabs-apps",
     scope: "home",
     step: "A",
-    // An app server runs on, in no connection's Disconnect set (X11).
-    faces: one("widen-self", { lineage: true }),
+    faces: one("widen-self", { lineage: true, fullAccess: true }),
     governsKinds: ["app"],
     governs: (c) => resource("app", c.appId),
   },

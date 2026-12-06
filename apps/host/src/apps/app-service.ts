@@ -10,6 +10,7 @@ import {
   AppIdSchema,
   AppPublishInputSchema,
   OpensteerError,
+  raisedBeforeEffect,
   appBundleMaxBytes,
   appBundleMaxFileBytes,
   appBundleMaxFiles,
@@ -406,22 +407,10 @@ export class AppService {
     await this.#admit(actor, lifetime, placement);
     await this.#ready(runnerId, lifetime.signal);
     if (!lifetime.sourceOnTarget && runnerId !== agentHome.computerId) {
-      const files = await collectAppSources({
-        files: this.#options.files,
-        agentHome,
-        folder: server.folder,
-        portable: true,
-        ...(lifetime.signal ? { signal: lifetime.signal } : {}),
-      });
-      const path = await storePluginSnapshot(
-        join(this.#options.dataDirectory, "plugins", "data", "packages"),
-        files.map(({ path, content, mode }) => ({
-          path,
-          mode: mode ?? 0o644,
-          bytes: Buffer.from(content),
-        })),
-      );
-      server = { ...server, snapshotDigest: basename(path) };
+      server = {
+        ...server,
+        snapshotDigest: await this.#serverSnapshot(agentHome, folder, lifetime.signal),
+      };
     }
     const reservation = previous
       ? await this.#options.apps.prepareServer(
@@ -499,6 +488,84 @@ export class AppService {
       await abandon();
       throw error;
     }
+  }
+
+  async #serverSnapshot(agentHome: ComputerFolder, folder: ComputerFolder, signal?: AbortSignal) {
+    const files = await collectAppSources({
+      files: this.#options.files,
+      agentHome,
+      folder,
+      portable: true,
+      ...(signal ? { signal } : {}),
+    });
+    return basename(
+      await storePluginSnapshot(
+        join(this.#options.dataDirectory, "plugins", "data", "packages"),
+        files.map(({ path, content, mode }) => ({
+          path,
+          mode: mode ?? 0o644,
+          bytes: Buffer.from(content),
+        })),
+      ),
+    );
+  }
+
+  /** Move a stopped generation using an immutable snapshot. Local data stays on its computer. */
+  async place(
+    actor: AppActor,
+    appId: string,
+    expectedVersion: number,
+    target: RunnerId,
+    operationKey: string,
+  ): Promise<number> {
+    const owner = ownerOf(actor);
+    const id = parseAppId(appId);
+    return this.#locks.run(id, async () => {
+      const placement = { runnerId: target };
+      await this.#admit(actor, {}, placement);
+      const scope = { threadId: null, runId: null, userId: owner };
+      const publishKey = `place:${id}:${operationKey}`;
+      const replay = await this.#options.apps.publication(null, publishKey);
+      if (replay) return replay.version;
+      const app = await this.#options.apps.get(owner, id);
+      const server = app.version.server;
+      if (!app.server || !server || app.version.version !== expectedVersion)
+        throw new OpensteerError({ code: "conflict", message: "The server's version changed." });
+      if (target === app.computerId) return expectedVersion;
+      if (server.sourceOnTarget)
+        throw new OpensteerError({
+          code: "conflict",
+          reason: "source-required",
+          message: "Publish a snapshot from Agent home to move this server to another computer.",
+        });
+      const home = await this.#options.agentHome();
+      const descriptor = server.snapshotDigest
+        ? server
+        : { ...server, snapshotDigest: await this.#serverSnapshot(home, server.folder) };
+      const old = await this.#ready(app.computerId);
+      const authorize = this.#authorize(actor, {}, "read-write", placement);
+      const stopped = await this.#options.apps.setDesiredState(owner, id, "stopped", authorize);
+      await this.#halt(app.computerId, id, stopped.server.generation, old.connection).catch(() => {
+        throw outcomeUnknown("The original computer did not confirm the server stopped.");
+      });
+      const result = await this.#options.apps.commit(
+        {
+          scope,
+          appId: id,
+          name: app.name,
+          publishKey,
+          expectedVersion: app.latestVersion + 1,
+          server: descriptor,
+          serverGeneration: stopped.server.generation,
+          moveToComputer: target,
+        },
+        authorize,
+      );
+      if (result.revokedAccess.length) this.#endVisits(id, result.revokedAccess);
+      this.#endBridge(id);
+      this.#options.changed(owner, [id], appRuntimeChange);
+      return result.version;
+    });
   }
 
   async #publishHtml(
@@ -1718,49 +1785,59 @@ export class AppService {
     lifetime: AppCallLifetime,
   ): Promise<App> {
     const owner = ownerOf(actor);
-    return this.#locks.run(id, async () => {
-      await this.#admit(actor, lifetime);
-      const app = await this.#options.apps.get(owner, id);
-      if (!app.server || !app.version.server)
-        throw new OpensteerError({ code: "bad_request", message: "This app has no server." });
-      const computer = await this.#ready(app.computerId, lifetime.signal);
-      const { connection } = computer;
-      if (!connection.bootId) throw new ComputerOfflineError();
-      const generation = app.server.generation + 1;
-      const spec = { ...(await this.#spec(app)), generation };
-      const handoff: PluginServerHandoff = {
-        backend: "http",
-        resourceId: id,
-        generation,
-        runnerId: app.computerId,
-        runnerBootId: connection.bootId,
-        runnerConnectionId: connection.connectionId,
-      };
-      let execution: Awaited<ReturnType<typeof admitPluginServerCommand>>;
-      await this.#options.apps.setDesiredState(
-        owner,
-        id,
-        "running",
-        async (tx) => {
-          lifetime.signal?.throwIfAborted();
-          connection.signal.throwIfAborted();
-          execution = await admitPluginServerCommand(
-            tx,
-            owner,
-            actor.authority.subject,
-            actor.command,
+    let handedOff = false;
+    return this.#locks
+      .run(id, async () => {
+        await this.#admit(actor, lifetime);
+        const app = await this.#options.apps.get(owner, id);
+        if (!app.server || !app.version.server)
+          throw new OpensteerError({ code: "bad_request", message: "This app has no server." });
+        const computer = await this.#ready(app.computerId, lifetime.signal);
+        const { connection } = computer;
+        if (!connection.bootId) throw new ComputerOfflineError();
+        const generation = app.server.generation + 1;
+        const spec = { ...(await this.#spec(app)), generation };
+        const handoff: PluginServerHandoff = {
+          backend: "http",
+          resourceId: id,
+          generation,
+          runnerId: app.computerId,
+          runnerBootId: connection.bootId,
+          runnerConnectionId: connection.connectionId,
+        };
+        let execution: Awaited<ReturnType<typeof admitPluginServerCommand>>;
+        await this.#options.apps.setDesiredState(
+          owner,
+          id,
+          "running",
+          async (tx) => {
+            lifetime.signal?.throwIfAborted();
+            connection.signal.throwIfAborted();
+            execution = await admitPluginServerCommand(
+              tx,
+              owner,
+              actor.authority.subject,
+              actor.command,
+            );
+          },
+          {
+            previousGeneration: app.server.generation,
+            snapshotDigest: spec.snapshotDigest,
+            record: (tx) => recordPluginServerHandoff(tx, execution, handoff),
+          },
+        );
+        handedOff = true;
+        this.#options.changed(owner, [id], appRuntimeChange);
+        await this.#launch(owner, spec, actor, lifetime, undefined, undefined, connection);
+        return this.get(owner, id);
+      })
+      .catch((error: unknown) => {
+        if (!handedOff && error instanceof Error)
+          throw raisedBeforeEffect(
+            error instanceof ComputerOfflineError ? startFailure(error) : error,
           );
-        },
-        {
-          previousGeneration: app.server.generation,
-          snapshotDigest: spec.snapshotDigest,
-          record: (tx) => recordPluginServerHandoff(tx, execution, handoff),
-        },
-      );
-      this.#options.changed(owner, [id], appRuntimeChange);
-      await this.#launch(owner, spec, actor, lifetime, undefined, undefined, connection);
-      return this.get(owner, id);
-    });
+        throw error;
+      });
   }
 
   async stopConnectionServer(attempt: PluginServerHandoff): Promise<"ended" | "contact-lost"> {

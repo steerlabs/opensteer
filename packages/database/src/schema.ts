@@ -1772,6 +1772,7 @@ export interface IntegrationServerTable {
   runtimeRequested: Generated<boolean>;
   runtimeStartKey: Generated<string | null>;
   runtimeOwnerAttemptId: Generated<string | null>;
+  runtimeVersion: Generated<number | null>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }

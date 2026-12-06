@@ -282,11 +282,46 @@ export class LocalServerService {
       );
   }
 
-  async place(owner: UserId, serverId: IntegrationServerId, version: number, runnerId: RunnerId) {
+  async place(
+    owner: UserId,
+    serverId: IntegrationServerId,
+    version: number,
+    runnerId: RunnerId,
+    command?: { readonly authority: CommandAuthority; readonly command: Command },
+  ) {
     await this.pluginComputer(runnerId);
+    await this.requestState(owner, serverId, false, command);
+    await this.#store.localMcp.place(
+      owner,
+      serverId,
+      version,
+      runnerId,
+      command
+        ? async (tx) => {
+            await admitPluginServerCommand(tx, owner, command.authority.subject, command.command);
+          }
+        : undefined,
+    );
+    if (!command) await this.discoverServer(serverId);
+  }
+
+  async activateVersion(
+    owner: UserId,
+    serverId: IntegrationServerId,
+    active: number,
+    version: number,
+  ) {
+    const retained = await this.#store.localMcp.retainedVersion(owner, serverId, version);
+    await this.pluginComputer(retained.runnerId);
     await this.requestState(owner, serverId, false);
-    await this.#store.localMcp.place(owner, serverId, version, runnerId);
-    await this.discoverServer(serverId);
+    await this.#store.localMcp.place(
+      owner,
+      serverId,
+      active,
+      retained.runnerId,
+      undefined,
+      version,
+    );
   }
 
   /**

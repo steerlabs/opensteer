@@ -10,6 +10,7 @@ declare
   runner_key text;
   descriptor jsonb;
   selected_version integer;
+  pinned_version integer;
   refresh_tools boolean;
 begin
   select s.*, i.plugin_id as package_key, i.title, i.description, i.provenance,
@@ -74,6 +75,21 @@ begin
     plugin_registry_plugins.thread_id, plugin_registry_plugins.origin_connection_id) is distinct from
     (excluded.name, excluded.description, excluded.source, excluded.thread_id, excluded.origin_connection_id);
 
+  ${
+    projectOrigin
+      ? `
+  select version.version into pinned_version from plugin_registry_versions version
+  where version.plugin_id = registered_id and version.version = legacy.runtime_version
+    and version.pruned_at is null
+    and version.server->'launch' = descriptor->'launch'
+    and version.server->>'computerId' = runner_key;`
+      : ""
+  }
+  if pinned_version is not null then
+    selected_version := pinned_version;
+    update plugin_registry_plugins set active_version = selected_version
+      where id = registered_id and active_version is distinct from selected_version;
+  else
   if legacy.package_key is not null and not exists (
     select 1 from plugin_registry_plugins plugin
     join plugin_registry_version_ids backend
@@ -120,6 +136,7 @@ begin
     update plugin_registry_plugins set active_version = selected_version
       where id = registered_id and active_version is distinct from selected_version;
   end if;
+  end if;
 
   refresh_tools := not exists (
     select 1 from plugin_servers placement where placement.plugin_id = registered_id
@@ -130,7 +147,7 @@ begin
     values (registered_id, selected_version, runner_key,
       case when legacy.status <> 'disabled' and legacy.installation_status <> 'disabled'
         ${intent}
-        and (legacy.current_version_id is null or exists (
+        and (pinned_version is not null or legacy.current_version_id is null or exists (
           select 1 from plugin_versions version where version.id = legacy.current_version_id
             and version.digest = descriptor->'launch'->>'packageDigest'
         ))

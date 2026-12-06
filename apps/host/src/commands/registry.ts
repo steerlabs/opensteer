@@ -118,7 +118,8 @@ export function pluginServerCommandHandler(
   if (
     type !== "plugins.publish" &&
     type !== "plugins.server.start" &&
-    type !== "plugins.server.stop"
+    type !== "plugins.server.stop" &&
+    type !== "plugins.server.place"
   )
     return;
   return {

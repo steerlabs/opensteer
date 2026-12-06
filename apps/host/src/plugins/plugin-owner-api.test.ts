@@ -341,7 +341,14 @@ it("publishes and manages a server through its registry identity", async () => {
   const deviceId = createId("device");
   const runnerId = createId("runner");
   const publish = vi.fn(async () => ({ appId: pluginId, version: 2 }));
-  const apps = { publish, start: vi.fn(), stop: vi.fn(), delete: vi.fn(), rollback: vi.fn() };
+  const apps = {
+    publish,
+    start: vi.fn(),
+    stop: vi.fn(),
+    delete: vi.fn(),
+    rollback: vi.fn(),
+    place: vi.fn(),
+  };
   const { api } = setup({
     published: {
       apps,
@@ -355,7 +362,7 @@ it("publishes and manages a server through its registry identity", async () => {
         engineVersion: vi.fn(),
         packageServer: vi.fn(),
       },
-      servers: { requestState: vi.fn(), place: vi.fn() },
+      servers: { requestState: vi.fn(), place: vi.fn(), activateVersion: vi.fn() },
       packages: { add: vi.fn(), removePlugin: vi.fn(), removePublishedServer: vi.fn() },
       deviceRunner: async () => runnerId,
     },
