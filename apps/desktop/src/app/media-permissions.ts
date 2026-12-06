@@ -21,7 +21,7 @@ export function configureDesktopPermissions(
         // The app's own pages may check that they can show a notification.
         permission === "notifications" ||
         (permission === "media" && details.mediaType === "audio")) &&
-      policy.isAppOrigin(origin) &&
+      policy.isUiOrigin(origin) &&
       ownPage(contents, details.isMainFrame, details.requestingUrl ?? "")
     );
   });
@@ -29,8 +29,8 @@ export function configureDesktopPermissions(
     if (permission === "clipboard-sanitized-write" || permission === "notifications") {
       callback(
         ownPage(contents, details.isMainFrame, details.requestingUrl) &&
-          policy.isAppOrigin(new URL("/", details.requestingUrl).href) &&
-          (!("securityOrigin" in details) || policy.isAppOrigin(details.securityOrigin ?? "")),
+          policy.isUiOrigin(new URL("/", details.requestingUrl).href) &&
+          (!("securityOrigin" in details) || policy.isUiOrigin(details.securityOrigin ?? "")),
       );
       return;
     }
@@ -41,7 +41,7 @@ export function configureDesktopPermissions(
       details.mediaTypes[0] !== "audio" ||
       !ownPage(contents, details.isMainFrame, details.requestingUrl) ||
       !("securityOrigin" in details) ||
-      !policy.isAppOrigin(details.securityOrigin ?? "")
+      !policy.isUiOrigin(details.securityOrigin ?? "")
     ) {
       callback(false);
       return;

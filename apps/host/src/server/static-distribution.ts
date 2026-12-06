@@ -23,6 +23,16 @@ const agentPhoneReleasePaths = new Set([
   "agent-phone/agent-phone.json",
   "agent-phone/agent-phone-release.json",
 ]);
+/**
+ * Downloads that belong to the Host release, not to its interface: always the stock file (or not
+ * found), never a published interface's file or its index.html.
+ */
+const hostReleasePaths: ReadonlySet<string> = new Set([
+  ...agentPhoneReleasePaths,
+  "browser-extension.zip",
+  "browser-live-tabs-extension.zip",
+  "opensteer-web.json",
+]);
 
 interface VerifiedStaticAsset {
   readonly contentType: string;
@@ -197,20 +207,26 @@ export class HostStaticDistribution {
 
 export function registerStaticDistribution(
   app: FastifyInstance,
-  stock: HostStaticDistribution | undefined,
-  ui?: UiBuildService,
+  stock: HostStaticDistribution,
+  published?: {
+    readonly service: UiBuildService;
+    /** The Host's public origin is HTTPS, wherever TLS ends (a proxy in front included). */
+    readonly secureCookies: boolean;
+  },
 ): void {
+  const ui = published?.service;
   app.get("/*", async (request, reply) => {
     applyStaticSecurityHeaders(reply);
     const rawUrl = request.raw.url ?? request.url;
     const requested = boundedStaticPath(rawUrl);
     if (requested === null || reservedApiPath(requested)) return reply.code(404).send();
 
-    const safeMode = ui ? staticSafeMode(request, reply, rawUrl) : false;
-    const stockFile = stock?.file(requested);
-    // System downloads belong to the Host release.
-    if (agentPhoneReleasePaths.has(requested) && stockFile)
-      return sendStaticFile(request, reply, stockFile);
+    const stockFile = stock.file(requested);
+    if (hostReleasePaths.has(requested))
+      return stockFile ? sendStaticFile(request, reply, stockFile) : reply.code(404).send();
+    const safeMode = published
+      ? staticSafeMode(request, reply, rawUrl, published.secureCookies)
+      : false;
 
     const web =
       ui && !safeMode
@@ -234,17 +250,26 @@ export function registerStaticDistribution(
       if (isServiceWorkerScript(request)) return reply.code(404).send();
       return sendUiBuildFile(ui, request, reply, custom, hashed);
     }
-    const index = stock?.file("index.html");
+    const index = stock.file("index.html");
     return index ? sendStaticFile(request, reply, index) : reply.code(404).send();
   });
 }
 
-function staticSafeMode(request: FastifyRequest, reply: FastifyReply, rawUrl: string): boolean {
+/**
+ * Safe mode is a session cookie, not HttpOnly: the standard interface reads it to say that it is
+ * shown because of safe mode and how to leave it. It carries no authority.
+ */
+function staticSafeMode(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  rawUrl: string,
+  secureCookies: boolean,
+): boolean {
   const query = rawUrl.indexOf("?");
   if (query !== -1) {
     const value = new URLSearchParams(rawUrl.slice(query + 1)).get("safe-mode");
     if (value === "1" || value === "0") {
-      const secure = request.protocol === "https" ? "; Secure" : "";
+      const secure = secureCookies ? "; Secure" : "";
       void reply.header(
         "set-cookie",
         `${uiSafeModeCookie}=${value}; Path=/; SameSite=Lax${secure}${value === "0" ? "; Max-Age=0" : ""}`,
@@ -344,7 +369,14 @@ async function sendStaticFile(
   if (matchesIfNoneMatch(request.headers["if-none-match"], file.etag)) {
     return reply.code(304).send();
   }
-  const handle = await open(file.realPath, "r");
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(file.realPath, "r");
+  } catch (error) {
+    // A published file collected between lookup and open is simply gone.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return reply.code(404).send();
+    throw error;
+  }
   try {
     const current = await handle.stat();
     if (

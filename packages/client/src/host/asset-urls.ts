@@ -1,4 +1,5 @@
 import { ThreadIdSchema } from "@opensteer/core";
+import { desktopPageOrigin } from "@opensteer/protocol/desktop";
 import {
   AssetSourceSchema,
   type AssetUrl,
@@ -45,7 +46,7 @@ export function assetImageUrl(
   if (!relative.startsWith("/media/") || relative.startsWith("//"))
     throw new Error("Invalid media address");
   return desktop
-    ? `app://opensteer/media/${encodeURIComponent(deploymentId)}/${relative.slice(7)}`
+    ? `${desktopPageOrigin()}/media/${encodeURIComponent(deploymentId)}/${relative.slice(7)}`
     : new URL(relative, origin).href;
 }
 function sourceValue(source: AssetSource | string): AssetSource {

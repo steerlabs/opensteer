@@ -7,6 +7,7 @@ import {
 import { readComputerFacts } from "../../../web/src/desktop/computer-facts.js";
 import type { DeploymentAccessDeployment } from "@opensteer/protocol/desktop";
 import {
+  desktopHomeUiOrigin,
   desktopHostRequestIdHeader,
   desktopHostTransportErrorHeader,
   type DesktopHostWebSocketEvent,
@@ -574,6 +575,75 @@ describe("DesktopHostTransport", () => {
       const returned = await away.finish();
       expect(returned.headers.get(desktopHostTransportErrorHeader)).toBe("deployment-changed");
       expect(request).not.toHaveBeenCalled();
+    } finally {
+      transport.dispose();
+    }
+  });
+
+  it("enrolls this computer only for Opensteer's own UI, and sends a Home UI's other commands as they are", async () => {
+    const selected = deployment("Home", "https://home.connect.opensteer.test", "personal");
+    const id = selected.authority.document.deploymentId;
+    const request = vi.fn(async () => Response.json({ ok: true, data: {} }));
+    const prepared = vi.fn();
+    const withPreparedEnrollment = async <T>(
+      deploymentId: DeploymentId,
+      _command: unknown,
+      operation: () => Promise<T>,
+    ): Promise<T> => {
+      prepared(deploymentId);
+      return operation();
+    };
+    const observeCommand = vi.fn(async () => undefined);
+    const transport = desktopHostTransport({
+      catalog: catalogStore([selected], id),
+      network: { openWebSocket: () => socket(), request },
+      withPreparedEnrollment,
+      observeCommand,
+    });
+    const dispatch = (initiatorOrigin: string, command: Record<string, unknown>) =>
+      transport.forward(
+        id,
+        "/v1/rpc/commands.dispatch",
+        Object.assign(
+          new Request(`${initiatorOrigin}/host/${id}/v1/rpc/commands.dispatch`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              [desktopHostRequestIdHeader]: globalThis.crypto.randomUUID(),
+            },
+            body: JSON.stringify(command),
+          }),
+          { initiatorOrigin },
+        ),
+      );
+    const enroll = {
+      type: "runner.enrollment.createLocal",
+      allowedModules: ["shell"],
+      name: "Mac",
+      idempotencyKey: "enroll-this-mac",
+    };
+    try {
+      const homeUi = desktopHomeUiOrigin(id);
+      const refused = await dispatch(homeUi, enroll);
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({
+        ok: false,
+        error: { code: "forbidden", message: expect.stringContaining("system-ui-required") },
+      });
+      expect(prepared).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+
+      const ordinary = await dispatch(homeUi, {
+        type: "thread.archive",
+        threadId: "thr_1",
+        idempotencyKey: "archive",
+      });
+      expect(ordinary.status).toBe(200);
+      expect(request).toHaveBeenCalledOnce();
+      expect(prepared).not.toHaveBeenCalled();
+
+      expect((await dispatch("app://opensteer", enroll)).status).toBe(200);
+      expect(prepared).toHaveBeenCalledExactlyOnceWith(id);
     } finally {
       transport.dispose();
     }

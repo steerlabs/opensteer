@@ -1773,22 +1773,19 @@ export function commandRule(
     .reduce((left, right) => stricter(left, right));
 }
 
-/** A Run or a connection with the whole Home can act with the person's session. */
+/**
+ * A Run or a connection with the whole Home can act with the person's session: its mode decides
+ * whether the person is asked. A standing task re-admitted later (`thread:`) asks. Everything
+ * else (a selected grant, an automation, an unknown or missing subject) reads as not found.
+ */
 function actsAsPersonOnHome(caller: CommandRuleCaller): CommandRuleAnswer {
   const subject = caller.subject;
-  if (
-    caller.connection?.grant !== "selected" &&
-    subject?.kind === "binding" &&
-    subject.bindingId.startsWith("thread:")
-  )
-    return { answer: "ask", reason: "mode" };
-  if (
-    caller.connection?.grant === "selected" ||
-    (subject?.kind === "binding" &&
-      !subject.bindingId.startsWith("run:") &&
-      !subject.bindingId.startsWith("session:"))
-  ) {
-    return { answer: "not_found" };
+  if (!subject || caller.connection?.grant === "selected") return { answer: "not_found" };
+  if (subject.kind === "person") return { answer: "now" };
+  if (subject.kind === "binding") {
+    const kind = subject.bindingId.slice(0, subject.bindingId.indexOf(":") + 1);
+    if (kind === "thread:") return { answer: "ask", reason: "mode" };
+    if (kind !== "run:" && kind !== "session:") return { answer: "not_found" };
   }
   return caller.mode === "full-access" ? { answer: "now" } : { answer: "ask", reason: "mode" };
 }

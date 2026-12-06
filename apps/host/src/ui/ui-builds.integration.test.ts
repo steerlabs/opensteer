@@ -37,6 +37,7 @@ import {
 
 const stockAsset = "assets/stock-12345678.js";
 const oldAsset = "assets/old-12345678.js";
+const stockExtension = "stock extension";
 
 async function withHome(
   run: (host: PersonalRuntime, home: string) => Promise<void>,
@@ -60,6 +61,7 @@ async function withHome(
         join(stock, stockAsset),
         `globalThis.build=${JSON.stringify(personalWebBuildId)}`,
       );
+      await writeFile(join(stock, "browser-extension.zip"), stockExtension);
     }
     await writeWebDistributionManifest({
       buildId: personalWebBuildId,
@@ -145,8 +147,32 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
       await mkdir(join(home, "build", reserved));
       await writeFile(join(home, "build", reserved, "shadow"), "must not shadow");
     }
+    for (const release of ["browser-extension.zip", "opensteer-web.json"])
+      await writeFile(join(home, "build", release), "must not shadow");
+    // Open clients reread the Home's settings when an interface is published or switched.
+    const settingsRevision = async () => {
+      const read = await host.api["resources.detail.get"]({ kind: "settings" });
+      if (!read.ok) throw new Error("Missing settings");
+      return read.data.revision;
+    };
+    const beforePublish = await settingsRevision();
     const a = await publish(host, "build");
+    const afterPublish = await settingsRevision();
+    expect(afterPublish).not.toBe(beforePublish);
     expect(a).toMatchObject({ compatible: true, author: { kind: "person" } });
+    // Host release downloads stay the release's, whatever interface is active.
+    const extension = await page(host, "/browser-extension.zip");
+    expect(extension.headers.get("content-type")).toBe("application/zip");
+    expect(await extension.text()).toBe(stockExtension);
+    for (const missing of [
+      "/browser-live-tabs-extension.zip",
+      "/opensteer-web.json",
+      "/agent-phone/agent-phone.json",
+    ]) {
+      const response = await page(host, missing);
+      expect(response.status, missing).toBe(404);
+      expect(await response.text(), missing).toBe("");
+    }
     expect((await page(host, "/settings/general")).headers.get("content-security-policy")).toBe(
       stockResponse.headers.get("content-security-policy"),
     );
@@ -186,6 +212,7 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
     const b = await publish(host, "build", false);
     expect(await (await page(host)).text()).toBe(firstIndex);
     expect(await activate(host, b.buildId)).toEqual(b);
+    expect(await settingsRevision()).not.toBe(afterPublish);
     expect(await (await page(host)).text()).toContain("Second interface");
     expect(await (await page(host, `/${oldAsset}`)).text()).toBe("old chunk");
     expect((await page(host, `/${stockAsset}`)).status).toBe(200);
@@ -210,12 +237,25 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
       .set({ hostApiVersion: minimumHostApiVersion - 1 })
       .where("buildId", "=", a.buildId)
       .execute();
-    expect(await activate(host, a.buildId)).toMatchObject({ compatible: false });
+    await expect(activate(host, a.buildId)).rejects.toThrow(/older Home/u);
+    // The active build, once the Home no longer accepts it, is not served: the stock UI is.
+    await host.host.store.database
+      .updateTable("uiBuilds")
+      .set({ hostApiVersion: minimumHostApiVersion - 1 })
+      .execute();
+    await publish(host, "build", false);
     expect(await (await page(host)).text()).toContain("Standard Opensteer");
     expect(unwrapRpcResult(await host.api["ui.get"]({})).platforms.web.active).toMatchObject({
-      buildId: a.buildId,
       compatible: false,
     });
+
+    // A file collected between lookup and open is gone, not a server error.
+    const goneIndex = "<!doctype html><title>Collected interface</title>";
+    await writeFile(join(home, "build", "index.html"), goneIndex);
+    await publish(host, "build");
+    expect(await (await page(host)).text()).toBe(goneIndex);
+    await rm(join(host.config.dataDirectory, "ui-builds", digest(goneIndex)));
+    expect((await page(host)).status).toBe(404);
     expect(await activate(host, null)).toBeNull();
     expect(await (await page(host)).text()).toContain("Standard Opensteer");
   });
@@ -296,20 +336,142 @@ it("refuses invalid bundles, accepts mobile metadata, and prunes unreferenced bl
     });
     expect(missingVersions.statusCode).toBe(400);
     expect(missingVersions.json()).toMatchObject({ ok: false, error: { code: "bad_request" } });
-    await writeFile(
-      join(mobile, "metadata.json"),
-      JSON.stringify({
-        fileMetadata: { ios: { bundle: "ios.hbc" } },
-      }),
-    );
+    const metadata = (ios: object) =>
+      writeFile(
+        join(mobile, "metadata.json"),
+        JSON.stringify({ version: 0, bundler: "metro", fileMetadata: { ios } }),
+      );
+    await metadata({ bundle: "ios.hbc", assets: [] });
+    await expect(putMobile({ ios: "1" })).rejects.toThrow(/contain expoConfig\.json/u);
+    await writeFile(join(mobile, "expoConfig.json"), JSON.stringify({ name: "Mine" }));
     await expect(putMobile({ ios: "1" })).rejects.toThrow(/existing ios bundle/u);
     await writeFile(join(mobile, "ios.hbc"), "bundle");
+    await metadata({ bundle: "ios.hbc", assets: [{ path: "assets/font", ext: "ttf" }] });
+    await expect(putMobile({ ios: "1" })).rejects.toThrow(/asset the build lacks: assets\/font/u);
+    await writeFile(join(mobile, "metadata.json"), JSON.stringify({ fileMetadata: {} }));
+    await expect(putMobile({ ios: "1" })).rejects.toThrow(/metadata `expo export` writes/u);
+    await writeFile(join(mobile, "expoConfig.json"), "[]");
+    await metadata({ bundle: "ios.hbc", assets: [] });
+    await expect(putMobile({ ios: "1" })).rejects.toThrow(/public app config/u);
+    await writeFile(join(mobile, "expoConfig.json"), JSON.stringify({ name: "Mine" }));
     const mobileBuild = await putMobile({ ios: "1" });
     expect(mobileBuild).toMatchObject({
       type: "ui.publish",
-      build: { runtimeVersions: { ios: "1" }, fileCount: 2 },
+      build: { runtimeVersions: { ios: "1" }, fileCount: 3 },
     });
     await expect(putMobile({ ios: "1", android: "1" })).rejects.toThrow(/existing android bundle/u);
+  });
+});
+
+it("updates the phone to the active mobile build and back to the stock UI", async () => {
+  await withHome(async (host, home) => {
+    const app = host.host.app;
+    const runtimeVersion = "a-binary";
+    const credential = async () => {
+      const response = await app.inject({
+        method: "GET",
+        url: "/v1/ui/mobile/expo/credential",
+        headers: {
+          cookie: host.sessionCookie,
+          "expo-platform": "ios",
+          "expo-runtime-version": runtimeVersion,
+        },
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json<{ requestHeaders: Record<string, string>; buildId: string | null }>();
+    };
+    const first = await credential();
+    expect(first.buildId).toBeNull();
+    const key = first.requestHeaders;
+    // The Home learned what this phone runs before any build was published for it.
+    const learned = unwrapRpcResult(await host.api["ui.get"]({})).platforms.mobile;
+    expect(learned.phoneRuntimeVersions?.ios?.runtimeVersion).toBe(runtimeVersion);
+    const ask = (currentUpdateId = "0f8e2b1c-6a4d-4e3f-8b2a-9c1d7e5f3a20") =>
+      app.inject({
+        method: "GET",
+        url: "/v1/ui/mobile/expo",
+        headers: {
+          ...key,
+          accept: "multipart/mixed,application/expo+json,application/json",
+          "expo-platform": "ios",
+          "expo-protocol-version": "1",
+          "expo-runtime-version": runtimeVersion,
+          "expo-embedded-update-id": "0f8e2b1c-6a4d-4e3f-8b2a-9c1d7e5f3a20",
+          "expo-current-update-id": currentUpdateId,
+        },
+      });
+    const part = (body: string, name: string) => {
+      const marker = `content-disposition: form-data; name="${name}"`;
+      const at = body.toLowerCase().indexOf(marker);
+      expect(at).toBeGreaterThan(-1);
+      const start = body.indexOf("\r\n\r\n", at) + 4;
+      return JSON.parse(body.slice(start, body.indexOf("\r\n--", start))) as Record<
+        string,
+        unknown
+      >;
+    };
+
+    const exported = join(home, "export");
+    await mkdir(join(exported, "assets"), { recursive: true });
+    await writeFile(join(exported, "ios.hbc"), "a custom ios bundle");
+    await writeFile(join(exported, "assets", "picture"), "a picture");
+    await writeFile(
+      join(exported, "metadata.json"),
+      JSON.stringify({
+        version: 0,
+        bundler: "metro",
+        fileMetadata: {
+          ios: { bundle: "ios.hbc", assets: [{ path: "assets/picture", ext: "png" }] },
+        },
+      }),
+    );
+    await writeFile(join(exported, "expoConfig.json"), JSON.stringify({ name: "Mine" }));
+    const published = unwrapRpcResult(
+      await host.api["commands.dispatch"]({
+        type: "ui.publish",
+        platform: "mobile",
+        path: "export",
+        runtimeVersions: { ios: runtimeVersion },
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    if (published.type !== "ui.publish") throw new Error("Expected a publication receipt");
+    const { buildId } = published.build;
+    expect((await credential()).buildId).toBe(buildId);
+
+    const update = await ask();
+    expect(update.statusCode).toBe(200);
+    const manifest = part(update.body, "manifest");
+    expect(manifest["runtimeVersion"]).toBe(runtimeVersion);
+    const launch = manifest["launchAsset"] as { url: string; hash: string };
+    expect(launch.url).toBe(`/v1/ui/mobile/expo/files/${buildId}/ios.hbc`);
+    const bundle = await app.inject({ method: "GET", url: launch.url, headers: key });
+    expect(bundle.statusCode).toBe(200);
+    expect(bundle.body).toBe("a custom ios bundle");
+    expect(createHash("sha256").update(bundle.rawPayload).digest("base64url")).toBe(launch.hash);
+    const [asset] = manifest["assets"] as { url: string }[];
+    expect((await app.inject({ method: "GET", url: asset!.url, headers: key })).body).toBe(
+      "a picture",
+    );
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: launch.url,
+          headers: { cookie: host.sessionCookie },
+        })
+      ).statusCode,
+    ).toBe(401);
+
+    expect(await activate(host, null, "mobile")).toBeNull();
+    const stock = await ask(manifest["id"] as string);
+    expect(stock.statusCode).toBe(200);
+    expect(part(stock.body, "directive")["type"]).toBe("rollBackToEmbedded");
+    expect(stock.headers["expo-manifest-filters"]).toBe('opensteer-ui-build="standard"');
+    expect((await credential()).buildId).toBeNull();
+    expect((await app.inject({ method: "GET", url: launch.url, headers: key })).statusCode).toBe(
+      404,
+    );
   });
 });
 

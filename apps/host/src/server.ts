@@ -53,6 +53,8 @@ import { requirePersonalOwner, needsYouPage, personTaskReader } from "@opensteer
 
 import { readAutomaticModelPreview } from "./agents/automatic-models.js";
 import { registerDesktopUpdateMaintenance } from "./access/personal-desktop-update-routes.js";
+import { stockMobileUi } from "./ui/expo-updates.js";
+import { registerMobileUiUpdateRoutes } from "./ui/expo-updates-routes.js";
 import { ThreadService, assertAccessModeEnforceable } from "./threads/thread-service.js";
 import {
   AdministrationService,
@@ -951,6 +953,14 @@ export async function createHostServer(
     dependencies.personalRemoteAccess?.service.desktopUpdates ?? null,
     dependencies.store.database,
   );
+  registerMobileUiUpdateRoutes(app, {
+    authenticator: dependencies.authenticator,
+    sessions: dependencies.authenticator.identity,
+    requireOwner: (userId) => requirePersonalOwner(dependencies.store.database, userId),
+    signingKey: dependencies.secretDigestKey,
+    // Without a build store the stock UI is the only mobile UI, and every phone is told to run it.
+    builds: dependencies.ui?.mobileUpdates() ?? stockMobileUi,
+  });
   /**
    * A route that sends one of the person's commands: signed in as for any change, then the one
    * door, `commands.dispatch`, with the same context a Host API call has (AD10).
@@ -3504,8 +3514,16 @@ export async function createHostServer(
   );
 
   if (dependencies.ui) registerUiBuildRoutes(app, dependencies.authenticator, dependencies.ui);
-  if (dependencies.staticDistribution || dependencies.ui)
-    registerStaticDistribution(app, dependencies.staticDistribution?.service, dependencies.ui);
+  // Without a packaged web distribution (development, tests) the API keeps its own JSON 404.
+  if (dependencies.staticDistribution)
+    registerStaticDistribution(
+      app,
+      dependencies.staticDistribution.service,
+      dependencies.ui && {
+        service: dependencies.ui,
+        secureCookies: new URL(dependencies.authenticator.publicOrigin).protocol === "https:",
+      },
+    );
   appGateway.installUpgrades(app);
   return app;
 }

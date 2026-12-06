@@ -1,5 +1,6 @@
 import { pluginChangeAffects } from "@opensteer/client/plugins";
 import type { PluginChange } from "@opensteer/protocol";
+import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { useMemo, useRef } from "react";
 import { createClientRead } from "@opensteer/client/reads";
@@ -16,6 +17,8 @@ export function useSettingsRead<T>(
   remember = false,
   interest?: PluginChange,
   label = "settings",
+  /** A personal resource whose revision also makes this read stale. */
+  staleWith?: PersonalResourceKind,
 ) {
   const { hostClient } = useShell();
   const current = useRef(read);
@@ -29,13 +32,20 @@ export function useSettingsRead<T>(
         label,
         remember: remember ? "across-mounts" : false,
         read: () => current.current(),
-        subscribeInvalidation: (listener) =>
-          hostClient.subscribePluginsChanged((change) => {
+        subscribeInvalidation: (listener) => {
+          const releasePlugins = hostClient.subscribePluginsChanged((change) => {
             if (pluginChangeAffects(change, watched.current?.categories, watched.current?.pluginId))
               listener();
-          }),
+          });
+          if (!staleWith) return releasePlugins;
+          const releaseResource = hostClient.watchPersonalResource(staleWith, listener);
+          return () => {
+            releasePlugins();
+            releaseResource();
+          };
+        },
       }),
-    [hostClient, key, remember, label],
+    [hostClient, key, remember, label, staleWith],
   );
   const state = useClientRead(resource);
   return {

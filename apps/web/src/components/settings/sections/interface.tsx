@@ -1,7 +1,9 @@
 import { useState } from "react";
+import { Link } from "react-router";
 import { unwrapRpcResult } from "@opensteer/client/host";
 import { uiSafeModeCookie, type UiBuild, type UiPlatform } from "@opensteer/protocol";
 import { useShell } from "../../app-shell.js";
+import { Icon } from "../../icon.js";
 import { failureWords } from "../../use-action.js";
 import { SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
 import { useSettingsRead } from "../use-settings-read.js";
@@ -15,18 +17,76 @@ function buildTitle(build: UiBuild): string {
   return `Build ${build.buildId.slice(4, 12)}`;
 }
 
-export function InterfaceGroup() {
+const settingsPath = "/settings/general#settings-general-interface";
+
+function inSafeMode(): boolean {
+  return document.cookie.split(/; */u).includes(`${uiSafeModeCookie}=1`);
+}
+
+/** The Home's interface builds, read again whenever another client publishes or switches one. */
+function useUiState(enabled = true) {
   const { hostClient } = useShell();
-  const read = useSettingsRead(
-    async () => unwrapRpcResult(await hostClient.rpc["ui.get"]({})),
-    "ui-builds",
+  return useSettingsRead(
+    async () => (enabled ? unwrapRpcResult(await hostClient.rpc["ui.get"]({})) : null),
+    enabled ? "ui-builds" : "ui-builds:off",
     false,
     undefined,
     "interface builds",
+    enabled ? "settings" : undefined,
   );
+}
+
+/**
+ * Shown by the standard web interface wherever it is open when it stands in for a published one:
+ * because this browser is in safe mode, or because the active build was made for an older Home.
+ */
+export function StandardInterfaceNotice() {
+  const safeMode = inSafeMode();
+  const served = /^https?:$/u.test(window.location.protocol);
+  const read = useUiState(served && !safeMode);
+  const [dismissed, setDismissed] = useState(false);
+  const active = read.data?.platforms.web.active;
+  const outdated = active ? !active.compatible : false;
+  if (!served || dismissed || (!safeMode && !outdated)) return null;
+  return (
+    <div className="notice shell-operation" role="status">
+      <Icon name="alert-circle" />
+      <div className="shell-operation__body">
+        <p className="shell-operation__detail">
+          {safeMode
+            ? "Safe mode: this browser shows the standard interface."
+            : "Your interface was built for an older Home, so the standard one is shown."}
+        </p>
+      </div>
+      <div className="shell-operation__actions">
+        {safeMode ? (
+          <a className="btn btn--small" href="/?safe-mode=0">
+            Leave safe mode
+          </a>
+        ) : (
+          <Link className="btn btn--small" to={settingsPath}>
+            Open Interface settings
+          </Link>
+        )}
+        <button
+          aria-label="Dismiss"
+          className="btn btn--small btn--ghost"
+          onClick={() => setDismissed(true)}
+          type="button"
+        >
+          <Icon name="close" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function InterfaceGroup() {
+  const { hostClient } = useShell();
+  const read = useUiState();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const safeMode = document.cookie.split(/; */u).includes(`${uiSafeModeCookie}=1`);
+  const safeMode = inSafeMode();
 
   async function activate(platform: UiPlatform, buildId: string | null) {
     setSaving(true);

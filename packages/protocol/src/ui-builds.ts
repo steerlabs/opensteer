@@ -3,6 +3,8 @@ import { z } from "zod";
 export const uiSafeModeCookie = "opensteer-ui-safe-mode";
 export const uiBuildMaximumFiles = 8_192;
 export const uiBuildMaximumBytes = 256 * 1_024 * 1_024;
+/** The longest author label a build records: the task title or connection name, shortened. */
+export const uiBuildAuthorLabelMax = 240;
 
 export const UiPlatformSchema = z.enum(["web", "mobile"]);
 export type UiPlatform = z.infer<typeof UiPlatformSchema>;
@@ -10,6 +12,7 @@ export type UiPlatform = z.infer<typeof UiPlatformSchema>;
 export const UiBuildIdSchema = z
   .string()
   .regex(/^uib_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+export type UiBuildId = z.infer<typeof UiBuildIdSchema>;
 
 export const UiRuntimeVersionsSchema = z
   .strictObject({
@@ -30,15 +33,32 @@ export const UiBuildSchema = z.object({
   sizeBytes: z.number().int().nonnegative().max(uiBuildMaximumBytes),
   author: z.object({
     kind: z.enum(["person", "run", "connection", "automation"]),
-    label: z.string().optional(),
+    label: z.string().max(uiBuildAuthorLabelMax).optional(),
   }),
   runtimeVersions: UiRuntimeVersionsSchema.strip().optional(),
 });
 export type UiBuild = z.infer<typeof UiBuildSchema>;
 
+const UiPhoneRuntimeSchema = z.object({
+  runtimeVersion: z.string().min(1).max(128),
+  seenAt: z.iso.datetime(),
+});
+
+/**
+ * The runtime version the owner's phones last reported running, per platform: what a mobile
+ * build must be made for to reach them.
+ */
+export const UiPhoneRuntimeVersionsSchema = z.object({
+  ios: UiPhoneRuntimeSchema.optional(),
+  android: UiPhoneRuntimeSchema.optional(),
+});
+export type UiPhoneRuntimeVersions = z.infer<typeof UiPhoneRuntimeVersionsSchema>;
+
 export const UiPlatformStateSchema = z.object({
   active: UiBuildSchema.nullable(),
   builds: z.array(UiBuildSchema).max(11),
+  /** Mobile only, once a phone has checked in. */
+  phoneRuntimeVersions: UiPhoneRuntimeVersionsSchema.optional(),
 });
 export type UiPlatformState = z.infer<typeof UiPlatformStateSchema>;
 

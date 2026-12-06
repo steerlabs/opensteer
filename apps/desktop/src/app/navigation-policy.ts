@@ -1,4 +1,5 @@
 import { appIdFromAppHost, isAppNavigation, isAppOriginUrl } from "@opensteer/shared/appFrame";
+import { isDesktopUiOrigin } from "@opensteer/protocol/desktop";
 import { isPublishedAppUrl } from "./published-app-protocol.js";
 
 /** The current attachment's origin, and where its Home serves apps when it said so. */
@@ -90,19 +91,19 @@ export class DesktopAppOriginPolicy {
   }
 
   /**
-   * Whether `value` is this app's origin. Electron serializes one origin both
+   * Whether `value` is Opensteer's own UI origin. Electron serializes one origin both
    * with a trailing slash (`app://opensteer/`, permission checks) and without
    * (`app://opensteer`, device permissions), so origins are compared parsed.
    */
   isAppOrigin(value: string): boolean {
     const url = parseUrl(value);
-    return (
-      url !== null &&
-      isDesktopAppUrl(url) &&
-      (url.pathname === "" || url.pathname === "/") &&
-      !url.search &&
-      !url.hash
-    );
+    return url !== null && isOrigin(url) && url.hostname === "opensteer";
+  }
+
+  /** Whether `value` is a window UI's origin: Opensteer's own, or the Home's own UI. */
+  isUiOrigin(value: string): boolean {
+    const url = parseUrl(value);
+    return url !== null && isOrigin(url) && isDesktopAppUrl(url);
   }
 
   allowsNetworkRequest(
@@ -206,12 +207,25 @@ function parseUrl(value: string): URL | null {
   }
 }
 
+/** A page of Opensteer's own UI (`app://opensteer`) or of a Home's own UI (`app://home-ui-<Home>`). */
 function isDesktopAppUrl(url: URL): boolean {
   return (
     url.protocol === "app:" &&
-    url.hostname === "opensteer" &&
+    isDesktopUiOrigin(`app://${url.hostname}`) &&
     !url.port &&
     !url.username &&
     !url.password
+  );
+}
+
+function isOrigin(url: URL): boolean {
+  return (
+    url.protocol === "app:" &&
+    !url.port &&
+    !url.username &&
+    !url.password &&
+    (url.pathname === "" || url.pathname === "/") &&
+    !url.search &&
+    !url.hash
   );
 }

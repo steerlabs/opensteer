@@ -122,7 +122,15 @@ import {
   desktopWindowForContents,
   ElectronWindowFactory,
 } from "./app/electron-window.js";
-import { createDesktopApplicationMenu, showDesktopUpdateMenuItem } from "./app/application-menu.js";
+import {
+  createDesktopApplicationMenu,
+  showDesktopHomeUiMenu,
+  showDesktopUpdateMenuItem,
+} from "./app/application-menu.js";
+import { DesktopHomeUi, isHomeUiUrl } from "./home-ui/desktop-home-ui.js";
+import { HomeUiBuildCache } from "./home-ui/home-ui-cache.js";
+import { HomeUiPreferencesFile } from "./home-ui/home-ui-preferences.js";
+import { forwardedHomeUiSource } from "./home-ui/home-ui-source.js";
 import { AgentPhoneAdbServer } from "./app/agent-phone-adb-server.js";
 import { DesktopUsbDeviceAccess } from "./app/usb-device-access.js";
 import {
@@ -439,6 +447,8 @@ async function runDesktop(
     scheme: new URL(loaded.config.release.oauth.accountCallback).protocol.slice(0, -1),
     trial: loaded.config.trial !== null,
   });
+  // The attached Home's own UI, once its build is known (`app://home-ui`).
+  let homeUi: DesktopHomeUi | null = null;
   const uninstallAppProtocol = installDesktopAppProtocol(
     protocol,
     path.join(import.meta.dirname, "web"),
@@ -446,6 +456,7 @@ async function runDesktop(
     {
       host: (request) => forwardHostRoute(request, hostTransport),
       media: (request) => forwardMedia(request, (id) => hostTransport.mediaTransport(id)),
+      homeUi: (deploymentId) => homeUi?.files(deploymentId) ?? null,
     },
   );
   let onUpdateFailure: ((failure: DesktopUpdateFailureReport) => void) | undefined;
@@ -1009,7 +1020,11 @@ async function runDesktop(
     deploymentUpdates.set(deploymentId, created);
     return created;
   };
-  const uninstallPublishedAppProtocol = installPublishedAppProtocol(protocol, hostTransport);
+  const uninstallPublishedAppProtocol = installPublishedAppProtocol(
+    protocol,
+    hostTransport,
+    () => homeUi?.servedOrigin() ?? null,
+  );
   const nativePasskeys = createMacosNativePasskeys();
   const browserPresentation = new DesktopBrowserPresentationManager({
     transport: hostTransport,
@@ -1430,6 +1445,17 @@ async function runDesktop(
     fetch: serviceNetwork.fetch.bind(serviceNetwork),
     localRuntime: personal,
   });
+  const desktopHomeUi = new DesktopHomeUi({
+    cache: new HomeUiBuildCache({
+      directory: path.join(loaded.config.dataDirectory, "home-ui", "builds"),
+    }),
+    preferences: new HomeUiPreferencesFile(
+      path.join(loaded.config.dataDirectory, "home-ui", "preferences.json"),
+    ),
+    source: (deploymentId) => forwardedHomeUiSource(hostTransport, deploymentId),
+    log: reportEvent,
+  });
+  homeUi = desktopHomeUi;
   const access = new DeploymentAccessService({
     account: {
       available: loaded.config.accountUrl !== null,
@@ -1660,6 +1686,11 @@ async function runDesktop(
     integrationAuthorizations,
     mcpAuthorizationLinks,
     isWorkspaceContents: (sender) => sender === workspaceContents,
+    openStandardUi: (pathname) => desktopHomeUi.openStandard(pathname),
+    homeUi: {
+      admits: (origin) => desktopHomeUi.admits(origin),
+      booted: (origin) => desktopHomeUi.booted(origin),
+    },
     passkeys,
     localVisibility,
     access,
@@ -1800,10 +1831,20 @@ async function runDesktop(
   const mainWindows = new ElectronWindowFactory(loaded.config, {
     log: reportEvent,
     policy: appOriginPolicy,
+    entry: {
+      url: () => desktopHomeUi.entryUrl(),
+      failed: (url, error) => desktopHomeUi.entryFailed(url, error),
+    },
     onCreated: (window) => {
       const contents = window.webContents;
       workspaceContents = contents;
       appWindow = window;
+      const homeUiWindow = {
+        url: () => contents.getURL(),
+        load: (url: string) => contents.loadURL(url),
+      };
+      desktopHomeUi.setWindow(homeUiWindow);
+      contents.once("destroyed", () => desktopHomeUi.releaseWindow(homeUiWindow));
       for (const event of ["show", "hide", "minimize", "restore"] as const)
         window.on(event as "show", () => {
           background?.windowVisibility(windowVisible());
@@ -1821,8 +1862,16 @@ async function runDesktop(
       contents.on("did-finish-load", () => {
         detachMcpAuthorization();
         detachMcpAuthorization = mcpAuthorizationLinks.attach((target) => {
-          if (!contents.isDestroyed())
-            contents.send(desktopBridgeChannels.mcpAuthorization, target);
+          if (contents.isDestroyed()) return;
+          // Consent to an agent connection is Opensteer's own screen: the Home's own UI gives
+          // way, and the stock page receives the target when it has loaded.
+          if (isHomeUiUrl(contents.getURL())) {
+            void desktopHomeUi
+              .openStandard(undefined)
+              .catch((error: unknown) => reportNonFatal("desktop.home-ui.consent-failed", error));
+            return;
+          }
+          contents.send(desktopBridgeChannels.mcpAuthorization, target);
         });
       });
       contents.once("destroyed", () => {
@@ -1850,6 +1899,9 @@ async function runDesktop(
         if (shutdown.requested) return;
         access.networkChanged();
         computerUse.announceGrantsChanged();
+        void desktopHomeUi
+          .focus()
+          .catch((error: unknown) => reportNonFatal("desktop.home-ui.focus-failed", error));
       });
     },
     bridgeToken,
@@ -2102,6 +2154,16 @@ async function runDesktop(
       displayName: resolveDesktopAppBranding(app.getVersion()).displayName,
       workspaceContents: (window) => (mainWindows.owns(window) ? window.webContents : null),
       browserKey: (key) => browserPresentation.menuKey(key),
+      homeUi: {
+        setStandard: (standard) =>
+          void desktopHomeUi
+            .setStandard(standard)
+            .catch((error: unknown) => reportNonFatal("desktop.home-ui.menu-failed", error)),
+        reload: () =>
+          void desktopHomeUi
+            .reload()
+            .catch((error: unknown) => reportNonFatal("desktop.home-ui.reload-failed", error)),
+      },
       ...(loaded.config.updates
         ? {
             updates: {
@@ -2132,6 +2194,24 @@ async function runDesktop(
   };
   updateReopenMenu(access.snapshot());
   const detachReopenMenu = access.subscribe(updateReopenMenu);
+  showDesktopHomeUiMenu(Menu.getApplicationMenu(), desktopHomeUi.state());
+  const detachHomeUiMenu = desktopHomeUi.subscribe((state) =>
+    showDesktopHomeUiMenu(Menu.getApplicationMenu(), state),
+  );
+  // The Home the window is attached to: asked for its own UI when it is selected and when
+  // it connects, each a safe moment to switch the window.
+  let homeUiAttachment: string | null = null;
+  const attachHomeUi = (snapshot: ReturnType<typeof access.snapshot>) => {
+    const selected = snapshot.deployments.find(({ id }) => id === snapshot.selectedDeploymentId);
+    const key = selected ? `${selected.id}\u0000${selected.status === "connected"}` : null;
+    if (key === homeUiAttachment) return;
+    homeUiAttachment = key;
+    void desktopHomeUi
+      .attach(selected ? DeploymentIdSchema.parse(selected.id) : null)
+      .catch((error: unknown) => reportNonFatal("desktop.home-ui.attach-failed", error));
+  };
+  attachHomeUi(access.snapshot());
+  const detachHomeUi = access.subscribe(attachHomeUi);
   mainProcess = new DesktopMainProcess({
     onServiceError: (error) => reportNonFatal("desktop.local-services.failed", error),
     services: {
@@ -2422,6 +2502,9 @@ async function runDesktop(
       detachAccountDirectoryRefresh();
       detachOpenAtLogin();
       detachReopenMenu();
+      detachHomeUiMenu();
+      detachHomeUi();
+      desktopHomeUi.dispose();
       detachSetupOffers();
       computerAppSetup.close();
       fullDiskAccessPanel.close();

@@ -175,3 +175,20 @@ it("frames a networked Home's apps exactly at its verified suffix, and nothing o
   policy.setAttachedHost({ origin: "https://cc-1234.example.test" });
   expect(policy.allowsNetworkRequest(origin, frame)).toBe(false);
 });
+
+it("lets a Home's own UI load and ask for the microphone, but not for USB devices", () => {
+  const policy = new DesktopAppOriginPolicy();
+  const home = "app://home-ui-00000000-0000-4000-8000-00000000000a";
+  expect(policy.allowsNavigation(`${home}/workspaces`)).toBe(true);
+  expect(policy.allowsNetworkRequest(`${home}/assets/app.js`)).toBe(true);
+  expect(policy.allowsNetworkRequest(`blob:${home}/1e2d`)).toBe(true);
+  expect(policy.allowsNetworkRequest(`${home}.evil/assets/app.js`)).toBe(false);
+  expect(policy.allowsNetworkRequest("app://home-ui/assets/app.js")).toBe(false);
+  for (const origin of ["app://opensteer", "app://opensteer/", home, `${home}/`])
+    expect(policy.isUiOrigin(origin), origin).toBe(true);
+  for (const origin of [`${home}/x`, "app://home-ui/", "app://other/", "https://home-ui/"])
+    expect(policy.isUiOrigin(origin), origin).toBe(false);
+  // Phone setup over USB is Opensteer's own UI's alone.
+  expect(policy.isAppOrigin("app://opensteer/")).toBe(true);
+  expect(policy.isAppOrigin(`${home}/`)).toBe(false);
+});

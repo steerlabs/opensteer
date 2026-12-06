@@ -40,6 +40,11 @@ import type { HostVerification } from "./deployment-rows.js";
 import { personalSessionFrom, type PersonalSessionStore } from "./personal-session-store.js";
 import { registerMobileMediaHost } from "../browser/media-host-registry.js";
 import { registerPhoneEnrollmentHost } from "../platform/phone-enrollment-host.js";
+import { registerHomeUiHost } from "../platform/home-ui-updates.js";
+import {
+  homeMobileInterfaceSource,
+  registerMobileInterfaceSource,
+} from "../platform/home-ui-interface.js";
 
 /**
  * What this app and one Host agree about, as a live probe of the route this
@@ -186,6 +191,8 @@ export function createNetworkHostPort(options: {
         origin,
       });
       registerMobileMediaHost(client, { origin, authorization });
+      registerHomeUiHost(client, { origin, fetch: network.fetch });
+      registerMobileInterfaceSource(client, homeMobileInterfaceSource(client));
       return client;
     },
 

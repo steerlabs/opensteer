@@ -130,6 +130,7 @@ import {
   useWorkspaceNavigation,
 } from "./workspace/navigation.js";
 import { DeploymentOperationBanner } from "./deployment-operation.js";
+import { StandardInterfaceNotice } from "./settings/sections/interface.js";
 import { hostsDeployment } from "@opensteer/client/computers";
 import { DeviceRemovedScreen } from "./devices/device-removed.js";
 import {
@@ -1172,6 +1173,7 @@ export function AppShell({
               it, because it outlives navigation and every mutating control on
               those pages is disabled while it runs. */}
                   <DeploymentOperationBanner bridge={localBridge} snapshot={deploymentAccess} />
+                  <StandardInterfaceNotice />
                   {accountSignIn && accountSignInAside ? (
                     <AccountSignInAside
                       flow={accountSignIn.flow}
