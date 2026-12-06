@@ -659,9 +659,9 @@ it("puts a single compact control in the header while the sidebar is closed", as
   expect(section()?.closest("#app-sidebar")).not.toBeNull();
 });
 
-it("mounts the active-agent pill only in the selected app tab’s header", async () => {
+it("mounts the active-agent pill only in the selected plugin tab’s header", async () => {
   await mount("/", options("three"));
-  const tabs = placeList(client.getSnapshot()).filter(({ kind }) => kind === "app");
+  const tabs = placeList(client.getSnapshot()).filter(({ kind }) => kind === "plugin");
   expect(tabs).toHaveLength(2);
   await act(async () => button("Collapse sidebar")!.click());
   for (const { key } of tabs)
