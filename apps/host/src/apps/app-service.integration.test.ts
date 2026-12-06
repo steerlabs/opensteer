@@ -424,6 +424,7 @@ describeStore("published app HTML", (it) => {
         .executeTakeFirstOrThrow();
       await expect(service.stopConnectionServer(attempt)).resolves.toBe("ended");
       await interrupted;
+      await expect(service.stopConnectionServer(attempt)).resolves.toBe("ended");
       expect(sessions.size).toBe(0);
       verifyAttempt = false;
       await service.stop(actor, appId);

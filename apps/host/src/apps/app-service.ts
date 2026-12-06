@@ -42,6 +42,7 @@ import {
   admitServerPlacement,
   commandNotFoundMessage,
   confirmPluginServerStop,
+  pluginServerAttempt,
   recordPluginServerHandoff,
   type PluginServerHandoff,
   PluginRegistryStore,
@@ -1865,7 +1866,11 @@ export class AppService {
   ): Promise<"ended" | "contact-lost"> {
     if (attempt.backend === "http-mcp") {
       const active = attempt.id ? this.#mcpSessions.get(attempt.id) : undefined;
-      return (await active?.session.close()) ? "ended" : "contact-lost";
+      if (active) return (await active.session.close()) ? "ended" : "contact-lost";
+      const recorded = attempt.id
+        ? await pluginServerAttempt(this.#options.apps.database, attempt.id)
+        : undefined;
+      return recorded?.terminalEvidenceAt && !recorded.contactLostAt ? "ended" : "contact-lost";
     }
     const appId = parseAppId(attempt.resourceId);
     await this.#options.apps.fenceServerGeneration(appId, attempt.generation, null);
@@ -2249,14 +2254,17 @@ export class AppService {
       }
     } finally {
       const ended = await session.close();
-      this.#mcpSessions.delete(id);
-      if (recorded && ended) {
-        await apps.database
-          .updateTable("pluginServerAttempts")
-          .set({ terminalEvidenceAt: new Date() })
-          .where("id", "=", id)
-          .where("terminalEvidenceAt", "is", null)
-          .execute();
+      try {
+        if (recorded && ended) {
+          await apps.database
+            .updateTable("pluginServerAttempts")
+            .set({ terminalEvidenceAt: new Date() })
+            .where("id", "=", id)
+            .where("terminalEvidenceAt", "is", null)
+            .execute();
+        }
+      } finally {
+        this.#mcpSessions.delete(id);
       }
     }
   }

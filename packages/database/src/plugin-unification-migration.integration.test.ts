@@ -433,6 +433,8 @@ it("preserves app, engine and runner estates and their backend identities across
   const result = await migrateToLatest(database);
   expect(result.results).toEqual([
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
+    { migrationName: "0150_managed_plugin_mcp", direction: "Up", status: "Success" },
+    { migrationName: "0151_plugin_page_selection", direction: "Up", status: "Success" },
   ]);
   const registry = new PluginRegistryStore(database);
   const all = database.selectFrom("pluginRegistryPlugins").selectAll().orderBy("id");
