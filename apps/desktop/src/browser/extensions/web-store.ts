@@ -669,7 +669,6 @@ export class WebStoreController {
       throw new Error("WebStoreController requires a dedicated Session separate from the profile.");
     }
     ensureWebStoreIpc();
-    webStoreSessions.set(this.storeSession, this);
     for (const preload of this.storeSession.getPreloadScripts()) {
       if (preload.id === WEB_STORE_PRELOAD_ID) {
         this.storeSession.unregisterPreloadScript(preload.id);
@@ -680,6 +679,7 @@ export class WebStoreController {
       type: "frame",
       filePath: options.preloadPath,
     });
+    webStoreSessions.set(this.storeSession, this);
   }
 
   /** Opens (or focuses) the isolated Chrome Web Store window bound to this profile. */

@@ -22,7 +22,9 @@ import {
   type AnchorRect,
   type ManagedTab,
 } from "./extensions/chrome-apis.js";
+import { ExtensionContexts } from "./extensions/extension-contexts.js";
 import { ExtensionRouter } from "./extensions/extension-router.js";
+import { OffscreenDocuments } from "./extensions/offscreen.js";
 import {
   assertExtensionId,
   compareVersions,
@@ -52,10 +54,27 @@ export type { AnchorRect, ManagedTab as ExtensionTab };
 
 const UNPACKED_LIST_FILE = "unpacked.json";
 const API_PRELOAD_ID = "opensteer-chrome-extension-api";
+const API_WORKER_PRELOAD_ID = `${API_PRELOAD_ID}-sw`;
 /** Chrome's own cadence for Web Store update checks. */
 const UPDATE_INTERVAL_MS = 5 * 60 * 60 * 1_000;
 const MAX_UNPACKED = 256;
-const UnpackedListSchema = z.array(z.string().min(1).max(4_096)).max(MAX_UNPACKED);
+const UnpackedPathSchema = z.string().min(1).max(4_096);
+const UnpackedEntrySchema = z.object({
+  path: UnpackedPathSchema,
+  id: z.string().refine(isExtensionId),
+  version: z.string().min(1).max(64),
+});
+const UnpackedListSchema = z
+  .array(
+    z.union([
+      UnpackedEntrySchema,
+      UnpackedPathSchema,
+      z.object({ folder: UnpackedPathSchema, version: z.string().min(1).max(64) }),
+    ]),
+  )
+  .max(MAX_UNPACKED);
+
+type UnpackedIdentity = Pick<z.infer<typeof UnpackedEntrySchema>, "id" | "version">;
 
 const sessions = new WeakMap<Session, ProfileExtensions>();
 const closingSessions = new WeakMap<Session, Promise<void>>();
@@ -108,14 +127,15 @@ export class ProfileExtensions {
     readonly apis: ChromeExtensionApis;
     readonly webStore: WebStoreController;
     readonly sharedWindow: BaseWindow;
-    readonly onChanged: () => void;
+    readonly lifetime: DisposableStack;
   } | null = null;
   #active: ManagedTab | null = null;
   #openingWindow: BaseWindow | null = null;
-  #unpacked: readonly string[] = [];
+  #unpacked = new Map<string, UnpackedIdentity | undefined>();
   /** Every load, Store install, update, uninstall and close runs through one queue. */
   #mutation: Promise<unknown> = Promise.resolve();
   #closed = false;
+  #closePromise: Promise<void> | undefined;
 
   /** The extensions of a saved profile's Session; null for Guest and the app's own Sessions. */
   static of(session: Session): ProfileExtensions | null {
@@ -152,7 +172,8 @@ export class ProfileExtensions {
     this.#preloads = preloads;
     this.#canAccessCookies = canAccessCookies;
     // A profile whose extensions fail to load still opens without them.
-    this.#ready = this.#mutate(() => this.#start()).catch((error: unknown) =>
+    const retiring = closingSessions.get(session);
+    this.#ready = this.#mutate(() => this.#start(retiring)).catch((error: unknown) =>
       reportFailure(directory, error),
     );
   }
@@ -163,19 +184,21 @@ export class ProfileExtensions {
   }
 
   onChange(listener: () => void): () => void {
+    if (this.#closed) return () => undefined;
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   }
 
   addTab(tab: ManagedTab): () => void {
+    if (this.#closed) return () => undefined;
     const window = this.#openingWindow ?? this.#attached?.sharedWindow ?? null;
     this.#tabs.set(tab.contents, { tab, window });
-    const removeApiTab = window ? this.#attached?.apis.addTab(tab, window) : undefined;
+    if (window) this.#attached?.apis.addTab(tab, window);
     this.#active ??= tab;
     return () => {
       const entry = this.#tabs.get(tab.contents);
       this.#tabs.delete(tab.contents);
-      removeApiTab?.();
+      this.#attached?.apis.removeTab(tab.contents);
       if (
         entry?.window &&
         this.#extensionWindows.has(entry.window) &&
@@ -268,7 +291,7 @@ export class ProfileExtensions {
 
   /**
    * `Extensions.loadUnpacked`: loads the folder in place, as Chrome's Load unpacked
-   * does, and keeps it across restarts. Reloading the same folder keeps its ID and storage.
+   * does, and keeps it across restarts. Reloads retain storage for the same extension ID.
    */
   async loadUnpacked(requested: string): Promise<string> {
     if (!path.isAbsolute(requested) || path.resolve(requested) !== requested) {
@@ -280,27 +303,35 @@ export class ProfileExtensions {
     await this.#ready;
     return this.#mutate(async () => {
       this.#assertAttached();
-      const known = this.#unpacked.includes(folder);
-      if (!known && this.#unpacked.length >= MAX_UNPACKED) {
+      const known = this.#unpacked.has(folder);
+      if (!known && this.#unpacked.size >= MAX_UNPACKED) {
         throw new Error(`A profile keeps at most ${MAX_UNPACKED} unpacked extensions.`);
       }
-      for (const extension of this.#loaded()) {
-        if (extension.path === folder) this.#session.extensions.removeExtension(extension.id);
-      }
+      const previous = this.#loaded().find((extension) => extension.path === folder);
+      if (previous) this.#session.extensions.removeExtension(previous.id);
       const extension = await this.#session.extensions.loadExtension(folder);
-      if (this.#storeLedger[extension.id]) {
-        const nextLedger = { ...this.#storeLedger };
-        delete nextLedger[extension.id];
-        await this.#saveStoreLedger(nextLedger);
-      }
-      if (!known) {
-        try {
-          await this.#saveUnpacked([...this.#unpacked, folder]);
-        } catch (error) {
-          this.#session.extensions.removeExtension(extension.id);
-          throw error;
+      const recorded = this.#unpacked.get(folder);
+      const previousInstall = [...this.#unpacked].find(([, entry]) => entry?.id === extension.id);
+      const previousVersion =
+        previousInstall &&
+        (previous?.id === extension.id ? previous.version : previousInstall[1]?.version);
+      try {
+        if (this.#storeLedger[extension.id]) {
+          const nextLedger = { ...this.#storeLedger };
+          delete nextLedger[extension.id];
+          await this.#saveStoreLedger(nextLedger);
         }
+        if (recorded?.id !== extension.id || recorded.version !== extension.version) {
+          const next = new Map(this.#unpacked);
+          if (previousInstall) next.delete(previousInstall[0]);
+          next.set(folder, { id: extension.id, version: extension.version });
+          await this.#saveUnpacked(next);
+        }
+      } catch (error) {
+        this.#session.extensions.removeExtension(extension.id);
+        throw error;
       }
+      this.#emitInstalled(extension.id, previousInstall ? "update" : "install", previousVersion);
       return extension.id;
     });
   }
@@ -314,7 +345,9 @@ export class ProfileExtensions {
       const extension = this.#session.extensions.getExtension(extensionId);
       if (!extension) throw new Error(`No extension ${extensionId} in this profile.`);
       if (this.#isUnpacked(extension)) {
-        await this.#saveUnpacked(this.#unpacked.filter((folder) => folder !== extension.path));
+        const next = new Map(this.#unpacked);
+        next.delete(extension.path);
+        await this.#saveUnpacked(next);
         this.#session.extensions.removeExtension(extensionId);
       } else {
         const nextLedger = { ...this.#storeLedger };
@@ -380,45 +413,55 @@ export class ProfileExtensions {
   }
 
   /** The profile is being retired or deleted: stop updates, dispose IPC, and unload extensions. */
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    if (this.#closePromise) return this.#closePromise;
     this.#closed = true;
-    const finishClose = (async () => {
-      if (this.#firstUpdateTimer) {
-        clearTimeout(this.#firstUpdateTimer);
-        this.#firstUpdateTimer = null;
-      }
-      if (this.#updateInterval) {
-        clearInterval(this.#updateInterval);
-        this.#updateInterval = null;
-      }
-      await this.#mutation;
-      const attached = this.#attached;
-      this.#attached = null;
-      if (!attached) return;
-      this.#session.extensions.off("extension-loaded", attached.onChanged);
-      this.#session.extensions.off("extension-unloaded", attached.onChanged);
-      attached.webStore.dispose();
-      attached.apis.dispose();
-      attached.router.dispose();
-      for (const win of this.#extensionWindows) {
-        if (!win.isDestroyed()) win.destroy();
-      }
-      this.#extensionWindows.clear();
-      if (!attached.sharedWindow.isDestroyed()) attached.sharedWindow.destroy();
-      const extensions = this.#session.extensions;
-      for (const extension of extensions.getAllExtensions()) {
-        extensions.removeExtension(extension.id);
-      }
-      this.#storeLedger = {};
-    })();
+    if (this.#firstUpdateTimer) clearTimeout(this.#firstUpdateTimer);
+    if (this.#updateInterval) clearInterval(this.#updateInterval);
+    this.#firstUpdateTimer = null;
+    this.#updateInterval = null;
+    this.#listeners.clear();
+
+    const finishClose = this.#mutation
+      .then(() => {
+        const attached = this.#attached;
+        this.#attached = null;
+        if (attached) {
+          // Stop delivery before disposing tabs, windows and native offscreen documents.
+          attached.router.dispose();
+          attached.lifetime.dispose();
+          for (const win of this.#extensionWindows) {
+            if (!win.isDestroyed()) win.destroy();
+          }
+          const extensions = this.#session.extensions;
+          for (const extension of extensions.getAllExtensions()) {
+            extensions.removeExtension(extension.id);
+          }
+        }
+        this.#tabs.clear();
+        this.#extensionWindows.clear();
+        this.#active = null;
+        this.#openingWindow = null;
+        this.#storeLedger = {};
+        this.#unpacked.clear();
+      })
+      .finally(() => {
+        if (sessions.get(this.#session) === this) sessions.delete(this.#session);
+        if (closingSessions.get(this.#session) === finishClose) {
+          closingSessions.delete(this.#session);
+        }
+      });
+    this.#closePromise = finishClose;
     closingSessions.set(this.#session, finishClose);
-    try {
-      await finishClose;
-    } finally {
-      if (closingSessions.get(this.#session) === finishClose) {
-        closingSessions.delete(this.#session);
-      }
-    }
+    return finishClose;
+  }
+
+  #emitInstalled(id: string, reason: "install" | "update", previousVersion?: string): void {
+    if (this.#closed) return;
+    this.#attached?.router.sendToExtension(id, "runtime.onInstalled", {
+      reason,
+      ...(reason === "update" && previousVersion !== undefined ? { previousVersion } : {}),
+    });
   }
 
   async #commitStagedInstall(staged: StagedCrxInstall): Promise<Extension> {
@@ -441,12 +484,13 @@ export class ProfileExtensions {
             ...this.#storeLedger,
             [loaded.id]: { version: staged.version, dirName: committed.dirName },
           });
-          return loaded;
         } catch (error) {
           if (loaded) this.#session.extensions.removeExtension(loaded.id);
           await rm(committed.path, { recursive: true, force: true }).catch(() => undefined);
           throw error;
         }
+        this.#emitInstalled(loaded.id, "install");
+        return loaded;
       });
     } catch (error) {
       await staged.cleanup();
@@ -460,17 +504,25 @@ export class ProfileExtensions {
     return next;
   }
 
-  async #start(): Promise<void> {
-    // Wait for any retiring controller on the same Session to finish unloading extensions first.
-    await closingSessions.get(this.#session)?.catch(() => undefined);
-    if (this.#closed) return;
+  #attachRuntime() {
+    using setup = new DisposableStack();
+    setup.defer(() => this.#unregisterApiPreloads());
     this.#registerApiPreload();
 
     const sharedWindow = new BaseWindow({ show: false, width: 1_280, height: 800 });
-    const router = new ExtensionRouter(this.#session);
+    setup.defer(() => {
+      if (!sharedWindow.isDestroyed()) sharedWindow.destroy();
+    });
+    const contexts = new ExtensionContexts();
+    setup.defer(() => contexts.dispose());
+    const offscreen = new OffscreenDocuments(this.#session, contexts);
+    setup.defer(() => offscreen.dispose());
+    const router = new ExtensionRouter(this.#session, offscreen.allowsBridgeAccess);
+    setup.defer(() => router.dispose());
     const apis = new ChromeExtensionApis({
       session: this.#session,
       router,
+      contexts,
       sharedWindow,
       openTab: (url, active, targetWindow) => this.#openTab(url, active, targetWindow),
       createExtensionWindow: () => {
@@ -489,6 +541,7 @@ export class ProfileExtensions {
       isClosed: () => this.#closed,
       canAccessCookies: () => !this.#closed && this.#canAccessCookies(),
     });
+    setup.defer(() => apis.dispose());
     const webStore = new WebStoreController({
       profileSession: this.#session,
       preloadPath: this.#preloads.webStorePreloadPath,
@@ -496,17 +549,29 @@ export class ProfileExtensions {
       commitStagedInstall: (staged) => this.#commitStagedInstall(staged),
     });
 
-    const onChanged = () => this.#notifyListeners();
-    this.#attached = { router, apis, webStore, sharedWindow, onChanged };
+    setup.defer(() => webStore.dispose());
 
+    const onChanged = () => this.#notifyListeners();
+    setup.defer(() => {
+      this.#session.extensions.off("extension-loaded", onChanged);
+      this.#session.extensions.off("extension-unloaded", onChanged);
+    });
+    this.#session.extensions.on("extension-loaded", onChanged);
+    this.#session.extensions.on("extension-unloaded", onChanged);
+    return { router, apis, webStore, sharedWindow, lifetime: setup.move() };
+  }
+
+  async #start(retiring: Promise<void> | undefined): Promise<void> {
+    // Wait for any retiring controller on the same Session to finish unloading extensions first.
+    await retiring?.catch(() => undefined);
+    if (this.#closed) return;
+    this.#attached = this.#attachRuntime();
+    const { apis, sharedWindow } = this.#attached;
     for (const entry of this.#tabs.values()) {
       entry.window = sharedWindow;
       apis.addTab(entry.tab, sharedWindow);
     }
     if (this.#active) apis.selectTab(this.#active.contents);
-
-    this.#session.extensions.on("extension-loaded", onChanged);
-    this.#session.extensions.on("extension-unloaded", onChanged);
 
     // Load Store installs and unpacked folders in parallel so startup stays fast.
     const [storeCandidates, unpackedFolders] = await Promise.all([
@@ -515,6 +580,7 @@ export class ProfileExtensions {
     ]);
     if (this.#closed) return;
     this.#unpacked = unpackedFolders;
+    const nextUnpacked = new Map(unpackedFolders);
 
     // Preserve every discovered Store entry in the ledger so a transient load failure never
     // permanently erases an installed extension; explicit uninstall() is what removes entries.
@@ -542,10 +608,14 @@ export class ProfileExtensions {
       }
     });
 
-    const unpackedLoads = unpackedFolders.map(async (folder) => {
+    const unpackedLoads = [...unpackedFolders.keys()].map(async (folder) => {
       if (this.#closed) return;
       try {
-        await this.#session.extensions.loadExtension(folder);
+        const extension = await this.#session.extensions.loadExtension(folder);
+        const recorded = unpackedFolders.get(folder);
+        if (recorded?.id !== extension.id || recorded.version !== extension.version) {
+          nextUnpacked.set(folder, { id: extension.id, version: extension.version });
+        }
       } catch (error) {
         // Keep the saved unpacked path intact so transient errors (e.g., an unmounted drive)
         // recover automatically on the next startup; only explicit uninstall removes it.
@@ -561,6 +631,14 @@ export class ProfileExtensions {
     await this.#saveStoreLedger(nextLedger).catch((error: unknown) =>
       reportFailure(this.#directory, error),
     );
+    if (this.#closed) return;
+    if ([...nextUnpacked].some(([folder, entry]) => entry !== unpackedFolders.get(folder))) {
+      this.#unpacked = nextUnpacked;
+      await this.#saveUnpacked(nextUnpacked).catch((error: unknown) =>
+        reportFailure(this.#directory, error),
+      );
+    }
+    if (this.#closed) return;
 
     const scheduleUpdateCheck = () => {
       if (this.#closed) return;
@@ -630,6 +708,7 @@ export class ProfileExtensions {
                 await this.#session.extensions.loadExtension(oldPath).catch(() => undefined);
                 throw error;
               }
+              this.#emitInstalled(staged.extensionId, "update", liveExt.version);
               if (path.resolve(oldPath) !== path.resolve(committed.path)) {
                 await rm(oldPath, { recursive: true, force: true }).catch(() => undefined);
               }
@@ -642,19 +721,23 @@ export class ProfileExtensions {
     }
   }
 
-  #registerApiPreload(): void {
+  #unregisterApiPreloads(): void {
     for (const preload of this.#session.getPreloadScripts()) {
-      if (preload.id === API_PRELOAD_ID || preload.id === `${API_PRELOAD_ID}-sw`) {
+      if (preload.id === API_PRELOAD_ID || preload.id === API_WORKER_PRELOAD_ID) {
         this.#session.unregisterPreloadScript(preload.id);
       }
     }
+  }
+
+  #registerApiPreload(): void {
+    this.#unregisterApiPreloads();
     this.#session.registerPreloadScript({
       id: API_PRELOAD_ID,
       type: "frame",
       filePath: this.#preloads.apiPreloadPath,
     });
     this.#session.registerPreloadScript({
-      id: `${API_PRELOAD_ID}-sw`,
+      id: API_WORKER_PRELOAD_ID,
       type: "service-worker",
       filePath: this.#preloads.apiPreloadPath,
     });
@@ -693,7 +776,7 @@ export class ProfileExtensions {
   }
 
   #isUnpacked(extension: Extension): boolean {
-    if (this.#unpacked.includes(extension.path)) return true;
+    if (this.#unpacked.has(extension.path)) return true;
     return !this.#storeLedger[extension.id];
   }
 
@@ -727,20 +810,34 @@ export class ProfileExtensions {
     this.#storeLedger = next;
   }
 
-  async #readUnpacked(): Promise<string[]> {
+  async #readUnpacked(): Promise<Map<string, UnpackedIdentity | undefined>> {
     const file = path.join(this.#directory, UNPACKED_LIST_FILE);
     const text = await readPrivateFileText(file, 1_024 * 1_024, {
       invalid: () => new Error("The unpacked extensions list is unreadable."),
       exposed: () => new Error("The unpacked extensions list is not private."),
     });
-    if (!text) return [];
+    if (!text) return new Map();
     const parsed = UnpackedListSchema.safeParse(JSON.parse(text));
     if (!parsed.success) throw new Error("The unpacked extensions list is malformed.");
-    return parsed.data.filter((folder) => path.isAbsolute(folder));
+    const entries = new Map<string, UnpackedIdentity | undefined>();
+    for (const item of parsed.data) {
+      const folder = typeof item === "string" ? item : "path" in item ? item.path : item.folder;
+      if (!path.isAbsolute(folder)) continue;
+      entries.set(
+        folder,
+        typeof item !== "string" && "id" in item
+          ? { id: item.id, version: item.version }
+          : undefined,
+      );
+    }
+    return entries;
   }
 
-  async #saveUnpacked(next: readonly string[]): Promise<void> {
-    const content = `${JSON.stringify(UnpackedListSchema.parse(next), null, 2)}\n`;
+  async #saveUnpacked(next: Map<string, UnpackedIdentity | undefined>): Promise<void> {
+    const entries = Array.from(next, ([folder, entry]) =>
+      entry ? { path: folder, ...entry } : folder,
+    );
+    const content = `${JSON.stringify(UnpackedListSchema.parse(entries), null, 2)}\n`;
     await replacePrivateFileAtomically(path.join(this.#directory, UNPACKED_LIST_FILE), content);
     this.#unpacked = next;
   }

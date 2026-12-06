@@ -1,4 +1,5 @@
 import { isRecord } from "@opensteer/shared/isRecord";
+import type { Extension } from "electron";
 import path from "node:path";
 
 export { isRecord };
@@ -351,6 +352,12 @@ export function declaredContentScriptMatches(manifest: unknown): string[] {
 
 export function hasManifestPermission(manifest: unknown, permission: string): boolean {
   return declaredPermissions(manifest).includes(permission);
+}
+
+export function requireExtensionPermission(extension: Extension, permission: string): void {
+  if (!hasManifestPermission(extension.manifest, permission)) {
+    throw new Error(`Extension ${extension.id} lacks required "${permission}" permission.`);
+  }
 }
 
 export function hasHostPermission(manifest: unknown, url: string): boolean {

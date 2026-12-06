@@ -8,12 +8,14 @@ import {
   type WebContents,
   type WebFrameMain,
 } from "electron";
-import { extensionIdFromOrigin } from "./permissions.js";
+import { extensionIdFromOrigin, isRecord } from "./permissions.js";
 
 export const EXTENSION_CALL_CHANNEL = "opensteer-crx:call";
 export const EXTENSION_LISTEN_CHANNEL = "opensteer-crx:listen";
 export const EXTENSION_UNLISTEN_CHANNEL = "opensteer-crx:unlisten";
 export const EXTENSION_EVENT_PREFIX = "opensteer-crx:event:";
+const ON_INSTALLED = "runtime.onInstalled";
+const WORKER_READY_TIMEOUT_MS = 10_000;
 
 export interface ExtensionCallContext {
   readonly type: "frame" | "service-worker";
@@ -37,9 +39,20 @@ type FrameListener = {
 type WorkerListener = {
   readonly type: "service-worker";
   readonly extensionId: string;
+  versionId: number;
 };
 
 type EventListenerEntry = FrameListener | WorkerListener;
+
+type WorkerRecord = {
+  readonly extensionId: string;
+  readonly generation: number;
+  readonly worker: ServiceWorkerMain;
+  state: "starting" | "running" | "stalled";
+  ready: PromiseWithResolvers<boolean>;
+  startupTimer: NodeJS.Timeout | undefined;
+  readonly detach: () => void;
+};
 
 type WorkerIpcEvent = {
   readonly type: "service-worker";
@@ -62,12 +75,14 @@ export function resolveCallerExtension(
   event: IpcMainInvokeEvent | IpcMainEvent | WorkerIpcEvent,
 ): ExtensionCallContext | null {
   if (isWorkerEvent(event)) {
+    if (event.session !== session) return null;
     const extensionId = extensionIdFromOrigin(event.serviceWorker?.scope);
     if (!extensionId) return null;
     const extension = session.extensions.getExtension(extensionId);
     if (!extension) return null;
     return { type: "service-worker", extension, sender: event.serviceWorker };
   }
+  if (event.sender.session !== session) return null;
   const frame = event.senderFrame;
   if (!frame || frame.isDestroyed()) return null;
   const extensionId = extensionIdFromOrigin(frame.origin);
@@ -80,7 +95,6 @@ export function resolveCallerExtension(
 class RoutingDelegate {
   static #instance: RoutingDelegate | null = null;
   readonly #routers = new Map<Session, ExtensionRouter>();
-  readonly #workers = new WeakSet<ServiceWorkerMain>();
 
   static get(): RoutingDelegate {
     return (RoutingDelegate.#instance ??= new RoutingDelegate());
@@ -106,35 +120,7 @@ class RoutingDelegate {
   attach(router: ExtensionRouter): () => void {
     const { session } = router;
     this.#routers.set(session, router);
-    const onWorkerStatus = ({
-      runningStatus,
-      versionId,
-    }: {
-      readonly runningStatus: string;
-      readonly versionId: number;
-    }) => {
-      if (runningStatus !== "starting") return;
-      const worker = session.serviceWorkers.getWorkerFromVersionID(versionId);
-      if (!worker || this.#workers.has(worker)) return;
-      if (!extensionIdFromOrigin(worker.scope)) return;
-      this.#workers.add(worker);
-      worker.ipc.handle(EXTENSION_CALL_CHANNEL, (event, method: unknown, ...args: unknown[]) => {
-        const current = this.#routers.get(session);
-        if (!current) throw new Error("Extensions are not active in this session.");
-        return current.dispatchCall(event as unknown as WorkerIpcEvent, method, args);
-      });
-      worker.ipc.on(EXTENSION_LISTEN_CHANNEL, (event, eventName: unknown) => {
-        this.#routers.get(session)?.registerListener(event as unknown as WorkerIpcEvent, eventName);
-      });
-      worker.ipc.on(EXTENSION_UNLISTEN_CHANNEL, (event, eventName: unknown) => {
-        this.#routers
-          .get(session)
-          ?.unregisterListener(event as unknown as WorkerIpcEvent, eventName);
-      });
-    };
-    session.serviceWorkers.on("running-status-changed", onWorkerStatus);
     return () => {
-      session.serviceWorkers.off("running-status-changed", onWorkerStatus);
       if (this.#routers.get(session) === router) this.#routers.delete(session);
     };
   }
@@ -151,16 +137,137 @@ export class ExtensionRouter {
   readonly #listeners = new Map<string, EventListenerEntry[]>();
   readonly #observedHosts = new Map<WebContents, () => void>();
   readonly #detachDelegate: () => void;
-  readonly #onUnloaded: (_event: Electron.Event, extension: Extension) => void;
+  readonly #generations = new Map<string, number>();
+  readonly #workers = new Map<number, WorkerRecord>();
+  readonly #pendingInstall = new Map<string, readonly unknown[]>();
+  readonly #isFrameAllowed: (contents: WebContents, name: string) => boolean;
   #disposed = false;
 
-  constructor(session: Session) {
+  constructor(
+    session: Session,
+    isFrameAllowed: (contents: WebContents, name: string) => boolean = () => true,
+  ) {
     this.session = session;
+    this.#isFrameAllowed = isFrameAllowed;
     this.#detachDelegate = RoutingDelegate.get().attach(this);
-    this.#onUnloaded = (_event, extension) => {
-      this.#pruneListeners((entry) => entry.extensionId !== extension.id);
+    session.extensions.on("extension-loaded", this.#changeGeneration);
+    session.extensions.on("extension-unloaded", this.#changeGeneration);
+    session.serviceWorkers.on("running-status-changed", this.#onWorkerStatus);
+  }
+
+  readonly #changeGeneration = (_event: Electron.Event, extension: Extension) => {
+    const { id } = extension;
+    this.#generations.set(id, this.#generation(id) + 1);
+    this.#pendingInstall.delete(id);
+    this.#pruneListeners((entry) => entry.extensionId !== id);
+    for (const [versionId, worker] of this.#workers) {
+      if (worker.extensionId === id) this.#detachWorker(versionId);
+    }
+  };
+
+  readonly #onWorkerStatus = ({
+    runningStatus,
+    versionId,
+  }: Electron.ServiceWorkersRunningStatusChangedEventParams) => {
+    if (runningStatus === "running") {
+      const record = this.#workers.get(versionId) ?? this.#attachWorker(versionId, true);
+      if (!record) return;
+      clearTimeout(record.startupTimer);
+      record.startupTimer = undefined;
+      if (record.state === "stalled") {
+        record.ready = Promise.withResolvers<boolean>();
+      }
+      record.state = "running";
+      record.ready.resolve(true);
+      const listener = this.#listeners
+        .get(ON_INSTALLED)
+        ?.find(
+          (entry): entry is WorkerListener =>
+            entry.type === "service-worker" &&
+            entry.extensionId === record.extensionId &&
+            entry.versionId === versionId,
+        );
+      if (listener) this.#deliverPendingInstall(listener);
+      return;
+    }
+    if (runningStatus === "stopping" || runningStatus === "stopped") {
+      this.#detachWorker(versionId);
+      return;
+    }
+    if (runningStatus !== "starting") return;
+    this.#attachWorker(versionId, false);
+  };
+
+  #attachWorker(versionId: number, running: boolean): WorkerRecord | undefined {
+    const worker = this.session.serviceWorkers.getWorkerFromVersionID(versionId);
+    const extensionId = extensionIdFromOrigin(worker?.scope);
+    if (!worker || !extensionId || !this.session.extensions.getExtension(extensionId)) {
+      return undefined;
+    }
+    this.#detachWorker(versionId);
+    const event: WorkerIpcEvent = {
+      type: "service-worker",
+      session: this.session,
+      serviceWorker: worker,
     };
-    session.extensions.on("extension-unloaded", this.#onUnloaded);
+    const ipc = worker.ipc;
+    const listen = (_event: unknown, name: unknown) => this.registerListener(event, name);
+    const unlisten = (_event: unknown, name: unknown) => this.unregisterListener(event, name);
+    ipc.handle(EXTENSION_CALL_CHANNEL, (_event, method: unknown, ...args: unknown[]) =>
+      this.dispatchCall(event, method, args),
+    );
+    ipc.on(EXTENSION_LISTEN_CHANNEL, listen);
+    ipc.on(EXTENSION_UNLISTEN_CHANNEL, unlisten);
+    const ready = Promise.withResolvers<boolean>();
+    if (running) ready.resolve(true);
+    const record: WorkerRecord = {
+      extensionId,
+      generation: this.#generation(extensionId),
+      worker,
+      state: running ? "running" : "starting",
+      ready,
+      startupTimer: running
+        ? undefined
+        : setTimeout(() => this.#stallWorker(versionId), WORKER_READY_TIMEOUT_MS).unref(),
+      detach: () => {
+        ipc.removeHandler(EXTENSION_CALL_CHANNEL);
+        ipc.removeListener(EXTENSION_LISTEN_CHANNEL, listen);
+        ipc.removeListener(EXTENSION_UNLISTEN_CHANNEL, unlisten);
+      },
+    };
+    this.#workers.set(versionId, record);
+    return record;
+  }
+
+  #stallWorker(versionId: number): void {
+    const record = this.#workers.get(versionId);
+    if (!record || record.state !== "starting") return;
+    if (record.worker.isDestroyed()) {
+      this.#detachWorker(versionId);
+      return;
+    }
+    clearTimeout(record.startupTimer);
+    record.startupTimer = undefined;
+    record.state = "stalled";
+    record.ready.resolve(false);
+  }
+
+  #detachWorker(versionId: number): void {
+    const record = this.#workers.get(versionId);
+    if (!record) return;
+    this.#workers.delete(versionId);
+    clearTimeout(record.startupTimer);
+    record.ready.resolve(false);
+    record.detach();
+  }
+
+  #generation(extensionId: string): number {
+    return this.#generations.get(extensionId) ?? 0;
+  }
+
+  #resolveCaller(event: IpcMainInvokeEvent | IpcMainEvent | WorkerIpcEvent, name: string) {
+    if (!isWorkerEvent(event) && !this.#isFrameAllowed(event.sender, name)) return null;
+    return resolveCallerExtension(this.session, event);
   }
 
   handle(method: string, handler: ExtensionCallHandler): void {
@@ -176,14 +283,14 @@ export class ExtensionRouter {
     if (typeof method !== "string") throw new Error("Invalid extension API method.");
     const handler = this.#handlers.get(method);
     if (!handler) throw new Error(`Unsupported extension API: ${method}`);
-    const caller = resolveCallerExtension(this.session, event);
+    const caller = this.#resolveCaller(event, method);
     if (!caller) throw new Error(`Unauthorized extension API caller for ${method}.`);
     return await handler(caller, ...args);
   }
 
   registerListener(event: IpcMainEvent | WorkerIpcEvent, eventName: unknown): void {
     if (this.#disposed || typeof eventName !== "string" || !eventName) return;
-    const caller = resolveCallerExtension(this.session, event);
+    const caller = this.#resolveCaller(event, eventName);
     if (!caller) return;
     const entry: EventListenerEntry =
       caller.type === "frame" && caller.frame
@@ -193,19 +300,33 @@ export class ExtensionRouter {
             host: caller.sender as WebContents,
             frame: caller.frame,
           }
-        : { type: "service-worker", extensionId: caller.extension.id };
+        : {
+            type: "service-worker",
+            extensionId: caller.extension.id,
+            versionId: (caller.sender as ServiceWorkerMain).versionId,
+          };
     const list = this.#listeners.get(eventName) ?? [];
-    if (list.some((existing) => sameListener(existing, entry))) return;
+    const existing = list.find((item) => sameListener(item, entry));
+    if (existing) {
+      if (existing.type === "service-worker" && entry.type === "service-worker") {
+        existing.versionId = entry.versionId;
+        if (eventName === ON_INSTALLED) this.#deliverPendingInstall(existing);
+      }
+      return;
+    }
     list.push(entry);
     this.#listeners.set(eventName, list);
     if (entry.type === "frame" && !this.#observedHosts.has(entry.host)) {
       this.#observeHost(entry.host);
     }
+    if (entry.type === "service-worker" && eventName === ON_INSTALLED) {
+      this.#deliverPendingInstall(entry);
+    }
   }
 
   unregisterListener(event: IpcMainEvent | WorkerIpcEvent, eventName: unknown): void {
     if (typeof eventName !== "string" || !eventName) return;
-    const caller = resolveCallerExtension(this.session, event);
+    const caller = this.#resolveCaller(event, eventName);
     if (!caller) return;
     const target: EventListenerEntry =
       caller.type === "frame" && caller.frame
@@ -215,20 +336,33 @@ export class ExtensionRouter {
             host: caller.sender as WebContents,
             frame: caller.frame,
           }
-        : { type: "service-worker", extensionId: caller.extension.id };
+        : {
+            type: "service-worker",
+            extensionId: caller.extension.id,
+            versionId: (caller.sender as ServiceWorkerMain).versionId,
+          };
     this.#pruneListeners((item) => !sameListener(item, target), eventName);
   }
 
   /** Sends an event to a single extension's registered listeners. */
   sendToExtension(extensionId: string, eventName: string, ...args: unknown[]): void {
     if (this.#disposed) return;
-    const list = this.#listeners.get(eventName);
-    if (!list?.length) return;
+    const entries =
+      this.#listeners.get(eventName)?.filter((entry) => entry.extensionId === extensionId) ?? [];
     const channel = `${EXTENSION_EVENT_PREFIX}${eventName}`;
-    for (const entry of list.slice()) {
-      if (entry.extensionId !== extensionId) continue;
-      this.#deliver(entry, eventName, channel, args);
+    if (eventName === ON_INSTALLED) {
+      const manifest: unknown = this.session.extensions.getExtension(extensionId)?.manifest;
+      if (
+        entries.some((entry) => entry.type === "service-worker") ||
+        (isRecord(manifest) &&
+          isRecord(manifest.background) &&
+          typeof manifest.background.service_worker === "string")
+      ) {
+        // Keep the event for this load until the worker accepts delivery.
+        this.#pendingInstall.set(extensionId, args);
+      }
     }
+    for (const entry of entries) this.#deliver(entry, eventName, channel, args);
   }
 
   /**
@@ -259,12 +393,18 @@ export class ExtensionRouter {
   }
 
   dispose(): void {
+    if (this.#disposed) return;
     this.#disposed = true;
     for (const unobserve of this.#observedHosts.values()) unobserve();
     this.#observedHosts.clear();
     this.#listeners.clear();
     this.#handlers.clear();
-    this.session.extensions.off("extension-unloaded", this.#onUnloaded);
+    this.#pendingInstall.clear();
+    this.#generations.clear();
+    this.session.extensions.off("extension-loaded", this.#changeGeneration);
+    this.session.extensions.off("extension-unloaded", this.#changeGeneration);
+    this.session.serviceWorkers.off("running-status-changed", this.#onWorkerStatus);
+    for (const versionId of this.#workers.keys()) this.#detachWorker(versionId);
     this.#detachDelegate();
   }
 
@@ -325,20 +465,9 @@ export class ExtensionRouter {
     canDeliver?: () => boolean,
   ): void {
     if (entry.type === "service-worker") {
-      const scope = `chrome-extension://${entry.extensionId}/`;
-      void this.session.serviceWorkers
-        .startWorkerForScope(scope)
-        .then((worker) => {
-          if (
-            !this.#disposed &&
-            (!canDeliver || canDeliver()) &&
-            this.session.extensions.getExtension(entry.extensionId) &&
-            extensionIdFromOrigin(worker.scope) === entry.extensionId
-          ) {
-            worker.send(channel, ...args);
-          }
-        })
-        .catch(() => undefined);
+      void this.#deliverToWorker(entry, eventName, channel, args, canDeliver).catch(
+        () => undefined,
+      );
       return;
     }
     // Re-verify frame identity immediately before delivery so navigation to another
@@ -347,12 +476,86 @@ export class ExtensionRouter {
       (canDeliver && !canDeliver()) ||
       entry.host.isDestroyed() ||
       entry.frame.isDestroyed() ||
+      !this.#isFrameAllowed(entry.host, eventName) ||
       extensionIdFromOrigin(entry.frame.origin) !== entry.extensionId
     ) {
       this.#pruneListeners((item) => !sameListener(item, entry), eventName);
       return;
     }
     entry.frame.send(channel, ...args);
+  }
+
+  #deliverPendingInstall(entry: WorkerListener): void {
+    const pending = this.#pendingInstall.get(entry.extensionId);
+    if (pending)
+      this.#deliver(entry, ON_INSTALLED, `${EXTENSION_EVENT_PREFIX}${ON_INSTALLED}`, pending);
+  }
+
+  async #deliverToWorker(
+    entry: WorkerListener,
+    eventName: string,
+    channel: string,
+    args: readonly unknown[],
+    canDeliver?: () => boolean,
+  ): Promise<void> {
+    const { extensionId } = entry;
+    const generation = this.#generation(extensionId);
+    const candidate = this.#workers.get(entry.versionId);
+    const active =
+      candidate && candidate.state !== "stalled" && !candidate.worker.isDestroyed()
+        ? candidate
+        : undefined;
+    let worker: ServiceWorkerMain;
+    try {
+      // Asking Chromium to start a worker that is still registering can reject.
+      worker =
+        active?.worker ??
+        (await this.session.serviceWorkers.startWorkerForScope(
+          `chrome-extension://${extensionId}/`,
+        ));
+    } catch {
+      for (const [versionId, record] of this.#workers) {
+        if (
+          record.extensionId === extensionId &&
+          record.generation === generation &&
+          record.state === "starting"
+        ) {
+          this.#stallWorker(versionId);
+        }
+      }
+      return;
+    }
+
+    // Electron can resolve startWorkerForScope while the worker is still
+    // starting. Sending IPC before it reaches running silently drops the event.
+    const record = active ?? this.#workers.get(worker.versionId);
+    if (record) {
+      if (
+        record.worker !== worker ||
+        record.generation !== generation ||
+        !(await record.ready.promise) ||
+        this.#workers.get(worker.versionId) !== record
+      )
+        return;
+    } else if (!Object.hasOwn(this.session.serviceWorkers.getAllRunning(), worker.versionId)) {
+      return;
+    }
+
+    if (
+      this.#disposed ||
+      (canDeliver && !canDeliver()) ||
+      !this.#listeners.get(eventName)?.includes(entry) ||
+      !this.session.extensions.getExtension(extensionId) ||
+      worker.isDestroyed() ||
+      extensionIdFromOrigin(worker.scope) !== extensionId ||
+      (eventName === ON_INSTALLED && this.#pendingInstall.get(extensionId) !== args) ||
+      this.#generation(extensionId) !== generation
+    )
+      return;
+    worker.send(channel, ...args);
+    if (eventName === ON_INSTALLED && this.#pendingInstall.get(extensionId) === args) {
+      this.#pendingInstall.delete(extensionId);
+    }
   }
 
   #pruneListeners(predicate: (entry: EventListenerEntry) => boolean, onlyEvent?: string): void {
@@ -363,6 +566,17 @@ export class ExtensionRouter {
       const next = list.filter(predicate);
       if (next.length) this.#listeners.set(key, next);
       else this.#listeners.delete(key);
+    }
+    const retained = new Set<WebContents>();
+    for (const list of this.#listeners.values()) {
+      for (const entry of list) {
+        if (entry.type === "frame") retained.add(entry.host);
+      }
+    }
+    for (const [host, unobserve] of this.#observedHosts) {
+      if (retained.has(host)) continue;
+      unobserve();
+      this.#observedHosts.delete(host);
     }
   }
 }
