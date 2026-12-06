@@ -58,8 +58,9 @@
   offers those, delete and reinstall Opensteer on an iPhone, or clear its storage on Android
   (Settings → Apps → Opensteer → Storage → Clear storage). Both also sign the phone out.
 - **A custom mobile interface runs as the whole app.** Its JavaScript can use every sign-in the
-  phone holds, including other Homes'. Switching to another Home reopens the standard interface,
-  but a build written to skip that step keeps running. Keep the standard interface on a phone
+  phone holds, including other Homes'. Switching to another Home reopens the standard interface
+  before that Home is opened (should the reload not come, it stays unopened, shown as offline,
+  until Opensteer is reopened), but a build written to skip that step keeps running. Keep the standard interface on a phone
   signed in to Homes that must stay apart.
 - **Choosing the standard interface on the phone may need a reopen.** Settings opens it at once by
   reloading the app. After Opensteer was updated from the App Store or Play Store while a custom

@@ -24,9 +24,12 @@ import type { HostFetch } from "./host-network.js";
  * and ends with the session. The override is set only while the Home serves this phone a build:
  * without it the embedded update is the one that launches.
  *
- * A build is one Home's. Following another Home clears the override before asking it, and a
- * launch running another Home's build reopens as the standard interface rather than attach that
- * build to it.
+ * A build is one Home's. Selecting another Home clears the override before it is dialed
+ * (`select`), and a launch running another Home's build reopens as the standard interface before
+ * any client of that Home is attached (`admit`).
+ *
+ * The owner file and the override change only in one short queue that never waits on the
+ * network, so forgetting a Home is never held behind a check or download still out.
  */
 export const homeUiUpdatesPath = "/v1/ui/mobile/expo";
 const credentialPath = `${homeUiUpdatesPath}/credential`;
@@ -58,6 +61,17 @@ export interface HomeUiUpdates {
    * launch the custom build again and open the standard one now.
    */
   useStandard(): Promise<void>;
+  /**
+   * This Home was just chosen on the phone, before it is dialed (and whether or not it can be):
+   * another Home's override and owner are cleared. Never rejects.
+   */
+  select(deploymentId: string): Promise<void>;
+  /**
+   * Whether a client of this Home may be attached in this launch. A launch running another
+   * Home's build may not: it reloads into the standard interface instead, and answers false
+   * whether or not the reload happens.
+   */
+  admit(deploymentId: string): Promise<boolean>;
   /** Follow the Home a client was just attached to: point expo-updates at it and check. */
   follow(deploymentId: string, client: object): void;
   /** The Home stopped being this phone's (signed out, removed): the next launch is stock. */
@@ -138,6 +152,7 @@ export function createHomeUiUpdates(options: {
   readonly report?: (error: unknown) => void;
 }): HomeUiUpdates {
   const { updates } = options;
+  const report = (error: unknown) => options.report?.(error);
   let followed: string | null = null;
   let generation = 0;
   const runningBuild = () =>
@@ -150,9 +165,18 @@ export function createHomeUiUpdates(options: {
     updates.isEnabled && runningBuild() !== null
       ? options.owner.read().catch(() => null)
       : Promise.resolve(null);
-  let queue: Promise<void> = launchOwner.then(() => undefined);
-  const enqueue = (run: () => Promise<void>) => {
-    queue = queue.then(run).catch((error: unknown) => options.report?.(error));
+  // Owner-file and override changes, one at a time; nothing in here waits on the network.
+  let mutations: Promise<unknown> = launchOwner;
+  const mutate = <T>(run: () => Promise<T>): Promise<T> => {
+    const next = mutations.then(run);
+    mutations = next.catch(() => undefined);
+    return next;
+  };
+  // Everything started and not yet settled, for `idle`.
+  const running = new Set<Promise<void>>();
+  const track = (work: Promise<void>) => {
+    const settled = work.catch(report).finally(() => running.delete(settled));
+    running.add(settled);
   };
   // Cleared before its owner is forgotten, and its owner recorded before it is set: whatever a
   // launch ends between, the owner on record never misses an override that is set.
@@ -160,100 +184,127 @@ export function createHomeUiUpdates(options: {
     updates.setUpdateURLAndRequestHeadersOverride(null);
     await options.owner.write(null);
   };
+  /** Applies a follow's finding only while that follow is still the current one. */
+  const ifCurrent = (mine: number, run: () => Promise<void>) =>
+    mutate(async () => {
+      if (mine === generation) await run();
+    });
+  let reloading: Promise<void> | null = null;
 
   // expo-updates found nothing it may launch under the Home's URL (the Home told it "standard",
   // or the build crashed) and fell back to the embedded bundle: this one. Without the override
   // the embedded update launches normally again; following the Home sets it again if it serves
   // a build.
-  if (updates.isEnabled && updates.isEmergencyLaunch) enqueue(standard);
+  if (updates.isEnabled && updates.isEmergencyLaunch) track(mutate(standard));
 
   return {
+    async select(deploymentId) {
+      if (!updates.isEnabled) return;
+      // A follow of the Home left behind must not set its override again.
+      if (followed !== null && followed !== deploymentId) {
+        followed = null;
+        ++generation;
+      }
+      await mutate(async () => {
+        const recorded = await options.owner.read();
+        if (recorded !== null && recorded !== deploymentId) await standard();
+      }).catch(report);
+    },
+
+    async admit(deploymentId) {
+      if (!updates.isEnabled || runningBuild() === null) return true;
+      if ((await launchOwner) === deploymentId) return true;
+      // Whatever the owner file says, no override may survive to relaunch this build.
+      reloading ??= mutate(standard)
+        .then(() => updates.reloadAsync())
+        .finally(() => (reloading = null));
+      await reloading.catch(report);
+      return false;
+    },
+
     follow(deploymentId, client) {
       const host = hosts.get(client);
       if (!updates.isEnabled || !host) return;
       followed = deploymentId;
       const mine = ++generation;
-      enqueue(async () => {
-        if (mine !== generation) return;
-        // A build is one Home's: one running for another Home, or for a Home forgotten since,
-        // never stays attached to this one. The standard interface reopens and follows it anew.
-        if (runningBuild() !== null && (await launchOwner) !== deploymentId) {
-          await standard();
-          await updates.reloadAsync();
-          return;
-        }
-        // Another Home's override never opens at the next launch, whether or not this Home
-        // answers now.
-        const recorded = await options.owner.read();
-        if (recorded !== null && recorded !== deploymentId) await standard();
-        if (mine !== generation) return;
-        const response = await host.fetch(new URL(credentialPath, host.origin).href, {
-          headers: {
-            accept: "application/json",
-            "expo-platform": options.platform,
-            "expo-runtime-version": updates.runtimeVersion ?? "",
-          },
-        });
-        if (!response.ok) {
-          await response.body?.cancel();
-          // A Home that refuses this phone its mobile UI serves it the stock one. One that is
-          // restarting or busy (5xx, 429), like one that cannot be reached (which throws above),
-          // changes nothing: the native check at the next launch hears from it again.
-          if (mine === generation && refusals.has(response.status)) await standard();
-          return;
-        }
-        const { requestHeaders, buildId } = CredentialSchema.parse(await response.json());
-        if (mine !== generation) return;
-        if (buildId === null) {
-          await standard();
-          return;
-        }
-        await options.owner.write(deploymentId);
-        if (mine !== generation) return;
-        updates.setUpdateURLAndRequestHeadersOverride({
-          updateUrl: new URL(homeUiUpdatesPath, host.origin).href,
-          requestHeaders,
-        });
-        if (runningBuild() === buildId.replace(/^uib_/u, "").toLowerCase()) return;
-        const check = await updates.checkForUpdateAsync();
-        if (mine !== generation) return;
-        if (check.isAvailable) await updates.fetchUpdateAsync();
-        // The Home serves the standard interface again since it issued the key. A check keeps
-        // no manifest filters (only the native check at launch and a fetch do), so the override
-        // is cleared here.
-        else if (check.isRollBackToEmbedded || check.reason?.startsWith("rollback") === true)
-          await standard();
-      });
+      track(
+        (async () => {
+          // A follow overtaken in the same turn (the phone switched again) never asks.
+          await Promise.resolve();
+          if (mine !== generation) return;
+          const response = await host.fetch(new URL(credentialPath, host.origin).href, {
+            headers: {
+              accept: "application/json",
+              "expo-platform": options.platform,
+              "expo-runtime-version": updates.runtimeVersion ?? "",
+            },
+          });
+          if (!response.ok) {
+            await response.body?.cancel();
+            // A Home that refuses this phone its mobile UI serves it the stock one. One that is
+            // restarting or busy (5xx, 429), like one that cannot be reached (which throws
+            // above), changes nothing: the native check at the next launch hears from it again.
+            if (refusals.has(response.status)) await ifCurrent(mine, standard);
+            return;
+          }
+          const { requestHeaders, buildId } = CredentialSchema.parse(await response.json());
+          if (buildId === null) {
+            await ifCurrent(mine, standard);
+            return;
+          }
+          let pointed = false;
+          await ifCurrent(mine, async () => {
+            await options.owner.write(deploymentId);
+            updates.setUpdateURLAndRequestHeadersOverride({
+              updateUrl: new URL(homeUiUpdatesPath, host.origin).href,
+              requestHeaders,
+            });
+            pointed = true;
+          });
+          if (!pointed || runningBuild() === buildId.replace(/^uib_/u, "").toLowerCase()) return;
+          const check = await updates.checkForUpdateAsync();
+          if (mine !== generation) return;
+          // A build downloaded after this Home was forgotten was fetched under an override that
+          // is gone, so it never launches.
+          if (check.isAvailable) await updates.fetchUpdateAsync();
+          // The Home serves the standard interface again since it issued the key. A check keeps
+          // no manifest filters (only the native check at launch and a fetch do), so the
+          // override is cleared here.
+          else if (check.isRollBackToEmbedded || check.reason?.startsWith("rollback") === true)
+            await ifCurrent(mine, standard);
+        })(),
+      );
     },
 
     async useStandard() {
       if (!updates.isEnabled) return;
       // A follow still in flight must not set the override again.
       ++generation;
-      await standard();
+      await mutate(standard);
       // Without the override no downloaded build is launchable, so the reload opens the
       // embedded one. It can fail or wait behind the launch's own check; the next launch opens
       // the standard interface either way, and the caller says so.
       if (runningBuild() !== null) await updates.reloadAsync();
     },
 
-    idle: () => queue,
+    async idle() {
+      while (running.size > 0) await Promise.all(running);
+      await mutations;
+    },
 
     forget(deploymentId) {
       if (!updates.isEnabled) return;
-      if (followed === deploymentId) {
+      // The Home followed now, or one whose override an earlier launch set.
+      const wasFollowed = followed === deploymentId;
+      if (wasFollowed) {
         followed = null;
-        const mine = ++generation;
-        enqueue(async () => {
-          if (mine === generation) await standard();
-        });
-        return;
+        ++generation;
       }
-      // Not followed in this launch (offline, its session ended, or another Home since): the
-      // override may still be the one it set at an earlier launch.
-      enqueue(async () => {
-        if ((await options.owner.read()) === deploymentId) await standard();
-      });
+      track(
+        mutate(async () => {
+          if (wasFollowed || (await options.owner.read()) === deploymentId) await standard();
+        }),
+      );
     },
   };
 }

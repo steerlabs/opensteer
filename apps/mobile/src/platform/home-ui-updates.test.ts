@@ -1,5 +1,5 @@
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createHomeUiUpdates,
   registerHomeUiHost,
@@ -160,17 +160,40 @@ describe("following the attached Home's mobile UI", () => {
     expect(fake.calls).toEqual(["override:https://b.example/v1/ui/mobile/expo", "check", "fetch"]);
   });
 
-  it("reopens the standard interface when the phone switches away from the Home whose build runs", async () => {
+  it("reopens the standard interface before the phone attaches another Home than the build's", async () => {
     const override = { updateUrl: "https://a.example/v1/ui/mobile/expo", requestHeaders: {} };
     const fake = fakeUpdates({ running: "downloaded", override, owner: "dep_a" });
     const homeUi = ios(fake);
-    const b = home("https://b.example");
-    homeUi.follow("dep_b", b.client);
-    await homeUi.idle();
-    // Home A's build never talks to Home B: the reloaded, standard app follows B instead.
-    expect(b.requests).toEqual([]);
-    expect(fake.calls).toEqual(["override:none", "reload"]);
+    await homeUi.select("dep_b");
+    // Home A's build is never handed Home B: the reloaded, standard app attaches B instead.
+    expect(await homeUi.admit("dep_b")).toBe(false);
+    // Cleared once more right before the reload, whatever the owner file said.
+    expect(fake.calls).toEqual(["override:none", "override:none", "reload"]);
     expect(fake.owner()).toBeNull();
+    // Its own Home it may still attach.
+    expect(await homeUi.admit("dep_a")).toBe(true);
+  });
+
+  it("attaches nothing of another Home when the reload into the standard interface fails", async () => {
+    const override = { updateUrl: "https://a.example/v1/ui/mobile/expo", requestHeaders: {} };
+    const fake = fakeUpdates({ running: "downloaded", override, owner: "dep_a" });
+    fake.updates.reloadAsync = async () => {
+      fake.calls.push("reload");
+      throw new Error("No update to reload into.");
+    };
+    const reports: unknown[] = [];
+    const homeUi = ios(fake, (error) => reports.push(error));
+    await homeUi.select("dep_b");
+    expect(await homeUi.admit("dep_b")).toBe(false);
+    expect(await homeUi.admit("dep_b")).toBe(false);
+    expect(fake.override()).toBeNull();
+    expect(fake.calls.filter((call) => call === "reload")).toHaveLength(2);
+    expect(reports).toHaveLength(2);
+
+    // Reopened, the standard interface attaches it as usual.
+    const reopened = fakeUpdates();
+    expect(await ios(reopened).admit("dep_b")).toBe(true);
+    expect(reopened.calls).toEqual([]);
   });
 
   it("keeps the running build when its own Home is followed again after being forgotten", async () => {
@@ -182,6 +205,8 @@ describe("following the attached Home's mobile UI", () => {
     homeUi.follow("dep_a", a.client);
     await homeUi.idle();
     homeUi.forget("dep_a");
+    await homeUi.select("dep_a");
+    expect(await homeUi.admit("dep_a")).toBe(true);
     homeUi.follow("dep_a", a.client);
     await homeUi.idle();
     expect(fake.calls).not.toContain("reload");
@@ -189,19 +214,42 @@ describe("following the attached Home's mobile UI", () => {
     expect(fake.override()?.updateUrl).toBe("https://a.example/v1/ui/mobile/expo");
   });
 
-  it("clears another Home's override even when the Home switched to cannot be reached", async () => {
+  it("clears another Home's override when a Home is chosen, before it is dialed", async () => {
     // The stock app is running, but Home A's build was downloaded for the next launch.
     const override = { updateUrl: "https://a.example/v1/ui/mobile/expo", requestHeaders: {} };
     const fake = fakeUpdates({ override, owner: "dep_a" });
-    const homeUi = ios(fake, () => undefined);
+    const homeUi = ios(fake);
+    await homeUi.select("dep_b");
+    expect(fake.calls).toEqual(["override:none"]);
+    expect(fake.owner()).toBeNull();
+    expect(await homeUi.admit("dep_b")).toBe(true);
+
+    // Choosing the override's own Home leaves it.
+    const own = fakeUpdates({ override, owner: "dep_a" });
+    await ios(own).select("dep_a");
+    expect(own.calls).toEqual([]);
+  });
+
+  it("lets no follow of the Home left behind set its override after another is chosen", async () => {
+    const fake = fakeUpdates();
+    const homeUi = ios(fake);
+    let answer!: (response: Response) => void;
+    let asked!: () => void;
+    const credentialAsked = new Promise<void>((resolve) => (asked = resolve));
     homeUi.follow(
-      "dep_b",
-      home("https://b.example", async () => {
-        throw new TypeError("Network request failed");
+      "dep_a",
+      home("https://a.example", () => {
+        asked();
+        return new Promise<Response>((resolve) => (answer = resolve));
       }).client,
     );
+    await withTimeout(credentialAsked, 1000, {
+      timeoutError: () => new Error("The phone never asked Home A for its update key."),
+    });
+    await homeUi.select("dep_b");
+    answer(keyResponse("https://a.example", buildId));
     await homeUi.idle();
-    expect(fake.calls).toEqual(["override:none"]);
+    expect(fake.calls).toEqual([]);
     expect(fake.owner()).toBeNull();
   });
 
@@ -298,6 +346,37 @@ describe("following the attached Home's mobile UI", () => {
     await homeUi.idle();
     expect(fake.override()).toBeNull();
     expect(fake.owner()).toBeNull();
+  });
+
+  it("forgets a Home at once while its download is still out", async () => {
+    const fake = fakeUpdates();
+    let downloading!: () => void;
+    const started = new Promise<void>((resolve) => (downloading = resolve));
+    fake.updates.fetchUpdateAsync = () => {
+      fake.calls.push("fetch");
+      downloading();
+      return new Promise(() => undefined);
+    };
+    const homeUi = ios(fake);
+    homeUi.follow("dep_a", home("https://a.example").client);
+    await withTimeout(started, 1000, {
+      timeoutError: () => new Error("The phone never started the download."),
+    });
+    homeUi.forget("dep_a");
+    // Not behind the download, which never ends: closing the app now leaves nothing of Home A.
+    await vi.waitFor(
+      () => {
+        expect(fake.override()).toBeNull();
+        expect(fake.owner()).toBeNull();
+      },
+      { timeout: 1000 },
+    );
+    expect(fake.calls).toEqual([
+      "override:https://a.example/v1/ui/mobile/expo",
+      "check",
+      "fetch",
+      "override:none",
+    ]);
   });
 
   it("forgets a Home this launch never followed, when the override is the one it set", async () => {

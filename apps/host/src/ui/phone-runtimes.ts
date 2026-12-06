@@ -64,12 +64,15 @@ export class PhoneRuntimes {
     return this.#cached;
   }
 
-  /** Written only for a runtime not seen yet, or one last seen a day ago. */
+  /**
+   * Most recently seen first, which is the one an agent publishes for: written when a runtime
+   * other than the first reports, and for the first only when it was last written a day ago.
+   */
   async #saw(platform: MobileUiPlatform, runtimeVersion: string, now: Date) {
     const phones = await this.#read();
     const known = phones[platform] ?? [];
     const seen = known.find((entry) => entry.runtimeVersion === runtimeVersion);
-    if (seen && now.getTime() - Date.parse(seen.seenAt) < refreshMs) return;
+    if (seen === known[0] && seen && now.getTime() - Date.parse(seen.seenAt) < refreshMs) return;
     const next: UiPhoneRuntimeVersions = {
       ...phones,
       [platform]: [
