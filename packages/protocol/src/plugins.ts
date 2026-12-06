@@ -138,6 +138,8 @@ export const pluginLocalToolsMax = 100;
 export const PluginLocalToolSummaryViewSchema = z.object({
   /** `app_device_…` or `app_server_…`; the key `plugins.access.set` takes. */
   id: PluginIdSchema,
+  /** The plugin a Runner provider belongs to. */
+  pluginId: PluginIdSchema.optional(),
   kind: z.enum(["device-app", "local-server"]),
   /** What agents type after `tools.`: the Host's collision-safe name, never derived here. */
   name,

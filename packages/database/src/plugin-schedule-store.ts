@@ -1,5 +1,5 @@
 import { OpensteerError, minThreadAccessMode, type UserId } from "@opensteer/core";
-import type { Kysely, Transaction } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 import { createExternalWorkTask } from "./agent-session-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { RequestStore } from "./request-store.js";
@@ -16,6 +16,7 @@ import { jsonValue } from "./store-primitives.js";
 type Db = Kysely<DatabaseSchema>;
 type Tx = Transaction<DatabaseSchema>;
 const missing = () => new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+const scheduleAuthorityChanged = Symbol("schedule authority changed");
 const target = (pluginId: string) =>
   ({ kind: "plugin", target: { kind: "installed", pluginId } }) as const;
 
@@ -47,13 +48,19 @@ export function configurePluginSchedule(
         ? await admitExecution(tx, { ownerUserId: ownerId, subject })
         : first;
       const plugin = await tx
-        .selectFrom("pluginRegistryPlugins")
-        .select("id")
-        .where("ownerId", "=", ownerId)
-        .where("id", "=", pluginId)
-        .where("deleting", "=", false)
+        .selectFrom("pluginRegistryPlugins as plugin")
+        .leftJoin("pluginAgentSettings as settings", (join) =>
+          join
+            .onRef("settings.pluginId", "=", "plugin.id")
+            .onRef("settings.ownerUserId", "=", "plugin.ownerId"),
+        )
+        .select(["plugin.id", "settings.access"])
+        .where("plugin.ownerId", "=", ownerId)
+        .where("plugin.id", "=", pluginId)
+        .where("plugin.deleting", "=", false)
         .executeTakeFirst();
       if (!plugin || authorizeTarget(execution, target(pluginId)) !== "read-write") throw missing();
+      if (enabled && plugin.access && plugin.access !== "all") throw missing();
       if (!enabled) {
         await tx
           .deleteFrom("pluginScheduleAuthority")
@@ -89,7 +96,7 @@ export interface ScheduledPluginInvocation {
   readonly deploymentId: string;
   readonly tool: string;
   readonly input: import("zod").JSONType;
-  readonly approvedLegacyRun?: true;
+  readonly approvedLegacyRun?: true | undefined;
 }
 
 export function scheduledExecutionId(run: string) {
@@ -106,15 +113,37 @@ export function admitPluginSchedule(
 ) {
   return commitPersonalMutation(
     database,
-    async (tx): Promise<"run" | "wait" | "decline"> => {
+    async (tx): Promise<"run" | "wait" | "decline" | "denied" | "stale"> => {
+      const enabler = await tx
+        .selectFrom("pluginScheduleAuthority")
+        .select("enablerConnectionId")
+        .where("pluginId", "=", input.pluginId)
+        .where("scheduleName", "=", input.schedule)
+        .executeTakeFirst();
+      if (!enabler) return "decline";
+      await lockEnabler(tx, ownerId, enabler.enablerConnectionId);
       const authority = await tx
         .selectFrom("pluginScheduleAuthority")
         .selectAll()
         .where("pluginId", "=", input.pluginId)
         .where("scheduleName", "=", input.schedule)
         .executeTakeFirst();
-      if (!authority) return "decline";
-      await lockEnabler(tx, ownerId, authority.enablerConnectionId);
+      if (!authority || authority.enablerConnectionId !== enabler.enablerConnectionId)
+        return "decline";
+      const holdSchedule = async () => {
+        const held = await tx
+          .selectFrom("pluginScheduleAuthority")
+          .select("pluginId")
+          .where("pluginId", "=", input.pluginId)
+          .where("scheduleName", "=", input.schedule)
+          .where("modeCeiling", "=", authority.modeCeiling)
+          .where("enablerConnectionId", "is not distinct from", authority.enablerConnectionId)
+          .where("admittedGrantRevision", "is not distinct from", authority.admittedGrantRevision)
+          .where("enablerThreadId", "is not distinct from", authority.enablerThreadId)
+          .forShare()
+          .executeTakeFirst();
+        if (!held) throw scheduleAuthorityChanged;
+      };
       const execution = await admitExecution(tx, {
         ownerUserId: ownerId,
         subject: authority.enablerConnectionId
@@ -166,10 +195,10 @@ export function admitPluginSchedule(
         .executeTakeFirst();
       const automatic = input.approvedLegacyRun || mode === "full-access" || mode === "auto";
       const revision = execution.agentConnection?.grantRevision ?? null;
+      if (previous && previous.scheduledVersion !== plugin.version) return "stale";
       if (
         previous &&
-        (previous.scheduledVersion !== plugin.version ||
-          previous.connectionId !== authority.enablerConnectionId ||
+        (previous.connectionId !== authority.enablerConnectionId ||
           previous.admittedGrantRevision !== revision ||
           previous.terminalEvidenceAt ||
           previous.engineUnsent !== true)
@@ -179,15 +208,11 @@ export function admitPluginSchedule(
         ? await new RequestStore(tx).get(previous.requestId)
         : null;
       if (request && request.status === "pending") return "wait";
-      if (
-        request &&
-        (request.status !== "fulfilled" ||
-          request.response?.kind !== "choice" ||
-          request.response.optionId !== "accept")
-      )
-        return "decline";
+      if (request?.status === "declined") return "denied";
+      if (request && request.status !== "fulfilled") return "decline";
       const now = new Date();
       if (previous && request) {
+        await holdSchedule();
         await tx
           .updateTable("pluginExecutions")
           .set({
@@ -223,6 +248,7 @@ export function admitPluginSchedule(
             `${plugin.name}: ${input.schedule}`.slice(0, 240),
           ));
         await lockRequestThreads(tx, [threadId]);
+        await holdSchedule();
         const approval = await new RequestStore(tx).create(
           {
             callId: id,
@@ -281,6 +307,7 @@ export function admitPluginSchedule(
           .execute();
         return "wait";
       }
+      await holdSchedule();
       await tx
         .insertInto("pluginExecutions")
         .values({
@@ -311,53 +338,75 @@ export function admitPluginSchedule(
     },
     undefined,
     "non-retrying",
-  );
+  ).catch((error: unknown) => {
+    if (error === scheduleAuthorityChanged) return "decline" as const;
+    throw error;
+  });
 }
 
-export async function scheduleRequestDecided(database: Db, runId: string) {
-  const row = await database
-    .selectFrom("pluginExecutions as execution")
-    .leftJoin("requests as request", "request.id", "execution.requestId")
-    .select("request.status")
-    .where("execution.scheduledRunId", "=", runId)
-    .executeTakeFirst();
-  return row?.status !== "pending";
+export async function scheduleRequestsDecided(
+  database: Db,
+  runs: readonly { id: string; pluginId: string; schedule: string }[],
+) {
+  if (!runs.length) return [];
+  const { rows } = await sql<{ id: string }>`
+    select candidate.id
+    from jsonb_to_recordset(${JSON.stringify(runs)}::jsonb)
+      as candidate(id text, "pluginId" text, schedule text)
+    left join plugin_executions execution on execution.id = 'schedule:' || candidate.id
+    left join requests request on request.id = execution.request_id
+    left join plugin_registry_plugins plugin on plugin.id = candidate."pluginId"
+    left join plugin_schedule_authority authority
+      on authority.plugin_id = plugin.id and authority.schedule_name = candidate.schedule
+    where request.status is distinct from 'pending'
+      or plugin.active_version is distinct from execution.scheduled_version
+      or authority.plugin_id is null
+  `.execute(database);
+  return rows.map(({ id }) => id);
 }
 
 export async function settlePluginSchedule(
   database: Db,
   runId: string,
-  outcome: "completed" | "failed" | "interrupted" | "expired",
+  outcome: "completed" | "failed" | "interrupted" | "expired" | "cancelled",
   answered = false,
+  reason?: string | null,
 ) {
-  const now = new Date();
-  const row = await database
-    .updateTable("pluginExecutions")
-    .set(({ eb }) => ({
-      state: eb
-        .case()
-        .when("contactLostAt", "is not", null)
-        .then("interrupted" as const)
-        .when(eb.and([eb.val(outcome === "failed" && !answered), eb("handoff", "=", true)]))
-        .then("interrupted" as const)
-        .else(outcome)
-        .end(),
-      terminalEvidenceAt: now,
-      contactLostAt: eb.fn.coalesce(
-        "contactLostAt",
-        outcome === "completed" || answered
-          ? eb.val(null)
-          : eb.case().when("handoff", "=", true).then(now).else(null).end(),
-      ),
-      updatedAt: now,
-    }))
-    .where("scheduledRunId", "=", runId)
-    .where("terminalEvidenceAt", "is", null)
-    .returning("requestId")
-    .executeTakeFirst();
-  if (row?.requestId && outcome !== "completed")
-    await new RequestStore(database).cancelPluginRequests(
-      [row.requestId],
-      outcome === "expired" ? "plugin-expired" : "plugin-interrupted",
-    );
+  await commitPersonalMutation(database, async (tx) => {
+    const row = await tx
+      .selectFrom("pluginExecutions")
+      .select(["id", "requestId"])
+      .where("scheduledRunId", "=", runId)
+      .where("terminalEvidenceAt", "is", null)
+      .executeTakeFirst();
+    if (!row) return;
+    if (row.requestId && outcome !== "completed")
+      await new RequestStore(tx).cancelPluginRequests(
+        [row.requestId],
+        outcome === "expired" ? "plugin-expired" : "plugin-interrupted",
+      );
+    const now = new Date();
+    await tx
+      .updateTable("pluginExecutions")
+      .set(({ eb }) => ({
+        state: eb
+          .case()
+          .when("contactLostAt", "is not", null)
+          .then("interrupted" as const)
+          .when(eb.and([eb.val(outcome === "failed" && !answered), eb("handoff", "=", true)]))
+          .then("interrupted" as const)
+          .else(outcome)
+          .end(),
+        terminalEvidenceAt: now,
+        contactLostAt:
+          outcome === "completed" || answered
+            ? eb.ref("contactLostAt")
+            : sql<Date | null>`coalesce(contact_lost_at, case when handoff then ${now}::timestamptz end)`,
+        updatedAt: now,
+        reason: eb.fn.coalesce("reason", eb.val(reason ?? null)),
+      }))
+      .where("id", "=", row.id)
+      .where("terminalEvidenceAt", "is", null)
+      .execute();
+  });
 }

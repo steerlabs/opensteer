@@ -119,7 +119,7 @@ integration("local servers as plugin tools", () => {
             await database
               .selectFrom("pluginServerAttempts")
               .selectAll()
-              .where("resourceId", "=", input.serverId)
+              .where("transportResourceId", "=", input.serverId)
               .executeTakeFirstOrThrow(),
           ).toMatchObject({
             id: input.owner?.id,

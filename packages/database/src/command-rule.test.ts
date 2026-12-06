@@ -432,25 +432,28 @@ describe("the command rule, generated from the table", () => {
     }
   });
 
-  it("lets your own Full agent make a schedule that approves itself, and asks everyone else", () => {
-    // The lead's ruling: a schedule a task makes never asks less than that task, and at Full
-    // access nothing asks; a connection's would run on past its Disconnect.
-    const automatic = commandFace({
+  it("admits schedule enablement in the enabler's lineage and mode", () => {
+    const command = {
       type: "plugins.schedule.configure",
       pluginId: "plugin",
       schedule: "tick",
       enabled: true,
       idempotencyKey: "k",
-    } as never);
-    expect(automatic).toBe(2);
+    } as const;
+    const enable = commandFace(command);
+    expect(enable).toBe(0);
+    expect(commandFace({ ...command, enabled: false })).toBe(1);
     const rule = (caller: CommandRuleCaller) =>
-      commandRule(row("plugins.schedule.configure"), automatic, caller).answer;
+      commandRule(row("plugins.schedule.configure"), enable, caller).answer;
     expect(rule(callers.a())).toBe("now");
+    expect(rule(callers.c())).toBe("now");
+    expect(rule(callers.d())).toBe("now");
     for (const mode of belowFullAccess) expect(rule(callers.b(mode)), mode).toBe("ask");
-    for (const mode of ThreadAccessModeSchema.options) {
+    for (const mode of belowFullAccess) {
       expect(rule(callers.c(mode)), `everything ${mode}`).toBe("ask");
       expect(rule(callers.d(mode)), `selected ${mode}`).toBe("ask");
     }
+    expect(rule({ ...callers.c(), ownLineage: false })).toBe("ask");
   });
 
   it("holds a face only the store can tell to the strictest of its faces", () => {
@@ -489,7 +492,8 @@ describe("the command rule, generated from the table", () => {
       // cancel and its removal (`plugins.hosted.*`) count in a and c; a selected grant covering
       // the plugin counts the publish and the cancel, and is asked for the removal (destroy).
       // Connection binding has an agent handler for a plugin in the publisher's lineage.
-    }).toEqual({ a: 68, b: 19, c: 63, d: 31 });
+      // A connection may configure a schedule in its own lineage.
+    }).toEqual({ a: 68, b: 19, c: 64, d: 32 });
   });
 });
 

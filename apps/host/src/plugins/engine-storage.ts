@@ -359,7 +359,7 @@ export const recordEnginePageDeclaration = (
 const engineStorageColumns = {
   plugin_engine_apps: ["id", "active_deployment"],
   plugin_engine_accounts: ["id"],
-  plugin_engine_schedules: ["id", "enabled", "active_run", "next_at", "approval_mode"],
+  plugin_engine_schedules: ["id", "enabled", "active_run", "next_at"],
   plugin_engine_scheduled_runs: [
     "id",
     "schedule_id",

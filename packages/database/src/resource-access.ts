@@ -35,6 +35,7 @@ import {
   type AgentGrantResource,
   type RequestId,
   type AgentGrantTarget,
+  type AgentOperationTarget,
   type DeviceId,
   type ResourceAccessLevel,
   type RunnerId,
@@ -229,11 +230,7 @@ export function coveredPluginServers(grant: HeldGrant): readonly ServerPart[] {
 
 export function pluginServerAccess(grant: HeldGrant, id: string): ResourceAccessLevel | null {
   if (grant.scope === "everything") return "read-write";
-  return (
-    coveredPluginServers(grant).find(
-      (server) => server.pluginId === id || server.transportId === id,
-    )?.access ?? null
-  );
+  return coveredPluginServers(grant).find((server) => server.pluginId === id)?.access ?? null;
 }
 
 export type ExecutionGrantTarget =
@@ -241,9 +238,17 @@ export type ExecutionGrantTarget =
 
 export function executionGrantAccess(grant: AgentGrant, target: ExecutionGrantTarget) {
   if (target.kind === "plugin-server") return pluginServerAccess(grant, target.pluginId);
-  if (target.kind === "plugin" && target.target.kind === "local-server")
-    return pluginServerAccess(grant, target.target.serverId);
   return agentGrantAccess(grant, target);
+}
+
+export function agentOperationGrantTarget(target: AgentOperationTarget): ExecutionGrantTarget;
+export function agentOperationGrantTarget(
+  target: AgentOperationTarget | null,
+): ExecutionGrantTarget | undefined;
+export function agentOperationGrantTarget(
+  target: AgentOperationTarget | null,
+): ExecutionGrantTarget | undefined {
+  return target?.serverId ? { kind: "plugin-server", pluginId: target.serverId } : target?.grant;
 }
 
 /**
@@ -279,7 +284,9 @@ export function grantAsHeld(grant: AgentGrant, coverage: unknown): HeldGrant {
   return {
     scope: "selected",
     tasks: grant.tasks,
-    [serverParts]: covered.success ? covered.data.serverParts : [],
+    ...(covered.success && covered.data.serverParts.length
+      ? { [serverParts]: covered.data.serverParts }
+      : {}),
     resources: [...byKey.entries()]
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([, resource]) => resource),
@@ -302,16 +309,17 @@ export function intersectHeldGrants(ceiling: HeldGrant, parent: HeldGrant): Held
       resources.set(agentGrantResourceKey(resource), resource);
     }
   }
+  const heldServers = coveredPluginServers(ceiling).flatMap((server) => {
+    const access = intersectResourceAccess(
+      server.access,
+      pluginServerAccess(parent, server.pluginId),
+    );
+    return access ? [{ ...server, access }] : [];
+  });
   return {
     scope: "selected",
     tasks: ceiling.tasks && parent.tasks,
-    [serverParts]: coveredPluginServers(ceiling).flatMap((server) => {
-      const access = intersectResourceAccess(
-        server.access,
-        pluginServerAccess(parent, server.pluginId),
-      );
-      return access ? [{ ...server, access }] : [];
-    }),
+    ...(heldServers.length ? { [serverParts]: heldServers } : {}),
     resources: [...resources.values()],
   };
 }
@@ -419,7 +427,7 @@ export const tasksWithdrawnMessage = "This connected agent may no longer start t
 export const chatTasksWithdrawnMessage = "This chat may no longer start tasks.";
 
 interface ConnectionTargetCheck {
-  readonly grantTarget?: AgentGrantTarget | undefined;
+  readonly grantTarget?: ExecutionGrantTarget | undefined;
   readonly writeTargetName?: string | undefined;
   /**
    * The computer the work would run on (its task's, or a named environment's): held by the
@@ -1594,7 +1602,7 @@ export async function grantedDeviceApprovals(
 export async function reachesTarget(
   database: Kysely<DatabaseSchema>,
   execution: Pick<ExecutionAuthority, "actor" | "agentConnection" | "ownerUserId">,
-  target: AgentGrantTarget,
+  target: ExecutionGrantTarget,
 ): Promise<boolean> {
   if (authorizeTarget(execution, target) === null) return false;
   if (target.kind === "browser-profile")
@@ -1726,7 +1734,7 @@ export type ResourceAccessInput = AuthorityScope & {
   readonly explicitAccess?: ResourceAccessLevel | null;
   readonly connectionCeiling?: ResourceAccessLevel | null;
   /** The concrete thing the effect touches. Without one, a `selected` grant is refused. */
-  readonly grantTarget?: AgentGrantTarget;
+  readonly grantTarget?: ExecutionGrantTarget;
 };
 
 export function authoritySubject(input: AuthorityScope): AuthoritySubject {
@@ -3047,10 +3055,6 @@ const grantNamed = {
     }),
     holds: (entry: AgentGrantResource) =>
       entry.kind === "plugin" && entry.target.kind === "installed",
-  },
-  "local-server": {
-    target: (id: string): ExecutionGrantTarget => ({ kind: "plugin-server", pluginId: id }),
-    holds: (_entry: AgentGrantResource) => false,
   },
 } satisfies Partial<Record<CommandResourceKind, unknown>>;
 /** Kinds reached through a thing a grant names: a profile's sessions, tabs and tab groups. */

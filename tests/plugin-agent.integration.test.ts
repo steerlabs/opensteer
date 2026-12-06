@@ -61,6 +61,11 @@ import {
 } from "../apps/host/src/threads/home-files.test-support.js";
 import { withFolderPluginPackage } from "../apps/host/src/local-servers/folder-plugin-package.js";
 import { PluginOwnerApi } from "../apps/host/src/plugins/plugin-owner-api.js";
+import { CommandTools } from "../apps/host/src/mcp/handlers/commands.js";
+import {
+  pluginServerCommandHandler,
+  type CommandRegistry,
+} from "../apps/host/src/commands/registry.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
 import { hasUnfinishedPluginWorkflows } from "../apps/host/src/plugins/engine-storage.js";
 import * as engineProcess from "../apps/host/src/plugins/engine-process.js";
@@ -259,8 +264,28 @@ function createPluginExecutions(service: PluginService) {
 }
 
 function createPluginMcp() {
+  const ownerApi = new PluginOwnerApi({
+    service,
+    settings: records,
+    assertOwner: async () => {},
+    accountLinked: async () => {},
+    changed: () => {},
+  });
+  const commands = new CommandTools({
+    database,
+    registry: {
+      "plugins.schedule.configure": pluginServerCommandHandler(
+        "plugins.schedule.configure",
+        ownerApi,
+      )!,
+    } as CommandRegistry,
+    requests: () => undefined,
+    administration: {} as never,
+    secretDigestKey: Buffer.alloc(32),
+  });
   handlers = new PluginToolHandlers({
     sessions: () => sessions,
+    command: (call) => commands.opensteer_command(call),
     service,
     authority,
     executions,
@@ -3104,7 +3129,6 @@ test("a full-access Run in a connection's lineage cannot start background plugin
     for (const change of [
       { action: "workflow.start", workflow: "quick", input: {}, key: randomUUID() },
       { action: "schedule.run", schedule: "periodic", scheduleId: randomUUID() },
-      { action: "schedule.configure", schedule: "periodic", enabled: true },
     ]) {
       await expect(
         call(caller, "opensteer_plugin_resource_update", { pluginId: plugin, change }),
@@ -3161,7 +3185,11 @@ test("resource updates respect plugin settings and schedule run operations repla
     false,
     configurationKey,
   );
-  expect(configured).toMatchObject({ approvalMode: "browser" });
+  expect(configured).toMatchObject({
+    status: "done",
+    result: { type: "plugins.schedule.configure" },
+  });
+  expect(configured).not.toHaveProperty("approvalMode");
   const { sql } = await import("kysely");
   await sql`update plugin_engine.plugin_engine_schedules set next_at = (now() at time zone 'UTC') + interval '1 hour', revision = 'configured' where app = ${plugin}`.execute(
     database,
@@ -3185,14 +3213,24 @@ test("resource updates respect plugin settings and schedule run operations repla
     database,
   );
   expect(await call(caller, "opensteer_plugin_resource_update", input, false, key)).toEqual(first);
-  await service.manage(
-    {
-      operation: "schedules.configure",
-      input: { app: plugin, name: "periodic", enabled: true, approvalMode: "automatic" },
-    },
-    ownerContext,
-  );
+  await expect(
+    service.manage(
+      {
+        operation: "schedules.configure",
+        input: { app: plugin, name: "periodic", enabled: true },
+      },
+      ownerContext,
+    ),
+  ).rejects.toThrow("Schedule enabler is required.");
   await records.setAccess(personal.userId, plugin, "read-only");
+  const disabled = await call(caller, "opensteer_plugin_resource_update", {
+    pluginId: plugin,
+    change: { action: "schedule.configure", schedule: "periodic", enabled: false },
+  });
+  expect(disabled).toMatchObject({
+    status: "done",
+    result: { type: "plugins.schedule.configure" },
+  });
   await expect(
     call(caller, "opensteer_plugin_resource_update", {
       pluginId: plugin,
@@ -3211,13 +3249,7 @@ test("resource updates respect plugin settings and schedule run operations repla
         approvalMode: "browser",
       },
     }),
-  ).rejects.toThrow();
-  await expect(
-    call(caller, "opensteer_plugin_resource_update", {
-      pluginId: plugin,
-      change: { action: "schedule.configure", schedule: "periodic", enabled: false },
-    }),
-  ).resolves.toMatchObject({ enabled: false, approvalMode: "automatic" });
+  ).rejects.toMatchObject({ issues: [expect.objectContaining({ keys: ["approvalMode"] })] });
 });
 
 test.each(["cloud", "resource"] as const)(

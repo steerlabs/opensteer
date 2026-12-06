@@ -273,17 +273,15 @@ export function agentPluginOptions(view: PluginsInstalledView): PluginOptions {
     if (tool.access === "off") return [];
     const source = tool.id.startsWith("app_device_")
       ? { kind: "device-app" as const, connectionId: tool.id.slice("app_device_".length) }
-      : tool.id.startsWith("app_server_")
-        ? { kind: "local-server" as const, serverId: tool.id.slice("app_server_".length) }
-        : null;
+      : null;
     const target = AgentGrantResourceSchema.safeParse({
       kind: "plugin",
       access: "read",
       target:
         source?.kind === "device-app"
           ? { kind: "device-account", integrationConnectionId: source.connectionId }
-          : source?.kind === "local-server"
-            ? { kind: "local-server", serverId: source.serverId }
+          : tool.pluginId
+            ? { kind: "installed", pluginId: tool.pluginId }
             : null,
     });
     if (!target.success || target.data.kind !== "plugin") return [];

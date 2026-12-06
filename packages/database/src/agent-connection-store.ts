@@ -186,7 +186,7 @@ export class AgentConnectionStore {
     )
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
     if (!input.connection) return { originConnectionId, connection: input.connection };
-    const grant = await registry.canonicalGrant(AgentGrantSchema.parse(input.connection.grant));
+    const grant = AgentGrantSchema.parse(input.connection.grant);
     assertConnectionMode("agent", input.connection.accessMode);
     assertPluginDelegation(execution, grant, input.connection.accessMode);
     await assertGrantable(this.database, input.userId, grant);
@@ -303,17 +303,8 @@ export class AgentConnectionStore {
           grant = agentGrantNarrowed(grant, execution.agentConnection.grant)
             ? intersectHeldGrants(held!, execution.agentConnection.grant)
             : grant;
-          // A device's transport aliases are only part-scoped authority at standing time.
-          if (grant.scope === "selected")
-            grant = {
-              ...grant,
-              resources: grant.resources.filter(
-                (resource) => resource.kind !== "plugin" || resource.target.kind !== "local-server",
-              ),
-            };
           accessMode = minThreadAccessMode(accessMode, execution.mode);
         } else {
-          grant = await registry.canonicalGrant(grant);
           await assertGrantable(tx, input.userId, grant);
         }
         assertConnectionMode("agent", accessMode);
@@ -389,9 +380,7 @@ export class AgentConnectionStore {
           });
         }
       }
-      const grant = input.grant
-        ? await new PluginRegistryStore(tx).canonicalGrant(AgentGrantSchema.parse(input.grant))
-        : everythingAgentGrant;
+      const grant = input.grant ? AgentGrantSchema.parse(input.grant) : everythingAgentGrant;
       const { accessMode } = input;
       assertConnectionMode("agent", accessMode);
       if (input.grant) await assertGrantable(tx, input.userId, grant);
@@ -445,9 +434,7 @@ export class AgentConnectionStore {
     return commitPersonalMutation(this.database, async (tx) => {
       await requirePersonalOwner(tx, input.userId);
       assertConnectionMode("agent", input.accessMode);
-      const grant = await new PluginRegistryStore(tx).canonicalGrant(
-        AgentGrantSchema.parse(input.grant),
-      );
+      const grant = AgentGrantSchema.parse(input.grant);
       await assertGrantable(tx, input.userId, grant);
       const now = this.now();
       const cleanLabel = outsideName(input.label, 120) || "Agent";
@@ -519,9 +506,7 @@ export class AgentConnectionStore {
   async createBridge(input: BridgeConsent): Promise<AgentConnection> {
     return commitPersonalMutation(this.database, async (tx) => {
       await requirePersonalOwner(tx, input.userId);
-      const grant = await new PluginRegistryStore(tx).canonicalGrant(
-        AgentGrantSchema.parse(input.grant),
-      );
+      const grant = AgentGrantSchema.parse(input.grant);
       assertBridgeGrant(input.senders, input.conversation !== undefined, grant);
       const account = await tx
         .selectFrom("channelAccounts")
@@ -1050,9 +1035,7 @@ export class AgentConnectionStore {
         reason: "revision-changed",
         message: "This connected agent changed since you opened it. Review it and try again.",
       });
-    const grant = input.grant
-      ? await new PluginRegistryStore(tx).canonicalGrant(AgentGrantSchema.parse(input.grant))
-      : current.grant;
+    const grant = input.grant ? AgentGrantSchema.parse(input.grant) : current.grant;
     if (input.grant) await assertGrantable(tx, userId, grant, current.grant);
     // The person chooses only what a bridge may hold.
     if (current.bridgeAccountId !== null && current.bridgeSenders !== null)

@@ -52,7 +52,7 @@ export const agentToolFamilies: Readonly<Record<AgentToolName, ToolFamily>> = {
   opensteer_plugin_catalog: settings,
   plugin_skills: plugins,
   plugin_resources: plugins,
-  opensteer_plugin_resource_update: settings,
+  opensteer_plugin_resource_update: plugins,
   plugin_describe: plugins,
   plugin_call: plugins,
   plugin_execute: plugins,

@@ -44,12 +44,11 @@ integration("PostgreSQL global lock order checker", () => {
   it("ranks canonical identity, version and placement before plugin payload data", () => {
     const resources = [
       "agent_connections",
-      "plugin_registry_ids",
       "plugin_registry_plugins",
       "plugin_registry_versions",
-      "plugin_registry_version_ids",
       "plugin_servers",
       "plugin_server_secrets",
+      "plugin_schedule_authority",
       "plugin_server_tools",
       "plugin_server_tool_definitions",
     ];

@@ -116,6 +116,7 @@ import { DeviceAccessRefusal, requireRunnerDeviceAccess } from "../administratio
 import { answeredMcpError } from "../local-servers/mcp-clients.js";
 import { confirmedCommandFailure, isConfirmedCommandFailure } from "../commands/command-effect.js";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
+import { isRecord } from "@opensteer/shared/isRecord";
 
 /** Who asks: the person from a client, an agent from its Run, or an automation script. */
 export type AppActor =
@@ -649,6 +650,7 @@ export class AppService {
     expectedVersion: number,
     target: RunnerId,
     operationKey: string,
+    keepActiveVersion = false,
   ): Promise<number> {
     const owner = ownerOf(actor);
     const id = parseAppId(appId);
@@ -657,8 +659,29 @@ export class AppService {
       const scope = { threadId: null, runId: null, userId: owner };
       const callerKey = actor.kind === "command" ? actor.authority.caller.key : `person:${owner}`;
       const publishKey = JSON.stringify(["place", callerKey, id, operationKey]);
+      const placementReceipt = keepActiveVersion
+        ? {
+            requestedBy: owner,
+            type: "plugins.server.place",
+            idempotencyKey: publishKey,
+            authoritySource:
+              actor.kind === "command"
+                ? actor.authority.identity.authoritySource
+                : { kind: "person" },
+            request: { pluginId: id, version: expectedVersion, computerId: target },
+          }
+        : undefined;
       const prepared = await (async () => {
         await this.#admit(actor, {}, placement);
+        if (placementReceipt) {
+          const receipt = await replayAdministrationCommand(
+            this.#options.apps.database,
+            placementReceipt,
+          );
+          const recorded = receipt?.result;
+          if (isRecord(recorded) && typeof recorded.version === "number")
+            return { version: recorded.version };
+        }
         const replay = await this.#options.apps.publication(null, publishKey);
         if (replay) return { version: replay.version };
         const app = await this.#options.apps.get(owner, id);
@@ -675,6 +698,13 @@ export class AppService {
         const home = await this.#options.agentHome();
         let descriptor = server;
         if (!server.snapshotDigest) {
+          if (keepActiveVersion)
+            throw new OpensteerError({
+              code: "conflict",
+              reason: "source-required",
+              message:
+                "Publish a snapshot from Agent home to move this server to another computer.",
+            });
           await this.#admit(actor, {}, { runnerId: home.computerId, purpose: "files" as const });
           descriptor = {
             ...server,
@@ -733,7 +763,8 @@ export class AppService {
           appId: id,
           name: app.name,
           publishKey,
-          expectedVersion: app.latestVersion + 1,
+          expectedVersion: keepActiveVersion ? expectedVersion : app.latestVersion + 1,
+          ...(placementReceipt ? { placementReceipt } : {}),
           ...(app.version.bundle && app.version.sizeBytes !== null
             ? { bundle: { manifest: app.version.bundle, totalBytes: app.version.sizeBytes } }
             : app.version.sha256 && app.version.sizeBytes !== null

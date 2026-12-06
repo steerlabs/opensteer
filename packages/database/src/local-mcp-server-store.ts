@@ -438,6 +438,7 @@ export class LocalMcpServerStore {
           .selectFrom("pluginRegistryPlugins")
           .select("id")
           .where("id", "=", pluginId)
+          // FOR UPDATE: This deletion also cascades to the plugin's versions.
           .forUpdate()
           .executeTakeFirst();
       const placementId = await lockServer(tx, serverId);
@@ -708,7 +709,6 @@ export function placedRunnerPlugins(database: Kysely<DatabaseSchema>) {
     )
     .select([
       "plugin.ownerId",
-      "plugin.name as pluginName",
       "plugin.name as installationTitle",
       "placement.pluginId",
       "placement.status",
@@ -724,6 +724,7 @@ export function placedRunnerPlugins(database: Kysely<DatabaseSchema>) {
       "placement.updatedAt",
     ])
     .select([
+      sql<string>`coalesce(plugin.source->>'packageName', plugin.name)`.as("pluginName"),
       sql<IntegrationServerId>`version.server->>'backendServerId'`.as("id"),
       sql<IntegrationInstallationId>`version.server->>'installationId'`.as("installationId"),
       sql<string>`version.server->>'serverName'`.as("name"),

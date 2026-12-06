@@ -5,8 +5,6 @@ import {
   AgentOperationIdSchema,
   AppIdSchema,
   AgentSessionIdSchema,
-  agentGrantAccess,
-  agentOperationGrantTarget,
   agentOperationHoldMs,
   OpensteerError,
   requestTextMaxLength,
@@ -21,6 +19,8 @@ import {
 import {
   PluginAgentStore,
   PluginRegistryStore,
+  agentOperationGrantTarget,
+  executionGrantAccess,
   findPersonalSettings,
   settleAgentOperation,
   type AgentOperationRow,
@@ -1032,7 +1032,7 @@ export class PluginExecutions {
       !grant ||
       live.agentConnection?.grantRevision !== operation.grantRevision ||
       !threadAccessModeAtMost(operation.mode, live.mode) ||
-      !agentGrantAccess(grant, target)
+      !executionGrantAccess(grant, target)
     )
       return;
     const row = await this.sessionExecution(caller, executionId, operation.taskId);
@@ -1191,6 +1191,13 @@ export class PluginExecutions {
       const row = await this.options.records.execution(id);
       if (!row || terminal.has(row.state) || row.interactionId !== request.payload.interactionId)
         throw new OpensteerError({ code: "conflict", message: "Plugin interaction has ended." });
+      if (row.scheduledRunId)
+        return this.#settle(
+          input,
+          input.response.kind === "choice" && input.response.optionId === "accept"
+            ? "fulfilled"
+            : "declined",
+        );
       if (!(await this.#authorizeExecution(row, "answer")))
         throw new OpensteerError({
           code: "conflict",

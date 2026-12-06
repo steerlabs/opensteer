@@ -6,7 +6,6 @@ import {
   CommandIdSchema,
   ThreadAccessModeSchema,
   type AgentOperationId,
-  agentOperationGrantTarget,
   type AgentOperationTarget,
   type AgentSessionId,
   type BrowserSessionId,
@@ -44,6 +43,7 @@ import {
 import {
   ConnectionWaiting,
   executionGrantAccess,
+  agentOperationGrantTarget,
   grantAsHeld,
   grantCoverage,
   intersectHeldGrants,

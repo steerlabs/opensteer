@@ -7,7 +7,7 @@ import {
   type ResourceAccessLevel,
 } from "@opensteer/core";
 import type { Kysely } from "kysely";
-import { pluginServerAccess } from "./resource-access.js";
+import { coveredPluginServers, pluginServerAccess } from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
 
 /**
@@ -69,12 +69,14 @@ export async function integrationConnectionGrantTargets(
   return new Map(rows.map((row) => [row.id, integrationConnectionGrantTarget(row)]));
 }
 
-/** A local MCP server's grant ceiling. */
-export function localServerGrantAccess(
+/** Resolve a Runner transport's provider ID to its plugin before applying the grant. */
+export function runnerTransportGrantAccess(
   grant: AgentGrant,
   serverId: string,
 ): ResourceAccessLevel | null {
-  return pluginServerAccess(grant, serverId);
+  if (grant.scope === "everything") return "read-write";
+  const plugin = coveredPluginServers(grant).find(({ transportId }) => transportId === serverId);
+  return plugin ? pluginServerAccess(grant, plugin.pluginId) : null;
 }
 
 /** What stands in for a place the grant does not reach, so the agent knows one was left out. */

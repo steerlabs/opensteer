@@ -1,3 +1,4 @@
+import { historicalPluginSchema } from "./migration-replay.test-support.js";
 import { personTaskReader } from "./task-reader.js";
 import { requestFromRow } from "./request-persistence.js";
 import { DeviceIdSchema } from "@opensteer/core";
@@ -396,7 +397,7 @@ describe("fresh personal/team lineage", () => {
       createdAt: new Date(createdAt),
       updatedAt: new Date(createdAt),
     });
-    await database
+    await historicalPluginSchema(database)
       .insertInto("plugins")
       .values([
         plugin("iin_00000000-0000-4000-8000-0000000000aa", "office-light", "2026-11-01T00:00:00Z"),
@@ -413,7 +414,11 @@ describe("fresh personal/team lineage", () => {
       .execute();
     await migrateToLatest(database, migrationsBefore(personalCurrentStateMigrationName));
     expect(
-      await database.selectFrom("plugins").select(["id", "name"]).orderBy("id").execute(),
+      await historicalPluginSchema(database)
+        .selectFrom("plugins")
+        .select(["id", "name"])
+        .orderBy("id")
+        .execute(),
     ).toEqual([
       { id: "iin_00000000-0000-4000-8000-0000000000aa", name: "office-light" },
       { id: "iin_00000000-0000-4000-8000-0000000000bb", name: "office-light-000000bb-2" },
@@ -421,7 +426,7 @@ describe("fresh personal/team lineage", () => {
       { id: "iin_00000000-0000-4000-8000-1000000000bb", name: "office-light-000000bb-3" },
     ]);
     await expect(
-      database
+      historicalPluginSchema(database)
         .insertInto("plugins")
         .values(
           plugin(

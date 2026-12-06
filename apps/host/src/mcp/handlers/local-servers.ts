@@ -1,4 +1,4 @@
-import { agentGrantAccess } from "@opensteer/core";
+import { runnerTransportGrantAccess } from "@opensteer/database";
 import { callerLineage, callerThread } from "../agent-caller.js";
 import type { LocalServerRegistry } from "../../local-servers/local-server-registry.js";
 import { requireRun, operationId } from "../operations.js";
@@ -24,13 +24,10 @@ export function localServerToolHandlers(registry: LocalServerRegistry): Partial<
       // A selected grant sees only the local servers it names.
       const grant = callerLineage(c.caller)?.grant;
       return {
-        servers: await registry.list(c.caller.userId, undefined, (serverId) =>
-          grant?.scope === "selected"
-            ? agentGrantAccess(grant, {
-                kind: "plugin",
-                target: { kind: "local-server", serverId },
-              }) !== null
-            : true,
+        servers: await registry.list(
+          c.caller.userId,
+          undefined,
+          (serverId) => grant === undefined || runnerTransportGrantAccess(grant, serverId) !== null,
         ),
       };
     },

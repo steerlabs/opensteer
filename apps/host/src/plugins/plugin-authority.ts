@@ -17,7 +17,7 @@ import {
 import {
   executionDate,
   coveredPluginServers,
-  pluginServerAccess,
+  runnerTransportGrantAccess,
   OpensteerStore,
   PluginAgentStore,
   PluginRegistryStore,
@@ -566,7 +566,7 @@ export function grantHolds(grant: AgentGrant, plugin: string, write: boolean): b
 
 function pluginAccess(grant: AgentGrant, plugin: string) {
   if (plugin.startsWith("app_server_"))
-    return pluginServerAccess(grant, plugin.slice("app_server_".length));
+    return runnerTransportGrantAccess(grant, plugin.slice("app_server_".length));
   return agentGrantAccess(grant, { kind: "plugin", target: pluginGrantTarget(plugin) });
 }
 

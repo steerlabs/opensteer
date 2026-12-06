@@ -2,7 +2,7 @@ import { outsideName } from "@opensteer/shared/outsideName";
 import { publishThreadCard } from "./message-visibility.js";
 import { itemView } from "./personal-sync-store.js";
 import { transcriptPreview } from "./transcript-store.js";
-import { commitPersonalMutation } from "./personal-mutation.js";
+import { commitPersonalMutation, type PersonalMutation } from "./personal-mutation.js";
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute, relative, sep } from "node:path";
 import {
@@ -1120,6 +1120,7 @@ export class AppStore {
       readonly serverTools?: readonly AppMcpTool[];
       readonly stopAfterPublish?: boolean;
       readonly moveToComputer?: RunnerId;
+      readonly placementReceipt?: CommandIdentity;
       readonly resumeAfterMove?: {
         readonly record?: (tx: Kysely<DatabaseSchema>) => Promise<void>;
       };
@@ -1167,7 +1168,7 @@ export class AppStore {
           message: "App bundle must include index.html and stay within the 500-file, 20 MiB limit",
         });
     }
-    return commitPersonalMutation(this.database, async (tx, mutation) => {
+    const persist = async (tx: Transaction<DatabaseSchema>, mutation: PersonalMutation) => {
       const binding =
         input.pluginBinding ??
         (input.appId
@@ -1254,6 +1255,25 @@ export class AppStore {
             code: "conflict",
             message: "The app changed while its server was starting. Check app_list and retry.",
           });
+      }
+      if (input.placementReceipt && input.moveToComputer && input.server) {
+        const version = app.activeVersion;
+        if (!version || version !== input.expectedVersion)
+          throw new OpensteerError({ code: "conflict", message: "The server's version changed." });
+        const destinationPort = await allocatePort(tx, app.id, computerId);
+        await moveServerPlacement(
+          tx,
+          app.id,
+          version,
+          computerId,
+          destinationPort,
+          input.server,
+          input.resumeAfterMove,
+        );
+        const revokedAccess = await revokeAllAccess(tx, app.id, "local");
+        mutation.bumpResource("tab");
+        await input.resumeAfterMove?.record?.(tx);
+        return { appId: app.id, version, destinationPort, retiredServer: null, revokedAccess };
       }
       const version = app.latestVersion + 1;
       if (input.expectedVersion !== undefined && input.expectedVersion !== version)
@@ -1419,28 +1439,24 @@ export class AppStore {
         ? await allocatePort(tx, app.id, computerId)
         : undefined;
       let retiredServer: { generation: number } | null = null;
-      if (input.server)
+      if (input.server && destinationPort !== undefined)
+        await moveServerPlacement(
+          tx,
+          app.id,
+          version,
+          computerId,
+          destinationPort,
+          input.server,
+          input.resumeAfterMove,
+        );
+      else if (input.server)
         await tx
           .updateTable("pluginServers")
-          .set(
-            destinationPort !== undefined
-              ? {
-                  version,
-                  computerId,
-                  port: destinationPort,
-                  retired: false,
-                  desiredState: input.resumeAfterMove ? "running" : "stopped",
-                  launchPending: !!input.resumeAfterMove?.record,
-                  launchDigest: input.resumeAfterMove?.record
-                    ? (input.server.snapshotDigest ?? null)
-                    : null,
-                }
-              : {
-                  version,
-                  retired: false,
-                  desiredState: input.stopAfterPublish ? "stopped" : "running",
-                },
-          )
+          .set({
+            version,
+            retired: false,
+            desiredState: input.stopAfterPublish ? "stopped" : "running",
+          })
           .where("pluginId", "=", app.id)
           .execute();
       else {
@@ -1493,7 +1509,10 @@ export class AppStore {
         revokedAccess,
         ...(destinationPort === undefined ? {} : { destinationPort }),
       };
-    });
+    };
+    return commitPersonalMutation(this.database, (tx, mutation) =>
+      administrationCommand(tx, input.placementReceipt, () => persist(tx, mutation)),
+    );
   }
 
   async rename(ownerId: UserId, appId: AppId, name: string): Promise<void> {
@@ -2606,6 +2625,30 @@ async function lockApp(
     .executeTakeFirst();
   if (!app || app.deleting || (!allowUnpublished && app.latestVersion === 0)) throw missing();
   return app;
+}
+
+async function moveServerPlacement(
+  tx: Transaction<DatabaseSchema>,
+  pluginId: AppId,
+  version: number,
+  computerId: RunnerId,
+  port: number,
+  server: AppServerSpec,
+  resume: Parameters<AppStore["commit"]>[0]["resumeAfterMove"],
+) {
+  await tx
+    .updateTable("pluginServers")
+    .set({
+      version,
+      computerId,
+      port,
+      retired: false,
+      desiredState: resume ? "running" : "stopped",
+      launchPending: !!resume?.record,
+      launchDigest: resume?.record ? (server.snapshotDigest ?? null) : null,
+    })
+    .where("pluginId", "=", pluginId)
+    .execute();
 }
 
 /** Starts at a stable per-app port and scans cyclically past this computer's reservations. */

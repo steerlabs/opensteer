@@ -1,10 +1,4 @@
-import {
-  AgentGrantSchema,
-  refused,
-  type AgentGrant,
-  type UserId,
-  type RunnerId,
-} from "@opensteer/core";
+import { OpensteerError, refused, type UserId, type RunnerId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { jsonValue } from "./store-primitives.js";
 import { packagePluginId } from "./plugin-store.js";
@@ -175,7 +169,12 @@ export class PluginRegistryStore {
   serverBackend(owner: UserId, pluginId: string) {
     return this.backends(owner, true)
       .innerJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
-      .select(["plugin.id as runtimePluginId", "placement.version as runtimeVersion"])
+      .select([
+        "plugin.id as runtimePluginId",
+        "placement.version as runtimeVersion",
+        "placement.retired",
+      ])
+      .select(sql<boolean>`version.sandbox is not null`.as("hasSandbox"))
       .where("plugin.id", "=", pluginId)
       .where("version.server", "is not", null)
       .executeTakeFirst();
@@ -206,7 +205,6 @@ export class PluginRegistryStore {
       ])
       .where("plugin.ownerId", "=", owner)
       .where("plugin.deleting", "=", false)
-      .where("version.sandbox", "is not", null)
       .where("version.server", "is not", null)
       .$if(plugin !== undefined, (query) =>
         plugin!.startsWith("app_server_")
@@ -243,22 +241,10 @@ export class PluginRegistryStore {
     const rows = await this.database
       .selectFrom("pluginServerTools as tool")
       .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "tool.pluginId")
-      .innerJoin("pluginRegistryVersions as version", (join) =>
-        join
-          .onRef("version.pluginId", "=", "tool.pluginId")
-          .onRef("version.version", "=", "tool.version"),
-      )
-      .innerJoin("pluginServers as placement", (join) =>
-        join
-          .onRef("placement.pluginId", "=", "plugin.id")
-          .onRef("placement.version", "=", "tool.version"),
-      )
       .select("tool.name")
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", pluginId)
-      .where(
-        sql<boolean>`(version.server->>'kind' = 'http' or tool.generation = placement.generation)`,
-      )
+      .whereRef("tool.version", "=", "plugin.activeVersion")
       .where("tool.status", "=", "active")
       .orderBy("tool.name")
       .execute();
@@ -306,15 +292,68 @@ export class PluginRegistryStore {
       .executeTakeFirst();
   }
 
-  sandboxPublication(owner: UserId, key: string) {
-    return this.database
+  async sandboxPublication(owner: UserId, key: string) {
+    const receipt = await this.database
       .selectFrom("pluginRegistryVersions as version")
       .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "version.pluginId")
-      .select(["version.pluginId", "version.version"])
+      .select(["version.pluginId", "version.version", "version.sandbox"])
       .where("plugin.ownerId", "=", owner)
       .where("version.publishKey", "=", key)
-      .where("version.sandbox", "is not", null)
       .executeTakeFirst();
+    if (!receipt) return;
+    if (!receipt.sandbox)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "The previous publication has an unconfirmed outcome.",
+        reason: "outcome_unknown",
+      });
+    return { pluginId: receipt.pluginId, version: receipt.version };
+  }
+
+  async recordInterruptedSandboxPublication(owner: UserId, pluginId: string, key: string) {
+    await this.database.transaction().execute(async (tx) => {
+      const plugin = await tx
+        .selectFrom("pluginRegistryPlugins")
+        .select("latestVersion")
+        .where("id", "=", pluginId)
+        .where("ownerId", "=", owner)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (!plugin) return;
+      const receipt = await tx
+        .selectFrom("pluginRegistryVersions")
+        .select("version")
+        .where("pluginId", "=", pluginId)
+        .where("publishKey", "=", key)
+        .executeTakeFirst();
+      if (receipt) return;
+      const version = plugin.latestVersion + 1;
+      const now = new Date();
+      await tx
+        .updateTable("pluginRegistryPlugins")
+        .set({ latestVersion: version })
+        .where("id", "=", pluginId)
+        .execute();
+      await tx
+        .insertInto("pluginRegistryVersions")
+        .values({
+          pluginId,
+          version,
+          publishKey: key,
+          publishCallerKey: owner,
+          createdAt: now,
+          prunedAt: now,
+          sandbox: null,
+          pages: null,
+          server: null,
+          pageSource: null,
+          packageDigest: null,
+          packageFormat: null,
+          packageManifest: null,
+          createdByRun: null,
+        })
+        .execute();
+    });
   }
 
   async admitPublication(ownerUserId: UserId, subject: AuthoritySubject, command: Command) {
@@ -432,23 +471,5 @@ export class PluginRegistryStore {
       )
       .executeTakeFirst();
     return row?.pages;
-  }
-
-  async canonicalGrant(grant: AgentGrant): Promise<AgentGrant> {
-    if (grant.scope === "everything") return grant;
-    const resources = await Promise.all(
-      grant.resources.map(async (resource) => {
-        if (resource.kind !== "plugin" || resource.target.kind !== "local-server") return resource;
-        const { serverId } = resource.target;
-        return {
-          ...resource,
-          target: {
-            kind: "installed" as const,
-            pluginId: (await this.localServerId(serverId)) ?? packagePluginId(serverId, "server"),
-          },
-        };
-      }),
-    );
-    return AgentGrantSchema.parse({ ...grant, resources });
   }
 }

@@ -43,8 +43,8 @@ import type {
   CommandIdentity,
   PluginAgentStore,
   PluginBindingRequest,
-  PluginRegistryStore,
 } from "@opensteer/database";
+import { PluginRegistryStore } from "@opensteer/database";
 import { IntegrationServerIdSchema } from "@opensteer/integration-core/ids";
 import { requireSession } from "../server/rpc-context.js";
 import {
@@ -143,6 +143,7 @@ export interface PluginOwnerApiOptions {
           | "reserveServerComponent"
           | "serverBackend"
           | "serverToolNames"
+          | "recordInterruptedSandboxPublication"
           | "componentBackend"
           | "sandboxPublication"
           | "pendingServerComponents"
@@ -516,7 +517,7 @@ export class PluginOwnerApi {
           ...tool,
           toolCount: tools.length,
           readOnlyToolCount: tools.filter(({ readOnly }) => readOnly).length,
-          access: access(tool.id),
+          access: access(tool.pluginId ?? tool.id),
         }))
         .sort((a, b) => a.name.localeCompare(b.name)),
     };
@@ -904,7 +905,8 @@ export class PluginOwnerApi {
           tools,
           toolCount: tool.tools.length,
           readOnlyToolCount: tool.tools.filter(({ readOnly }) => readOnly).length,
-          access: settings.find((row) => row.pluginId === tool.id)?.access ?? "all",
+          access:
+            settings.find((row) => row.pluginId === (tool.pluginId ?? tool.id))?.access ?? "all",
         });
       },
       "plugins.get": async (input, context) => {
@@ -1639,6 +1641,12 @@ export class PluginOwnerApi {
       try {
         discarded = await this.#discardComponent(runtime, component);
       } catch {
+        if (component.parentPluginId)
+          await registry.recordInterruptedSandboxPublication?.(
+            userId,
+            component.parentPluginId,
+            key,
+          );
         throw new OpensteerError({
           code: "conflict",
           reason: "outcome_unknown",
@@ -1683,7 +1691,7 @@ export class PluginOwnerApi {
           if (component.pendingKey === null) continue;
           await this.#versions
             .run(component.parentPluginId ?? component.pendingKey, () =>
-              this.#discardComponent(runtime, component),
+              this.#discardComponent(runtime, component, true),
             )
             .catch(() => undefined); // The durable reservation is retried on reconnect.
         }
@@ -1696,12 +1704,19 @@ export class PluginOwnerApi {
   async #discardComponent(
     runtime: NonNullable<PluginOwnerApiOptions["published"]>,
     expected: ServerComponent,
+    interrupted = false,
   ): Promise<boolean> {
     const { registry, apps, servers } = runtime;
     const component = (await registry.pendingServerComponents?.())?.find(
       (entry) => entry.pluginId === expected.pluginId && entry.pendingKey === expected.pendingKey,
     );
-    if (!component) return false;
+    if (!component?.pendingKey) return false;
+    if (interrupted && component.parentPluginId)
+      await registry.recordInterruptedSandboxPublication?.(
+        component.ownerId,
+        component.parentPluginId,
+        component.pendingKey,
+      );
     const backend = await registry.componentBackend?.(component.ownerId, component.pluginId);
     if (backend) {
       const { ownerId } = component;
@@ -1795,7 +1810,6 @@ export class PluginOwnerApi {
     })().catch((error: unknown) => {
       throw error instanceof Error ? raisedBeforeEffect(error) : error;
     });
-    const composite = link && link.runtimePluginId !== command.pluginId;
     const current = link?.runtimeVersion ?? command.version;
     let version: number | null | undefined;
     if (backend.kind === "app") {
@@ -1805,6 +1819,7 @@ export class PluginOwnerApi {
         current,
         runnerId,
         command.idempotencyKey,
+        link?.hasSandbox === true,
       );
     } else {
       await runtime.servers.place(
@@ -1814,13 +1829,10 @@ export class PluginOwnerApi {
         runnerId,
         ...(authority ? ([{ authority, command }] as const) : []),
       );
-      version = composite
-        ? (await runtime.registry.componentBackend?.(userId, link.runtimePluginId))?.activeVersion
-        : (await runtime.registry.backend(userId, command.pluginId))?.activeVersion;
+      version = (await runtime.registry.backend(userId, command.pluginId))?.activeVersion;
     }
     if (!version)
       throw new OpensteerError({ code: "conflict", message: "The new placement is unavailable." });
-    if (composite) version = command.version;
     this.#options.changed(userId);
     return { type: command.type, version };
   }
@@ -1970,7 +1982,8 @@ export class PluginOwnerApi {
           const backend = await registry.backend(userId, command.pluginId);
           if (backend?.kind === "engine") {
             const active = await registry.serverBackend?.(userId, command.pluginId);
-            if (active) await this.#stopBackend(this.#options.published, userId, active);
+            if (active && !active.retired)
+              await this.#stopBackend(this.#options.published, userId, active);
           }
           if (backend?.kind === "app") {
             await apps.delete({ kind: "person", ownerId: userId }, backend.legacyId);
@@ -2008,11 +2021,20 @@ export class PluginOwnerApi {
       case "plugins.hosted.cancel":
       case "plugins.hosted.remove":
         return this.#hosted(command, userId);
-      case "plugins.access.set":
-        await settings.setAccess(userId, command.pluginId, command.access);
-        if (command.access === "off") await this.#options.cancelPlugin?.(userId, command.pluginId);
+      case "plugins.access.set": {
+        const pluginId =
+          command.pluginId.startsWith("app_server_") && this.#options.database
+            ? await new PluginRegistryStore(this.#options.database).localServerId(
+                command.pluginId.slice("app_server_".length),
+              )
+            : command.pluginId;
+        if (!pluginId)
+          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+        await settings.setAccess(userId, pluginId, command.access);
+        if (command.access === "off") await this.#options.cancelPlugin?.(userId, pluginId);
         changed();
         return { type: command.type, access: command.access };
+      }
       case "plugins.account.create": {
         const account = await this.#call(
           service.createApiKeyAccount(

@@ -11,16 +11,16 @@ import { TriggerViewSchema } from "@opensteer/triggers/models";
 import { sql, type Kysely } from "kysely";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
-import {
-  migrateToLatest,
-  migrationProvider,
-  pluginHostedVersionsMigrationName,
-} from "./migrations.js";
+import { migrateToLatest } from "./migrations.js";
 import { createBrowserProfile } from "./browser-session-store.js";
 import { PERSONAL_TEAM_BASELINE_SQL } from "./baseline-schema.js";
 import { chatRoutesEndMigrationName } from "./chat-routes-end-migration.js";
 import type { LineageAttempt } from "./connection-disconnect.js";
-import { replayMigrations } from "./migration-replay.test-support.js";
+import {
+  historicalPluginSchema,
+  initializePluginHistory,
+  replayMigrations,
+} from "./migration-replay.test-support.js";
 import { removePlatformVerificationMigrationName } from "./platform-verification-removal-migration.js";
 import { chatEndedMessage, lineagePersonalContext } from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -82,21 +82,8 @@ async function replayFromChatRoutesEnd(database: Kysely<DatabaseSchema>): Promis
   );
 }
 
-async function initializeLegacyPlugins(database: Kysely<DatabaseSchema>) {
-  await sql`drop schema public cascade; create schema public`.execute(database);
-  await migrateToLatest(database, {
-    async getMigrations() {
-      return Object.fromEntries(
-        Object.entries(await migrationProvider().getMigrations()).filter(
-          ([name]) => name <= pluginHostedVersionsMigrationName,
-        ),
-      );
-    },
-  });
-}
-
 const describeHistory: typeof describeStore = (name, body) =>
-  describeStore(name, body, initializeLegacyPlugins);
+  describeStore(name, body, initializePluginHistory);
 
 describeHistory("the update ends chat routes, and the work they ran keeps what it had", (it) => {
   it("ties work that ran without personal context to an ended row, keeps the person's own, and cancels what routes queued", async ({
@@ -853,9 +840,9 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
       database,
     );
     await sql`insert into transcript_items (id, thread_id, run_id, app_id, kind, position, revision,
-    visible, is_turn_start, created_at, body, view)
+    visible, is_turn_start, created_at, view)
     values (${`app:${appId}`}, ${running.threadId}, ${running.run.id}, ${appId}, 'app',
-      999999, 1, true, false, now(), '{}', '{"title":"Clean app"}')`.execute(database);
+      999999, 1, true, false, now(), '{"title":"Clean app"}')`.execute(database);
     const triggers = new TriggerStore(database);
     const { trigger } = await triggers.create({
       actorThreadId: null,
@@ -1023,7 +1010,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     expect(blankThread.title).toBe("Task");
 
     expect(
-      await database
+      await historicalPluginSchema(database)
         .selectFrom("apps")
         .select("name")
         .where("id", "=", appId)

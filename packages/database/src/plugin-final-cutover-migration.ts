@@ -22,21 +22,62 @@ export async function applyPluginFinalCutover(database: Kysely<unknown>) {
 }
 
 const canonicalizeOperationTargets = `
-with carried as (
-  update agent_operations operation set target =
-    jsonb_set(operation.target, '{grant,target}', jsonb_build_object(
-      'kind', 'installed', 'pluginId', coalesce(component.parent_plugin_id, mapping.plugin_id))) ||
-    jsonb_build_object('serverId', case when mapping.kind = 'app'
-      then coalesce(component.parent_plugin_id, mapping.plugin_id) else mapping.legacy_id end)
-  from plugin_registry_ids mapping
-  left join plugin_server_components component on component.plugin_id = mapping.plugin_id
-  where mapping.kind in ('app', 'local-server')
-    and operation.target->'grant'->'target'->>'kind' = 'local-server'
-    and operation.target->'grant'->'target'->>'serverId' = mapping.legacy_id
-  returning operation.id, operation.target
+with grants as (
+  select connection.id, jsonb_set(connection."grant", '{resources}', (
+    select jsonb_agg(entry order by ordinal) from (
+      select distinct on (entry - 'access') entry, ordinal from (
+        select case when component.parent_plugin_id is not null then
+          jsonb_set(resource.entry, '{target,pluginId}', to_jsonb(component.parent_plugin_id))
+          else resource.entry end as entry, resource.ordinal
+        from jsonb_array_elements(connection."grant"->'resources') with ordinality resource(entry, ordinal)
+        left join plugin_server_components component
+          on resource.entry->>'kind' = 'plugin' and resource.entry->'target'->>'kind' = 'installed'
+          and component.plugin_id = resource.entry->'target'->>'pluginId'
+      ) translated
+      order by entry - 'access', (entry->>'access' = 'read-write') desc nulls last, ordinal
+    ) deduplicated
+  )) as value
+  from agent_connections connection
+  where connection."grant"->>'scope' = 'selected'
+    and exists (
+      select 1 from jsonb_array_elements(case when jsonb_typeof(connection."grant"->'resources') = 'array'
+        then connection."grant"->'resources' else '[]'::jsonb end) resource(entry)
+      join plugin_server_components component on component.plugin_id = resource.entry->'target'->>'pluginId'
+      where resource.entry->>'kind' = 'plugin' and resource.entry->'target'->>'kind' = 'installed'
+        and component.parent_plugin_id is not null
+    )
+)
+update agent_connections connection set "grant" = grants.value from grants where connection.id = grants.id;
+
+with targets as (
+  select id, false as request_copy, target from agent_operations
+  union all
+  select id, true, agent_operation->'target' from requests where agent_operation is not null
+), carried as (
+  select original.id, original.request_copy,
+    jsonb_set(original.target, '{grant,target}',
+      jsonb_build_object('kind', 'installed', 'pluginId', canonical.id)) ||
+    jsonb_build_object('serverId', canonical.id) as target
+  from targets original
+  cross join lateral (
+    select coalesce(component.parent_plugin_id, mapping.plugin_id) as id
+    from plugin_registry_ids mapping
+    left join plugin_server_components component on component.plugin_id = mapping.plugin_id
+    where mapping.kind in ('app', 'local-server') and
+      coalesce(original.target->>'serverId', case
+        when original.target->'grant'->'target'->>'kind' = 'local-server'
+        then original.target->'grant'->'target'->>'serverId' end)
+      in (mapping.legacy_id, mapping.plugin_id)
+    order by mapping.kind = 'app' desc, mapping.legacy_id, mapping.plugin_id
+    limit 1
+  ) canonical
+  where original.target->'grant'->>'kind' = 'plugin'
+), written as (
+  update agent_operations operation set target = carried.target
+  from carried where not carried.request_copy and carried.id = operation.id
 )
 update requests request set agent_operation = jsonb_set(request.agent_operation, '{target}', carried.target)
-from carried where request.agent_operation->>'operationId' = carried.id;
+from carried where carried.request_copy and carried.id = request.id;
 `;
 
 const carryRunnerDependencies = `
@@ -394,13 +435,27 @@ begin
     where named.entry->>'kind' = 'plugin' and (named.entry->'target'->>'kind' = 'local-server'
       or exists (
         select 1 from plugin_registry_ids mapping
-        where mapping.legacy_id <> mapping.plugin_id and mapping.legacy_id = named.entry->'target'->>'pluginId'))
+        where mapping.legacy_id <> mapping.plugin_id and mapping.legacy_id = named.entry->'target'->>'pluginId')
+      or exists (
+        select 1 from plugin_server_components component
+        where component.plugin_id = named.entry->'target'->>'pluginId'))
   ) or exists (
-    select 1 from agent_operations operation
+    select 1 from (
+      select target from agent_operations
+      union all select agent_operation->'target' from requests where agent_operation is not null
+    ) operation
     where operation.target->'grant'->'target'->>'kind' = 'local-server'
       or exists (
         select 1 from plugin_registry_ids mapping where mapping.legacy_id <> mapping.plugin_id
-          and mapping.legacy_id = operation.target->'grant'->'target'->>'pluginId')
+          and mapping.legacy_id in (operation.target->'grant'->'target'->>'pluginId',
+                                    operation.target->>'serverId'))
+      or (operation.target ? 'serverId' and (
+        operation.target->>'serverId' is distinct from operation.target->'grant'->'target'->>'pluginId'
+        or not exists (
+          select 1 from plugin_registry_plugins plugin where plugin.id = operation.target->>'serverId'
+          union all select 1 from plugin_registry_ids mapping where mapping.plugin_id = operation.target->>'serverId'
+        )
+      ))
   ) then raise exception 'Plugin cutover: grant or operation names a legacy plugin'; end if;
 
   if exists (
@@ -467,6 +522,9 @@ create trigger plugin_servers_authority_generation after insert or delete on plu
 create trigger plugin_servers_authority_update after update of generation, status, computer_id on plugin_servers
   for each statement execute function opensteer_bump_all_integration_authority();
 create trigger plugin_server_tools_authority_generation after insert or update or delete on plugin_server_tools
+  for each statement execute function opensteer_bump_all_integration_authority();
+create trigger plugin_agent_settings_authority_generation
+  after insert or update of access or delete on plugin_agent_settings
   for each statement execute function opensteer_bump_all_integration_authority();
 
 alter table transcript_items drop constraint transcript_items_app_id_fkey;
@@ -662,12 +720,39 @@ left join plugin_server_components component on component.plugin_id = mapping.pl
 where attempt.resource_id in (mapping.legacy_id, mapping.plugin_id)
   and attempt.resource_id is distinct from coalesce(component.parent_plugin_id, mapping.plugin_id);
 
-update plugin_servers placement
-set plugin_id = component.parent_plugin_id, version = parent.active_version
-from plugin_server_components component
-join plugin_registry_plugins parent on parent.id = component.parent_plugin_id
-join plugin_registry_versions active on (active.plugin_id, active.version) = (parent.id, parent.active_version)
-where placement.plugin_id = component.plugin_id and active.server_component_id = component.plugin_id;
+update plugin_registry_versions version set server = backing.server
+from plugin_registry_versions backing
+where (version.server_component_id, version.server_component_version) =
+  (backing.plugin_id, backing.version);
+
+with installation as (
+  select distinct on (parent.id) parent.id, backing.source->'installation' as value
+  from plugin_registry_plugins parent
+  join plugin_registry_versions version on version.plugin_id = parent.id
+  join plugin_registry_plugins backing on backing.id = version.server_component_id
+  where backing.source ? 'installation'
+  order by parent.id, (version.version = parent.active_version) desc, version.version desc
+)
+update plugin_registry_plugins parent set source = parent.source || jsonb_build_object(
+  'installation', installation.value)
+from installation where parent.id = installation.id;
+
+update plugin_registry_versions version set server =
+  jsonb_set(version.server, '{installationId}', parent.source->'installation'->'id')
+from plugin_registry_plugins parent
+where parent.id = version.plugin_id and version.server_component_id is not null
+  and version.server->>'kind' in ('stdio', 'attach') and parent.source->'installation' ? 'id';
+
+with placement_to_keep as (
+  select distinct on (parent.id) parent.id, placement.plugin_id,
+    case when version.version = parent.active_version then version.version end as active_version
+  from plugin_registry_plugins parent
+  join plugin_registry_versions version on version.plugin_id = parent.id
+  join plugin_servers placement on placement.plugin_id = version.server_component_id
+  order by parent.id, (version.version = parent.active_version) desc, version.version desc
+)
+update plugin_servers placement set plugin_id = kept.id, version = kept.active_version
+from placement_to_keep kept where placement.plugin_id = kept.plugin_id;
 
 alter table plugin_server_secrets drop constraint plugin_server_secrets_pkey,
   add primary key (plugin_id, computer_id, sealed_record_id);

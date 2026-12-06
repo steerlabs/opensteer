@@ -445,8 +445,8 @@ describeStore("published app HTML", (it) => {
               const execution = await admitExecution(tx, { ownerUserId: fixture.userId, subject });
               expect(
                 authorizeTarget(execution, {
-                  kind: "plugin",
-                  target: { kind: "local-server", serverId: appId },
+                  kind: "plugin-server",
+                  pluginId: appId,
                 }),
               ).toBe("read-write");
               expect(

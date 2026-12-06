@@ -202,11 +202,6 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
           target: { kind: "installed" as const, pluginId },
           access: "read-write" as const,
         })),
-        ...sampleIds("local-server").map((serverId) => ({
-          kind: "plugin" as const,
-          target: { kind: "local-server" as const, serverId },
-          access: "read-write" as const,
-        })),
       ],
     } as AgentGrant;
 
@@ -544,6 +539,12 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
       "plugins.hosted.deploy": { type: "plugins.hosted.deploy", pluginId: reservation.appId },
       "plugins.hosted.cancel": { type: "plugins.hosted.cancel", pluginId: reservation.appId },
       "plugins.hosted.remove": { type: "plugins.hosted.remove", pluginId: reservation.appId },
+      "plugins.schedule.configure": {
+        type: "plugins.schedule.configure",
+        pluginId: reservation.appId,
+        schedule: "tick",
+        enabled: false,
+      },
       "tab.open": {
         type: "tab.open",
         target: { kind: "page", url: "about:blank", profileId: profile.id },

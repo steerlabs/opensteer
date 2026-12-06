@@ -349,11 +349,23 @@ export const makeSchedules = (
             }),
           );
         }
-      yield* query(() =>
-        db.deleteMany("scheduledRuns", {
-          where: (b) => b.and(b("scheduleId", "=", id), b("status", "!=", "running")),
-        }),
+      const discard = runs.filter(
+        ({ status, requestId }) => status !== "awaiting-approval" || requestId !== null,
       );
+      if (discard.length)
+        yield* query(() =>
+          db.deleteMany("scheduledRuns", {
+            where: (b) =>
+              b.and(
+                b(
+                  "id",
+                  "in",
+                  discard.map(({ id }) => id),
+                ),
+                b("status", "!=", "running"),
+              ),
+          }),
+        );
       yield* query(() => db.deleteMany("schedules", { where: (b) => b("id", "=", id) }));
     });
   /**
@@ -507,6 +519,7 @@ export const makeSchedules = (
       );
     const sources = observedSources();
     return Effect.gen(function* () {
+      if (!setting.enabled) return yield* conclude("cancelled");
       const nextKnownAt = yield* nextOccurrence(setting.timing, yield* now);
       yield* query(() =>
         db.updateMany("schedules", {
@@ -539,7 +552,7 @@ export const makeSchedules = (
       const active = yield* storedApp(db, { app: setting.app }).pipe(
         Effect.map((app) => app.activeVersion),
       );
-      if (active !== declared.version) return yield* finish(claim, "failed", "stale", "other");
+      if (active !== declared.version) return yield* conclude("failed", "stale", "other");
       const invocation = {
         run: publicRun(claim),
         version: declared.version,
@@ -567,6 +580,9 @@ export const makeSchedules = (
         : Effect.map(call, (response) => ({ status: "ran" as const, response }));
       if (result.status === "decline")
         return yield* conclude("interrupted", "AccessRevoked", "runtime");
+      if (result.status === "stale") return yield* conclude("failed", "stale", "other");
+      if (result.status === "denied")
+        return yield* conclude("denied", "ApprovalDeclined", "approval");
       if (result.status !== "ran") {
         yield* query(() =>
           db.updateMany("scheduledRuns", {
@@ -893,7 +909,7 @@ export const makeSchedules = (
     tick: ({ runner, authorize, dispatch, execute, maxCandidates }) =>
       Effect.gen(function* () {
         const time = yield* now;
-        const waiting = yield* query(() =>
+        const ready = yield* query(() =>
           db.findMany("scheduledRuns", {
             limit: maxCandidates,
             orderBy: ["startedAt", "asc"],
@@ -901,12 +917,27 @@ export const makeSchedules = (
               b.or(
                 b("status", "=", "ready"),
                 b.and(b("status", "=", "awaiting-approval"), b("expiresAt", "<=", time)),
-                ...(dispatch
-                  ? [b.and(b("status", "=", "awaiting-approval"), b("requestId", "is", null))]
-                  : []),
               ),
           }),
         ).pipe(Effect.flatMap((rows) => parse(Schema.Array(StoredScheduledRun), rows)));
+        const homeWaiting = dispatch
+          ? yield* query(() =>
+              db.findMany("scheduledRuns", {
+                where: (b) =>
+                  b.and(
+                    b("status", "=", "awaiting-approval"),
+                    b("requestId", "is", null),
+                    b("expiresAt", ">", time),
+                  ),
+              }),
+            ).pipe(Effect.flatMap((rows) => parse(Schema.Array(StoredScheduledRun), rows)))
+          : [];
+        const decided = new Set(
+          dispatch && homeWaiting.length ? yield* dispatch.decided(homeWaiting) : [],
+        );
+        const waiting = [...ready, ...homeWaiting.filter((run) => decided.has(run.id))]
+          .sort((left, right) => left.startedAt.getTime() - right.startedAt.getTime())
+          .slice(0, maxCandidates);
         yield* Effect.forEach(
           waiting,
           (pending) =>
@@ -923,8 +954,16 @@ export const makeSchedules = (
                   pending.status === "awaiting-approval" &&
                   pending.requestId === null
                 ) {
-                  if (!(yield* dispatch.decided(publicRun(pending)))) return;
-                  const settings = yield* readSettings(pending.scheduleId);
+                  const settings = yield* readSettings(pending.scheduleId).pipe(
+                    Effect.catchTag("ScheduleNotFound", () => Effect.succeed(null)),
+                  );
+                  if (!settings) {
+                    yield* finish(pending, "failed", "stale", "other");
+                    yield* dispatch.settled(
+                      publicRun({ ...pending, status: "failed", failure: "stale" }),
+                    );
+                    return;
+                  }
                   const revision = yield* uuid;
                   const claim = yield* transaction(db, () =>
                     Effect.gen(function* () {
@@ -986,6 +1025,13 @@ export const makeSchedules = (
                   );
                 yield* Effect.gen(function* () {
                   const settings = yield* readSettings(claim.scheduleId);
+                  if (!settings.enabled)
+                    return yield* finish(claim, "cancelled").pipe(
+                      Effect.andThen(
+                        dispatch?.settled(publicRun({ ...claim, status: "cancelled" })) ??
+                          Effect.void,
+                      ),
+                    );
                   yield* authorize({ ...settings, phase: "resume" });
                   const resume = tools
                     .resume({

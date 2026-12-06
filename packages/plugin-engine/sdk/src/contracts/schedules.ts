@@ -118,8 +118,7 @@ export const StoredScheduledRun = Schema.Struct({
   Schema.makeFilter((value) =>
     value.status === "ready"
       ? value.requestId !== null && value.expiresAt !== null && value.answer !== null
-      : value.status !== "awaiting-approval" ||
-        (value.requestId !== null && value.expiresAt !== null),
+      : value.status !== "awaiting-approval" || value.expiresAt !== null,
   ),
 );
 export type StoredScheduledRun = typeof StoredScheduledRun.Type;

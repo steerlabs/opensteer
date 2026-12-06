@@ -1,9 +1,6 @@
 import {
-  admitPluginSchedule,
   configurePluginSchedule,
-  scheduleRequestDecided,
   scheduledExecutionId,
-  settlePluginSchedule,
   findPersonalSettings,
   type AuthoritySubject,
   type ScheduledPluginInvocation,
@@ -524,37 +521,11 @@ export async function startEngine(
           string,
           { stop: Deferred.Deferred<void>; finished: Deferred.Deferred<void> }
         >();
-        const withScheduleStore = <A>(
-          use: (
-            database: import("kysely").Kysely<import("@opensteer/database").DatabaseSchema>,
-          ) => Promise<A>,
-        ) =>
-          engineHomeTransaction(sql, use).pipe(
-            sql.withTransaction,
-            Effect.mapError(() => new StorageError()),
-          );
-        const admitSchedule = (invocation: ScheduleInvocation) =>
-          withScheduleStore(async (database) => {
-            const settings = await findPersonalSettings(database);
-            if (!settings) return "decline" as const;
-            const process = config.process;
-            return admitPluginSchedule(
-              database,
-              settings.ownerId,
-              scheduledInvocation(invocation),
-              process
-                ? {
-                    launchId: process.launchId,
-                    namespace: process.namespace,
-                    pid: process.pid,
-                    ...(process.machineId ? { machineId: process.machineId } : {}),
-                  }
-                : undefined,
-            );
-          });
         const scheduleDispatch: ScheduleDispatch = {
-          decided: (run) =>
-            withScheduleStore((database) => scheduleRequestDecided(database, run.id)),
+          decided: (runs) =>
+            callback("scheduleDecided", {
+              runs: runs.map(({ id, app, name }) => ({ id, pluginId: app, schedule: name })),
+            }).pipe(Effect.mapError(() => new StorageError())),
           execute: (invocation, operation) =>
             Effect.gen(function* () {
               const id = scheduledExecutionId(invocation.run.id);
@@ -562,7 +533,10 @@ export async function startEngine(
               const finished = yield* Deferred.make<void>();
               scheduleWork.set(id, { stop, finished });
               return yield* Effect.gen(function* () {
-                const admission = yield* admitSchedule(invocation);
+                const admission = yield* callback(
+                  "scheduleAdmit",
+                  scheduledInvocation(invocation),
+                ).pipe(Effect.mapError(() => new StorageError()));
                 if (admission !== "run") return { status: admission };
                 const response = yield* operation.pipe(
                   Effect.raceFirst(
@@ -579,19 +553,23 @@ export async function startEngine(
               );
             }),
           settled: (run) =>
-            withScheduleStore((database) =>
-              settlePluginSchedule(
-                database,
-                run.id,
+            callback("scheduleSettled", {
+              runId: run.id,
+              outcome:
                 run.status === "succeeded"
                   ? "completed"
                   : run.status === "expired"
                     ? "expired"
                     : run.status === "interrupted"
                       ? "interrupted"
-                      : "failed",
-                run.failure === "McpToolError",
-              ),
+                      : run.status === "cancelled"
+                        ? "cancelled"
+                        : "failed",
+              answered: run.failure === "McpToolError",
+              reason: run.failure,
+            }).pipe(
+              Effect.asVoid,
+              Effect.mapError(() => new StorageError()),
             ),
         };
         const engine = yield* createPluginEngine({
@@ -620,17 +598,15 @@ export async function startEngine(
               }),
             scheduleConfigured: ({ app, name, enabled }) =>
               Effect.gen(function* () {
-                const request = yield* CurrentPluginRequest;
                 const enabler = yield* CurrentScheduleEnabler;
-                if (!enabler && request?.context.caller !== config.owner)
-                  return yield* new StorageError();
+                if (!enabler) return yield* new StorageError();
                 return yield* engineHomeTransaction(sql, async (database) => {
                   const settings = await findPersonalSettings(database);
                   if (!settings) throw new StorageError();
                   await configurePluginSchedule(
                     database,
                     settings.ownerId,
-                    enabler ?? { kind: "person" },
+                    enabler,
                     app,
                     name,
                     enabled,
@@ -2042,15 +2018,12 @@ export async function startEngine(
             const input = parsed.change;
             switch (input.action) {
               case "schedule.configure":
-                return yield* manage({
-                  operation: "schedules.configure",
-                  input: {
-                    app,
-                    name: input.schedule,
-                    enabled: input.enabled,
-                    key: parsed.key ?? null,
-                  },
-                });
+                return yield* Effect.fail(
+                  new PluginServiceError(
+                    "invalid",
+                    "Configure schedules through plugins.schedule.configure.",
+                  ),
+                );
               case "schedule.run":
                 return yield* accountAdapter.committed(
                   parsed.key,
@@ -2149,7 +2122,10 @@ export async function startEngine(
           );
         case "schedules.list":
           return decode(ScheduleInputs.list).pipe(Effect.flatMap(engine.schedules.list));
-        case "schedules.configure":
+        case "schedules.configure": {
+          const enabler = scheduleSubject.safeParse(input.input.enabler);
+          if (!enabler.success)
+            return Effect.fail(new PluginServiceError("invalid", "Schedule enabler is required."));
           return accountAdapter.committed(
             typeof input.input.key === "string" ? input.input.key : undefined,
             "schedule-configuration",
@@ -2185,14 +2161,10 @@ export async function startEngine(
                 ...(declaration.scope === "app" ? {} : { actor: owner }),
               }).pipe(Effect.flatMap(engine.schedules.configure));
             }).pipe(
-              Effect.provideService(
-                CurrentScheduleEnabler,
-                scheduleSubject.parse(
-                  input.input.enabler ?? { kind: "person" },
-                ) as AuthoritySubject,
-              ),
+              Effect.provideService(CurrentScheduleEnabler, enabler.data as AuthoritySubject),
             ),
           );
+        }
         case "schedules.runNow":
           return decode(ScheduleInputs.runNow).pipe(Effect.flatMap(engine.schedules.runNow));
         case "schedules.runs":

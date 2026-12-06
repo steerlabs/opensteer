@@ -3,6 +3,8 @@ import { AgentConnectionStore } from "./agent-connection-store.js";
 import { PluginRegistryStore } from "./plugin-registry-store.js";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { outsideName } from "@opensteer/shared/outsideName";
+import { LocalMcpLaunchSchema } from "@opensteer/integration-core";
+import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import {
   administrationCommand,
@@ -376,6 +378,14 @@ export class PluginStore {
         .forNoKeyUpdate("plugin")
         .execute();
       if (!plugins.some(({ version }) => String(version) === input.fromVersionId)) return;
+      const versions: {
+        pluginId: string;
+        before: number;
+        after: number;
+        launch?: { before: string; after: string };
+      }[] = [];
+      const placements: { pluginId: string; before: number; after: number; generation: number }[] =
+        [];
       for (const active of plugins) {
         if (!active.packageManifest || !active.packageDigest) continue;
         const server =
@@ -412,13 +422,85 @@ export class PluginStore {
           })
           .where("id", "=", active.pluginId)
           .execute();
-        await tx
-          .updateTable("pluginServers")
-          .set({ version })
-          .where("pluginId", "=", active.pluginId)
-          .where("version", "=", active.version)
-          .execute();
+        const updatedLaunch =
+          server &&
+          server !== active.server &&
+          active.server &&
+          server.kind === "stdio" &&
+          active.server.kind === "stdio"
+            ? {
+                before: localMcpLaunchDigest(LocalMcpLaunchSchema.parse(active.server.launch)),
+                after: localMcpLaunchDigest(LocalMcpLaunchSchema.parse(server.launch)),
+              }
+            : undefined;
         if (active.pluginId === prior?.id) await bind?.(active.pluginId, version);
+        versions.push({
+          pluginId: active.pluginId,
+          before: active.version,
+          after: version,
+          ...(updatedLaunch ? { launch: updatedLaunch } : {}),
+        });
+      }
+      for (const { pluginId, before, after, launch } of versions) {
+        const placement = await tx
+          .updateTable("pluginServers")
+          .set((eb) => ({
+            version: after,
+            ...(launch
+              ? {
+                  approvedLaunchDigest: eb
+                    .case()
+                    .when("approvedLaunchDigest", "=", launch.before)
+                    .then(launch.after)
+                    .else(eb.ref("approvedLaunchDigest"))
+                    .end(),
+                }
+              : {}),
+          }))
+          .where("pluginId", "=", pluginId)
+          .where("version", "=", before)
+          .returning(sql<number>`generation::integer`.as("generation"))
+          .executeTakeFirst();
+        if (placement)
+          placements.push({ pluginId, before, after, generation: placement.generation });
+      }
+      // Both digests name the same verified files, so the running catalog survives the rehash.
+      if (placements.length) {
+        const tools = await tx
+          .selectFrom("pluginServerTools")
+          .select(["id", "pluginId"])
+          .where((eb) =>
+            eb.or(
+              placements.map(({ pluginId, before, generation }) =>
+                eb.and([
+                  eb("pluginId", "=", pluginId),
+                  eb("version", "=", before),
+                  eb("generation", "=", generation),
+                ]),
+              ),
+            ),
+          )
+          .orderBy("id")
+          .forNoKeyUpdate()
+          .execute();
+        for (const { pluginId, after } of placements) {
+          const ids = tools.filter((tool) => tool.pluginId === pluginId).map(({ id }) => id);
+          if (ids.length)
+            await tx
+              .updateTable("pluginServerTools")
+              .set({ version: after })
+              .where("id", "in", ids)
+              .execute();
+        }
+      }
+      for (const { pluginId, before, after, generation } of placements) {
+        await tx
+          .updateTable("pluginServerToolDefinitions")
+          .set({ version: after })
+          .where("pluginId", "=", pluginId)
+          .where("version", "=", before)
+          .where("generation", "=", generation)
+          .execute();
       }
       mutation.bumpResource("plugin");
     });

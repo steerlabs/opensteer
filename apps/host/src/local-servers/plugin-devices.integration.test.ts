@@ -90,8 +90,8 @@ describeStore("plugin devices", (test) => {
         { id: pluginComputerId, name: "Computer", status: "offline" },
       ]);
       const serverStatus = await f.database
-        .selectFrom("integrationServers")
-        .select("statusDetail")
+        .selectFrom("pluginServers")
+        .select("lastError as statusDetail")
         .executeTakeFirstOrThrow();
       expect(serverStatus.statusDetail).not.toBeNull();
       expect(devices).toMatchObject([

@@ -19,6 +19,7 @@ import {
 } from "@opensteer/core";
 import type { PluginChange, PluginResourceCategory } from "@opensteer/protocol";
 import {
+  commandNotFoundMessage,
   PluginRegistryStore,
   type OpensteerStore,
   type PluginAgentStore,
@@ -66,6 +67,7 @@ export class PluginToolHandlers {
     localProviders?: Pick<LocalProviders, "providers">;
     authority: PluginAuthority;
     executions: PluginExecutions;
+    command?: NonNullable<AgentToolHandlers["opensteer_command"]>;
     sessions?: () => AgentSessionService;
     store: OpensteerStore;
     settings: PluginAgentStore;
@@ -462,9 +464,17 @@ export class PluginToolHandlers {
       const receiptTarget = receipt.target.grant;
       if (receiptTarget.kind !== "plugin") throw unavailable();
       const originTarget = canonicalJson(receiptTarget.target);
+      const pinnedServerId = receipt.target.serverId
+        ? (
+            await new PluginRegistryStore(o.store.database).serverBackend(
+              caller.userId,
+              receipt.target.serverId,
+            )
+          )?.legacyId
+        : undefined;
       const provider = (await providers()).find((item) =>
         receipt.target.serverId
-          ? item.id === `app_server_${receipt.target.serverId}`
+          ? item.id === `app_server_${pinnedServerId}`
           : canonicalJson(pluginGrantTarget(item.id)) === originTarget,
       );
       if (provider?.version !== receipt.targetGeneration) throw unavailable();
@@ -527,7 +537,7 @@ export class PluginToolHandlers {
       input: call.input,
       target: {
         grant,
-        ...(serverId ? { serverId } : {}),
+        ...(serverId ? { serverId: pluginId } : {}),
         name: target.name.slice(0, 255),
         device: null,
       },
@@ -844,12 +854,27 @@ export class PluginToolHandlers {
         ),
       opensteer_plugin_resource_update: async (c) => {
         const change = c.input.change;
-        if (
-          callerLineage(c.caller) &&
-          (change.action === "workflow.start" ||
-            change.action === "schedule.run" ||
-            (change.action === "schedule.configure" && change.enabled))
-        )
+        if (change.action === "schedule.configure") {
+          if (!o.command)
+            throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+          await c.checkLive?.();
+          return o.command({
+            caller: c.caller,
+            operationKey: c.operationKey,
+            input: {
+              command: {
+                type: "plugins.schedule.configure",
+                pluginId: c.input.pluginId,
+                schedule: change.schedule,
+                enabled: change.enabled,
+              },
+            },
+          });
+        }
+        const lineage = callerLineage(c.caller);
+        if (c.caller.accessMode !== "full-access" || lineage?.grant.scope === "selected")
+          throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+        if (lineage && (change.action === "workflow.start" || change.action === "schedule.run"))
           throw new OpensteerError({
             code: "forbidden",
             message: "Ask the person to start the workflow or schedule themselves.",
@@ -864,15 +889,14 @@ export class PluginToolHandlers {
           c.signal,
         );
         const categories = {
-          "schedule.configure": ["schedules"],
           "schedule.run": ["schedules", "scheduledRuns"],
           "workflow.start": ["workflowRuns"],
           "workflow.stop": ["workflowRuns"],
           "webhook.remove": ["webhooks"],
-        } satisfies Record<typeof c.input.change.action, PluginResourceCategory[]>;
+        } satisfies Record<typeof change.action, PluginResourceCategory[]>;
         o.changed?.(c.caller.userId, {
           pluginId: c.input.pluginId,
-          categories: categories[c.input.change.action],
+          categories: categories[change.action],
         });
         return result;
       },

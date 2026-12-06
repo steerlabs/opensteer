@@ -828,6 +828,11 @@ test.for(fixtureFlows)(
           await legacyPending();
           const [awaiting] = await list();
           expect(awaiting?.status).toBe("awaiting-approval");
+          await configure();
+          expect((await list())[0]).toMatchObject({
+            id: awaiting!.id,
+            status: "awaiting-approval",
+          });
           await run(engine.schedules.answer({ owner, run: awaiting!.id, action: "decline" }));
           const entered = Promise.withResolvers<void>();
           const release = Promise.withResolvers<void>();
@@ -852,7 +857,7 @@ test.for(fixtureFlows)(
             await started;
           }
           const pending = (await list())[0]!;
-          expect(pending.status).toBe("cancelled");
+          expect(pending.status).toBe(enabled ? "denied" : "cancelled");
         }
       } else {
         await configure();

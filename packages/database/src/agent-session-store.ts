@@ -10,7 +10,6 @@ import {
   createId,
   nextMarkColor,
   formatRequestOperationDetail,
-  type AgentGrantTarget,
   type AgentOperationDecision,
   type AgentOperationEnding,
   type AgentOperationId,
@@ -50,6 +49,7 @@ import {
   assertRequestOriginMayContinue,
   lineageEndedMessage,
   readLiveAgentConnectionRow,
+  type ExecutionGrantTarget,
 } from "./resource-access.js";
 import type { AgentOperationTable, AgentSessionTable, DatabaseSchema } from "./schema.js";
 import { jsonValue, principalIdForUser } from "./store-primitives.js";
@@ -152,7 +152,7 @@ async function lockLiveConnection(
   tx: Tx,
   userId: UserId,
   agentConnectionId: string,
-  grantTarget?: AgentGrantTarget,
+  grantTarget?: ExecutionGrantTarget,
 ) {
   const row = await readLiveAgentConnectionRow(tx, userId, agentConnectionId, true, {
     grantTarget,
@@ -293,7 +293,7 @@ async function touch(tx: Tx, session: AgentSessionRow): Promise<AgentSessionRow>
 export interface BeginAgentSessionInput {
   readonly userId: UserId;
   readonly agentConnectionId: string;
-  readonly grantTarget?: AgentGrantTarget | undefined;
+  readonly grantTarget?: ExecutionGrantTarget | undefined;
   /** A session task the caller names; it must be this connection's active session. */
   readonly taskId?: ThreadId | undefined;
   /** A short purpose the agent gave, for a new task's title. */
@@ -708,7 +708,7 @@ export interface AdmitOperationInput {
   readonly tool: string;
   readonly argumentDigest: string;
   readonly target: AgentOperationTarget;
-  readonly grantTarget?: AgentGrantTarget | undefined;
+  readonly grantTarget?: ExecutionGrantTarget | undefined;
   readonly targetGeneration: string | null;
   readonly grantRevision: number;
   readonly mode: ThreadAccessMode;
@@ -875,7 +875,7 @@ export async function askForAgentOperation(
   input: {
     readonly operation: AgentOperationRow;
     readonly threadId: ThreadId;
-    readonly grantTarget?: AgentGrantTarget | undefined;
+    readonly grantTarget?: ExecutionGrantTarget | undefined;
     readonly copy: (agent: string) => { readonly title: string; readonly summary: string };
     readonly presentation?: Extract<
       import("@opensteer/core").RequestPresentation,
@@ -1177,7 +1177,7 @@ export async function handOffAgentOperation(
     readonly userId: UserId;
     readonly agentConnectionId: string;
     readonly reviewed: ReviewedOperation;
-    readonly grantTarget?: AgentGrantTarget | undefined;
+    readonly grantTarget?: ExecutionGrantTarget | undefined;
     readonly pool?:
       | {
           readonly target: BrowserPoolTargetIdentity;

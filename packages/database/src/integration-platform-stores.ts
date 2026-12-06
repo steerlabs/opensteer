@@ -39,7 +39,7 @@ import {
 import {
   integrationConnectionGrantAccess,
   integrationConnectionGrantTargets,
-  localServerGrantAccess,
+  runnerTransportGrantAccess,
 } from "./agent-grant-targets.js";
 import { requestSettlementActor } from "./request-settlement.js";
 
@@ -1224,6 +1224,7 @@ async function uninstallRunnerIntegration(
     .where(installKey)
     .where("ownerId", "=", input.actorUserId)
     .orderBy("id")
+    // FOR UPDATE: Package removal deletes these rows after clearing their server placements.
     .forUpdate()
     .execute();
   if (installation.pluginId && servers.length)
@@ -1938,7 +1939,7 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
       );
       const servers = entry.servers.filter((server) =>
         server.transport.type === "runner"
-          ? localServerGrantAccess(lineageGrant, server.id) !== null
+          ? runnerTransportGrantAccess(lineageGrant, server.id) !== null
           : accounts.length > 0,
       );
       if (!servers.length) return [];
@@ -2301,7 +2302,7 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
         const target = tool.grant.connectionId ? targets?.get(tool.grant.connectionId) : undefined;
         const allowed =
           tool.server.transport.type === "runner"
-            ? localServerGrantAccess(grant, tool.server.id)
+            ? runnerTransportGrantAccess(grant, tool.server.id)
             : target
               ? agentGrantAccess(grant, target)
               : null;

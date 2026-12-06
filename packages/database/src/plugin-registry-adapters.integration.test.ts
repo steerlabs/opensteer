@@ -365,6 +365,8 @@ it("lets a writer create an app with its KV, access and hosted rows in one trans
         threadId: p.threadId,
         runId: p.runId,
         name: "One transaction",
+        createdAt: new Date(),
+        updatedAt: new Date(),
         creationKey: appId,
         latestVersion: 1,
         activeVersion: 1,
@@ -375,6 +377,7 @@ it("lets a writer create an app with its KV, access and hosted rows in one trans
       .values({
         pluginId: appId,
         version: 1,
+        createdAt: new Date(),
         pages: { sha256: sha, sizeBytes: 10 },
         pageSource: "pages",
         sandbox: null,
@@ -446,6 +449,8 @@ it("keeps a pruned receipt and an inactive pointer until an app version is publi
       id: appId,
       ownerId: p.userId,
       name: "Early pointer",
+      createdAt: new Date(),
+      updatedAt: new Date(),
       source: { kind: "app", computerId: p.runnerId },
       namespace: null,
       description: null,
@@ -464,6 +469,7 @@ it("keeps a pruned receipt and an inactive pointer until an app version is publi
     .values({
       pluginId: appId,
       version: 1,
+      createdAt: new Date(),
       createdByRun: null,
       publishKey: "empty",
       pages: null,

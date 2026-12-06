@@ -56,6 +56,7 @@ integration("an installed plugin's write under a supervised connection", () => {
   let host: Awaited<ReturnType<typeof startPrivateMachineHost>>;
   let machine: Awaited<ReturnType<typeof connectCallerMachine>>;
   let pluginId: string;
+  let tickerFiles: readonly { path: string; content: string }[];
   beforeAll(async () => {
     const database = await cloneTestDatabase("host");
     close.unshift(async () => database.drop?.());
@@ -106,7 +107,7 @@ integration("an installed plugin's write under a supervised connection", () => {
     });
     close.unshift(() => machine.close());
     // A plugin with one write tool, installed by the person.
-    const files = [
+    tickerFiles = [
       ...pluginFixtureFiles(1).filter((file) => file.path !== "index.ts"),
       { path: "ui/index.html", content: "<!doctype html><h1>Ticker page</h1>" },
       {
@@ -138,11 +139,15 @@ export default defineApp({}, { tools: router({ tick, count, fire }), schedules: 
   run: userInterval({ hours: 1 }, fire, { name: "run" }),
   supervised: userInterval({ hours: 1 }, fire, { name: "supervised" }),
   disconnect: userInterval({ hours: 1 }, fire, { name: "disconnect" }),
+  asking: userInterval({ hours: 1 }, fire, { name: "asking" }),
+  disable: userInterval({ hours: 1 }, fire, { name: "disable" }),
+  decline: userInterval({ hours: 1 }, fire, { name: "decline" }),
+  version: userInterval({ hours: 1 }, fire, { name: "version" }),
 } });`,
       },
     ];
     const installed = (await host.runtime.plugins.install(
-      { kind: "files", name: "Ticker", files },
+      { kind: "files", name: "Ticker", files: [...tickerFiles] },
       { caller: "personal", mode: "automatic" } as never,
     )) as { status: string; plugin?: { id: string } };
     if (installed.status !== "installed")
@@ -751,6 +756,7 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       pluginId,
       schedule: "personal",
       enabled: true,
+      approvalMode: "browser" as const,
       idempotencyKey: randomUUID(),
     };
     await testRpcData(host.origin, "commands.dispatch", config, { headers: host.ownerHeaders });
@@ -973,4 +979,222 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
     await waitForCondition(async () => Boolean((await firing())?.terminalEvidenceAt));
     expect(await firing()).toMatchObject({ state: "interrupted", contactLostAt: expect.any(Date) });
   });
+
+  async function supervisedRun(key: string) {
+    const owner = { headers: host.ownerHeaders };
+    const task = await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        accessMode: "approval-required",
+        environmentId: machine.environmentId,
+        harnessInstanceId: machine.harnessInstanceId,
+        idempotencyKey: randomUUID(),
+        modelSelection: {
+          modelId: "gpt-5.6-sol",
+          options: { effort: "low" },
+          providerId: "openai",
+        },
+        title: key,
+        type: "thread.create",
+      },
+      owner,
+    );
+    if (task.type !== "thread.create") throw new Error("Missing task");
+    const run = await dispatchCallerRun(host, machine, {
+      key,
+      title: key,
+      threadId: task.thread.id,
+    });
+    close.unshift(() => run.complete());
+    const gateway = await integrationGateway(run.integrationTools);
+    close.unshift(() => gateway.close());
+    return { run, gateway };
+  }
+
+  it("uses the asking Run's lineage when the resource tool enables a schedule", async () => {
+    const { run, gateway } = await supervisedRun("schedule-tool-enabler");
+    const database = host.store.database;
+    const result = await gateway.call("opensteer_plugin_resource_update", {
+      pluginId,
+      change: { action: "schedule.configure", schedule: "asking", enabled: true },
+    });
+    const requestId = RequestIdSchema.parse(result.requestId);
+    expect(result).toMatchObject({ status: "pending" });
+    const authority = () =>
+      database
+        .selectFrom("pluginScheduleAuthority")
+        .selectAll()
+        .where("pluginId", "=", pluginId)
+        .where("scheduleName", "=", "asking")
+        .executeTakeFirst();
+    expect(await authority()).toBeUndefined();
+    expect(await host.store.requests.get(requestId)).toMatchObject({
+      originatingRunId: run.runId,
+      status: "pending",
+    });
+    expect(
+      await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "request.command.approve",
+          idempotencyKey: randomUUID(),
+          requestId,
+          expectedRevision: (await host.store.requests.revision(requestId))!,
+        },
+        { headers: host.ownerHeaders },
+      ),
+    ).toMatchObject({ outcome: { status: "done" } });
+    expect(await authority()).toMatchObject({
+      enablerThreadId: run.threadId,
+      enablerConnectionId: null,
+      modeCeiling: "approval-required",
+    });
+  });
+
+  it.each([
+    {
+      schedule: "disable",
+      status: "cancelled",
+      state: "cancelled",
+      reason: null,
+      request: "cancelled",
+    },
+    {
+      schedule: "decline",
+      status: "denied",
+      state: "failed",
+      reason: "ApprovalDeclined",
+      request: "declined",
+    },
+    {
+      schedule: "version",
+      status: "failed",
+      state: "failed",
+      reason: "stale",
+      request: "cancelled",
+    },
+  ])(
+    "settles an unsent firing on $schedule",
+    async ({ schedule, status, state, reason, request }) => {
+      const database = host.store.database;
+      const owner = { headers: host.ownerHeaders };
+      const agent = await connectAgent(host, { scope: "everything" }, "approval-required");
+      close.unshift(() => agent.close());
+      const proposal = await agent.call("opensteer_command", {
+        command: { type: "plugins.schedule.configure", pluginId, schedule, enabled: true },
+      });
+      expect(proposal.structuredContent).toMatchObject({ status: "pending" });
+      const proposalId = RequestIdSchema.parse(proposal.structuredContent?.requestId);
+      expect(
+        await testRpcData(
+          host.origin,
+          "commands.dispatch",
+          {
+            type: "request.command.approve",
+            idempotencyKey: randomUUID(),
+            requestId: proposalId,
+            expectedRevision: (await host.store.requests.revision(proposalId))!,
+          },
+          owner,
+        ),
+      ).toMatchObject({ outcome: { status: "done" } });
+      const due = await sql`update plugin_engine.plugin_engine_schedules
+      set next_at = (now() at time zone 'UTC') - interval '1 second'
+      where app = ${pluginId} and name = ${schedule}`.execute(database);
+      expect(due.numAffectedRows).toBe(1n);
+      const firing = () =>
+        database
+          .selectFrom("pluginExecutions")
+          .selectAll()
+          .where("connectionId", "=", agent.id)
+          .where("scheduledRunId", "is not", null)
+          .executeTakeFirst();
+      const engineRun = async () =>
+        (
+          await sql`select status, failure from plugin_engine.plugin_engine_scheduled_runs
+          where app = ${pluginId} and name = ${schedule}`.execute(database)
+        ).rows;
+      await vi.waitFor(
+        async () =>
+          expect((await firing())?.state, `Engine runs: ${JSON.stringify(await engineRun())}`).toBe(
+            "waiting",
+          ),
+        { timeout: 15_000 },
+      );
+      const held = (await firing())!;
+      const requestId = held.requestId!;
+      expect(held).toMatchObject({ handoff: false, engineUnsent: true });
+      expect(await host.store.requests.get(requestId)).toMatchObject({ status: "pending" });
+      if (schedule === "disable")
+        await testRpcData(
+          host.origin,
+          "commands.dispatch",
+          {
+            type: "plugins.schedule.configure",
+            idempotencyKey: randomUUID(),
+            pluginId,
+            schedule,
+            enabled: false,
+          },
+          owner,
+        );
+      else if (schedule === "decline")
+        await testRpcData(
+          host.origin,
+          "commands.dispatch",
+          {
+            type: "request.respond",
+            idempotencyKey: randomUUID(),
+            requestId,
+            expectedRevision: (await host.store.requests.revision(requestId))!,
+            response: { kind: "choice", optionId: "decline" },
+          },
+          owner,
+        );
+      else {
+        const installed = await host.runtime.plugins.install(
+          {
+            kind: "files",
+            plugin: pluginId,
+            name: "Ticker",
+            files: tickerFiles.map((file) =>
+              file.path === "index.ts"
+                ? {
+                    ...file,
+                    content: file.content.replace(
+                      'return "ticked " + source;',
+                      'return "updated " + source;',
+                    ),
+                  }
+                : file,
+            ),
+          },
+          { caller: "personal", mode: "automatic" },
+        );
+        expect(installed).toMatchObject({ status: "installed", plugin: { id: pluginId } });
+      }
+      await vi.waitFor(
+        async () =>
+          expect(
+            (await firing())?.terminalEvidenceAt,
+            `Engine runs: ${JSON.stringify(await engineRun())}`,
+          ).toBeInstanceOf(Date),
+        { timeout: 15_000 },
+      );
+      expect(await firing()).toMatchObject({
+        id: held.id,
+        state,
+        reason,
+        handoff: false,
+        contactLostAt: null,
+      });
+      expect(await host.store.requests.get(requestId)).toMatchObject({ status: request });
+      const engine =
+        await sql`select status, failure from plugin_engine.plugin_engine_scheduled_runs
+      where id = ${held.scheduledRunId}`.execute(database);
+      expect(engine.rows).toEqual([{ status, failure: reason }]);
+    },
+  );
 });

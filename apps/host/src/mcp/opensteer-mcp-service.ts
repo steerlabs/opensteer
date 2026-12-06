@@ -40,7 +40,6 @@ import {
   agentAccessChangeWords,
   agentOperationEndingOf,
   agentOperationEndingWords,
-  agentOperationGrantTarget,
   agentWithheldNext,
   type AgentAccessChange,
   type AgentGrant,
@@ -53,6 +52,7 @@ import {
 } from "@opensteer/core";
 import {
   admitExecution,
+  agentOperationGrantTarget,
   connectionAfterChange,
   findAgentOperation,
   liveAgentConnection,

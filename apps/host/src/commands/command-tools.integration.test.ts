@@ -1828,7 +1828,7 @@ it("keeps the plugin engine idle when a connected agent discovers an empty inven
         resources: [
           {
             kind: "plugin",
-            target: { kind: "local-server", serverId: `isv_${randomUUID()}` },
+            target: { kind: "installed", pluginId: `app_${randomUUID()}` },
             access: "read",
           },
         ],
@@ -1888,7 +1888,7 @@ it("keeps the plugin engine idle when a connected agent discovers an empty inven
       const partial = await client.callTool({ name: "discover", arguments: {} });
       expect(partial.isError, JSON.stringify(partial.content)).not.toBe(true);
       expect(partial.structuredContent).toMatchObject({ items: expect.any(Array) });
-      if (index < 2)
+      if (index < 3)
         expect(partial.structuredContent).toHaveProperty(
           "next",
           "Installed plugins are currently unavailable.",

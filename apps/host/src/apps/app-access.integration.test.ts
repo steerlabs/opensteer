@@ -678,44 +678,46 @@ async function publishPage(
   await writeFile(join(directory, sha256), bytes, { mode: 0o600 });
   const appId = `app_${randomUUID()}`;
   const now = new Date();
-  await database
-    .insertInto("pluginRegistryPlugins")
-    .values({
-      id: appId as never,
-      ownerId: owner.ownerId,
-      source: { kind: "app", computerId: owner.agentHomeComputerId },
-      namespace: null,
-      description: null,
-      originConnectionId: null,
-      activeVersion: 1,
-      activeVersionBase: null,
-      threadId: null,
-      runId: null,
-      name,
-      creationKey: null,
-      latestVersion: 1,
-      createdAt: now,
-      updatedAt: now,
-    })
-    .execute();
-  await database
-    .insertInto("pluginRegistryVersions")
-    .values({
-      pluginId: appId,
-      version: 1,
-      sandbox: null,
-      pages: { sha256, sizeBytes: bytes.byteLength },
-      pageSource: "pages",
-      packageDigest: null,
-      packageFormat: null,
-      packageManifest: null,
-      publishCallerKey: null,
-      server: null,
-      createdByRun: null,
-      publishKey: `publish-${randomUUID()}`,
-      createdAt: now,
-    })
-    .execute();
+  await database.transaction().execute(async (tx) => {
+    await tx
+      .insertInto("pluginRegistryPlugins")
+      .values({
+        id: appId as never,
+        ownerId: owner.ownerId,
+        source: { kind: "app", computerId: owner.agentHomeComputerId },
+        namespace: null,
+        description: null,
+        originConnectionId: null,
+        activeVersion: 1,
+        activeVersionBase: null,
+        threadId: null,
+        runId: null,
+        name,
+        creationKey: null,
+        latestVersion: 1,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    await tx
+      .insertInto("pluginRegistryVersions")
+      .values({
+        pluginId: appId,
+        version: 1,
+        sandbox: null,
+        pages: { sha256, sizeBytes: bytes.byteLength },
+        pageSource: "pages",
+        packageDigest: null,
+        packageFormat: null,
+        packageManifest: null,
+        publishCallerKey: null,
+        server: null,
+        createdByRun: null,
+        publishKey: `publish-${randomUUID()}`,
+        createdAt: now,
+      })
+      .execute();
+  });
   return appId;
 }
 

@@ -22,12 +22,15 @@ export interface ScheduleInvocation {
 
 /** Product-owned admission around the SDK's normal scheduled tool dispatch. */
 export interface ScheduleDispatch {
-  readonly decided: (run: ScheduledRun) => Effect.Effect<boolean, StorageError>;
+  readonly decided: (
+    runs: readonly Pick<ScheduledRun, "id" | "app" | "name">[],
+  ) => Effect.Effect<readonly string[], StorageError>;
   readonly execute: <A, E, R>(
     invocation: ScheduleInvocation,
     operation: Effect.Effect<A, E, R>,
   ) => Effect.Effect<
-    { readonly status: "ran"; readonly response: A } | { readonly status: "wait" | "decline" },
+    | { readonly status: "ran"; readonly response: A }
+    | { readonly status: "wait" | "decline" | "denied" | "stale" },
     E | StorageError,
     R
   >;

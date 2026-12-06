@@ -3,6 +3,9 @@ import { migrateEngineProduct, lockEngineApp, readEngineLinks } from "./engine-s
 export { migrateEngineProduct };
 import { createHash } from "node:crypto";
 import { OpensteerError, UserIdSchema, type UserId } from "@opensteer/core";
+import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
+import { LocalMcpLaunchSchema } from "@opensteer/integration-core/local-mcp";
+import { isRecord } from "@opensteer/shared/isRecord";
 import {
   AgentConnectionStore,
   type DatabaseSchema,
@@ -840,7 +843,12 @@ export function engineAccounts(options: {
                       .selectFrom("pluginRegistryVersions as version")
                       .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "version.pluginId")
                       .innerJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
-                      .select(["version.server", "plugin.source", "placement.generation"])
+                      .select([
+                        "version.server",
+                        "plugin.source",
+                        "placement.generation",
+                        "placement.approvedLaunchDigest",
+                      ])
                       .where("plugin.id", "=", server.componentId)
                       .where("plugin.ownerId", "=", userId)
                       .where("version.version", "=", server.version)
@@ -852,6 +860,32 @@ export function engineAccounts(options: {
                       .executeTakeFirst()
                   : undefined;
                 if (server && !preparation?.server) throw new StorageError();
+                let backing = preparation?.server;
+                let approvedLaunchDigest = preparation?.approvedLaunchDigest ?? null;
+                if (backing && backing.kind !== "http" && plugin.activeVersion !== null) {
+                  const previous = await tx
+                    .selectFrom("pluginRegistryVersions")
+                    .select("server")
+                    .where("pluginId", "=", app.id)
+                    .where("version", "=", plugin.activeVersion)
+                    .executeTakeFirst();
+                  if (previous?.server && previous.server.kind !== "http") {
+                    const launch = LocalMcpLaunchSchema.parse(backing.launch);
+                    const retained =
+                      launch.type === "stdio" && previous.server.dataKey
+                        ? { ...launch, pluginId: previous.server.dataKey }
+                        : launch;
+                    if (approvedLaunchDigest === localMcpLaunchDigest(launch))
+                      approvedLaunchDigest = localMcpLaunchDigest(retained);
+                    backing = {
+                      ...backing,
+                      launch: retained,
+                      backendServerId: previous.server.backendServerId,
+                      installationId: previous.server.installationId,
+                      dataKey: previous.server.dataKey,
+                    };
+                  }
+                }
                 await tx
                   .insertInto("pluginRegistryVersions")
                   .values({
@@ -867,9 +901,7 @@ export function engineAccounts(options: {
                     pages: publication?.pages
                       ? query`${JSON.stringify(publication.pages)}::jsonb`
                       : null,
-                    server: preparation?.server
-                      ? query`${JSON.stringify(preparation.server)}::jsonb`
-                      : null,
+                    server: backing ? query`${JSON.stringify(backing)}::jsonb` : null,
                     pageSource: publication?.pageSource ?? null,
                     packageDigest: null,
                     packageFormat: null,
@@ -901,6 +933,7 @@ export function engineAccounts(options: {
                       pluginId: app.id,
                       version: numeric,
                       generation,
+                      approvedLaunchDigest,
                     })
                     .where("pluginId", "=", server.componentId)
                     .execute();
@@ -910,30 +943,46 @@ export function engineAccounts(options: {
                     on conflict (plugin_id, computer_id, sealed_record_id) do update set
                       encrypted_payload = excluded.encrypted_payload,
                       updated_at = excluded.updated_at`.execute(tx);
-                  await tx
-                    .updateTable("pluginServerTools")
-                    .set({ pluginId: app.id, version: numeric, generation })
+                  const tools = await tx
+                    .selectFrom("pluginServerTools")
+                    .select(["id", "generation"])
                     .where("pluginId", "=", server.componentId)
                     .where("version", "=", server.version)
-                    .$if(preparation.server?.kind !== "http", (query) =>
-                      query.where("generation", "=", preparation.generation),
-                    )
+                    .where("status", "=", "active")
+                    .orderBy("id")
+                    .forNoKeyUpdate()
                     .execute();
-                  await tx
-                    .updateTable("pluginServerToolDefinitions")
-                    .set({ pluginId: app.id, version: numeric, generation })
-                    .where("pluginId", "=", server.componentId)
-                    .where("version", "=", server.version)
-                    .$if(preparation.server?.kind !== "http", (query) =>
-                      query.where("generation", "=", preparation.generation),
-                    )
-                    .execute();
+                  if (tools.length) {
+                    await tx
+                      .updateTable("pluginServerTools")
+                      .set({ pluginId: app.id, version: numeric, generation })
+                      .where(
+                        "id",
+                        "in",
+                        tools.map(({ id }) => id),
+                      )
+                      .execute();
+                    await tx
+                      .updateTable("pluginServerToolDefinitions")
+                      .set({ pluginId: app.id, version: numeric, generation })
+                      .where("pluginId", "=", server.componentId)
+                      .where("version", "=", server.version)
+                      .where("generation", "=", tools[0]!.generation)
+                      .execute();
+                  }
                   await tx
                     .updateTable("pluginRegistryPlugins")
                     .set({
                       source: query`source || ${JSON.stringify(
-                        preparation.source.installation
-                          ? { installation: preparation.source.installation }
+                        backing &&
+                          backing.kind !== "http" &&
+                          isRecord(preparation.source.installation)
+                          ? {
+                              installation: {
+                                ...preparation.source.installation,
+                                id: backing.installationId,
+                              },
+                            }
                           : {},
                       )}::jsonb`,
                     })

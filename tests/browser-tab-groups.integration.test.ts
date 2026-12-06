@@ -39,6 +39,8 @@ integration("mixed workspace layout", () => {
         activeVersionBase: null,
         originConnectionId: null,
         name: app.name,
+        createdAt: new Date(app.createdAt),
+        updatedAt: new Date(app.updatedAt),
         threadId: null,
         runId: null,
         creationKey: null,

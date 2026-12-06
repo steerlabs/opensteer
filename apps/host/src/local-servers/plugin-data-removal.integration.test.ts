@@ -87,35 +87,38 @@ it("queues plugin cleanup atomically, gates old Runners, acknowledges and replay
       .executeTakeFirstOrThrow();
     if (!active.server || active.server.kind === "http")
       throw new Error("Expected a Runner server");
+    const serverPart = active.server;
     const sibling = `app_${globalThis.crypto.randomUUID()}`;
-    await connection
-      .insertInto("pluginRegistryPlugins")
-      .values({ ...backing, id: sibling, name: "old-device", namespace: null, creationKey: null })
-      .execute();
-    await connection
-      .insertInto("pluginRegistryVersions")
-      .values({
-        ...active,
-        pluginId: sibling,
-        server: {
-          ...active.server,
+    await connection.transaction().execute(async (tx) => {
+      await tx
+        .insertInto("pluginRegistryPlugins")
+        .values({ ...backing, id: sibling, name: "old-device", namespace: null, creationKey: null })
+        .execute();
+      await tx
+        .insertInto("pluginRegistryVersions")
+        .values({
+          ...active,
+          pluginId: sibling,
+          server: {
+            ...serverPart,
+            computerId: old.runnerId,
+            backendServerId: `isv_${globalThis.crypto.randomUUID()}` as typeof server.id,
+            serverName: "old-device",
+          },
+        })
+        .execute();
+      await tx
+        .insertInto("pluginServers")
+        .values({
+          pluginId: sibling,
+          version: active.version,
           computerId: old.runnerId,
-          backendServerId: `isv_${globalThis.crypto.randomUUID()}` as typeof server.id,
-          serverName: "old-device",
-        },
-      })
-      .execute();
-    await connection
-      .insertInto("pluginServers")
-      .values({
-        pluginId: sibling,
-        version: active.version,
-        computerId: old.runnerId,
-        desiredState: "stopped",
-        port: null,
-        lastError: null,
-      })
-      .execute();
+          desiredState: "stopped",
+          port: null,
+          lastError: null,
+        })
+        .execute();
+    });
     const data = join(work, "plugin-data", installed.id);
     await mkdir(data, { recursive: true });
     await writeFile(join(data, "pairing"), "secret");

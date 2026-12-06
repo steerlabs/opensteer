@@ -299,11 +299,11 @@ export const plugin_resources = defineAgentTool({
 export const opensteer_plugin_resource_update = defineAgentTool({
   name: "opensteer_plugin_resource_update",
   title: "Manage plugin background work",
-  access: "settings",
+  access: "write",
   callers: ["run", "program"],
   openWorld: true,
   description:
-    "Configure a declared schedule, run it now, start or stop a workflow, or remove a webhook subscription. Read plugin_resources first for current identities; cursor paging keeps every live workflow reachable. Starting a workflow needs a unique key: reusing that key recovers the same start. Manual provider cleanup and its confirmation, scheduled approval settings and answers, webhook secret setup and account links remain person-only.",
+    "Configure a declared schedule through your task's mode. At Full access, also run a schedule now, start or stop a workflow, or remove a webhook subscription. Read plugin_resources first for current identities. Starting a workflow needs a unique key: reusing that key recovers the same start.",
   input: z.strictObject({
     pluginId: id,
     change: z.discriminatedUnion("action", [

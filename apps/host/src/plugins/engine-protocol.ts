@@ -744,6 +744,33 @@ export const callbackOperations = {
     input: z.strictObject({ plugin: id }),
     output: z.null(),
   },
+  scheduleAdmit: {
+    input: z.strictObject({
+      id,
+      pluginId: id,
+      schedule: id,
+      deploymentId: id,
+      tool: id,
+      input: JsonSchema,
+      approvedLegacyRun: z.literal(true).optional(),
+    }),
+    output: z.enum(["run", "wait", "decline", "denied", "stale"]),
+  },
+  scheduleDecided: {
+    input: z.strictObject({
+      runs: z.array(z.strictObject({ id, pluginId: id, schedule: id })),
+    }),
+    output: z.array(id),
+  },
+  scheduleSettled: {
+    input: z.strictObject({
+      runId: id,
+      outcome: z.enum(["completed", "expired", "interrupted", "failed", "cancelled"]),
+      answered: z.boolean(),
+      reason: z.string().nullable(),
+    }),
+    output: z.null(),
+  },
   providers: { input: CallerSchema, output: z.array(HostProviderSchema) },
   providerCall: {
     input: z.strictObject({
