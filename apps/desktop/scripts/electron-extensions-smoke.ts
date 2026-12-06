@@ -14,6 +14,7 @@ import {
   nativeImage,
   protocol,
   WebContentsView,
+  webContents,
   type WebContents,
 } from "electron";
 import assert from "node:assert/strict";
@@ -28,6 +29,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { registerDesktopAppScheme } from "../src/app/app-protocol.js";
@@ -60,7 +62,7 @@ const manifest = {
   manifest_version: 3,
   name: "Smoke Extension",
   version: "1.0.0",
-  permissions: ["storage", "tabs", "contextMenus"],
+  permissions: ["storage", "tabs", "contextMenus", "offscreen", "notifications", "webNavigation"],
   host_permissions: ["<all_urls>"],
   icons: { 32: "icon.png" },
   background: { service_worker: "worker.js" },
@@ -90,6 +92,24 @@ const files: Record<string, string> = {
   "manifest.json": JSON.stringify(manifest),
   "worker.js": `
 chrome.contextMenus.removeAll(() => chrome.contextMenus.create({ id: "smoke", title: "Smoke item", contexts: ["page"] }));
+let installs = Promise.resolve();
+chrome.runtime.onInstalled.addListener((details) => {
+  installs = installs.then(async () => {
+    const { installEvents = [] } = await chrome.storage.local.get("installEvents");
+    await chrome.storage.local.set({ installEvents: [...installEvents, details] });
+  });
+});
+chrome.notifications.onButtonClicked.addListener(() => {});
+chrome.webNavigation.onErrorOccurred.addListener((details) => {
+  void chrome.storage.session.set({ navigationError: details });
+}, { url: [{ pathEquals: "/mv3-navigation-failure" }] });
+chrome.webNavigation.onCompleted.addListener((details) => {
+  if (details.url.startsWith("chrome-error:") || details.url.endsWith("/mv3-navigation-failure")) {
+    void chrome.storage.session.set({ failedNavigationCompleted: details });
+  } else if (details.url.endsWith("/mv3-navigation-recovery")) {
+    void chrome.storage.session.set({ navigationRecovered: details });
+  }
+});
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message.open) chrome.tabs.create({ url: message.open, active: false }).then((tab) => reply({ opened: tab.id }));
   else if (message.window)
@@ -130,6 +150,7 @@ window.addEventListener("message", (event) => {
   "popup.html": `<!doctype html><body style="width:180px;height:60px">Popup<script src="popup.js"></script></body>`,
   "popup.js": `chrome.tabs.query({ active: true, currentWindow: true }).then((tabs) => { document.title = "tab:" + tabs.map((tab) => tab.id).join(","); });`,
   "options.html": `<!doctype html><title>Smoke options</title>`,
+  "offscreen.html": `<!doctype html><title>Smoke offscreen</title>`,
   "war.html": `<!doctype html><title>Smoke WAR</title><p>war</p>`,
   "war.txt": "extension-war-secret",
   "nonwar.html": `<!doctype html><title>Smoke non-WAR</title><p>nonwar</p>`,
@@ -147,6 +168,20 @@ function writeFixtureExtension(extensionFolder: string): void {
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   );
   writeFileSync(path.join(extensionFolder, "icon.png"), icon.resize({ width: 32 }).toPNG());
+}
+
+async function closedLoopbackPort(): Promise<number> {
+  const server = createTcpServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  await new Promise<void>((resolve, reject) =>
+    server.close((error) => (error ? reject(error) : resolve())),
+  );
+  return address.port;
 }
 
 async function main(): Promise<void> {
@@ -327,6 +362,109 @@ async function main(): Promise<void> {
     assert.equal(popup.getParentWindow(), appWindow, "the popup is not over the app window");
     await waitFor(() => popup.webContents.getTitle().startsWith("tab:"));
     assert.equal(popup.webContents.getTitle(), `tab:${contents(page).id}`);
+    const contexts = await popup.webContents.executeJavaScript("chrome.runtime.getContexts()");
+    assert.ok(
+      contexts.some((entry: { contextType: string }) => entry.contextType === "BACKGROUND"),
+    );
+    const popupWindowIds = await popup.webContents.executeJavaScript(`(async () => {
+      const [context] = await chrome.runtime.getContexts({ contextTypes: ["POPUP"] });
+      const window = await chrome.windows.get(context.windowId);
+      const current = await chrome.windows.getCurrent();
+      return { context, resolved: window.id, current: current.id };
+    })()`);
+    assert.equal(popupWindowIds.context.documentUrl, `chrome-extension://${id}/popup.html`);
+    assert.equal(popupWindowIds.context.tabId, -1);
+    assert.equal(popupWindowIds.context.windowId, popupWindowIds.resolved);
+    assert.equal(popupWindowIds.context.windowId, popupWindowIds.current);
+    assert.notEqual(popupWindowIds.context.windowId, popup.id);
+    await popup.webContents.executeJavaScript(`chrome.offscreen.createDocument({
+      url: "offscreen.html", reasons: ["DOM_PARSER"], justification: "Verify the native extension context"
+    })`);
+    const offscreen = await waitForValue(() =>
+      webContents
+        .getAllWebContents()
+        .find(
+          (candidate) =>
+            candidate.session === contents(page).session &&
+            candidate.getURL() === `chrome-extension://${id}/offscreen.html`,
+        ),
+    );
+    const offscreenContexts = await popup.webContents.executeJavaScript(
+      'chrome.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"] })',
+    );
+    assert.equal(offscreenContexts.length, 1);
+    assert.equal(offscreenContexts[0].documentUrl, offscreen.getURL());
+    const tabIds = await popup.webContents.executeJavaScript(
+      "chrome.tabs.query({}).then(tabs => tabs.map(tab => tab.id))",
+    );
+    assert.ok(!tabIds.includes(offscreen.id));
+    const offscreenBindings = await offscreen.executeJavaScript(`({
+      id: chrome.runtime.id,
+      tabs: typeof chrome.tabs,
+      storage: typeof chrome.storage,
+      scripting: typeof chrome.scripting,
+      handle: window.open("options.html") === null,
+    })`);
+    assert.deepEqual(offscreenBindings, {
+      id,
+      tabs: "undefined",
+      storage: "undefined",
+      scripting: "undefined",
+      handle: true,
+    });
+    const blockedUrl = `${origin}/mv3-outside-offscreen`;
+    const frameRefusal = Promise.withResolvers<boolean>();
+    const mainRefusal = Promise.withResolvers<boolean>();
+    const onAttempt = (event: Electron.Event<Electron.WebContentsWillFrameNavigateEventParams>) => {
+      if (event.url !== blockedUrl) return;
+      (event.isMainFrame ? mainRefusal : frameRefusal).resolve(event.defaultPrevented);
+    };
+    offscreen.on("will-frame-navigate", onAttempt);
+    try {
+      await offscreen.executeJavaScript(`(() => {
+        const frame = document.createElement("iframe");
+        frame.src = ${JSON.stringify(blockedUrl)};
+        document.body.append(frame);
+      })()`);
+      assert.equal(
+        await withTimeout(frameRefusal.promise, 5_000, {
+          timeoutError: () => new Error("Offscreen subframe navigation was not observed."),
+        }),
+        true,
+      );
+      assert.ok(
+        offscreen.mainFrame.framesInSubtree.every((frame) => !frame.url.startsWith(origin)),
+      );
+      await offscreen.executeJavaScript(`void (location.href = ${JSON.stringify(blockedUrl)})`);
+      assert.equal(
+        await withTimeout(mainRefusal.promise, 5_000, {
+          timeoutError: () => new Error("Offscreen main-frame navigation was not observed."),
+        }),
+        true,
+      );
+    } finally {
+      offscreen.off("will-frame-navigate", onAttempt);
+    }
+    assert.equal(offscreen.getURL(), `chrome-extension://${id}/offscreen.html`);
+    checks.push("native offscreen context, runtime-only bindings and confinement");
+
+    const expectedInstall = [{ reason: "install" }];
+    const expectedReload = [
+      ...expectedInstall,
+      { reason: "update", previousVersion: manifest.version },
+    ];
+    const readInstallEvents = (contents: WebContents) =>
+      contents.executeJavaScript(
+        'chrome.storage.local.get("installEvents").then(({ installEvents }) => installEvents)',
+      );
+    await waitFor(
+      async () =>
+        (await readInstallEvents(popup.webContents))?.length >= (phase === "install" ? 1 : 2),
+    );
+    assert.deepEqual(
+      await readInstallEvents(popup.webContents),
+      phase === "install" ? expectedInstall : expectedReload,
+    );
     popup.destroy();
     checks.push("toolbar state, icon and popup with the active tab");
 
@@ -385,6 +523,75 @@ async function main(): Promise<void> {
     })) as { result: { value?: unknown } };
     assert.equal(runtime.result.value, id, "the agent could not reach the extension's context");
     checks.push("options page, and agent CDP in the extension's own pages");
+    const [tabContext] = await contents(page).executeJavaScript(
+      'chrome.runtime.getContexts({ contextTypes: ["TAB"] })',
+    );
+    assert.equal(tabContext.tabId, contents(page).id);
+    assert.equal(tabContext.documentUrl, `chrome-extension://${id}/options.html`);
+    assert.deepEqual(
+      await contents(page).executeJavaScript(
+        'chrome.runtime.getContexts({ contextTypes: ["POPUP"] })',
+      ),
+      [],
+    );
+    const failedTab = await browser.context.createPage();
+    try {
+      // A new managed tab is returned while its initial about:blank is loading.
+      // Settle a live document before asserting which loadURL promise rejected.
+      const tab = contents(failedTab);
+      const warmupUrl = `${origin}/mv3-navigation-warmup`;
+      await tab.loadURL(warmupUrl);
+      await waitFor(() => tab.getURL() === warmupUrl && !tab.isLoading());
+      const port = await closedLoopbackPort();
+      const failedUrl = `http://127.0.0.1:${port}/mv3-navigation-failure`;
+      await assert.rejects(tab.loadURL(failedUrl), /ERR_CONNECTION_REFUSED/u);
+      const error = await waitForValue(() =>
+        contents(page).executeJavaScript(
+          'chrome.storage.session.get("navigationError").then(({ navigationError }) => navigationError)',
+        ),
+      );
+      assert.equal(error.tabId, tab.id);
+      assert.equal(error.frameId, 0);
+      assert.equal(error.url, failedUrl);
+      assert.equal(error.error, "net::ERR_CONNECTION_REFUSED");
+      await tab.loadURL(`${origin}/mv3-navigation-recovery`);
+      await waitFor(async () =>
+        contents(page).executeJavaScript(
+          `chrome.storage.session.get("navigationRecovered").then(({ navigationRecovered }) =>
+            navigationRecovered?.tabId === ${tab.id})`,
+        ),
+      );
+      assert.deepEqual(
+        await contents(page).executeJavaScript(
+          'chrome.storage.session.get("failedNavigationCompleted")',
+        ),
+        {},
+        "a failed navigation emitted onCompleted",
+      );
+    } finally {
+      await failedTab.close();
+    }
+    checks.push(
+      "managed TAB contexts, popup disposal and ERR_CONNECTION_REFUSED without completion",
+    );
+
+    if (phase === "install") {
+      await checkNavigationIsolation(browser, contents(page), id, extensions, phaseState, origin);
+      checks.push("two extensions see only their own extension URLs and shared web URLs");
+      writeFileSync(
+        path.join(extensionFolder, "manifest.json"),
+        JSON.stringify({ ...manifest, version: "1.1.0" }),
+      );
+      assert.deepEqual(await agent("Extensions.loadUnpacked", { path: extensionFolder }), { id });
+      await waitFor(() => offscreen.isDestroyed());
+      await contents(page).loadURL(`chrome-extension://${id}/options.html`);
+      await waitFor(async () => (await readInstallEvents(contents(page)))?.length >= 2);
+      assert.deepEqual(await readInstallEvents(contents(page)), expectedReload);
+      checks.push("committed install and reload events, and offscreen disposal on reload");
+    } else {
+      assert.deepEqual(await readInstallEvents(contents(page)), expectedReload);
+      checks.push("profile reopen emitted no install event");
+    }
 
     // Opt-in, over the network: the real Chrome Web Store page can install into
     // the profile, and the install is a normal, removable extension after a restart.
@@ -406,6 +613,86 @@ async function main(): Promise<void> {
 }
 
 const darkReader = "eimadpbcbfnmbkopoojfekhnkhdbieeh";
+
+async function checkNavigationIsolation(
+  browser: LaunchedBrowser,
+  first: WebContents,
+  firstId: string,
+  extensions: ProfileExtensions,
+  phaseState: string,
+  origin: string,
+): Promise<void> {
+  const folder = path.join(phaseState, "navigation-observer");
+  mkdirSync(folder);
+  writeFileSync(
+    path.join(folder, "manifest.json"),
+    JSON.stringify({
+      manifest_version: 3,
+      name: "Navigation Observer",
+      version: "1.0.0",
+      permissions: ["webNavigation"],
+    }),
+  );
+  writeFileSync(
+    path.join(folder, "page.html"),
+    "<!doctype html><title>Navigation observer</title>",
+  );
+  const secondId = await extensions.loadUnpacked(folder);
+  const observer = await browser.context.createPage();
+  const target = await browser.context.createPage();
+  try {
+    const second = contents(observer);
+    const tab = contents(target);
+    const firstUrl = `chrome-extension://${firstId}/options.html`;
+    const secondUrl = `chrome-extension://${secondId}/page.html`;
+    await second.loadURL(secondUrl);
+    for (const view of [first, second]) {
+      await view.executeJavaScript(`(() => {
+        globalThis.navigationEvents = [];
+        for (const name of ["onBeforeNavigate", "onCommitted", "onCompleted",
+          "onDOMContentLoaded", "onHistoryStateUpdated", "onErrorOccurred"]) {
+          chrome.webNavigation[name].addListener((details) => {
+            if (details.tabId === ${tab.id}) navigationEvents.push({ name, url: details.url });
+          });
+        }
+      })()`);
+    }
+    for (const [url, owner, foreign] of [
+      [firstUrl, first, second],
+      [secondUrl, second, first],
+    ] as const) {
+      await tab.loadURL(url);
+      const details = JSON.stringify({ tabId: tab.id, frameId: 0 });
+      const frame = `chrome.webNavigation.getFrame(${details})`;
+      const allFrames = `chrome.webNavigation.getAllFrames(${details}).then((frames) => frames.map(f => f.url))`;
+      assert.equal((await owner.executeJavaScript(frame)).url, url);
+      assert.deepEqual(await owner.executeJavaScript(allFrames), [url]);
+      assert.equal(await foreign.executeJavaScript(frame), null);
+      assert.deepEqual(await foreign.executeJavaScript(allFrames), []);
+    }
+    const webUrl = `${origin}/mv3-navigation-observer-barrier`;
+    await tab.loadURL(webUrl);
+    for (const [view, ownUrl, foreignUrl] of [
+      [first, firstUrl, secondUrl],
+      [second, secondUrl, firstUrl],
+    ] as const) {
+      await waitFor(() =>
+        view.executeJavaScript(
+          `navigationEvents.some(e => e.name === "onCompleted" && e.url === ${JSON.stringify(webUrl)})`,
+        ),
+      );
+      const events = (await view.executeJavaScript("navigationEvents")) as {
+        name: string;
+        url: string;
+      }[];
+      assert.ok(events.some((event) => event.name === "onCompleted" && event.url === ownUrl));
+      assert.ok(events.every((event) => event.url !== foreignUrl));
+    }
+  } finally {
+    await Promise.all([observer.close(), target.close()]);
+    await extensions.uninstall(secondId);
+  }
+}
 
 interface SectionResult {
   readonly section: string;

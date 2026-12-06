@@ -87,63 +87,252 @@ function installExtensionApis(): void {
       }
     };
 
-    const callApi =
-      (
-        method: string,
-        options: {
-          readonly noop?: boolean;
-          readonly defaultResponse?: unknown;
-          readonly prepare?: (args: unknown[]) => Promise<unknown[]> | unknown[];
-        } = {},
-      ) =>
-      (...rawArgs: unknown[]) => {
+    const withCallback =
+      (run: (args: unknown[]) => Promise<unknown>) =>
+      (...args: unknown[]) => {
         const callback =
-          typeof rawArgs[rawArgs.length - 1] === "function"
-            ? (rawArgs.pop() as (result?: unknown) => void)
+          typeof args[args.length - 1] === "function"
+            ? (args.pop() as (result?: unknown) => void)
             : undefined;
-
-        const run = async () => {
-          if (options.noop) return options.defaultResponse;
-          const prepared = options.prepare ? await options.prepare(rawArgs) : rawArgs;
-          return await internal.invoke(method, prepared);
-        };
-
-        if (callback) {
-          run().then(
-            (value) => {
+        if (!callback) return run(args);
+        void run(args).then(
+          (value) => {
+            setLastError(undefined);
+            callback(value);
+          },
+          (error: unknown) => {
+            setLastError(error instanceof Error ? error.message : String(error));
+            try {
+              callback(undefined);
+            } finally {
               setLastError(undefined);
-              callback(value);
-            },
-            (error: unknown) => {
-              setLastError(error instanceof Error ? error.message : String(error));
-              try {
-                callback(undefined);
-              } finally {
-                setLastError(undefined);
-              }
-            },
-          );
-          return undefined;
-        }
-        return run();
+            }
+          },
+        );
+        return undefined;
       };
+
+    const callApi = (
+      method: string,
+      options: {
+        readonly noop?: boolean;
+        readonly defaultResponse?: unknown;
+        readonly prepare?: (args: unknown[]) => Promise<unknown[]> | unknown[];
+      } = {},
+    ) =>
+      withCallback(async (args) => {
+        if (options.noop) return options.defaultResponse;
+        return await internal.invoke(method, options.prepare ? await options.prepare(args) : args);
+      });
+
+    const isRecord = (value: unknown): value is Record<string, unknown> =>
+      value !== null && typeof value === "object" && !Array.isArray(value);
+
+    const maxFilterItems = 32;
+    const maxFilterText = 2_048;
+    const maxRegexUrl = 8_192;
+    const comparisonFields = (["host", "path", "query", "url"] as const).flatMap((component) =>
+      (["Equals", "Contains", "Prefix", "Suffix"] as const).map((operation) => ({
+        component,
+        operation,
+        field: `${component}${operation}`,
+      })),
+    );
+    const urlFilterFields = new Set([
+      ...comparisonFields.map(({ field }) => field),
+      "urlMatches",
+      "originAndPathMatches",
+      "schemes",
+      "ports",
+    ]);
+
+    function compileFilterPattern(value: unknown): RegExp | undefined {
+      if (value === undefined) return undefined;
+      if (typeof value !== "string" || value.length > 256) {
+        throw new TypeError("URL filter regex must be a string of at most 256 characters.");
+      }
+      // Only simple atoms and one repetition are supported. Anchor unbounded
+      // repetitions so the matcher cannot repeat the scan at every URL offset.
+      const token =
+        /(?:\\[^0-9]|\[(?:\\.|[^\\\]])*\]|[^\\[\]()|*+?{}^$])([*+?]|\{\d{1,3}(?:,\d{0,3})?\})?/uy;
+      let offset = value.startsWith("^") ? 1 : 0;
+      let repeated = false;
+      while (offset < value.length && !(value[offset] === "$" && offset === value.length - 1)) {
+        token.lastIndex = offset;
+        const match = token.exec(value);
+        if (!match) throw new TypeError("Unsupported URL filter regex syntax.");
+        const repetition = match[1];
+        if (repetition) {
+          if (repeated || (!value.startsWith("^") && repetition !== "?")) {
+            throw new TypeError("Unsupported URL filter regex repetition.");
+          }
+          repeated = true;
+        }
+        offset = token.lastIndex;
+      }
+      try {
+        return new RegExp(value, "u");
+      } catch {
+        throw new TypeError("Invalid URL filter regex.");
+      }
+    }
+
+    function filterList<T>(value: unknown, item: (value: unknown) => T): T[] | undefined {
+      if (value === undefined) return undefined;
+      if (!Array.isArray(value)) throw new TypeError("Invalid URL filter list.");
+      const { length } = value;
+      if (!Number.isInteger(length) || length < 0 || length > maxFilterItems) {
+        throw new TypeError("Invalid URL filter list.");
+      }
+      return Array.from({ length }, (_, index) => item(value[index]));
+    }
+
+    function filterPort(value: unknown): number {
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 65_535) {
+        throw new TypeError("Invalid URL filter port.");
+      }
+      return value;
+    }
+
+    function compileNavigationFilter(filter: unknown): ((url: unknown) => boolean) | undefined {
+      if (filter === undefined) return undefined;
+      if (!isRecord(filter) || Object.keys(filter).some((field) => field !== "url")) {
+        throw new TypeError("Invalid navigation event filter.");
+      }
+      const matchers = filterList(filter.url, (rule) => {
+        if (!isRecord(rule) || Object.keys(rule).some((field) => !urlFilterFields.has(field))) {
+          throw new TypeError("Invalid URL filter.");
+        }
+        const urlMatches = compileFilterPattern(rule.urlMatches);
+        const originAndPathMatches = compileFilterPattern(rule.originAndPathMatches);
+        const schemes = filterList(rule.schemes, (scheme) => {
+          if (typeof scheme !== "string" || !/^[a-z][a-z0-9+.-]{0,31}$/u.test(scheme)) {
+            throw new TypeError("Invalid URL filter scheme.");
+          }
+          return scheme;
+        });
+        const ports = filterList(rule.ports, (port) => {
+          if (!Array.isArray(port)) return filterPort(port);
+          if (port.length !== 2) throw new TypeError("Invalid URL filter port range.");
+          const min = filterPort(port[0]);
+          const max = filterPort(port[1]);
+          if (min > max) throw new TypeError("Invalid URL filter port range.");
+          return [min, max] as const;
+        });
+        const checks = comparisonFields.flatMap(({ component, operation, field }) => {
+          const value = rule[field];
+          if (value === undefined) return [];
+          if (typeof value !== "string" || value.length > maxFilterText) {
+            throw new TypeError("Invalid URL filter comparison.");
+          }
+          return [{ component, operation, value }];
+        });
+
+        return (url: URL, full: string, originAndPath: string) => {
+          const scheme = url.protocol.slice(0, -1);
+          const defaultPorts: Record<string, number> = {
+            http: 80,
+            https: 443,
+            ws: 80,
+            wss: 443,
+            ftp: 21,
+          };
+          const port = url.port ? Number(url.port) : (defaultPorts[scheme] ?? -1);
+          if (schemes && !schemes.includes(scheme)) return false;
+          if (
+            ports &&
+            !ports.some((range) =>
+              typeof range === "number" ? port === range : port >= range[0] && port <= range[1],
+            )
+          )
+            return false;
+          if (urlMatches && (full.length > maxRegexUrl || !urlMatches.test(full))) return false;
+          if (
+            originAndPathMatches &&
+            (originAndPath.length > maxRegexUrl || !originAndPathMatches.test(originAndPath))
+          )
+            return false;
+
+          const parts = {
+            host: url.hostname,
+            path: url.pathname,
+            query: url.search.slice(1),
+            url: full,
+          };
+          return checks.every(({ component, operation, value }) => {
+            const actual = parts[component];
+            if (component === "host" && value.startsWith(".")) {
+              // Host filters can match a component boundary at the beginning of the hostname.
+              if (operation === "Contains") return `.${actual}`.includes(value);
+              if (operation === "Prefix") return `.${actual}`.startsWith(value);
+              if (operation === "Equals") return `.${actual}` === value;
+            }
+            if (component === "query" && value.startsWith("?")) {
+              return operation === "Equals" || operation === "Suffix"
+                ? url.search === value
+                : url.search.startsWith(value);
+            }
+            switch (operation) {
+              case "Equals":
+                return actual === value;
+              case "Contains":
+                return actual.includes(value);
+              case "Prefix":
+                return actual.startsWith(value);
+              case "Suffix":
+                return actual.endsWith(value);
+            }
+          });
+        };
+      });
+
+      if (!matchers?.length) return undefined;
+      return (rawUrl) => {
+        if (typeof rawUrl !== "string") return false;
+        let url: URL;
+        try {
+          url = new URL(rawUrl);
+        } catch {
+          return false;
+        }
+        url.username = "";
+        url.password = "";
+        url.hash = "";
+        const full = url.href;
+        const query = full.indexOf("?");
+        const originAndPath = query < 0 ? full : full.slice(0, query);
+        return matchers.some((matches) => matches(url, full, originAndPath));
+      };
+    }
+
+    type EventCallback = (...args: unknown[]) => void;
 
     class ExtensionEvent {
       readonly #name: string;
-      readonly #callbacks = new Set<(...args: unknown[]) => void>();
+      readonly #callbacks = new Map<EventCallback, EventCallback>();
       constructor(name: string) {
         this.#name = name;
       }
-      addListener(callback: (...args: unknown[]) => void): void {
+      addListener(callback: EventCallback, filter?: unknown): void {
         if (typeof callback !== "function" || this.#callbacks.has(callback)) return;
-        this.#callbacks.add(callback);
-        internal.addListener(this.#name, callback);
+        const matches = this.#name.startsWith("webNavigation.")
+          ? compileNavigationFilter(filter)
+          : undefined;
+        const listener: EventCallback = matches
+          ? (...args) => {
+              if (isRecord(args[0]) && matches(args[0].url)) callback(...args);
+            }
+          : callback;
+        this.#callbacks.set(callback, listener);
+        internal.addListener(this.#name, listener);
       }
-      removeListener(callback: (...args: unknown[]) => void): void {
-        if (!this.#callbacks.delete(callback)) return;
-        internal.removeListener(this.#name, callback);
+      removeListener(callback: EventCallback): void {
+        const listener = this.#callbacks.get(callback);
+        if (!listener) return;
+        this.#callbacks.delete(callback);
+        internal.removeListener(this.#name, listener);
       }
-      hasListener(callback: (...args: unknown[]) => void): boolean {
+      hasListener(callback: EventCallback): boolean {
         return this.#callbacks.has(callback);
       }
       hasListeners(): boolean {
@@ -312,6 +501,7 @@ function installExtensionApis(): void {
       onBeforeNavigate: new ExtensionEvent("webNavigation.onBeforeNavigate"),
       onCommitted: new ExtensionEvent("webNavigation.onCommitted"),
       onCompleted: new ExtensionEvent("webNavigation.onCompleted"),
+      onErrorOccurred: new ExtensionEvent("webNavigation.onErrorOccurred"),
       onDOMContentLoaded: new ExtensionEvent("webNavigation.onDOMContentLoaded"),
       onHistoryStateUpdated: new ExtensionEvent("webNavigation.onHistoryStateUpdated"),
       onCreatedNavigationTarget: new ExtensionEvent("webNavigation.onCreatedNavigationTarget"),
@@ -324,6 +514,7 @@ function installExtensionApis(): void {
       getAll: callApi("notifications.getAll"),
       getPermissionLevel: callApi("notifications.getPermissionLevel"),
       onClicked: new ExtensionEvent("notifications.onClicked"),
+      onButtonClicked: new ExtensionEvent("notifications.onButtonClicked"),
       onClosed: new ExtensionEvent("notifications.onClosed"),
     });
 
@@ -341,17 +532,72 @@ function installExtensionApis(): void {
       onCommand: new ExtensionEvent("commands.onCommand"),
     });
 
-    extendNamespace("runtime", {
-      openOptionsPage: callApi("runtime.openOptionsPage"),
+    const nativeGetContexts =
+      typeof runtimeObj.getContexts === "function"
+        ? (runtimeObj.getContexts as (filter: unknown) => Promise<unknown>).bind(runtimeObj)
+        : undefined;
+    const contextFilterFields = {
+      contextTypes: "contextType",
+      contextIds: "contextId",
+      documentIds: "documentId",
+      documentOrigins: "documentOrigin",
+      documentUrls: "documentUrl",
+      frameIds: "frameId",
+      tabIds: "tabId",
+      windowIds: "windowId",
+    } as const;
+    const isHostedContext = (type: unknown) => type === "POPUP" || type === "TAB";
+    const getContexts = withCallback(async ([rawFilter = {}]) => {
+      if (!isRecord(rawFilter)) throw new TypeError("ContextFilter must be an object.");
+      const filter = { ...rawFilter };
+      for (const key of Object.keys(contextFilterFields)) {
+        const values = filter[key];
+        if (values === undefined) continue;
+        if (!Array.isArray(values)) throw new TypeError(`ContextFilter.${key} must be an array.`);
+        filter[key] = [...values];
+      }
+      if (filter.incognito !== undefined && typeof filter.incognito !== "boolean") {
+        throw new TypeError("ContextFilter.incognito must be a boolean.");
+      }
+      const wantsNative =
+        !Array.isArray(filter.contextTypes) ||
+        filter.contextTypes.some((type) => !isHostedContext(type));
+      const [native, hosted] = await Promise.all([
+        wantsNative && nativeGetContexts ? nativeGetContexts(filter) : [],
+        internal.invoke("runtime.getContexts", []),
+      ]);
+      // Electron classifies neither its ordinary tabs nor its hosted toolbar windows
+      // as Chromium extension views. Keep Chromium's other contexts authoritative.
+      const candidates = [
+        ...(Array.isArray(native)
+          ? native.filter((item: unknown) => isRecord(item) && !isHostedContext(item.contextType))
+          : []),
+        ...(Array.isArray(hosted) ? hosted : []),
+      ];
+      const seenContexts = new Set<string>();
+      const seenDocuments = new Set<string>();
+      return candidates.filter((context: unknown) => {
+        if (!isRecord(context) || typeof context.contextId !== "string") return false;
+        for (const [key, field] of Object.entries(contextFilterFields)) {
+          const values = filter[key];
+          if (Array.isArray(values) && !values.includes(context[field])) return false;
+        }
+        if (filter.incognito !== undefined && filter.incognito !== context.incognito) return false;
+        const documentId = typeof context.documentId === "string" ? context.documentId : undefined;
+        if (seenContexts.has(context.contextId) || (documentId && seenDocuments.has(documentId)))
+          return false;
+        seenContexts.add(context.contextId);
+        if (documentId) seenDocuments.add(documentId);
+        return true;
+      });
     });
 
-    const storageBase = chromeObj.storage as Record<string, unknown> | undefined;
-    if (storageBase && typeof storageBase === "object") {
-      extendNamespace("storage", {
-        ...(!storageBase.sync && storageBase.local ? { sync: storageBase.local } : {}),
-        ...(!storageBase.managed && storageBase.local ? { managed: storageBase.local } : {}),
-      });
-    }
+    extendNamespace("runtime", {
+      openOptionsPage: callApi("runtime.openOptionsPage"),
+      getContexts,
+      // ProfileExtensions is the sole source of committed install and update events.
+      onInstalled: new ExtensionEvent("runtime.onInstalled"),
+    });
 
     const i18nBase = chromeObj.i18n as Record<string, unknown> | undefined;
     if (!i18nBase || typeof i18nBase.getMessage !== "function") {
@@ -387,6 +633,8 @@ function installExtensionApis(): void {
   }
 }
 
-if (isExtensionContext()) {
+// Native offscreen frames have context isolation disabled and already expose Chromium's
+// runtime-only bindings. Never construct an IPC bridge in a non-isolated renderer frame.
+if ((process.contextIsolated || process.type === "service-worker") && isExtensionContext()) {
   installExtensionApis();
 }
