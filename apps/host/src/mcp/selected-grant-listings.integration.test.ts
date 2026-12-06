@@ -15,7 +15,7 @@ import {
   type BrowserProfileId,
   type UserId,
 } from "@opensteer/core";
-import type { OpensteerStore } from "@opensteer/database";
+import { PluginAgentStore, type OpensteerStore } from "@opensteer/database";
 import { machineAccessPolicyDefault } from "@opensteer/protocol";
 import { AgentSessionService } from "../agent-sessions/agent-session-service.js";
 import { requireDeviceAccess } from "../administration/device-access.js";
@@ -1140,7 +1140,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     });
     const authority = new PluginAuthority({
       store: storeFixture.store as OpensteerStore,
-      settings: { settings: async () => [] } as never,
+      settings: new PluginAgentStore(storeFixture.database),
       owner: async () => f.userId,
     });
     const caller = { ...selectedCaller(f.userId, agent.id, grant), key: `connection:${agent.id}` };
