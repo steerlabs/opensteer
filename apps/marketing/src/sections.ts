@@ -19,4 +19,13 @@ export function startSections(): void {
   document.documentElement.classList.add("js");
   watchNav();
   reveal();
+  const hero = document.querySelector(".hero");
+  if (hero && "IntersectionObserver" in window) {
+    new IntersectionObserver(
+      (entries) => {
+        hero.classList.toggle("is-offscreen", entries[0]?.isIntersecting !== true);
+      },
+      { threshold: 0 },
+    ).observe(hero);
+  }
 }

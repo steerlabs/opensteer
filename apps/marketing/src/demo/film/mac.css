@@ -50,13 +50,6 @@
   transform: translateZ(-0.24em) rotateY(180deg);
   backface-visibility: hidden;
   pointer-events: none;
-  transition: background-position 2350ms cubic-bezier(0.28, 0.06, 0.2, 1);
-}
-.fleet:not(.is-lid-closed) .mac__shell {
-  background-position:
-    95% 85%,
-    0 0,
-    0 0;
 }
 .mac__shell-logo {
   width: 4.2em;
@@ -79,16 +72,27 @@
     inset 0 0 0 0.16em #0a0a0a,
     0 2.5em 4em -2em rgb(0 0 0 / 90%);
   backface-visibility: hidden;
-  transition: box-shadow 1900ms cubic-bezier(0.3, 0, 0.3, 1);
 }
-/* Awake, the display throws a soft halo: from across the room it is the one light that comes on. */
-.fleet:not(.is-asleep) .mac__lid {
-  box-shadow:
-    inset 0 0 0 0.09em #2c2b2a,
-    inset 0 0 0 0.16em #0a0a0a,
-    0 2.5em 4em -2em rgb(0 0 0 / 90%),
-    0 0 7em 0.6em rgb(120 142 255 / 20%),
-    0 0 20em 3em rgb(120 142 255 / 6%);
+/* Awake, the display throws a soft halo via a GPU-composited opacity layer instead of repainting a giant box-shadow. */
+.mac__lid::before {
+  content: "";
+  position: absolute;
+  inset: -9em -10em;
+  z-index: -1;
+  border-radius: 6em;
+  background: radial-gradient(
+    ellipse closest-side,
+    rgb(120 142 255 / 22%) 0%,
+    rgb(120 142 255 / 8%) 52%,
+    transparent 100%
+  );
+  opacity: 1;
+  pointer-events: none;
+  transition: opacity 1900ms cubic-bezier(0.3, 0, 0.3, 1);
+}
+.fleet.is-asleep .mac__lid::before {
+  opacity: 0;
+  transition: opacity 420ms ease;
 }
 /* The glass over the whole lid: one soft diagonal sheen and a faint top edge light. */
 .mac-lid__glass {
@@ -454,7 +458,7 @@
   width: 1.62em;
   height: 1.62em;
   border-radius: 0.37em;
-  filter: drop-shadow(0 0.05em 0.08em rgb(0 0 0 / 35%));
+  box-shadow: 0 0.05em 0.1em rgb(0 0 0 / 35%);
 }
 .mac-app > svg {
   width: 100%;
@@ -783,9 +787,12 @@
   left: 100%;
 }
 
-/* The window that is not in front has grey lights. */
+/* The window that is not in front has grey lights, and skips layout/paint while covered by Opensteer. */
 .fleet[data-part="own"] .mac-sap .mac-lights span {
   background: #c9ccd2;
+}
+.fleet[data-part="own"]:not(.is-exiting) .mac-sap {
+  content-visibility: hidden;
 }
 
 /* ---------- SAP Dock icon ---------- */

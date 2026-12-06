@@ -1,6 +1,5 @@
-import { AGENT_MARK, CURSOR_MARK, LOGOS, geminiMark } from "../logos.js";
+import { AGENT_MARK, CURSOR_MARK, LOGOS } from "../logos.js";
 import { shareOf } from "./clock.js";
-import { PACER } from "./pages/pacer.js";
 import { EXCEL } from "./pages/excel.js";
 import { DECK as SLIDE, POWERPOINT } from "./pages/powerpoint.js";
 import { RETAILLINK } from "./pages/retaillink.js";
@@ -37,8 +36,8 @@ const during = (body: string, from: number, to: number, cls = ""): string =>
 const stack = (cls: string, ...layers: string[]): string =>
   `<span class="ws-stack ${cls}">${layers.join("")}</span>`;
 
-type Scene = "sales" | "deck" | "ask";
-const SCENES = ["sales", "deck", "ask"] as const;
+type Scene = "sales" | "deck";
+const SCENES = ["sales", "deck"] as const;
 const layer = (scene: Scene, body: string, solid = false): string =>
   `<div class="ws-sc ws-sc--${scene} ws-p--${scene}${solid ? " ws-sc--solid" : ""}">${body}</div>`;
 const scenes = (cls: string, of: (scene: Scene) => string, solid = false): string =>
@@ -47,7 +46,11 @@ const scenes = (cls: string, of: (scene: Scene) => string, solid = false): strin
 // ---------- The AIs' marks ----------
 
 let gradients = 0;
-const gemini = (): string => geminiMark(`ws-gem-${++gradients}`);
+/** Zero-filter colour Gemini spark (avoids 11 SVG feGaussianBlur passes inside 3D screens). */
+const gemini = (): string => {
+  const id = `ws-gem-${++gradients}`;
+  return `<svg viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#4285f4"/><stop offset="48%" stop-color="#9b72cb"/><stop offset="100%" stop-color="#d96570"/></linearGradient></defs><path fill="url(#${id})" d="M57.0667 28.6103C52.1359 26.4878 47.8217 23.576 44.1223 19.8784C40.4247 16.1808 37.5128 11.8649 35.3902 6.9342C34.5754 5.04449 33.9206 3.10204 33.4186 1.11049C33.2549 0.459368 32.6711 0.0010376 32 0.0010376C31.3288 0.0010376 30.745 0.459368 30.5813 1.11049C30.0793 3.10204 29.4246 5.04267 28.6097 6.9342C26.4872 11.8649 23.5753 16.1808 19.8777 19.8784C16.18 23.576 11.864 26.4878 6.93327 28.6103C5.04353 29.4251 3.10105 30.0799 1.10947 30.5819C0.458338 30.7456 0 31.3294 0 32.0005C0 32.6716 0.458338 33.2555 1.10947 33.4191C3.10105 33.9211 5.04172 34.5759 6.93327 35.3907C11.864 37.5132 16.1782 40.4251 19.8777 44.1226C23.5771 47.8202 26.4872 52.1361 28.6097 57.0668C29.4246 58.9565 30.0793 60.899 30.5813 62.8905C30.745 63.5416 31.3288 64 32 64C32.6711 64 33.2549 63.5416 33.4186 62.8905C33.9206 60.899 34.5754 58.9583 35.3902 57.0668C37.5128 52.1361 40.4247 47.822 44.1223 44.1226C47.8199 40.4251 52.1359 37.5132 57.0667 35.3907C58.9564 34.5759 60.8989 33.9211 62.8905 33.4191C63.5416 33.2555 64 32.6716 64 32.0005C64 31.3294 63.5416 30.7456 62.8905 30.5819C60.8989 30.0799 58.9582 29.4251 57.0667 28.6103Z"/></svg>`;
+};
 const mark = {
   claude: () => `<span class="ws-mk ws-mk--claude">${LOGOS.claude}</span>`,
   chatgpt: () => `<span class="ws-mk ws-mk--gpt">${LOGOS.chatgpt}</span>`,
@@ -100,9 +103,6 @@ const ico = {
   lock: stroke(
     `<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>`,
   ),
-  help: stroke(
-    `<circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.6M12 17h.01"/>`,
-  ),
   repeat: stroke(
     `<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>`,
   ),
@@ -110,16 +110,6 @@ const ico = {
     `<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>`,
   ),
   download: stroke(`<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>`),
-  sheet: stroke(
-    `<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16M4 15h16M10 3v18"/>`,
-  ),
-  gavel: stroke(
-    `<path d="m14 13-7.5 7.5a2.1 2.1 0 0 1-3-3L11 10"/><path d="m16 16 6-6M8 8l6-6M9 7l8 8M21 11l-8-8"/>`,
-  ),
-  calendar: stroke(
-    `<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>`,
-  ),
-  mail: stroke(`<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>`),
 };
 
 const spinner = `<span class="ws-spin"></span>`;
@@ -303,8 +293,6 @@ const PHONE_DECK = {
   back: 0.665,
   done: 0.9,
 } as const;
-
-const ASK = { check: 0.04, found: 0.2, asks: 0.24, answer: 0.74, done: 0.9 } as const;
 
 /** When each character is typed: a human rhythm, slower at word starts, with small stumbles. */
 const typing = (text: string, from: number, to: number): string => {
@@ -535,7 +523,6 @@ const macApp = (fav: Fav, app: string, file: string, agent: string, page: string
 const badge = (ai: AiKey, ...states: string[]): string =>
   `<span class="ws-bar__agent">${mark[ai]()}${states.join("")}</span>`;
 const ring = `<span class="ws-bar__ring"></span>`;
-const waitDot = `<span class="ws-bar__wait">!</span>`;
 
 // ---------- The thread ----------
 
@@ -623,50 +610,6 @@ const deckThread = `${threadHead("deck", "Q4 Board Deck")}
     replyTyping("Q4 Board Deck", DECK_REQUEST, DECK.focus, DECK.type[0], DECK.type[1], DECK.said),
   )}`;
 
-// ---------- Legacy Scene 3 (preview workbench only): docket watch ----------
-
-const askThread = `${threadHead("claude", "Kessler v. Dunmore docket")}
-  <div class="ws-flow">
-    ${said("Watch the docket for new filings.")}
-    <div class="ws-sched ws-sched--watch">
-      <span class="ws-sched__icon">${ico.eye}</span>
-      <span class="ws-sched__text"><span class="ws-sched__title">Watching · Every hour</span>${stack(
-        "ws-sched__sub",
-        off("Next check: 11:20 AM", ASK.check, "ws-snap"),
-        during("Checking now", ASK.check, ASK.found, "ws-snap ws-sched__now"),
-        on("Next check: 12:20 PM", ASK.found),
-      )}</span>
-    </div>
-    ${act(null, icon(ico.check, "ws-act__dim"), "Checked 10:20 AM.", "Nothing new.")}
-    ${act(ASK.check, working(0.165), "Docket report", "11:20 AM")}
-    <div class="ws-found ws-on ws-rise" style="--at:${ASK.found}"><span class="ws-found__icon">${ico.gavel}</span><span><b>New filing: Motion to Compel.</b> Response due Dec&nbsp;22.</span></div>
-    ${act(ASK.answer, icon(ico.check, "ws-act__ok"), "You answered:", "Add it")}
-    ${act(0.81, icon(ico.calendar, "ws-act__ok"), "Added to the calendar:", "Response due, Dec 22", "ws-act--wrap")}
-    ${act(0.86, icon(ico.mail, "ws-act__ok"), "Sent Dana a note")}
-    ${prose(ASK.done, `<b>Done.</b> The Dec&nbsp;22 deadline is on the calendar.`)}
-  </div>
-  <div class="ws-ask">
-    <div class="ws-ask__q">${ico.help}<span>Add the Dec 22 deadline to the calendar and tell Dana?</span></div>
-    ${stack(
-      "ws-ask__answers",
-      off(
-        `<span class="ws-ask__opt"><span class="ws-ask__n">1</span><span>Add it</span></span><span class="ws-ask__opt"><span class="ws-ask__n">2</span><span>Not now</span></span>`,
-        ASK.answer,
-        "ws-ask__opts",
-      ),
-      on(
-        `<span class="ws-ask__said"><span class="ws-ask__check">${ico.check}</span><span>You said: <b>Add it</b></span></span>`,
-        ASK.answer,
-        "ws-ask__done",
-      ),
-    )}
-  </div>
-  ${reply(
-    "Kessler v. Dunmore docket",
-    CHIP.claude,
-    `${off(sendBtn, ASK.check)}${during(stopBtn, ASK.check, ASK.done)}${on(sendBtn, ASK.done)}`,
-  )}`;
-
 // ---------- The window ----------
 
 const MAIN: Record<Scene, string> = {
@@ -688,19 +631,8 @@ const MAIN: Record<Scene, string> = {
     `<span class="ws-bar__agent">${mark.deck()}<span class="ws-p--deck">${during(ring, DECK.answer, DECK.built)}</span><span class="ws-p--phone">${during(ring, PHONE_DECK.back, PHONE_DECK.done)}</span></span>`,
     POWERPOINT,
   ),
-  ask: browser(
-    "court",
-    "ecf.cand.uscourts.gov",
-    badge(
-      "claude",
-      during(ring, ASK.check, ASK.asks),
-      during(waitDot, ASK.asks, ASK.answer),
-      during(ring, ASK.answer, ASK.done),
-    ),
-    PACER,
-  ),
 };
-const THREAD: Record<Scene, string> = { sales: salesThread, deck: deckThread, ask: askThread };
+const THREAD: Record<Scene, string> = { sales: salesThread, deck: deckThread };
 
 const pointer = `<span class="ws-ptr"><span class="ws-ptr__ring"></span>${svg(
   "0 0 16 18",

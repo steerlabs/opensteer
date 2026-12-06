@@ -4,6 +4,7 @@
 }
 html {
   scroll-behavior: smooth;
+  overflow-x: clip;
 }
 body {
   margin: 0;
@@ -130,10 +131,12 @@ button {
 }
 @keyframes pulse {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--ember) 45%, transparent);
+    opacity: 0.55;
+    transform: scale(1);
   }
   100% {
-    box-shadow: 0 0 0 7px color-mix(in srgb, var(--ember) 0%, transparent);
+    opacity: 0;
+    transform: scale(3.2);
   }
 }
 
@@ -142,13 +145,16 @@ button {
   position: sticky;
   top: env(safe-area-inset-top, 0px);
   z-index: 20;
-  background: color-mix(in srgb, var(--bg) 78%, transparent);
-  backdrop-filter: blur(18px) saturate(1.4);
-  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  background: var(--bg);
   border-bottom: 1px solid transparent;
-  transition: border-color 220ms;
+  transition:
+    border-color 220ms,
+    background-color 220ms;
 }
 .nav.is-scrolled {
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  backdrop-filter: blur(14px) saturate(1.3);
+  -webkit-backdrop-filter: blur(14px) saturate(1.3);
   border-bottom-color: var(--line);
 }
 .nav__inner {

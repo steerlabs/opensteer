@@ -347,8 +347,16 @@ export function mountCollaborate(root: HTMLElement): void {
     x: number;
     y: number;
     moved: boolean;
+    bounds: DOMRect;
+    chartW: number;
+    chartH: number;
   } | null = null;
   let userHover = false;
+  let hoverRaf = 0;
+  let pendingHover: { clientX: number; clientY: number } | null = null;
+  let dragRaf = 0;
+  let pendingDrag: { clientX: number; clientY: number; altKey: boolean } | null = null;
+  const labelDims = new WeakMap<HTMLElement, { w: number; h: number }>();
   let agentTarget: { element: Element; x: number; y: number } | null = null;
   let activeCommand: string | null = null;
   let commandTimer = 0;
@@ -359,48 +367,64 @@ export function mountCollaborate(root: HTMLElement): void {
     Math.max(min, Math.min(value, max));
   const glideTime = (): number => (motion.matches ? 20 : 480);
 
-  function placePointer(pointer: HTMLElement, clientX: number, clientY: number): void {
-    const bounds = slide.getBoundingClientRect();
+  function measureLabel(pointer: HTMLElement): { w: number; h: number } | null {
+    const label = pointer.querySelector<HTMLElement>(".collab__acur-name");
+    if (!label) return null;
+    const cached = labelDims.get(pointer);
+    if (cached && pointer === you) return cached;
+    const dims = { w: label.offsetWidth, h: label.offsetHeight };
+    labelDims.set(pointer, dims);
+    return dims;
+  }
+
+  function placePointer(
+    pointer: HTMLElement,
+    clientX: number,
+    clientY: number,
+    existingBounds?: DOMRect,
+  ): void {
+    const bounds = existingBounds ?? slide.getBoundingClientRect();
     if (!bounds.width || !bounds.height) return;
 
-    const label = pointer.querySelector<HTMLElement>(".collab__acur-name");
+    const dims = measureLabel(pointer);
     const x = clamp(clientX - bounds.left, 2, bounds.width - 15);
     const y = clamp(clientY - bounds.top, 2, bounds.height - 18);
-    if (label) {
-      pointer.classList.toggle(
-        "collab__acur--flip-x",
-        x + 11 + label.offsetWidth > bounds.width - 2,
-      );
-      pointer.classList.toggle(
-        "collab__acur--flip-y",
-        y + 15 + label.offsetHeight > bounds.height - 2,
-      );
+    if (dims) {
+      pointer.classList.toggle("collab__acur--flip-x", x + 11 + dims.w > bounds.width - 2);
+      pointer.classList.toggle("collab__acur--flip-y", y + 15 + dims.h > bounds.height - 2);
     }
     pointer.style.setProperty("--tip-x", `${x}px`);
     pointer.style.setProperty("--tip-y", `${y}px`);
     pointer.classList.add("collab__acur--on");
+    if (pointer === you) slide.classList.add("is-custom-cursor");
   }
 
   function positionAgent(): void {
     if (!agentTarget) return;
     const { element, x, y } = agentTarget;
+    const bounds = slide.getBoundingClientRect();
     const rect = element.getBoundingClientRect();
-    placePointer(agent, rect.left + rect.width * x, rect.top + rect.height * y);
+    placePointer(agent, rect.left + rect.width * x, rect.top + rect.height * y, bounds);
   }
 
   function aimAgent(element: Element, x: number, y: number, label = "", animate = true): void {
     agent.classList.toggle("collab__acur--moving", animate);
     action.textContent = label;
     action.hidden = !label;
+    labelDims.delete(agent);
     agentTarget = { element, x, y };
     positionAgent();
   }
 
   function clickAtTip(): void {
     if (!ring) return;
-    ring.classList.remove("is-clicking");
-    void ring.offsetWidth;
-    ring.classList.add("is-clicking");
+    ring.animate(
+      [
+        { opacity: 0.92, transform: "scale(0.28)" },
+        { opacity: 0, transform: "scale(1.8)" },
+      ],
+      { duration: 460, easing: "ease-out" },
+    );
   }
 
   function parkAgent(): void {
@@ -461,11 +485,20 @@ export function mountCollaborate(root: HTMLElement): void {
     guideY.hidden = true;
   }
 
-  function moveChart(x: number, y: number, snap: boolean): void {
-    const bounds = slide.getBoundingClientRect();
+  function moveChart(
+    x: number,
+    y: number,
+    snap: boolean,
+    existingBounds?: DOMRect,
+    chartW?: number,
+    chartH?: number,
+  ): void {
+    const bounds = existingBounds ?? slide.getBoundingClientRect();
     if (!bounds.width || !bounds.height) return;
-    const maxX = 97 - (chart.offsetWidth / bounds.width) * 100;
-    const maxY = 91 - (chart.offsetHeight / bounds.height) * 100;
+    const w = chartW ?? chart.offsetWidth;
+    const h = chartH ?? chart.offsetHeight;
+    const maxX = 97 - (w / bounds.width) * 100;
+    const maxY = 91 - (h / bounds.height) * 100;
     let nextX = clamp(x, 41, maxX);
     let nextY = clamp(y, 30, maxY);
     const snapTo = (value: number, targets: readonly number[], size: number): number | undefined =>
@@ -532,12 +565,22 @@ export function mountCollaborate(root: HTMLElement): void {
     const active = document.activeElement as HTMLElement | null;
     if (event.pointerType !== "mouse" || drag || (active && bullets.includes(active))) return;
     userHover = true;
-    caret.hidden = true;
-    placePointer(you, event.clientX, event.clientY);
+    pendingHover = { clientX: event.clientX, clientY: event.clientY };
+    if (!hoverRaf) {
+      hoverRaf = requestAnimationFrame(() => {
+        hoverRaf = 0;
+        if (!pendingHover || drag || !userHover) return;
+        const { clientX, clientY } = pendingHover;
+        pendingHover = null;
+        caret.hidden = true;
+        placePointer(you, clientX, clientY);
+      });
+    }
   });
 
   slide.addEventListener("pointerleave", () => {
     userHover = false;
+    pendingHover = null;
     if (!drag) positionCaret();
   });
 
@@ -545,6 +588,9 @@ export function mountCollaborate(root: HTMLElement): void {
     if (!event.isPrimary || event.button !== 0) return;
     event.preventDefault();
     window.clearTimeout(alignTimer);
+    const bounds = slide.getBoundingClientRect();
+    const chartW = chart.offsetWidth;
+    const chartH = chart.offsetHeight;
     chart.focus({ preventScroll: true });
     chart.dataset["owner"] = "you";
     chart.dataset["dragging"] = "";
@@ -554,28 +600,52 @@ export function mountCollaborate(root: HTMLElement): void {
       clientY: event.clientY,
       ...chartPosition,
       moved: false,
+      bounds,
+      chartW,
+      chartH,
     };
     chart.setPointerCapture(event.pointerId);
     caret.hidden = true;
-    placePointer(you, event.clientX, event.clientY);
+    placePointer(you, event.clientX, event.clientY, bounds);
   });
+
+  function flushDrag(): void {
+    if (!pendingDrag || !drag) return;
+    const { clientX, clientY, altKey } = pendingDrag;
+    pendingDrag = null;
+    const dx = clientX - drag.clientX;
+    const dy = clientY - drag.clientY;
+    if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+    drag.moved = true;
+    // Reuse bounds captured at pointerdown so dragging performs zero read-after-write reflows.
+    moveChart(
+      drag.x + (dx / drag.bounds.width) * 100,
+      drag.y + (dy / drag.bounds.height) * 100,
+      !altKey,
+      drag.bounds,
+      drag.chartW,
+      drag.chartH,
+    );
+    placePointer(you, clientX, clientY, drag.bounds);
+  }
 
   chart.addEventListener("pointermove", (event) => {
     if (drag?.id !== event.pointerId) return;
-    const dx = event.clientX - drag.clientX;
-    const dy = event.clientY - drag.clientY;
-    if (!drag.moved && Math.hypot(dx, dy) < 3) return;
-    drag.moved = true;
-    moveChart(
-      drag.x + (dx / slide.clientWidth) * 100,
-      drag.y + (dy / slide.clientHeight) * 100,
-      !event.altKey,
-    );
-    placePointer(you, event.clientX, event.clientY);
+    pendingDrag = { clientX: event.clientX, clientY: event.clientY, altKey: event.altKey };
+    if (!dragRaf) {
+      dragRaf = requestAnimationFrame(() => {
+        dragRaf = 0;
+        flushDrag();
+      });
+    }
   });
 
   function releaseChart(event: PointerEvent): void {
     if (drag?.id !== event.pointerId) return;
+    cancelAnimationFrame(dragRaf);
+    dragRaf = 0;
+    if (event.type === "pointerup") flushDrag();
+    pendingDrag = null;
     alignPending = alignPending || drag.moved;
     drag = null;
     if (chart.hasPointerCapture(event.pointerId)) chart.releasePointerCapture(event.pointerId);
@@ -741,9 +811,22 @@ export function mountCollaborate(root: HTMLElement): void {
   });
 
   new ResizeObserver(() => {
+    labelDims.delete(you);
+    labelDims.delete(agent);
     if (!drag && !userHover) positionCaret();
     positionAgent();
   }).observe(slide);
+
+  if ("IntersectionObserver" in window) {
+    new IntersectionObserver(
+      (entries) => {
+        root.classList.toggle("is-visible", entries[0]?.isIntersecting === true);
+      },
+      { threshold: 0.05 },
+    ).observe(root);
+  } else {
+    root.classList.add("is-visible");
+  }
 
   bullets.forEach((_, index) => syncBullet(index));
   updateComposer();

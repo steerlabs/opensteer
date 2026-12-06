@@ -108,18 +108,39 @@ export function mountAis(root: HTMLElement): void {
 
   let activeIdx = 0;
   let autoCycle = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  let elapsed = 0;
   const CYCLE_MS = 2400;
+  let visible = false;
+  let timer = 0;
+
+  const stopAuto = (): void => {
+    window.clearInterval(timer);
+    timer = 0;
+  };
+
+  const syncAuto = (): void => {
+    if (autoCycle && visible && !document.hidden) {
+      if (!timer) {
+        timer = window.setInterval(() => {
+          if (!autoCycle || !visible || document.hidden) return;
+          select((activeIdx + 1) % HARNESSES.length, false);
+        }, CYCLE_MS);
+      }
+    } else {
+      stopAuto();
+    }
+  };
 
   const select = (idx: number, userTriggered = false): void => {
     activeIdx = idx;
-    if (userTriggered) autoCycle = false;
-    elapsed = 0;
+    if (userTriggered) {
+      autoCycle = false;
+      stopAuto();
+    }
     const item = HARNESSES[idx];
     if (!item) return;
 
     tiles.forEach((tile, i) => tile.setAttribute("aria-selected", String(i === idx)));
-    if (ring) ring.style.transform = `translateX(calc(${idx} * (100% + 10px)))`;
+    if (ring) ring.style.transform = `translate3d(calc(${idx} * (100% + 10px)), 0, 0)`;
     if (nameEl) nameEl.textContent = item.name;
     if (planEl) planEl.textContent = item.plan;
     if (tagEl) tagEl.textContent = item.tag;
@@ -132,28 +153,18 @@ export function mountAis(root: HTMLElement): void {
 
   if (!autoCycle) return;
 
-  let visible = true;
   if ("IntersectionObserver" in window) {
     const io = new IntersectionObserver(
       (entries) => {
-        visible = entries[0]?.isIntersecting ?? true;
+        visible = entries[0]?.isIntersecting === true;
+        syncAuto();
       },
       { threshold: 0.05 },
     );
     io.observe(root);
+  } else {
+    visible = true;
+    syncAuto();
   }
-
-  let lastT = performance.now();
-  const tick = (now: number): void => {
-    const dt = Math.min(50, now - lastT);
-    lastT = now;
-    if (autoCycle && visible) {
-      elapsed += dt;
-      if (elapsed >= CYCLE_MS) {
-        select((activeIdx + 1) % HARNESSES.length, false);
-      }
-    }
-    if (autoCycle) window.requestAnimationFrame(tick);
-  };
-  window.requestAnimationFrame(tick);
+  document.addEventListener("visibilitychange", syncAuto);
 }

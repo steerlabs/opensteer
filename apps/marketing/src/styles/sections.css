@@ -362,6 +362,7 @@
   }
 }
 .ctl__live {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -378,6 +379,18 @@
 }
 [data-step="asking"] .ctl__live::before {
   background: var(--ember);
+}
+[data-step="asking"].is-visible .ctl__live::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: var(--ember);
+  pointer-events: none;
   animation: pulse 1.8s var(--ease-out) infinite;
 }
 [data-step="declined"] .ctl__live::before {
