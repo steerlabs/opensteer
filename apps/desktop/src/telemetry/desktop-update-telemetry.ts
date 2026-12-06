@@ -16,7 +16,7 @@ export interface DesktopUpdateTelemetryHandle {
 
 /**
  * Observes desktop updater transitions and reports channel switches, update
- * availability/downloads (deduplicated per channel+version so 4-hour rechecks
+ * availability/downloads (deduplicated per channel+version so periodic rechecks
  * don't repeat), and sanitized update failures (covering both manual and
  * background checks, downloads, signature failures, and downgrade refusals).
  */
@@ -29,10 +29,16 @@ export function attachDesktopUpdateTelemetry(options: {
   let previousStatus = options.initialState.status;
   let currentChannel: TelemetryReleaseChannel = options.initialState.channel;
   const reportedAvailableVersions = new Set<string>();
+  const reportedDownloadedVersions = new Set<string>();
   const reportedCheckFailureChannels = new Set<TelemetryReleaseChannel>();
 
   if (options.initialState.status === "available" && options.initialState.availableVersion) {
     reportedAvailableVersions.add(
+      `${options.initialState.channel}:${options.initialState.availableVersion}`,
+    );
+  }
+  if (options.initialState.status === "downloaded" && options.initialState.availableVersion) {
+    reportedDownloadedVersions.add(
       `${options.initialState.channel}:${options.initialState.availableVersion}`,
     );
   }
@@ -58,7 +64,10 @@ export function attachDesktopUpdateTelemetry(options: {
       reportedCheckFailureChannels.delete(state.channel);
     }
 
-    if (state.status === "available") {
+    if (
+      state.status === "available" ||
+      (state.status === "downloading" && state.availableVersion !== null)
+    ) {
       const versionKey = `${state.channel}:${state.availableVersion ?? ""}`;
       if (!reportedAvailableVersions.has(versionKey)) {
         reportedAvailableVersions.add(versionKey);
@@ -68,10 +77,14 @@ export function attachDesktopUpdateTelemetry(options: {
         });
       }
     } else if (state.status === "downloaded" && previousStatus !== "downloaded") {
-      options.record({
-        name: "update_event",
-        properties: { action: "downloaded", channel: state.channel },
-      });
+      const versionKey = `${state.channel}:${state.availableVersion ?? ""}`;
+      if (!reportedDownloadedVersions.has(versionKey)) {
+        reportedDownloadedVersions.add(versionKey);
+        options.record({
+          name: "update_event",
+          properties: { action: "downloaded", channel: state.channel },
+        });
+      }
     }
 
     previousStatus = state.status;
