@@ -3568,14 +3568,19 @@ it("runs the post-wake status check at most once, creates no demand, and does no
         if (kind === "idle" && statusReads >= 1) idleAfterCheck.push(ms);
         return wait();
       },
+      // The wake's own reads are behind it, and the check is a later turn's: it may come due
+      // before this test reads the slot, so counting starts here, not after that read.
+      onWake: () => {
+        track = true;
+      },
     });
     await home.recover();
     await f.openSession(home);
     expect(await home.tryPark()).toBe("parked");
 
     (await home.gate.reserve(AbortSignal.timeout(15_000))).release();
+    expect(track).toBe(true);
     expect((await f.slot())?.epoch).toBe(2);
-    track = true;
 
     await vi.waitFor(() => expect(statusReads).toBe(1), { timeout: 3_000 });
     await vi.waitFor(() => expect(idleAfterCheck.length).toBeGreaterThanOrEqual(1), {

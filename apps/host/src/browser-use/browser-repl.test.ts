@@ -630,6 +630,44 @@ describe("browser REPL", () => {
     }
   });
 
+  it("completes a script that caught an action's timeout once the reply the action left owed comes", async () => {
+    const held = Promise.withResolvers<string>();
+    const methods: string[] = [];
+    const command = vi.fn<BrowserUsePort["command"]>(async (_target, method, params) => {
+      methods.push(method);
+      // The action's own lookup answers only after the action has run out of time and released
+      // its object group: its caller already has the timeout when the reply comes.
+      if (method === "Runtime.callFunctionOn") return held.promise;
+      if (method === "Runtime.releaseObjectGroup")
+        setTimeout(() => held.resolve('{"result":{"objectId":"none"}}'), 100);
+      return params?.expression === "document" ? '{"result":{"objectId":"doc"}}' : "{}";
+    });
+    const { run } = setup({ command });
+    try {
+      const result = await run(`${bind}
+        try { await page.locator("#target").click({ timeout: 100 }); }
+        catch (error) { print(error.message); }
+        return "caught";
+      `);
+      expect(result).toEqual({
+        content: [
+          {
+            type: "text",
+            text: 'page.locator("#target").click(): Timeout 100ms: waiting for CDP Runtime.callFunctionOn',
+          },
+          text("caught"),
+        ],
+      });
+      expect(methods).toEqual([
+        "Runtime.evaluate",
+        "Runtime.callFunctionOn",
+        "Runtime.releaseObjectGroup",
+      ]);
+    } finally {
+      held.resolve("{}");
+    }
+  });
+
   it("does not turn a caught lost browser reply into success", async () => {
     const { run } = setup({
       command: async () => {

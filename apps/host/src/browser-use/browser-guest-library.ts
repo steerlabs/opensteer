@@ -79,10 +79,23 @@ const states = new Map();
 const clearListeners = Function.prototype.call.bind(Set.prototype.clear);
 const visitStates = Function.prototype.call.bind(Map.prototype.forEach, states);
 globalThis.__browserEndCall = () => visitStates(state => clearListeners(state.listeners));
+// Settles once the script's body has and, if it returned, once each command its page actions
+// left unanswered at their own timeouts has answered or had its grace: those replies are the
+// harness's, never the script's own pending operations.
+globalThis.__browserSettleCall = async body => {
+  try {
+    await body;
+  } catch {
+    return;
+  }
+  const settling = [];
+  visitStates(state => { if (state.settleOutstanding) settling[settling.length] = state.settleOutstanding(); });
+  for (let index = 0; index < settling.length; index++) await settling[index];
+};
 function stateFor(handle) {
   if (!states.has(handle)) states.set(handle, {
     events: [], bytes: 0, listeners: new Set(), open: new Map(), observed: new Map(), sequence: new Map(),
-    page: undefined, ended: false,
+    page: undefined, settleOutstanding: undefined, ended: false,
   });
   return states.get(handle);
 }
@@ -161,7 +174,7 @@ function bindPage({ handle, tabId, targetId, sessionId, dialog }) {
     return command("Page.captureScreenshot", { format: "png" }, sessionId, true);
   };
   let readyForInput;
-  const { page, fillInput, pressKey } = createPage({
+  const { page, fillInput, pressKey, settleOutstanding } = createPage({
     bind: async () => ({ sessionId, targetId }),
     command,
     enableInput: session => readyForInput ??= command("Page.enable", {}, session).catch(error => {
@@ -254,6 +267,7 @@ function bindPage({ handle, tabId, targetId, sessionId, dialog }) {
       clearTimeout(deadline);
     }
   };
+  state.settleOutstanding = settleOutstanding;
   state.page = Object.freeze({
     ...page, tabId, captureScreenshot,
     close: () => command("Target.closeTarget", { targetId }),
