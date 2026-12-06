@@ -1860,6 +1860,7 @@ async function runDesktop(
   const installUpdate = (controls: { readonly markArmed: () => void }) =>
     handOffDesktopUpdate({
       isReady: () => updateReady,
+      verifyArchive: () => updater.hasReadyArchive(),
       destroyWindows: () => {
         for (const window of BaseWindow.getAllWindows()) window.destroy();
       },

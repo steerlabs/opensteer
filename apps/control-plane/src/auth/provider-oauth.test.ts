@@ -18,6 +18,7 @@ import {
   exchangeDeclarativeAuthorizationToken,
   missingRequiredScopes,
   refreshDeclarativeCredential,
+  revokeDeclarativeCredential,
 } from "./provider-oauth-flow.js";
 
 const oauthConfig = OAuthMethodConfigSchema.parse({
@@ -28,6 +29,113 @@ const oauthConfig = OAuthMethodConfigSchema.parse({
   scopeSeparator: " ",
   extraAuthorizeParams: { audience: "api", prompt: "consent" },
   scopes: ["openid", "profile", "contacts.read"],
+});
+
+describe("Dropbox token revocation", () => {
+  const revocationUrl = "https://api.dropboxapi.com/2/auth/token/revoke";
+  const tokenUrl = "https://api.dropboxapi.com/oauth2/token";
+  const config = OAuthMethodConfigSchema.parse({
+    authorizationUrl: "https://www.dropbox.com/oauth2/authorize",
+    tokenUrl,
+    clientAuth: "body",
+    usesPkce: false,
+    scopes: ["files.metadata.read"],
+    revocation: { method: "post-bearer", url: revocationUrl },
+  });
+
+  it("refreshes an expired credential and revokes the resulting grant by bearer header", async () => {
+    const providerFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ error: { ".tag": "expired_access_token" } }, { status: 401 }),
+      )
+      .mockResolvedValueOnce(Response.json({ access_token: "renewed", token_type: "bearer" }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    await revokeDeclarativeCredential({
+      accessToken: "expired",
+      clientId: "dropbox-client",
+      clientSecret: "dropbox-secret",
+      config,
+      fetch: providerFetch,
+      refreshToken: "refresh",
+    });
+
+    expect(providerFetch.mock.calls.map(([url]) => url)).toEqual([
+      revocationUrl,
+      tokenUrl,
+      revocationUrl,
+    ]);
+    const firstRequest = providerFetch.mock.calls[0]?.[1];
+    const lastRequest = providerFetch.mock.calls[2]?.[1];
+    expect(firstRequest).toMatchObject({
+      method: "POST",
+      redirect: "manual",
+      headers: { authorization: "Bearer expired" },
+    });
+    expect(firstRequest?.body).toBeUndefined();
+    expect(lastRequest?.headers).toEqual({ authorization: "Bearer renewed" });
+    expect(lastRequest?.body).toBeUndefined();
+  });
+
+  it("treats already-revoked Dropbox access or refresh grants as revoked", async () => {
+    const revokedAccessFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ error: { ".tag": "invalid_access_token" } }, { status: 401 }),
+      );
+    await expect(
+      revokeDeclarativeCredential({
+        accessToken: "already-revoked",
+        clientId: "dropbox-client",
+        clientSecret: "dropbox-secret",
+        config,
+        fetch: revokedAccessFetch,
+        refreshToken: "refresh",
+      }),
+    ).resolves.toBeUndefined();
+    expect(revokedAccessFetch).toHaveBeenCalledTimes(1);
+
+    const revokedRefreshFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ error: { ".tag": "expired_access_token" } }, { status: 401 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: "invalid_grant", error_description: "refresh token is invalid or revoked" },
+          { status: 400 },
+        ),
+      );
+    await expect(
+      revokeDeclarativeCredential({
+        accessToken: "expired",
+        clientId: "dropbox-client",
+        clientSecret: "dropbox-secret",
+        config,
+        fetch: revokedRefreshFetch,
+        refreshToken: "revoked-refresh",
+      }),
+    ).resolves.toBeUndefined();
+    expect(revokedRefreshFetch.mock.calls.map(([url]) => url)).toEqual([revocationUrl, tokenUrl]);
+  });
+
+  it("keeps an unconfirmed revocation failed without refreshing or following a redirect", async () => {
+    const providerFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.redirect("https://other.example/revoke", 307));
+
+    await expect(
+      revokeDeclarativeCredential({
+        accessToken: "current",
+        clientId: "dropbox-client",
+        config,
+        fetch: providerFetch,
+        refreshToken: "refresh",
+      }),
+    ).rejects.toThrow("HTTP 307");
+    expect(providerFetch).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("OAuth primitives", () => {

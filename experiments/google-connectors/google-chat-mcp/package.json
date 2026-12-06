@@ -7,6 +7,6 @@
   },
   "pluginEngine": {
     "title": "Google Chat",
-    "description": "Find conversations and send messages in Google Chat."
+    "description": "Find conversations in Google Chat."
   }
 }
