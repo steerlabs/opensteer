@@ -214,12 +214,13 @@ export class LocalMcpServerStore {
     }
   }
 
-  unsettledServerAttempts(serverId: IntegrationServerId) {
+  unsettledServerAttempts(serverId: IntegrationServerId, throughGeneration: number) {
     return this.#database
       .selectFrom("pluginServerAttempts")
       .selectAll()
       .where("backend", "=", "mcp")
       .where("resourceId", "=", serverId)
+      .where("generation", "<=", throughGeneration)
       .where("terminalEvidenceAt", "is", null)
       .orderBy("id")
       .execute();
@@ -283,15 +284,22 @@ export class LocalMcpServerStore {
     serverId: IntegrationServerId,
     version: number,
     runnerId: RunnerId,
-    readmit?: (tx: Transaction<DatabaseSchema>) => Promise<void>,
-    activate?: number,
+    options: {
+      readonly readmit?: (tx: Transaction<DatabaseSchema>) => Promise<unknown>;
+      readonly activate?: number;
+      readonly running?: boolean;
+      readonly start?: {
+        readonly attemptId: () => string | null;
+        readonly record: (tx: Transaction<DatabaseSchema>, generation: number) => Promise<unknown>;
+      };
+    } = {},
   ) {
     const named = await this.get(serverId);
     if (!named?.runnerId)
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
     const computers = [...new Set([named.runnerId, runnerId])].sort();
     await commitPersonalMutation(this.#database, async (tx) => {
-      await readmit?.(tx);
+      await options.readmit?.(tx);
       for (const computer of computers) await lockComputer(tx, computer);
       await lockServer(tx, serverId);
       const current = (await records(tx, await serverRows(tx, serverId)))[0];
@@ -315,9 +323,9 @@ export class LocalMcpServerStore {
         });
       if ((await machineOwnershipIn(tx, runnerId))?.effectiveOwner !== owner)
         throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-      const retained = await this.retainedVersion(owner, serverId, activate ?? version, tx);
-      if (activate !== undefined && retained.runnerId !== runnerId) throw changedServer();
-      const running = !readmit && activate === undefined;
+      const retained = await this.retainedVersion(owner, serverId, options.activate ?? version, tx);
+      if (options.activate !== undefined && retained.runnerId !== runnerId) throw changedServer();
+      const running = options.running === true;
       await tx
         .updateTable("integrationServers")
         .set((eb) => ({
@@ -327,12 +335,13 @@ export class LocalMcpServerStore {
           statusDetail: running ? "Waiting to start on the computer that runs it." : "Stopped.",
           runtimeRequested: running,
           runtimeStartKey: null,
-          runtimeOwnerAttemptId: null,
+          runtimeOwnerAttemptId: options.start?.attemptId() ?? null,
           runtimeFailed: false,
           toolGeneration: eb("toolGeneration", "+", 1),
         }))
         .where("id", "=", serverId)
         .execute();
+      await options.start?.record(tx, current.toolGeneration + 1);
     });
   }
 

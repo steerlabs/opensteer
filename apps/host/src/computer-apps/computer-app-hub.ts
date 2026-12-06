@@ -1975,15 +1975,23 @@ export class ComputerAppHub {
   async stopMcpServer(
     runnerId: RunnerId,
     serverId: IntegrationServerId,
-    owner?: { readonly id: string; readonly runnerConnectionId: string },
+    fence?: {
+      readonly id?: string;
+      readonly runnerConnectionId: string;
+      readonly runnerBootId: string;
+    },
   ): Promise<void> {
     const entry = this.#byRunner.get(runnerId);
-    if (owner && entry?.stream.fence.auxiliaryStreamId !== owner.runnerConnectionId)
+    if (
+      fence &&
+      (entry?.stream.fence.auxiliaryStreamId !== fence.runnerConnectionId ||
+        entry.stream.fence.bootId !== fence.runnerBootId)
+    )
       throw new ComputerMcpSessionError("offline", "That computer's connection changed.");
     if (!entry) return;
     await Promise.all(
       [...entry.mcpSessions].flatMap(([sessionId, session]) =>
-        session.serverId === serverId && (!owner || session.ownerAttemptId === owner.id)
+        session.serverId === serverId && (!fence?.id || session.ownerAttemptId === fence.id)
           ? [this.#closeMcpSession(entry, sessionId, session)]
           : [],
       ),
