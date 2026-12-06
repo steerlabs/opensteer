@@ -222,26 +222,6 @@ describe("MediaUplink", () => {
     });
     expect(browser.connected).toBe(true);
   });
-
-  it("requests a ticket via watchdog if activate receives no unsolicited ticket", async () => {
-    vi.useFakeTimers();
-    try {
-      let requests = 0;
-      const uplink = new MediaUplink({
-        transport: { hostOrigin: new URL("http://127.0.0.1:4310"), mode: "development" },
-        requestTicket: async () => {
-          requests += 1;
-        },
-      });
-      cleanups.push(() => uplink.deactivate());
-      uplink.activate();
-      expect(requests).toBe(0);
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(requests).toBe(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
 });
 
 describe("keepRuntimeMediaPipe", () => {

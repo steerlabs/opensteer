@@ -17,6 +17,7 @@ import type { RunnerModuleStream } from "./module-connection.js";
 import { SocketFrameQueue } from "./socket-frame-queue.js";
 import { runnerWebSocketTransport } from "./transport.js";
 
+const defaultMaxAuxiliaryPayloadBytes = 8 * 1024 * 1024 + 16 * 1024;
 const handshakeTimeoutMs = 15_000;
 const transportCloseWaitMs = 1_000;
 
@@ -62,7 +63,7 @@ export async function openRunnerAuxiliaryStream(options: {
     ...(transport.ca ? { ca: transport.ca } : {}),
     followRedirects: false,
     ...(options.headers ? { headers: { ...options.headers } } : {}),
-    ...(options.maxPayloadBytes ? { maxPayload: options.maxPayloadBytes } : {}),
+    maxPayload: options.maxPayloadBytes ?? defaultMaxAuxiliaryPayloadBytes,
     perMessageDeflate: false,
     rejectUnauthorized: true,
   });
@@ -73,7 +74,10 @@ export async function openRunnerAuxiliaryStream(options: {
   // Own `"message"` from the moment the socket exists so frames sent right after
   // the challenge or welcome (even in the same TCP read or during `onAttach`) are
   // buffered rather than dropped before steady-state dispatch begins.
-  const frames = new SocketFrameQueue(socket, "The module stream closed during its handshake");
+  const frames = new SocketFrameQueue(socket, {
+    closeMessage: "The module stream closed during its handshake",
+    overflowCloseReason: "module input queue exceeded",
+  });
   const fence = new RunnerAuxiliaryFenceLedger();
   let welcome: ReturnType<typeof RunnerAuxiliaryWelcomeSchema.parse>;
   try {
@@ -128,9 +132,11 @@ export async function openRunnerAuxiliaryStream(options: {
     },
   });
   let invalidation: Promise<void> | undefined;
+  let invalidationReason: Error | undefined;
   const invalidate = (reason: Error): Promise<void> => {
     if (invalidation) return invalidation;
-    frames.dispose();
+    invalidationReason = reason;
+    frames.dispose(reason);
     let moduleCleanup: Promise<void>;
     try {
       moduleCleanup = Promise.resolve(options.onInvalidated?.(reason));
@@ -162,7 +168,9 @@ export async function openRunnerAuxiliaryStream(options: {
     socket.once("close", () => {
       fence.release();
       if (terminateTimer) clearTimeout(terminateTimer);
-      void invalidate(new Error("Runner auxiliary stream closed")).then(() => resolve());
+      void invalidate(frames.ended ?? new Error("Runner auxiliary stream closed")).then(() =>
+        resolve(),
+      );
     });
   });
   const stream: RunnerModuleStream = {
@@ -176,25 +184,46 @@ export async function openRunnerAuxiliaryStream(options: {
     fence: fence.fence,
     send: (frame, binary) => send(socket, frame, binary),
   };
-  if (frames.ended || socket.readyState !== WebSocket.OPEN) {
-    const reason = frames.ended ?? new Error("Runner auxiliary stream closed");
-    fence.release();
-    await invalidate(reason);
-    throw reason;
-  }
+  const assertStreamAlive = async (): Promise<void> => {
+    if (options.signal.aborted) {
+      const reason = new Error("The module stream was aborted");
+      fence.release();
+      closeTransport(1000, "module stream aborted");
+      await invalidate(reason);
+      throw reason;
+    }
+    if (fence.expired) {
+      const reason = new Error("The auxiliary stream lease has expired");
+      fence.release();
+      closeTransport(4000, "module stream lease expired");
+      await invalidate(reason);
+      throw reason;
+    }
+    if (invalidation) {
+      fence.release();
+      await invalidation;
+      throw invalidationReason ?? new Error("Runner auxiliary stream closed");
+    }
+    if (frames.ended || socket.readyState !== WebSocket.OPEN) {
+      const reason = frames.ended ?? new Error("Runner auxiliary stream closed");
+      fence.release();
+      closeTransport(1000, "module stream closed");
+      await invalidate(reason);
+      throw reason;
+    }
+  };
+  await assertStreamAlive();
   if (options.onAttach) {
     try {
       await options.onAttach(stream);
     } catch (error) {
       const reason = error instanceof Error ? error : new Error("Module attach failed");
+      fence.release();
       closeTransport(1011, "module attach failed");
       await invalidate(reason);
       throw error;
     }
-    if (invalidation) {
-      await invalidation;
-      throw new Error("Runner auxiliary stream closed");
-    }
+    await assertStreamAlive();
   }
   frames.drainTo(({ data, isBinary }) => {
     try {
@@ -253,6 +282,10 @@ function send(socket: WebSocket, frame: Buffer | string, binary: boolean): Promi
 }
 
 async function waitForOpen(socket: WebSocket, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    socket.close();
+    throw new Error("The module stream was aborted");
+  }
   await new Promise<void>((resolve, reject) => {
     const abort = () => {
       socket.close();

@@ -31,7 +31,6 @@ import { runnerWebSocketTransport, type RunnerTransportPolicy } from "./transpor
 const maxUplinkBufferedBytes = 8 * 1_024 * 1_024;
 const reconnectBaseMs = 250;
 const reconnectMaxMs = 2_000;
-const initialTicketWatchdogMs = 2_000;
 const ticketWatchdogMs = 10_000;
 const runtimePipeRetryMs = 500;
 const runtimePipeRetryMaxMs = 5_000;
@@ -100,18 +99,6 @@ export class MediaUplink {
   activate(): void {
     this.#active = true;
     this.#reconnectAttempts = 0;
-    if (!this.connected && !this.#connecting && this.#ticketWatchdogTimer === null) {
-      // If an expected unsolicited ticket never arrives, request one instead of
-      // remaining disconnected until the next module restart. Cleared at once
-      // when `connectWithTicket` or `requestTicket` runs.
-      this.#ticketWatchdogTimer = setTimeout(() => {
-        this.#ticketWatchdogTimer = null;
-        if (this.#active && !this.connected && !this.#connecting) {
-          this.#sendTicketRequest();
-        }
-      }, initialTicketWatchdogMs);
-      this.#ticketWatchdogTimer.unref();
-    }
   }
 
   /**

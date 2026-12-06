@@ -1,5 +1,6 @@
 import { createId } from "@opensteer/core";
 import {
+  HostToRunnerMessageSchema,
   RunnerAuxiliaryStreamIdSchema,
   RunnerBootIdSchema,
   RunnerChallengeIdSchema,
@@ -131,16 +132,337 @@ describe("RunnerModuleConnection", () => {
     const stop = new AbortController();
     const run = connection.run(stop.signal);
     stopping.push(async () => {
+      releaseAttach.resolve();
       stop.abort();
       await run;
     });
-    await Promise.all([attachStarted.promise, afterWelcomeSent.promise]);
-    expect(tickets).toEqual([]);
-    releaseAttach.resolve();
-    await waitFor(() => tickets.length === 1);
-    expect(tickets).toEqual(["module-initial-ticket"]);
-    expect(events).toEqual(["onStream:start", "onStream:done", "frame:browser.media.uplink"]);
+    try {
+      await Promise.all([attachStarted.promise, afterWelcomeSent.promise]);
+      expect(tickets).toEqual([]);
+      releaseAttach.resolve();
+      await waitFor(() => tickets.length === 1);
+      expect(tickets).toEqual(["module-initial-ticket"]);
+      expect(events).toEqual(["onStream:start", "onStream:done", "frame:browser.media.uplink"]);
+    } finally {
+      releaseAttach.resolve();
+    }
   });
+
+  it("closes with 1009 and skips buffered frames when auxiliary queue overflows during onStream", async () => {
+    const received: string[] = [];
+    const attachStarted = Promise.withResolvers<void>();
+    const releaseAttach = Promise.withResolvers<void>();
+    const closedCode = Promise.withResolvers<number>();
+    const streamClosed = Promise.withResolvers<void>();
+    const welcomed = Promise.withResolvers<{
+      readonly fence: Record<string, unknown>;
+      readonly send: (frames: readonly unknown[]) => void;
+    }>();
+    let attemptCount = 0;
+    const host = await startHostStub({
+      immediate: true,
+      streamLeaseMs: () => 120_000,
+      onAuxiliaryClose: (code) => {
+        if (attemptCount === 1) closedCode.resolve(code);
+      },
+      onAuxiliaryWelcomed: (auxiliaryFence, send) => {
+        welcomed.resolve({ fence: auxiliaryFence, send });
+      },
+    });
+    const stop = new AbortController();
+    const connection = moduleConnection(host.url, {
+      logger: { error: () => undefined, info: () => undefined },
+      onStream: async () => {
+        attemptCount += 1;
+        if (attemptCount === 1) {
+          attachStarted.resolve();
+          await releaseAttach.promise;
+        }
+      },
+      onStreamFrame: async (frame) => {
+        received.push(frame.toString("utf8"));
+      },
+      onStreamClosed: () => {
+        if (attemptCount === 1) {
+          stop.abort();
+          streamClosed.resolve();
+        }
+      },
+    });
+    const run = connection.run(stop.signal);
+    stopping.push(async () => {
+      releaseAttach.resolve();
+      stop.abort();
+      await run;
+    });
+    try {
+      const [{ fence, send }] = await Promise.all([welcomed.promise, attachStarted.promise]);
+      send(
+        Array.from({ length: 65 }, (_, index) => ({
+          ...fence,
+          type: "browser.media.uplink",
+          ticket: `overflow-${index}`,
+        })),
+      );
+      expect(await closedCode.promise).toBe(1009);
+      releaseAttach.resolve();
+      await streamClosed.promise;
+      await run;
+      expect(received).toEqual([]);
+    } finally {
+      releaseAttach.resolve();
+    }
+  });
+
+  it("does not drain buffered auxiliary frames when the stream lease expires during onStream", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const received: string[] = [];
+    const auxiliaryCloseCodes: number[] = [];
+    const attachStarted = Promise.withResolvers<void>();
+    const afterWelcomeSent = Promise.withResolvers<void>();
+    const releaseAttach = Promise.withResolvers<void>();
+    const streamClosed = Promise.withResolvers<void>();
+    const closeObserved = Promise.withResolvers<void>();
+    let attempts = 0;
+    const host = await startHostStub({
+      immediate: true,
+      streamLeaseMs: () => 5_000,
+      onAuxiliaryClose: (code) => {
+        auxiliaryCloseCodes.push(code);
+        closeObserved.resolve();
+      },
+      afterWelcome: (auxiliaryFence) => ({
+        ...auxiliaryFence,
+        type: "browser.media.uplink",
+        ticket: "expired-stream-ticket",
+      }),
+      onAfterWelcomeSent: () => afterWelcomeSent.resolve(),
+    });
+    const stop = new AbortController();
+    const connection = moduleConnection(host.url, {
+      logger: { error: () => undefined, info: () => undefined },
+      onStream: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          attachStarted.resolve();
+          await releaseAttach.promise;
+        }
+      },
+      onStreamFrame: async (frame) => {
+        received.push(frame.toString("utf8"));
+      },
+      onStreamClosed: () => {
+        if (attempts === 1) {
+          stop.abort();
+          streamClosed.resolve();
+        }
+      },
+    });
+    const run = connection.run(stop.signal);
+    stopping.push(async () => {
+      releaseAttach.resolve();
+      stop.abort();
+      await run;
+    });
+    try {
+      await Promise.all([attachStarted.promise, afterWelcomeSent.promise]);
+      await vi.advanceTimersByTimeAsync(5_500);
+      releaseAttach.resolve();
+      await streamClosed.promise;
+      await closeObserved.promise;
+      await run;
+      expect(auxiliaryCloseCodes[0]).toBe(4000);
+      expect(received).toEqual([]);
+    } finally {
+      releaseAttach.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not hang or drain buffered frames when signal aborts during onStream", async () => {
+    const received: string[] = [];
+    const attachStarted = Promise.withResolvers<void>();
+    const afterWelcomeSent = Promise.withResolvers<void>();
+    const releaseAttach = Promise.withResolvers<void>();
+    const host = await startHostStub({
+      immediate: true,
+      streamLeaseMs: () => 120_000,
+      onAuxiliaryClose: () => undefined,
+      afterWelcome: (auxiliaryFence) => ({
+        ...auxiliaryFence,
+        type: "browser.media.uplink",
+        ticket: "aborted-stream-ticket",
+      }),
+      onAfterWelcomeSent: () => afterWelcomeSent.resolve(),
+    });
+    const connection = moduleConnection(host.url, {
+      logger: { error: () => undefined, info: () => undefined },
+      onStream: async () => {
+        attachStarted.resolve();
+        await releaseAttach.promise;
+      },
+      onStreamFrame: async (frame) => {
+        received.push(frame.toString("utf8"));
+      },
+      onStreamClosed: () => undefined,
+    });
+    const stop = new AbortController();
+    const run = connection.run(stop.signal);
+    stopping.push(async () => {
+      releaseAttach.resolve();
+      stop.abort();
+      await run;
+    });
+    try {
+      await Promise.all([attachStarted.promise, afterWelcomeSent.promise]);
+      stop.abort();
+      releaseAttach.resolve();
+      await run;
+      expect(received).toEqual([]);
+    } finally {
+      releaseAttach.resolve();
+    }
+  });
+
+  it("stops draining buffered auxiliary frames after an invalid frame", async () => {
+    const received: string[] = [];
+    const attachStarted = Promise.withResolvers<void>();
+    const afterWelcomeSent = Promise.withResolvers<void>();
+    const releaseAttach = Promise.withResolvers<void>();
+    const closedCode = Promise.withResolvers<number>();
+    const streamClosed = Promise.withResolvers<void>();
+    const host = await startHostStub({
+      immediate: true,
+      streamLeaseMs: () => 120_000,
+      onAuxiliaryClose: (code) => closedCode.resolve(code),
+      afterWelcomeFrames: (auxiliaryFence) => [
+        "{not-json",
+        {
+          ...auxiliaryFence,
+          type: "browser.media.uplink",
+          ticket: "must-not-dispatch-after-invalid",
+        },
+      ],
+      onAfterWelcomeSent: () => afterWelcomeSent.resolve(),
+    });
+    const stop = new AbortController();
+    const connection = moduleConnection(host.url, {
+      logger: { error: () => undefined, info: () => undefined },
+      onStream: async () => {
+        attachStarted.resolve();
+        await releaseAttach.promise;
+      },
+      onStreamFrame: async (frame) => {
+        received.push(frame.toString("utf8"));
+      },
+      onStreamClosed: () => {
+        stop.abort();
+        streamClosed.resolve();
+      },
+    });
+    const run = connection.run(stop.signal);
+    stopping.push(async () => {
+      releaseAttach.resolve();
+      stop.abort();
+      await run;
+    });
+    try {
+      await Promise.all([attachStarted.promise, afterWelcomeSent.promise]);
+      releaseAttach.resolve();
+      await streamClosed.promise;
+      expect(await closedCode.promise).toBe(1008);
+      await run;
+      expect(received).toEqual([]);
+    } finally {
+      releaseAttach.resolve();
+    }
+  });
+
+  it.each(["invalid-schema", "host.error", "host.challenge"] as const)(
+    "stops draining buffered primary frames after %s",
+    async (kind) => {
+      const receivedAux: string[] = [];
+      const attachStarted = Promise.withResolvers<void>();
+      const afterWelcomeSent = Promise.withResolvers<void>();
+      const afterPrimarySent = Promise.withResolvers<void>();
+      const releaseAttach = Promise.withResolvers<void>();
+      const streamClosed = Promise.withResolvers<void>();
+      const parseSpy = vi.spyOn(HostToRunnerMessageSchema, "safeParse");
+      const host = await startHostStub({
+        immediate: true,
+        streamLeaseMs: () => 120_000,
+        onAuxiliaryClose: () => undefined,
+        afterTicketPrimaryFrames: (primaryFence) => [
+          kind === "invalid-schema"
+            ? { type: "not.a.real.host.message" }
+            : kind === "host.error"
+              ? {
+                  error: { code: "forbidden", message: "boom", retryable: false },
+                  type: "host.error",
+                }
+              : {
+                  challengeId: RunnerChallengeIdSchema.parse(`rch_${randomUUID()}`),
+                  expiresAt: new Date(Date.now() + 30_000).toISOString(),
+                  hostSessionId: randomUUID(),
+                  nonce: randomUUID(),
+                  proofFormatVersion: 2,
+                  type: "host.challenge",
+                },
+          {
+            ...primaryFence,
+            connectionLeaseExpiresAt: new Date(Date.now() + 240_000).toISOString(),
+            serverTime: new Date().toISOString(),
+            type: "host.connection.lease-renewed",
+          },
+        ],
+        onAfterPrimaryFramesSent: () => afterPrimarySent.resolve(),
+        afterWelcome: (auxiliaryFence) => ({
+          ...auxiliaryFence,
+          type: "browser.media.uplink",
+          ticket: "must-not-run-after-primary-terminal",
+        }),
+        onAfterWelcomeSent: () => afterWelcomeSent.resolve(),
+      });
+      const stop = new AbortController();
+      const connection = moduleConnection(host.url, {
+        logger: { error: () => undefined, info: () => undefined },
+        onStream: async () => {
+          attachStarted.resolve();
+          await releaseAttach.promise;
+        },
+        onStreamFrame: async (frame) => {
+          receivedAux.push(frame.toString("utf8"));
+        },
+        onStreamClosed: () => {
+          stop.abort();
+          streamClosed.resolve();
+        },
+      });
+      const run = connection.run(stop.signal);
+      stopping.push(async () => {
+        releaseAttach.resolve();
+        stop.abort();
+        await run;
+      });
+      try {
+        await Promise.all([
+          attachStarted.promise,
+          afterWelcomeSent.promise,
+          afterPrimarySent.promise,
+        ]);
+        releaseAttach.resolve();
+        await streamClosed.promise;
+        await run;
+        expect(parseSpy).toHaveBeenCalledTimes(1);
+        expect(receivedAux).toEqual([]);
+      } finally {
+        releaseAttach.resolve();
+        parseSpy.mockRestore();
+      }
+    },
+  );
 });
 
 function moduleConnection(
@@ -203,19 +525,41 @@ function moduleConnection(
  * under the Runner, and the Runner has to come back for the second.
  */
 async function startHostStub(options: {
+  readonly immediate?: boolean;
   readonly module?: "browser" | "integrations";
   readonly screenDrivers?: boolean;
+  readonly afterTicketPrimaryFrames?: (
+    fence: RunnerConnectionFence,
+  ) => readonly (string | unknown)[];
+  readonly onAfterPrimaryFramesSent?: () => void;
   readonly afterWelcome?: (
     fence: RunnerConnectionFence & {
       readonly auxiliaryStreamId: string;
       readonly module: "browser" | "integrations";
     },
   ) => unknown;
+  readonly afterWelcomeFrames?: (
+    fence: RunnerConnectionFence & {
+      readonly auxiliaryStreamId: string;
+      readonly module: "browser" | "integrations";
+    },
+  ) => readonly (string | unknown)[];
+  readonly onAuxiliaryWelcomed?: (
+    fence: RunnerConnectionFence & {
+      readonly auxiliaryStreamId: string;
+      readonly module: "browser" | "integrations";
+    },
+    send: (frames: readonly (string | unknown)[]) => void,
+  ) => void;
   readonly onAfterWelcomeSent?: () => void;
   readonly onAuxiliaryClose: (code: number) => void;
   readonly streamLeaseMs: (attempt: number) => number;
 }): Promise<{ readonly url: URL }> {
   const module = options.module ?? "browser";
+  const schedule = (fn: () => void) => {
+    if (options.immediate) fn();
+    else setTimeout(fn, 5);
+  };
   const server = createServer();
   await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
   const address = server.address() as AddressInfo;
@@ -228,7 +572,7 @@ async function startHostStub(options: {
       socket.on("close", (code) => options.onAuxiliaryClose(code));
       // The stream attaches its reader after the socket opens, so a frame sent
       // in the same breath as the handshake can be missed.
-      setTimeout(() => {
+      schedule(() => {
         socket.send(
           JSON.stringify({
             challengeId: RunnerChallengeIdSchema.parse(`rch_${randomUUID()}`),
@@ -239,9 +583,9 @@ async function startHostStub(options: {
             type: "host.auxiliary.challenge",
           }),
         );
-      }, 5);
+      });
       socket.once("message", () => {
-        setTimeout(() => {
+        schedule(() => {
           const auxiliaryFence = {
             ...fence!,
             auxiliaryStreamId: RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`),
@@ -259,20 +603,41 @@ async function startHostStub(options: {
               type: "host.auxiliary.welcome",
             }),
             () => {
-              if (options.afterWelcome) {
-                socket.send(JSON.stringify(options.afterWelcome(auxiliaryFence)), () => {
+              options.onAuxiliaryWelcomed?.(auxiliaryFence, (frames) => {
+                for (const item of frames) {
+                  if (socket.readyState !== socket.OPEN) return;
+                  socket.send(typeof item === "string" ? item : JSON.stringify(item));
+                }
+              });
+              const trailing = options.afterWelcomeFrames
+                ? options.afterWelcomeFrames(auxiliaryFence)
+                : options.afterWelcome
+                  ? [options.afterWelcome(auxiliaryFence)]
+                  : [];
+              if (trailing.length === 0) {
+                options.onAfterWelcomeSent?.();
+                return;
+              }
+              let remaining = trailing.length;
+              for (const item of trailing) {
+                if (socket.readyState !== socket.OPEN) {
                   options.onAfterWelcomeSent?.();
+                  return;
+                }
+                socket.send(typeof item === "string" ? item : JSON.stringify(item), () => {
+                  remaining -= 1;
+                  if (remaining === 0) options.onAfterWelcomeSent?.();
                 });
               }
             },
           );
-        }, 5);
+        });
       });
       return;
     }
     // The Runner attaches its reader after the socket opens, so a challenge
     // written in the same breath as the handshake would be missed.
-    setTimeout(() => {
+    schedule(() => {
       socket.send(
         JSON.stringify({
           challengeId: RunnerChallengeIdSchema.parse(`rch_${randomUUID()}`),
@@ -283,7 +648,7 @@ async function startHostStub(options: {
           type: "host.challenge",
         }),
       );
-    }, 5);
+    });
     socket.on("message", (raw) => {
       const message = RunnerToHostMessageSchema.parse(JSON.parse(raw.toString("utf8")));
       if (message.type === "runner.enroll" || message.type === "runner.authenticate") {
@@ -317,6 +682,24 @@ async function startHostStub(options: {
             ticket: "ticket.for.browser",
             type: "host.auxiliary.ticket",
           }),
+          () => {
+            const trailing = options.afterTicketPrimaryFrames?.(fence!) ?? [];
+            if (trailing.length === 0) {
+              options.onAfterPrimaryFramesSent?.();
+              return;
+            }
+            let remaining = trailing.length;
+            for (const item of trailing) {
+              if (socket.readyState !== socket.OPEN) {
+                options.onAfterPrimaryFramesSent?.();
+                return;
+              }
+              socket.send(typeof item === "string" ? item : JSON.stringify(item), () => {
+                remaining -= 1;
+                if (remaining === 0) options.onAfterPrimaryFramesSent?.();
+              });
+            }
+          },
         );
       }
     });
