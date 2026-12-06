@@ -538,7 +538,10 @@ describe("apps/hosted-apps standalone service (integration)", () => {
         },
         archive.archive,
       );
-      await vi.waitFor(() => expect(copyArchive).toHaveBeenCalled());
+      // The publisher's own staged upload is a put too; wait for the held copy of the archive.
+      await vi.waitFor(() =>
+        expect(copyArchive.mock.calls.some(([key]) => key.startsWith("archives/"))).toBe(true),
+      );
       const app = await h.store.getRow(accountId, deploymentId, appId);
       await h.store.markDeleting({ accountId, deploymentId, appId });
       await h.worker.reconcileOnce();
