@@ -459,8 +459,8 @@ it("returns bounded log tails on exit and readiness timeout", async () => {
   try {
     await writeFile(
       join(root, "fail.cjs"),
-      // Past any lifetime output cap, so the tail must still be the newest output.
-      "process.stderr.write('x'.repeat(2*1024*1024),()=>{console.error('failure tail');process.exit(1)})",
+      // Write past any output cap and let the pipe flush before the process exits.
+      "process.exitCode=1;process.stderr.write('x'.repeat(2*1024*1024)+'\\nfailure tail\\n')",
     );
     const failed = await manager
       .start({ ...spec, command: `${process.execPath} fail.cjs` })
