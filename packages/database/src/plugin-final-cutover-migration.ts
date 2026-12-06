@@ -530,6 +530,8 @@ update plugin_servers placement set runtime_version = legacy.runtime_version,
     on mapping.kind = 'local-server' and mapping.legacy_id = legacy.id
   where placement.plugin_id = mapping.plugin_id;
 
+-- The engine also writes plugin settings with a private search path.
+alter function opensteer_bump_all_integration_authority() set search_path = public, pg_catalog;
 create trigger plugin_servers_authority_generation after insert or delete on plugin_servers
   for each statement execute function opensteer_bump_all_integration_authority();
 create trigger plugin_servers_authority_update after update of generation, status, computer_id on plugin_servers
