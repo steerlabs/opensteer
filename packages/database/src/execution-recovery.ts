@@ -1275,10 +1275,11 @@ export interface BackgroundDeadlineStop {
 }
 
 /**
- * Stops each Run whose background work outran its deadline, the way a Stop
- * does — its tools end now, its questions close, its Runner is told to wind
- * it down — but without pausing its Thread's queue: the work ran out of time,
- * nobody asked to hold the Thread.
+ * Stops each Run whose background work went silent past its inactivity deadline
+ * (`runBackgroundMaxMs` since its last durable progress while in `background`),
+ * the way a Stop does — its tools end now, its questions close, its Runner is
+ * told to wind it down — but without pausing its Thread's queue: the background
+ * work went silent, nobody asked to hold the Thread.
  *
  * Each Run is stopped in a transaction of its own and handed to `onStopped`
  * as soon as that transaction commits. A Run whose stop fails does not end the

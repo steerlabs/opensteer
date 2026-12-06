@@ -8,13 +8,13 @@ import {
 import { isRecord } from "@opensteer/shared/isRecord";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { CodexLaunch } from "./codex-driver.js";
-import { MINIMUM_CODEX_CLI_VERSION, type CodexHarnessConfig } from "./config.js";
+import { MINIMUM_CODEX_CLI_VERSION } from "./config.js";
 import {
   assertCodexFeatureBoundary,
   type CodexFeatureBoundary,
   type CodexFeatureBoundaryMode,
 } from "./features.js";
-import { CodexStdioClient } from "./process.js";
+import { CodexStdioClient, type CodexTransport } from "./process.js";
 import {
   optionalString,
   protocolError,
@@ -67,7 +67,7 @@ export interface CodexThreadOwner {
 
 export interface CodexAppServerOptions {
   readonly appServerArgs: readonly string[];
-  readonly config: CodexHarnessConfig;
+  readonly transport: CodexTransport;
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
   readonly features: CodexFeatureBoundary;
@@ -153,7 +153,7 @@ export class CodexAppServer {
     // Frames route only once the server exists; none arrive before initialize.
     const client = await CodexStdioClient.start({
       appServerArgs: options.appServerArgs,
-      config: options.config,
+      transport: options.transport,
       cwd: options.cwd,
       environment: options.environment,
       launch: options.launch,
@@ -204,7 +204,7 @@ export class CodexAppServer {
       await assertCodexFeatureBoundary(
         client,
         options.features,
-        options.config.startupTimeoutMs,
+        options.transport.startupTimeoutMs,
         options.featureMode,
       );
       // A start whose session gave up still ends unless another session comes.

@@ -110,7 +110,7 @@ console.log(JSON.stringify({ hookSpecificOutput: {
     });
     const instanceId = createId("harnessInstance");
     const adapter = await driver.create({
-      config: { maxTurns: 4 },
+      config: {},
       instanceId,
       sourceId: "anthropic",
     });

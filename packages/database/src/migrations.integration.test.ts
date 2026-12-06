@@ -9,6 +9,7 @@ import {
   createToolOutput,
   parseReferenceHref,
   PlaceEnteredEventViewSchema,
+  runBackgroundMaxMs,
   TabIdSchema,
   tabReferenceHref,
 } from "@opensteer/core";
@@ -38,6 +39,11 @@ import { agentSessionsMigrationName } from "./agent-sessions-migration.js";
 import { toolStepsMigrationName } from "./tool-steps-migration.js";
 import { runsWithoutACountMigrationName } from "./runs-without-a-count-migration.js";
 import { sidebarTaskMigrationName } from "./sidebar-task-migration.js";
+import {
+  RETIRED_HARNESS_CONFIG_SQL,
+  retiredHarnessConfigKeys,
+  retiredHarnessConfigMigrationName,
+} from "./retired-harness-config-migration.js";
 import { AccountDirectoryStore } from "./account-directory-store.js";
 import { resolvePersonalReferences } from "./reference-store.js";
 import { connectionAttempts, outstandingAttempts } from "./connection-disconnect.js";
@@ -2133,4 +2139,197 @@ it("moves a listed task inside another to the top and drops `listed` for the par
   const after = await epoch();
   expect(after).toHaveLength(before.length);
   for (const [index, row] of after.entries()) expect(row.epoch).not.toBe(before[index]?.epoch);
+});
+
+it("strips retired harness config keys while preserving account configuration (0149)", async () => {
+  await migrateToLatest(database, migrationsBefore(retiredHarnessConfigMigrationName));
+  const person = await seedPersonalFixture(database, "/tmp/opensteer-retired-harness-config");
+  const accountConfig = {
+    provider: "openai-compatible",
+    baseUrl: "https://models.example.invalid/v1",
+    gcpProject: "example-project",
+    gcpLocation: "us-central1",
+    systemPrompt: "Keep this prompt.",
+    models: [{ id: "model-a", label: "Model A" }],
+  };
+  const retiredValues = Object.fromEntries(
+    retiredHarnessConfigKeys.map((key, index) => [key, index + 1]),
+  );
+  await sql`insert into harness_instances(id,environment_id,driver_kind,name,config,runtime_revision,state_kind,enabled,is_default,source_id)
+    values
+      ('harness_mixed', ${person.environmentId}, 'codex', 'Mixed', ${JSON.stringify({ ...accountConfig, ...retiredValues })}::jsonb, 3, 'isolated', true, true, 'openai'),
+      ('harness_clean', ${person.environmentId}, 'claude', 'Clean', ${JSON.stringify({ provider: "anthropic", systemPrompt: "Untouched" })}::jsonb, 2, 'isolated', true, false, 'anthropic'),
+      ('harness_only_retired', ${person.environmentId}, 'pi', 'Retired Only', ${JSON.stringify({ maxTurns: 100, startupTimeoutMs: 15_000, maxBudgetUsd: 5 })}::jsonb, 1, 'isolated', true, false, 'pi')`.execute(
+    database,
+  );
+
+  await migrateToLatest(database);
+
+  const readConfigs = async () =>
+    database
+      .selectFrom("harnessInstances")
+      .select(["id", "config", "runtimeRevision"])
+      .where("id", "in", ["harness_mixed", "harness_clean", "harness_only_retired"] as never[])
+      .orderBy("id")
+      .execute();
+
+  expect(await readConfigs()).toEqual([
+    {
+      id: "harness_clean",
+      config: { provider: "anthropic", systemPrompt: "Untouched" },
+      runtimeRevision: 2,
+    },
+    {
+      id: "harness_mixed",
+      config: accountConfig,
+      runtimeRevision: 3,
+    },
+    {
+      id: "harness_only_retired",
+      config: {},
+      runtimeRevision: 1,
+    },
+  ]);
+
+  // Re-running the SQL directly is a clean no-op.
+  await sql.raw(RETIRED_HARNESS_CONFIG_SQL).execute(database);
+  expect(await readConfigs()).toEqual([
+    {
+      id: "harness_clean",
+      config: { provider: "anthropic", systemPrompt: "Untouched" },
+      runtimeRevision: 2,
+    },
+    {
+      id: "harness_mixed",
+      config: accountConfig,
+      runtimeRevision: 3,
+    },
+    {
+      id: "harness_only_retired",
+      config: {},
+      runtimeRevision: 1,
+    },
+  ]);
+});
+
+it("normalizes nonterminal runs.background_deadline_at on upgrade while leaving terminal runs untouched (0149)", async () => {
+  await migrateToLatest(database, migrationsBefore(retiredHarnessConfigMigrationName));
+  const person = await seedPersonalFixture(database, "/tmp/opensteer-bg-deadline-upgrade");
+  const principal = await database
+    .selectFrom("principals")
+    .select("id")
+    .where("userId", "=", person.userId)
+    .executeTakeFirstOrThrow();
+  await sql`insert into harness_instances(id,environment_id,driver_kind,name,config,runtime_revision,state_kind,enabled,is_default,source_id)
+    values('harness_bg',${person.environmentId},'codex','Codex','{}',1,'isolated',true,true,'codex')`.execute(
+    database,
+  );
+  await sql`insert into causal_chains(id,max_delegations,max_autonomous_runs,used_delegations,used_autonomous_runs)
+    values('chain_bg',100,100,0,0)`.execute(database);
+
+  const pastDeadline = new Date(Date.now() - 2 * 60 * 60 * 1_000);
+  const soonDeadline = new Date(Date.now() + 10 * 60 * 1_000);
+  const farFutureDeadline = new Date(Date.now() + 8 * 60 * 60 * 1_000);
+
+  const seedRun = async (input: {
+    readonly id: string;
+    readonly status: string;
+    readonly phase: "turn" | "background";
+    readonly backgroundDeadlineAt: Date | null;
+  }) => {
+    const threadId = `thr_${input.id}`;
+    const messageId = `msg_${input.id}`;
+    await sql`insert into threads(id,lineage_root_thread_id,purpose,title,icon_source,color,environment_id,harness_instance_id,model_selection,created_by,created_by_principal_id)
+      values(${threadId},${threadId},'task',${input.id},'provisional','blue',${person.environmentId},'harness_bg','{}',${person.userId},${principal.id})`.execute(
+      database,
+    );
+    await sql`insert into messages(id,thread_id,sequence,kind,actor_principal_id,author,content)
+      values(${messageId},${threadId},1,'input',${principal.id},'{"kind":"human","displayName":"Maya"}','[{"type":"text","text":"Go"}]')`.execute(
+      database,
+    );
+    await sql`insert into runs(id,thread_id,environment_id,harness_instance_id,model_selection,requested_by,actor_principal_id,authority_source,run_ordinal,seed_input_id,activation_input_id,causal_chain_id,access_mode,status,phase,background_deadline_at)
+      values(${input.id},${threadId},${person.environmentId},'harness_bg','{}',${person.userId},${principal.id},'{}',0,${messageId},${messageId},'chain_bg','full-access',${input.status},${input.phase},${input.backgroundDeadlineAt})`.execute(
+      database,
+    );
+  };
+
+  await seedRun({
+    id: "run_fg_running_stale",
+    status: "running",
+    phase: "turn",
+    backgroundDeadlineAt: pastDeadline,
+  });
+  await seedRun({
+    id: "run_fg_waiting_stale",
+    status: "waiting",
+    phase: "turn",
+    backgroundDeadlineAt: soonDeadline,
+  });
+  await seedRun({
+    id: "run_bg_running_expired",
+    status: "running",
+    phase: "background",
+    backgroundDeadlineAt: pastDeadline,
+  });
+  await seedRun({
+    id: "run_bg_queued_null",
+    status: "queued",
+    phase: "background",
+    backgroundDeadlineAt: null,
+  });
+  await seedRun({
+    id: "run_bg_starting_future",
+    status: "starting",
+    phase: "background",
+    backgroundDeadlineAt: farFutureDeadline,
+  });
+  await seedRun({
+    id: "run_term_fg_interrupted",
+    status: "interrupted",
+    phase: "turn",
+    backgroundDeadlineAt: pastDeadline,
+  });
+  await seedRun({
+    id: "run_term_bg_completed",
+    status: "completed",
+    phase: "background",
+    backgroundDeadlineAt: pastDeadline,
+  });
+
+  const beforeUpgradeMs = Date.now();
+  await migrateToLatest(database);
+  const afterUpgradeMs = Date.now();
+
+  const rows = new Map(
+    (
+      await database
+        .selectFrom("runs")
+        .select(["id", "status", "phase", "backgroundDeadlineAt"])
+        .where("id", "like", "run_%" as never)
+        .execute()
+    ).map((row) => [row.id, row]),
+  );
+
+  // Foreground nonterminal runs have stale deadlines cleared to NULL.
+  expect(rows.get("run_fg_running_stale" as never)?.backgroundDeadlineAt).toBeNull();
+  expect(rows.get("run_fg_waiting_stale" as never)?.backgroundDeadlineAt).toBeNull();
+
+  // Active background runs with expired or missing deadlines receive a fresh 4h window.
+  for (const id of ["run_bg_running_expired", "run_bg_queued_null"] as const) {
+    const deadline = rows.get(id as never)?.backgroundDeadlineAt;
+    expect(deadline).toBeInstanceOf(Date);
+    expect(deadline!.getTime()).toBeGreaterThanOrEqual(
+      beforeUpgradeMs + runBackgroundMaxMs - 1_000,
+    );
+    expect(deadline!.getTime()).toBeLessThanOrEqual(afterUpgradeMs + runBackgroundMaxMs + 5_000);
+  }
+
+  // A background run whose deadline is already farther out keeps its later deadline.
+  expect(rows.get("run_bg_starting_future" as never)?.backgroundDeadlineAt).toEqual(
+    farFutureDeadline,
+  );
+
+  // Terminal runs are untouched in both phases.
+  expect(rows.get("run_term_fg_interrupted" as never)?.backgroundDeadlineAt).toEqual(pastDeadline);
+  expect(rows.get("run_term_bg_completed" as never)?.backgroundDeadlineAt).toEqual(pastDeadline);
 });

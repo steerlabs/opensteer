@@ -165,7 +165,7 @@ import {
   assertSupportedCodexVersion,
   type CodexThreadOwner,
 } from "./app-server.js";
-import { CodexStdioClient } from "./process.js";
+import { CodexStdioClient, codexTransportDefaults, type CodexTransport } from "./process.js";
 import {
   optionalString,
   protocolError,
@@ -307,6 +307,7 @@ interface PendingInput {
 type PendingServerRequest = PendingApproval | PendingInput;
 
 export interface CodexHarnessDependencies {
+  readonly transport?: Partial<CodexTransport>;
   /** How a foreign endpoint's model list is fetched; injected by tests. */
   readonly fetchModels?: typeof fetch;
   readonly launch: CodexLaunch;
@@ -414,9 +415,11 @@ export class CodexHarnessDriver implements HarnessDriver {
     ambientHome: { environmentVariable: "CODEX_HOME", relativeHomePath: ".codex" },
   };
   readonly #dependencies: CodexHarnessDependencies;
+  readonly #transport: CodexTransport;
 
   constructor(dependencies: CodexHarnessDependencies) {
     this.#dependencies = dependencies;
+    this.#transport = { ...codexTransportDefaults, ...dependencies.transport };
   }
 
   /**
@@ -436,7 +439,7 @@ export class CodexHarnessDriver implements HarnessDriver {
       context.providerState,
       undefined,
       {
-        config: CodexHarnessConfigSchema.parse({}),
+        transport: this.#transport,
         launch: this.#dependencies.launch,
         signal: new AbortController().signal,
         workingDirectory: context.workspacePath,
@@ -486,7 +489,7 @@ export class CodexHarnessDriver implements HarnessDriver {
       context.environment,
       context.providerState,
       source,
-      { ...context, config, launch: this.#dependencies.launch },
+      { ...context, transport: this.#transport, launch: this.#dependencies.launch },
     );
     // A foreign endpoint is reached over HTTP, never through the app-server's
     // own indexing handshake, so preparation ends at the configured home.
@@ -495,7 +498,7 @@ export class CodexHarnessDriver implements HarnessDriver {
     // the registry owns this cancellable handshake, not a catalog deadline.
     await initializeCodexHome(context.providerState, environment, {
       ...context,
-      config,
+      transport: this.#transport,
       launch: this.#dependencies.launch,
     });
   }
@@ -520,10 +523,17 @@ export class CodexHarnessDriver implements HarnessDriver {
         context,
         this.#dependencies.launch,
         "chatgptDeviceCode",
+        this.#transport,
       );
     }
     if (selection.methodId === "codex-subscription-browser") {
-      return authenticateCodexHarness(config, context, this.#dependencies.launch, "chatgpt");
+      return authenticateCodexHarness(
+        config,
+        context,
+        this.#dependencies.launch,
+        "chatgpt",
+        this.#transport,
+      );
     }
     if (selection.methodId === "codex-api-key") {
       return authenticateCodexApiKey(config, context, this.#dependencies);
@@ -560,7 +570,7 @@ export class CodexHarnessDriver implements HarnessDriver {
             context.environment,
             context.providerState,
             codexSourceSelection(config, context.sourceId),
-            { ...context, config, launch: this.#dependencies.launch },
+            { ...context, transport: this.#transport, launch: this.#dependencies.launch },
           )),
         },
         executable: this.#dependencies.launch.executable,
@@ -575,7 +585,7 @@ export class CodexHarnessDriver implements HarnessDriver {
     if (context.sourceId === codexCompatibleSourceId) {
       return inspectCodexCompatibleEndpoint(config, context, this.#dependencies.fetchModels);
     }
-    return inspectCodexHarness(config, context, this.#dependencies.launch);
+    return inspectCodexHarness(config, context, this.#dependencies.launch, this.#transport);
   }
 
   async removeProfile(context: HarnessAuthenticationContext): Promise<void> {
@@ -589,7 +599,7 @@ export class CodexHarnessDriver implements HarnessDriver {
     const config = CodexHarnessConfigSchema.parse(context.config);
     return new CodexHarnessAdapter(
       context.instanceId,
-      config,
+      this.#transport,
       this.#dependencies.launch,
       codexSourceSelection(config, context.sourceId),
       context.log,
@@ -686,7 +696,7 @@ async function authenticateCodexApiKey(
     context.environment,
     context.providerState,
     codexSourceSelection(config, context.sourceId),
-    { ...context, config, launch: dependencies.launch },
+    { ...context, launch: dependencies.launch, transport: dependencies.transport },
   );
   const lifetime = new AbortController();
   const process = (dependencies.spawnAuthenticationProcess ?? spawnSupervised)({
@@ -768,7 +778,8 @@ async function authenticateCodexHarness(
   config: CodexHarnessConfig,
   context: HarnessAuthenticationContext,
   launch: CodexLaunch,
-  mode: "chatgpt" | "chatgptDeviceCode" = "chatgptDeviceCode",
+  mode: "chatgpt" | "chatgptDeviceCode",
+  transport: CodexTransport,
 ): Promise<HarnessAuthenticationStart> {
   if (context.signal.aborted) {
     throw context.signal.reason ?? new Error("Codex authentication was canceled");
@@ -822,14 +833,14 @@ async function authenticateCodexHarness(
       context.environment,
       context.providerState,
       codexSourceSelection(config, context.sourceId),
-      { ...context, config, launch },
+      { ...context, launch, transport },
     );
     client = await CodexStdioClient.start({
       appServerArgs: codexProcessBoundaryArgs(
         await codexFeatureBoundary(launch, codexFeatureBoundaryMode(context.providerState)),
         context.providerState,
       ),
-      config,
+      transport,
       cwd: context.workingDirectory,
       environment: processEnvironment,
       launch,
@@ -936,7 +947,7 @@ async function authenticateCodexHarness(
 class CodexHarnessAdapter implements HarnessAdapter {
   readonly capabilities = codexHarnessCapabilities;
   readonly instanceId: HarnessInstanceId;
-  readonly #config: CodexHarnessConfig;
+  readonly #transport: CodexTransport;
   readonly #launch: CodexLaunch;
   readonly #log: HarnessLog | undefined;
   readonly #source: CodexSourceSelection;
@@ -954,7 +965,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
 
   constructor(
     instanceId: HarnessInstanceId,
-    config: CodexHarnessConfig,
+    transport: CodexTransport,
     launch: CodexLaunch,
     source: CodexSourceSelection,
     log: HarnessLog | undefined,
@@ -962,7 +973,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
     retryBudgetMs?: number,
   ) {
     this.instanceId = instanceId;
-    this.#config = config;
+    this.#transport = transport;
     this.#launch = launch;
     this.#log = log;
     this.#source = source;
@@ -1003,7 +1014,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
             this.#source,
             {
               ...context,
-              config: this.#config,
+              transport: this.#transport,
               launch: this.#launch,
               signal,
               workingDirectory: directory,
@@ -1028,7 +1039,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
           // A second app-server owns the timeout and the ephemeral thread. Its
           // failure cannot terminate the app-server that is executing the Run.
           client = await CodexStdioClient.start({
-            config: this.#config,
+            transport: this.#transport,
             launch: this.#launch,
             cwd: directory,
             environment,
@@ -1111,14 +1122,14 @@ class CodexHarnessAdapter implements HarnessAdapter {
           await assertCodexFeatureBoundary(
             client,
             features,
-            this.#config.startupTimeoutMs,
+            this.#transport.startupTimeoutMs,
             featureMode,
           );
           const config = await codexPrivateThreadConfig(
             client,
             directory,
             features,
-            this.#config.startupTimeoutMs,
+            this.#transport.startupTimeoutMs,
           );
           const selection = modelSelection;
           const modelId = harnessModelId(modelSelection);
@@ -1203,7 +1214,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
   #open(context: HarnessSessionContext, mode: SessionMode): Promise<CodexHarnessSession> {
     assertEngineMayRun("codex", context);
     return CodexHarnessSession.open(
-      this.#config,
+      this.#transport,
       context,
       mode,
       (lifetime) => this.#server(context, lifetime),
@@ -1310,7 +1321,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
       baseEnvironment,
       context.providerState,
       this.#source,
-      { ...context, config: this.#config, launch: this.#launch, workingDirectory },
+      { ...context, transport: this.#transport, launch: this.#launch, workingDirectory },
       isolateHome ? "others" : usesManagedFileHome ? "personal-managed" : "ambient",
     );
     // A call's text log can hold its session descriptions, so it lives in the
@@ -1327,7 +1338,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
         "thread_unload_delay_secs=0",
         ...(callLog ? ["-c", `log_dir=${JSON.stringify(callLog)}`] : []),
       ],
-      config: this.#config,
+      transport: this.#transport,
       cwd: workingDirectory,
       environment,
       features,
@@ -1348,7 +1359,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
             .request(
               "config/read",
               { cwd: context.workspacePath, includeLayers: false },
-              this.#config.startupTimeoutMs,
+              this.#transport.startupTimeoutMs,
             )
             .catch(async (error: unknown) => {
               await server.close();
@@ -1375,7 +1386,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
    * the Run's abort must not end it before its turns are told to stop.
    */
   readonly #processLifetime = new AbortController();
-  readonly #config: CodexHarnessConfig;
+  readonly #transport: CodexTransport;
   readonly #log: HarnessLog | undefined;
   readonly #retryBudgetMs: number | undefined;
   /** Each kind of frame this session could not read, warned of once. */
@@ -1411,7 +1422,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   /**
    * Every turn currently open on Codex for this session (`threadId -> turnId`),
    * root and children alike. Lives on the session so `#unload` still interrupts
-   * a turn even after `execute()` has exited (e.g. on event-buffer overflow).
+   * a turn even after `execute()` has exited unexpectedly.
    */
   readonly #openTurns = new Map<string, string>();
   /** `${threadId}\0${turnId}` keys already sent a `turn/interrupt`, so none is sent twice. */
@@ -1421,7 +1432,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   readonly #threadCloseMaxMs: number;
 
   private constructor(
-    config: CodexHarnessConfig,
+    transport: CodexTransport,
     context: HarnessSessionContext,
     acquire: (lifetime: AbortSignal) => Promise<CodexAppServer>,
     log: HarnessLog | undefined,
@@ -1430,23 +1441,20 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     retryBudgetMs?: number,
   ) {
     this.#acquire = acquire;
-    this.#config = config;
+    this.#transport = transport;
     this.#log = log;
     this.#retryBudgetMs = retryBudgetMs;
     this.#context = context;
     this.#onClose = onClose;
     this.#threadCloseMaxMs = threadCloseMaxMs;
-    this.#publisher = new TurnPublisher({
-      maxBytes: config.maxEventBytes,
-      maxItems: config.maxEventItems,
-    });
+    this.#publisher = new TurnPublisher();
     this.events = this.#publisher.events;
     this.#abortListener = () => void this.stop();
     context.signal.addEventListener("abort", this.#abortListener, { once: true });
   }
 
   static async open(
-    config: CodexHarnessConfig,
+    transport: CodexTransport,
     context: HarnessSessionContext,
     mode: SessionMode,
     acquire: (lifetime: AbortSignal) => Promise<CodexAppServer>,
@@ -1464,7 +1472,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       );
     }
     const session = new CodexHarnessSession(
-      config,
+      transport,
       context,
       acquire,
       log,
@@ -1563,7 +1571,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     const input = this.#context.voiceCall
       ? []
       : await inputsToCodexInput(run.inputs, run, run.attachments, {
-          config: this.#config,
+          transport: this.#transport,
           method: "turn/start",
           params: turnStart,
         });
@@ -1803,8 +1811,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
           },
         ],
       });
-      await startRealtime(client, threadId, call, this.#config.startupTimeoutMs);
-      await withTimeout(this.#voiceSdp.promise, this.#config.startupTimeoutMs, {
+      await startRealtime(client, threadId, call, this.#transport.startupTimeoutMs);
+      await withTimeout(this.#voiceSdp.promise, this.#transport.startupTimeoutMs, {
         signal: call.signal,
         timeoutError: () => new Error("Voice answer did not arrive"),
       });
@@ -1854,7 +1862,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     context.stopDeferred.promise.catch(() => undefined);
     await withTimeout(
       Promise.race([context.stopDeferred.promise, active.completion.promise]),
-      this.#config.requestTimeoutMs,
+      this.#transport.requestTimeoutMs,
       {
         timeoutError: () =>
           new OpensteerError({
@@ -1904,7 +1912,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     });
     // Preparing images sends nothing, so a failure here is a definite refusal.
     const steered = await inputsToCodexInput([input.input], null, input.attachments, {
-      config: this.#config,
+      transport: this.#transport,
       method: "turn/steer",
       params: turnSteer,
     });
@@ -1932,7 +1940,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       threadId,
     });
     const steered = await inputsToCodexInput([input.input], null, input.attachments, {
-      config: this.#config,
+      transport: this.#transport,
       method: "turn/start",
       params: turnStart,
     });
@@ -2008,7 +2016,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
    */
   async releaseForReuse(): Promise<boolean> {
     if (this.#closed || this.#publisher.unusable || this.#activeTurn) return false;
-    if (this.#sessionApprovalGranted || this.#pendingRequests.size > 0) return false;
+    if (this.#sessionApprovalGranted || this.#pendingRequests.size > 0 || this.#openTurns.size > 0)
+      return false;
     if (!this.#server?.usable) return false;
     try {
       await this.#contextRestore;
@@ -2019,6 +2028,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     } catch {
       return false;
     }
+    // A child can announce a turn while terminal cleanup is in flight.
+    if (this.#openTurns.size > 0) return false;
     this.#childThreads.clear();
     return true;
   }
@@ -2081,7 +2092,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       client,
       this.#context,
       server.features,
-      this.#config.startupTimeoutMs,
+      this.#transport.startupTimeoutMs,
       this.#log,
     );
     this.#assertOpening();
@@ -2178,7 +2189,12 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     }
     server.claim(reference, this);
     this.#providerSessionReference = reference;
-    await assertCodexMcpBoundary(client, reference, this.#context, this.#config.startupTimeoutMs);
+    await assertCodexMcpBoundary(
+      client,
+      reference,
+      this.#context,
+      this.#transport.startupTimeoutMs,
+    );
     this.#assertOpening();
   }
 
@@ -2215,7 +2231,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     if (!this.#closed && !this.#activeTurn?.interruptRequested) return;
     const client = this.#server?.client;
     if (client) {
-      const timeoutMs = Math.min(this.#threadCloseMaxMs, this.#config.requestTimeoutMs);
+      const timeoutMs = Math.min(this.#threadCloseMaxMs, this.#transport.requestTimeoutMs);
       void this.#interruptTurnOnce(client, threadId, turnId, timeoutMs)?.catch(() => undefined);
     }
     for (const listener of this.#lateTurnListeners) listener(threadId);
@@ -2269,7 +2285,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       // On a shared server once stop is under way, `#unload` owns waiting for
       // close; on a dedicated server `#stop` calls us to wait for completion first.
       if (this.#closed && this.#server?.dedicated === false) return;
-      await withTimeout(active.completion.promise, this.#config.requestTimeoutMs, {
+      await withTimeout(active.completion.promise, this.#transport.requestTimeoutMs, {
         timeoutError: () =>
           new OpensteerError({
             code: "timeout",
@@ -2361,7 +2377,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       await server.close();
       return;
     }
-    const closeTimeoutMs = Math.min(this.#threadCloseMaxMs, this.#config.requestTimeoutMs);
+    const closeTimeoutMs = Math.min(this.#threadCloseMaxMs, this.#transport.requestTimeoutMs);
     const client = server.client;
     const root = this.#codexThreadId;
     // Codex does not close a thread with a turn in flight unless that turn was
@@ -3609,11 +3625,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         },
       },
       message: formatRetryBudgetMessage(record, active.retry.budgetMs),
-      retryable: false,
+      retryable: true,
     });
-    // Always schedule provider interruption, retire this session from warm reuse,
-    // and end any live voice call BEFORE terminal publication so cleanup runs
-    // even if the event buffer rejects the terminal event.
     active.stalledCleanup = this.#interruptStalledTurn(active, failure);
     this.#publisher.latchUnusable(failure);
     this.#context.voiceCall?.end();
@@ -3871,6 +3884,7 @@ async function inspectCodexHarness(
   config: CodexHarnessConfig,
   context: HarnessInspectionContext,
   launch: CodexLaunch,
+  transport: CodexTransport,
 ): Promise<HarnessInspectionResult> {
   const lifetime = new AbortController();
   const abort = () => lifetime.abort(context.signal.reason);
@@ -3882,13 +3896,13 @@ async function inspectCodexHarness(
       context.environment,
       context.providerState,
       codexSourceSelection(config, context.sourceId),
-      { ...context, config, launch },
+      { ...context, launch, transport },
     );
     const featureMode = codexFeatureBoundaryMode(context.providerState);
     const features = await codexFeatureBoundary(launch, featureMode);
     client = await CodexStdioClient.start({
       appServerArgs: codexProcessBoundaryArgs(features, context.providerState),
-      config,
+      transport,
       cwd: context.workingDirectory,
       environment: processEnvironment,
       launch,
@@ -3907,7 +3921,7 @@ async function inspectCodexHarness(
       requireString(initialized.userAgent, "initialize result.userAgent"),
     );
     await client.notify("initialized", {});
-    await assertCodexFeatureBoundary(client, features, config.startupTimeoutMs, featureMode);
+    await assertCodexFeatureBoundary(client, features, transport.startupTimeoutMs, featureMode);
     const account = requireObject(
       await client.request("account/read", { refreshToken: false }),
       "account/read result",
@@ -4390,8 +4404,8 @@ const providerHomeMaterializations = new Map<string, Promise<void>>();
 const providerHomesAwaitingSeed = new Set<string>();
 
 type CodexHomePreparation = Pick<HarnessInspectionContext, "signal" | "workingDirectory"> & {
-  readonly config: CodexHarnessConfig;
   readonly launch: CodexLaunch;
+  readonly transport?: Partial<CodexTransport> | undefined;
 };
 
 async function initializeCodexHome(
@@ -4404,7 +4418,7 @@ async function initializeCodexHome(
       await codexFeatureBoundary(preparation.launch, codexFeatureBoundaryMode(providerState)),
       providerState,
     ),
-    config: preparation.config,
+    transport: preparation.transport,
     cwd: preparation.workingDirectory,
     environment,
     launch: preparation.launch,
@@ -5337,8 +5351,8 @@ async function inputsToCodexInput(
   inputs: readonly HarnessInput[],
   turn: Pick<HarnessRunInput, "context" | "reports"> | null,
   attachments: ReadonlyMap<string, ResolvedAttachment> | undefined,
-  transport: {
-    readonly config: Pick<CodexHarnessConfig, "maxProtocolLineBytes" | "maxWriteBufferBytes">;
+  request: {
+    readonly transport: CodexTransport;
     readonly method: string;
     /** The request's parameters around a given `input`. */
     readonly params: (input: readonly JsonObject[]) => JsonObject;
@@ -5376,8 +5390,8 @@ async function inputsToCodexInput(
   const envelope = Buffer.byteLength(
     `${JSON.stringify({
       id: Number.MAX_SAFE_INTEGER,
-      method: transport.method,
-      params: transport.params(
+      method: request.method,
+      params: request.params(
         parts.map((part, index) =>
           copies.some((copy) => copy.index === index)
             ? { type: "image", url: "data:image/jpeg;base64," }
@@ -5390,7 +5404,7 @@ async function inputsToCodexInput(
     count: copies.length,
     perImage: Number.MAX_SAFE_INTEGER,
     total:
-      Math.min(transport.config.maxProtocolLineBytes, transport.config.maxWriteBufferBytes) -
+      Math.min(request.transport.maxProtocolLineBytes, request.transport.maxWriteBufferBytes) -
       envelope -
       codexEchoAllowance,
   });

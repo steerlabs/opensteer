@@ -1,9 +1,5 @@
-export class EventBufferOverflowError extends Error {
-  constructor(message = "A must-deliver harness event exceeded the bounded event buffer") {
-    super(message);
-    this.name = "EventBufferOverflowError";
-  }
-}
+export const defaultLiveEventBufferItems = 4_096;
+export const defaultLiveEventBufferBytes = 16 * 1_024 * 1_024;
 
 export interface PublishOptions {
   readonly delivery: "must-deliver" | "disposable";
@@ -32,9 +28,11 @@ export class BoundedEventStream<T> implements AsyncIterable<T> {
   readonly #maxBytes: number;
   readonly #maxItems: number;
   readonly #sizeOf: (value: T) => number;
-  readonly #queue: BufferedItem<T>[] = [];
+  #queue: (BufferedItem<T> | undefined)[] = [];
   readonly #waiting: WaitingConsumer<T>[] = [];
+  #head = 0;
   #bufferedBytes = 0;
+  #disposableItems = 0;
   #closed = false;
   #error: unknown;
 
@@ -55,7 +53,7 @@ export class BoundedEventStream<T> implements AsyncIterable<T> {
   }
 
   get bufferedItems(): number {
-    return this.#queue.length;
+    return this.#queue.length - this.#head;
   }
 
   publish(value: T, options: PublishOptions): boolean {
@@ -67,9 +65,9 @@ export class BoundedEventStream<T> implements AsyncIterable<T> {
     }
 
     const bytes = this.#safeSize(value);
-    if (options.delivery === "disposable" && options.coalesceKey) {
+    if (options.delivery === "disposable" && options.coalesceKey && this.#disposableItems > 0) {
       const existingIndex = this.#queue.findIndex(
-        (item) => item.delivery === "disposable" && item.coalesceKey === options.coalesceKey,
+        (item) => item?.delivery === "disposable" && item.coalesceKey === options.coalesceKey,
       );
       if (existingIndex >= 0) {
         const existing = this.#queue[existingIndex];
@@ -91,11 +89,6 @@ export class BoundedEventStream<T> implements AsyncIterable<T> {
       if (options.delivery === "disposable") return false;
       // Progress a reader can do without never costs an event it cannot.
       this.#evictDisposable(bytes);
-      if (!this.#fits(bytes)) {
-        const error = new EventBufferOverflowError();
-        this.close(error);
-        throw error;
-      }
     }
 
     this.#queue.push({
@@ -105,6 +98,7 @@ export class BoundedEventStream<T> implements AsyncIterable<T> {
       value,
     });
     this.#bufferedBytes += bytes;
+    if (options.delivery === "disposable") this.#disposableItems += 1;
     return true;
   }
 
@@ -124,9 +118,15 @@ export class BoundedEventStream<T> implements AsyncIterable<T> {
   }
 
   #next(): Promise<IteratorResult<T>> {
-    const item = this.#queue.shift();
+    const item = this.#queue[this.#head];
     if (item) {
+      this.#queue[this.#head++] = undefined;
+      if (this.#head === this.#queue.length || this.#head * 2 >= this.#queue.length) {
+        this.#queue = this.#queue.slice(this.#head);
+        this.#head = 0;
+      }
       this.#bufferedBytes -= item.bytes;
+      if (item.delivery === "disposable") this.#disposableItems -= 1;
       return Promise.resolve({ done: false, value: item.value });
     }
     if (this.#closed) {
@@ -140,20 +140,28 @@ export class BoundedEventStream<T> implements AsyncIterable<T> {
   }
 
   #fits(bytes: number): boolean {
-    return this.#queue.length < this.#maxItems && this.#bufferedBytes + bytes <= this.#maxBytes;
+    return this.bufferedItems < this.#maxItems && this.#bufferedBytes + bytes <= this.#maxBytes;
   }
 
   /** Drops the oldest disposable items until `bytes` more would fit. */
   #evictDisposable(bytes: number): void {
-    for (let index = 0; index < this.#queue.length && !this.#fits(bytes);) {
-      const item = this.#queue[index];
-      if (item?.delivery !== "disposable") {
-        index += 1;
+    if (this.#disposableItems === 0) return;
+    let remainingItems = this.bufferedItems;
+    let writeIndex = this.#head;
+    for (let readIndex = this.#head; readIndex < this.#queue.length; readIndex += 1) {
+      const item = this.#queue[readIndex];
+      if (
+        item?.delivery === "disposable" &&
+        (remainingItems >= this.#maxItems || this.#bufferedBytes + bytes > this.#maxBytes)
+      ) {
+        this.#bufferedBytes -= item.bytes;
+        this.#disposableItems -= 1;
+        remainingItems -= 1;
         continue;
       }
-      this.#queue.splice(index, 1);
-      this.#bufferedBytes -= item.bytes;
+      this.#queue[writeIndex++] = item;
     }
+    this.#queue.length = writeIndex;
   }
 
   #safeSize(value: T): number {

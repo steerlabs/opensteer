@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createId, type LiveItem } from "@opensteer/core";
+import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { LiveProgressBuffer } from "./live-progress.js";
 
 /*
@@ -16,9 +17,8 @@ describe("Run live progress under backpressure", () => {
       flushIntervalMs: 10_000,
       maxInFlightBytes: 1_024 * 1_024,
       maxPendingBytes: 64 * 1_024,
-      maxSentBytes: 1_024 * 1_024,
-      send: async (items) => {
-        sent.push([...items]);
+      send: async (batches) => {
+        sent.push(...batches.map((items) => [...items]));
       },
     });
     try {
@@ -55,18 +55,19 @@ describe("Run live progress under backpressure", () => {
     });
     const sent: LiveItem[][] = [];
     let first = true;
+    const delivery = new MutationQueue();
     const buffer = new LiveProgressBuffer({
       flushIntervalMs: 1,
       maxInFlightBytes: 64 * 1_024,
       maxPendingBytes: 4 * 1_024,
-      maxSentBytes: 1_024 * 1_024 * 1_024,
-      send: async (items) => {
-        sent.push([...items]);
-        if (first) {
-          first = false;
-          await blocked;
-        }
-      },
+      send: (batches) =>
+        delivery.run(async () => {
+          sent.push(...batches.map((items) => [...items]));
+          if (first) {
+            first = false;
+            await blocked;
+          }
+        }),
     });
 
     const chunk = "x".repeat(1_024);
@@ -77,7 +78,9 @@ describe("Run live progress under backpressure", () => {
       if (index % 64 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
     }
     release();
-    await buffer.flush();
+    await vi.waitFor(() =>
+      expect(sent.flat().at(-1)).toMatchObject({ length: total.length, op: "replace" }),
+    );
     // Eight MiB arrived while the first send was stuck. Whatever was queued
     // behind it is what is sent once it resumes, so that must stay bounded:
     // the rest of the stream travels as one replacement of its tail.
@@ -89,5 +92,33 @@ describe("Run live progress under backpressure", () => {
     const last = sent.flat().at(-1);
     expect(last).toMatchObject({ length: total.length, op: "replace", stream: "assistant" });
     expect(last?.text).toBe(total.slice(total.length - last!.text.length));
+  });
+
+  it("flushes without waiting on a blocked send when there is nothing it can send", async () => {
+    const blocked = Promise.withResolvers<void>();
+    let sends = 0;
+    const buffer = new LiveProgressBuffer({
+      flushIntervalMs: 10_000,
+      maxInFlightBytes: 1,
+      maxPendingBytes: 1_024,
+      send: () => (++sends === 1 ? blocked.promise : Promise.resolve()),
+    });
+    try {
+      const idle = buffer.flush();
+      buffer.append({ stream: "assistant" }, "first");
+      const sending = buffer.flush();
+      buffer.append({ stream: "assistant" }, " second");
+      for (let index = 0; index < 1_000; index += 1) expect(buffer.flush()).toBe(idle);
+      await idle;
+      expect(sends).toBe(1);
+
+      blocked.reject(new Error("Disconnected"));
+      await sending;
+      await buffer.flush();
+      expect(sends).toBe(2);
+    } finally {
+      blocked.resolve();
+      buffer.close();
+    }
   });
 });

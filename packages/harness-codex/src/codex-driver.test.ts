@@ -1,4 +1,4 @@
-import { createToolImageStore } from "@opensteer/harness";
+import { defaultLiveEventBufferItems, createToolImageStore } from "@opensteer/harness";
 import { parseCaptureJsonl } from "@opensteer/shared/test-support/captureJsonl";
 import { threadWaitMaxMs } from "@opensteer/agent-tools/tools";
 import { agentTools, requestToolNames } from "@opensteer/agent-tools";
@@ -905,10 +905,9 @@ describe("Codex app-server harness", () => {
     try {
       const inspecting = new CodexHarnessDriver({
         launch: fakeLaunch("happy"),
+        transport: { startupTimeoutMs: 100 },
       }).inspect?.({
-        config: {
-          startupTimeoutMs: 100,
-        },
+        config: {},
         environment: stringEnvironment({
           ...process.env,
           FAKE_CODEX_HOLD: hold.environment,
@@ -1220,16 +1219,17 @@ describe("Codex app-server harness", () => {
     temporaryDirectories.push(directory);
     const capturePath = join(directory, "capture.jsonl");
     const context = {
-      config: {
-        startupTimeoutMs: 100,
-      },
+      config: {},
       environment: { ...stringEnvironment(process.env), FAKE_CODEX_CAPTURE_PATH: capturePath },
       providerState: testProviderState(directory, "isolated"),
       signal: new AbortController().signal,
       sourceId: "openai",
       workingDirectory: directory,
     };
-    const driver = new CodexHarnessDriver({ launch: fakeLaunch("cold-preparation") });
+    const driver = new CodexHarnessDriver({
+      launch: fakeLaunch("cold-preparation"),
+      transport: { startupTimeoutMs: 100 },
+    });
     // The cold first initialize takes 350 ms of Codex's own time; the client's clock is the
     // test's and passes the 100 ms spawn deadline first, so no spawn races a real-time bound.
     const initializeSent = whenSent("initialize");
@@ -3512,17 +3512,21 @@ describe("Codex app-server harness", () => {
     await fixture.adapter.close();
   });
 
-  it("fails and terminates instead of hanging when a consumer exceeds the bounded event buffer", async () => {
-    const fixture = await setup("event-overflow", { maxEventItems: 16 });
+  it("delivers a burst of durable events beyond the live buffer limit", async () => {
+    const fixture = await setup("durable-event-burst");
     const session = await fixture.adapter.startSession(fixture.context);
-    await session.execute(fixture.turn("Overflow the unconsumed event stream"));
+    await session.execute(fixture.turn("Publish all of the outputs"));
     const observer = observe(session.events);
-    await observer.done;
-    expect(observer.error).toMatchObject({ name: "EventBufferOverflowError" });
-    await expect(session.execute(fixture.turn("Never fall back"))).rejects.toMatchObject({
-      code: "harness_error",
-    });
+    await observer.waitFor("run.completed");
     await session.stop();
+    await observer.done;
+    expect(observer.error).toBeUndefined();
+    const messages = observer.events.filter((event) => event.type === "assistant.message");
+    expect(messages.length).toBeGreaterThan(defaultLiveEventBufferItems);
+    expect(messages[0]?.data.content).toEqual([{ text: "semantic-output-0", type: "text" }]);
+    expect(messages.at(-1)?.data.content).toEqual([
+      { text: `semantic-output-${defaultLiveEventBufferItems}`, type: "text" },
+    ]);
     await fixture.adapter.close();
   });
 
@@ -4976,7 +4980,6 @@ interface SetupOptions {
   readonly environmentOverrides?: Readonly<Record<string, string>>;
   readonly executable?: string;
   readonly history?: readonly Message[];
-  readonly maxEventItems?: number;
   readonly maxProtocolLineBytes?: number;
   readonly maxStderrBytes?: number;
   readonly maxWriteBufferBytes?: number;
@@ -5069,15 +5072,7 @@ async function setup(scenario: string, options: SetupOptions = {}): Promise<Fixt
     ...(options.threadCloseMaxMs !== undefined
       ? { threadCloseMaxMs: options.threadCloseMaxMs }
       : {}),
-    ...(options.retryBudgetMs !== undefined ? { retryBudgetMs: options.retryBudgetMs } : {}),
-  });
-  const harnessInstanceId = createId("harnessInstance") as HarnessInstanceId;
-  const compatible = compatibleContext(directory, "isolated");
-  const adapter = await driver.create({
-    sourceId: options.sourceId ?? "openai",
-    config: {
-      ...(options.sourceId === "openai-compatible" ? compatible.config : {}),
-      ...(options.maxEventItems ? { maxEventItems: options.maxEventItems } : {}),
+    transport: {
       ...(options.maxProtocolLineBytes
         ? { maxProtocolLineBytes: options.maxProtocolLineBytes }
         : {}),
@@ -5089,6 +5084,13 @@ async function setup(scenario: string, options: SetupOptions = {}): Promise<Fixt
         : {}),
       ...(options.startupTimeoutMs ? { startupTimeoutMs: options.startupTimeoutMs } : {}),
     },
+    ...(options.retryBudgetMs !== undefined ? { retryBudgetMs: options.retryBudgetMs } : {}),
+  });
+  const harnessInstanceId = createId("harnessInstance") as HarnessInstanceId;
+  const compatible = compatibleContext(directory, "isolated");
+  const adapter = await driver.create({
+    sourceId: options.sourceId ?? "openai",
+    config: options.sourceId === "openai-compatible" ? compatible.config : {},
     instanceId: harnessInstanceId,
   });
   const context: HarnessSessionContext = {
@@ -5733,7 +5735,7 @@ describe("Codex provider retry visibility and budget", () => {
       const failed = await observer.waitFor("run.failed");
       expect(failed.data).toMatchObject({
         code: "other",
-        retryable: false,
+        retryable: true,
       });
       expect(failed.data.message).toContain("Selected model is at capacity.");
       expect(observer.events.some((event) => event.type === "run.completed")).toBe(false);
@@ -5752,7 +5754,7 @@ describe("Codex provider retry visibility and budget", () => {
     try {
       await rateLimitedSession.execute(rateLimited.turn("Go"));
       const failed = await rateLimitedObserver.waitFor("run.failed");
-      expect(failed.data.retryable).toBe(false);
+      expect(failed.data.retryable).toBe(true);
       expect(failed.data.code).not.toBe(harnessUsageLimitFailureCode);
     } finally {
       await rateLimitedSession.stop();
@@ -5767,7 +5769,7 @@ describe("Codex provider retry visibility and budget", () => {
       const failed = await quotaObserver.waitFor("run.failed");
       expect(failed.data).toMatchObject({
         code: harnessUsageLimitFailureCode,
-        retryable: false,
+        retryable: true,
       });
     } finally {
       await quotaSession.stop();
@@ -5783,6 +5785,30 @@ describe("Codex provider retry visibility and budget", () => {
       await session.execute(fixture.turn("Go"));
       await observer.waitFor("run.completed");
       expect(observer.events.some((event) => event.type === "run.failed")).toBe(false);
+    } finally {
+      await session.stop();
+      await fixture.adapter.close();
+    }
+  });
+
+  it("refuses warm reuse when the root fails with serverOverloaded and a child is still running", async () => {
+    const fixture = await setup("background-children", { serverArguments: ["--root-overloaded"] });
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      await session.execute(fixture.turn("Delegate"));
+      expect((await observer.waitFor("run.failed")).data).toMatchObject({
+        code: "serverOverloaded",
+        retryable: true,
+      });
+      expect(await session.releaseForReuse!()).toBe(false);
+      await session.stop();
+      expect(await fixture.capture()).toContainEqual(
+        expect.objectContaining({
+          method: "turn/interrupt",
+          params: { threadId: "codex-child-thread-1", turnId: "child-turn-1" },
+        }),
+      );
     } finally {
       await session.stop();
       await fixture.adapter.close();
@@ -5810,7 +5836,7 @@ describe("Codex provider retry visibility and budget", () => {
     try {
       await expiringSession.execute(expiring.turn("Go"));
       const failed = await expiringObserver.waitFor("run.failed");
-      expect(failed.data.retryable).toBe(false);
+      expect(failed.data.retryable).toBe(true);
       expect(failed.data.message).toContain("Child stuck at capacity.");
     } finally {
       await expiringSession.stop();
@@ -5825,7 +5851,7 @@ describe("Codex provider retry visibility and budget", () => {
     try {
       await session.execute(fixture.turn("Go"));
       const failed = await observer.waitFor("run.failed");
-      expect(failed.data.retryable).toBe(false);
+      expect(failed.data.retryable).toBe(true);
       expect(failed.data.message).toContain("Child stalled after early reasoning.");
       const retries = observer.events.filter((event) => event.type === "run.retry");
       expect(retries.map((event) => event.data.status)).toEqual(["retrying"]);

@@ -2529,16 +2529,14 @@ function handleTurnStart(message) {
     void longStreamTurn(scenario === "long-stream-held", message.params?.input);
     return;
   }
-  if (scenario === "event-overflow") {
-    // Durable completions, not streaming deltas: progress is evicted when a
-    // consumer stalls, but an event the Host must receive overflows the buffer.
-    for (let index = 0; index < 100; index += 1) {
+  if (scenario === "durable-event-burst") {
+    for (let index = 0; index <= 4_096; index += 1) {
       send({
         method: "item/completed",
         params: {
           item: {
-            id: `overflow-message-${index}`,
-            phase: "commentary",
+            id: `burst-message-${index}`,
+            phase: "final_answer",
             text: `semantic-output-${index}`,
             type: "agentMessage",
           },
@@ -2547,6 +2545,7 @@ function handleTurnStart(message) {
         },
       });
     }
+    sendTurnCompleted("completed");
     return;
   }
   if (scenario === "approval-kinds") {
@@ -4424,6 +4423,14 @@ function backgroundTurn(message) {
     type: "commandExecution",
   });
   sendResponseUsage("response", childThreadOf(), "child-turn-1", responseUsage.childWorks);
+  if (process.argv.includes("--root-overloaded")) {
+    sendTurnCompleted(
+      "failed",
+      { message: "Server overloaded", codexErrorInfo: "serverOverloaded" },
+      id,
+    );
+    return;
+  }
   answer("The researcher is working in the background.");
   const watch = setInterval(() => {
     if (current().backgroundChildDone) clearInterval(watch);

@@ -3,14 +3,9 @@ import { engineDiagnosticSecrets, redactNetworkCredentials } from "@opensteer/sh
 import type { HarnessDurableEvent, HarnessLog } from "./types.js";
 
 /**
- * Longest wall-clock window a single provider retry episode may hold a turn
- * without producing model output before the harness interrupts and fails it.
- *
- * Providers such as Codex can retry for 25+ minutes (or indefinitely while
- * waiting on the network), so counting attempts alone never bounds how long a
- * task can sit silent.
+ * Recovery window after the provider starts retrying or its announced backoff ends.
  */
-export const providerRetryBudgetMs = 10 * 60 * 1_000;
+export const providerRetryBudgetMs = 15 * 60 * 1_000;
 
 const defaultRetrySource = "root";
 
@@ -61,7 +56,9 @@ export function formatRetryBudgetMessage(
 
 interface ActiveRetryEpisode {
   record: ProviderRetryRecord;
-  timer: ReturnType<typeof setTimeout>;
+  readonly maxAttempt: number;
+  readonly deadlineMs: number;
+  readonly timer: ReturnType<typeof setTimeout>;
 }
 
 function retryingEventData(record: ProviderRetryRecord): RunRetry {
@@ -75,12 +72,17 @@ function retryingEventData(record: ProviderRetryRecord): RunRetry {
   };
 }
 
+function retryInteger(value: number | null | undefined, minimum: number): number | null {
+  return typeof value === "number" && value >= minimum && value <= Number.MAX_SAFE_INTEGER
+    ? Math.trunc(value)
+    : null;
+}
+
 /**
  * Tracks a turn's active provider-retry episodes by source (root turn or child
  * session/thread), emits durable `run.retry` transitions, logs retries to the
- * Runner log, and enforces one wall-clock deadline per source anchored to its
- * first retry notice so repeated notices or output from an unrelated source
- * cannot extend or clear a stalled source's budget.
+ * Runner log, and enforces a stall deadline for each source. A new attempt
+ * or an announced provider backoff can extend that source's deadline.
  */
 export class ProviderRetryTracker {
   readonly #publish: (event: HarnessDurableEvent) => void;
@@ -125,21 +127,10 @@ export class ProviderRetryTracker {
     const previous = existing?.record;
     const startedAtMs = previous ? previous.startedAtMs : now;
     const attempt =
-      typeof input.attempt === "number" && Number.isFinite(input.attempt) && input.attempt >= 1
-        ? Math.trunc(input.attempt)
-        : (previous?.attempt ?? 0) + 1;
-    const maxAttempts =
-      typeof input.maxAttempts === "number" &&
-      Number.isFinite(input.maxAttempts) &&
-      input.maxAttempts >= 1
-        ? Math.trunc(input.maxAttempts)
-        : null;
-    const retryDelayMs =
-      typeof input.retryDelayMs === "number" &&
-      Number.isFinite(input.retryDelayMs) &&
-      input.retryDelayMs >= 0
-        ? Math.trunc(input.retryDelayMs)
-        : null;
+      retryInteger(input.attempt, 1) ??
+      Math.min((previous?.attempt ?? 0) + 1, Number.MAX_SAFE_INTEGER);
+    const maxAttempts = retryInteger(input.maxAttempts, 1);
+    const retryDelayMs = retryInteger(input.retryDelayMs, 0);
     const secrets = this.#secrets ?? engineDiagnosticSecrets(process.env, 4);
     const rawCode = input.code?.trim();
     const code = rawCode ? utf8Prefix(redactNetworkCredentials(rawCode, secrets), 128) : null;
@@ -158,42 +149,25 @@ export class ProviderRetryTracker {
       startedAtMs,
       ...(input.meta ? { meta: input.meta } : {}),
     };
-    if (existing) {
-      // Refresh insertion order so `current` reflects the latest notice without resetting the timer.
-      existing.record = record;
-      this.#episodes.delete(source);
-      this.#episodes.set(source, existing);
+    const deadlineMs =
+      !existing || attempt > existing.maxAttempt || retryDelayMs !== null
+        ? Math.max(existing?.deadlineMs ?? 0, now + (retryDelayMs ?? 0) + this.#budgetMs)
+        : existing.deadlineMs;
+    let timer: ReturnType<typeof setTimeout>;
+    if (existing?.deadlineMs === deadlineMs) {
+      timer = existing.timer;
     } else {
-      const remainingMs = Math.max(0, this.#budgetMs - (now - startedAtMs));
-      const timer = setTimeout(() => {
-        if (this.#disposed) return;
-        const expiredEpisode = this.#episodes.get(source);
-        if (!expiredEpisode) return;
-        const expired = expiredEpisode.record;
-        this.dispose();
-        this.#log?.("warn", "Provider retry budget exhausted; failing turn", {
-          ...this.#logContext,
-          source: expired.source,
-          attempt: expired.attempt,
-          maxAttempts: expired.maxAttempts,
-          budgetMs: this.#budgetMs,
-          ...(expired.code !== null ? { code: expired.code } : {}),
-          message: expired.message,
-        });
-        try {
-          this.#onBudgetExceeded(expired);
-        } catch (error) {
-          this.#log?.("warn", "Provider retry budget handler failed", {
-            ...this.#logContext,
-            error: redactNetworkCredentials(
-              error instanceof Error ? error.message : String(error),
-              this.#secrets ?? engineDiagnosticSecrets(process.env, 4),
-            ),
-          });
-        }
-      }, remainingMs);
-      this.#episodes.set(source, { record, timer });
+      if (existing) clearTimeout(existing.timer);
+      timer = this.#scheduleExpiry(source, deadlineMs - now);
     }
+    // Refresh insertion order so `current` reflects the latest notice.
+    this.#episodes.delete(source);
+    this.#episodes.set(source, {
+      record,
+      maxAttempt: Math.max(existing?.maxAttempt ?? 0, attempt),
+      deadlineMs,
+      timer,
+    });
     this.#log?.("warn", "Provider retrying turn", {
       ...this.#logContext,
       source,
@@ -204,6 +178,44 @@ export class ProviderRetryTracker {
       message,
     });
     this.#publish({ type: "run.retry", data: retryingEventData(record) });
+  }
+
+  #scheduleExpiry(source: string, remainingMs: number): ReturnType<typeof setTimeout> {
+    // Node converts timer delays above 2^31 - 1 ms to a 1 ms delay.
+    const delayMs = Math.min(Math.ceil(remainingMs), 2_147_483_647);
+    const timer = setTimeout(() => {
+      const episode = this.#episodes.get(source);
+      if (!episode) return;
+      if (remainingMs > delayMs) {
+        const timer = this.#scheduleExpiry(source, remainingMs - delayMs);
+        this.#episodes.set(source, { ...episode, timer });
+        return;
+      }
+      const expired = episode.record;
+      this.dispose();
+      this.#log?.("warn", "Provider retry budget exhausted; failing turn", {
+        ...this.#logContext,
+        source: expired.source,
+        attempt: expired.attempt,
+        maxAttempts: expired.maxAttempts,
+        budgetMs: this.#budgetMs,
+        ...(expired.code !== null ? { code: expired.code } : {}),
+        message: expired.message,
+      });
+      try {
+        this.#onBudgetExceeded(expired);
+      } catch (error) {
+        this.#log?.("warn", "Provider retry budget handler failed", {
+          ...this.#logContext,
+          error: redactNetworkCredentials(
+            error instanceof Error ? error.message : String(error),
+            this.#secrets ?? engineDiagnosticSecrets(process.env, 4),
+          ),
+        });
+      }
+    }, delayMs);
+    timer.unref?.();
+    return timer;
   }
 
   /**

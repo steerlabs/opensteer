@@ -1982,7 +1982,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
   activity(): RunnerHeartbeatActivity {
     const runtime = this.#options.agents.runtime;
     return {
-      activeRunIds: [...runtime.activeRunIds()],
+      activeRunIds: [...runtime.executionLeaseRunIds()],
       activeTriggerOccurrenceIds: [...runtime.activeTriggerOccurrenceIds()],
       activeWatchActivationIds: [...runtime.activeWatchActivationIds()],
     };
@@ -2077,8 +2077,8 @@ export class AgentsWorkSession implements RunnerWorkSession {
         );
         return;
       }
-      // Before any command on this connection: the Host dispatches nothing
-      // here until it has answered which Runs continue.
+      // Apply the Host's lease decisions before later commands. Disk reconciliation
+      // and replay are queued per Run, so Stop and revocation can proceed.
       case "host.executions.attached": {
         void this.#inOrder(() =>
           this.#options.agents.runtime.attach(message, this.#options.sink),
@@ -3003,7 +3003,11 @@ function requiredEnvironmentId(identity: RunnerIdentity) {
 
 interface BufferedEffectScope {
   bytes: number;
-  readonly messages: RunnerOperationalReport[];
+  readonly messages: {
+    readonly message: RunnerOperationalReport;
+    readonly bytes: number;
+    readonly delivery?: PromiseWithResolvers<void>;
+  }[];
   pendingCommands: number;
   releasing: boolean;
 }
@@ -3059,7 +3063,10 @@ export class CausallyOrderedRunnerSink implements RunnerMessageSink {
     return this.#renewProxyToken(target);
   }
 
-  send(message: RunnerOperationalReport): Promise<void> {
+  send(
+    message: RunnerOperationalReport,
+    options?: { readonly waitForDelivery: true },
+  ): Promise<void> {
     if (this.#closed) return Promise.reject(new Error("Host connection is closed"));
     const scope = operationalMessageEffectScope(message);
     const barrier = scope ? this.#scopes.get(scope) : undefined;
@@ -3069,13 +3076,13 @@ export class CausallyOrderedRunnerSink implements RunnerMessageSink {
       this.#delegate.abort?.("Runner causal event buffer exceeded its byte limit");
       return Promise.reject(new Error("Runner causal event buffer exceeded its byte limit"));
     }
-    barrier.messages.push(message);
+    const delivery = options?.waitForDelivery ? Promise.withResolvers<void>() : undefined;
+    barrier.messages.push({ message, bytes, ...(delivery ? { delivery } : {}) });
     barrier.bytes += bytes;
     this.#bufferedBytes += bytes;
-    // Admission to this bounded transport buffer is the send boundary. Waiting
-    // for the wire here would deadlock controls such as steer, whose handler
-    // intentionally awaits its message.injected event before accepting.
-    return Promise.resolve();
+    // Journal pumps run independently of commands and keep their backlog on
+    // disk while the command receipt or the socket is still pending.
+    return delivery?.promise ?? Promise.resolve();
   }
 
   async applyCommand(
@@ -3134,8 +3141,7 @@ export class CausallyOrderedRunnerSink implements RunnerMessageSink {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    this.#scopes.clear();
-    this.#bufferedBytes = 0;
+    for (const scope of this.#scopes.keys()) this.#discard(scope);
     this.#delegate.close?.();
   }
 
@@ -3145,12 +3151,17 @@ export class CausallyOrderedRunnerSink implements RunnerMessageSink {
     barrier.releasing = true;
     try {
       while (barrier.pendingCommands === 0) {
-        const message = barrier.messages.shift();
-        if (!message) break;
-        const bytes = Buffer.byteLength(JSON.stringify(message), "utf8");
-        barrier.bytes -= bytes;
-        this.#bufferedBytes -= bytes;
-        await this.#delegate.send(message);
+        const entry = barrier.messages.shift();
+        if (!entry) break;
+        barrier.bytes -= entry.bytes;
+        this.#bufferedBytes -= entry.bytes;
+        try {
+          await this.#delegate.send(entry.message);
+          entry.delivery?.resolve();
+        } catch (error) {
+          entry.delivery?.reject(error);
+          throw error;
+        }
       }
     } finally {
       barrier.releasing = false;
@@ -3163,6 +3174,9 @@ export class CausallyOrderedRunnerSink implements RunnerMessageSink {
     if (!barrier) return;
     this.#scopes.delete(scope);
     this.#bufferedBytes -= barrier.bytes;
+    for (const entry of barrier.messages.splice(0)) {
+      entry.delivery?.reject(new Error("Runner command delivery ended"));
+    }
   }
 }
 

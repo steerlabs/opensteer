@@ -34,6 +34,7 @@ import {
 } from "@opensteer/runner-client";
 import { cacheRunPlugins, prunePluginCache } from "./skills/plugin-cache.js";
 import { cleanupPriorAutomationScripts } from "./agent/script-executor.js";
+import { cleanupPriorRunJournals } from "./runtime/run-journal.js";
 import { JsonRunnerLogger } from "./runtime/logger.js";
 import { AgentHomeManager, cleanupPriorRunInstructions } from "./folders/agent-home.js";
 import { MachineFactsSampler, type MachineFactsSource } from "./machine-facts.js";
@@ -182,7 +183,17 @@ export async function runRunnerDaemon(
   const logger = new JsonRunnerLogger();
   const lock = await RunnerDataDirectoryLock.acquire(config.dataDirectory);
   const shutdown = new AbortController();
-  const externalAbort = () => shutdown.abort(signal?.reason ?? new Error("Runner stopping"));
+  let started: StartedRunner | undefined;
+  let connection: ReconnectingHostConnection | undefined;
+  const externalAbort = () => {
+    const stop = () => shutdown.abort(signal?.reason ?? new Error("Runner stopping"));
+    const runtime = connection && started?.agents?.runtime;
+    if (runtime && !shutdown.signal.aborted) {
+      void runtime.drainTerminalJournals().then(stop, stop);
+    } else {
+      stop();
+    }
+  };
   if (signal?.aborted) externalAbort();
   else signal?.addEventListener("abort", externalAbort, { once: true });
   // Another process reclaimed the lease, so this Runner no longer owns its data
@@ -190,8 +201,6 @@ export async function runRunnerDaemon(
   lock.onLost((reason) => shutdown.abort(reason));
 
   const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
-  let started: StartedRunner | undefined;
-  let connection: ReconnectingHostConnection | undefined;
   let desktopControl: Awaited<ReturnType<typeof startDesktopRunnerControl>> | undefined;
   let stopActivity: (() => void) | undefined;
   let shuttingDown = false;
@@ -225,6 +234,13 @@ export async function runRunnerDaemon(
     dataDirectory: config.dataDirectory,
   });
   try {
+    await cleanupPriorRunJournals(resolve(config.dataDirectory, "private", "harness-state")).catch(
+      (error: unknown) => {
+        logger.error("Prior Run event journal cleanup failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
     const identityStore = new FileRunnerIdentityStore({
       dataDirectory: config.dataDirectory,
       environmentless: !config.modules.includes("agents"),
@@ -484,7 +500,7 @@ async function startAgentsRunner(input: {
     mode: config.mode,
     nativeFsHelperBinary: applicationConfig.nativeFsHelperBinary,
     nodeExecutable: config.nodeExecutable,
-    privateStateDirectory: resolve(config.dataDirectory, "private", "harness-state"),
+    privateStateDirectory,
     projectContinuationIdentity: providerContinuationIdentityProjector(identity.privateKey),
     agentHome,
   });

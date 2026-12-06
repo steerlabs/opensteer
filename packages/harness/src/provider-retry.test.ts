@@ -1,3 +1,4 @@
+import { RunRetrySchema } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import {
   ProviderRetryTracker,
@@ -96,7 +97,29 @@ describe("ProviderRetryTracker", () => {
     }
   });
 
-  it("anchors the wall-clock budget to the first retry so repeated notices cannot extend it", () => {
+  it("gives an advancing attempt a fresh budget without an announced backoff", () => {
+    vi.useFakeTimers();
+    try {
+      const expired = vi.fn();
+      const tracker = new ProviderRetryTracker({
+        publish: () => {},
+        onBudgetExceeded: expired,
+        budgetMs: 10_000,
+      });
+
+      tracker.noteRetry({ attempt: 1, message: "At capacity (1)" });
+      vi.advanceTimersByTime(9_999);
+      tracker.noteRetry({ attempt: 2, message: "At capacity (2)" });
+      vi.advanceTimersByTime(9_999);
+      expect(expired).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(expired).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ attempt: 2 }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the deadline when the same attempt is reported again without a backoff", () => {
     vi.useFakeTimers();
     try {
       const events: HarnessDurableEvent[] = [];
@@ -109,7 +132,7 @@ describe("ProviderRetryTracker", () => {
 
       tracker.noteRetry({ attempt: 1, maxAttempts: 5, message: "At capacity (1)" });
       vi.advanceTimersByTime(6_000);
-      tracker.noteRetry({ attempt: 2, maxAttempts: 5, message: "At capacity (2)" });
+      tracker.noteRetry({ attempt: 1, maxAttempts: 5, message: "Still at capacity" });
       vi.advanceTimersByTime(3_999);
       expect(expired).toEqual([]);
 
@@ -117,14 +140,147 @@ describe("ProviderRetryTracker", () => {
       vi.advanceTimersByTime(1);
       expect(expired).toHaveLength(1);
       expect(expired[0]).toMatchObject({
-        attempt: 2,
+        attempt: 1,
         maxAttempts: 5,
-        message: "At capacity (2)",
+        message: "Still at capacity",
       });
 
       // Further notices after expiry are ignored.
       tracker.noteRetry({ attempt: 3, maxAttempts: 5, message: "Late notice" });
       expect(events).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("normalizes unsafe retry numbers before publishing or scheduling", () => {
+    vi.useFakeTimers();
+    try {
+      const expired = vi.fn();
+      const tracker = new ProviderRetryTracker({
+        publish: (event) => {
+          if (event.type === "run.retry") RunRetrySchema.parse(event.data);
+        },
+        onBudgetExceeded: expired,
+        budgetMs: 1_000,
+      });
+      tracker.noteRetry({
+        attempt: Number.MAX_SAFE_INTEGER,
+        maxAttempts: Number.MAX_SAFE_INTEGER,
+        message: "At the largest wire-safe attempt",
+      });
+      expect(tracker.current?.maxAttempts).toBe(Number.MAX_SAFE_INTEGER);
+      tracker.noteRetry({
+        attempt: Number.MAX_SAFE_INTEGER + 1,
+        maxAttempts: Number.MAX_SAFE_INTEGER + 1,
+        retryDelayMs: 1e20,
+        message: "Invalid provider retry evidence",
+      });
+      expect(tracker.current).toMatchObject({
+        attempt: Number.MAX_SAFE_INTEGER,
+        maxAttempts: null,
+        retryDelayMs: null,
+      });
+      vi.advanceTimersByTime(1_000);
+      expect(expired).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ attempt: Number.MAX_SAFE_INTEGER }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the deadline when attempt numbers alternate without a backoff", () => {
+    vi.useFakeTimers();
+    try {
+      const expired = vi.fn();
+      const tracker = new ProviderRetryTracker({
+        publish: () => {},
+        onBudgetExceeded: expired,
+        budgetMs: 10_000,
+      });
+
+      tracker.noteRetry({ attempt: 2, message: "At capacity" });
+      for (const attempt of [1, 2, 1, 2]) {
+        vi.advanceTimersByTime(2_000);
+        tracker.noteRetry({ attempt, message: "Still at capacity" });
+      }
+      vi.advanceTimersByTime(1_999);
+      expect(expired).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(expired).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ attempt: 2, message: "Still at capacity" }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits through a provider's announced backoff before counting the stall budget", () => {
+    vi.useFakeTimers();
+    try {
+      const expired = vi.fn();
+      const tracker = new ProviderRetryTracker({ publish: () => {}, onBudgetExceeded: expired });
+      tracker.noteRetry({ retryDelayMs: 20 * 60_000, message: "Cooling down" });
+
+      vi.advanceTimersByTime(35 * 60_000 - 1);
+      expect(expired).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(expired).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ attempt: 1 }));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rearms a source for a longer backoff and keeps the later deadline on shorter updates", () => {
+    vi.useFakeTimers();
+    try {
+      const expired = vi.fn();
+      const tracker = new ProviderRetryTracker({
+        publish: () => {},
+        onBudgetExceeded: expired,
+        budgetMs: 1_000,
+      });
+      tracker.noteRetry({ message: "Retry started" });
+      const startedAtMs = tracker.current?.startedAtMs;
+      vi.advanceTimersByTime(500);
+      tracker.noteRetry({ retryDelayMs: 2_000, message: "Long backoff" });
+      vi.advanceTimersByTime(600);
+      tracker.noteRetry({ retryDelayMs: 0, message: "Short backoff" });
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(2_399);
+      expect(expired).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(expired).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ attempt: 3, startedAtMs }),
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels an extended deadline on recovery and keeps other sources on their own clocks", () => {
+    vi.useFakeTimers();
+    try {
+      const expired = vi.fn();
+      const tracker = new ProviderRetryTracker({
+        publish: () => {},
+        onBudgetExceeded: expired,
+        budgetMs: 1_000,
+      });
+      tracker.noteRetry({ message: "Root retry", retryDelayMs: 2_000 });
+      tracker.noteRetry({ source: "child", message: "Child retry" });
+      vi.advanceTimersByTime(500);
+      tracker.noteRetry({ source: "child", message: "Child backoff", retryDelayMs: 8_000 });
+      expect(vi.getTimerCount()).toBe(2);
+      tracker.recover("child");
+      expect(tracker.current?.source).toBe("root");
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(2_500);
+      expect(expired).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ source: "root" }));
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
     }
@@ -168,8 +324,9 @@ describe("ProviderRetryTracker", () => {
         budgetMs: 5_000,
       });
 
-      tracker.noteRetry({ attempt: 1, message: "Overloaded" });
+      tracker.noteRetry({ attempt: 1, message: "Overloaded", retryDelayMs: 5_000 });
       tracker.dispose();
+      expect(vi.getTimerCount()).toBe(0);
       vi.advanceTimersByTime(10_000);
       expect(expired).toEqual([]);
       expect(events).toHaveLength(1);
@@ -179,13 +336,13 @@ describe("ProviderRetryTracker", () => {
   });
 
   it("formats budget expiry messages cleanly", () => {
-    expect(providerRetryBudgetMs).toBe(10 * 60 * 1_000);
+    expect(providerRetryBudgetMs).toBe(15 * 60 * 1_000);
     expect(
       formatRetryBudgetMessage(
         { message: "Selected model is at capacity." },
         providerRetryBudgetMs,
       ),
-    ).toBe("Provider stayed in retries for 10 minutes: Selected model is at capacity.");
+    ).toBe("Provider stayed in retries for 15 minutes: Selected model is at capacity.");
     expect(formatRetryBudgetMessage({ message: "" }, 60_000)).toBe(
       "Provider stayed in retries for 1 minute",
     );
@@ -202,7 +359,7 @@ describe("ProviderRetryTracker", () => {
       const tracker = new ProviderRetryTracker({
         publish: (event) => events.push(event),
         onBudgetExceeded: () => {
-          throw new Error("buffer overflow");
+          throw new Error("expiry handler error");
         },
         budgetMs: 1_000,
         log: (level, message) => {

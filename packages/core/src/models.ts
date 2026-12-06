@@ -1097,9 +1097,12 @@ export type ExecutionNode = z.infer<typeof ExecutionNodeSchema>;
 export type ExecutionNodeView = z.infer<typeof ExecutionNodeViewSchema>;
 
 /**
- * How long a Run's background work may keep it live after its engine's turn
- * ended. Counted once per Run, from the first time it went to the background,
- * so neither a reconnect nor a Host restart extends it.
+ * How long a Run in the background phase may sit silent with no durable
+ * progress before the Host stops it. Set on entering `background`, cleared
+ * when a new foreground turn begins (`turn`), and pushed forward on every
+ * non-terminal durable progress event while in `background` — so active
+ * background work is never cut off by wall-clock duration, while a silent
+ * background Run still ends cleanly.
  */
 export const runBackgroundMaxMs = 4 * 60 * 60 * 1_000;
 

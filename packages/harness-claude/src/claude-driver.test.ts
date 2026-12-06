@@ -1,4 +1,4 @@
-import { createToolImageStore } from "@opensteer/harness";
+import { defaultLiveEventBufferItems, createToolImageStore } from "@opensteer/harness";
 import { agentTools } from "@opensteer/agent-tools";
 import { collisionSkills } from "@opensteer/shared/test-support/agentSkills";
 import { existsSync } from "node:fs";
@@ -2290,14 +2290,314 @@ describe("Claude Agent SDK harness", () => {
     await send(session, "Hello");
     expect(await observer.waitFor("run.failed")).toMatchObject({
       data: {
+        code: "authentication_failed",
         message:
           "Failed to authenticate: OAuth session expired and could not be refreshed. Sign in to Claude again.",
         retryable: false,
       },
     });
+    expect(await session.releaseForReuse?.()).toBe(false);
     await session.stop();
     await observer.done;
     await adapter.close();
+  });
+
+  it.each([
+    {
+      result: { api_error_status: 429 },
+      assistant: { text: "account quota exhausted" },
+      code: "claude_harness_error",
+      retryable: true,
+      detail: "rate limit",
+    },
+    {
+      result: { api_error_status: 529 },
+      assistant: { text: "account quota exhausted", error: "rate_limit" },
+      planRejected: true,
+      code: "claude_harness_error",
+      retryable: true,
+      detail: "overloaded",
+    },
+    {
+      result: { api_error_status: 429, result: "API Error: Account quota exhausted" },
+      code: harnessUsageLimitFailureCode,
+      retryable: true,
+      detail: "Account quota exhausted",
+    },
+    {
+      result: { api_error_status: 429, result: "Request failed" },
+      assistant: { text: "account quota exhausted", error: "rate_limit" },
+      code: harnessUsageLimitFailureCode,
+      retryable: true,
+      detail: "account quota exhausted",
+    },
+    {
+      result: { terminal_reason: "model_error" },
+      code: "model_error",
+      retryable: true,
+      detail: "model returned an error",
+    },
+    {
+      result: { terminal_reason: "api_error" },
+      code: "api_error",
+      retryable: true,
+      detail: "repeated API errors",
+    },
+    {
+      result: { terminal_reason: "prompt_too_long" },
+      code: "prompt_too_long",
+      retryable: false,
+      detail: "context window is full",
+    },
+    {
+      result: { terminal_reason: "blocking_limit" },
+      code: "blocking_limit",
+      retryable: false,
+      detail: "context window is full",
+    },
+    {
+      result: { terminal_reason: "rapid_refill_breaker" },
+      code: "rapid_refill_breaker",
+      retryable: false,
+      detail: "refilled too quickly",
+    },
+    {
+      result: { terminal_reason: "malformed_tool_use_exhausted" },
+      code: "malformed_tool_use_exhausted",
+      retryable: false,
+      detail: "malformed tool calls",
+    },
+    {
+      result: { terminal_reason: "image_error" },
+      code: "image_error",
+      retryable: false,
+      detail: "process an image",
+    },
+  ])(
+    "classifies '$detail' as $code and reuses the live query after a clean provider stop",
+    async ({ result, assistant, planRejected, code, retryable, detail }) => {
+      const sdk = new FakeSdk((parameters) =>
+        generatedQuery(async function* () {
+          const id = providerSessionId(parameters.options);
+          yield initMessage(id);
+          let first = true;
+          for await (const input of streamingPrompt(parameters)) {
+            if (input.shouldQuery === false) continue;
+            if (first) {
+              first = false;
+              if (planRejected) yield rateLimitMessage(id, "rejected");
+              if (assistant) {
+                yield message({
+                  ...assistantMessage(id, [{ type: "text", text: assistant.text }]),
+                  error: assistant.error,
+                });
+              }
+              yield message({ ...successMessage(id, ""), ...result });
+            } else {
+              yield successMessage(id, "Recovered");
+            }
+          }
+        }),
+      );
+      const { adapter, session, context: binding } = await openSession(sdk);
+      const observer = observe(session.events);
+      try {
+        await send(session, "First");
+        expect((await observer.waitFor("run.failed")).data).toMatchObject({
+          code,
+          retryable,
+          message: expect.stringContaining(detail),
+        });
+        expect(await session.releaseForReuse?.()).toBe(true);
+        session.rebind?.(binding);
+        await send(session, "Second");
+        await observer.waitFor("run.completed");
+        expect(sdk.calls).toHaveLength(1);
+        expect(replies(observer.events)).toEqual(["Recovered"]);
+      } finally {
+        await session.stop();
+        await observer.done;
+        await adapter.close();
+      }
+    },
+  );
+
+  it.each(["query-ended", "unsettled-child"])(
+    "retires the query after a provider failure with %s",
+    async (state) => {
+      const sdk = new FakeSdk((parameters) =>
+        generatedQuery(async function* () {
+          const id = providerSessionId(parameters.options);
+          yield initMessage(id);
+          for await (const input of streamingPrompt(parameters)) {
+            if (input.shouldQuery === false) continue;
+            if (state === "unsettled-child") {
+              yield assistantMessage(id, [
+                {
+                  type: "tool_use",
+                  id: "unfinished-agent",
+                  name: "Agent",
+                  input: { description: "Still working" },
+                },
+              ]);
+            }
+            yield message({ ...successMessage(id, ""), api_error_status: 529 });
+            if (state === "query-ended") return;
+          }
+        }),
+      );
+      const { adapter, session } = await openSession(sdk);
+      const observer = observe(session.events);
+      try {
+        await send(session, "Go");
+        expect((await observer.waitFor("run.failed")).data.code).toBe("claude_harness_error");
+        await vi.waitFor(async () => expect(await session.releaseForReuse?.()).toBe(false));
+      } finally {
+        await session.stop();
+        await observer.done;
+        await adapter.close();
+      }
+    },
+  );
+
+  describe.each(["success", "provider failure"])("warm query reuse after %s", (outcome) => {
+    it.each([
+      ["settled root tool", true],
+      ["open root tool", false],
+      ["uncorrelated child frame", false],
+      ["burst of unresolved child tool heartbeats", true],
+      ["partial tool stream", false],
+      ["partial thinking stream", false],
+    ] as const)("checks quiescence with a %s", async (state, reusable) => {
+      const sdk = new FakeSdk((parameters) =>
+        generatedQuery(async function* () {
+          const id = providerSessionId(parameters.options);
+          const call = { type: "tool_use", id: "read", name: "Read", input: {} };
+          yield initMessage(id);
+          for await (const input of streamingPrompt(parameters)) {
+            if (input.shouldQuery === false) continue;
+            if (state === "uncorrelated child frame") {
+              yield childAssistantMessage(id, "Still waiting for the parent call");
+            } else if (state === "burst of unresolved child tool heartbeats") {
+              for (let index = 0; index < 300; index += 1) {
+                yield message({
+                  type: "tool_progress",
+                  tool_use_id: "child-tool",
+                  tool_name: "Bash",
+                  parent_tool_use_id: `unknown-child-${index % 3}`,
+                  elapsed_time_seconds: index,
+                  heartbeat: true,
+                  session_id: id,
+                  uuid: randomProviderUuid(),
+                });
+              }
+            } else if (state === "partial thinking stream") {
+              yield streamEvent(id, {
+                index: 0,
+                type: "content_block_start",
+                content_block: { type: "thinking", thinking: "" },
+              });
+              yield streamEvent(id, {
+                index: 0,
+                type: "content_block_delta",
+                delta: { type: "thinking_delta", thinking: "Considering the request" },
+              });
+            } else {
+              yield streamEvent(id, { index: 0, type: "content_block_start", content_block: call });
+              if (state !== "partial tool stream") yield assistantMessage(id, [call]);
+              if (state !== "open root tool") {
+                yield userMessage(id, [
+                  { type: "tool_result", tool_use_id: "read", content: "data" },
+                ]);
+              }
+            }
+            yield outcome === "success"
+              ? successMessage(id, "Done")
+              : message({ ...successMessage(id, ""), api_error_status: 529 });
+          }
+        }),
+      );
+      const { adapter, session } = await openSession(sdk);
+      const observer = observe(session.events);
+      try {
+        await send(session, "Read a file");
+        await observer.waitFor(outcome === "success" ? "run.completed" : "run.failed");
+        expect(await session.releaseForReuse?.()).toBe(reusable);
+      } finally {
+        await session.stop();
+        await observer.done;
+        await adapter.close();
+      }
+    });
+  });
+
+  it("strips retired account settings and sends no turn or spend cap on Run queries", async () => {
+    const retiredConfig = {
+      effort: "high",
+      model: "old-model",
+      maxTurns: 1,
+      maxTurnDurationMs: 1,
+      maxBudgetUsd: 0.01,
+      maxErrorMessageBytes: 1,
+      maxEventBytes: 1,
+      maxEventItems: 1,
+      maxStderrBytes: 1,
+      maxTurnInputBytes: 1,
+      startupTimeoutMs: 1,
+    };
+    const config = { ...retiredConfig, provider: "anthropic", systemPrompt: "Test instructions" };
+    const sdk = new FakeSdk((parameters) => {
+      const id = providerSessionId(parameters.options);
+      return scriptedQuery([initMessage(id), successMessage(id, "Done.")]);
+    });
+    const driver = new ClaudeHarnessDriver({ executable: fakeClaudeExecutable, sdk });
+    expect(driver.configSchema.parse(config)).toEqual({
+      provider: "anthropic",
+      systemPrompt: "Test instructions",
+    });
+    const { adapter, session } = await openSession(sdk, { config });
+    const observer = observe(session.events);
+    try {
+      await send(session, "Hello");
+      await observer.waitFor("run.completed");
+      expect(sdk.calls[0]?.options).not.toHaveProperty("maxTurns");
+      expect(sdk.calls[0]?.options).not.toHaveProperty("maxBudgetUsd");
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+  });
+
+  it("delivers all durable tool events before completing a Run with a stalled consumer", async () => {
+    const calls = defaultLiveEventBufferItems + 1;
+    const sdk = new FakeSdk((parameters) =>
+      generatedQuery(async function* () {
+        const id = providerSessionId(parameters.options);
+        yield initMessage(id);
+        for (let index = 0; index < calls; index += 1) {
+          const callId = `read-${index}`;
+          yield assistantMessage(id, [{ type: "tool_use", id: callId, name: "Read", input: {} }]);
+          yield userMessage(id, [{ type: "tool_result", tool_use_id: callId, content: "data" }]);
+        }
+        yield successMessage(id, "Done.");
+      }),
+    );
+    const { adapter, session } = await openSession(sdk);
+    try {
+      await send(session, "Read all files");
+      const observer = observe(session.events);
+      await observer.waitFor("run.completed");
+      await session.stop();
+      await observer.done;
+      expect(observer.events.filter((event) => event.type === "tool.started")).toHaveLength(calls);
+      expect(observer.events.filter((event) => event.type === "tool.completed")).toHaveLength(
+        calls,
+      );
+    } finally {
+      await session.stop();
+      await adapter.close();
+    }
   });
 
   it("waits for native interrupt acknowledgement before closing and refuses reuse", async () => {
@@ -3852,6 +4152,148 @@ describe("Claude subagent transcripts", () => {
     }
   });
 
+  it("retains durable frames for more than 64 children after a burst of uncorrelated deltas", async () => {
+    const calls = Array.from({ length: 65 }, (_, index) => `agent-${index}`);
+    const sdk = new FakeSdk((parameters) =>
+      generatedQuery(async function* () {
+        const id = providerSessionId(parameters.options);
+        yield initMessage(id);
+        for (let index = 0; index < 300; index += 1) {
+          yield streamEvent(
+            id,
+            {
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text: "Working " },
+            },
+            calls[0],
+          );
+        }
+        yield streamEvent(
+          id,
+          { type: "message_start", message: { model: "overflowed-stream-model" } },
+          calls.at(-1),
+        );
+        for (const call of calls) {
+          yield message({
+            ...childAssistantMessage(id, `Reply from ${call}`),
+            parent_tool_use_id: call,
+          });
+        }
+        yield assistantMessage(
+          id,
+          calls.map((call) => ({ type: "tool_use", id: call, name: "Agent", input: {} })),
+        );
+        yield userMessage(
+          id,
+          calls.map((call) => ({ type: "tool_result", tool_use_id: call, content: "Done" })),
+        );
+        yield successMessage(id, "Root done");
+      }),
+    );
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+    try {
+      await send(session, "Collect the child replies");
+    } finally {
+      await adapter.close();
+      await observer.done;
+    }
+
+    expect(observer.events.filter((event) => event.type === "run.failed")).toEqual([]);
+    expect(observer.events.some((event) => event.type === "run.completed")).toBe(true);
+    expect(
+      observer.events
+        .filter((event) => event.type === "node.message")
+        .map((event) => event.data.text),
+    ).toEqual(calls.map((call) => `Reply from ${call}`));
+    expect(observer.events.filter((event) => event.type === "node.completed")).toHaveLength(
+      calls.length,
+    );
+    expect(
+      observer.events.some(
+        (event) => event.type === "node.updated" && event.data.model === "overflowed-stream-model",
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps only the latest early progress per task and preserves workflow updates and completion", async () => {
+    const tasks = ["local_agent", "local_workflow"] as const;
+    const sdk = new FakeSdk((parameters) =>
+      generatedQuery(async function* () {
+        const id = providerSessionId(parameters.options);
+        yield initMessage(id);
+        for (const [index, title] of ["Plan", "Review"].entries()) {
+          yield message({
+            type: "system",
+            subtype: "task_progress",
+            task_id: "local_workflow",
+            description: "",
+            workflow_progress: [{ type: "workflow_phase", index, title }],
+            usage: {},
+            session_id: id,
+          });
+        }
+        for (let index = 0; index < 300; index += 1) {
+          for (const taskId of tasks) {
+            yield message({
+              type: "system",
+              subtype: "task_progress",
+              task_id: taskId,
+              description: `${taskId} progress ${index}`,
+              usage: {},
+              session_id: id,
+            });
+          }
+        }
+        for (const taskId of tasks) {
+          yield message({
+            type: "system",
+            subtype: "task_notification",
+            task_id: taskId,
+            status: "completed",
+            summary: `${taskId} done`,
+            skip_transcript: true,
+            session_id: id,
+          });
+          yield message({
+            type: "system",
+            subtype: "task_started",
+            task_id: taskId,
+            tool_use_id: `${taskId}-call`,
+            task_type: taskId,
+            description: taskId,
+            session_id: id,
+          });
+        }
+        yield successMessage(id, "Root reply");
+      }),
+    );
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+    try {
+      await send(session, "Run two tasks");
+      await observer.waitFor("run.completed");
+      expect(
+        observer.events
+          .filter((event) => event.type === "node.progress")
+          .map((event) => event.data.text),
+      ).toEqual(tasks.map((taskId) => `${taskId} progress 299`));
+      expect(observer.events).toContainEqual({
+        type: "node.updated",
+        data: { nodeId: expect.any(String), phases: ["Plan", "Review"] },
+      });
+      expect(
+        observer.events
+          .filter((event) => event.type === "node.completed")
+          .map((event) => event.data.result),
+      ).toEqual(tasks.map((taskId) => `${taskId} done`));
+    } finally {
+      await adapter.close();
+      await observer.done;
+    }
+  });
+
   it("replays a task notification that overtook its launch without reopening the finished child", async () => {
     const sdk = new FakeSdk((parameters) => {
       const id = providerSessionId(parameters.options);
@@ -4893,10 +5335,14 @@ function childAssistantMessage(sessionId: string, text: string): SDKMessage {
   });
 }
 
-function streamEvent(sessionId: string, event: unknown): SDKMessage {
+function streamEvent(
+  sessionId: string,
+  event: unknown,
+  parentToolUseId: string | null = null,
+): SDKMessage {
   return message({
     event,
-    parent_tool_use_id: null,
+    parent_tool_use_id: parentToolUseId,
     session_id: sessionId,
     type: "stream_event",
     uuid: randomProviderUuid(),

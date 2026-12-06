@@ -14,7 +14,6 @@ import {
 } from "@opensteer/core";
 import {
   AcpHarnessAdapter,
-  acpProtocolOutputBytes,
   createAcpProtocolClient,
   generateContainedAcpTitle,
   isOpensteerMcpServer,
@@ -231,7 +230,7 @@ async function startProtocol(input: {
   const combined = AbortSignal.any([input.signal, lifetime.signal]);
   const process = spawnSupervised({
     ...input.launch,
-    maxOutputBytes: acpProtocolOutputBytes,
+    output: "raw",
     signal: combined,
   });
   let stderrError: unknown;
@@ -989,7 +988,7 @@ export class AntigravityHarnessDriver implements HarnessDriver {
       cwd: context.workingDirectory,
       environment,
       executable: launch.executable,
-      maxOutputBytes: acpProtocolOutputBytes,
+      output: "raw",
       signal,
     });
     const authorization = new Deferred<string>();
@@ -1263,8 +1262,6 @@ class AntigravityAdapter implements HarnessAdapter {
           ),
       },
       launch: ({ context }) => this.#launch(context),
-      maxEventBytes: 32 * 1_024 * 1_024,
-      maxEventItems: 20_000,
       policy: antigravitySessionPolicy(runtime.protocolVersion),
     });
   }

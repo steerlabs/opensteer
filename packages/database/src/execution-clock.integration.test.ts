@@ -1,7 +1,7 @@
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createId } from "@opensteer/core";
+import { createId, runBackgroundMaxMs } from "@opensteer/core";
 import { ManualClock } from "@opensteer/shared/test-support/clock";
 import pg from "pg";
 import { expect, vi } from "vitest";
@@ -392,5 +392,346 @@ describeStore("execution lease clock", (it) => {
       .set({ connectionId: null, admittedGrantRevision: null, admittedAccessMode: null })
       .where("id", "=", f.run.id)
       .execute();
+  });
+
+  it("resets backgroundDeadlineAt on durable progress, clears it on foreground turns, and stops after silence", async ({
+    storeFixture,
+  }) => {
+    const { database, startRunFixture } = storeFixture;
+    const f = await startRunFixture("background-liveness-pin");
+    const clock = new ManualClock();
+    const store = new OpensteerStore(database, {
+      executionClock: clock,
+    });
+    const binding = await database
+      .selectFrom("providerSessions")
+      .select(["leaseTokenHash"])
+      .where("id", "=", f.run.providerSessionId)
+      .executeTakeFirstOrThrow();
+    const renewLease = async () => {
+      const ok = await store.renewExecutionBinding({
+        bindingGeneration: f.bindingGeneration,
+        leaseExpiresAt: new Date(clock.now() + 24 * 60 * 60 * 1_000),
+        leaseTokenHash: binding.leaseTokenHash!,
+        runId: f.run.id,
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+        threadId: f.thread.id,
+      });
+      expect(ok).toBe(true);
+    };
+    const readBackgroundState = () =>
+      database
+        .selectFrom("runs")
+        .select(["phase", "backgroundDeadlineAt", "status"])
+        .where("id", "=", f.run.id)
+        .executeTakeFirstOrThrow();
+
+    let ordinal = 1;
+    const emit = (
+      type: Parameters<typeof pendingEvent>[0]["type"],
+      data: Parameters<typeof pendingEvent>[0]["data"],
+    ) =>
+      store.commitRunnerEvent({
+        environmentId: f.environmentId,
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+        event: pendingEvent({
+          bindingGeneration: f.bindingGeneration,
+          data,
+          emittedAt: new Date(clock.now()).toISOString(),
+          environmentId: f.environmentId,
+          ordinal: ordinal++,
+          runId: f.run.id,
+          threadId: f.thread.id,
+          type,
+        } as Parameters<typeof pendingEvent>[0]),
+      });
+
+    await renewLease();
+    // 1. Entering background sets a fresh inactivity deadline.
+    await emit("run.phase", { phase: "background" });
+    const firstDeadline = clock.now() + runBackgroundMaxMs;
+    expect(await readBackgroundState()).toEqual({
+      phase: "background",
+      backgroundDeadlineAt: new Date(firstDeadline),
+      status: "running",
+    });
+
+    // 2. Durable progress events while in background push the deadline forward so an
+    // active Run past 4h total wall-clock time is NOT stopped.
+    const hourMs = 60 * 60 * 1_000;
+    const nodeId = createId("executionNode");
+    clock.advanceBy(3 * hourMs);
+    await renewLease();
+    await emit("node.started", {
+      kind: "subagent",
+      model: null,
+      nativeRef: "bg-child-1",
+      nodeId,
+      originCallId: null,
+      parentNodeId: null,
+      prompt: "Long research",
+      sessionRef: null,
+      title: "Researcher",
+    });
+    expect((await readBackgroundState()).backgroundDeadlineAt).toEqual(
+      new Date(clock.now() + runBackgroundMaxMs),
+    );
+
+    // Total elapsed is now 5h (> runBackgroundMaxMs), but only 2h since last progress.
+    clock.advanceBy(2 * hourMs);
+    await renewLease();
+    const stopsWhileActive: unknown[] = [];
+    expect(
+      await store.stopRunsPastBackgroundDeadline(
+        (stopped) => stopsWhileActive.push(stopped),
+        new Date(clock.now()),
+      ),
+    ).toBe(0);
+    expect(stopsWhileActive).toEqual([]);
+
+    // Exercise additional durable progress event types while in background.
+    clock.advanceBy(hourMs);
+    await renewLease();
+    await emit("node.updated", { nodeId, title: "Researcher (phase 2)" });
+    expect((await readBackgroundState()).backgroundDeadlineAt).toEqual(
+      new Date(clock.now() + runBackgroundMaxMs),
+    );
+
+    clock.advanceBy(hourMs);
+    await renewLease();
+    await emit("tool.started", {
+      arguments: { cmd: "echo hi" },
+      callId: "bg-call-1",
+      nodeId,
+      tool: { name: "bash", namespace: "native" },
+    });
+    expect((await readBackgroundState()).backgroundDeadlineAt).toEqual(
+      new Date(clock.now() + runBackgroundMaxMs),
+    );
+
+    clock.advanceBy(hourMs);
+    await renewLease();
+    await emit("tool.completed", {
+      callId: "bg-call-1",
+      isError: false,
+      nodeId,
+      output: { text: "hi" },
+    });
+    expect((await readBackgroundState()).backgroundDeadlineAt).toEqual(
+      new Date(clock.now() + runBackgroundMaxMs),
+    );
+
+    clock.advanceBy(hourMs);
+    await renewLease();
+    await emit("run.retry", {
+      attempt: 1,
+      message: "Retrying transient provider error",
+      status: "retrying",
+    });
+    expect((await readBackgroundState()).backgroundDeadlineAt).toEqual(
+      new Date(clock.now() + runBackgroundMaxMs),
+    );
+
+    clock.advanceBy(hourMs);
+    await renewLease();
+    await emit("node.completed", {
+      nodeId,
+      result: "Done",
+      status: "completed",
+      usage: null,
+    });
+    expect((await readBackgroundState()).backgroundDeadlineAt).toEqual(
+      new Date(clock.now() + runBackgroundMaxMs),
+    );
+
+    // 3. Returning to foreground (`turn`) clears backgroundDeadlineAt completely.
+    clock.advanceBy(hourMs);
+    await renewLease();
+    await emit("run.phase", { phase: "turn" });
+    expect(await readBackgroundState()).toEqual({
+      phase: "turn",
+      backgroundDeadlineAt: null,
+      status: "running",
+    });
+
+    // Even after >4h of foreground work with no background deadline, the sweep stops nothing.
+    clock.advanceBy(runBackgroundMaxMs + hourMs);
+    await renewLease();
+    expect(
+      await store.stopRunsPastBackgroundDeadline(
+        (stopped) => stopsWhileActive.push(stopped),
+        new Date(clock.now()),
+      ),
+    ).toBe(0);
+
+    // 4. Re-entering background sets a fresh deadline from the current clock.
+    await emit("run.phase", { phase: "background" });
+    const reenteredDeadline = clock.now() + runBackgroundMaxMs;
+    expect(await readBackgroundState()).toEqual({
+      phase: "background",
+      backgroundDeadlineAt: new Date(reenteredDeadline),
+      status: "running",
+    });
+
+    // 5. A genuinely silent background Run with no progress for >4h IS stopped cleanly.
+    clock.advanceBy(runBackgroundMaxMs + 1);
+    await renewLease();
+    const stopsAfterSilence: unknown[] = [];
+    expect(
+      await store.stopRunsPastBackgroundDeadline(
+        (stopped) => stopsAfterSilence.push(stopped),
+        new Date(clock.now()),
+      ),
+    ).toBe(1);
+    expect(stopsAfterSilence).toHaveLength(1);
+  });
+
+  it("handles repeated run.phase background checkpoints idempotently without duplicate replies or phase-change churn", async ({
+    storeFixture,
+  }) => {
+    const { database, createChannelDeliveryFixture, startRunFixture, reactions } = storeFixture;
+    const { conversationId } = await createChannelDeliveryFixture("bg-phase-checkpoint");
+    const f = await startRunFixture("bg-phase-checkpoint");
+    const clock = new ManualClock();
+    const store = new OpensteerStore(database, {
+      executionClock: clock,
+    });
+    await database
+      .updateTable("runs")
+      .set({
+        replyTarget: {
+          conversationId,
+          kind: "channel",
+        },
+      })
+      .where("id", "=", f.run.id)
+      .execute();
+    const binding = await database
+      .selectFrom("providerSessions")
+      .select(["leaseTokenHash"])
+      .where("id", "=", f.run.providerSessionId)
+      .executeTakeFirstOrThrow();
+    const renewLease = async () => {
+      const ok = await store.renewExecutionBinding({
+        bindingGeneration: f.bindingGeneration,
+        leaseExpiresAt: new Date(clock.now() + 24 * 60 * 60 * 1_000),
+        leaseTokenHash: binding.leaseTokenHash!,
+        runId: f.run.id,
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+        threadId: f.thread.id,
+      });
+      expect(ok).toBe(true);
+    };
+    const readRun = () =>
+      database
+        .selectFrom("runs")
+        .select(["phase", "backgroundDeadlineAt", "turnReplyMessageId", "revision"])
+        .where("id", "=", f.run.id)
+        .executeTakeFirstOrThrow();
+    const listDeliveries = () =>
+      database
+        .selectFrom("bridgeDeliveries")
+        .select(["id", "messageId", "kind"])
+        .where("conversationId", "=", conversationId)
+        .orderBy("id")
+        .execute();
+    const phaseReactions = () =>
+      reactions.filter(
+        (reaction) =>
+          reaction.type === "runChanged" &&
+          reaction.runId === f.run.id &&
+          (reaction.transition === "background" || reaction.transition === "foreground"),
+      );
+
+    let ordinal = 1;
+    const emit = (
+      type: Parameters<typeof pendingEvent>[0]["type"],
+      data: Parameters<typeof pendingEvent>[0]["data"],
+    ) =>
+      store.commitRunnerEvent({
+        environmentId: f.environmentId,
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+        event: pendingEvent({
+          bindingGeneration: f.bindingGeneration,
+          data,
+          emittedAt: new Date(clock.now()).toISOString(),
+          environmentId: f.environmentId,
+          ordinal: ordinal++,
+          runId: f.run.id,
+          threadId: f.thread.id,
+          type,
+        } as Parameters<typeof pendingEvent>[0]),
+      });
+
+    const replyMessageId = createId("message");
+    await renewLease();
+    await emit("assistant.message", {
+      content: [{ type: "text", text: "Working on it in the background." }],
+      messageId: replyMessageId,
+    });
+
+    // First transition into background delivers the reply once and emits one `background` transition.
+    await emit("run.phase", { phase: "background" });
+    const afterEnter = await readRun();
+    expect(afterEnter).toEqual({
+      phase: "background",
+      backgroundDeadlineAt: new Date(clock.now() + runBackgroundMaxMs),
+      turnReplyMessageId: replyMessageId,
+      revision: expect.any(String),
+    });
+    expect(await listDeliveries()).toEqual([
+      expect.objectContaining({ messageId: replyMessageId, kind: "reply" }),
+    ]);
+    expect(phaseReactions()).toEqual([
+      expect.objectContaining({ type: "runChanged", runId: f.run.id, transition: "background" }),
+    ]);
+
+    // Repeated coalesced `run.phase: "background"` checkpoints advance `backgroundDeadlineAt`
+    // without enqueueing duplicate channel replies or emitting spurious phase transitions.
+    const hourMs = 60 * 60 * 1_000;
+    clock.advanceBy(3 * hourMs);
+    await renewLease();
+    await emit("run.phase", { phase: "background" });
+    const afterFirstCheckpoint = await readRun();
+    expect(afterFirstCheckpoint).toEqual({
+      phase: "background",
+      backgroundDeadlineAt: new Date(clock.now() + runBackgroundMaxMs),
+      turnReplyMessageId: replyMessageId,
+      revision: afterEnter.revision,
+    });
+    expect(await listDeliveries()).toHaveLength(1);
+    expect(phaseReactions()).toHaveLength(1);
+
+    // Past the initial 4h wall-clock mark (5h total elapsed, 2h since checkpoint), the Run stays live.
+    clock.advanceBy(2 * hourMs);
+    await renewLease();
+    expect(await store.stopRunsPastBackgroundDeadline(() => {}, new Date(clock.now()))).toBe(0);
+
+    // A second coalesced checkpoint advances the deadline again cleanly.
+    await emit("run.phase", { phase: "background" });
+    expect(await readRun()).toEqual({
+      phase: "background",
+      backgroundDeadlineAt: new Date(clock.now() + runBackgroundMaxMs),
+      turnReplyMessageId: replyMessageId,
+      revision: afterEnter.revision,
+    });
+    expect(await listDeliveries()).toHaveLength(1);
+    expect(phaseReactions()).toHaveLength(1);
+
+    // Returning to foreground emits one `foreground` transition; a duplicate `turn` emits none.
+    await emit("run.phase", { phase: "turn" });
+    const afterForeground = await readRun();
+    expect(afterForeground.phase).toBe("turn");
+    expect(afterForeground.backgroundDeadlineAt).toBeNull();
+    expect(phaseReactions()).toHaveLength(2);
+    expect(phaseReactions()[1]).toMatchObject({ transition: "foreground" });
+
+    await emit("run.phase", { phase: "turn" });
+    expect((await readRun()).revision).toBe(afterForeground.revision);
+    expect(phaseReactions()).toHaveLength(2);
   });
 });

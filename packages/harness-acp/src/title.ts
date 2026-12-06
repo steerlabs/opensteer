@@ -5,11 +5,7 @@ import {
   type HarnessProcessLaunch,
 } from "@opensteer/harness";
 import { normalizeAcpUpdate } from "./adapter.js";
-import {
-  acpProtocolOutputBytes,
-  closeAcpSessionBestEffort,
-  createAcpProtocolClient,
-} from "./protocol.js";
+import { closeAcpSessionBestEffort, createAcpProtocolClient } from "./protocol.js";
 import type { AcpProtocolVersion } from "./types.js";
 
 const maximumTitleOutputCharacters = 64_000;
@@ -39,7 +35,7 @@ export async function generateContainedAcpTitle(input: {
   input.signal.addEventListener("abort", abort, { once: true });
   const process = spawnSupervised({
     ...input.launch,
-    maxOutputBytes: acpProtocolOutputBytes,
+    output: "raw",
     signal: lifetime.signal,
   });
   let output = "";

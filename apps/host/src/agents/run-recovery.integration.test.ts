@@ -929,11 +929,15 @@ integration.sequential("Run recovery acceptance", () => {
     expect(textOf(message.content)).toContain(
       "Your previous reply was already sent; background work you left running was stopped.",
     );
-    expect(await row(current.active, runId)).toMatchObject({
+    const afterRestart = await row(current.active, runId);
+    expect(afterRestart).toMatchObject({
       phase: "background",
-      backgroundDeadlineAt: before.backgroundDeadlineAt,
       turnReplyMessageId: before.turnReplyMessageId,
     });
+    expect(afterRestart.backgroundDeadlineAt).toBeInstanceOf(Date);
+    expect(afterRestart.backgroundDeadlineAt!.getTime()).toBeGreaterThanOrEqual(
+      before.backgroundDeadlineAt!.getTime(),
+    );
     expect(
       (await messagesOf(current.active, current.threadId)).filter(
         (entry) =>
@@ -941,9 +945,11 @@ integration.sequential("Run recovery acceptance", () => {
       ),
     ).toHaveLength(1);
     await finish(current, runId);
-    expect((await row(current.active, runId)).backgroundDeadlineAt).toEqual(
-      before.backgroundDeadlineAt,
-    );
+    // The recovered attempt emitted durable progress while in `background`, pushing the
+    // inactivity deadline forward rather than resetting it earlier or clearing it.
+    expect(
+      (await row(current.active, runId)).backgroundDeadlineAt!.getTime(),
+    ).toBeGreaterThanOrEqual(before.backgroundDeadlineAt!.getTime());
   }, 120_000);
   it("10a. ends an already-expired background Run at loss classification without recovery", async () => {
     const current = await start({
