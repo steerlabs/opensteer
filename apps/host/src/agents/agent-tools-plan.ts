@@ -2,6 +2,8 @@ import { voiceGuide } from "./voice-tools.js";
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import { advertisedJsonSchema } from "@opensteer/shared/advertisedJsonSchema";
 import { createHash } from "node:crypto";
+import { DEFERRED_PROXY_GUIDE } from "../mcp/tool-exposure.js";
+import type { ToolExposureMode } from "./run-capability.js";
 import {
   type RunToolCapabilities,
   agentToolAnnotations,
@@ -37,6 +39,8 @@ export function agentToolsPlanForRun(input: {
   readonly themeError?: UiThemeError | undefined;
   /** The grant of the connection whose lineage this Run is in. */
   readonly grant?: AgentGrant;
+  /** How this Run's MCP server advertises its tools (e.g. `deferred-proxy` for Antigravity). */
+  readonly toolExposure?: ToolExposureMode | undefined;
 }): RunAgentToolsPlan {
   const runTools = toolsFor({
     kind: "run",
@@ -58,6 +62,7 @@ export function agentToolsPlanForRun(input: {
       capabilities: input.capabilities,
       personalContext: input.personalContext !== false,
     }) +
+    (input.toolExposure === "deferred-proxy" ? `\n\n${DEFERRED_PROXY_GUIDE}` : "") +
     (input.voiceCall ? `\n\n${voiceGuide}` : "") +
     (input.settingsError
       ? `\n\nsettings.json is invalid, so background models still use its last valid version: ${agentHomeSettingsErrorText(input.settingsError)}`
@@ -78,6 +83,7 @@ export function agentToolsPlanForRun(input: {
         instructions,
         skills,
         capabilities: input.capabilities,
+        ...(input.toolExposure ? { toolExposure: input.toolExposure } : {}),
       }),
     )
     .digest("hex");

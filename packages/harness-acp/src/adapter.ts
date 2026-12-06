@@ -76,7 +76,12 @@ import type {
   AcpToolCall,
 } from "./types.js";
 import { parseElicitationForm, untitledAcpQuestionTitle } from "./elicitation-form.js";
-import { acpToolIdentity, isTerminalAcpToolCall, parseAcpToolCall } from "./tool-calls.js";
+import {
+  acpToolArguments,
+  acpToolIdentity,
+  isTerminalAcpToolCall,
+  parseAcpToolCall,
+} from "./tool-calls.js";
 
 interface AcpHarnessDependencies {
   readonly createClient?: typeof createAcpProtocolClient;
@@ -1363,13 +1368,14 @@ class AcpHarnessSession implements HarnessSession {
         this.#flushReasoning(active);
       }
       if (nodeKey) active.nodes.progress(nodeKey, merged.title ?? "Running tool");
+      const tool =
+        this.#options.hooks.toolIdentity?.(merged, this.#context) ?? acpToolIdentity(merged);
       this.#publish({
         data: {
           ...(nodeId ? { nodeId } : {}),
-          arguments: merged.rawInput,
+          arguments: acpToolArguments(merged, tool),
           callId: merged.id,
-          tool:
-            this.#options.hooks.toolIdentity?.(merged, this.#context) ?? acpToolIdentity(merged),
+          tool,
         },
         type: "tool.started",
       });

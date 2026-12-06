@@ -10,6 +10,7 @@ import {
   senderUnlinkedFailure,
 } from "@opensteer/database";
 import { agentToolsPlanForRun } from "./agent-tools-plan.js";
+import { toolExposureForDriver } from "../mcp/tool-exposure.js";
 import {
   ModelSelectionSchema,
   CommandIdSchema,
@@ -605,6 +606,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         throw error;
       });
     if (!binding) return;
+    const toolExposure = toolExposureForDriver(harness.driverKind);
     const toolsToken = this.#runToolTokens.issue({
       bindingGeneration: binding.bindingGeneration,
       grantId: binding.grantId,
@@ -614,6 +616,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       runnerBootId: identity.bootId,
       runnerId: identity.runnerId,
       threadId: context.thread.id,
+      ...(toolExposure ? { toolExposure } : {}),
     });
     const skillPolicy = await this.#skillPolicy(command.requestedBy);
     if (skillPolicy && !identity.capabilities.includes("settings-plugin-policy-v1")) {
@@ -683,6 +686,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       purpose: context.thread.purpose,
       personalContext: context.personalContext,
       accessMode: planAccessMode,
+      ...(toolExposure ? { toolExposure } : {}),
     });
     const maintenanceSnapshot = context.run.maintenance
       ? await this.#store.database

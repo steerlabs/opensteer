@@ -3,14 +3,16 @@ import {
   AssignmentIdSchema,
   DeviceIdSchema,
   ExecutionNodeIdSchema,
+  BrowserPageContentPartSchema,
+  ComputerAppContentPartSchema,
   DelegationModelChoiceSchema,
   HarnessInstanceIdSchema,
   IsoDateTimeSchema,
   MessageIdSchema,
+  PhoneContentPartSchema,
   RunIdSchema,
   ModelSelectionSchema,
   ProviderSessionIdSchema,
-  PlaceContentPartSchema,
   ThreadFolderSchema,
   ThreadIdSchema,
   ThreadTitleSchema,
@@ -105,6 +107,13 @@ export const opensteer_task_list = defineAgentTool({
   callers: ["run", "program", "connection"] as const,
 });
 
+/** Places a Run forwards to a delegated task; omits draft-UI metadata (`auto`, `documentId`). */
+const DelegatedPlaceInputSchema = z.discriminatedUnion("type", [
+  BrowserPageContentPartSchema.omit({ auto: true, documentId: true }),
+  ComputerAppContentPartSchema.omit({ auto: true }),
+  PhoneContentPartSchema.omit({ auto: true }),
+]);
+
 export const opensteer_task_delegate = defineAgentTool({
   name: "opensteer_task_delegate",
   targetFields: ["taskId"],
@@ -121,7 +130,7 @@ export const opensteer_task_delegate = defineAgentTool({
       aiAccountId: HarnessInstanceIdSchema.optional().describe("From opensteer_ai_account_list."),
       model: DelegationModelChoiceSchema.optional().describe("From opensteer_ai_account_list."),
       places: z
-        .array(PlaceContentPartSchema)
+        .array(DelegatedPlaceInputSchema)
         .max(63)
         .optional()
         .describe("Authorized page/app/phone content to forward; IDs in text do not attach it."),
@@ -326,7 +335,7 @@ export const opensteer_task_create = defineAgentTool({
   name: "opensteer_task_create",
   title: "Create a task",
   description:
-    "Start a top-level task of its own, such as one per scheduled run, with no parent or delegation. Its starting context is only message, so never include secrets. Nothing returns automatically; opensteer_task_wait waits on its taskId.",
+    "Start a standalone top-level task of its own, such as one per scheduled run, with no parent or delegation; never a substitute for opensteer_task_delegate. Its starting context is only message, so never include secrets. Nothing returns automatically; opensteer_task_wait waits on its taskId.",
   input: z
     .strictObject(opensteer_task_delegate.input.shape)
     .omit({ taskId: true, places: true, topLevel: true })

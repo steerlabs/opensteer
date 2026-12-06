@@ -6,6 +6,36 @@ import { expect, it } from "vitest";
 import type { z } from "zod";
 import { measureMcpContext } from "./agent-context-budget.test-support.js";
 
+function assertProviderSafeSchema(name: string, schema: Record<string, unknown>) {
+  const json = JSON.stringify(schema);
+  expect(Buffer.byteLength(json, "utf8"), `${name} schema bytes`).toBeLessThanOrEqual(3_000);
+  const walk = (node: unknown, unionDepth: number): void => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, unionDepth);
+      return;
+    }
+    const rec = node as Record<string, unknown>;
+    expect(rec, `${name} should not advertise oneOf`).not.toHaveProperty("oneOf");
+    expect(rec, `${name} should not advertise const`).not.toHaveProperty("const");
+    if (Array.isArray(rec.enum)) {
+      expect(
+        rec.enum.filter((item) => typeof item !== "string"),
+        `${name} non-string enum values`,
+      ).toEqual([]);
+    }
+    if (Array.isArray(rec.anyOf)) {
+      expect(unionDepth, `${name} nested anyOf depth`).toBeLessThan(1);
+      const keys = rec.anyOf.map((branch) => JSON.stringify(branch));
+      expect(new Set(keys).size, `${name} duplicate anyOf branches`).toBe(keys.length);
+    }
+    for (const [key, value] of Object.entries(rec)) {
+      walk(value, key === "anyOf" ? unionDepth + 1 : unionDepth);
+    }
+  };
+  walk(schema, 0);
+}
+
 it.each(["run", "program", "connection"] as const)(
   "advertises compact schemas for %s callers with full input validation",
   async (kind) => {
@@ -39,6 +69,7 @@ it.each(["run", "program", "connection"] as const)(
       expect(Object.keys(schema)).not.toEqual(
         expect.arrayContaining([expect.stringMatching(/^(?:oneOf|anyOf|allOf)$/u)]),
       );
+      assertProviderSafeSchema(spec.name, schema);
     }
     expect(context.toolsJson).not.toMatch(/"(?:pattern|\$schema)":/u);
   },

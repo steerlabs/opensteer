@@ -1194,6 +1194,7 @@ export async function runCapabilityScope(
   readonly runnerBootId: string;
   readonly runnerId: RunnerId;
   readonly threadId: ThreadId;
+  readonly toolExposure?: "deferred-proxy";
 } | null> {
   const row = await database
     .selectFrom("runs")
@@ -1203,11 +1204,13 @@ export async function runCapabilityScope(
         .onRef("grants.bindingGeneration", "=", "runs.bindingGeneration")
         .on("grants.status", "=", "active"),
     )
+    .leftJoin("harnessInstances", "harnessInstances.id", "runs.harnessInstanceId")
     .select([
       "grants.bindingGeneration",
       "grants.id as grantId",
       "grants.runnerBootId",
       "grants.runnerId",
+      "harnessInstances.driverKind",
       "runs.environmentId",
       "runs.requestedBy",
       "runs.threadId",
@@ -1226,6 +1229,7 @@ export async function runCapabilityScope(
     runnerBootId: row.runnerBootId,
     runnerId: row.runnerId,
     threadId: row.threadId,
+    ...(row.driverKind === "antigravity" ? { toolExposure: "deferred-proxy" as const } : {}),
   };
 }
 

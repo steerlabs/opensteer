@@ -14,6 +14,9 @@ import {
 import { z } from "zod";
 import { SignedTokenClaimsSchema, type SignedTokenService } from "../identity/host-keys.js";
 
+export const ToolExposureModeSchema = z.enum(["deferred-proxy"]);
+export type ToolExposureMode = z.infer<typeof ToolExposureModeSchema>;
+
 // Each use is authorized against the renewable live execution binding.
 export const runCapabilityLifetimeSeconds = 24 * 60 * 60;
 const RunCapabilityScopeSchema = z.strictObject({
@@ -31,6 +34,7 @@ const RunCapabilityScopeSchema = z.strictObject({
   runnerBootId: z.string().min(1).max(255),
   runnerId: RunnerIdSchema,
   threadId: ThreadIdSchema,
+  toolExposure: ToolExposureModeSchema.optional(),
 });
 export type RunCapabilityScope = z.infer<typeof RunCapabilityScopeSchema>;
 export interface RunCapabilityBindingAuthorizer {

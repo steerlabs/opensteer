@@ -32,6 +32,37 @@ export function parseAcpToolCall(value: unknown): AcpToolCall | undefined {
   };
 }
 
+const OPENSTEER_PROXY_TOOLS = new Set(["tool_search", "tool_call"]);
+
+function omitToolSummary(value: Record<string, unknown>): Record<string, unknown> {
+  if (!("toolSummary" in value)) return value;
+  const { toolSummary: _toolSummary, ...rest } = value;
+  return rest;
+}
+
+/**
+ * Unwraps Opensteer's `tool_call({ name, arguments })` proxy so transcripts,
+ * activity views, and tool attribution record the real underlying tool.
+ */
+export function unwrapOpensteerToolCallProxy(
+  rawInput: unknown,
+): { readonly tool: string; readonly arguments: Record<string, unknown> } | undefined {
+  const input = isRecord(rawInput) ? rawInput : undefined;
+  if (!input) return undefined;
+  const inner =
+    typeof input.name === "string"
+      ? input
+      : isRecord(input.Arguments) && typeof input.Arguments.name === "string"
+        ? input.Arguments
+        : isRecord(input.arguments) && typeof input.arguments.name === "string"
+          ? input.arguments
+          : undefined;
+  const delegated = typeof inner?.name === "string" ? inner.name.trim() : "";
+  if (!delegated || OPENSTEER_PROXY_TOOLS.has(delegated)) return undefined;
+  const delegatedArgs = isRecord(inner?.arguments) ? omitToolSummary(inner.arguments) : {};
+  return { tool: delegated, arguments: delegatedArgs };
+}
+
 /**
  * The MCP tool a call addressed, when the engine says so in structured
  * fields: `_meta.mcp` ({ server, tool }), or an MCP dispatch envelope's
@@ -39,12 +70,30 @@ export function parseAcpToolCall(value: unknown): AcpToolCall | undefined {
  */
 export function acpMcpTool(
   call: AcpToolCall,
-): { readonly server: string; readonly tool: string } | undefined {
+): { readonly server: string; readonly tool: string; readonly arguments?: unknown } | undefined {
   const mcp = isRecord(call.meta?.mcp) ? call.meta.mcp : undefined;
   const input = isRecord(call.rawInput) ? call.rawInput : undefined;
   const server = text(mcp?.server) ?? text(input?.ServerName);
   const tool = text(mcp?.tool) ?? text(input?.ToolName);
-  return server && tool ? { server, tool } : undefined;
+  if (!server || !tool) return undefined;
+  if (server.toLowerCase() === "opensteer" && tool === "tool_call") {
+    const unwrapped = unwrapOpensteerToolCallProxy(call.rawInput);
+    if (unwrapped) {
+      return { server: "opensteer", tool: unwrapped.tool, arguments: unwrapped.arguments };
+    }
+  }
+  return { server, tool };
+}
+
+/** The arguments to record on `tool.started`, unwrapping Opensteer's `tool_call` proxy when used. */
+export function acpToolArguments(call: AcpToolCall, tool: ToolIdentity): unknown {
+  const mcp = acpMcpTool(call);
+  if (mcp?.arguments !== undefined) return mcp.arguments;
+  if (tool.namespace === "opensteer" && tool.name !== "tool_call") {
+    const unwrapped = unwrapOpensteerToolCallProxy(call.rawInput);
+    if (unwrapped?.tool === tool.name) return unwrapped.arguments;
+  }
+  return call.rawInput;
 }
 
 /**
