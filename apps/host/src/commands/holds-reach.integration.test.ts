@@ -56,6 +56,18 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
       server: { folder: fixture.agentHome, command: "node server.js" },
       serverGeneration: reservation.generation,
     });
+    // Its version 1 already ships to the cloud from a pinned snapshot: publishing it again reads
+    // nothing from Agent home, which a selected grant never reaches.
+    await database
+      .insertInto("pluginHostedSources")
+      .values({
+        pluginId: reservation.appId,
+        version: 1,
+        kind: "server",
+        snapshotDigest: "a".repeat(64),
+        archiveSha256: "b".repeat(64),
+      })
+      .execute();
     const types = Object.keys(commandTable) as CommandType[];
     const samples = new Map(types.map((type) => [type, sampleCommand(type)]));
     const governed = (type: CommandType, command: unknown): CommandResource | null => {

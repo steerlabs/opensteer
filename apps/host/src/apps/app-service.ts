@@ -39,6 +39,7 @@ import {
 import {
   admitCommand,
   admitExecution,
+  admitPluginHomeSource,
   admitPluginServerCommand,
   admitServerPlacement,
   commandNotFoundMessage,
@@ -1238,17 +1239,13 @@ export class AppService {
             });
             remote = cancelled.hostedApp;
             removed = cancelled.removed;
-            if (attempt && cancelled.operation?.terminal)
-              await this.#settleHosted(
+            if (attempt)
+              await this.#settleOrFollow(
                 ownerId,
                 appId,
                 attempt.id,
                 cancelled.operation,
                 removed ? null : cancelled.hostedApp,
-              );
-            else if (attempt)
-              this.#startHostedJob(appId, (signal) =>
-                this.#resolveHostedAttempt(ownerId, appId, attempt.id, signal),
               );
           }
         } catch {
@@ -1302,36 +1299,31 @@ export class AppService {
       if (!hostedApps) throw sharingUnavailable();
       const database = this.#options.apps.database;
       const operationId = hostedOperationId(ownerId, appId, actor, command);
-      const replayed = async (attempt: HostedAttempt) => {
-        if (attempt.pluginId !== appId)
-          throw raisedBeforeEffect(
-            new OpensteerError({ code: "conflict", message: "That publish named another app." }),
-          );
-        // The same attempt answers again; it is never sent twice.
-        if (!attempt.terminalEvidenceAt && !this.#hostedControllers.has(appId))
-          this.#startHostedJob(appId, (signal) =>
-            this.#resolveHostedAttempt(ownerId, appId, attempt.id, signal),
-          );
-        return { app: await view(), version: attempt.version, operationId };
-      };
       const prepared = await (async () => {
-        const prior = await hostedAttempt(database, operationId);
-        if (prior) return { prior };
         const app = await this.#options.apps.get(ownerId, appId);
+        const version =
+          command.type === "plugins.hosted.deploy"
+            ? (command.version ?? app.version.version)
+            : app.version.version;
+        // The same request names the same version; a replay is never a way to ship another.
+        const prior = await hostedAttempt(database, operationId);
+        if (prior) {
+          if (prior.pluginId !== app.id || prior.version !== version) throw namedAnotherVersion();
+          return { prior };
+        }
         if (app.hosted?.operation) {
           const own = app.hosted.operation.operationId;
           const ended = own && (await hostedAttempt(database, own))?.terminalEvidenceAt;
           if (!ended) throw publishInProgress();
         }
-        const version =
-          command.type === "plugins.hosted.deploy"
-            ? (command.version ?? app.version.version)
-            : app.version.version;
-        return { app, pinned: await this.#pinHostedSource(ownerId, app, version) };
+        return {
+          app,
+          pinned: await this.#pinHostedSource(actor, command, ownerId, app, version),
+        };
       })().catch((error: unknown) => {
         throw error instanceof Error ? raisedBeforeEffect(error) : error;
       });
-      if ("prior" in prepared) return replayed(prepared.prior);
+      if ("prior" in prepared) return this.#hostedAnswer(ownerId, appId, prepared.prior, view);
       const { app, pinned } = prepared;
       const recorded = await recordHostedAttempt(
         database,
@@ -1342,7 +1334,7 @@ export class AppService {
       ).catch((error: unknown) => {
         throw error instanceof Error ? raisedBeforeEffect(error) : error;
       });
-      if (recorded.replayed) return replayed(recorded.attempt);
+      if (recorded.replayed) return this.#hostedAnswer(ownerId, appId, recorded.attempt, view);
 
       const version = pinned.source.version;
       let registered: HostedAppSummary;
@@ -1371,37 +1363,84 @@ export class AppService {
         operationId,
         sourceSha256: pinned.source.archiveSha256,
       };
-      await this.#options.apps.upsertHostedDeployment(
-        ownerId,
-        app.id,
-        hostedRecord(registered, { operation }),
-      );
+      // Written only while the attempt is still open: a Disconnect or cancel that ended it while
+      // `register()` was out leaves it ended, and it is never shipped.
+      const open = await this.#options.apps
+        .upsertHostedDeployment(ownerId, app.id, hostedRecord(registered, { operation }))
+        .catch(async (error: unknown) => {
+          if (!(error instanceof OpensteerError && error.code === "not_found")) throw error;
+          // The app was deleted while `register()` was out: its cloud record, which may have
+          // just been made, is owed a removal, and this publish never ships.
+          await this.#options.apps.queueHostedCleanup(app.id);
+          await this.#options.apps.settleHostedAttempt({
+            appId: app.id,
+            attemptId: operationId,
+            outcome: "cancelled",
+          });
+          this.#scheduleHostedCleanupRetry();
+          throw confirmedCommandFailure(error);
+        });
       this.#options.changed(ownerId, [app.id], appMetadataChange);
-      const ship = (signal: AbortSignal) =>
-        this.#shipHosted(ownerId, app, registered, pinned, command, operation, signal);
-      if (pinned.source.kind === "server") {
-        this.#startHostedJob(app.id, ship);
-        return { app: await view(), version, operationId };
+      if (open) {
+        const ship = (signal: AbortSignal) =>
+          this.#shipHosted(ownerId, app, registered, pinned, command, operation, signal);
+        if (pinned.source.kind === "server") this.#startHostedJob(app.id, ship);
+        else await this.#runHostedJob(app.id, ship);
       }
-      await ship(this.#hostedClosing.signal);
-      const settled = await hostedAttempt(database, operationId);
-      if (settled?.outcome === "failed" || settled?.outcome === "cancelled")
-        throw confirmedCommandFailure(
-          new OpensteerError({
-            code: "conflict",
-            message:
-              (await this.#options.apps.get(ownerId, app.id).catch(() => null))?.hosted?.failure
-                ?.message ?? "The cloud publish did not go live.",
-          }),
-        );
-      if (!settled?.terminalEvidenceAt) {
-        this.#startHostedJob(app.id, (signal) =>
-          this.#resolveHostedAttempt(ownerId, app.id, operationId, signal),
-        );
-        throw outcomeUnknown("Opensteer could not confirm the cloud publish finished.");
-      }
-      return { app: await view(), version, operationId };
+      const attempt = await hostedAttempt(database, operationId);
+      if (!attempt) throw outcomeUnknown("Opensteer could not confirm the cloud publish finished.");
+      return this.#hostedAnswer(ownerId, app.id, attempt, view, { shipped: true });
     });
+  }
+
+  /**
+   * What one recorded publish answers, every time it is asked: live is done; failed or cancelled
+   * failed; contact lost unknown. One still in flight is followed, never sent again: a server
+   * version's publish was accepted and runs on in the cloud, a static one answers once the
+   * service says.
+   */
+  async #hostedAnswer(
+    ownerId: UserId,
+    appId: AppId,
+    recorded: HostedAttempt,
+    view: () => Promise<App>,
+    options?: { readonly shipped?: boolean },
+  ): Promise<{ readonly app: App; readonly version: number; readonly operationId: string }> {
+    const database = this.#options.apps.database;
+    let attempt = recorded;
+    const kind = (await hostedSource(database, attempt.pluginId, attempt.version))?.kind;
+    if (!attempt.terminalEvidenceAt && kind === "static" && !options?.shipped) {
+      await this.#resolveHostedAttempt(ownerId, appId, attempt.id, this.#hostedClosing.signal, {
+        once: true,
+      });
+      attempt = (await hostedAttempt(database, attempt.id)) ?? attempt;
+    }
+    const answered = { version: attempt.version, operationId: attempt.id };
+    if (attempt.outcome === "live") return { app: await view(), ...answered };
+    if (attempt.outcome === "failed" || attempt.outcome === "cancelled") {
+      const failure = (await this.#options.apps.get(ownerId, appId).catch(() => null))?.hosted
+        ?.failure;
+      throw confirmedCommandFailure(
+        new OpensteerError({
+          code: "conflict",
+          message:
+            failure?.sourceSha256 === attempt.sourceDigest
+              ? failure.message
+              : "The cloud publish did not go live.",
+        }),
+      );
+    }
+    if (attempt.terminalEvidenceAt)
+      throw outcomeUnknown(
+        "Opensteer lost contact with its cloud before the publish finished. Check the app.",
+      );
+    if (!this.#hostedControllers.has(appId))
+      this.#startHostedJob(appId, (signal) =>
+        this.#resolveHostedAttempt(ownerId, appId, attempt.id, signal),
+      );
+    if (kind === "static")
+      throw outcomeUnknown("Opensteer could not confirm the cloud publish finished.");
+    return { app: await view(), ...answered };
   }
 
   /**
@@ -1421,6 +1460,10 @@ export class AppService {
       const hostedApps = this.#options.hostedApps;
       if (!hostedApps) throw signedOut("Sign in to your Opensteer account to manage shared apps.");
       this.#abortHostedJob(app.id);
+      if (attempt) {
+        await this.#options.apps.markHostedCancelling(ownerId, app.id, attempt.id);
+        this.#options.changed(ownerId, [app.id], appMetadataChange);
+      }
       const removeIfNeverLive =
         command.removeIfNeverLive ?? (!app.hosted?.live && app.hosted?.status === "draft");
       let cancelled: Awaited<ReturnType<HostedAppsClientPort["cancel"]>>;
@@ -1447,21 +1490,14 @@ export class AppService {
           "Opensteer could not confirm the publish was cancelled in the cloud. Try again.",
         );
       }
-      if (attempt) {
-        const status = cancelled.operation;
-        if (status?.terminal)
-          await this.#settleHosted(
-            ownerId,
-            app.id,
-            attempt.id,
-            status,
-            cancelled.removed ? null : cancelled.hostedApp,
-          );
-        else
-          this.#startHostedJob(app.id, (signal) =>
-            this.#resolveHostedAttempt(ownerId, app.id, attempt.id, signal),
-          );
-      }
+      if (attempt)
+        await this.#settleOrFollow(
+          ownerId,
+          app.id,
+          attempt.id,
+          cancelled.operation,
+          cancelled.removed ? null : cancelled.hostedApp,
+        );
       if (cancelled.removed) {
         await this.#options.apps.deleteHostedDeployment(ownerId, app.id).catch(() => undefined);
       } else if (cancelled.hostedApp && !attempt) {
@@ -1484,6 +1520,8 @@ export class AppService {
    * ships these same bytes, whatever its folder holds by then.
    */
   async #pinHostedSource(
+    actor: AppAccessActor,
+    command: HostedDeployCommand,
     ownerId: UserId,
     app: PublishedApp,
     version: number,
@@ -1512,23 +1550,36 @@ export class AppService {
             message:
               "This version runs in place on its computer. Publish it again from Agent home to share it.",
           });
+        // Its folder in Agent home is read now: admitted again, as a publish is, just before.
+        await this.#admitHomeSource(actor, ownerId, command);
         entries = await collectAppSources({
           files: this.#options.files,
           agentHome: await this.#options.agentHome(),
           folder: record.server.folder,
         });
       } else entries = await this.#staticEntries(record);
-      const stored = await storePluginSnapshot(
-        root,
-        entries.map(({ path, content, mode }) => ({
-          path,
-          mode: mode ?? 0o644,
-          bytes: Buffer.from(content),
-        })),
-      );
-      digest = basename(stored);
-      // The store clears what it was given; ship exactly what it kept.
-      files = await readVerifiedPluginSnapshot(stored, digest);
+      try {
+        const stored = await storePluginSnapshot(
+          root,
+          entries.map(({ path, content, mode }) => ({
+            path,
+            mode: mode ?? 0o644,
+            bytes: Buffer.from(content),
+          })),
+        );
+        digest = basename(stored);
+        // The store clears what it was given; ship exactly what it kept.
+        files = await readVerifiedPluginSnapshot(stored, digest);
+      } catch (error) {
+        // The package store holds less than a cloud archive may: say so, as a request to fix.
+        if (!(error instanceof OpensteerError) && /exceeds/u.test(String(error)))
+          throw new OpensteerError({
+            code: "bad_request",
+            message:
+              "This version is too large to keep for the cloud: at most 64 MiB, and 16 MiB per file.",
+          });
+        throw error;
+      }
     }
     let archive: CreatedAppArchive;
     try {
@@ -1552,6 +1603,27 @@ export class AppService {
       archive: archive.archive,
       server: record.server,
     };
+  }
+
+  /**
+   * A read of Agent home for a pin, as a publish admits it: the Files switch for anyone, and an
+   * agent's standing and grant.
+   */
+  async #admitHomeSource(
+    actor: AppAccessActor,
+    ownerId: UserId,
+    command: HostedDeployCommand,
+  ): Promise<void> {
+    const database = this.#options.apps.database;
+    const execution =
+      actor.kind === "agent"
+        ? await admitPluginServerCommand(database, ownerId, actor.authority.subject, command)
+        : await admitExecution(database, { ownerUserId: ownerId, subject: { kind: "person" } });
+    const admission = await admitPluginHomeSource(database, execution, (runnerId) =>
+      this.#options.runnerActivity?.(runnerId),
+    );
+    if (admission.answer !== "now")
+      throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
   }
 
   /** An HTML file or static bundle version's files, from local disk, as visitors receive them. */
@@ -1651,11 +1723,20 @@ export class AppService {
   }
 
   #startHostedJob(appId: AppId, run: (signal: AbortSignal) => Promise<unknown>): void {
+    void this.#runHostedJob(appId, run).catch(() => undefined);
+  }
+
+  /**
+   * Runs one app's hosted work under its own controller, so a Disconnect or cancel that ends the
+   * attempt stops this Home's part of it, whether a caller awaits it or not.
+   */
+  #runHostedJob<T>(appId: AppId, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
     this.#abortHostedJob(appId);
     const controller = new AbortController();
     this.#hostedControllers.set(appId, controller);
     const signal = AbortSignal.any([this.#hostedClosing.signal, controller.signal]);
-    const tracked = run(signal)
+    const job = run(signal);
+    const tracked = job
       .catch(() => undefined)
       .finally(() => {
         if (this.#hostedControllers.get(appId) === controller) {
@@ -1664,6 +1745,7 @@ export class AppService {
         this.#hostedJobs.delete(tracked);
       });
     this.#hostedJobs.add(tracked);
+    return job;
   }
 
   #scheduleHostedCleanupRetry(delayMs = 15_000): void {
@@ -1729,7 +1811,8 @@ export class AppService {
       // Refused or unanswered: the operation's own status says which.
       interrupted = { stage: "uploading", message: failureWords(error) };
     }
-    if (this.#hostedClosing.signal.aborted) return;
+    // Stopped: a Disconnect or cancel ended the attempt, or the Host is closing.
+    if (signal.aborted) return;
     await this.#resolveHostedAttempt(ownerId, app.id, operation.operationId!, signal, {
       once: pinned.source.kind === "static",
       ...(interrupted ? { interrupted } : {}),
@@ -1813,12 +1896,14 @@ export class AppService {
     const outcome =
       status.state === "succeeded" ? "live" : status.state === "failed" ? "failed" : "cancelled";
     let current = summary;
+    // The record goes with the attempt into one commit, so it must be read: a service that does
+    // not answer now leaves the attempt open for the next try, and only its confirmed "none"
+    // removes the app's copy.
     if (current === undefined && ownerId)
-      current = await this.#options
-        .hostedApps!.get(appId)
-        .catch((error: unknown) =>
-          error instanceof OpensteerError && error.code === "not_found" ? null : undefined,
-        );
+      current = await this.#options.hostedApps!.get(appId).catch((error: unknown) => {
+        if (error instanceof OpensteerError && error.code === "not_found") return null;
+        throw error;
+      });
     const attempt =
       outcome === "cancelled" && interrupted
         ? await hostedAttempt(this.#options.apps.database, attemptId)
@@ -1831,7 +1916,7 @@ export class AppService {
           at: new Date(),
           sourceSha256: attempt.sourceDigest,
         }
-      : current === undefined && status.failure && status.sourceVersion !== null
+      : !current && status.failure && status.sourceVersion !== null
         ? {
             stage: status.failure.stage,
             sourceVersion: status.sourceVersion,
@@ -1851,17 +1936,51 @@ export class AppService {
     if (settled && owner) this.#options.changed(owner, [appId], appMetadataChange);
   }
 
+  /** Settles on a terminal answer, or follows the attempt until there is one. */
+  async #settleOrFollow(
+    ownerId: UserId,
+    appId: AppId,
+    attemptId: string,
+    status: HostedAppOperationStatus | null | undefined,
+    summary: HostedAppSummary | null | undefined,
+  ): Promise<void> {
+    try {
+      if (status?.terminal) {
+        await this.#settleHosted(ownerId, appId, attemptId, status, summary);
+        return;
+      }
+    } catch {
+      // The record could not be read or written now; the follower settles it.
+    }
+    this.#startHostedJob(appId, (signal) =>
+      this.#resolveHostedAttempt(ownerId, appId, attemptId, signal),
+    );
+  }
+
   /**
-   * Disconnect's stopper for an agent's hosted attempt: cancels exactly that operation. The
-   * service's terminal answer ends it; without one it stays in flight and Disconnect asks again.
-   * A Host signed out of its account has lost contact, and the attempt's outcome stays unknown.
+   * Disconnect's stopper for an agent's hosted attempt: stops this Home's own work on it, then
+   * cancels exactly that operation. The service's terminal answer ends it; without one it stays in
+   * flight and Disconnect asks again. A Home that lost its account (signed out, refused, or no
+   * longer publishing) can neither cancel nor follow it: the attempt ends with its outcome
+   * unknown, and the app's copy stops showing it in flight.
    */
   async stopHostedAttempt(attemptId: string): Promise<"ended" | "contact-lost" | undefined> {
     const attempt = await hostedAttempt(this.#options.apps.database, attemptId);
     if (!attempt || attempt.terminalEvidenceAt) return "ended";
-    const hostedApps = this.#options.hostedApps;
-    if (!hostedApps) return "contact-lost";
     const appId = parseAppId(attempt.pluginId);
+    this.#abortHostedJob(appId);
+    const contactLost = async () => {
+      await this.#options.apps.settleHostedAttempt({
+        appId,
+        attemptId,
+        outcome: "contact-lost",
+      });
+      const owner = (await this.#options.apps.record(appId))?.ownerId;
+      if (owner) this.#options.changed(owner, [appId], appMetadataChange);
+      return "contact-lost" as const;
+    };
+    const hostedApps = this.#options.hostedApps;
+    if (!hostedApps) return contactLost();
     try {
       const cancelled = await hostedApps.cancel(appId, { operationId: attempt.id });
       if (!cancelled.operation?.terminal) return;
@@ -1875,6 +1994,7 @@ export class AppService {
       );
       return "ended";
     } catch {
+      if (await hostedApps.contactLost().catch(() => false)) return contactLost();
       return;
     }
   }
@@ -2079,7 +2199,13 @@ export class AppService {
         .cancel(appId, { operationId: attempt.id })
         .catch(() => null);
       if (cancelled?.operation?.terminal)
-        await this.#settleHosted(ownerId, appId, attempt.id, cancelled.operation, null);
+        await this.#settleHosted(
+          ownerId,
+          appId,
+          attempt.id,
+          cancelled.operation,
+          cancelled.removed ? null : cancelled.hostedApp,
+        );
     }
     await hostedApps.remove(appId);
     if (
@@ -3786,6 +3912,13 @@ function hostedOperationId(
     `${((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16)}${hex.slice(17, 20)}`,
     hex.slice(20, 32),
   ].join("-");
+}
+
+function namedAnotherVersion(): OpensteerError {
+  return new OpensteerError({
+    code: "conflict",
+    message: "This publish already named another version. Start a new publish instead.",
+  });
 }
 
 function publishInProgress(): OpensteerError {

@@ -156,6 +156,9 @@ function fakeHostedAppsClient() {
   };
 
   const client: HostedAppsClientPort = {
+    async contactLost() {
+      return false;
+    },
     async isAvailable() {
       return true;
     },
@@ -1068,6 +1071,9 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
     });
 
     const hostedApps: HostedAppsClientPort = {
+      async contactLost() {
+        return false;
+      },
       async isAvailable() {
         return true;
       },
@@ -1258,8 +1264,9 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
     // Five reads follow the publish to live; the sixth is the record written as it ends.
     expect(pollCount).toBe(6);
     expect(cancelCount).toBe(1);
-    // Recorded, building, starting, live, and the attempt's end: never an unchanged poll.
-    expect(changes).toHaveLength(5);
+    // Recorded, building, cancelling (shown as the cancel is asked), the cloud's record without
+    // it (the cancel never took), starting, live, and the attempt's end: never an unchanged poll.
+    expect(changes).toHaveLength(7);
     for (const change of changes) {
       expect(change).toEqual({
         ownerId,

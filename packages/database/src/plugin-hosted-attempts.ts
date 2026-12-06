@@ -244,12 +244,3 @@ export async function settleHostedAttempt(
     .executeTakeFirst();
   return result.numUpdatedRows === 1n;
 }
-
-/** Versions a hosted row or an attempt in flight still names: their sources must stay. */
-export function hostedPinnedVersions(database: Kysely<DatabaseSchema>, pluginId: string) {
-  return database
-    .selectFrom("pluginHostedDeployments")
-    .select(["liveVersion", "operationVersion", "failureVersion"])
-    .where("pluginId", "=", pluginId)
-    .executeTakeFirst();
-}

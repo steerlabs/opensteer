@@ -648,7 +648,9 @@ Stage 4 moves cloud publishing onto plugin versions and durable plugin attempts.
   package snapshot ships that snapshot. A static version ships its page blobs. An in-place server
   version is pinned from its folder at its first cloud publish, and only while it is the active
   version, so a later edit of the folder never changes what a rollback ships. Deploy and rollback
-  name the exact version.
+  name the exact version. Pinning from Agent home reads the folder, so it needs the computer's
+  Files switch, its standing and the caller's grant (`admitPluginHomeSource`), for a person as
+  for an agent. A version already pinned ships its snapshot without them.
 - **Each hosted attempt is a durable plugin attempt**: a `plugin_server_attempts` row with
   backend `hosted`. Its ID is the operation ID, derived from the owner, plugin, command, asker
   and idempotency key, so a replay of the same command is the same attempt. The plugin is its
@@ -657,8 +659,16 @@ Stage 4 moves cloud publishing onto plugin versions and durable plugin attempts.
     repeated there, before `register()`, any upload or any other request leaves the Home. One
     attempt is open per plugin. A person's attempt has no connection.
   - `connectionAttempts` lists an agent's open hosted attempts, so Disconnect stops them.
-    `stopPluginServerAttempt` (`apps/host/src/runtime/plugin-server-stopper.ts`) cancels the
-    exact operation and asks again until the service reports a terminal state.
+    `stopPluginServerAttempt` (`apps/host/src/runtime/plugin-server-stopper.ts`) stops this Home's
+    own work on the attempt, cancels the exact operation and asks again until the service
+    reports a terminal state. A Home with no account link, or whose link the account refuses,
+    can never ask: the attempt ends there with contact lost. Any other failure asks again.
+  - Every write of the hosted row's operation is gated, in its transaction, on that attempt still
+    being open, so a publish that Disconnect or cancel ended while `register()` was out is never
+    shown in flight or shipped.
+  - A replay answers exactly what its attempt shows: live is done; failed or cancelled is failed;
+    contact lost is unknown; the same key naming another version is refused before anything
+    leaves the Home.
   - The Home never sends a deploy twice. It reads the operation's exact status, fences an
     operation the service never received, and settles the attempt with the hosted row in one
     transaction (`AppStore.settleHostedAttempt`): `live`, `failed`, or `cancelled` when it never
@@ -666,14 +676,22 @@ Stage 4 moves cloud publishing onto plugin versions and durable plugin attempts.
   - A Host that restarts resumes every open attempt the same way.
   - Version pruning keeps every version the hosted row or an open attempt names.
 - **`plugins.hosted.deploy`, `plugins.hosted.cancel` and `plugins.hosted.remove`** go through
-  `dispatchCommand`. `admitCommand` asks a connection for lineage unless the plugin is its own,
-  and the plugin must be in reach: its own lineage or a read-write installed-plugin grant.
+  `dispatchCommand`. `admitCommand` asks a connection for lineage unless the plugin is its own.
+  Deploy and remove need write reach to the plugin (a read-write installed-plugin grant, or
+  server placement on its computer) whatever its lineage. Cancel only narrows: its own lineage
+  or write reach.
 - **Migration `0152_hosted_plugin_versions_contract`** drops the legacy `app_hosted_*` tables,
   their adapter and the columns that only repeated the attempt. It adds the live, operation and
-  failure version keys (checked for every later write), `plugin_hosted_sources` and the hosted
-  attempt shape.
-- Nothing sweeps the package snapshot store yet. Pinned sources stay until their version is
-  removed.
+  failure version keys, `plugin_hosted_sources` and the hosted attempt shape. A legacy row that
+  names a version its plugin no longer has keeps its record without that version, so the keys
+  are validated at once and no later write can fail on an old orphan.
+- Deleting a plugin while its first publish is out, before its hosted row exists, still owes the
+  cloud a removal: the delete queues the cleanup, and a `register()` that lands afterwards is
+  queued again.
+- Nothing sweeps the package snapshot store yet. Its references live outside the database too
+  (the plugin skill cache, `PluginPackageService`), so a database-only sweep would delete live
+  packages. A sweep needs one reference registry first. Pinned sources stay until their version
+  is removed.
 
 When agent descriptions or guides change (including partial cutovers), update
 `tests/agent-context-budget.json` with the repo's measurement in

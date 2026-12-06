@@ -18,11 +18,60 @@ export async function applyPluginHostedVersions(database: Kysely<unknown>) {
     drop trigger mirror_registry_app_data on app_hosted_cleanup_queue;
     drop table app_hosted_cleanup_queue;
     drop table app_hosted_deployments;
+    -- Access and KV are still mirrored until stage 5; the hosted branches had no table left.
+    create or replace function mirror_registry_app_data() returns trigger language plpgsql as $$
+    begin
+      case tg_table_name
+      when 'app_access' then
+        if tg_op = 'DELETE' then delete from plugin_access where id = old.id;
+        else
+          insert into plugin_access
+            (id, plugin_id, kind, granted_by, created_at, expires_at, revoked_at, last_used_at,
+             external_link)
+          values (new.id, new.app_id, new.kind, new.granted_by, new.created_at, new.expires_at,
+            new.revoked_at, new.last_used_at, new.external_link)
+          on conflict (id) do update set expires_at = excluded.expires_at,
+            revoked_at = excluded.revoked_at, last_used_at = excluded.last_used_at,
+            external_link = excluded.external_link
+          where (plugin_access.expires_at, plugin_access.revoked_at, plugin_access.last_used_at,
+              plugin_access.external_link)
+            is distinct from (excluded.expires_at, excluded.revoked_at, excluded.last_used_at,
+              excluded.external_link);
+        end if;
+      when 'app_kv' then
+        if tg_op = 'DELETE' then delete from plugin_kv where plugin_id = old.app_id and key = old.key;
+        else
+          insert into plugin_kv (plugin_id, key, value, size_bytes, updated_at)
+          values (new.app_id, new.key, new.value, new.size_bytes, new.updated_at)
+          on conflict (plugin_id, key) do update set value = excluded.value,
+            size_bytes = excluded.size_bytes, updated_at = excluded.updated_at
+          where (plugin_kv.value, plugin_kv.size_bytes, plugin_kv.updated_at)
+            is distinct from (excluded.value, excluded.size_bytes, excluded.updated_at);
+        end if;
+      end case;
+      return null;
+    end $$;
 
     -- A hosted attempt belongs to the attempts table; these columns only ever repeated it.
     alter table plugin_hosted_deployments drop column operation_connection_id;
     alter table plugin_hosted_cleanup_queue drop column operation_id;
-    -- Version refs written before the cutover are kept as they are; every later write is checked.
+    -- A legacy row may name a version its plugin no longer has (pruned, or an operation that
+    -- never stored one). The live copy and its links stay; only the dangling name goes, and a
+    -- legacy operation on a missing version is settled, so no follower can wedge on it.
+    update plugin_hosted_deployments hosted set live_version = null, live_source_digest = null
+      where live_version is not null and not exists (select from plugin_registry_versions version
+        where version.plugin_id = hosted.plugin_id and version.version = hosted.live_version);
+    update plugin_hosted_deployments hosted set operation_stage = null, operation_version = null,
+        operation_started_at = null, operation_cancelling = false, operation_id = null,
+        operation_source_digest = null
+      where operation_version is not null and not exists (select from plugin_registry_versions
+        version where version.plugin_id = hosted.plugin_id
+          and version.version = hosted.operation_version);
+    update plugin_hosted_deployments hosted set failure_version = null,
+        failure_source_digest = null
+      where failure_version is not null and not exists (select from plugin_registry_versions
+        version where version.plugin_id = hosted.plugin_id
+          and version.version = hosted.failure_version);
     alter table plugin_hosted_deployments
       add constraint plugin_hosted_deployments_live_version_fkey
         foreign key (plugin_id, live_version) references plugin_registry_versions(plugin_id, version)
@@ -35,6 +84,12 @@ export async function applyPluginHostedVersions(database: Kysely<unknown>) {
         foreign key (plugin_id, failure_version)
         references plugin_registry_versions(plugin_id, version)
         deferrable initially deferred not valid;
+    alter table plugin_hosted_deployments
+      validate constraint plugin_hosted_deployments_live_version_fkey;
+    alter table plugin_hosted_deployments
+      validate constraint plugin_hosted_deployments_operation_version_fkey;
+    alter table plugin_hosted_deployments
+      validate constraint plugin_hosted_deployments_failure_version_fkey;
     set constraints plugin_hosted_deployments_plugin_id_fkey deferred;
 
     -- The exact source a hosted version ships: a verified package snapshot and the archive built

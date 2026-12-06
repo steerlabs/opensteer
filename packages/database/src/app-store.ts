@@ -180,15 +180,74 @@ function sameColumnValue(left: unknown, right: unknown): boolean {
   return left === right;
 }
 
-function sameHostedRow(existing: Record<HostedColumnKey, unknown>, next: AppHostedRecord): boolean {
-  const target: Record<HostedColumnKey, unknown> = {
-    ...hostedColumns(next),
-    envKeys: next.envKeys,
-  };
+function sameHostedRow(
+  existing: Record<HostedColumnKey, unknown>,
+  next: HostedColumns,
+  envKeys: readonly string[],
+): boolean {
+  const target: Record<HostedColumnKey, unknown> = { ...next, envKeys };
   for (const key of hostedSelectColumns) {
     if (!sameColumnValue(existing[key], target[key])) return false;
   }
   return true;
+}
+
+type HostedColumns = ReturnType<typeof hostedColumns>;
+
+const endedHostedOperation = {
+  operationStage: null,
+  operationVersion: null,
+  operationStartedAt: null,
+  operationCancelling: false,
+  operationId: null,
+  operationSourceDigest: null,
+} as const;
+
+/**
+ * The hosted columns as the plugin may hold them, read under its app row lock, which orders every
+ * writer and every settler of its hosted attempts. The durable attempt decides: an operation that
+ * names an attempt is written only while that attempt is still open, and a version is named only
+ * while the plugin still has it, so neither a late answer nor a version the cloud remembers from
+ * before can wedge a commit or bring back a publish that already ended.
+ */
+async function heldHostedColumns(
+  tx: Transaction<DatabaseSchema>,
+  pluginId: string,
+  columns: HostedColumns,
+): Promise<HostedColumns> {
+  let held = columns;
+  if (held.operationId !== null) {
+    const open = await tx
+      .selectFrom("pluginServerAttempts")
+      .select("id")
+      .where("id", "=", held.operationId)
+      .where("backend", "=", "hosted")
+      .where("resourceId", "=", pluginId)
+      .where("terminalEvidenceAt", "is", null)
+      .executeTakeFirst();
+    if (!open) held = { ...held, ...endedHostedOperation };
+  }
+  const named = [held.liveVersion, held.operationVersion, held.failureVersion].filter(
+    (version): version is number => version !== null,
+  );
+  if (!named.length) return held;
+  const kept = new Set(
+    (
+      await tx
+        .selectFrom("pluginRegistryVersions")
+        .select("version")
+        .where("pluginId", "=", pluginId)
+        .where("version", "in", named)
+        .execute()
+    ).map(({ version }) => version),
+  );
+  if (held.liveVersion !== null && !kept.has(held.liveVersion))
+    held = { ...held, liveVersion: null, liveSourceDigest: null };
+  if (held.operationVersion !== null && !kept.has(held.operationVersion))
+    held = { ...held, ...endedHostedOperation };
+  if (held.failureVersion !== null && !kept.has(held.failureVersion))
+    held = { ...held, failureVersion: null, failureSourceDigest: null };
+  return held;
 }
 export interface AppVersionRecord {
   readonly version: number;
@@ -545,20 +604,48 @@ export class AppStore {
     );
   }
 
-  /** Persists the current cloud-hosted deployment projection for a server app. */
+  /**
+   * Persists the app's copy of its cloud record. Answers whether the operation it names is still
+   * the app's: false once that attempt ended (a Disconnect or cancel got there first), and the
+   * row is then written without it.
+   */
   async upsertHostedDeployment(
     ownerId: UserId,
     appId: AppId,
     hosted: AppHostedRecord,
-  ): Promise<void> {
+  ): Promise<boolean> {
+    return commitPersonalMutation(this.database, async (tx) => {
+      const app = await lockApp(tx, ownerId, appId);
+      const columns = await heldHostedColumns(tx, app.id, hostedColumns(hosted));
+      await tx
+        .insertInto("pluginHostedDeployments")
+        .values({ pluginId: app.id, ...columns })
+        .onConflict((oc) => oc.column("pluginId").doUpdateSet(columns))
+        .execute();
+      await tx.deleteFrom("pluginHostedCleanupQueue").where("pluginId", "=", app.id).execute();
+      return columns.operationId === (hosted.operation?.operationId ?? null);
+    });
+  }
+
+  /** Owes the cloud a removal of this app's record, which outlives the app itself. */
+  async queueHostedCleanup(appId: AppId): Promise<void> {
+    await this.database
+      .insertInto("pluginHostedCleanupQueue")
+      .values({ pluginId: appId, createdAt: new Date(), deploymentId: null })
+      .onConflict((oc) => oc.column("pluginId").doNothing())
+      .execute();
+  }
+
+  /** Shows the publish in flight as cancelling while its cancel is on its way. */
+  async markHostedCancelling(ownerId: UserId, appId: AppId, attemptId: string): Promise<void> {
     await commitPersonalMutation(this.database, async (tx) => {
       const app = await lockApp(tx, ownerId, appId);
       await tx
-        .insertInto("pluginHostedDeployments")
-        .values({ pluginId: app.id, ...hostedColumns(hosted) })
-        .onConflict((oc) => oc.column("pluginId").doUpdateSet(hostedColumns(hosted)))
+        .updateTable("pluginHostedDeployments")
+        .set({ operationCancelling: true, updatedAt: new Date() })
+        .where("pluginId", "=", app.id)
+        .where("operationId", "=", attemptId)
         .execute();
-      await tx.deleteFrom("pluginHostedCleanupQueue").where("pluginId", "=", app.id).execute();
     });
   }
 
@@ -585,10 +672,12 @@ export class AppStore {
       const existingEnvKeys = Array.isArray(existing.envKeys)
         ? existing.envKeys.filter((value): value is string => typeof value === "string")
         : [];
-      if (sameHostedRow({ ...existing, envKeys: existingEnvKeys }, hosted)) return "unchanged";
+      const columns = await heldHostedColumns(tx, app.id, hostedColumns(hosted));
+      if (sameHostedRow({ ...existing, envKeys: existingEnvKeys }, columns, hosted.envKeys))
+        return "unchanged";
       const result = await tx
         .updateTable("pluginHostedDeployments")
-        .set(hostedColumns(hosted))
+        .set(columns)
         .where("pluginId", "=", app.id)
         .executeTakeFirst();
       return Number(result.numUpdatedRows ?? 0n) > 0 ? "updated" : "missing";
@@ -608,9 +697,11 @@ export class AppStore {
 
   /**
    * Ends exactly this hosted attempt on terminal evidence and, in the same commit, writes the app's
-   * copy of its cloud record: the record the service answered with, or, without one, the row with
-   * this attempt's operation ended and `failure` recorded. The app's row lock orders settlers, so
-   * an attempt that already ended leaves the record alone. Answers whether this call ended it.
+   * copy of its cloud record: the record the service answered with; none (`null`) once the service
+   * confirmed it has no record, which removes the copy and its hosted links; or, without either,
+   * the row with this attempt's operation ended and `failure` recorded. The app's row lock orders
+   * settlers. An attempt that already ended is left as it is, but a row that still shows it in
+   * flight (a late write that lost the race) is cleared. Answers whether this call ended it.
    */
   async settleHostedAttempt(input: {
     readonly appId: AppId;
@@ -626,14 +717,6 @@ export class AppStore {
         .where("id", "=", input.appId)
         .forNoKeyUpdate()
         .executeTakeFirst();
-      const open = await tx
-        .selectFrom("pluginServerAttempts")
-        .select("id")
-        .where("id", "=", input.attemptId)
-        .where("backend", "=", "hosted")
-        .where("terminalEvidenceAt", "is", null)
-        .executeTakeFirst();
-      if (!open) return false;
       const existing =
         app && !app.deleting
           ? await tx
@@ -643,15 +726,26 @@ export class AppStore {
               .forNoKeyUpdate()
               .executeTakeFirst()
           : undefined;
-      if (existing) {
-        const ended = {
-          operationStage: null,
-          operationVersion: null,
-          operationStartedAt: null,
-          operationCancelling: false,
-          operationId: null,
-          operationSourceDigest: null,
-        };
+      const open = await tx
+        .selectFrom("pluginServerAttempts")
+        .select("id")
+        .where("id", "=", input.attemptId)
+        .where("backend", "=", "hosted")
+        .where("terminalEvidenceAt", "is", null)
+        .executeTakeFirst();
+      if (!open) {
+        if (existing?.operationId === input.attemptId)
+          await tx
+            .updateTable("pluginHostedDeployments")
+            .set({ ...endedHostedOperation, updatedAt: new Date() })
+            .where("pluginId", "=", app!.id)
+            .execute();
+        return false;
+      }
+      if (existing && input.hosted === null) {
+        await revokeAllAccess(tx, app!.id, "hosted");
+        await tx.deleteFrom("pluginHostedDeployments").where("pluginId", "=", app!.id).execute();
+      } else if (existing) {
         const failure =
           input.failure === undefined
             ? {}
@@ -662,21 +756,40 @@ export class AppStore {
                 failedAt: input.failure?.at ?? null,
                 failureSourceDigest: input.failure?.sourceSha256 ?? null,
               };
-        const columns = input.hosted
-          ? {
-              ...hostedColumns(input.hosted),
-              ...(input.hosted.operation?.operationId === input.attemptId ? ended : {}),
-              ...failure,
-            }
-          : existing.operationId === input.attemptId
-            ? { ...ended, ...failure, updatedAt: new Date() }
-            : undefined;
-        if (columns)
+        if (input.hosted) {
+          // This attempt is still open here: ending it below is what closes its operation.
+          let columns = await heldHostedColumns(tx, app!.id, {
+            ...hostedColumns(input.hosted),
+            ...failure,
+          });
+          if (columns.operationId === input.attemptId)
+            columns = { ...columns, ...endedHostedOperation };
           await tx
             .updateTable("pluginHostedDeployments")
             .set(columns)
             .where("pluginId", "=", app!.id)
             .execute();
+        } else if (existing.operationId === input.attemptId) {
+          const version = "failureVersion" in failure ? failure.failureVersion : null;
+          const kept =
+            version === null ||
+            (await tx
+              .selectFrom("pluginRegistryVersions")
+              .select("version")
+              .where("pluginId", "=", app!.id)
+              .where("version", "=", version)
+              .executeTakeFirst()) !== undefined;
+          await tx
+            .updateTable("pluginHostedDeployments")
+            .set({
+              ...endedHostedOperation,
+              ...failure,
+              ...(kept ? {} : { failureVersion: null, failureSourceDigest: null }),
+              updatedAt: new Date(),
+            })
+            .where("pluginId", "=", app!.id)
+            .execute();
+        }
       }
       return settleHostedAttempt(tx, input.attemptId, input.outcome);
     });
@@ -1640,13 +1753,24 @@ export class AppStore {
         .select("deploymentId")
         .where("pluginId", "=", app.id)
         .executeTakeFirst();
-      if (hostedToCleanup) {
+      // A publish in flight may have reached the cloud before the app's copy of its record was
+      // written: its attempt is enough to owe the cloud a cleanup.
+      const inFlight = hostedToCleanup
+        ? undefined
+        : await tx
+            .selectFrom("pluginServerAttempts")
+            .select("id")
+            .where("backend", "=", "hosted")
+            .where("resourceId", "=", app.id)
+            .where("terminalEvidenceAt", "is", null)
+            .executeTakeFirst();
+      if (hostedToCleanup || inFlight) {
         await tx
           .insertInto("pluginHostedCleanupQueue")
           .values({
             pluginId: app.id,
             createdAt: mutation.state.now,
-            deploymentId: hostedToCleanup.deploymentId,
+            deploymentId: hostedToCleanup?.deploymentId ?? null,
           })
           .onConflict((oc) => oc.column("pluginId").doNothing())
           .execute();
@@ -1701,14 +1825,25 @@ export class AppStore {
         .select("deploymentId")
         .where("pluginId", "=", appId)
         .executeTakeFirst();
+      // A publish in flight may have reached the cloud before the app's copy of its record was
+      // written: its attempt, which outlives the app, is enough to owe the cloud a cleanup.
+      const inFlight = hostedToCleanup
+        ? undefined
+        : await tx
+            .selectFrom("pluginServerAttempts")
+            .select("id")
+            .where("backend", "=", "hosted")
+            .where("resourceId", "=", appId)
+            .where("terminalEvidenceAt", "is", null)
+            .executeTakeFirst();
       await tx.deleteFrom("apps").where("id", "=", appId).execute();
-      if (hostedToCleanup) {
+      if (hostedToCleanup || inFlight) {
         await tx
           .insertInto("pluginHostedCleanupQueue")
           .values({
             pluginId: appId,
             createdAt: new Date(),
-            deploymentId: hostedToCleanup.deploymentId,
+            deploymentId: hostedToCleanup?.deploymentId ?? null,
           })
           .onConflict((oc) => oc.column("pluginId").doNothing())
           .execute();

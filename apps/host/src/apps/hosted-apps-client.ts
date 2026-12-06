@@ -83,11 +83,19 @@ export interface HostedAppsClientPort {
     input: { readonly accessId: string; readonly expiresAt: string | null },
   ): Promise<HostedAppAccessSummary>;
   revokeAccess(appId: AppId, accessId?: string): Promise<RevokeHostedAppAccessResponse>;
+  /**
+   * Whether this Home has lost the service for good, asked afresh: no account link, or the
+   * account refused this Home or no longer publishes. Nothing it sent can then be followed or
+   * cancelled, so what it started stays unknown. A service that is only unreachable now is not.
+   */
+  contactLost(): Promise<boolean>;
 }
 
 interface CachedPublishSession {
   readonly linkKey: string;
   readonly enabled: boolean;
+  /** The account answered and refused: signed out, revoked, or publishing turned off. */
+  readonly refused?: boolean;
   readonly publishApiUrl?: string;
   readonly hostedAppsDomain?: string;
   readonly token?: string;
@@ -117,6 +125,12 @@ export class HostedAppsClient implements HostedAppsClientPort {
     this.#accountLink = options.accountLink;
     this.#fetch = options.fetch ?? fetch;
     this.#nowMs = options.nowMs ?? (() => Date.now());
+  }
+
+  async contactLost(): Promise<boolean> {
+    if (!(await this.#accountLink())) return true;
+    this.#sessionCache = null;
+    return (await this.#resolveSession())?.refused === true;
   }
 
   async isAvailable(): Promise<boolean> {
@@ -358,6 +372,7 @@ export class HostedAppsClient implements HostedAppsClientPort {
         this.#sessionCache = {
           linkKey,
           enabled: false,
+          refused: true,
           maxAppsPerAccount: 20,
           maxArchiveBytes: 50 * 1_024 * 1_024,
           expiresAtMs: now + negativeTokenTtlMs,
@@ -377,10 +392,11 @@ export class HostedAppsClient implements HostedAppsClientPort {
         expiresAtMs: cacheUntil,
       };
       return this.#sessionCache;
-    } catch {
+    } catch (error) {
       this.#sessionCache = {
         linkKey,
         enabled: false,
+        refused: error instanceof OpensteerError && error.code === "unauthorized",
         maxAppsPerAccount: 20,
         maxArchiveBytes: 50 * 1_024 * 1_024,
         expiresAtMs: now + negativeTokenTtlMs,
