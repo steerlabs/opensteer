@@ -271,7 +271,6 @@ describe.skipIf(!enabled)(`Agent Phone actual baseline cutover on API ${api}`, (
             {
               ...config,
               canonicalOrigin: new URL(info.publicOrigin),
-              runtimeOrigin: new URL(info.publicOrigin),
             },
             {
               phoneUpdateRelease: () => release,

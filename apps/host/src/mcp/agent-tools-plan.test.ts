@@ -4,17 +4,13 @@ import { agentToolsPlanForRun } from "../agents/agent-tools-plan.js";
 it("keeps the plan stable across tasks and invalidates a warm plan when instructions or inventory change", () => {
   const input = {
     capabilities: { tabs: true, pages: true, computerUse: true, apps: true },
-    url: "http://127.0.0.1/mcp",
-    token: "first",
     purpose: "task" as const,
     accessMode: "full-access" as const,
   };
   const ordinary = agentToolsPlanForRun(input);
   expect(RunAgentToolsPlanSchema.parse(ordinary)).toEqual(ordinary);
   expect(ordinary.skills).toContain("opensteer:memory");
-  expect(agentToolsPlanForRun({ ...input, token: "next" }).toolsRevision).toBe(
-    ordinary.toolsRevision,
-  );
+  expect(agentToolsPlanForRun({ ...input }).toolsRevision).toBe(ordinary.toolsRevision);
   expect(agentToolsPlanForRun({ ...input, voiceCall: true }).toolsRevision).not.toBe(
     ordinary.toolsRevision,
   );
@@ -43,8 +39,6 @@ it("revises a warm plan when the schema engines see changes", async () => {
   const { advertisedJsonSchema } = await import("@opensteer/shared/advertisedJsonSchema");
   const input = {
     capabilities: { tabs: true, pages: true, computerUse: true, apps: true },
-    url: "http://localhost/mcp",
-    token: "token",
     purpose: "task" as const,
     accessMode: "auto" as const,
   };
@@ -58,8 +52,6 @@ it("revises a warm plan when the schema engines see changes", async () => {
 
 it("filters capability tools and invalidates a plan when driver reach changes", () => {
   const input = {
-    url: "http://localhost/mcp",
-    token: "test",
     purpose: "task" as const,
     accessMode: "full-access" as const,
     capabilities: { tabs: true, pages: true, computerUse: true, apps: true },
@@ -88,8 +80,6 @@ it("filters capability tools and invalidates a plan when driver reach changes", 
 
 it("includes deferred-proxy instructions and revises warm plans while keeping full callable tool names", () => {
   const input = {
-    url: "http://localhost/mcp",
-    token: "test",
     purpose: "task" as const,
     accessMode: "full-access" as const,
     capabilities: { tabs: true, pages: true, computerUse: true, apps: true },

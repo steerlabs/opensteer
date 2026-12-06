@@ -40,6 +40,7 @@ import {
   HarnessInstanceCatalogSchema,
   type HarnessInstanceCatalog,
   type RunnerCommand,
+  runExecuteRequiredCapabilities,
 } from "@opensteer/protocol";
 import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
@@ -2518,7 +2519,6 @@ integration("personal task delegation lifecycle", () => {
     if (!address || typeof address === "string") throw new Error("MCP server did not bind");
     const url = new URL(`http://127.0.0.1:${address.port}/internal/v1/mcp`);
     service = new OpensteerMcpService({
-      publicUrl: url,
       store: store,
       handlers: controlService.service.options.handlers,
       callers: new AgentCallerResolver({
@@ -2941,9 +2941,6 @@ integration("personal task delegation lifecycle", () => {
     return new HostCommandDispatcher({
       readAgentInstructions: async () => null,
       executionLeaseMs: 90_000,
-      attachmentRunTokens: {
-        issue,
-      } as never,
       attachments: {
         listForRun: async () => [],
       },
@@ -2951,18 +2948,8 @@ integration("personal task delegation lifecycle", () => {
         issue,
       } as never,
       browser: {} as never,
-      egress: {
-        issue: () => ({
-          allowedHosts: [],
-          token: "test-egress",
-        }),
-      } as never,
       pluginVersions: async () => [],
-      pluginsTokens: {
-        issue,
-      } as never,
 
-      publicUrl: new URL("https://delegation.opensteer.test"),
       requestResponseVault: {} as never,
       runners: {
         supportsMessageAttachments: () => false,
@@ -2973,20 +2960,15 @@ integration("personal task delegation lifecycle", () => {
         identityForEnvironment: () => ({
           bootId: "rbt-lent",
           capabilities: [
-            "native-session-continuation-v1",
-            "assignments-v1",
-            "steer-answer-v1",
+            ...runExecuteRequiredCapabilities,
             "browser-page-input-v1",
             ...(nativePlaces ? ["native-place-input-v1"] : []),
-            "thread-state-v1",
-            "requester-time-zone-v1",
-            "execution-plane-v2",
-            "agent-tools-plan-v1",
           ],
           name: "Lent Mac",
           modules: { agents: { computerTool: 1 } },
           runnerId,
         }),
+        isRunnerConnected: () => true,
         connectionGenerationFor: () => 1,
         inspectHarnesses: async (
           _environmentId: EnvironmentId,

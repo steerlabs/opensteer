@@ -10,16 +10,7 @@ export const RequestCreationResultSchema = z.strictObject({
 });
 export type RequestCreationResult = z.infer<typeof RequestCreationResultSchema>;
 
-/** Authenticated with the Run's one tool credential, `agentTools.token`. */
-export const RunBrowserCdpPlanSchema = z.strictObject({
-  url: z.url(),
-});
-export type RunBrowserCdpPlan = z.infer<typeof RunBrowserCdpPlanSchema>;
-
 export const RunAgentToolsPlanSchema = z.strictObject({
-  /** The Run's one Host credential: its MCP tools, browser control and shell relay. */
-  token: z.string().min(1).max(4_096),
-  url: z.url(),
   tools: z
     .array(z.string().min(1).max(128))
     .max(256)
@@ -43,8 +34,6 @@ export const RunPluginsPlanSchema = z.strictObject({
       disabledFullNames: z.array(z.string().min(1).max(120)).max(64),
     })
     .optional(),
-  token: z.string().min(1).max(16_000),
-  url: z.url(),
   versions: z.array(PinnedPluginSchema).max(128),
 });
 export type RunPluginsPlan = z.infer<typeof RunPluginsPlanSchema>;

@@ -156,7 +156,6 @@ function fixture() {
 
       getAssignmentForOwner: async () => null,
     },
-    publicUrl: new URL("http://127.0.0.1"),
     onToolError: vi.fn(),
   };
   const configuredOptions = {
@@ -208,7 +207,7 @@ async function httpFixture(
         response,
         body,
         token,
-        token.startsWith("connection") ? service.options.publicUrl.origin : undefined,
+        token.startsWith("connection") ? url.origin : undefined,
       );
     })().catch((error: unknown) =>
       response.destroy(error instanceof Error ? error : new Error("MCP test failed")),
@@ -230,7 +229,6 @@ async function httpFixture(
     ...f.options,
     ...(database ? { store: { ...f.options.store, database: database as never } } : {}),
     ...overrides,
-    publicUrl: url,
   });
   return { ...f, service, url };
 }
@@ -1770,12 +1768,19 @@ describe("Opensteer MCP spine", () => {
       await f.service.close();
     }
   });
-  it("refuses a bad Host or Origin and expired credentials", async () => {
+  it("refuses browser Origin on Run routes while allowing any Host, and validates Host and Origin for connections", async () => {
     const f = fixture();
-    for (const [headers, status] of [
-      [{ host: "evil.test" }, 403],
-      [{ host: "127.0.0.1", origin: "https://evil.test" }, 403],
-      [{ host: "127.0.0.1" }, 401],
+    for (const [headers, connectionOrigin, status] of [
+      [{ host: "evil.test" }, undefined, 401],
+      [{ host: "connect-xyz.opensteerconnect.com" }, undefined, 401],
+      [{ host: "127.0.0.1", origin: "https://evil.test" }, undefined, 403],
+      [{ host: "127.0.0.1", origin: "http://127.0.0.1" }, undefined, 403],
+      [{ host: "127.0.0.1", origin: "" }, undefined, 403],
+      [{ host: "127.0.0.1", origin: "null" }, undefined, 403],
+      [{ host: "evil.test" }, "http://127.0.0.1", 403],
+      [{ host: "127.0.0.1", origin: "https://evil.test" }, "http://127.0.0.1", 403],
+      [{ host: "127.0.0.1", origin: "http://127.0.0.1" }, "http://127.0.0.1", 401],
+      [{ host: "127.0.0.1" }, "http://127.0.0.1", 401],
     ] as const) {
       const response = { once: vi.fn(), statusCode: 0, setHeader: vi.fn(), end: vi.fn() };
       await f.service.handle(
@@ -1783,9 +1788,11 @@ describe("Opensteer MCP spine", () => {
         response as never,
         {},
         "expired",
+        connectionOrigin,
       );
       expect(response.statusCode).toBe(status);
     }
+    await f.service.close();
   });
   it("uses the caller already authenticated by the resource route", async () => {
     const f = fixture();
@@ -1796,7 +1803,7 @@ describe("Opensteer MCP spine", () => {
       response as never,
       {},
       "connection",
-      f.options.publicUrl.origin,
+      "http://127.0.0.1",
     );
     expect(response.statusCode).toBe(400);
     expect(f.options.callers.authenticate).not.toHaveBeenCalled();

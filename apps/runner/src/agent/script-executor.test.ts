@@ -1,3 +1,4 @@
+import { createHostTransport } from "@opensteer/runner-client";
 import type { HarnessProcessLaunch } from "@opensteer/harness";
 import { createId } from "@opensteer/core";
 import { MAX_OUTPUT_TAIL_BYTES } from "@opensteer/triggers";
@@ -134,11 +135,14 @@ describe("AutomationScriptExecutor", () => {
     const automationId = createId("trigger");
     const firingId = createId("triggerOccurrence");
     const endpoints = await startProgramEndpoints({
-      capabilities: () => ({
-        browserCdp: null,
-        mcp: { token: "host-secret-token", url: `http://127.0.0.1:${address.port}/mcp` },
+      browserCdp: false,
+      mode: "trigger",
+      resolveBrowserToken: () => "",
+      resolveMcpToken: () => "host-secret-token",
+      hostTransport: createHostTransport({
+        mode: "development",
+        hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
       }),
-      transport: { mode: "development" },
     });
     try {
       const output = await new AutomationScriptExecutor({

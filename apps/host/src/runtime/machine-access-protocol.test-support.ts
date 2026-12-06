@@ -1,3 +1,4 @@
+import { createHostTransport } from "@opensteer/runner-client";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -35,6 +36,8 @@ import {
   type RunnerDescriptor,
   type RunnerProof,
   agentSessionGuardsCapability,
+  hostInternalRoutePaths,
+  runExecuteRequiredCapabilities,
 } from "@opensteer/protocol";
 import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
@@ -526,7 +529,7 @@ export async function connectTargetMachine(
     hostKeyPath: prepared.hostKeyPath,
     ...(input.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: input.idleTimeoutMs }),
     logger: silentLogger,
-    transport: { controlCaPath: undefined, hostUrl: new URL(host.origin), mode: "development" },
+    hostTransport: createHostTransport({ hostOrigin: new URL(host.origin), mode: "development" }),
   });
   const connect = (
     descriptor: RunnerDescriptor,
@@ -800,14 +803,8 @@ export async function connectCallerMachine(
       agentSessionGuardsCapability,
       "filesystem",
       "network-egress",
-      "native-session-continuation-v1",
-      "assignments-v1",
-      "steer-answer-v1",
+      ...runExecuteRequiredCapabilities,
       "browser-page-input-v1",
-      "thread-state-v1",
-      "requester-time-zone-v1",
-      "agent-tools-plan-v1",
-      "execution-plane-v2",
       "run-events-v2",
       ...(input.voice ? ["voice-run-v1"] : []),
       ...(input.restartsRuns ? ["attempts-v1"] : []),
@@ -1152,7 +1149,13 @@ export async function acceptCallerRun(
     get attempt() {
       return current;
     },
-    integrationTools: context.agentTools,
+    integrationTools: {
+      ...context.agentTools,
+      get token() {
+        return current.toolsToken;
+      },
+      url: new URL(hostInternalRoutePaths.mcp, host.origin).href,
+    },
     complete: async () => {
       release();
       await report(current, "run.completed", { status: "completed" });
@@ -1180,7 +1183,7 @@ export async function acceptCallerRun(
         { type: "host.grants.credentials" }
       >;
       if (result.status === "issued") {
-        current = { ...current, toolsToken: result.credentials.agentTools };
+        current = { ...current, toolsToken: result.credentials.run };
       }
       return result.status;
     },
@@ -1282,7 +1285,7 @@ function startAttempt(caller: CallerMachine, command: ExecuteCommand): CallerAtt
   );
   caller.primary.activeRunIds = [...caller.primary.activeRunIds, context.runId];
   return {
-    toolsToken: context.agentTools.token,
+    toolsToken: context.runToken,
     bindingGeneration: context.bindingGeneration,
     nextOrdinal: firstOrdinal + 1,
   };
@@ -1411,7 +1414,7 @@ export async function setUpCallerLaunchDirectory(
     environment,
     plan,
     privateStateRoot,
-    transport: { controlCaPath: undefined, hostUrl: new URL(host.origin), mode: "development" },
+    hostTransport: createHostTransport({ hostOrigin: new URL(host.origin), mode: "development" }),
     workspacePath,
     wrapModelCommand: (launch) => launch,
     wrapProcessLaunch: (launch) => launch,

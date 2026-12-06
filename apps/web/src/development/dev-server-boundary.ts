@@ -25,7 +25,6 @@ export const localHostProxyRoutes = {
   "/internal/v1/browser-cdp": { target: localHostProxyTarget, ws: true },
   "/internal/v1/browser-sources": { target: localHostProxyTarget, ws: true },
   "/internal/v1/computer-use/display": { target: localHostProxyTarget, ws: true },
-  "/internal/v1/egress": { target: localHostProxyTarget },
   "/internal/v1/computer-plugin-packages": { target: localHostProxyTarget },
   "/internal/v1/plugin-cache": { target: localHostProxyTarget },
   // Anchor `/mcp` so Vite does not swallow SPA routes like `/mcp-authorization`.

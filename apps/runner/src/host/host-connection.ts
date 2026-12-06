@@ -6,6 +6,7 @@ import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { noFollowFlag } from "@opensteer/shared/privateFiles";
+import { watchAgentHomeInstructions } from "../folders/agent-instructions-report.js";
 import { RunFiles, RunFileError, type RunFilePort } from "../attachments/run-files.js";
 import {
   HomeFilesError,
@@ -23,6 +24,8 @@ import {
   HomeFileOutputImageExtensionSchema,
   agentHomeFilesCapability,
   homeFilesOutputImageMaxBytes,
+  hostInternalRoutePaths,
+  pluginSyncCapability,
   runFileTransferProofPayload,
   runnerDeviceFactsCapability,
   runnerPowerStateCapability,
@@ -36,6 +39,7 @@ import {
   sameRunnerConnectionFence,
   computerAppMaxTimeoutMs,
   type HostDeviceAsk,
+  type HostPluginsSync,
 } from "@opensteer/protocol";
 import { openAppTunnel } from "../apps/app-tunnel.js";
 import type { HostAppRequest, HostAppsSync } from "@opensteer/protocol";
@@ -87,6 +91,7 @@ import {
   FencedInboundDispatcher,
   LocalBrowserRuntimeBridge,
   MediaUplink,
+  createHostTransport,
   keepRuntimeMediaPipe,
   RunnerConnectionFenceLedger,
   moduleReadiness,
@@ -94,8 +99,8 @@ import {
   runnerEnrollmentCredential,
   runnerIdentityProof,
   runnerTransportWebSocketUrl,
-  runnerWebSocketTransport,
   type FileRunnerIdentityStore,
+  type HostTransport,
   type MediaMessagePort,
   type RunnerIdentity,
   type RunnerModuleStream,
@@ -119,6 +124,7 @@ import {
 import { probeFullDiskAccess, type FullDiskAccessProbeOptions } from "../shell/full-disk-access.js";
 import type { PreparedShellModule } from "../shell/shell-host-key.js";
 import { ShellModuleHandler } from "../shell/shell-module-handler.js";
+import type { PluginSyncPort } from "../skills/plugin-sync.js";
 import { MachineFactsSampler, type MachineFactsSource } from "../machine-facts.js";
 
 /** Maximum inbound Host->Runner control WebSocket frame size; accommodates worst-case JSON-escaped trigger.execute (AA14.6). */
@@ -203,14 +209,14 @@ interface RunnerModuleHandler {
 function computerAppModuleHandler(
   integrations: PreparedIntegrationsModule,
   logger: RunnerLogger,
-  config: Pick<RunnerConfig, "hostUrl" | "controlCaPath" | "mode">,
+  config: Pick<RunnerConfig, "hostUrl" | "mode">,
+  hostTransport: HostTransport,
   port?: RunFilePort,
   stopped = false,
 ): RunnerModuleHandler & { readonly mediaUplink: MediaUplink | undefined } {
   const transport = {
     hostOrigin: config.hostUrl,
     mode: config.mode,
-    ...(config.controlCaPath ? { controlCaPath: config.controlCaPath } : {}),
   };
   // Mac window pictures ride the integrations module's own uplink, independent of the browser's.
   const mediaUplink = integrations.computerUse
@@ -228,20 +234,16 @@ function computerAppModuleHandler(
           files: new RunFiles({
             ...integrations.files,
             ...(port ? { port } : {}),
-            transport: {
-              hostOrigin: config.hostUrl,
-              mode: config.mode,
-              ...(config.controlCaPath ? { controlCaPath: config.controlCaPath } : {}),
-            },
+            hostTransport,
           }),
         }
       : {}),
     ...(integrations.computerUse ? { computerUse: integrations.computerUse } : {}),
     ...(integrations.phoneScreens ? { phoneScreens: integrations.phoneScreens } : {}),
+    hostTransport,
     localMcp: integrations.localMcp,
     logger,
     providers: integrations.providers,
-    videoTransport: transport,
   });
   return {
     mediaUplink,
@@ -303,6 +305,9 @@ export interface ReconnectingHostConnectionOptions {
   /** Stable OS boot identity override for tests; defaults to the host's OS boot ID. */
   readonly machineBootId?: string | null;
   readonly config: RunnerConfig;
+  readonly hostTransport?: HostTransport;
+  readonly pluginSync?: PluginSyncPort;
+  readonly onPluginsSync?: (message: HostPluginsSync) => void;
   /** The computer this Runner runs on, read once at start. */
   readonly device?: RunnerDescriptor["device"];
   /**
@@ -351,6 +356,9 @@ export class ReconnectingHostConnection {
   readonly #bootId: RunnerDescriptor["bootId"];
   readonly #machineBootId: string | undefined;
   readonly #config: Omit<RunnerConfig, "enrollmentToken">;
+  readonly #hostTransport: HostTransport;
+  readonly #pluginSync: PluginSyncPort | undefined;
+  readonly #onPluginsSync: ((message: HostPluginsSync) => void) | undefined;
   readonly #device: RunnerDescriptor["device"];
   readonly #platform: NodeJS.Platform;
   readonly #fullDiskAccessProbe: FullDiskAccessProbeOptions;
@@ -418,6 +426,7 @@ export class ReconnectingHostConnection {
   /** Set after the Host rejects this Runner's persisted key; see `#proof`. */
   #reenroll = false;
   #socket: WebSocket | undefined;
+  #authenticatedSocket: WebSocket | undefined;
   /** Authenticated sink for the active primary socket, so power transitions send fenced frames once. */
   #activeSink:
     | {
@@ -460,6 +469,11 @@ export class ReconnectingHostConnection {
         : (options.machineBootId ?? readMachineBootId(options.platform ?? process.platform));
     const { enrollmentToken, ...config } = options.config;
     this.#config = config;
+    this.#hostTransport =
+      options.hostTransport ??
+      createHostTransport({ hostOrigin: config.hostUrl, mode: config.mode });
+    this.#pluginSync = options.pluginSync;
+    this.#onPluginsSync = options.onPluginsSync;
     this.#device = options.device;
     this.#platform = options.platform ?? process.platform;
     this.#enrollmentCredential = runnerEnrollmentCredential(enrollmentToken);
@@ -477,6 +491,7 @@ export class ReconnectingHostConnection {
           options.integrationsModule,
           this.#logger,
           this.#config,
+          this.#hostTransport,
           options.agents?.runtime,
           this.#agentsStoppedSince != null,
         )
@@ -508,7 +523,6 @@ export class ReconnectingHostConnection {
       transport: {
         hostOrigin: this.#config.hostUrl,
         mode: this.#config.mode,
-        ...(this.#config.controlCaPath ? { controlCaPath: this.#config.controlCaPath } : {}),
       },
       requestTicket: async () => {
         await this.#activeBrowserRelay?.requestMediaUplinkTicket();
@@ -660,6 +674,20 @@ export class ReconnectingHostConnection {
     if (this.#activeSink) this.#activeSink.sleepingSent = false;
   }
 
+  /** Asks the Host for a fresh plugin sync manifest and cache token on the active primary connection. */
+  requestPluginSync(): void {
+    const socket = this.#authenticatedSocket;
+    if (!socket || socket !== this.#socket || socket.readyState !== WebSocket.OPEN) return;
+    void Promise.resolve()
+      .then(() =>
+        sendWireMessage(socket, {
+          ...this.#fence.fence,
+          type: "runner.plugins.sync-request",
+        }),
+      )
+      .catch(() => undefined);
+  }
+
   /**
    * Called after system wake or network recovery: cuts any reconnect backoff
    * short, or probes a seemingly-open socket and replaces it quickly if silent.
@@ -715,21 +743,9 @@ export class ReconnectingHostConnection {
   }
 
   async #connectOnce(signal: AbortSignal): Promise<void> {
-    const transport = await runnerWebSocketTransport(
-      {
-        ...(this.#config.controlCaPath ? { controlCaPath: this.#config.controlCaPath } : {}),
-        hostOrigin: this.#config.hostUrl,
-        mode: this.#config.mode,
-      },
-      "/internal/v1/runners",
-    );
-    const socket = new WebSocket(transport.url, {
-      ...(transport.ca ? { ca: transport.ca } : {}),
-      followRedirects: false,
+    const socket = this.#hostTransport.webSocket(hostInternalRoutePaths.runners, {
       handshakeTimeout: handshakeTimeoutMs,
       maxPayload: maximumFrameBytes,
-      perMessageDeflate: false,
-      rejectUnauthorized: true,
     });
     const absorbSocketError = (): void => undefined;
     socket.on("error", absorbSocketError);
@@ -787,6 +803,7 @@ export class ReconnectingHostConnection {
       const iterator = inbox[Symbol.asyncIterator]();
       const { supportsUiThemes, supportsUsageWindowProviderIds, welcome } =
         await this.#authenticate(socket, iterator, signal);
+      this.#authenticatedSocket = socket;
       sink = new CausallyOrderedRunnerSink(
         new WebSocketMessageSink(socket, this.#fence),
         (runId) => this.#refreshRunCredentials(socket, runId),
@@ -794,6 +811,7 @@ export class ReconnectingHostConnection {
         welcome.acceptsAutomationScripts === true
           ? (target) => this.#renewProxyToken(socket, target)
           : undefined,
+        () => this.requestPluginSync(),
       );
       const browserHandler = this.#browserModuleHandler();
       const integrationsHandler = this.#integrationsHandler;
@@ -858,6 +876,7 @@ export class ReconnectingHostConnection {
       socket.off("error", onError);
       socket.off("error", absorbSocketError);
       if (this.#activeSink?.socket === socket) this.#activeSink = undefined;
+      if (this.#authenticatedSocket === socket) this.#authenticatedSocket = undefined;
       if (this.#socket === socket) this.#socket = undefined;
       if (this.#advertisedEngines?.socket === socket) {
         this.#advertisedEngines = undefined;
@@ -1244,7 +1263,6 @@ export class ReconnectingHostConnection {
     const ticket = await this.#requestModuleTicket(module, socket, signal);
     const opened = await openRunnerAuxiliaryStream({
       bootId: this.#bootId,
-      ...(this.#config.controlCaPath ? { controlCaPath: this.#config.controlCaPath } : {}),
       hostOrigin: this.#config.hostUrl,
       maxPayloadBytes: handler.maxPayloadBytes,
       module,
@@ -1529,7 +1547,7 @@ export class ReconnectingHostConnection {
       helperBinary: shell.helperBinary,
       hostKeyPath: shell.hostKeyPath,
       logger: this.#logger,
-      transport: this.#config,
+      hostTransport: this.#hostTransport,
     });
     return {
       attach: (stream) => handler.attach(stream),
@@ -1593,7 +1611,7 @@ export class ReconnectingHostConnection {
             : {}),
           runRetryEvents: welcome.runRetryEvents === true,
           acceptsRunWorking: welcome.acceptsRunWorking === true,
-          appTransport: this.#config,
+          hostTransport: this.#hostTransport,
           environmentId: () => requiredEnvironmentId(this.#identity),
           fail: (reason) => socket.close(1011, reason),
           fence: this.#fence,
@@ -1721,6 +1739,10 @@ export class ReconnectingHostConnection {
             });
             this.#proxyTokenWaiters.delete(message.requestId);
             break;
+          case "host.plugins.sync":
+            this.#pluginSync?.apply(message);
+            this.#onPluginsSync?.(message);
+            break;
           default:
             if (stoppedReplies && !stoppedWorkAllowed[message.type])
               await stoppedReplies.handle(message);
@@ -1790,7 +1812,8 @@ type RunnerWorkMessage = Exclude<
       | "host.connection.lease-renewed"
       | "host.auxiliary.ticket"
       | "host.device.ask"
-      | "host.device.ask.clear";
+      | "host.device.ask.clear"
+      | "host.plugins.sync";
   }
 >;
 
@@ -1871,7 +1894,7 @@ interface RunnerWorkSession {
 }
 
 interface AgentsWorkSessionOptions {
-  readonly appTransport: Pick<RunnerConfig, "hostUrl" | "mode" | "controlCaPath">;
+  readonly hostTransport: HostTransport;
   readonly agents: RunnerAgentsConnection;
   /** The Agent home this computer hosts, as the Host's welcome named it. */
   readonly agentHome?: ComputerFolder | undefined;
@@ -1935,15 +1958,8 @@ export class AgentsWorkSession implements RunnerWorkSession {
     options.agents.runtime.setHostRunRetryEvents(options.runRetryEvents === true);
     options.agents.runtime.setHostRunWorking(options.acceptsRunWorking === true);
     this.#signal = AbortSignal.any([options.signal, this.#lifetime.signal]);
-    const transport = {
-      hostOrigin: options.appTransport.hostUrl,
-      mode: options.appTransport.mode,
-      ...(options.appTransport.controlCaPath
-        ? { controlCaPath: options.appTransport.controlCaPath }
-        : {}),
-    };
     this.#outputImageTransfers = createHttpHomeFilesTransferClient(
-      transport,
+      options.hostTransport,
       (binding, id, method) =>
         options.signFileTransfer?.(runFileTransferProofPayload(binding, id, method)),
     );
@@ -2393,18 +2409,13 @@ export class AgentsWorkSession implements RunnerWorkSession {
         controller.signal,
         AbortSignal.timeout(computerAppMaxTimeoutMs),
       ]);
-      const config = this.#options.appTransport;
       const fileOptions = this.#options.agents.runFileOptions;
       if (!fileOptions) throw new Error("Update this Runner to move files.");
       const files = new RunFiles({
         ...fileOptions,
         proof: (id, method) =>
           this.#options.signFileTransfer?.(runFileTransferProofPayload(request, id, method)),
-        transport: {
-          hostOrigin: config.hostUrl,
-          mode: config.mode,
-          ...(config.controlCaPath ? { controlCaPath: config.controlCaPath } : {}),
-        },
+        hostTransport: this.#options.hostTransport,
       });
       const paths = await this.#options.agents.runtime.withRunFiles(
         request.execution,
@@ -2483,10 +2494,27 @@ export class AgentsWorkSession implements RunnerWorkSession {
         return;
       }
     }
-    await this.#options.agents.runtime.observeAgentHomeSettings(
-      (read) => this.#reportSettings(read),
-      resolvedHome ? { agentHome: resolvedHome, signal: this.#signal } : undefined,
-    );
+    this.#signal.throwIfAborted();
+    await Promise.all([
+      this.#options.agents.runtime.observeAgentHomeSettings(
+        (read) => this.#reportSettings(read),
+        resolvedHome ? { agentHome: resolvedHome, signal: this.#signal } : undefined,
+      ),
+      resolvedHome && this.#observeAgentInstructions(resolvedHome.path),
+    ]);
+  }
+
+  #instructionsSequence = 0;
+  #observeAgentInstructions(path: string): Promise<void> {
+    return watchAgentHomeInstructions(path, this.#signal, async (result) => {
+      await this.#options.sink.send({
+        environmentId: this.#options.environmentId(),
+        type: "runner.agent-instructions.report",
+        readSequence: ++this.#instructionsSequence,
+        readAt: new Date().toISOString(),
+        result,
+      });
+    });
   }
 
   async #answerHomeFileRequest(request: HostHomeFileRequest): Promise<void> {
@@ -2666,7 +2694,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
       // A connect opens only the exact running generation's port; it never starts a server.
       if (!manager.running(request.spec)) throw new Error("This app's server is not running");
       const tunnel = await openAppTunnel(
-        this.#options.appTransport,
+        this.#options.hostTransport,
         request.ticket,
         request.spec.port,
         AbortSignal.any([this.#signal, controller.signal]),
@@ -3028,6 +3056,7 @@ export class CausallyOrderedRunnerSink implements RunnerMessageSink {
   readonly #acceptsAttemptStopState: boolean;
   readonly #renewProxyToken:
     ((target: ProxyTokenRenewalTarget) => Promise<ProxyTokenRenewalResult | undefined>) | undefined;
+  readonly #requestPluginSync: (() => void) | undefined;
   #publishOutputImage: RunnerMessageSink["publishOutputImage"] | undefined;
 
   constructor(
@@ -3037,11 +3066,18 @@ export class CausallyOrderedRunnerSink implements RunnerMessageSink {
     renewProxyToken?: (
       target: ProxyTokenRenewalTarget,
     ) => Promise<ProxyTokenRenewalResult | undefined>,
+    requestPluginSync?: () => void,
   ) {
     this.#delegate = delegate;
     this.#refresh = refresh;
     this.#acceptsAttemptStopState = acceptsAttemptStopState;
     this.#renewProxyToken = renewProxyToken;
+    this.#requestPluginSync = requestPluginSync;
+  }
+
+  requestPluginSync(): void {
+    if (this.#closed) return;
+    this.#requestPluginSync?.();
   }
 
   setOutputImagePublisher(publisher: RunnerMessageSink["publishOutputImage"] | undefined): void {
@@ -3392,7 +3428,7 @@ export function runnerCapabilities(
     "execution-plane-v2",
     "filesystem",
     "model-server-discovery-v1",
-    "network-egress",
+    pluginSyncCapability,
     "native-session-continuation-v1",
     "requester-time-zone-v1",
     "message-origin-v1",

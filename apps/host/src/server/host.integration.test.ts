@@ -457,7 +457,6 @@ describe("Host signing keys", () => {
       commands: {} as never,
       credentials: {} as never,
       discovery: testDiscovery,
-      egress: {} as never,
       realtime: testRealtime(),
       runnerAuthenticator: {} as never,
       runners: {} as never,
@@ -2032,13 +2031,21 @@ describe("Optional subsystem registration", () => {
     const app = await createHostServer({
       requestResponseVault: {} as never,
 
-      agentTools: { handle } as never,
+      agentTools: {
+        handle,
+        options: {
+          callers: {
+            authenticate: async () => {
+              throw new Error("Unexpected agent call");
+            },
+          },
+        },
+      } as never,
       authenticator: { authenticateUser: async () => fixtureOwnerId } as never,
       browser: {} as never,
       commands: {} as never,
       credentials: {} as never,
       discovery: testDiscovery,
-      egress: {} as never,
       realtime: testRealtime(),
       runnerAuthenticator: {} as never,
       runners: {} as never,
@@ -2070,7 +2077,6 @@ describe("Optional subsystem registration", () => {
       commands: {} as never,
       credentials: {} as never,
       discovery: testDiscovery,
-      egress: {} as never,
       realtime: testRealtime(),
       runnerAuthenticator: {} as never,
       runners: {} as never,
@@ -2816,7 +2822,6 @@ describe("durable harness catalogs", () => {
         commands: { createThread, updateThreadAccessMode } as never,
         credentials: {} as never,
         discovery: testDiscovery,
-        egress: {} as never,
         harnessAuthenticationCoordinator: new HarnessAuthenticationCoordinator({
           harnesses: store as never,
           runners: runners as never,
@@ -3915,7 +3920,6 @@ async function requestRouteServer(options: {
     },
     credentials: {} as never,
     discovery: testDiscovery,
-    egress: {} as never,
     realtime: testRealtime(),
     runnerAuthenticator: {} as never,
     runners: {} as never,

@@ -1,3 +1,4 @@
+import type { RunToolCapabilities } from "@opensteer/agent-tools";
 import { runToolCapabilitiesFor } from "./browser-capability.js";
 import { promptCacheExpiresAt } from "@opensteer/core";
 import {
@@ -12,6 +13,7 @@ import {
 import { agentToolsPlanForRun } from "./agent-tools-plan.js";
 import { toolExposureForDriver } from "../mcp/tool-exposure.js";
 import {
+  AttachmentIdSchema,
   ModelSelectionSchema,
   CommandIdSchema,
   OpensteerError,
@@ -27,6 +29,7 @@ import {
   ThreadIdSchema,
   type ComputerFolder,
   type EnvironmentId,
+  type RunnerCapability,
   type RunnerId,
   type ThreadId,
   type TriggerOccurrenceId,
@@ -57,12 +60,14 @@ import {
   ProtocolErrorSchema,
   HarnessInputSchema,
   RunInitialContextSchema,
-  threadFoldersCapability,
+  runExecuteRequiredCapabilities,
   runWorkspaceOn,
   type HarnessInstanceCatalog,
   type MachineAccessRunContext,
   type RunnerCommand,
   type RunWorkspace,
+  type RunAttachmentPlan,
+  runAttachmentInventoryMaxEntries,
 } from "@opensteer/protocol";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -71,8 +76,7 @@ import {
   openRequestResponse,
   type RequestResponseVault,
 } from "../identity/request-response-vault.js";
-import type { PluginPackagesTokenService } from "../local-servers/plugin-package-service.js";
-import type { EgressService } from "../server/egress-service.js";
+import { readyAttachmentView } from "../attachments/attachment-service.js";
 import { computeMachineAccess } from "../shell/machine-access-run-context.js";
 import { agentInstructionsUnusable } from "../threads/agent-home-files.js";
 import type { TriggerControlTokenService } from "../triggers/trigger-control-service.js";
@@ -90,7 +94,11 @@ import {
   modelOptionUnavailableMessage,
   runModelSelection,
 } from "./model-selection.js";
-import type { RunCapabilityTokenService } from "./run-capability.js";
+
+function supportsRunExecute(capabilities: readonly RunnerCapability[]): boolean {
+  return runExecuteRequiredCapabilities.every((capability) => capabilities.includes(capability));
+}
+
 const ControlPayloadSchema = z.discriminatedUnion("type", [
   z
     .object({
@@ -146,27 +154,23 @@ const supportedCommandTypes = new Set([
   "trigger.execute",
 ]);
 export class HostCommandDispatcher implements DurableCommandDispatcher {
-  readonly #attachmentRunTokens: RunCapabilityTokenService<"opensteer-run-attachments">;
   readonly #attachments: Pick<AttachmentStore, "listForRun">;
   readonly #runToolTokens: RunToolTokenService;
   readonly #requestResponseVault: RequestResponseVault;
-  readonly #agentToolsUrl: string;
-  readonly #agentBrowserCdpUrl: string;
   readonly #pluginVersions: (
     ownerUserId: UserId,
   ) => Promise<import("@opensteer/protocol").RunPluginsPlan["versions"]>;
-  readonly #pluginsTokens: PluginPackagesTokenService;
-  readonly #pluginsUrl: string;
   readonly #skillPolicy: (
     ownerUserId: UserId,
   ) => Promise<import("@opensteer/protocol").RunPluginsPlan["skillPolicy"]>;
   readonly #browser: Pick<BrowserService, "hasBrowserProfiles">;
-  readonly #browserCdpUrl: string;
-  readonly #egress: EgressService;
   readonly #onTriggerChanged: () => void;
   readonly #runners: RunnerRegistry;
   readonly #runnerRegistrationPending: (environmentId: EnvironmentId) => boolean;
   readonly #onRunAdmitted: (threadId: ThreadId) => void;
+  readonly #onConnectedRunDispatch:
+    | ((runId: RunId, bindingGeneration: number, capabilities: RunToolCapabilities) => void)
+    | undefined;
   readonly #executionLeaseMs: number;
   readonly #executionNow: () => number;
   readonly #store: OpensteerStore;
@@ -195,7 +199,6 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     return ids;
   }
   constructor(options: {
-    readonly attachmentRunTokens: RunCapabilityTokenService<"opensteer-run-attachments">;
     readonly attachments: Pick<AttachmentStore, "listForRun">;
     readonly requestResponseVault: RequestResponseVault;
     readonly runToolTokens: RunToolTokenService;
@@ -209,14 +212,16 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     readonly skillPolicy?: (
       ownerUserId: UserId,
     ) => Promise<import("@opensteer/protocol").RunPluginsPlan["skillPolicy"]>;
-    readonly pluginsTokens: PluginPackagesTokenService;
-    readonly egress: EgressService;
     readonly executionLeaseMs: number;
     readonly executionClock?: Pick<import("@opensteer/shared/clock").Clock, "now">;
-    readonly publicUrl: URL;
     readonly runners: RunnerRegistry;
     readonly runnerRegistrationPending?: (environmentId: EnvironmentId) => boolean;
     readonly onRunAdmitted?: (threadId: ThreadId) => void;
+    readonly onConnectedRunDispatch?: (
+      runId: RunId,
+      bindingGeneration: number,
+      capabilities: RunToolCapabilities,
+    ) => void;
     readonly store: OpensteerStore;
     readonly catalogs?: HarnessCatalogRecorder;
     readonly automationSecrets?: Pick<AutomationSecrets, "values">;
@@ -229,23 +234,17 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     ) => Promise<string | null>;
   }) {
     this.#automationSecrets = options.automationSecrets;
-    this.#attachmentRunTokens = options.attachmentRunTokens;
     this.#attachments = options.attachments;
     this.#requestResponseVault = options.requestResponseVault;
     this.#runToolTokens = options.runToolTokens;
-    this.#agentToolsUrl = new URL("/internal/v1/mcp", options.publicUrl).toString();
-    this.#agentBrowserCdpUrl = new URL("/internal/v1/browser-cdp", options.publicUrl).toString();
     this.#pluginVersions = options.pluginVersions;
     this.#skillPolicy = options.skillPolicy ?? (async () => undefined);
-    this.#pluginsTokens = options.pluginsTokens;
-    this.#pluginsUrl = new URL("/internal/v1/plugin-cache", options.publicUrl).toString();
     this.#browser = options.browser;
-    this.#browserCdpUrl = new URL("/internal/v1/trigger-cdp", options.publicUrl).toString();
-    this.#egress = options.egress;
     this.#onTriggerChanged = options.onTriggerChanged ?? (() => undefined);
     this.#runners = options.runners;
     this.#runnerRegistrationPending = options.runnerRegistrationPending ?? (() => false);
     this.#onRunAdmitted = options.onRunAdmitted ?? (() => undefined);
+    this.#onConnectedRunDispatch = options.onConnectedRunDispatch;
     this.#executionLeaseMs = options.executionLeaseMs;
     this.#executionNow = options.executionClock?.now ?? (() => Date.now());
     this.#store = options.store;
@@ -254,13 +253,68 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     this.#triggers = options.triggers;
     this.#readAgentInstructions = options.readAgentInstructions;
   }
+  async #attachmentPlan(
+    runId: RunId,
+    threadId: ThreadId,
+    inputs: readonly { readonly content: readonly ContentPart[] }[],
+    reports: readonly { readonly content: readonly ContentPart[] }[],
+  ): Promise<RunAttachmentPlan> {
+    const referencedIds = new Set(
+      [...inputs, ...reports].flatMap(({ content }) =>
+        content.flatMap((part) =>
+          part.type === "artifact" && AttachmentIdSchema.safeParse(part.artifactId).success
+            ? [part.artifactId]
+            : [],
+        ),
+      ),
+    );
+    const maximum = runAttachmentInventoryMaxEntries;
+    if (referencedIds.size > maximum) {
+      throw new CommandDispatchError(
+        `This Run references more than ${maximum} attachments in its inputs and reports.`,
+        "failed",
+      );
+    }
+
+    const referenced = new Map<string, RunAttachmentPlan["inventory"][number]>();
+    const other: RunAttachmentPlan["inventory"] = [];
+    const remaining = maximum - referencedIds.size;
+    let complete = true;
+    let after: string | null = null;
+    for (;;) {
+      const page = await this.#attachments.listForRun({ after, limit: maximum, runId, threadId });
+      for (const row of page) {
+        if (referencedIds.has(row.id)) referenced.set(row.id, readyAttachmentView(row));
+        else if (other.length < remaining) other.push(readyAttachmentView(row));
+        else complete = false;
+      }
+      if (page.length < maximum || (!complete && referenced.size === referencedIds.size)) break;
+      after = page.at(-1)!.id;
+    }
+    if (referenced.size !== referencedIds.size) {
+      throw new CommandDispatchError(
+        "An attachment referenced by this Run's inputs or reports is unavailable.",
+        "failed",
+      );
+    }
+    return {
+      inventory: [...[...referencedIds].map((id) => referenced.get(id)!), ...other],
+      complete,
+    };
+  }
   isAvailable(command: PendingCommandRow): boolean {
     if (!supportedCommandTypes.has(command.type) || command.environmentId === null) return false;
     // A Runner too old to attach never will; dispatching still tells new work
     // to update rather than leaving it queued.
     if (command.type === "run.execute" || command.type === "trigger.execute") {
       const identity = this.#runners.identityForEnvironment(command.environmentId);
-      if (identity && !identity.capabilities.includes("execution-plane-v2")) return true;
+      if (
+        identity &&
+        (command.type === "run.execute"
+          ? !supportsRunExecute(identity.capabilities)
+          : !identity.capabilities.includes("execution-plane-v2"))
+      )
+        return true;
     }
     // Work for a computer whose person stopped agents on it waits without
     // dispatch attempts; its Runner says when they resume.
@@ -312,19 +366,6 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     // for rather than taken for one that cannot run this engine.
     const identity = this.#runners.identityForEnvironment(command.environmentId);
     if (!identity) throw new CommandDispatchError("Runner is offline", "retry");
-    // An away personal Run must read AGENTS.md live from the Home computer. Short-circuit before
-    // catalog inspection, DB context finalization and message scrubbing while Home is disconnected;
-    // Home re-registration wakes backed-off dispatches immediately (`retryBackedOffDispatches`).
-    if (
-      context.personalContext &&
-      identity.runnerId !== context.agentHome.computerId &&
-      this.#runners.isRunnerConnected?.(context.agentHome.computerId) === false
-    ) {
-      throw new CommandDispatchError(
-        "Agent home's AGENTS.md could not be read from the Home computer: The Home computer is offline",
-        "retry",
-      );
-    }
     if (context.run.maintenance && !identity.capabilities.includes("claude-compaction-v1"))
       throw new CommandDispatchError("Update this Runner to support Claude compaction.", "failed");
     if (context.voiceCall && !identity.capabilities.includes("voice-run-v1"))
@@ -333,46 +374,8 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         reason: "voice-runner-unsupported",
         message: "Update this computer to run voice calls.",
       });
-    if (!identity.capabilities.includes("native-session-continuation-v1")) {
-      throw new CommandDispatchError(
-        "Update this Runner to support durable conversation sessions.",
-        "failed",
-      );
-    }
-    if (!identity.capabilities.includes("assignments-v1")) {
-      throw new CommandDispatchError(
-        "Update this Runner to support durable task assignments.",
-        "failed",
-      );
-    }
-    if (!identity.capabilities.includes("thread-state-v1")) {
-      throw new CommandDispatchError(
-        "Update this Runner so agents can see how earlier Runs and tasks ended.",
-        "failed",
-      );
-    }
-    const toolsFailure = runnerAgentToolsFailure(identity.capabilities);
-    if (toolsFailure) throw new CommandDispatchError(toolsFailure, "failed");
-    if (context.thread.folder && !identity.capabilities.includes(threadFoldersCapability)) {
-      throw new CommandDispatchError(
-        "Update this Runner to run tasks in a custom folder.",
-        "failed",
-      );
-    }
-    if (!identity.capabilities.includes("execution-plane-v2")) {
-      throw new CommandDispatchError(
-        "Update this Runner to the current execution protocol.",
-        "failed",
-      );
-    }
-    // A conversation hands the person's messages to the reply under way, which
-    // an older Runner's engine may accept and then leave unanswered.
-    if (context.thread.purpose === "voice" && !identity.capabilities.includes("steer-answer-v1")) {
-      throw new CommandDispatchError(
-        "Update this Runner so messages sent while Opensteer replies are answered.",
-        "failed",
-      );
-    }
+    if (!supportsRunExecute(identity.capabilities))
+      throw new CommandDispatchError("Update this Runner.", "failed");
     if (!this.#runners.canRunHarness(command.environmentId, harness.driverKind)) {
       throw new CommandDispatchError(
         `${harness.name} is not available on ${identity.name}. Choose another AI engine or reconnect that work location.`,
@@ -565,12 +568,16 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     const sentHistory = await scrub(context.history);
     const sentInputs = await scrub(context.inputs);
     const sentReports = await scrub(context.reports.messages);
+    const attachmentPlan = supportsAttachments
+      ? await this.#attachmentPlan(context.run.id, context.thread.id, sentInputs, sentReports)
+      : undefined;
     const sentInitial = initialContext ? await scrub(initialContext.messages) : [];
     const planAccessMode = authority.agentConnection ? authority.mode : context.thread.accessMode;
     const workspace = await this.#runWorkspace(
       context.agentHome,
       identity.runnerId,
       context.personalContext,
+      context.run.requestedBy,
       signal,
     );
     const binding = await this.#store
@@ -612,7 +619,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       ...(selectedGrant ? { selectedGrant } : {}),
     });
     const toolExposure = toolExposureForDriver(harness.driverKind);
-    const toolsToken = this.#runToolTokens.issue({
+    const runToken = this.#runToolTokens.issue({
       bindingGeneration: binding.bindingGeneration,
       grantId: binding.grantId,
       environmentId: context.run.environmentId,
@@ -626,9 +633,6 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       ...(toolExposure ? { toolExposure } : {}),
     });
     const skillPolicy = await this.#skillPolicy(command.requestedBy);
-    if (skillPolicy && !identity.capabilities.includes("settings-plugin-policy-v1")) {
-      throw new CommandDispatchError("Update this Runner to enforce skill settings.", "failed");
-    }
     const pinnedPlugins = (await this.#pluginVersions(command.requestedBy)).filter(
       (plugin) =>
         !selectedGrant ||
@@ -637,36 +641,10 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
           target: { kind: "installed", pluginId: plugin.pluginId },
         }) !== null,
     );
-    const pluginsToken = this.#pluginsTokens.issue({
-      pluginDigests: pinnedPlugins.map((plugin) => plugin.digest),
-      bindingGeneration: binding.bindingGeneration,
-      grantId: binding.grantId,
-      environmentId: context.run.environmentId,
-      requestedBy: command.requestedBy,
-      runId: context.run.id,
-      runnerBootId: identity.bootId,
-      runnerId: identity.runnerId,
-      threadId: context.thread.id,
-    });
-    const attachmentPlan = supportsAttachments
-      ? {
-          token: this.#attachmentRunTokens.issue({
-            bindingGeneration: binding.bindingGeneration,
-            grantId: binding.grantId,
-            environmentId: context.run.environmentId,
-            requestedBy: command.requestedBy,
-            runId: context.run.id,
-            runnerBootId: identity.bootId,
-            runnerId: identity.runnerId,
-            threadId: context.thread.id,
-          }),
-        }
-      : undefined;
     const threadState = await this.#store.loadRunThreadState({
       runId: context.run.id,
       viewerId: command.requestedBy,
     });
-    const readsOrigin = identity.capabilities.includes("message-origin-v1");
     const homeSettings = context.personalContext
       ? await this.#store.getAgentHomeSettings(context.run.requestedBy)
       : null;
@@ -676,8 +654,6 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       settingsError: homeSettings?.file.error,
       themeError: homeSettings?.uiTheme?.error,
       voiceCall: Boolean(context.voiceCall),
-      token: toolsToken,
-      url: this.#agentToolsUrl,
       purpose: context.thread.purpose,
       personalContext: context.personalContext,
       accessMode: planAccessMode,
@@ -729,9 +705,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
             }
           : {}),
         agentTools: toolsPlan,
-        browserCdp: {
-          url: this.#agentBrowserCdpUrl,
-        },
+        runToken,
         plugins: {
           ...(skillPolicy
             ? {
@@ -739,24 +713,12 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
               }
             : {}),
           versions: pinnedPlugins,
-          token: pluginsToken,
-          url: this.#pluginsUrl,
         },
         bindingGeneration: binding.bindingGeneration,
         // Half a token's life leaves the Runner room to retry before any expires.
         credentialRefreshAfterMs: (this.#runToolTokens.lifetimeSeconds * 1_000) / 2,
         executionLeaseMs: this.#executionLeaseMs,
         firstOrdinal: context.firstOrdinal,
-        egress: this.#egress.issue({
-          bindingGeneration: binding.bindingGeneration,
-          grantId: binding.grantId,
-          environmentId: context.run.environmentId,
-          requestedBy: context.run.requestedBy,
-          runId: context.run.id,
-          runnerBootId: identity.bootId,
-          runnerId: identity.runnerId,
-          threadId: context.thread.id,
-        }),
         environmentId: context.run.environmentId,
         harness: {
           config: harness.config,
@@ -806,7 +768,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
           createdAt: message.createdAt,
           kind: message.kind,
           messageId: message.id,
-          ...(readsOrigin && context.inputOrigins.has(message.id)
+          ...(context.inputOrigins.has(message.id)
             ? { origin: context.inputOrigins.get(message.id) }
             : {}),
           ...(message.quote
@@ -910,6 +872,13 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       },
       ...(authority.agentConnection
         ? {
+            beforeWireSend: async () => {
+              this.#onConnectedRunDispatch?.(
+                context.run.id,
+                binding.bindingGeneration,
+                runCapabilities,
+              );
+            },
             onNotAdmitted: () =>
               this.#store.recordRunNotAdmitted(context.run.id, binding.bindingGeneration),
           }
@@ -919,21 +888,26 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     await this.#runners.dispatch(runnerCommand, signal, dispatch);
   }
   /**
-   * Where a Run works on `runnerId`. On the Agent home computer, Agent home, which that Runner
-   * reads itself: no read here. Away from it with personal context, the Home's AGENTS.md read live
-   * now by the Home's Runner, with the read a Run there makes: an AGENTS.md that read refuses fails
-   * the Run once, as it would fail on the Home; a Home that cannot answer now leaves the start to a
-   * paced retry (1 s rising to 30 s, sooner once the Home's Runner registers). Never a start
-   * without it.
+   * The Home Runner reads AGENTS.md itself for local Runs. Away Runs with personal context
+   * use a live read while the Home Runner is connected and the last report while it is offline.
    */
   async #runWorkspace(
     agentHome: ComputerFolder,
     runnerId: RunnerId,
     personalContext: boolean,
+    ownerId: UserId,
     signal: AbortSignal,
   ): Promise<RunWorkspace> {
     const workspace = runWorkspaceOn(runnerId, agentHome);
     if (workspace.kind === "agent-home" || !personalContext) return workspace;
+    if (this.#runners.isRunnerConnected(agentHome.computerId) === false) {
+      signal.throwIfAborted();
+      const snapshot = await this.#store.getAgentHomeInstructions(ownerId, agentHome.computerId);
+      signal.throwIfAborted();
+      if (snapshot?.status === "unusable")
+        throw new CommandDispatchError(snapshot.message, "failed");
+      return { kind: "away", instructions: snapshot?.status === "present" ? snapshot.text : null };
+    }
     try {
       return { kind: "away", instructions: await this.#readAgentInstructions(agentHome, signal) };
     } catch (error) {
@@ -1062,14 +1036,12 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
           browserCdp: hasBrowser
             ? {
                 token: capabilityToken,
-                url: this.#browserCdpUrl,
               }
             : null,
           event: context.occurrence.event,
           executionGeneration,
           mcp: {
             token: capabilityToken,
-            url: this.#agentToolsUrl,
           },
           occurrenceId: context.occurrence.id,
           revisionId: context.revision.id,
@@ -1243,12 +1215,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
             createdAt: steer.message.createdAt,
             kind: steer.message.kind,
             messageId: steer.message.id,
-            ...(steer.origin &&
-            this.#runners
-              .identityForEnvironment(steer.run.environmentId)
-              ?.capabilities.includes("message-origin-v1")
-              ? { origin: steer.origin }
-              : {}),
+            ...(steer.origin ? { origin: steer.origin } : {}),
             ...(steer.message.quote
               ? {
                   quote: steer.message.quote,

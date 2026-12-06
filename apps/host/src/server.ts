@@ -334,7 +334,10 @@ import {
   type BrowserSourceRpcOptions,
 } from "./server/browser-source-registration.js";
 import { closeWebSocketsWithin } from "./server/connection-drain.js";
-import type { EgressService } from "./server/egress-service.js";
+import {
+  installRunnerIngressRule,
+  installRunnerIngressUpgradeGuard,
+} from "./server/runner-ingress.js";
 import { createHostApiHandlers, type CoreCommand } from "./server/host-api-handlers.js";
 import {
   createContext as createHostApiContext,
@@ -524,7 +527,6 @@ export interface HostServerDependencies {
   readonly discovery: HostDiscoveryEnvelope;
   /** Signs with this Host's key, so a client can prove an address still answers as this Home. */
   readonly signHostProof?: (bytes: Uint8Array) => string;
-  readonly egress: EgressService;
   readonly integrations: {
     readonly access: AccessRequests;
     readonly authAttempts: IntegrationAuthAttemptLifecycle;
@@ -675,6 +677,7 @@ export async function createHostServer(
   }
   installPersonalVersionGate(app);
   installHostHttpBoundary(app);
+  installRunnerIngressRule(app);
   await registerResponseCompression(app);
   const harnessCatalogs = {
     recordHarnessCatalogs: (...args: Parameters<OpensteerStore["recordHarnessCatalogs"]>) =>
@@ -3328,11 +3331,6 @@ export async function createHostServer(
       );
   });
 
-  app.post(hostInternalRoutePaths.egress, { bodyLimit: 12 * 1_024 * 1_024 }, async (request) => {
-    const token = requireBearerToken(request);
-    return dependencies.egress.forward(token, request.body);
-  });
-
   app.get(hostInternalRoutePaths.phoneUpdate, { websocket: true }, (socket) => {
     const releaseChallenge = runnerChallenges.acquire();
     if (!releaseChallenge) return socket.close(1013, "Phone update capacity reached");
@@ -3559,6 +3557,7 @@ export async function createHostServer(
   );
 
   dependencies.staticDistribution?.service.register(app);
+  installRunnerIngressUpgradeGuard(app);
   appGateway.installUpgrades(app);
   return app;
 }

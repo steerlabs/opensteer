@@ -9532,7 +9532,6 @@ describe("a connected agent's selected grant admits the exact profile before any
     repository.granted = [withdrawn.id];
     const missingSession = createBrowserSessionId();
     const mcp = new OpensteerMcpService({
-      publicUrl: new URL("http://localhost"),
       callers: {
         authenticate: async () => ({
           kind: "connection",

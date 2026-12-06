@@ -28,8 +28,6 @@ import {
 export function agentToolsPlanForRun(input: {
   readonly voiceCall?: boolean;
   readonly capabilities: RunToolCapabilities;
-  readonly url: string;
-  readonly token: string;
   readonly purpose: TaskPurpose;
   readonly accessMode: ThreadAccessMode;
   readonly personalContext?: boolean;
@@ -87,7 +85,7 @@ export function agentToolsPlanForRun(input: {
       }),
     )
     .digest("hex");
-  return { url: input.url, token: input.token, tools, toolsRevision, instructions, skills };
+  return { tools, toolsRevision, instructions, skills };
 }
 
 /** The input schema engines see for a tool; the Run plan's revision hashes exactly this. */

@@ -35,6 +35,7 @@ import { bindDeviceSession, revokeDeviceSession, leaveDevice } from "./device-st
 import { enqueueNodeStop } from "./node-control.js";
 import { listEligibleBrowserRunners } from "./browser-home-store.js";
 import { readAgentHomeSettings } from "./agent-home-settings-store.js";
+import { readAgentHomeInstructions } from "./agent-home-instructions-store.js";
 import * as voiceStore from "./voice-store.js";
 
 import {
@@ -1345,6 +1346,9 @@ export class OpensteerStore {
   /** The last valid settings.json in Agent home, and the file's current status. */
   async getAgentHomeSettings(userId: UserId) {
     return readAgentHomeSettings(this.#database, userId);
+  }
+  async getAgentHomeInstructions(userId: UserId, computerId: RunnerId) {
+    return readAgentHomeInstructions(this.#database, userId, computerId);
   }
   async getExecutionPreferences(userId: UserId): Promise<ExecutionPreferences> {
     return harnessStore.getExecutionPreferences(this.#database, userId);

@@ -1831,20 +1831,16 @@ integration.sequential("Trigger authority through real Host services and Postgre
       triggers: triggerStore,
       runners: runnerRegistry,
       executionLeaseMs: 90_000,
-      publicUrl: new URL("https://host.test"),
 
       requestResponseVault: {} as never,
       runToolTokens: {} as never,
-      attachmentRunTokens: {} as never,
       attachments: {
         listForRun: async () => [],
       },
       browser: {
         hasBrowserProfiles: async () => false,
       },
-      egress: {} as never,
       pluginVersions: async () => [],
-      pluginsTokens: {} as never,
       triggerControlTokens: {
         issue: () => "control",
       } as never,
@@ -1994,16 +1990,12 @@ integration.sequential("Trigger authority through real Host services and Postgre
           }) as unknown as RunnerIdentity,
       } as unknown as RunnerRegistry,
       executionLeaseMs: 90_000,
-      publicUrl: new URL("https://host.test"),
 
       requestResponseVault: {} as never,
       runToolTokens: {} as never,
-      attachmentRunTokens: {} as never,
       attachments: { listForRun: async () => [] },
       browser: { hasBrowserProfiles: async () => false },
-      egress: {} as never,
       pluginVersions: async () => [],
-      pluginsTokens: {} as never,
       triggerControlTokens: {} as never,
     });
     const command = (await store.listPendingCommands()).find(
@@ -2239,7 +2231,6 @@ integration.sequential("Trigger authority through real Host services and Postgre
       browser: {
         hasBrowserProfiles: async () => false,
       },
-      browserCdpUrl: "wss://host.test",
       controlTokens: {
         issue: () => ({
           token: "control",
@@ -2252,7 +2243,6 @@ integration.sequential("Trigger authority through real Host services and Postgre
           expiresAt: nextHour,
         }),
       },
-      mcpUrl: "https://host.test",
       onChanged: vi.fn(),
       onError: vi.fn(),
     });
@@ -3054,7 +3044,6 @@ integration.sequential("Trigger authority through real Host services and Postgre
     if (!address || typeof address === "string") throw new Error("MCP server did not bind");
     const url = new URL(`http://127.0.0.1:${address.port}/internal/v1/mcp`);
     service = new OpensteerMcpService({
-      publicUrl: url,
       store: store,
       handlers: agents.service.options.handlers,
       callers: new AgentCallerResolver({

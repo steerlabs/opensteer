@@ -29,10 +29,13 @@ import { AttachmentCache } from "./attachments/attachment-cache.js";
 import {
   FileRunnerIdentityStore,
   RunnerDataDirectoryLock,
+  createHostTransport,
   providerContinuationIdentityProjector,
+  type HostTransport,
   type RunnerIdentity,
 } from "@opensteer/runner-client";
-import { cacheRunPlugins, prunePluginCache } from "./skills/plugin-cache.js";
+import { prunePluginCache } from "./skills/plugin-cache.js";
+import { PluginSyncManager, type PluginSyncPort } from "./skills/plugin-sync.js";
 import { cleanupPriorAutomationScripts } from "./agent/script-executor.js";
 import { cleanupPriorRunJournals } from "./runtime/run-journal.js";
 import { JsonRunnerLogger } from "./runtime/logger.js";
@@ -201,6 +204,18 @@ export async function runRunnerDaemon(
   lock.onLost((reason) => shutdown.abort(reason));
 
   const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
+  const hostTransport = createHostTransport({
+    hostOrigin: config.hostUrl,
+    mode: config.mode,
+  });
+  let started: StartedRunner | undefined;
+  let connection: ReconnectingHostConnection | undefined;
+  const pluginSync = new PluginSyncManager({
+    hostTransport,
+    logger,
+    requestSync: () => connection?.requestPluginSync(),
+    stateDirectory: resolve(config.dataDirectory, "private", "harness-state"),
+  });
   let desktopControl: Awaited<ReturnType<typeof startDesktopRunnerControl>> | undefined;
   let stopActivity: (() => void) | undefined;
   let shuttingDown = false;
@@ -263,9 +278,11 @@ export async function runRunnerDaemon(
           containment,
           earlierBootsContained: earlierBoots === "proven",
           environment,
+          hostTransport,
           identity,
           logger,
           machineFacts,
+          pluginSync,
           proveShutdown,
           signal: shutdown.signal,
           ...(options.phoneScreens ? { phoneScreens: options.phoneScreens } : {}),
@@ -273,6 +290,7 @@ export async function runRunnerDaemon(
       : await startReachOnlyRunner({
           applicationConfig,
           config,
+          hostTransport,
           logger,
           ...(options.phoneScreens ? { phoneScreens: options.phoneScreens } : {}),
         });
@@ -288,6 +306,7 @@ export async function runRunnerDaemon(
       bootId,
       config,
       containment,
+      hostTransport,
       updateHeld: () => desktopControl?.held() ?? false,
       ...(device ? { device } : {}),
       identity,
@@ -307,6 +326,7 @@ export async function runRunnerDaemon(
       ...(options.onRevoked ? { onRevoked: options.onRevoked } : {}),
       ...(options.onDeviceAsk ? { onDeviceAsk: options.onDeviceAsk } : {}),
       ...(options.onDeviceAskClear ? { onDeviceAskClear: options.onDeviceAskClear } : {}),
+      pluginSync,
       runtimeVersion: RUNTIME_VERSION,
       ...(started.shellModule ? { shellModule: started.shellModule } : {}),
     });
@@ -351,6 +371,7 @@ export async function runRunnerDaemon(
     stopActivity?.();
     desktopControl?.close();
     connection?.close();
+    await pluginSync.close();
     await readiness?.disconnected();
     const proof = await started?.close();
     if (options.onShutdown) await options.onShutdown(proof ?? (await containment.shutdownProof()));
@@ -374,9 +395,11 @@ async function startAgentsRunner(input: {
   readonly containment: ExecutionContainment;
   readonly earlierBootsContained: boolean;
   readonly environment: NodeJS.ProcessEnv;
+  readonly hostTransport: HostTransport;
   readonly identity: RunnerIdentity;
   readonly logger: JsonRunnerLogger;
   readonly machineFacts: MachineFactsSource;
+  readonly pluginSync: PluginSyncPort;
   readonly proveShutdown: boolean;
   readonly signal: AbortSignal;
 }): Promise<StartedRunner> {
@@ -386,9 +409,11 @@ async function startAgentsRunner(input: {
     config,
     containment,
     environment,
+    hostTransport,
     identity,
     logger,
     machineFacts,
+    pluginSync,
   } = input;
   await verifyNodeExecutable(config.nodeExecutable, { environment });
   const shellModule = config.modules.includes("shell")
@@ -405,6 +430,7 @@ async function startAgentsRunner(input: {
   const integrationsModule = config.modules.includes("integrations")
     ? await prepareIntegrationsModule({
         helperBinary: applicationConfig.nativeFsHelperBinary,
+        hostTransport,
         ...(config.computerUseBridge ? { computerUseBridge: config.computerUseBridge } : {}),
         dataDirectory: config.dataDirectory,
         platform: process.platform,
@@ -443,11 +469,7 @@ async function startAgentsRunner(input: {
   }
   const attachmentCache = new AttachmentCache({
     root: cacheRoot,
-    transport: {
-      ...(config.controlCaPath ? { controlCaPath: config.controlCaPath } : {}),
-      hostOrigin: config.hostUrl,
-      mode: config.mode,
-    },
+    hostTransport,
   });
   await attachmentCache.reset();
   const agentSkills = await loadAgentSkillBundle(execution.agentSkillsDirectory);
@@ -491,12 +513,13 @@ async function startAgentsRunner(input: {
       },
       logger,
     ),
-    plugins: cacheRunPlugins,
+    hostTransport,
+    pluginSync,
     logger,
     machineFacts,
     ...(memoryKills ? { memoryKills } : {}),
     maxConcurrentTriggerPrograms: config.maxConcurrentTriggerPrograms,
-    machineAccess: machineAccessRuntimeOptions(config, applicationConfig.nativeFsHelperBinary),
+    machineAccess: machineAccessRuntimeOptions(applicationConfig.nativeFsHelperBinary),
     mode: config.mode,
     nativeFsHelperBinary: applicationConfig.nativeFsHelperBinary,
     nodeExecutable: config.nodeExecutable,
@@ -537,6 +560,7 @@ async function startReachOnlyRunner(input: {
   readonly applicationConfig: RunnerApplicationConfig;
   readonly phoneScreens?: PhoneScreenDriver;
   readonly config: RunnerConfig;
+  readonly hostTransport: HostTransport;
   readonly logger: JsonRunnerLogger;
 }): Promise<StartedRunner> {
   const shellModule = input.config.modules.includes("shell")
@@ -553,6 +577,7 @@ async function startReachOnlyRunner(input: {
   const integrationsModule = input.config.modules.includes("integrations")
     ? await prepareIntegrationsModule({
         helperBinary: input.applicationConfig.nativeFsHelperBinary,
+        hostTransport: input.hostTransport,
         ...(input.config.computerUseBridge
           ? { computerUseBridge: input.config.computerUseBridge }
           : {}),
@@ -593,13 +618,10 @@ async function startReachOnlyRunner(input: {
  * test harness substitutes another hook.
  */
 export function machineAccessRuntimeOptions(
-  config: Pick<ReturnType<typeof parseRunnerConfig>, "controlCaPath" | "hostUrl">,
   helperBinary: string,
 ): NonNullable<RunnerRuntimeOptions["machineAccess"]> {
   return {
-    ...(config.controlCaPath ? { controlCaPath: config.controlCaPath } : {}),
     helperBinary,
-    hostUrl: config.hostUrl,
     validationHook: harnessLaunchValidationHook,
   };
 }

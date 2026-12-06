@@ -22,7 +22,7 @@ import {
   type MacVideoEvent,
   type MacVideoUplink,
 } from "./mac-window-video-relay.js";
-import type { MediaUplink, RunnerTransportPolicy } from "@opensteer/runner-client";
+import type { HostTransport, MediaUplink } from "@opensteer/runner-client";
 import type { RunnerIntegrationsComputerViewResult } from "@opensteer/protocol";
 import { validateJsonSchema } from "@opensteer/shared/jsonSchemaValidation";
 import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
@@ -90,7 +90,7 @@ export interface ComputerAppModuleHandlerOptions {
    */
   readonly computerUse?: ComputerUseHandler;
   readonly phoneScreens?: PhoneScreenDriver;
-  readonly videoTransport?: RunnerTransportPolicy;
+  readonly hostTransport?: HostTransport;
   /**
    * This module's own media uplink, for this Mac's window pictures: active while a stream is
    * attached, with its tickets asked for and answered on that stream.
@@ -189,7 +189,7 @@ export class ComputerAppModuleHandler {
   readonly #screenInFlight = new Map<string, InFlightInvoke>();
   readonly #screenStatus = new Map<string, string>();
   readonly #screenPresence = new Map<string, string>();
-  readonly #videoTransport: RunnerTransportPolicy | undefined;
+  readonly #hostTransport: HostTransport | undefined;
   #video: MacWindowVideoRelay | undefined;
   /** The last relay's teardown, which the next one's first start waits for. */
   #videoSettled: Promise<void> = Promise.resolve();
@@ -230,7 +230,7 @@ export class ComputerAppModuleHandler {
     this.#files = options.files;
     this.#computerUse = options.computerUse;
     this.#phoneScreens = options.phoneScreens;
-    this.#videoTransport = options.videoTransport;
+    this.#hostTransport = options.hostTransport;
     this.#mediaUplink = options.mediaUplink;
     this.#localMcp = options.localMcp;
     this.#logger = options.logger;
@@ -256,7 +256,7 @@ export class ComputerAppModuleHandler {
       this.#screenConnection = this.#phoneScreens?.connect({
         fence: stream.fence,
         emit: (event) => this.#sendScreenEvent(stream, event),
-        ...(this.#videoTransport ? { transport: this.#videoTransport } : {}),
+        ...(this.#hostTransport ? { hostTransport: this.#hostTransport } : {}),
       });
     }
     this.#computerUse?.negotiateLoginText(stream.loginText === 1);
@@ -295,7 +295,7 @@ export class ComputerAppModuleHandler {
           event,
         }).catch(() => undefined);
     });
-    this.#localMcp?.attach((frame) => this.#send(stream, frame));
+    this.#localMcp?.attach((frame) => this.#send(stream, frame), this.#hostTransport);
     this.#inspection = Promise.resolve();
     this.#lastStatus = undefined;
     this.#queueInspection(stream);

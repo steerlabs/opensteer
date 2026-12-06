@@ -161,7 +161,6 @@ export class MediaUplink {
 
       const ws = new WebSocket(target.url, {
         headers: { authorization: `Bearer ${ticket}` },
-        ...(target.ca ? { ca: target.ca } : {}),
         rejectUnauthorized: true,
         perMessageDeflate: false,
         followRedirects: false,

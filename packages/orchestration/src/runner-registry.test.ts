@@ -11,6 +11,7 @@ import {
   HarnessInstanceCatalogSchema,
   RunnerCommandSchema,
   runnerPowerStateCapability,
+  pluginSyncCapability,
   runWorkingCapability,
   type HarnessSourceDescriptor,
   type HostToRunnerMessage,
@@ -35,6 +36,91 @@ import {
 const commitThrough: RunnerRegistryHooks["onEvent"] = async (_identity, event) => event.ordinal;
 
 describe("Runner connection registry", () => {
+  it("forwards Agent home instruction reports from the fenced environment", async () => {
+    const onAgentInstructionsReport = vi.fn(async () => undefined);
+    const registry = new RunnerRegistry({
+      hooks: {
+        authorize: async () => undefined,
+        onEvent: commitThrough,
+        onAgentInstructionsReport,
+      },
+    });
+    const runnerId = createId("runner");
+    const environmentId = createId("environment");
+    const peer = new MemoryRunnerPeer("instructions-report");
+    try {
+      await registerAttached(registry, hello(runnerId, environmentId, "boot-1"), peer);
+      const report = {
+        ...fenceOf(peer),
+        type: "runner.agent-instructions.report",
+        environmentId,
+        readSequence: 1,
+        readAt: new Date().toISOString(),
+        result: { status: "present", text: "# Home rules" },
+      } as const;
+      await expect(
+        registry.handle(peer, { ...report, connectionGeneration: report.connectionGeneration + 1 }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      await registry.handle(peer, { ...report, environmentId: createId("environment") });
+      expect(onAgentInstructionsReport).not.toHaveBeenCalled();
+      await registry.handle(peer, report);
+      expect(onAgentInstructionsReport).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ runnerId, fence: fenceOf(peer) }),
+        report,
+      );
+    } finally {
+      await registry.close();
+    }
+  });
+
+  it("sends fenced plugin sync and accepts requests only from capable agents Runners", async () => {
+    const onPluginsSyncRequest = vi.fn();
+    const registry = new RunnerRegistry({
+      hooks: { authorize: async () => undefined, onEvent: commitThrough, onPluginsSyncRequest },
+    });
+    const runnerId = createId("runner");
+    const identity = {
+      ...hello(runnerId, createId("environment"), "boot-1"),
+      capabilities: [pluginSyncCapability],
+    };
+    const peer = new MemoryRunnerPeer("plugin-sync");
+    const other = new MemoryRunnerPeer("without-plugin-sync");
+    const otherIdentity = hello(createId("runner"), createId("environment"), "boot-2");
+    const payload = {
+      versions: [{ pluginId: "plugin", name: "Plugin", digest: "a".repeat(64) }],
+      token: "plugin-sync-token",
+      tokenExpiresAt: new Date(Date.now() + 900_000).toISOString(),
+    };
+    try {
+      await registerAttached(registry, identity, peer);
+      await registerAttached(registry, otherIdentity, other);
+      expect(registry.pluginSyncRunners()).toEqual([expect.objectContaining({ runnerId })]);
+      await registry.sendPluginsSync(runnerId, payload);
+      await registry.sendPluginsSync(otherIdentity.runnerId, payload);
+      expect(peer.messages.at(-1)).toEqual({
+        ...fenceOf(peer),
+        ...payload,
+        type: "host.plugins.sync",
+      });
+      expect(other.messages.some((message) => message.type === "host.plugins.sync")).toBe(false);
+      await registry.handle(other, { ...fenceOf(other), type: "runner.plugins.sync-request" });
+      await expect(
+        registry.handle(peer, {
+          ...fenceOf(peer),
+          connectionGeneration: identity.connectionGeneration + 1,
+          type: "runner.plugins.sync-request",
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      expect(onPluginsSyncRequest).not.toHaveBeenCalled();
+      await registry.handle(peer, { ...fenceOf(peer), type: "runner.plugins.sync-request" });
+      expect(onPluginsSyncRequest).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ runnerId }),
+      );
+    } finally {
+      await registry.close();
+    }
+  });
+
   it("announces sleep to connected work before the live socket leaves", async () => {
     const sleep = vi.fn();
     const registry = new RunnerRegistry({
@@ -3235,25 +3321,11 @@ function executeCommand(
         toolsRevision: "test-tools-v1",
         instructions: "Host Opensteer instructions",
         skills: ["opensteer:tasks"],
-        token: "agent-tools-token",
-        url: "https://host.example.test/internal/v1/mcp",
       },
-      browserCdp: {
-        url: "https://host.example.test/internal/v1/browser-cdp",
-      },
-      plugins: {
-        versions: [],
-        token: "plugin-cache-token",
-        url: "https://host.example/internal/v1/plugin-cache",
-      },
+      runToken: "agent-tools-token",
+      plugins: { versions: [] },
       bindingGeneration: 1,
       executionLeaseMs: 90_000,
-      egress: {
-        maxRequestBytes: 1_024,
-        maxResponseBytes: 2_048,
-        relayToken: "token",
-        relayUrl: "https://host.example.test/internal/v1/egress",
-      },
       environmentId,
       harness: {
         config: {
@@ -3390,7 +3462,6 @@ function triggerCommand(environmentId: ReturnType<typeof createId<"environment">
       executionGeneration: 1,
       mcp: {
         token: "mcp-token",
-        url: "https://host.example.test/internal/v1/mcp",
       },
       occurrenceId,
       revisionId,

@@ -1,4 +1,3 @@
-import type { RunnerConfig } from "@opensteer/config";
 import { createId, type ThreadAccessMode } from "@opensteer/core";
 import { spawnSupervised, type HarnessProcessLaunchWrapper } from "@opensteer/harness";
 import type {
@@ -17,6 +16,7 @@ import { access, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
 import type { RunnerLogger } from "../host/host-connection.js";
+import type { HostTransport } from "@opensteer/runner-client";
 import { ShellRelay } from "./shell-relay.js";
 import { shellSentence } from "./shell-transport.js";
 
@@ -183,11 +183,11 @@ export function machineAccessTargets(plan: MachineAccessRoutes): readonly string
 
 export async function setupMachineAccess(options: {
   readonly environment: Readonly<Record<string, string>>;
+  readonly hostTransport: HostTransport;
   readonly logger?: RunnerLogger;
   readonly plan: MachineAccessRoutes;
   readonly privateStateRoot: string;
   readonly temporaryDirectory?: string;
-  readonly transport: Pick<RunnerConfig, "controlCaPath" | "hostUrl" | "mode">;
   readonly validationHook?: MachineAccessValidationHook;
   /** Where the harness will run, and so where the setup probe runs. */
   readonly workspacePath: string;
@@ -248,8 +248,8 @@ export async function setupMachineAccess(options: {
 
     const validationTarget = createId("runner");
     relay = new ShellRelay({
+      hostTransport: options.hostTransport,
       socketPath: relaySocket,
-      transport: options.transport,
       validationTarget,
     });
     await relay.start();

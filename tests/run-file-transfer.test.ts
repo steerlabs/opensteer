@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { createId } from "../packages/core/src/index.js";
+import { createHostTransport } from "../packages/runner-client/src/index.js";
 import { afterEach, expect, it } from "vitest";
 import { signHostDiscovery } from "../apps/host/src/identity/host-keys.js";
 import { RunFileRelay } from "../apps/host/src/agents/run-file-relay.js";
@@ -40,7 +41,7 @@ async function deployment() {
     new RunFiles({
       dataDirectory: join(root, name),
       helperBinary: process.execPath,
-      transport: { hostOrigin: new URL(origin), mode: "development" },
+      hostTransport: createHostTransport({ hostOrigin: new URL(origin), mode: "development" }),
     });
   return {
     exports: join(root, "exports"),

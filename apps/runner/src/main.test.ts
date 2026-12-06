@@ -39,19 +39,10 @@ describe("Runner machine access wiring", () => {
   // Runner started without the hook would silently omit access on every
   // sandboxed harness — the documented Claude cloud path.
   it("supplies the setup validation hook for every Runner kind", () => {
-    const runners = [
-      { controlCaPath: undefined, hostUrl: new URL("https://opensteer.example") },
-      { controlCaPath: "/etc/opensteer/control-ca.pem", hostUrl: new URL("http://127.0.0.1:4400") },
-    ] as const;
+    const options = machineAccessRuntimeOptions("/opt/opensteer/opensteer-native-fs");
 
-    for (const config of runners) {
-      const options = machineAccessRuntimeOptions(config, "/opt/opensteer/opensteer-native-fs");
-
-      expect(options.validationHook).toBe(harnessLaunchValidationHook);
-      expect(options.helperBinary).toBe("/opt/opensteer/opensteer-native-fs");
-      expect(options.hostUrl).toBe(config.hostUrl);
-      expect(options.controlCaPath).toBe(config.controlCaPath);
-    }
+    expect(options.validationHook).toBe(harnessLaunchValidationHook);
+    expect(options.helperBinary).toBe("/opt/opensteer/opensteer-native-fs");
   });
 });
 

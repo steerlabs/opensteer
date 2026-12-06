@@ -2463,7 +2463,6 @@ export function hostSpec(
         ...(accountIssuer ? { OPENSTEER_PERSONAL_ACCOUNT_ISSUER: accountIssuer } : {}),
         ...(portalOrigin ? { OPENSTEER_PORTAL_ORIGIN: portalOrigin } : {}),
         ...(messagingDemand ? { OPENSTEER_MESSAGING_DEMAND_URL: messagingDemand.url } : {}),
-        OPENSTEER_RUNTIME_ORIGIN: origin,
         OPENSTEER_SIGNUP_POLICY: "closed",
         OPENSTEER_WEB_DISTRIBUTION_DIRECTORY: release.assets.webDistribution.directory,
         OPENSTEER_WEB_DISTRIBUTION_MANIFEST: release.assets.webDistribution.manifestPath,

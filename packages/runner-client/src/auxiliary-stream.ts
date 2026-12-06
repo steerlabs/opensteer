@@ -37,7 +37,6 @@ export interface OpenedAuxiliaryStream {
  */
 export async function openRunnerAuxiliaryStream(options: {
   readonly bootId: RunnerBootId;
-  readonly controlCaPath?: string | undefined;
   readonly headers?: Readonly<Record<string, string>> | undefined;
   readonly hostOrigin: URL;
   readonly maxPayloadBytes?: number;
@@ -53,14 +52,12 @@ export async function openRunnerAuxiliaryStream(options: {
 }): Promise<OpenedAuxiliaryStream> {
   const transport = await runnerWebSocketTransport(
     {
-      ...(options.controlCaPath ? { controlCaPath: options.controlCaPath } : {}),
       hostOrigin: options.hostOrigin,
       mode: options.mode,
     },
     `/internal/v1/runners/auxiliary/${options.module}`,
   );
   const socket = new WebSocket(transport.url, {
-    ...(transport.ca ? { ca: transport.ca } : {}),
     followRedirects: false,
     ...(options.headers ? { headers: { ...options.headers } } : {}),
     maxPayload: options.maxPayloadBytes ?? defaultMaxAuxiliaryPayloadBytes,

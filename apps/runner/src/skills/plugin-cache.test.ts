@@ -1,7 +1,12 @@
 import { readdir, readFile, rm, utimes, lstat, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cacheRunPlugins, fetchPluginPackage, prunePluginCache } from "./plugin-cache.js";
+import {
+  fetchPluginPackage,
+  prunePluginCache,
+  resolveCachedRunPlugins,
+  retainPluginPackages,
+} from "./plugin-cache.js";
 import { fixture, fixtureDirectories, launchFixture } from "./plugin-cache.test-support.js";
 afterEach(async () => {
   vi.unstubAllGlobals();
@@ -43,33 +48,32 @@ describe("plugin package cache", () => {
       code: "ENOENT",
     });
   });
-  it("retains active and warm references, gives skills sibling scripts, and prunes after release", async () => {
+  it("resolves cached skills from disk, reports missing packages and retains packages only under a lease", async () => {
     const f = await fixture();
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(JSON.stringify(f.snapshot))),
-    );
-    const run = await cacheRunPlugins({
+    const fetchSnapshot = vi.fn(async () => f.snapshot);
+    await fetchPluginPackage({ ...f, fetchSnapshot });
+    const missing = { pluginId: "missing", name: "Missing", digest: "a".repeat(64) };
+    const onMissing = vi.fn();
+    const run = await resolveCachedRunPlugins({
       ...f,
-      signal: new AbortController().signal,
-      threadId: "thr_test",
-      plan: {
-        url: "https://host/plugins",
-        token: "test",
-        versions: [{ pluginId: "p", name: "test", digest: f.digest }],
-      },
+      onMissing,
+      plan: { versions: [{ pluginId: "p", name: "test", digest: f.digest }, missing] },
     });
-    expect(run).toMatchObject({ directories: [join(f.stateDirectory, "plugins", f.digest)] });
-    expect(run.skills[0]?.path).toBe(join(f.stateDirectory, "plugins", f.digest, "skills/test"));
+    const root = join(f.stateDirectory, "plugins", f.digest);
+    expect(run.directories).toEqual([root]);
+    expect(run.missing).toEqual([missing]);
+    expect(onMissing).toHaveBeenCalledExactlyOnceWith(missing);
+    expect(run.skills[0]?.path).toBe(join(root, "skills/test"));
     expect(await readFile(join(run.skills[0]!.path, "../../scripts/test.sh"), "utf8")).toBe(
       "echo test",
     );
-    const root = join(f.stateDirectory, "plugins", f.digest);
+    expect(fetchSnapshot).toHaveBeenCalledTimes(1);
+    const release = await retainPluginPackages(f.stateDirectory, [f.digest]);
     const old = new Date(0);
     await utimes(root, old, old);
     await prunePluginCache(f.stateDirectory);
     expect((await lstat(root)).isDirectory()).toBe(true);
-    await run.cleanup();
+    await release();
     await utimes(root, old, old);
     await prunePluginCache(f.stateDirectory);
     await expect(lstat(root)).rejects.toMatchObject({ code: "ENOENT" });

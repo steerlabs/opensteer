@@ -54,6 +54,9 @@
 - **An away Run's files are on its computer.** What it writes stays in that computer's
   workspace folder unless the agent copies it to Agent home over `ssh`. Saved logins and cards
   stay in the browser of the Home's own Mac.
+- **An away Run may start with older instructions while the Home computer is offline.** The
+  Run uses the latest reported Agent home `AGENTS.md` snapshot. A missing file or a Home that
+  has yet to report a snapshot supplies no instructions. An unusable file report fails the Run.
 
 ## Not built, on purpose
 

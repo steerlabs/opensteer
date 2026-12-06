@@ -212,7 +212,7 @@ const PhoneAppsSchema = z.object({
 
 const IssuedCredentialsSchema = z.object({
   result: z.object({
-    credentials: z.object({ integrationTools: z.string().min(1) }),
+    credentials: z.object({ run: z.string().min(1) }),
     status: z.literal("issued"),
   }),
   type: z.literal("host.grants.credentials"),
@@ -1931,7 +1931,7 @@ describe.sequential(`Agent Phone on Android API ${api}, end to end`, () => {
         (message) => message.type === "host.grants.credentials",
       );
       expect(await restarted.run.refreshCredentials()).toBe("issued");
-      const token = IssuedCredentialsSchema.parse(await issued).result.credentials.integrationTools;
+      const token = IssuedCredentialsSchema.parse(await issued).result.credentials.run;
       redaction.add(token);
       const replacement: Agent = {
         gateway: await connectAgentGateway(host, {

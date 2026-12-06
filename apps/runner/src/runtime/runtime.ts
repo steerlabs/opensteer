@@ -118,9 +118,14 @@ import {
   type RunnerVoiceCommand,
   type RunnerVoiceResult,
   type RunWorkspace,
+  type RunAttachmentPlan,
 } from "@opensteer/protocol";
 import type { TriggerExecutionOutput } from "@opensteer/triggers";
-import type { ProviderContinuationIdentityProjector } from "@opensteer/runner-client";
+import {
+  HostTransportError,
+  type HostTransport,
+  type ProviderContinuationIdentityProjector,
+} from "@opensteer/runner-client";
 import { CommandLedger, type CommandDecision } from "../agent/command-ledger.js";
 import {
   runInstructionsDirectoryName,
@@ -130,7 +135,8 @@ import {
 import type { MachineFactsSource } from "../machine-facts.js";
 import { planAgentSkills, type AgentSkillBundle } from "../skills/agent-skills.js";
 import type { RunnerLogger } from "../host/host-connection.js";
-import { cacheRunPlugins } from "../skills/plugin-cache.js";
+import { resolveCachedRunPlugins } from "../skills/plugin-cache.js";
+import type { PluginSyncPort } from "../skills/plugin-sync.js";
 import { resolveSkillPlan } from "../skills/skill-plan.js";
 import { type AgentHomeSkills, discoverAgentHomeSkills } from "../skills/agent-home-skills.js";
 import {
@@ -184,12 +190,7 @@ import { LiveProgressBuffer } from "./live-progress.js";
 import { RunJournal, RunJournalError } from "./run-journal.js";
 
 /** A Run's fresh capability tokens, or null once its grant has ended. */
-export type RefreshedRunCredentials =
-  | Extract<
-      Extract<HostToRunnerMessage, { readonly type: "host.grants.credentials" }>["result"],
-      { readonly status: "issued" }
-    >["credentials"]
-  | null;
+export type RefreshedRunCredentials = { readonly run: string } | null;
 
 /** Which engines a driver advertisement says this computer can run, and through what. */
 export type HarnessDriverAvailability = Pick<RunnerHarnessDriver, "driverKind" | "readiness"> & {
@@ -213,6 +214,7 @@ export interface RunnerMessageSink {
   ): Promise<void>;
   /** Undefined when the Host gave no answer; the Run keeps its tokens and retries. */
   refreshRunCredentials?(runId: RunId): Promise<RefreshedRunCredentials | undefined>;
+  requestPluginSync?(): void;
   /** On-demand renewal of a watch or firing's Host capability token over the WebSocket. */
   renewProxyToken?(target: ProxyTokenRenewalTarget): Promise<ProxyTokenRenewalResult | undefined>;
   /** Uploads a recorded tool output image into Host-owned storage before the event is emitted. */
@@ -265,7 +267,8 @@ export interface RunnerRuntimeOptions {
   readonly deploymentShape: RunnerConfig["deploymentShape"];
   readonly environmentId: RunnerCommand["environmentId"];
   readonly harnesses: HarnessRegistry;
-  readonly plugins: typeof cacheRunPlugins;
+  readonly hostTransport: HostTransport;
+  readonly pluginSync?: PluginSyncPort;
   readonly logger?: RunnerLogger;
   /** Shared live machine-facts sampler (provides macOS `vm_stat` available memory for warm-engine eviction). */
   readonly machineFacts?: MachineFactsSource;
@@ -287,9 +290,7 @@ export interface RunnerRuntimeOptions {
   readonly maxConcurrentTriggerPrograms?: number;
   readonly maxJournalMemoryBytes?: number;
   readonly machineAccess?: {
-    readonly controlCaPath?: string;
     readonly helperBinary: string;
-    readonly hostUrl: URL;
     readonly validationHook?: MachineAccessValidationHook;
   };
   readonly mode?: RuntimeMode;
@@ -452,7 +453,7 @@ interface ActiveRun {
   environment?: Readonly<Record<string, string>>;
   proxiedSecret?: string;
   redaction?: {
-    readonly agentToolsToken: string | undefined;
+    readonly runToken: string | undefined;
     readonly environment: Readonly<Record<string, string>> | undefined;
     readonly proxiedSecret: string | undefined;
     readonly value: RunDiagnosticRedaction;
@@ -599,6 +600,8 @@ const terminalEventTypes = new Set<HarnessDurableEvent["type"]>([
   "run.interrupted",
 ]);
 
+class RunPreparationError extends Error {}
+
 export class RunnerRuntime {
   readonly appServers: AppServerManager;
   readonly #attachmentCache: AttachmentCache | undefined;
@@ -607,7 +610,6 @@ export class RunnerRuntime {
   readonly #dataDirectory: string;
   readonly #imageStore: ReturnType<typeof createToolImageStore>;
   #messagingWorkRoot: Promise<string> | undefined;
-  readonly #deploymentShape: RunnerConfig["deploymentShape"];
   readonly #environmentId: RunnerCommand["environmentId"];
   readonly #harnesses: HarnessRegistry;
   readonly #harnessAuthenticationLifetime = new AbortController();
@@ -627,7 +629,8 @@ export class RunnerRuntime {
   readonly #installationQueues = new Map<string, Promise<void>>();
   readonly #installationLifetime = new AbortController();
   readonly #installationTasks = new Set<Promise<void>>();
-  readonly #plugins: typeof cacheRunPlugins;
+  readonly #hostTransport: HostTransport;
+  readonly #pluginSync: PluginSyncPort | undefined;
   readonly #ledger = new CommandLedger();
   readonly #logger: RunnerLogger | undefined;
   readonly #safeMessageOptions: typeof safeMessageOptions;
@@ -649,7 +652,6 @@ export class RunnerRuntime {
   readonly #uncontainedRetryMs: number;
   readonly #unprovenLastResortMs: number;
   readonly #machineAccess: RunnerRuntimeOptions["machineAccess"];
-  readonly #mode: RuntimeMode;
   readonly #privateStateDirectory: string;
   readonly #voice: VoiceCalls;
   readonly #modelServerHome: string | undefined;
@@ -732,11 +734,20 @@ export class RunnerRuntime {
     try {
       scan = await discoverAgentHomeSkills(path);
     } catch (error) {
-      await this.#skillObserver?.(bindingGeneration, undefined).catch(() => undefined);
+      this.#notifySkillObserver(bindingGeneration, undefined);
       throw error;
     }
-    await this.#skillObserver?.(bindingGeneration, scan).catch(() => undefined);
+    this.#notifySkillObserver(bindingGeneration, scan);
     return scan;
+  }
+  #notifySkillObserver(bindingGeneration: number, scan: AgentHomeSkills | undefined): void {
+    const observer = this.#skillObserver;
+    if (!observer) return;
+    void observer(bindingGeneration, scan).catch((error: unknown) => {
+      this.#logger?.error("Failed to report Agent home skills", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
   }
   #settingsObserver: ((snapshot: AgentHomeSettingsSnapshot) => Promise<void>) | undefined;
   #settingsHome: string | undefined;
@@ -804,6 +815,13 @@ export class RunnerRuntime {
       stateDirectory: this.#privateStateDirectory,
     }).catch((error: unknown) => {
       this.#logger?.error("Failed to sync memory pass prompts", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
+  #readAgentHomeSettingsInBackground(path: string): void {
+    void this.#readAgentHomeSettings(path).catch((error: unknown) => {
+      this.#logger?.error("Failed to report Agent home settings", {
         error: error instanceof Error ? error.message : String(error),
       });
     });
@@ -879,10 +897,10 @@ export class RunnerRuntime {
     this.#dataDirectory = resolve(options.dataDirectory);
     this.#nativeFsHelperBinary = options.nativeFsHelperBinary;
     this.#imageStore = createToolImageStore(this.#dataDirectory);
-    this.#deploymentShape = options.deploymentShape;
     this.#environmentId = options.environmentId;
     this.#harnesses = options.harnesses;
-    this.#plugins = options.plugins;
+    this.#hostTransport = options.hostTransport;
+    this.#pluginSync = options.pluginSync;
     this.#safeMessageOptions =
       options.networkSecrets === undefined
         ? safeMessageOptions
@@ -907,7 +925,6 @@ export class RunnerRuntime {
     this.#backgroundActivityCheckpointMs = options.backgroundActivityCheckpointMs ?? 15 * 60_000;
     this.#journalShutdownDrainMs = options.journalShutdownDrainMs ?? 5_000;
     this.#machineAccess = options.machineAccess;
-    this.#mode = options.mode ?? "development";
     this.#privateStateDirectory = resolve(options.privateStateDirectory);
     this.#voice = new VoiceCalls(join(this.#privateStateDirectory, "voice"));
     this.#modelServerHome = options.modelServerHome;
@@ -928,7 +945,7 @@ export class RunnerRuntime {
         privateStateDirectory: this.#privateStateDirectory,
         terminate: (executionId) => this.#containment.terminate(executionId),
         onStopped: (report) => this.#rememberEndReceipt(report),
-        transport: { mode: this.#mode },
+        hostTransport: this.#hostTransport,
         agentHome: options.agentHome,
       });
     this.#sessions = new LiveSessionDirectory(options.bootId);
@@ -4075,13 +4092,9 @@ export class RunnerRuntime {
         await pendingTokenRenewal;
       };
       endpoints = await startProgramEndpoints({
-        capabilities: () => ({
-          browserCdp:
-            context.browserCdp && currentBrowserToken
-              ? { token: currentBrowserToken, url: context.browserCdp.url }
-              : null,
-          mcp: { token: currentMcpToken, url: context.mcp.url },
-        }),
+        browserCdp: context.browserCdp !== null,
+        hostTransport: this.#hostTransport,
+        mode: "trigger",
         resolveBrowserToken: async () => {
           await ensureFreshTokens();
           return currentBrowserToken ?? "";
@@ -4090,7 +4103,6 @@ export class RunnerRuntime {
           await ensureFreshTokens();
           return currentMcpToken;
         },
-        transport: { mode: this.#mode },
       });
       active.abort.signal.throwIfAborted();
       output = await this.#scriptExecutor.execute({
@@ -4177,7 +4189,6 @@ export class RunnerRuntime {
     let browserCdpRelay: BrowserCdpRelay | undefined;
     let credentialProxy: CredentialProxy | undefined;
     let machineAccessSetup: MachineAccessSetup | undefined;
-    let plugins: Awaited<ReturnType<typeof cacheRunPlugins>> | undefined;
     let terminal: HarnessDurableEvent | undefined;
     // The kernel's count of kills for memory as this Run starts: only a kill counted after it can
     // be this Run's. One synchronous read of a small kernel file, where there is one; no statement.
@@ -4194,6 +4205,31 @@ export class RunnerRuntime {
     // Settles once a stopped Run's grace has passed and its processes have
     // been ended for it, so no wait on the engine outlasts that.
     const halted = this.#haltAfterGrace(active);
+    const step = async <T>(name: string, work: () => T | Promise<T>): Promise<T> => {
+      try {
+        return await work();
+      } catch (error) {
+        const message = this.#safeRunError(active, error);
+        if (!active.abort.signal.aborted) {
+          this.#logger?.error("Run preparation failed", {
+            runId: context.runId,
+            threadId: context.threadId,
+            step: name,
+            detail: message,
+            ...(error instanceof HostTransportError
+              ? {
+                  kind: error.kind,
+                  method: error.method,
+                  route: error.route,
+                  status: error.status,
+                  code: error.code,
+                }
+              : {}),
+          });
+        }
+        throw new RunPreparationError(`${name}: ${message}`, { cause: error });
+      }
+    };
     try {
       // Delivery can outlast the durable lease. Only a grant measured from
       // this Runner's heartbeat or attach request permits execution to start.
@@ -4216,7 +4252,9 @@ export class RunnerRuntime {
         active.abort.abort(new Error("The Run's execution lease ran out without the Host"));
       }
       signal.throwIfAborted();
-      const baseEnvironment = await this.#harnessEnvironment(context.harness.driverKind);
+      const baseEnvironment = await step("Preparing engine environment", () =>
+        this.#harnessEnvironment(context.harness.driverKind),
+      );
       active.environment = baseEnvironment;
       // Before anything of the Run starts: an engine not shown to start
       // without the person's own configuration runs only their own tasks.
@@ -4225,24 +4263,29 @@ export class RunnerRuntime {
         environment: baseEnvironment,
         providerState: { kind: context.harness.stateKind },
       });
-      workspace = await this.#agentHome.prepare({
-        workspace: command.workspace,
-        ...(command.folder ? { taskFolder: command.folder } : {}),
-        personalContext: context.personalContext,
-        signal: active.abort.signal,
-      });
-      const adapter = await this.#harnesses.adapter(context.harnessInstanceId);
+      workspace = await step("Preparing workspace", () =>
+        this.#agentHome.prepare({
+          workspace: command.workspace,
+          ...(command.folder ? { taskFolder: command.folder } : {}),
+          personalContext: context.personalContext,
+          signal,
+        }),
+      );
+      const adapter = await step("Preparing AI engine", () =>
+        this.#harnesses.adapter(context.harnessInstanceId),
+      );
       sharedEngineProcess = adapter.capabilities.sharedEngineProcess === true && !context.voiceCall;
-      const transport = { deploymentShape: this.#deploymentShape, mode: this.#mode };
-      const credentials = new RunCredentials(context);
+      const credentials = new RunCredentials(context.runToken);
       active.credentials = credentials;
       this.#scheduleCredentialRefresh(active, context.credentialRefreshAfterMs);
       // Both state kinds resolve through the same store record, so a Run and an
       // inspection of the same profile always project one continuation
       // namespace instead of two derived from different identities.
-      const { providerState } = await prepareHarnessProviderState(
-        { ...context.harness, id: context.harnessInstanceId },
-        await this.#providerStateOptions(context.harness.driverKind),
+      const { providerState } = await step("Preparing provider state", async () =>
+        prepareHarnessProviderState(
+          { ...context.harness, id: context.harnessInstanceId },
+          await this.#providerStateOptions(context.harness.driverKind),
+        ),
       );
       if (!context.providerSessionId) {
         throw new OpensteerError({
@@ -4259,33 +4302,72 @@ export class RunnerRuntime {
           message: "Host did not provide a valid provider session state layout",
         });
       }
-      if (context.voiceCall) await this.#voice.ready();
-      const threadStateDirectory = context.voiceCall
-        ? join(this.#voice.directory, `call-${context.runId}`)
-        : context.providerSessionStateLayout === "thread"
-          ? join(this.#privateStateDirectory, "threads", context.threadId)
-          : join(this.#privateStateDirectory, "sessions", context.providerSessionId);
-      await mkdir(threadStateDirectory, { mode: 0o700, recursive: true });
-      await setPrivateDirectoryMode(threadStateDirectory);
-      const attachments = await this.#prepareAttachments(
-        context.attachments,
-        context.threadId,
-        context.harness.driverKind,
-        active.abort.signal,
+      const threadStateDirectory = await step("Preparing session storage", async () => {
+        if (context.voiceCall) await this.#voice.ready();
+        const directory = context.voiceCall
+          ? join(this.#voice.directory, `call-${context.runId}`)
+          : context.providerSessionStateLayout === "thread"
+            ? join(this.#privateStateDirectory, "threads", context.threadId)
+            : join(this.#privateStateDirectory, "sessions", context.providerSessionId);
+        await mkdir(directory, { mode: 0o700, recursive: true });
+        await setPrivateDirectoryMode(directory);
+        return directory;
+      });
+      const folders = await step("Preparing working directory", () =>
+        this.#runFolders(context, command.workspace.kind, workspace!),
       );
-      const attachmentRoot = this.#canDeliverMessageAttachments(context.harness.driverKind)
-        ? this.#attachmentCache?.root
-        : undefined;
-      if (attachmentRoot) await this.#attachmentCache?.directory(context.threadId);
-      const attachmentDirectory = attachmentRoot
-        ? join(attachmentRoot, context.threadId)
-        : undefined;
-      const attachmentContext = attachmentDirectory ? { attachmentDirectory } : {};
-      this.#requireInputAttachments(command.inputs, attachments);
-      this.#requireInputAttachments(command.reports.messages, attachments);
-      const folders = await this.#runFolders(context, command.workspace.kind, workspace);
       active.folders = folders;
       const { workingDirectory, writableRoots } = folders;
+      const machineAccess = this.#machineAccess;
+      const [{ attachments, attachmentDirectory }, runSkills, homeSkills, machineAccessPlan] =
+        await Promise.all([
+          step("Preparing attachments", async () => {
+            const inputs = [...command.inputs, ...command.reports.messages];
+            const attachments = await this.#prepareAttachments(
+              active,
+              context.attachments,
+              context.threadId,
+              inputs,
+            );
+            const attachmentDirectory = this.#canDeliverMessageAttachments(
+              context.harness.driverKind,
+            )
+              ? await this.#attachmentCache?.directory(context.threadId)
+              : undefined;
+            return { attachments, attachmentDirectory };
+          }),
+          step("Preparing plugins", () =>
+            resolveCachedRunPlugins({
+              plan: context.plugins,
+              stateDirectory: this.#privateStateDirectory,
+              onMissing: ({ digest }) => this.#pluginSync?.ensure(digest),
+            }),
+          ),
+          folders.agentHome
+            ? step("Preparing Agent home skills", () =>
+                this.#scanAgentHomeSkills(folders.agentHome!, context.bindingGeneration),
+              )
+            : // No Agent home for this Run here: without personal context, or away from the Home.
+              Promise.resolve({
+                skills: [],
+                warnings: [],
+                digest: "no-agent-home-on-this-run",
+              }),
+          machineAccess
+            ? step("Preparing machine access", () =>
+                planMachineAccess({
+                  accessMode: context.accessMode,
+                  environment: baseEnvironment,
+                  helperBinary: machineAccess.helperBinary,
+                  machineAccess: context.machineAccess,
+                  requiresFullAccess: this.#harnesses.machineAccessRequiresFullAccess(
+                    context.harness.driverKind,
+                  ),
+                }),
+              )
+            : Promise.resolve(undefined),
+        ]);
+      const attachmentContext = attachmentDirectory ? { attachmentDirectory } : {};
       // Once taken, the idle engine remains this Run’s to reuse or retire.
       warmEngine = await this.#warm.take(context.threadId);
       // Low on memory, the other Threads' idle engines give it back before this Run uses it.
@@ -4302,19 +4384,12 @@ export class RunnerRuntime {
         await this.#retireWarmEngine(warmEngine);
         warmEngine = undefined;
       }
-      const runSkills = await this.#plugins({
-        plan: context.plugins,
-        signal: active.abort.signal,
-        stateDirectory: this.#privateStateDirectory,
-        threadId: context.threadId,
-      });
-      plugins = runSkills;
-      const homeSkills = folders.agentHome
-        ? await this.#scanAgentHomeSkills(folders.agentHome, context.bindingGeneration)
-        : // No Agent home for this Run here: without personal context, or away from the Home.
-          { skills: [], warnings: [], digest: "no-agent-home-on-this-run" };
+      const missingPlugins = [...new Set(runSkills.missing.map(({ name }) => name))];
+      const pluginNotice = missingPlugins.length
+        ? `Plugins still downloading to this computer and unavailable in this Run: ${missingPlugins.join(", ")}. Their skills and files will be available in a later Run.`
+        : undefined;
       if (folders.agentHome) {
-        await this.#readAgentHomeSettings(folders.agentHome);
+        this.#readAgentHomeSettingsInBackground(folders.agentHome);
         if (context.personalContext && context.agentTools.skills.includes("opensteer:memory")) {
           await this.#syncMemoryPassPrompts(folders.agentHome);
         }
@@ -4324,33 +4399,23 @@ export class RunnerRuntime {
           runId: context.runId,
         });
       }
-      const skills = await resolveSkillPlan({
-        bundled: planAgentSkills(
-          this.#agentSkills,
-          context.agentTools.skills.filter(
-            (skill) => context.personalContext || skill !== "opensteer:memory",
+      const skills = await step("Preparing skills", () =>
+        resolveSkillPlan({
+          bundled: planAgentSkills(
+            this.#agentSkills,
+            context.agentTools.skills.filter(
+              (skill) => context.personalContext || skill !== "opensteer:memory",
+            ),
           ),
-        ),
-        integration: runSkills.skills,
-        home: homeSkills.skills.filter(
-          (skill) => !context.plugins.skillPolicy?.disabledFullNames.includes(skill.fullName),
-        ),
-      });
+          integration: runSkills.skills,
+          home: homeSkills.skills.filter(
+            (skill) => !context.plugins.skillPolicy?.disabledFullNames.includes(skill.fullName),
+          ),
+        }),
+      );
       // An engine that outlives its Run serves the Thread's next one only when
       // everything it was started with is the same, the launch directory it
       // reaches other computers through included.
-      const machineAccess = this.#machineAccess;
-      const machineAccessPlan = machineAccess
-        ? await planMachineAccess({
-            accessMode: context.accessMode,
-            environment: baseEnvironment,
-            helperBinary: machineAccess.helperBinary,
-            machineAccess: context.machineAccess,
-            requiresFullAccess: this.#harnesses.machineAccessRequiresFullAccess(
-              context.harness.driverKind,
-            ),
-          })
-        : undefined;
       const machineAccessRoutes =
         machineAccessPlan && isMachineAccessRoutes(machineAccessPlan)
           ? machineAccessPlan
@@ -4368,6 +4433,7 @@ export class RunnerRuntime {
           providerSessionReference,
           skills,
           homeSkillsDigest: homeSkills.digest,
+          pluginsDigest: runSkills.digest,
           workspacePath,
           writableRoots,
         });
@@ -4394,8 +4460,6 @@ export class RunnerRuntime {
         });
       }
       if (warmEngine) {
-        await warmEngine.plugins.cleanup();
-        warmEngine = { ...warmEngine, plugins: runSkills };
         warmEngine.authority.credentials = credentials;
         warmEngine.credentialProxy.resume();
         warmEngine.browserCdpRelay.resume();
@@ -4431,70 +4495,91 @@ export class RunnerRuntime {
         unlinkEngineLifetime = () => signal.removeEventListener("abort", stopEngine);
         if (signal.aborted) stopEngine();
       }
-      if (!browserCdpRelay) {
-        browserCdpRelay = new BrowserCdpRelay({
-          url: context.browserCdp.url,
-          token: () => current().agentTools,
-          transport,
-        });
-      }
-      const browserCdpUrl = warmEngine?.browserCdpUrl ?? (await browserCdpRelay.start());
-      // The engine reaches the Host's tool endpoints only through this proxy,
-      // with a secret that works nowhere else; Host tokens stay here.
-      if (!credentialProxy) {
-        credentialProxy = new CredentialProxy({
-          routes: {
-            "agent-tools": {
-              token: () => current().agentTools,
-              upstream: context.agentTools.url,
-            },
-          },
-          transport,
-        });
-      }
-      const proxied = warmEngine?.proxied ?? (await credentialProxy.start());
-      active.browserCdpRelay = browserCdpRelay;
-      active.credentialProxy = credentialProxy;
       const warmScope = warmEngine?.scope ?? (warmKey ? `warm-${randomUUID()}` : undefined);
       if (warmScope) active.containmentScope = warmScope;
       let machineAccessUnavailable: MachineAccessUnavailableReason | undefined =
         machineAccessPlan && !isMachineAccessRoutes(machineAccessPlan)
           ? machineAccessPlan.reason
           : undefined;
-      // A warm engine keeps the launch directory it started with; its key
-      // says this Run's routes are the same. A new engine gets its own.
-      if (!warmEngine && machineAccess && machineAccessRoutes) {
-        const wrapModelCommand = await this.#harnesses.modelCommandLaunch(
-          context.harness.driverKind,
-          {
-            accessMode: context.accessMode,
-            ...attachmentContext,
-            environment: baseEnvironment,
-            providerState,
-            workspacePath: workingDirectory,
-            writableRoots,
-          },
-        );
-        const outcome = await setupMachineAccess({
-          environment: baseEnvironment,
-          ...(this.#logger ? { logger: this.#logger } : {}),
-          plan: machineAccessRoutes,
-          privateStateRoot: this.#dataDirectory,
-          ...(machineAccess.validationHook ? { validationHook: machineAccess.validationHook } : {}),
-          transport: {
-            controlCaPath: machineAccess.controlCaPath,
-            hostUrl: machineAccess.hostUrl,
-            mode: this.#mode,
-          },
-          // The setup probe runs where the harness will run, so what it
-          // proves is what the harness finds.
-          workspacePath: workingDirectory,
-          wrapModelCommand,
-          wrapProcessLaunch: this.#containment.wrap(active.containmentScope, (launch) => launch),
-        });
-        if (isMachineAccessSetup(outcome)) machineAccessSetup = outcome;
-        else machineAccessUnavailable = outcome.reason;
+      const [browserCdpResult, proxiedResult, machineAccessResult, sharedEngineResult] =
+        await Promise.allSettled([
+          warmEngine
+            ? Promise.resolve(warmEngine.browserCdpUrl)
+            : step("Starting browser relay", () => {
+                const relay = new BrowserCdpRelay({
+                  hostTransport: this.#hostTransport,
+                  mode: "run",
+                  token: () => current().run,
+                });
+                browserCdpRelay = relay;
+                return relay.start();
+              }),
+          // The proxy holds the Host token and gives the engine a loopback-only secret.
+          warmEngine
+            ? Promise.resolve(warmEngine.proxied)
+            : step("Starting local proxy", () => {
+                const proxy = new CredentialProxy({
+                  hostTransport: this.#hostTransport,
+                  routes: { "agent-tools": { token: () => current().run } },
+                });
+                credentialProxy = proxy;
+                return proxy.start();
+              }),
+          // A warm engine keeps the launch directory it started with; its key
+          // says this Run's routes are the same. A new engine gets its own.
+          !warmEngine && machineAccess && machineAccessRoutes
+            ? (async () => {
+                const wrapModelCommand = await step("Preparing machine access command", () =>
+                  this.#harnesses.modelCommandLaunch(context.harness.driverKind, {
+                    accessMode: context.accessMode,
+                    ...attachmentContext,
+                    environment: baseEnvironment,
+                    providerState,
+                    workspacePath: workingDirectory,
+                    writableRoots,
+                  }),
+                );
+                const outcome = await step("Starting machine access", () =>
+                  setupMachineAccess({
+                    environment: baseEnvironment,
+                    ...(this.#logger ? { logger: this.#logger } : {}),
+                    plan: machineAccessRoutes,
+                    privateStateRoot: this.#dataDirectory,
+                    ...(machineAccess.validationHook
+                      ? { validationHook: machineAccess.validationHook }
+                      : {}),
+                    hostTransport: this.#hostTransport,
+                    // The setup probe runs where the harness will run, so what it
+                    // proves is what the harness finds.
+                    workspacePath: workingDirectory,
+                    wrapModelCommand,
+                    wrapProcessLaunch: this.#containment.wrap(
+                      active.containmentScope,
+                      (launch) => launch,
+                    ),
+                  }),
+                );
+                if (isMachineAccessSetup(outcome)) machineAccessSetup = outcome;
+                return outcome;
+              })()
+            : Promise.resolve(undefined),
+          step("Preparing shared engine", () =>
+            this.#sharedEngineLaunch(context.harnessInstanceId, baseEnvironment),
+          ),
+        ]);
+      if (browserCdpResult.status === "rejected") throw browserCdpResult.reason;
+      if (proxiedResult.status === "rejected") throw proxiedResult.reason;
+      if (machineAccessResult.status === "rejected") throw machineAccessResult.reason;
+      if (sharedEngineResult.status === "rejected") throw sharedEngineResult.reason;
+      const browserCdpUrl = browserCdpResult.value;
+      const proxied = proxiedResult.value;
+      const machineAccessOutcome = machineAccessResult.value;
+      const sharedEngine = sharedEngineResult.value;
+      if (machineAccessOutcome && !isMachineAccessSetup(machineAccessOutcome)) {
+        machineAccessUnavailable = machineAccessOutcome.reason;
       }
+      if (browserCdpRelay) active.browserCdpRelay = browserCdpRelay;
+      if (credentialProxy) active.credentialProxy = credentialProxy;
       const launch = warmEngine ? warmEngine.machineAccess : machineAccessSetup;
       if (launch) active.machineAccessRelay = launch.relay;
       // The harness starts through the exact seam the probe went through, and
@@ -4519,10 +4604,6 @@ export class RunnerRuntime {
         ...runVariables,
         [executionScopeVariable]: this.#containment.scope(active.containmentScope),
       });
-      const sharedEngine = await this.#sharedEngineLaunch(
-        context.harnessInstanceId,
-        baseEnvironment,
-      );
       const machineAccessContext = context.machineAccess;
       if (context.voiceCall && !adapter.capabilities.voiceCalls)
         throw new OpensteerError({
@@ -4552,7 +4633,7 @@ export class RunnerRuntime {
         // Setup that was skipped or failed leaves nothing reachable, and the
         // model is told so, with the reason, rather than left with an earlier
         // Run's inventory.
-        machineAccessNotice:
+        machineAccessNotice: [
           launch && machineAccessRoutes
             ? machineAccessRoutes.notice
             : renderMachineAccessNotice(
@@ -4572,6 +4653,10 @@ export class RunnerRuntime {
                 },
                 machineAccessUnavailable,
               ),
+          pluginNotice,
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
         modelSelection: context.modelSelection,
         personalContext: context.personalContext,
         personLineage: context.personLineage,
@@ -4599,24 +4684,26 @@ export class RunnerRuntime {
       if (!context.providerSessionReference) assertFreshProviderSessionContext(sessionContext);
       const engineStart = warmEngine ? "warm" : "cold";
       if (warmEngine) {
-        warmEngine.session.rebind?.(sessionContext);
-        active.session = warmEngine.session;
+        const session = warmEngine.session;
+        await step("Rebinding AI engine", () => session.rebind?.(sessionContext));
+        active.session = session;
       } else {
-        opening = context.providerSessionReference
-          ? adapter.resumeSession(context.providerSessionReference, sessionContext)
-          : adapter.startSession(sessionContext);
-        active.session = await Promise.race([
-          opening,
-          halted.then(() => Promise.reject(active.abort.signal.reason)),
-        ]);
-        if (warmKey && warmScope && warmLifetime) {
+        active.session = await step("Starting AI engine", () => {
+          opening = context.providerSessionReference
+            ? adapter.resumeSession(context.providerSessionReference, sessionContext)
+            : adapter.startSession(sessionContext);
+          return Promise.race([
+            opening,
+            halted.then(() => Promise.reject(active.abort.signal.reason)),
+          ]);
+        });
+        if (warmKey && warmScope && warmLifetime && browserCdpRelay && credentialProxy) {
           warmEngine = {
             authority,
             browserCdpRelay,
             browserCdpUrl,
             credentialProxy,
             harnessInstanceId: context.harnessInstanceId,
-            plugins: runSkills,
             // The next Run continues the conversation this session now holds.
             // A launch that failed its probe matches no Run's plan, so the
             // next Run with routes tries again on an engine of its own.
@@ -4655,7 +4742,11 @@ export class RunnerRuntime {
         !active.abort.signal.aborted
       ) {
         launch.relay.bind({
-          credentials,
+          credentials: {
+            get agentTools() {
+              return credentials.run;
+            },
+          },
           runId: context.runId,
           targets: machineAccessTargets(machineAccessRoutes),
         });
@@ -4749,32 +4840,33 @@ export class RunnerRuntime {
       const journalError =
         active.journalError ??
         (consumptionError instanceof RunJournalError ? consumptionError : undefined);
+      const cause = error instanceof RunPreparationError ? error.cause : error;
       terminal = journalError
         ? failureEvent(this.#safeRunError(active, journalError), "runner_journal_error")
         : consumptionError
           ? failureEvent(this.#safeRunError(active, consumptionError), "harness_protocol_error")
           : active.abort.signal.aborted
             ? { data: { status: "interrupted" }, type: "run.interrupted" }
-            : error instanceof EngineUnavailableForTaskError
+            : cause instanceof EngineUnavailableForTaskError
               ? failureEvent(
-                  this.#scrubRunText(active, error.message),
+                  this.#safeRunError(active, error),
                   "forbidden",
-                  this.#scrubRunText(active, error.ownerMessage),
+                  this.#scrubRunText(active, cause.ownerMessage),
                 )
               : failureEvent(
                   this.#safeRunError(active, error),
-                  error instanceof OpensteerError && error.reason === "previous-stop-unconfirmed"
+                  cause instanceof OpensteerError && cause.reason === "previous-stop-unconfirmed"
                     ? runTerminationUnprovenCode
                     : // Refusals, broken native sessions, and usage limits reach the Home
                       // with their exact code so session recovery and UI classification fire.
-                      error instanceof OpensteerError &&
-                        (error.code === "forbidden" ||
-                          error.code === harnessSessionBrokenFailureCode ||
-                          error.code === harnessUsageLimitFailureCode)
-                      ? error.code
+                      cause instanceof OpensteerError &&
+                        (cause.code === "forbidden" ||
+                          cause.code === harnessSessionBrokenFailureCode ||
+                          cause.code === harnessUsageLimitFailureCode)
+                      ? cause.code
                       : "runner_execution_error",
                   undefined,
-                  error instanceof OpensteerError ? error.retryable : false,
+                  cause instanceof OpensteerError ? cause.retryable : false,
                 );
     } finally {
       // A Run without personal context had no Agent home: nothing of it is scanned after.
@@ -4783,7 +4875,9 @@ export class RunnerRuntime {
           () => undefined,
         );
       }
-      if (active.folders?.agentHome) await this.#readAgentHomeSettings(active.folders.agentHome);
+      if (active.folders?.agentHome) {
+        this.#readAgentHomeSettingsInBackground(active.folders.agentHome);
+      }
       // Naming owns another process in this containment scope. It must exit
       // before stop, the single-tree warm check, or credential teardown.
       active.settling = true;
@@ -4828,7 +4922,6 @@ export class RunnerRuntime {
         termination = ended.termination;
         engineStopping = ended.proven ? undefined : ended.engineStopping;
         engineLastResort = ended.proven ? undefined : ended.lastResort;
-        await plugins?.cleanup().catch(() => undefined);
         await browserCdpRelay?.close().catch(() => undefined);
         await credentialProxy?.close().catch(() => undefined);
         await machineAccessSetup?.close().catch(() => undefined);
@@ -5013,7 +5106,6 @@ export class RunnerRuntime {
       scope: engine.scope,
       session: engine.session,
     });
-    await engine.plugins.cleanup().catch(() => undefined);
     await engine.browserCdpRelay.close().catch(() => undefined);
     await engine.credentialProxy.close().catch(() => undefined);
     await engine.machineAccess?.close().catch(() => undefined);
@@ -5487,21 +5579,19 @@ export class RunnerRuntime {
   #runRedactionContext(active: ActiveRun): RunDiagnosticRedaction {
     const rawEnvironment = active.environment;
     const proxiedSecret = active.proxiedSecret;
-    const agentToolsToken = active.credentials?.agentTools;
+    const runToken = active.credentials?.run;
     if (
       active.redaction &&
       active.redaction.environment === rawEnvironment &&
       active.redaction.proxiedSecret === proxiedSecret &&
-      active.redaction.agentToolsToken === agentToolsToken
+      active.redaction.runToken === runToken
     ) {
       return active.redaction.value;
     }
     const environment = rawEnvironment ?? process.env;
-    const tokens = [
-      proxiedSecret ?? "",
-      agentToolsToken ?? "",
-      active.command.context.agentTools.token,
-    ].filter(Boolean);
+    const tokens = [proxiedSecret ?? "", runToken ?? "", active.command.context.runToken].filter(
+      Boolean,
+    );
     const shortSecrets = [
       ...new Set([
         ...shortNamedSecrets(environment, 4),
@@ -5519,7 +5609,7 @@ export class RunnerRuntime {
     ].sort((left, right) => right.length - left.length);
     const value: RunDiagnosticRedaction = { secrets, shortSecrets };
     active.redaction = {
-      agentToolsToken,
+      runToken,
       environment: rawEnvironment,
       proxiedSecret,
       value,
@@ -5571,14 +5661,14 @@ export class RunnerRuntime {
     steer: NonNullable<HarnessSession["steer"]>,
   ): Promise<CommandDecision> {
     try {
-      const plan = active.command.context.attachments;
       const attachments = await this.#prepareAttachments(
-        plan ? { ...plan, token: active.credentials?.attachments ?? plan.token } : undefined,
+        active,
+        this.#canDeliverMessageAttachments(active.command.context.harness.driverKind)
+          ? null
+          : undefined,
         command.threadId,
-        active.command.context.harness.driverKind,
-        active.abort.signal,
+        [command.input],
       );
-      this.#requireInputAttachments([command.input], attachments);
       await steer.call(active.session, {
         attachments,
         input: command.input,
@@ -5604,36 +5694,40 @@ export class RunnerRuntime {
   }
 
   async #prepareAttachments(
-    plan: Extract<RunnerCommand, { readonly type: "run.execute" }>["context"]["attachments"],
+    active: ActiveRun,
+    inventory: RunAttachmentPlan | null | undefined,
     threadId: ThreadId,
-    driverKind: HarnessId,
-    signal: AbortSignal,
-  ): Promise<ReadonlyMap<string, ResolvedAttachment>> {
-    if (!plan) return new Map();
-    if (!this.#canDeliverMessageAttachments(driverKind))
-      throw new Error(
-        "Runner attachment capability is not configured for this engine and boundary",
-      );
-    if (!this.#attachmentCache) throw new Error("Runner attachment cache is unavailable");
-    return this.#attachmentCache.prepare({ plan, threadId, signal });
-  }
-
-  #requireInputAttachments(
     inputs: readonly {
       readonly content: readonly { readonly type: string; readonly artifactId?: string }[];
     }[],
-    attachments: ReadonlyMap<string, ResolvedAttachment>,
-  ): void {
+  ): Promise<ReadonlyMap<string, ResolvedAttachment>> {
+    const required = new Set<string>();
     for (const input of inputs) {
       for (const part of input.content) {
         if (part.type !== "artifact") continue;
-        if (!part.artifactId || !attachments.has(part.artifactId)) {
-          throw new Error(
-            `Attachment ${part.artifactId ?? "unknown"} is not authorized for this Run`,
-          );
-        }
+        if (!part.artifactId) throw new Error("Attachment unknown is not authorized for this Run");
+        required.add(part.artifactId);
       }
     }
+    const context = active.command.context;
+    let attachments: ReadonlyMap<string, ResolvedAttachment> = new Map();
+    if (inventory !== undefined) {
+      if (!this.#attachmentCache || !this.#canDeliverMessageAttachments(context.harness.driverKind))
+        throw new Error(
+          "Runner attachment capability is not configured for this engine and boundary",
+        );
+      attachments = await this.#attachmentCache.prepare({
+        inventory,
+        required,
+        signal: active.abort.signal,
+        threadId,
+        token: () => active.credentials?.run ?? context.runToken,
+      });
+    }
+    for (const id of required) {
+      if (!attachments.has(id)) throw new Error(`Attachment ${id} is not authorized for this Run`);
+    }
+    return attachments;
   }
 
   /**

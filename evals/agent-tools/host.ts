@@ -182,7 +182,6 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
     app_access_request: async () => unavailable(),
   };
   const agent = new OpensteerMcpService({
-    publicUrl: url,
     handlers,
     callers: {
       authenticate: async (token: string) => {

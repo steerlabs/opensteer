@@ -297,7 +297,6 @@ export async function serveMcp(
       } as never,
     }),
     store,
-    publicUrl: options.runScope || options.runScopes ? url : new URL("http://runtime.invalid"),
   });
   return url;
 }

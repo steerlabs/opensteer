@@ -1,3 +1,4 @@
+import { createHostTransport } from "@opensteer/runner-client";
 import {
   ignoreForeignTestRequest,
   probeTestServer,
@@ -120,9 +121,12 @@ describe("BrowserCdpRelay", () => {
     const address = http.address();
     if (!address || typeof address === "string") throw new Error("Agent fixture did not bind");
     const relay = new BrowserCdpRelay({
-      url: `http://127.0.0.1:${address.port}/internal/v1/browser-cdp`,
+      mode: "run",
       token: () => "private-token",
-      transport: developmentTransport,
+      hostTransport: createHostTransport({
+        ...developmentTransport,
+        hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+      }),
     });
     try {
       const base = (await relay.start()).replace(/^ws/u, "http");
@@ -197,12 +201,15 @@ describe("BrowserCdpRelay", () => {
     let token = "admitted-run";
     const admitted = Promise.withResolvers<void>();
     const relay = new BrowserCdpRelay({
-      url: `http://127.0.0.1:${address.port}/internal/v1/browser-cdp`,
+      mode: "run",
       token: () => {
         admitted.resolve();
         return token;
       },
-      transport: developmentTransport,
+      hostTransport: createHostTransport({
+        ...developmentTransport,
+        hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+      }),
     });
     try {
       const base = (await relay.start()).replace(/^ws/u, "http");
@@ -253,9 +260,12 @@ describe("BrowserCdpRelay", () => {
       if (!address || typeof address === "string") throw new Error("Fence fixture did not bind");
       let token = "first-run";
       const relay = new BrowserCdpRelay({
-        url: `http://127.0.0.1:${address.port}/internal/v1/browser-cdp`,
+        mode: "run",
         token: () => token,
-        transport: developmentTransport,
+        hostTransport: createHostTransport({
+          ...developmentTransport,
+          hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+        }),
       });
       try {
         const base = (await relay.start()).replace(/^ws/u, "http");
@@ -289,32 +299,29 @@ describe("BrowserCdpRelay", () => {
     },
   );
 
-  it.each([false, true])(
-    "uses only advertised backend negotiation (advertised=%s)",
-    async (advertised) => {
-      const upstream = await fakeCdpServer(() => ({}), { advertised });
-      const relay = new BrowserCdpRelay({
-        url: upstream.url,
-        token: () => "run-capability-secret",
-        transport: developmentTransport,
-      });
-      try {
-        const url = await relay.start();
-        const sessionId = createBrowserSessionId();
-        const response = await fetch(`${url.replace(/^ws/u, "http")}/backend/${sessionId}`);
-        expect(response.status).toBe(200);
-        expect(await response.json()).toEqual({ sessionId, backend: "cdp", version: 1 });
-        await requestCdp(`${url}/${sessionId}`, 1, "Runtime.enable");
-        expect(upstream.httpPaths()).toEqual([
-          "/.well-known/opensteer",
-          ...(advertised ? [`/internal/v1/browser-backend/${sessionId}`] : []),
-        ]);
-        expect(upstream.paths()).toEqual([`/internal/v1/browser-cdp/${sessionId}`]);
-      } finally {
-        await relay.close();
-      }
-    },
-  );
+  it("negotiates directly with the session backend route", async () => {
+    const upstream = await fakeCdpServer(() => ({}));
+    const relay = new BrowserCdpRelay({
+      mode: "run",
+      token: () => "run-capability-secret",
+      hostTransport: createHostTransport({
+        ...developmentTransport,
+        hostOrigin: new URL(new URL(upstream.url).origin),
+      }),
+    });
+    try {
+      const url = await relay.start();
+      const sessionId = createBrowserSessionId();
+      const response = await fetch(`${url.replace(/^ws/u, "http")}/backend/${sessionId}`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ sessionId, backend: "cdp", version: 1 });
+      await requestCdp(`${url}/${sessionId}`, 1, "Runtime.enable");
+      expect(upstream.httpPaths()).toEqual([`/internal/v1/browser-backend/${sessionId}`]);
+      expect(upstream.paths()).toEqual([`/internal/v1/browser-cdp/${sessionId}`]);
+    } finally {
+      await relay.close();
+    }
+  });
 
   it.each([
     {
@@ -332,10 +339,6 @@ describe("BrowserCdpRelay", () => {
     async ({ status, message }) => {
       const sessionId = createBrowserSessionId();
       const http = createServer((request, response) => {
-        if (request.url === "/.well-known/opensteer") {
-          response.end(JSON.stringify({ capabilities: ["browser-backend-v1"] }));
-          return;
-        }
         expect(request.headers.authorization).toBe("Bearer run-capability-secret");
         response.writeHead(status, { "content-type": "application/json" });
         response.end(JSON.stringify({ error: { code: "forbidden", message, retryable: false } }));
@@ -346,9 +349,12 @@ describe("BrowserCdpRelay", () => {
       const address = http.address();
       if (!address || typeof address === "string") throw new Error("Refusal fixture did not bind");
       const relay = new BrowserCdpRelay({
-        url: `http://127.0.0.1:${address.port}/internal/v1/browser-cdp`,
+        mode: "run",
         token: () => "run-capability-secret",
-        transport: developmentTransport,
+        hostTransport: createHostTransport({
+          ...developmentTransport,
+          hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+        }),
       });
       try {
         const url = await relay.start();
@@ -379,10 +385,6 @@ describe("BrowserCdpRelay", () => {
       url: "https://example.test/",
     };
     const http = createServer((request, response) => {
-      if (request.url === "/.well-known/opensteer") {
-        response.end(JSON.stringify({ capabilities: ["browser-backend-v1"] }));
-        return;
-      }
       if (request.url === "/internal/v1/browser-agent/pages/bind") {
         response.end(
           JSON.stringify({
@@ -435,9 +437,12 @@ describe("BrowserCdpRelay", () => {
       });
     });
     const relay = new BrowserCdpRelay({
-      url: `http://127.0.0.1:${address.port}/internal/v1/browser-cdp`,
+      mode: "run",
       token: () => "run-capability-secret",
-      transport: developmentTransport,
+      hostTransport: createHostTransport({
+        ...developmentTransport,
+        hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+      }),
     });
     try {
       const url = await relay.start();
@@ -465,8 +470,11 @@ describe("BrowserCdpRelay", () => {
     const upstream = await fakeCdpServer((request) => ({ echoed: request.method }));
     const relay = new BrowserCdpRelay({
       token: () => "run-capability-secret",
-      url: upstream.url,
-      transport: productionPersonalTransport,
+      mode: "run",
+      hostTransport: createHostTransport({
+        ...productionPersonalTransport,
+        hostOrigin: new URL(new URL(upstream.url).origin),
+      }),
     });
     const url = await relay.start();
     const sessionId = createBrowserSessionId();
@@ -493,8 +501,11 @@ describe("BrowserCdpRelay", () => {
     const upstream = await fakeCdpServer((request) => ({ echoed: request.method }));
     const relay = new BrowserCdpRelay({
       token: () => "run-capability-secret",
-      url: upstream.url,
-      transport: developmentTransport,
+      mode: "run",
+      hostTransport: createHostTransport({
+        ...developmentTransport,
+        hostOrigin: new URL(new URL(upstream.url).origin),
+      }),
     });
     const url = await relay.start();
     const first = createBrowserSessionId();
@@ -513,24 +524,56 @@ describe("BrowserCdpRelay", () => {
     }
   });
 
+  it.each(["trigger", "watch"] as const)(
+    "uses the %s route as the automation's bare CDP address",
+    async (mode) => {
+      const host = await fakeCdpServer(() => ({}));
+      const relay = new BrowserCdpRelay({
+        hostTransport: createHostTransport({
+          mode: "development",
+          hostOrigin: new URL(new URL(host.url).origin),
+        }),
+        mode,
+        token: () => "automation-browser-token",
+      });
+      try {
+        const base = await relay.start();
+        await requestCdp(base, 1, "Runtime.enable");
+        await expect(
+          requestCdp(`${base}/${createBrowserSessionId()}`, 2, "Runtime.enable"),
+        ).rejects.toThrow();
+        expect(host.paths()).toEqual([`/internal/v1/${mode}-cdp`]);
+        expect(host.authorization()).toBe("Bearer automation-browser-token");
+      } finally {
+        await relay.close();
+      }
+    },
+  );
+
   it("requires WSS only when production traffic leaves loopback", async () => {
     const upstream = await fakeCdpServer(() => ({}));
     expect(
       () =>
         new BrowserCdpRelay({
           token: () => "run-capability-secret",
-          url: upstream.url,
-          transport: productionCloudTransport,
+          mode: "run",
+          hostTransport: createHostTransport({
+            ...productionCloudTransport,
+            hostOrigin: new URL(new URL(upstream.url).origin),
+          }),
         }),
     ).not.toThrow();
     expect(
       () =>
         new BrowserCdpRelay({
           token: () => "run-capability-secret",
-          url: "http://host.example/internal/v1/browser-cdp",
-          transport: productionPersonalTransport,
+          mode: "run",
+          hostTransport: createHostTransport({
+            ...productionPersonalTransport,
+            hostOrigin: new URL("http://host.example"),
+          }),
         }),
-    ).toThrow("must use WSS");
+    ).toThrow("must use HTTPS");
   });
 
   it("runs the provider-free Browser Harness code-generation workflow against standard CDP", async () => {
@@ -883,8 +926,11 @@ describe("BrowserCdpRelay shutdown", () => {
     );
     const relay = new BrowserCdpRelay({
       token: () => "run-capability-secret",
-      url: host.url,
-      transport: developmentTransport,
+      mode: "run",
+      hostTransport: createHostTransport({
+        ...developmentTransport,
+        hostOrigin: new URL(new URL(host.url).origin),
+      }),
     });
     const url = new URL(await relay.start());
     const port = Number(url.port);
@@ -939,8 +985,11 @@ describe("BrowserCdpRelay shutdown", () => {
     const host = await heldCdpHost(() => "holds");
     const relay = new BrowserCdpRelay({
       token: () => "run-capability-secret",
-      url: host.url,
-      transport: developmentTransport,
+      mode: "run",
+      hostTransport: createHostTransport({
+        ...developmentTransport,
+        hostOrigin: new URL(new URL(host.url).origin),
+      }),
     });
     const url = new URL(await relay.start());
     const port = Number(url.port);
@@ -993,8 +1042,11 @@ describe("BrowserCdpRelay shutdown", () => {
   it("refuses an upgrade it will not serve, idle or not, without waiting on the peer that sent it", async () => {
     const relay = new BrowserCdpRelay({
       token: () => "run-capability-secret",
-      url: "http://127.0.0.1:9/internal/v1/browser-cdp",
-      transport: developmentTransport,
+      mode: "run",
+      hostTransport: createHostTransport({
+        ...developmentTransport,
+        hostOrigin: new URL("http://127.0.0.1:9"),
+      }),
     });
     const url = new URL(await relay.start());
     const port = Number(url.port);
@@ -1046,8 +1098,11 @@ describe("BrowserCdpRelay shutdown", () => {
   it("stops listening when it is closed while still starting", async () => {
     const relay = new BrowserCdpRelay({
       token: () => "run-capability-secret",
-      url: "http://127.0.0.1:9/internal/v1/browser-cdp",
-      transport: developmentTransport,
+      mode: "run",
+      hostTransport: createHostTransport({
+        ...developmentTransport,
+        hostOrigin: new URL("http://127.0.0.1:9"),
+      }),
     });
     const starting = settleWithin(relay.start());
     const closing = observeClose(relay.close());
@@ -1181,10 +1236,7 @@ interface FakeCdpRequest {
   readonly params?: Record<string, unknown>;
 }
 
-async function fakeCdpServer(
-  resultFor: (request: FakeCdpRequest) => unknown,
-  options: { advertised: boolean } = { advertised: true },
-): Promise<{
+async function fakeCdpServer(resultFor: (request: FakeCdpRequest) => unknown): Promise<{
   readonly url: string;
   authorization(): string | undefined;
   paths(): readonly string[];
@@ -1194,16 +1246,6 @@ async function fakeCdpServer(
   const fixtureSessionId = createBrowserSessionId();
   const http = createServer((request, response) => {
     httpPaths.push(request.url ?? "");
-    if (request.url === "/.well-known/opensteer") {
-      response.end(
-        JSON.stringify({ capabilities: options.advertised ? ["browser-backend-v1"] : [] }),
-      );
-      return;
-    }
-    if (!options.advertised) {
-      response.writeHead(404).end();
-      return;
-    }
     const sessionId = request.url?.split("/").at(-1);
     if (request.url?.includes("/agent/")) {
       const tabs =
@@ -1392,9 +1434,12 @@ it("relays tool content and caller deadlines with the current Run token, and abo
   const address = http.address();
   if (!address || typeof address === "string") throw new Error("Tool relay fixture did not bind");
   const relay = new BrowserCdpRelay({
-    url: `http://127.0.0.1:${address.port}/internal/v1/browser-cdp`,
+    mode: "run",
     token: () => "current-run-token",
-    transport: developmentTransport,
+    hostTransport: createHostTransport({
+      ...developmentTransport,
+      hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+    }),
   });
   try {
     const base = (await relay.start()).replace(/^ws/u, "http");
@@ -1433,9 +1478,12 @@ it("awaits async upstream token providers for browser-only renewals (Z6 / Findin
   if (!address || typeof address === "string") throw new Error("Relay fixture did not bind");
   let generation = 0;
   const relay = new BrowserCdpRelay({
-    url: `http://127.0.0.1:${address.port}/internal/v1/browser-cdp`,
+    mode: "run",
     token: async () => `renewed-browser-token-${++generation}`,
-    transport: developmentTransport,
+    hostTransport: createHostTransport({
+      ...developmentTransport,
+      hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+    }),
   });
   try {
     const base = (await relay.start()).replace(/^ws/u, "http");

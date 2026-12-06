@@ -1,3 +1,4 @@
+import { createHostTransport } from "@opensteer/runner-client";
 import {
   ignoreForeignTestRequest,
   probeTestServer,
@@ -94,9 +95,9 @@ describe("credential proxy", () => {
       ...(maxCalls ? { maxCalls } : {}),
       maxBodyBytes: 1_024,
       routes: {
-        "agent-tools": { token: () => token.current, upstream: `${origin}/internal/v1/mcp` },
+        "agent-tools": { token: () => token.current },
       },
-      transport: { mode: "development" },
+      hostTransport: createHostTransport({ mode: "development", hostOrigin: new URL(origin) }),
     });
     proxies.push(proxy);
     return { proxy, ...(await proxy.start()) };
@@ -320,10 +321,9 @@ describe("credential proxy", () => {
             calls += 1;
             return `renewed-${calls}`;
           },
-          upstream: `${host.origin}/internal/v1/mcp`,
         },
       },
-      transport: { mode: "development" },
+      hostTransport: createHostTransport({ mode: "development", hostOrigin: new URL(host.origin) }),
     });
     proxies.push(proxy);
     const { secret, urls } = await proxy.start();
@@ -444,9 +444,12 @@ describe("credential proxy", () => {
   it("stops listening when it is closed while still starting", async () => {
     const proxy = new CredentialProxy({
       routes: {
-        "agent-tools": { token: () => "host-token", upstream: "http://127.0.0.1:9/mcp" },
+        "agent-tools": { token: () => "host-token", path: "/mcp" },
       },
-      transport: { mode: "development" },
+      hostTransport: createHostTransport({
+        mode: "development",
+        hostOrigin: new URL("http://127.0.0.1:9"),
+      }),
     });
     proxies.push(proxy);
     const starting = settleWithin(proxy.start());

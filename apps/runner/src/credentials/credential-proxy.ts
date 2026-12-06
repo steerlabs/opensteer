@@ -4,16 +4,15 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
-import type { RunnerConfig } from "@opensteer/config";
-import { allowsPlaintextRunnerTransport } from "@opensteer/core";
-import { agentToolPayloadMaxSerializedBytes } from "@opensteer/protocol";
+import { agentToolPayloadMaxSerializedBytes, hostInternalRoutePaths } from "@opensteer/protocol";
+import { HostTransportError, type HostTransport } from "@opensteer/runner-client";
 import { closeHttpServerNow, refuseConnection } from "@opensteer/shared/httpServer";
 
 export type CredentialRouteName = "agent-tools";
 
 export interface CredentialRoute {
   /** The Host endpoint this route stands in for. */
-  readonly upstream: string;
+  readonly path?: string;
   /** The Host token current at the moment of each call; may refresh on demand. */
   readonly token: () => string | Promise<string>;
 }
@@ -47,6 +46,7 @@ const forwardedResponseHeaders = [
  * tenant isolation: the process sandbox still decides who can reach it.
  */
 export class CredentialProxy {
+  readonly #hostTransport: HostTransport;
   readonly #inFlight = new Set<AbortController>();
   /** Open server-to-client streams, which may last as long as the engine wants. */
   #openStreams = 0;
@@ -56,7 +56,7 @@ export class CredentialProxy {
   readonly #prefix = `/${randomBytes(18).toString("base64url")}`;
   readonly #routes: ReadonlyMap<
     string,
-    { readonly upstream: URL; readonly token: () => string | Promise<string> }
+    { readonly path: string; readonly token: () => string | Promise<string> }
   >;
   readonly #secret = Buffer.from(randomBytes(32).toString("base64url"));
   readonly #server: Server;
@@ -73,15 +73,16 @@ export class CredentialProxy {
     /** Concurrent server-to-client streams (GET), budgeted apart so they cannot starve calls. */
     readonly maxStreams?: number;
     readonly routes: Readonly<Record<CredentialRouteName, CredentialRoute>>;
-    readonly transport: Pick<RunnerConfig, "mode">;
+    readonly hostTransport: HostTransport;
   }) {
+    this.#hostTransport = options.hostTransport;
     this.#maxBodyBytes = options.maxBodyBytes ?? defaultMaxBodyBytes;
     this.#maxCalls = options.maxCalls ?? 32;
     this.#maxStreams = options.maxStreams ?? 8;
     this.#routes = new Map(
       Object.entries(options.routes).map(([name, route]) => [
         `${this.#prefix}/${name}`,
-        { token: route.token, upstream: validateUpstream(route.upstream, options.transport) },
+        { token: route.token, path: route.path ?? hostInternalRoutePaths.mcp },
       ]),
     );
     this.#server = createServer((request, response) => {
@@ -173,12 +174,14 @@ export class CredentialProxy {
       if (body === "timed-out") return reply(response, 408);
       const forward = async (payload: Buffer) => {
         const token = await route.token();
+        call.signal.throwIfAborted();
         const headers = new Headers({ authorization: `Bearer ${token}` });
         for (const name of forwardedRequestHeaders) {
           const value = request.headers[name];
           if (typeof value === "string") headers.set(name, value);
         }
-        const upstream = await fetch(route.upstream, {
+        const upstream = await this.#hostTransport.fetch(route.path, {
+          expect: "any",
           ...(payload.length > 0 ? { body: new Uint8Array(payload) } : {}),
           headers,
           method: request.method ?? "GET",
@@ -192,6 +195,10 @@ export class CredentialProxy {
         return upstream;
       };
       const upstream = await forward(body);
+      if ([502, 503, 504, 530].includes(upstream.status)) {
+        await upstream.body?.cancel();
+        return reply(response, 502);
+      }
       const outgoing: Record<string, string> = {};
       for (const name of forwardedResponseHeaders) {
         const value = upstream.headers.get(name);
@@ -207,12 +214,15 @@ export class CredentialProxy {
         response,
         () => this.#revoked,
       );
-    } catch {
+    } catch (error) {
       // A call cut off by revocation was refused, not failed upstream. Any
       // other failure after the reply began is a broken reply, so the
       // connection breaks too rather than end as if it were complete.
-      if (!response.headersSent) reply(response, this.#revoked ? 403 : 502);
-      else if (this.#revoked) response.end();
+      const revoked = this.#revoked || this.#suspended;
+      const refusal =
+        error instanceof HostTransportError && error.kind === "refused" ? error.status : undefined;
+      if (!response.headersSent) reply(response, revoked ? 403 : (refusal ?? 502));
+      else if (revoked) response.end();
       else response.destroy();
     } finally {
       this.#inFlight.delete(call);
@@ -326,16 +336,3 @@ const refusalMessages: Readonly<Record<number, string>> = {
   502: "The Host could not be reached",
   503: "Too many concurrent tool calls",
 };
-
-function validateUpstream(value: string, transport: Pick<RunnerConfig, "mode">): URL {
-  const url = new URL(value);
-  if (url.username || url.password || url.hash || url.search) {
-    throw new Error("A credential proxy upstream cannot carry credentials, a query, or a fragment");
-  }
-  if (url.protocol !== "https:" && !allowsPlaintextRunnerTransport(transport.mode, url)) {
-    throw new Error(
-      "A credential proxy upstream must use HTTPS outside an allowed loopback placement",
-    );
-  }
-  return url;
-}

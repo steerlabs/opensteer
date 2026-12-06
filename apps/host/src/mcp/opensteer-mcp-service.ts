@@ -258,6 +258,8 @@ function receiptAfterAccessChange(
   }
 }
 const maximumTimerMs = 2_147_483_647;
+/** Session origin sentinel for Run, Trigger, and Watch callers whose Host is not pinned. */
+const internalRunSessionOrigin = "internal://run";
 interface McpSession {
   readonly responses: Set<ServerResponse>;
   /** Whose Home, and the connected agent whose lineage this session is under, if any. */
@@ -279,7 +281,6 @@ interface McpSession {
   lastSeenAt: number;
 }
 export class OpensteerMcpService {
-  readonly #runtimeOrigin: URL;
   readonly #sessions = new Map<string, McpSession>();
   readonly #activeSessions = new Set<McpSession>();
   /** Sessions whose authority ended, closing once the calls they were answering have answered. */
@@ -316,7 +317,6 @@ export class OpensteerMcpService {
       readonly requests: Pick<OpensteerStore["requests"], "get">;
       readonly database?: OpensteerStore["database"];
     };
-    readonly publicUrl: URL;
     readonly connectionPasswords?: boolean | (() => boolean);
     readonly savedLogins?: Pick<SavedLoginService, "replaySessionCredential">;
     readonly connectedAgentActivity?: Pick<
@@ -338,7 +338,6 @@ export class OpensteerMcpService {
       readonly requests: Pick<OpensteerStore["requests"], "get">;
       readonly database?: OpensteerStore["database"];
     };
-    readonly publicUrl: URL;
     readonly connectionPasswords?: boolean | (() => boolean);
     readonly savedLogins?: Pick<SavedLoginService, "replaySessionCredential">;
     readonly connectedAgentActivity?: Pick<
@@ -348,7 +347,6 @@ export class OpensteerMcpService {
     readonly onToolError?: (error: unknown, tool: string) => void;
   }) {
     this.options = options;
-    this.#runtimeOrigin = options.publicUrl;
     this.#detachObserve = options.realtime?.observe((change) => {
       // Of the frames the Home sends its people, only this one follows a change to a connection's
       // standing (`revalidationFrames`); every other re-checks nothing.
@@ -362,7 +360,8 @@ export class OpensteerMcpService {
   /**
    * `connectionOrigin` is the approved connection route this request arrived
    * on, which the connection routes validated; only connected agents use it,
-   * and Runs and programs stay on the runtime origin.
+   * while Runs and programs are accepted on any Host as long as no browser
+   * `Origin` header is present.
    */
   async handle(
     request: IncomingMessage,
@@ -371,9 +370,17 @@ export class OpensteerMcpService {
     token: string,
     connectionOrigin?: string,
   ): Promise<void> {
-    const origin = connectionOrigin ? new URL(connectionOrigin) : this.#runtimeOrigin;
+    const parsedConnectionOrigin =
+      connectionOrigin !== undefined ? new URL(connectionOrigin) : undefined;
+    const sessionOrigin = parsedConnectionOrigin
+      ? parsedConnectionOrigin.origin
+      : internalRunSessionOrigin;
     try {
-      assertRequestOrigin(request, origin);
+      if (parsedConnectionOrigin) {
+        assertRequestOrigin(request, parsedConnectionOrigin);
+      } else if (request.headers.origin !== undefined) {
+        throw new Error("MCP request Origin is not allowed");
+      }
     } catch (error) {
       sendJsonRpcError(response, 403, safeMessage(error, safeMessageOptions));
       return;
@@ -392,15 +399,15 @@ export class OpensteerMcpService {
     } catch {
       response.setHeader(
         "www-authenticate",
-        connectionOrigin
-          ? `Bearer resource_metadata="${origin.origin}${mcpResourceMetadataPath}"`
+        parsedConnectionOrigin
+          ? `Bearer resource_metadata="${parsedConnectionOrigin.origin}${mcpResourceMetadataPath}"`
           : 'Bearer realm="opensteer-agent-tools"',
       );
       sendJsonRpcError(response, 401, "Agent tools authorization is invalid or expired");
       return;
     }
-    if ((authorization.kind === "connection") !== (connectionOrigin !== undefined)) {
-      sendJsonRpcError(response, 403, "MCP request Host is not allowed");
+    if ((authorization.kind === "connection") !== (parsedConnectionOrigin !== undefined)) {
+      sendJsonRpcError(response, 403, "MCP credential kind is not allowed on this route");
       return;
     }
     await this.#sweep();
@@ -431,7 +438,7 @@ export class OpensteerMcpService {
         existing &&
         (existing.key !== authorization.key ||
           existing.kind !== authorization.kind ||
-          existing.origin !== origin.origin)
+          existing.origin !== sessionOrigin)
       )
         existing = undefined;
       // A session's tools were listed for one authority; a changed grant or mode retires it.
@@ -453,7 +460,7 @@ export class OpensteerMcpService {
             await this.#closeSession(active, "changed");
         await this.#serveDetached(request, response, body, ended, {
           ...authorization,
-          origin,
+          connectionOrigin: parsedConnectionOrigin,
           token,
           sessionId,
         });
@@ -474,7 +481,7 @@ export class OpensteerMcpService {
         try {
           session = await this.#createSession({
             ...authorization,
-            origin,
+            connectionOrigin: parsedConnectionOrigin,
             token,
             ...(ephemeralConnectionInit ? { ephemeral: true } : {}),
           });
@@ -549,7 +556,7 @@ export class OpensteerMcpService {
     ended: Promise<void>,
     input: AgentCaller & {
       readonly token: string;
-      readonly origin: URL;
+      readonly connectionOrigin: URL | undefined;
       readonly sessionId: string;
     },
   ): Promise<void> {
@@ -594,7 +601,7 @@ export class OpensteerMcpService {
   async #createSession(
     input: AgentCaller & {
       readonly token: string;
-      readonly origin: URL;
+      readonly connectionOrigin: URL | undefined;
       readonly sessionId?: string;
       readonly ephemeral?: boolean;
     },
@@ -603,26 +610,30 @@ export class OpensteerMcpService {
     const longRequestHold =
       input.kind === "run" && (await this.options.longRequestHold?.(input)) === true;
     const enableJsonResponse = !longRequestHold;
+    const dnsRebindingOptions =
+      input.kind === "connection" && input.connectionOrigin
+        ? {
+            allowedHosts: [input.connectionOrigin.host],
+            allowedOrigins: [input.connectionOrigin.origin],
+            enableDnsRebindingProtection: true,
+          }
+        : {
+            enableDnsRebindingProtection: false,
+          };
     const transport = new StreamableHTTPServerTransport(
       input.sessionId
         ? {
-            allowedHosts: [input.origin.host],
-            allowedOrigins: [input.origin.origin],
-            enableDnsRebindingProtection: true,
+            ...dnsRebindingOptions,
             enableJsonResponse,
           }
         : input.ephemeral
           ? {
-              allowedHosts: [input.origin.host],
-              allowedOrigins: [input.origin.origin],
-              enableDnsRebindingProtection: true,
+              ...dnsRebindingOptions,
               enableJsonResponse,
               sessionIdGenerator: randomUUID,
             }
           : {
-              allowedHosts: [input.origin.host],
-              allowedOrigins: [input.origin.origin],
-              enableDnsRebindingProtection: true,
+              ...dnsRebindingOptions,
               enableJsonResponse,
               onsessionclosed: (closedId) => {
                 this.#sessions.delete(closedId);
@@ -649,7 +660,7 @@ export class OpensteerMcpService {
       authority: sessionAuthority(input),
       expiresAt: input.kind === "connection" ? (input.expiresAt ?? null) : null,
       token: input.token,
-      origin: input.origin.origin,
+      origin: input.connectionOrigin ? input.connectionOrigin.origin : internalRunSessionOrigin,
       key: input.key,
       kind: input.kind,
       lastSeenAt: Date.now(),

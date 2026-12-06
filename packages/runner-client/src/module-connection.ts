@@ -57,7 +57,6 @@ export interface RunnerModuleStream {
 
 export interface RunnerModuleConnectionOptions {
   readonly bootId: RunnerBootId;
-  readonly controlCaPath?: string | undefined;
   readonly descriptor: (identity: RunnerIdentity) => RunnerDescriptor;
   readonly enrollmentToken?: string | undefined;
   readonly headers?: Readonly<Record<string, string>> | undefined;
@@ -182,14 +181,12 @@ export class RunnerModuleConnection {
     }
     const transport = await runnerWebSocketTransport(
       {
-        ...(this.#options.controlCaPath ? { controlCaPath: this.#options.controlCaPath } : {}),
         hostOrigin: this.#options.hostOrigin,
         mode: this.#options.mode,
       },
       path,
     );
     const socket = new WebSocket(transport.url, {
-      ...(transport.ca ? { ca: transport.ca } : {}),
       followRedirects: false,
       headers: this.#options.headers,
       maxPayload,

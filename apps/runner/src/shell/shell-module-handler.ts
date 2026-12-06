@@ -1,9 +1,9 @@
-import type { RunnerConfig } from "@opensteer/config";
 import {
   HostToShellModuleMessageSchema,
   ShellAuditEventSchema,
   ShellCloseReasonSchema,
   ShellModuleToHostMessageSchema,
+  hostInternalRoutePaths,
   shellAuditEventCap,
   shellDataMessageMaxBytes,
   shellDataQueueMaxBytes,
@@ -12,7 +12,7 @@ import {
   type ShellCloseReason,
   type ShellSessionId,
 } from "@opensteer/protocol";
-import { runnerWebSocketTransport, type RunnerModuleStream } from "@opensteer/runner-client";
+import type { HostTransport, RunnerModuleStream } from "@opensteer/runner-client";
 import { encodeLengthPrefixedJson } from "@opensteer/shared/lengthPrefixedJson";
 import { safeMessage } from "@opensteer/shared/safeMessage";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -96,8 +96,7 @@ export interface ShellModuleHandlerOptions {
    */
   readonly idleTimeoutMs?: number;
   readonly logger: RunnerLogger;
-  readonly resolveDataTransport?: typeof runnerWebSocketTransport;
-  readonly transport: Pick<RunnerConfig, "controlCaPath" | "hostUrl" | "mode">;
+  readonly hostTransport: HostTransport;
 }
 
 export class ShellModuleHandler {
@@ -180,11 +179,8 @@ export class ShellModuleHandler {
       ...(this.#options.containment ? { containment: this.#options.containment } : {}),
       message,
       onFinished: () => this.#sessions.delete(message.sessionId),
-      ...(this.#options.resolveDataTransport
-        ? { resolveDataTransport: this.#options.resolveDataTransport }
-        : {}),
       send: (report) => this.#send(report),
-      transport: this.#options.transport,
+      hostTransport: this.#options.hostTransport,
     });
     this.#sessions.set(message.sessionId, session);
     void session.start().catch(() => undefined);
@@ -207,9 +203,8 @@ interface ShellTargetSessionOptions {
   readonly logger: RunnerLogger;
   readonly message: Extract<HostToShellModuleMessage, { readonly type: "host.shell.session.open" }>;
   readonly onFinished: () => void;
-  readonly resolveDataTransport?: typeof runnerWebSocketTransport;
   readonly send: (report: ShellOutboundReport) => Promise<void>;
-  readonly transport: Pick<RunnerConfig, "controlCaPath" | "hostUrl" | "mode">;
+  readonly hostTransport: HostTransport;
 }
 
 class ShellTargetSession {
@@ -275,7 +270,7 @@ class ShellTargetSession {
         this.#setupAbort.signal,
       );
       this.#setupAbort.signal.throwIfAborted();
-      await this.#openDataSocket(this.#setupAbort.signal);
+      this.#openDataSocket(this.#setupAbort.signal);
       this.#setupAbort.signal.throwIfAborted();
     } catch (error) {
       if (this.#setupAbort.signal.aborted) return;
@@ -306,28 +301,11 @@ class ShellTargetSession {
     if (!this.#closing) void this.close("open-failed", message);
   }
 
-  async #openDataSocket(signal: AbortSignal): Promise<void> {
-    const transport = await abortable(
-      (this.#options.resolveDataTransport ?? runnerWebSocketTransport)(
-        {
-          ...(this.#options.transport.controlCaPath
-            ? { controlCaPath: this.#options.transport.controlCaPath }
-            : {}),
-          hostOrigin: this.#options.transport.hostUrl,
-          mode: this.#options.transport.mode,
-        },
-        "/internal/v1/shell/data",
-      ),
-      signal,
-    );
+  #openDataSocket(signal: AbortSignal): void {
     signal.throwIfAborted();
-    const socket = new WebSocket(transport.url, {
-      ...(transport.ca ? { ca: transport.ca } : {}),
-      followRedirects: false,
+    const socket = this.#options.hostTransport.webSocket(hostInternalRoutePaths.shellData, {
       headers: { authorization: `Bearer ${this.#options.message.dataTicket}` },
       maxPayload: shellDataMessageMaxBytes,
-      perMessageDeflate: false,
-      rejectUnauthorized: true,
     });
     this.#dataSocket = socket;
     if (signal.aborted || this.#closing) {
@@ -866,24 +844,4 @@ function killProcessGroup(processGroupId: number): void {
   } catch {
     // The helper may have reaped the group between its last lifecycle record and cleanup.
   }
-}
-
-function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const finish = (error?: unknown, value?: T) => {
-      if (settled) return;
-      settled = true;
-      signal.removeEventListener("abort", abort);
-      if (error) reject(error);
-      else resolve(value as T);
-    };
-    const abort = () => finish(signal.reason ?? new Error("Shell session setup was aborted"));
-    if (signal.aborted) {
-      abort();
-      return;
-    }
-    signal.addEventListener("abort", abort, { once: true });
-    void operation.then((value) => finish(undefined, value), finish);
-  });
 }

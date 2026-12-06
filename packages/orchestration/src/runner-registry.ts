@@ -27,6 +27,8 @@ import type {
 import { createId, OpensteerError, placeInputFailure } from "@opensteer/core";
 import {
   agentHomeFilesCapability,
+  pluginSyncCapability,
+  type HostPluginsSync,
   attemptStopStateCapability,
   runnerDeviceFactsCapability,
   runnerPowerStateCapability,
@@ -281,6 +283,10 @@ export interface RunnerRegistryHooks {
     identity: RunnerIdentity,
     report: import("@opensteer/protocol").RunnerSettingsReport,
   ): Promise<void>;
+  onAgentInstructionsReport?(
+    identity: RunnerIdentity,
+    report: import("@opensteer/protocol").RunnerAgentInstructionsReport,
+  ): Promise<void>;
   onAgentHomeReport?(
     identity: RunnerIdentity,
     report: RunnerAgentHomeReport,
@@ -304,6 +310,7 @@ export interface RunnerRegistryHooks {
    * neither delays nor can refuse the connection.
    */
   onRegistered?(identity: RunnerIdentity): Promise<void>;
+  onPluginsSyncRequest?(identity: RunnerIdentity): Promise<void> | void;
   /**
    * Renews the leases of the Runs a heartbeat names and returns the ones it
    * renewed; the Runner is told only after the renewal is durable.
@@ -969,6 +976,37 @@ export class RunnerRegistry {
   identityForRunner(runnerId: RunnerId): RunnerIdentity | undefined {
     return this.#byRunner.get(runnerId)?.identity;
   }
+  pluginSyncIdentity(runnerId: RunnerId): RunnerIdentity | undefined {
+    const connection = this.#byRunner.get(runnerId);
+    if (
+      connection &&
+      connection.leaseExpiresAt > this.#now() &&
+      this.isCurrentConnection(connection.identity) &&
+      connection.identity.modules.agents &&
+      connection.identity.capabilities.includes(pluginSyncCapability)
+    ) {
+      return connection.identity;
+    }
+    return undefined;
+  }
+
+  pluginSyncRunners(): readonly RunnerIdentity[] {
+    return [...this.#byRunner.keys()].flatMap((runnerId) => {
+      const identity = this.pluginSyncIdentity(runnerId);
+      return identity ? [identity] : [];
+    });
+  }
+
+  async sendPluginsSync(
+    runnerId: RunnerId,
+    payload: Pick<HostPluginsSync, "versions" | "token" | "tokenExpiresAt">,
+  ): Promise<void> {
+    const identity = this.pluginSyncIdentity(runnerId);
+    const connection = this.#byRunner.get(runnerId);
+    if (!identity || !connection) return;
+    await connection.peer.send({ ...payload, ...identity.fence, type: "host.plugins.sync" });
+  }
+
   isAvailable(environmentId: EnvironmentId): boolean {
     return this.#byEnvironment.has(environmentId);
   }
@@ -2861,6 +2899,13 @@ export class RunnerRegistry {
       case "runner.settings.report":
         await this.#runHook(() => this.#hooks.onSettingsReport?.(connection.identity, message));
         break;
+      case "runner.agent-instructions.report":
+        if (connection.identity.environmentIds.includes(message.environmentId)) {
+          await this.#runHook(() =>
+            this.#hooks.onAgentInstructionsReport?.(connection.identity, message),
+          );
+        }
+        break;
       case "runner.agent-home.report":
         if (
           !connection.agentHomeReady &&
@@ -2925,6 +2970,11 @@ export class RunnerRegistry {
             type: "host.auxiliary.ticket",
           });
         });
+        break;
+      case "runner.plugins.sync-request":
+        if (this.pluginSyncIdentity(connection.identity.runnerId)) {
+          await this.#runHook(() => this.#hooks.onPluginsSyncRequest?.(connection.identity));
+        }
         break;
       case "runner.grants.refresh":
         await this.#runHook(async () => {

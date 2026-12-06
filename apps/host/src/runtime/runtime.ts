@@ -1,8 +1,10 @@
+import type { RunToolCapabilities } from "@opensteer/agent-tools";
 import { sameRunnerAuxiliaryFence } from "@opensteer/protocol";
 import { SessionPersonTools } from "../mcp/handlers/session-person.js";
 import {
   attemptStopStateCapability,
   CorrelationIdSchema,
+  pluginSyncCapability,
   triggerStopGenerationCapability,
 } from "@opensteer/protocol";
 import {
@@ -28,7 +30,12 @@ import { shadowRunsTouched } from "../browser/shadow-host.js";
 import { createReturnHintRefresh } from "./personal-return-hints.js";
 import { withUpgradeHeartbeat } from "./upgrade-heartbeat.js";
 import { RequestDeadlines, settleEach } from "../agents/request-deadlines.js";
-import { harnessUsageLimitFailureCode, isLoopbackHostname, TabIdSchema } from "@opensteer/core";
+import {
+  harnessUsageLimitFailureCode,
+  isLoopbackHostname,
+  minThreadAccessMode,
+  TabIdSchema,
+} from "@opensteer/core";
 import { pluginCategoryResources, type PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { PluginChange } from "@opensteer/protocol";
 import { resolvePublicAddress } from "@opensteer/access";
@@ -37,7 +44,11 @@ import { PluginOAuthService } from "../plugins/plugin-oauth-service.js";
 import { PluginOAuthStore } from "../plugins/plugin-oauth-store.js";
 import { PluginAuthority } from "../plugins/plugin-authority.js";
 import { PluginExecutions } from "../plugins/plugin-executions.js";
-import { PluginAgentStore, requirePersonalOwner } from "@opensteer/database";
+import {
+  personalDeploymentOwner,
+  PluginAgentStore,
+  requirePersonalOwner,
+} from "@opensteer/database";
 import { PluginToolHandlers } from "../mcp/handlers/plugins.js";
 import { LocalProviders } from "../plugins/local-providers.js";
 import { LocalServerRegistry } from "../local-servers/local-server-registry.js";
@@ -99,6 +110,7 @@ import {
   findPersonalSettings,
   personalSettings,
   reportAgentHomeSettings,
+  reportAgentHomeInstructions,
   reportAgentHomeSkills,
   ensureDeployment,
 } from "@opensteer/database";
@@ -216,15 +228,9 @@ import {
   inspectHarnessCatalogsAfterUsageLimit,
   reconcileAndRecordHarnessCatalogs,
 } from "../agents/harness-catalogs.js";
-import {
-  runCapabilityLifetimeSeconds,
-  RunCapabilityTokenService,
-} from "../agents/run-capability.js";
+import { runCapabilityLifetimeSeconds } from "../agents/run-capability.js";
 import { RunnerAuthenticator } from "../agents/runner-authenticator.js";
-import {
-  AttachmentService,
-  RunAttachmentsTokenService,
-} from "../attachments/attachment-service.js";
+import { AttachmentService } from "../attachments/attachment-service.js";
 import { RunFileRelay } from "../agents/run-file-relay.js";
 import { AppStore } from "@opensteer/database";
 import { appCertificateNames } from "../apps/app-certificate.js";
@@ -273,10 +279,7 @@ import { PersonalTelemetryRelay, emitRunFinishedTelemetry } from "../access/pers
 import { AccessRequests } from "../devices/access-requests.js";
 import { DeviceService, endSessionComputerWork } from "../devices/device-service.js";
 import { LocalServerService } from "../local-servers/local-server-service.js";
-import {
-  packageStillGranted,
-  PluginPackageService,
-} from "../local-servers/plugin-package-service.js";
+import { PluginPackageService } from "../local-servers/plugin-package-service.js";
 import { DeviceToolHandlers } from "../mcp/handlers/devices.js";
 import { NotificationDispatcher } from "../notifications/notification-dispatcher.js";
 import { NotificationPreviewService } from "../notifications/notification-preview-service.js";
@@ -290,7 +293,6 @@ import { agentCommandRegistry } from "../commands/agent-door.js";
 import { deriveCommandSecretDigestKey } from "../commands/secret-digest.js";
 import { CommandTools } from "../mcp/handlers/commands.js";
 import { CommandRequestStore } from "@opensteer/database";
-import { EgressService } from "../server/egress-service.js";
 import { HostStaticDistribution } from "../server/static-distribution.js";
 import { machineAccessNotifier, notifyComputerPresence } from "../shell/machine-access-events.js";
 import { MachineFullDiskAccessService } from "../shell/machine-full-disk-access-service.js";
@@ -687,8 +689,10 @@ export async function createHostRuntime(
       links: { threadUrl: (threadId) => `${config.canonicalOrigin.origin}/tasks/${threadId}` },
     });
     const realtime = new RealtimeHub();
+    let queuePluginSync: (identity?: RunnerIdentity) => void = () => undefined;
     const resourceRevisions = new ResourceRevisions((kinds) => {
       realtime.resourcesChanged(kinds);
+      if (kinds.has("plugin")) queuePluginSync();
     });
     const readLiveTail = (threadId: import("@opensteer/core").ThreadId) =>
       void database
@@ -832,10 +836,16 @@ export async function createHostRuntime(
       listHarnessCatalogs: store.listHarnessCatalogs.bind(store),
     };
     const pluginSettings = new PluginSettingsStore(database);
-    const pluginsChanged = (_owner?: UserId, change?: PluginChange) =>
-      announceResources(
-        ...(change?.categories?.map((category) => pluginCategoryResources[category]) ?? ["plugin"]),
-      );
+    const pluginsChanged = (_owner?: UserId, change?: PluginChange) => {
+      if (change?.categories) {
+        announceResources(
+          ...change.categories.map((category) => pluginCategoryResources[category]),
+        );
+        queuePluginSync();
+      } else {
+        announceResources("plugin");
+      }
+    };
     const notices = createPluginChangeNotices(
       (target) => pluginSettings.affectedViewers(target),
       () => pluginsChanged(),
@@ -2246,10 +2256,19 @@ export async function createHostRuntime(
       console.warn("Run computer-use teardown failed", { runId }, error);
     };
     let idleCompactionService: IdleCompactionService | undefined;
+    const dispatchedRunCapabilities = new Map<
+      RunId,
+      { readonly bindingGeneration: number; readonly capabilities: RunToolCapabilities }
+    >();
+    const forgetDispatchedRunCapabilities = (runId: RunId, bindingGeneration: number) => {
+      if (dispatchedRunCapabilities.get(runId)?.bindingGeneration === bindingGeneration)
+        dispatchedRunCapabilities.delete(runId);
+    };
     const endGrants: Parameters<OpensteerStore["onRunGrantsRevoked"]>[0] = (grants) => {
       browser.endRevokedRunActors(grants);
       computerUse?.endGrantSessions(grants);
       for (const grant of grants) {
+        forgetDispatchedRunCapabilities(grant.runId, grant.bindingGeneration);
         devices.endComputerGeneration(grant.runId, grant.bindingGeneration);
         void drainLegacyRunCdp(browser, grant.runId, grant.bindingGeneration).catch(
           reportMutationFailure,
@@ -2365,8 +2384,10 @@ export async function createHostRuntime(
           break;
         case "runFinished":
           pluginExecutions?.observe(reaction);
-          if (reaction.bindingGeneration !== null)
+          if (reaction.bindingGeneration !== null) {
+            forgetDispatchedRunCapabilities(reaction.runId, reaction.bindingGeneration);
             runnerRegistry?.retireRunBinding(reaction.runId, reaction.bindingGeneration);
+          }
           wakeExecutionCoordinator();
           executionLeaseLoop?.wake();
           liveText.finish(reaction, syncHead);
@@ -2768,7 +2789,8 @@ export async function createHostRuntime(
         // credential rather than minting it.
         issueAuxiliaryTicket: async (identity, module) =>
           runnerAuthenticator.issueAuxiliaryTicket(identity, module),
-        // A Run outliving its tokens gets fresh ones only from the boot that
+        onPluginsSyncRequest: (identity) => queuePluginSync(identity),
+        // A Run outliving its token gets a fresh one only from the boot that
         // holds it, and only while its grant stands.
         refreshRunCredentials: async (identity, runId) => {
           const refresh = await store.runToolRefreshScope(runId);
@@ -2779,36 +2801,65 @@ export async function createHostRuntime(
           ) {
             return { status: "refused" };
           }
-          try {
-            await store.assertActiveGrant(refresh.scope);
-          } catch (error) {
+          const authority = await (async () => {
+            const lineage = await store.assertActiveGrant(refresh.scope);
+            if (
+              lineage.taskOriginConnectionId !== null &&
+              lineage.agentConnectionId !== lineage.taskOriginConnectionId
+            ) {
+              return null;
+            }
+            return lineage.agentConnectionId
+              ? store.admitExecution({
+                  ownerUserId: refresh.scope.requestedBy,
+                  subject: { kind: "binding", bindingId: `run:${runId}` },
+                })
+              : { agentConnection: null, mode: refresh.accessMode };
+          })().catch((error: unknown) => {
             // Only a refused authority is final; anything else is asked again.
             if (
               error instanceof OpensteerError &&
               (error.code === "forbidden" || error.code === "not_found")
             ) {
-              return { status: "refused" };
+              return null;
             }
             throw error;
-          }
+          });
+          if (!authority) return { status: "refused" };
+          const grant = authority.agentConnection?.grant;
           const toolExposure = refresh.driverKind
             ? toolExposureForDriver(refresh.driverKind)
             : undefined;
           const capabilities = runToolCapabilitiesFor({
             driverKind: refresh.driverKind,
-            accessMode: refresh.accessMode,
+            accessMode: minThreadAccessMode(refresh.accessMode, authority.mode),
             personalContext: refresh.personalContext,
             computerTool: identity.modules.agents?.computerTool === 1,
+            ...(grant?.scope === "selected" ? { selectedGrant: grant } : {}),
           });
+          // An edited grant can widen while the same execution binding stays live.
+          // After a Host restart the dispatch claims are unavailable, so a connected
+          // Run refreshes with its optional capabilities off.
+          const issued = dispatchedRunCapabilities.get(runId);
+          const ceiling =
+            issued?.bindingGeneration === refresh.scope.bindingGeneration
+              ? issued.capabilities
+              : undefined;
           return {
             credentials: {
-              agentTools: runToolTokens.issue({
+              run: runToolTokens.issue({
                 ...refresh.scope,
-                capabilities,
+                capabilities: authority.agentConnection
+                  ? {
+                      apps: capabilities.apps && ceiling?.apps === true,
+                      computerUse: capabilities.computerUse && ceiling?.computerUse === true,
+                      pages: capabilities.pages && ceiling?.pages === true,
+                      tabs: capabilities.tabs && ceiling?.tabs === true,
+                    }
+                  : capabilities,
                 personalContext: refresh.personalContext,
                 ...(toolExposure ? { toolExposure } : {}),
               }),
-              attachments: attachmentRunTokens.issue(refresh.scope),
             },
             status: "issued",
           };
@@ -2932,6 +2983,13 @@ export async function createHostRuntime(
             report,
           );
           if (owner) pluginsChanged(owner);
+        },
+        onAgentInstructionsReport: async (identity, report) => {
+          await reportAgentHomeInstructions(
+            database,
+            { ...identity.fence, environmentId: report.environmentId },
+            report,
+          );
         },
         bindRunFileTransfer: (transfer, method, binding, signal) =>
           runFileRelay.bind(transfer, method, binding, signal, { allowHttpPeer: true }),
@@ -3192,6 +3250,9 @@ export async function createHostRuntime(
             // remote-access fence. A computer sent away here was never online,
             // so there is nothing to announce and nothing to reconcile.
             if (!(await confirmRunnerRegistration(store, runners, identity))) return;
+            if (identity.modules.agents && identity.capabilities.includes(pluginSyncCapability)) {
+              queuePluginSync(identity);
+            }
             temporaryComputers.connected(identity.runnerId, identity.connectionGeneration);
             if (identity.runnerKind === "main" && managedBrowserPool)
               managedBrowserPool.bindRunner(identity.runnerId);
@@ -3524,11 +3585,6 @@ export async function createHostRuntime(
       onError: (error) => reportHarnessCatalogConvergenceError(error),
     });
     runnerRegistry = runners;
-    const egress = new EgressService({
-      authorizer: store,
-      publicUrl: config.runtimeOrigin,
-      tokens,
-    });
     const runCapabilityTokens = options.runCapabilityNow
       ? new SignedTokenService(
           keys,
@@ -3561,22 +3617,11 @@ export async function createHostRuntime(
       runners,
       store,
     });
-    const pluginsTokens = new RunCapabilityTokenService({
-      audience: "opensteer-plugin-packages",
-      authorizer: store,
-      tokens: runCapabilityTokens,
-      ...runCapabilityLifetime,
-    });
-    const attachmentRunTokens = new RunAttachmentsTokenService({
-      authorizer: store,
-      tokens: runCapabilityTokens,
-      ...runCapabilityLifetime,
-    });
     const attachmentStore = new AttachmentStore(database);
     const attachments = new AttachmentService({
       dataDirectory,
       store: attachmentStore,
-      runTokens: attachmentRunTokens,
+      runTokens: runToolTokens,
     });
     await attachments.collectGarbage();
     tabPreviews = new TabPreviewService({
@@ -3596,12 +3641,6 @@ export async function createHostRuntime(
       store: triggerStore,
       tokens,
     });
-    const firingMcpUrl = new URL("/internal/v1/mcp", config.runtimeOrigin).toString();
-    const firingBrowserCdpUrl = new URL(
-      "/internal/v1/trigger-cdp",
-      config.runtimeOrigin,
-    ).toString();
-    const watchBrowserCdpUrl = new URL("/internal/v1/watch-cdp", config.runtimeOrigin).toString();
     renewProxyToken = async (identity, request) => {
       if (request.target.kind === "firing") {
         const scope = await triggerStore.activeFiringCapabilityScope({
@@ -3624,8 +3663,8 @@ export async function createHostRuntime(
           `trigger:${scope.occurrenceId}`,
         );
         return {
-          browserCdp: hasBrowser ? { expiresAt, token, url: firingBrowserCdpUrl } : null,
-          mcp: { expiresAt, token, url: firingMcpUrl },
+          browserCdp: hasBrowser ? { expiresAt, token } : null,
+          mcp: { expiresAt, token },
         };
       }
       const scope = await triggerStore.activeWatchCapabilityScope({
@@ -3648,16 +3687,14 @@ export async function createHostRuntime(
       );
       const browserCdp = hasBrowser ? watchBrowserTokens.issue(scope) : null;
       return {
-        browserCdp: browserCdp ? { ...browserCdp, url: watchBrowserCdpUrl } : null,
-        mcp: { ...mcp, url: firingMcpUrl },
+        browserCdp,
+        mcp,
       };
     };
     watchService = new WatchService({
       runnerStore: store,
       browser,
-      browserCdpUrl: new URL("/internal/v1/watch-cdp", config.runtimeOrigin).toString(),
       controlTokens: watchControlTokens,
-      mcpUrl: new URL("/internal/v1/mcp", config.runtimeOrigin).toString(),
       onChanged: () => realtime.publishTriggersChanged(),
       onError: (error, environmentId) => reportWatchReconciliationError(environmentId, error),
       runners,
@@ -3673,6 +3710,12 @@ export async function createHostRuntime(
 
       onError: reportThreadNamingError,
     });
+    const pluginVersions = async (ownerUserId: UserId) => [
+      ...(await integrationPlatformStore.plugins.current(ownerUserId)).map(
+        ({ id, name, digest }) => ({ pluginId: id, name, digest }),
+      ),
+      ...(await pluginService!.skillCache.versions(await pluginAgentStore.settings(ownerUserId))),
+    ];
     const automationSecrets = new AutomationSecrets(integrationVault);
     const dispatcher = new HostCommandDispatcher({
       automationSecrets,
@@ -3684,25 +3727,20 @@ export async function createHostRuntime(
       onRunAdmitted: (threadId) => {
         void naming?.request(threadId);
       },
+      onConnectedRunDispatch: (runId, bindingGeneration, capabilities) => {
+        if (dispatchedRunCapabilities.get(runId)?.bindingGeneration !== bindingGeneration)
+          dispatchedRunCapabilities.set(runId, { bindingGeneration, capabilities });
+      },
       ...(options.executionClock ? { executionClock: options.executionClock } : {}),
       requestResponseVault: integrationVault,
       runToolTokens,
       browser,
-      egress,
       executionLeaseMs: config.executionLeaseMs,
       skillPolicy: (ownerUserId) => integrationPlatformStore.settings.skillPolicy(ownerUserId),
-      pluginVersions: async (ownerUserId) => [
-        ...(await integrationPlatformStore.plugins.current(ownerUserId)).map(
-          ({ id, name, digest }) => ({ pluginId: id, name, digest }),
-        ),
-        ...(await pluginService!.skillCache.versions(await pluginAgentStore.settings(ownerUserId))),
-      ],
-      pluginsTokens,
-      attachmentRunTokens,
+      pluginVersions,
       attachments: attachmentStore,
 
       onTriggerChanged: () => realtime.publishTriggersChanged(),
-      publicUrl: config.runtimeOrigin,
       runners,
       store,
       triggerControlTokens,
@@ -3987,16 +4025,41 @@ export async function createHostRuntime(
     await apps.collectGarbage({ drainHostedCleanups: false });
     // Deploys run on in the cloud while the Host is away; follow the ones it left.
     await apps.resumeHostedOperations().catch(() => undefined);
+    const currentPluginVersions = async () => {
+      const owner = await personalDeploymentOwner(database);
+      return owner ? pluginVersions(owner) : [];
+    };
     const plugins = new PluginPackageService({
-      stillGranted: packageStillGranted({
-        store,
-        installed: (owner) => integrationPlatformStore.plugins.current(owner),
-      }),
-      computer: { tokens, store: integrationPlatformStore, publicUrl: config.runtimeOrigin },
+      computer: { tokens, store: integrationPlatformStore },
       snapshotDirectory: resolve(dataDirectory, "plugins", "data", "packages"),
-      tokens: pluginsTokens,
+      tokens,
+      runnerConnected: (runnerId, bootId) =>
+        runners.pluginSyncIdentity(runnerId)?.bootId === bootId,
+      pluginVersions: currentPluginVersions,
     });
     pluginPackages = plugins;
+
+    // Serialize the inventory reads so an older snapshot cannot overwrite a newer one.
+    let pluginSyncPending = Promise.resolve();
+    queuePluginSync = (identity) => {
+      pluginSyncPending = pluginSyncPending
+        .then(async () => {
+          const targets = identity ? [identity] : runners.pluginSyncRunners();
+          if (!targets.some((runner) => runners.isCurrentConnection(runner))) return;
+          const versions = await currentPluginVersions();
+          for (const runner of targets) {
+            if (!runners.isCurrentConnection(runner)) continue;
+            // Enqueue in snapshot order without waiting for a slow peer to write.
+            void runners
+              .sendPluginsSync(runner.runnerId, {
+                versions,
+                ...plugins.issueRunnerSyncToken(runner.runnerId, runner.bootId),
+              })
+              .catch(reportMutationFailure);
+          }
+        })
+        .catch(reportMutationFailure);
+    };
     const staticDistribution = config.webDistribution
       ? await HostStaticDistribution.load({
           ...config.webDistribution,
@@ -4027,7 +4090,7 @@ export async function createHostRuntime(
     });
     const localBootstrap = localSetupToken
       ? new LocalBootstrapService({
-          publicUrl: config.runtimeOrigin,
+          publicUrl: config.canonicalOrigin,
           requireSetupCredential: exposurePolicy.localOwnerClaim,
           runners: runnerAuthenticator,
           setupToken: localSetupToken,
@@ -4222,7 +4285,6 @@ export async function createHostRuntime(
       pluginExecutions,
       requestHold,
       longRequestHold: (caller) => longRequestHold(caller.claims.runId),
-      publicUrl: config.runtimeOrigin,
       realtime,
       onToolError: (error, tool) => app.log.error({ err: error, tool }, "Agent tool failed"),
       callers: new AgentCallerResolver({
@@ -4523,7 +4585,6 @@ export async function createHostRuntime(
         credentials,
         discovery: discoveryEnvelope,
         signHostProof: (bytes) => sign(null, bytes, keys.privateKey).toString("base64url"),
-        egress,
         execution,
         harnessAuthenticationCoordinator,
         pluginRequests: pluginExecutions,

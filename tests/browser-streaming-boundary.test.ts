@@ -48,8 +48,8 @@ const allowedMediaRouteLiterals: Readonly<Record<string, string>> = {
     "Desktop Main bridges `/v1/media` binary frames to the renderer over MessagePort",
   "apps/host/src/media/media-routes.ts":
     "Host serves the viewer `/v1/media` downlink and Runner `/internal/v1/media` uplink",
-  "apps/host/src/server/internal-routes.ts":
-    "Host internal route table naming `/internal/v1/media`",
+  "packages/protocol/src/host-routes.ts":
+    "Shared Host internal route table naming `/internal/v1/media`",
   "apps/mobile/modules/iphone-apps/ios/Adapters/IphoneExecutorRuntime.swift":
     "iOS native phone-browser uplink opens `/internal/v1/media` with a ticket",
   "apps/mobile/modules/phone-connection/android/src/main/java/com/opensteer/phoneconnection/PhoneConnectionRuntime.kt":
