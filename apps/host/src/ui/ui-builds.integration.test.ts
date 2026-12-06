@@ -385,7 +385,9 @@ it("updates the phone to the active mobile build and back to the stock UI", asyn
     const key = first.requestHeaders;
     // The Home learned what this phone runs before any build was published for it.
     const learned = unwrapRpcResult(await host.api["ui.get"]({})).platforms.mobile;
-    expect(learned.phoneRuntimeVersions?.ios?.runtimeVersion).toBe(runtimeVersion);
+    expect(learned.phoneRuntimeVersions?.ios).toEqual([
+      { runtimeVersion, seenAt: expect.any(String) },
+    ]);
     const ask = (currentUpdateId = "0f8e2b1c-6a4d-4e3f-8b2a-9c1d7e5f3a20") =>
       app.inject({
         method: "GET",
