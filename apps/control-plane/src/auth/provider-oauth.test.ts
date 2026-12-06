@@ -78,6 +78,48 @@ describe("Dropbox token revocation", () => {
     expect(lastRequest?.body).toBeUndefined();
   });
 
+  it("treats already-revoked Dropbox access or refresh grants as revoked", async () => {
+    const revokedAccessFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ error: { ".tag": "invalid_access_token" } }, { status: 401 }),
+      );
+    await expect(
+      revokeDeclarativeCredential({
+        accessToken: "already-revoked",
+        clientId: "dropbox-client",
+        clientSecret: "dropbox-secret",
+        config,
+        fetch: revokedAccessFetch,
+        refreshToken: "refresh",
+      }),
+    ).resolves.toBeUndefined();
+    expect(revokedAccessFetch).toHaveBeenCalledTimes(1);
+
+    const revokedRefreshFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ error: { ".tag": "expired_access_token" } }, { status: 401 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: "invalid_grant", error_description: "refresh token is invalid or revoked" },
+          { status: 400 },
+        ),
+      );
+    await expect(
+      revokeDeclarativeCredential({
+        accessToken: "expired",
+        clientId: "dropbox-client",
+        clientSecret: "dropbox-secret",
+        config,
+        fetch: revokedRefreshFetch,
+        refreshToken: "revoked-refresh",
+      }),
+    ).resolves.toBeUndefined();
+    expect(revokedRefreshFetch.mock.calls.map(([url]) => url)).toEqual([revocationUrl, tokenUrl]);
+  });
+
   it("keeps an unconfirmed revocation failed without refreshing or following a redirect", async () => {
     const providerFetch = vi
       .fn<typeof fetch>()

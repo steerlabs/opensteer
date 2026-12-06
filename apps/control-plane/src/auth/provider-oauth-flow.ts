@@ -3,6 +3,7 @@ import {
   buildAuthorizationUrl,
   createPkcePair,
   exchangeAuthorizationCode,
+  oauthAuthorizationFailure,
   refreshAccessToken,
   type OAuth2TokenResponse,
   type OAuthEndpointUrlPolicy,
@@ -225,25 +226,39 @@ export async function revokeDeclarativeCredential(input: {
         redirect: "manual",
         signal: AbortSignal.timeout(20_000),
       });
-    let response = await revoke(input.accessToken);
-    if (response.status === 401 && input.refreshToken) {
+    const readErrorTag = async (response: Response): Promise<string | undefined> => {
       const payload: unknown = await response.json().catch(() => undefined);
       const error = pathValue(payload, "error");
-      if (
-        typeof error === "object" &&
+      return typeof error === "object" &&
         error !== null &&
         ".tag" in error &&
-        error[".tag"] === "expired_access_token"
-      ) {
-        const credential = await refreshDeclarativeCredential({
-          clientId: input.clientId,
-          ...(input.clientSecret ? { clientSecret: input.clientSecret } : {}),
-          config: input.config,
-          fetch: providerFetch,
-          grantedScopes: input.config.scopes,
-          refreshToken: input.refreshToken,
-        });
+        typeof error[".tag"] === "string"
+        ? error[".tag"]
+        : undefined;
+    };
+    let response = await revoke(input.accessToken);
+    if (response.status === 401) {
+      const tag = await readErrorTag(response);
+      if (tag === "invalid_access_token") return;
+      if (tag === "expired_access_token" && input.refreshToken) {
+        let credential: Awaited<ReturnType<typeof refreshDeclarativeCredential>>;
+        try {
+          credential = await refreshDeclarativeCredential({
+            clientId: input.clientId,
+            ...(input.clientSecret ? { clientSecret: input.clientSecret } : {}),
+            config: input.config,
+            fetch: providerFetch,
+            grantedScopes: input.config.scopes,
+            refreshToken: input.refreshToken,
+          });
+        } catch (error) {
+          if (oauthAuthorizationFailure(error).failureCode === "grant-rejected") return;
+          throw error;
+        }
         response = await revoke(credential.accessToken);
+        if (response.status === 401 && (await readErrorTag(response)) === "invalid_access_token") {
+          return;
+        }
       }
     }
     if (!response.ok) {
