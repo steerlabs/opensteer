@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   AgentGrantSchema,
+  agentOperationGrantTarget,
   AppIdSchema,
   createId,
   type AgentGrant,
@@ -26,6 +27,7 @@ import { PluginRegistryStore } from "./plugin-registry-store.js";
 import { PluginStore } from "./plugin-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import { emptyPublicSchema } from "./released-home.test-support.js";
+import { admitExecution, authorizeTarget } from "./resource-access.js";
 import { enrollTestRunner } from "./store.integration.test-support.js";
 import { OpensteerStore, personalComputerGrant } from "./store.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -893,6 +895,31 @@ it("moves a retained server and retires several placements in registry key order
   expect(await local.get(first.id)).toMatchObject({ runnerId, running: true });
   const [moved] = await registryVersions(firstId);
   expect(moved?.server).toMatchObject({ computerId: runnerId, launch: first.launch });
+  const connectionId = `mcn_${randomUUID()}`;
+  await new AgentConnectionStore(database).createToken({
+    userId: home.userId,
+    connectionId,
+    tokenHash: sha,
+    label: "Device tools",
+    accessMode: "full-access",
+    grant: {
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "device", deviceId: (await getSelfDeviceId(database, runnerId))! }],
+    },
+  });
+  const execution = await admitExecution(database, {
+    ownerUserId: home.userId,
+    subject: { kind: "connection", agentConnectionId: connectionId },
+  });
+  const receipt = {
+    grant: { kind: "plugin" as const, target: { kind: "installed" as const, pluginId: firstId } },
+    serverId: first.id,
+    name: "Retained MCP tool",
+    device: null,
+  };
+  expect(authorizeTarget(execution, receipt.grant)).toBeNull();
+  expect(authorizeTarget(execution, agentOperationGrantTarget(receipt))).toBe("read-write");
   const deviceId = (await getSelfDeviceId(database, home.runnerId))!;
   await database
     .updateTable("devices")

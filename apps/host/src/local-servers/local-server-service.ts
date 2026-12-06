@@ -112,7 +112,7 @@ export class LocalServerService {
    */
   readonly #discoveries = new Map<
     IntegrationServerId,
-    { again: boolean; strict: boolean; done: Promise<void> }
+    { again: boolean; attemptId: string | null | undefined; done: Promise<void> }
   >();
   readonly #computerApps: Pick<
     ComputerAppHub,
@@ -265,7 +265,7 @@ export class LocalServerService {
     if (!named?.runnerId)
       throw raisedBeforeEffect(refused("not_found", "That item is unavailable."));
     const runnerId = named.runnerId;
-    await this.#computerApps.withRunnerAdmission(runnerId, async () => {
+    const attemptId = await this.#computerApps.withRunnerAdmission(runnerId, async () => {
       const server = await this.#store.localMcp.get(serverId);
       if (server?.runnerId !== runnerId)
         throw raisedBeforeEffect(refused("not_found", "That item is unavailable."));
@@ -297,10 +297,11 @@ export class LocalServerService {
           throw error instanceof Error ? raisedBeforeEffect(error) : error;
         });
       await this.#stopServerSessions(server);
+      return start?.attemptId();
     });
     this.#onConnectionsChanged();
     await this.#onSettingsChanged({ installationId: named.installationId });
-    if (running) await this.discoverServer(serverId, Boolean(command));
+    if (running) await this.discoverServer(serverId, command ? (attemptId ?? null) : undefined);
   }
 
   async retireServerSessions(
@@ -461,10 +462,7 @@ export class LocalServerService {
     await this.deliverPluginDataRemovals();
   }
 
-  /**
-   * A computer's stream attached. Servers it approved and has not started
-   * yet — approved while it was offline, or whose start failed — start now.
-   */
+  /** Reconcile starts the person requested before this stream attached. */
   computerRunnerAttached(runnerId: RunnerId): void {
     void this.deliverPluginDataRemovals(runnerId).catch((error: unknown) =>
       console.warn("Plugin data removal could not be delivered", error),
@@ -480,7 +478,12 @@ export class LocalServerService {
   startRequestedServers(which: (server: LocalServerRow) => boolean): void {
     void (async () => {
       for (const server of await this.#store.localMcp.list()) {
-        if (which(server) && server.status === "needs-attention" && server.running) {
+        if (
+          !server.runtimeOwnerAttemptId &&
+          which(server) &&
+          server.status === "needs-attention" &&
+          server.running
+        ) {
           await this.discoverServer(server.id).catch((error: unknown) =>
             console.warn("An MCP server could not start on its computer", error),
           );
@@ -495,15 +498,18 @@ export class LocalServerService {
    * Opens a requested server to record its tools. A computer that is offline opens it on
    * reconnect. A concurrent request schedules another pass over the latest stored state.
    */
-  async discoverServer(serverId: IntegrationServerId, strict = false): Promise<void> {
+  async discoverServer(serverId: IntegrationServerId, attemptId?: string | null): Promise<void> {
     if (this.clients.closed) return;
     const running = this.#discoveries.get(serverId);
     if (running) {
-      running.again = true;
-      running.strict ||= strict;
+      if (attemptId !== undefined && running.attemptId !== attemptId) {
+        await running.done.catch(() => undefined);
+        return this.discoverServer(serverId, attemptId);
+      }
+      if (running.attemptId === undefined) running.again = true;
       return running.done;
     }
-    const discovery = { again: false, strict, done: Promise.resolve() };
+    const discovery = { again: false, attemptId, done: Promise.resolve() };
     this.#discoveries.set(serverId, discovery);
     discovery.done = this.#discoverRequested(serverId, discovery);
     return discovery.done;
@@ -511,12 +517,12 @@ export class LocalServerService {
 
   async #discoverRequested(
     serverId: IntegrationServerId,
-    discovery: { again: boolean; strict: boolean },
+    discovery: { again: boolean; attemptId: string | null | undefined },
   ) {
     try {
       do {
         discovery.again = false;
-        await this.#discoverOnce(serverId, () => discovery.strict);
+        await this.#discoverOnce(serverId, discovery.attemptId);
       } while (discovery.again && !this.clients.closed);
     } finally {
       this.#discoveries.delete(serverId);
@@ -526,9 +532,15 @@ export class LocalServerService {
     }
   }
 
-  async #discoverOnce(serverId: IntegrationServerId, strict: () => boolean): Promise<void> {
+  async #discoverOnce(
+    serverId: IntegrationServerId,
+    attemptId: string | null | undefined,
+  ): Promise<void> {
     const server = await this.#store.localMcp.get(serverId);
     if (this.clients.closed) return;
+    const strict = attemptId !== undefined;
+    if (strict && (!server?.running || server.runtimeOwnerAttemptId !== attemptId))
+      throw refused("conflict", "The server changed before the start could be confirmed.");
     if (
       !server?.runnerId ||
       server.status === "disabled" ||
@@ -561,10 +573,10 @@ export class LocalServerService {
       if (signal.aborted) return;
       await this.#store.localMcp.recordTools({ launchDigest, serverId, tools, startKey });
     } catch (error) {
-      if (signal.aborted && !strict()) return;
+      if (signal.aborted && !strict) return;
 
       const detail =
-        error instanceof ComputerMcpSessionError && error.code === "offline" && !strict()
+        error instanceof ComputerMcpSessionError && error.code === "offline" && !strict
           ? `${server.runnerName ?? "Its computer"} is offline; the server starts when it is back.`
           : safeMessage(error, safeMessageOptions);
       const unknown =
@@ -585,7 +597,7 @@ export class LocalServerService {
           reason: "outcome_unknown",
           message: "The computer did not confirm the plugin server started.",
         });
-      if (strict()) {
+      if (strict) {
         const failure = error instanceof OpensteerError ? error : refused("conflict", detail);
         throw handedOff ? confirmedCommandFailure(failure) : raisedBeforeEffect(failure);
       }

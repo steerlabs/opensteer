@@ -489,11 +489,14 @@ export class LocalServerRegistry {
         localServers.clients.invalidateInstallation(mutation.installation.id);
       }
       if (runnerId !== null) {
-        if (input.publication && runnerStart?.attemptId()) {
+        if (runnerStart) {
           const active = (await store.localMcp.list(mutation.installation.id)).find(
-            (server) => server.runtimeOwnerAttemptId === runnerStart.attemptId(),
+            (server) =>
+              server.runtimeRequested && server.runtimeOwnerAttemptId === runnerStart.attemptId(),
           );
-          if (active) await localServers.discoverServer(active.id, true);
+          if (!active)
+            throw refused("conflict", "The server changed before the start could be confirmed.");
+          await localServers.discoverServer(active.id, active.runtimeOwnerAttemptId);
         } else if (!unchanged)
           localServers.startRequestedServers(
             (server) => server.installationId === mutation.installation.id,
