@@ -176,5 +176,20 @@ it("shows a read error without exposing the exception's text", async () => {
   const { node } = await mount("/apps", new Error("ECONNRESET /Users/person/secret"));
   await vi.waitFor(() => expect(node.querySelector('[role="alert"]')).not.toBeNull());
   expect(node.textContent).not.toContain("ECONNRESET");
-  expect(node.querySelector('[role="alert"]')?.textContent).toContain("Couldn't load apps.");
+  expect(node.querySelector('[role="alert"]')?.textContent).toContain("Something went wrong.");
+});
+
+it("searches Settings without filtering out plugins that have no page", async () => {
+  const { list, node } = await mount("/settings/plugins");
+  const search = node.querySelector<HTMLInputElement>('input[aria-label="Search plugins"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+      search,
+      "calendar",
+    );
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await vi.waitFor(() => expect(list).toHaveBeenLastCalledWith({ query: "calendar" }));
+  await vi.waitFor(() => expect(node.querySelector('a[href$="/installed/tools"]')).not.toBeNull());
+  expect(node.querySelector('a[href$="/installed/ferry-tracker"]')).toBeNull();
 });

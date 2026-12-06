@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { mutationIdempotencyKey, unwrapRpcResult } from "@opensteer/client/host";
+import { appIsShared, mutationIdempotencyKey, unwrapRpcResult } from "@opensteer/client/host";
 import {
   AppHostedEnvKeySchema,
   type AppHostedEnvPatch,
@@ -25,7 +25,7 @@ function useShareActions(data: InstalledPluginView, reload: () => void) {
   const kind = hosted?.kind ?? (data.server?.kind === "http" ? "server" : "static");
   const status = hosted ? hostedStatus(hosted) : null;
   const entry = share?.entries[0];
-  const shared = Boolean(entry);
+  const shared = appIsShared(data);
   const unavailable =
     !hosted && !share?.hostedAvailable
       ? "Sharing uses Opensteer’s cloud and requires an Opensteer Account."

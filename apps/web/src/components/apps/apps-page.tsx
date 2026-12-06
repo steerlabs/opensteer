@@ -1,13 +1,18 @@
 import { memo, useState, type CSSProperties } from "react";
 import { Link } from "react-router";
 import {
-  formatTimeAgo,
+  appCover,
+  appFacts,
+  appNoticeTitle,
+  appOrigin,
+  appStatus,
   markColorPaint,
-  threadInDirectory,
-  unwrapRpcResult,
+  sameAppOrigin,
+  type AppActionFailure,
   type HostClient,
+  type PluginsList,
 } from "@opensteer/client/host";
-import { useDebouncedValue, useHostSelector, usePagedList } from "@opensteer/client/react";
+import { useDebouncedValue, useHostSelector, usePluginsList } from "@opensteer/client/react";
 import type { PluginSummaryView } from "@opensteer/protocol";
 import { useMinuteClock } from "../../ui-utils.js";
 import { useShell } from "../app-shell.js";
@@ -17,9 +22,8 @@ import { LoadingRows } from "../loading-rows.js";
 import { PageTopbar } from "../page-header.js";
 import { pluginPath } from "../plugins/plugins-area.js";
 import { SettingsError } from "../settings/primitives.js";
-import { useSettingsRead } from "../settings/use-settings-read.js";
-import { useToast } from "../toast.js";
-import { act, readWords, toastFailure } from "../use-action.js";
+import { useMoreInstalledPlugins } from "../plugins/use-more-installed-plugins.js";
+import { act } from "../use-action.js";
 import { AreaLink } from "../workspace/area-link.js";
 import { taskPath } from "../workspace/navigation.js";
 import { TaskMark } from "../workspace/task-mark.js";
@@ -32,32 +36,9 @@ export function AppsPage() {
   const [search, setSearch] = useState("");
   const query = useDebouncedValue(search.trim());
   const filter = { hasPage: true, ...(query ? { query } : {}) };
-  const first = useSettingsRead(
-    () => hostClient.rpc["plugins.installed.list"](filter).then(unwrapRpcResult),
-    `apps:${query}`,
-    false,
-    undefined,
-    "apps",
-  );
-  const cursor = first.data?.cursor ?? null;
-  const [openedMore, setOpenedMore] = useState<string | null>(null);
-  const showMore = cursor !== null && openedMore === cursor;
-  const more = usePagedList(
-    showMore
-      ? async (next) => {
-          const result = await hostClient.rpc["plugins.installed.page"]({
-            ...filter,
-            cursor: next ?? cursor,
-          }).then(unwrapRpcResult);
-          return { items: result.plugins, nextCursor: result.cursor };
-        }
-      : null,
-    `apps-more:${query}:${cursor}`,
-    hostClient,
-  );
-  const apps =
-    first.data?.plugins && showMore ? [...first.data.plugins, ...more.items] : first.data?.plugins;
-  const moreCursor = showMore ? more.nextCursor : cursor;
+  const { list, state } = usePluginsList(hostClient, filter);
+  const more = useMoreInstalledPlugins(hostClient, state.cursor, filter);
+  const apps = state.plugins && [...state.plugins, ...more.items];
   return (
     <div className="page">
       <PageTopbar onOpenNavigation={openMobileNavigation} title="Apps" />
@@ -76,14 +57,31 @@ export function AppsPage() {
             />
           </label>
         </header>
-        <SettingsError message={first.error} />
-        {first.error ? (
-          <button className="btn btn--small" onClick={first.reload} type="button">
+        <SettingsError message={state.error} />
+        {state.error ? (
+          <button className="btn btn--small" onClick={() => void list.reload()} type="button">
             Try again
           </button>
         ) : !apps ? (
           <LoadingRows label="Loading apps" />
         ) : null}
+        {state.notices.map((notice) => (
+          <p className="notice" key={notice.pluginId} role={notice.message ? "alert" : "status"}>
+            <span>
+              {appNoticeTitle(notice)}
+              {notice.message ? `. ${notice.message}` : null}
+            </span>
+            {notice.message ? (
+              <button
+                className="btn btn--small"
+                onClick={() => list.dismissFailure(notice.pluginId)}
+                type="button"
+              >
+                Dismiss
+              </button>
+            ) : null}
+          </p>
+        ))}
         {apps?.length === 0 ? (
           <p className="apps-empty">
             {query ? "No apps match your search." : "No apps yet. Ask your agent to build one."}
@@ -93,28 +91,27 @@ export function AppsPage() {
           <ul aria-label="Apps" className="apps-grid">
             {apps.map((plugin) => (
               <AppTile
+                failure={state.failures.get(plugin.id) ?? null}
                 hostClient={hostClient}
                 key={plugin.id}
+                list={list}
                 now={now}
+                opening={state.pending.get(plugin.id) === "open"}
                 plugin={plugin}
                 workspace={workspace}
               />
             ))}
           </ul>
         ) : null}
-        <SettingsError message={readWords(more.error)} />
-        {moreCursor || more.loading || more.error ? (
+        <SettingsError message={more.error} />
+        {more.hasMore ? (
           <button
             className="btn btn--small"
-            disabled={more.loading || more.loadingMore}
-            onClick={() => {
-              if (!showMore) setOpenedMore(cursor);
-              else if (more.error) more.reload();
-              else more.more();
-            }}
+            disabled={more.loading}
+            onClick={more.more}
             type="button"
           >
-            {more.loading || more.loadingMore ? "Loading…" : "Show more apps"}
+            {more.loading ? "Loading…" : "Show more apps"}
           </button>
         ) : null}
       </div>
@@ -122,34 +119,41 @@ export function AppsPage() {
   );
 }
 
-const serverStatus = {
-  running: { label: "Running", tone: "ok" },
-  stopped: { label: "Stopped", tone: "muted" },
-  failed: { label: "Failed", tone: "bad" },
-  offline: { label: "Offline", tone: "warn" },
-} satisfies Record<
-  NonNullable<PluginSummaryView["server"]>["state"],
-  { label: string; tone: string }
->;
-
 const AppTile = memo(function AppTile({
+  failure,
   hostClient,
+  list,
   now,
+  opening,
   plugin,
   workspace,
 }: {
+  readonly failure: AppActionFailure | null;
   readonly hostClient: HostClient;
+  readonly list: PluginsList;
   readonly now: number;
+  readonly opening: boolean;
   readonly plugin: PluginSummaryView;
   readonly workspace: WorkspaceState | null;
 }) {
-  const toast = useToast();
-  const [opening, setOpening] = useState(false);
-  const origin = useHostSelector(hostClient, (snapshot) =>
-    plugin.taskId ? threadInDirectory(plugin.taskId, snapshot) : undefined,
+  const origin = useHostSelector(
+    hostClient,
+    (snapshot) => appOrigin(snapshot, plugin.taskId),
+    sameAppOrigin,
   );
-  const paint = markColorPaint[origin?.color ?? (plugin.server ? "teal" : "blue")];
-  const status = plugin.server ? serverStatus[plugin.server.state] : null;
+  const cover = appCover(plugin, origin?.mark ?? null);
+  const paint = markColorPaint[cover.color];
+  const status = appStatus(plugin, opening ? "open" : null);
+  const computer = useHostSelector(hostClient, (snapshot) =>
+    snapshot.machines.length > 1 && plugin.server?.computerId
+      ? (snapshot.machines.find(
+          (machine) =>
+            machine.id === plugin.server?.computerId ||
+            machine.selfRunnerId === plugin.server?.computerId,
+        )?.name ?? null)
+      : null,
+  );
+  const facts = appFacts(plugin, { computer, now: new Date(now) });
   return (
     <li aria-busy={opening} className="app-tile">
       <button
@@ -158,14 +162,13 @@ const AppTile = memo(function AppTile({
         disabled={opening || !workspace}
         onClick={() => {
           if (!workspace || opening) return;
-          setOpening(true);
           const show = workspace.nav.beginPlaceOperation();
-          void act(hostClient, { label: "open this plugin", done: "opened" }, () =>
-            hostClient.openTab({ kind: "plugin", pluginId: plugin.id }),
-          )
-            .then((tab) => show({ kind: "tab", tabId: tab.tabId }))
-            .catch((reason: unknown) => toastFailure(toast)(reason))
-            .finally(() => setOpening(false));
+          void list.track(plugin.id, "open", async () => {
+            const tab = await act(hostClient, { label: "open this plugin", done: "opened" }, () =>
+              hostClient.openTab({ kind: "plugin", pluginId: plugin.id }),
+            );
+            show({ kind: "tab", tabId: tab.tabId });
+          });
         }}
         style={
           {
@@ -176,7 +179,7 @@ const AppTile = memo(function AppTile({
         type="button"
       >
         <span aria-hidden className="app-tile__glyph">
-          <IconGlyph icon={origin?.icon ?? (plugin.server ? "server" : "document")} />
+          <IconGlyph icon={cover.icon} />
         </span>
       </button>
       <div className="app-tile__meta">
@@ -191,11 +194,13 @@ const AppTile = memo(function AppTile({
                 {status.label}
               </span>
             ) : null}
-            <span>{formatTimeAgo(plugin.updatedAt, new Date(now))}</span>
+            {facts.map((fact) => (
+              <span key={fact}>{fact}</span>
+            ))}
           </p>
           {origin ? (
-            <AreaLink className="app-tile__origin" to={taskPath(origin.id)}>
-              <TaskMark mark={{ icon: origin.icon, color: origin.color ?? null }} size={16} />
+            <AreaLink className="app-tile__origin" to={taskPath(origin.threadId)}>
+              <TaskMark mark={origin.mark} size={16} />
               <span>{origin.title || "Chat"}</span>
             </AreaLink>
           ) : null}
@@ -209,6 +214,19 @@ const AppTile = memo(function AppTile({
           <Icon name="settings" />
         </Link>
       </div>
+      {failure ? (
+        <p className="notice notice--error" role="alert">
+          <span>{failure.message}</span>
+          <button
+            aria-label="Dismiss"
+            className="icon-btn"
+            onClick={() => list.dismissFailure(plugin.id)}
+            type="button"
+          >
+            <Icon name="close" />
+          </button>
+        </p>
+      ) : null}
     </li>
   );
 });

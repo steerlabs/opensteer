@@ -237,7 +237,7 @@ it("proxies App and plugin page requests to the Host while keeping the main Vite
     const viewer = vite.httpServer?.address();
     if (!viewer || typeof viewer === "string") throw new Error("Missing viewer listener");
     const response = await fetch(
-      `http://127.0.0.1:${viewer.port}/v1/apps/test/dark/token/api/items`,
+      `http://127.0.0.1:${viewer.port}/v1/plugin-pages/test/dark/token/api/items`,
       {
         method: "OPTIONS",
         headers: {

@@ -38,8 +38,7 @@ export function useSettingsRead<T>(
         subscribeInvalidation: (listener) => {
           const releasePlugins = hostClient.subscribePluginsChanged((change) => {
             const { categories, pluginId } = watched.current ?? {};
-            if (pluginId && change.pluginIds && !change.pluginIds.includes(pluginId)) return;
-            if (pluginChangeAffects(change, categories)) listener();
+            if (pluginChangeAffects(change, categories, pluginId)) listener();
           });
           if (!staleWith) return releasePlugins;
           const releaseResource = hostClient.watchPersonalResource(staleWith, listener);

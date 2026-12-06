@@ -1,6 +1,6 @@
-import { useApp, useAppView } from "@opensteer/client/react";
-import type { AppEntry, HostClient } from "@opensteer/client/host";
-import { AppIdSchema, type TabId } from "@opensteer/core";
+import { useAppView, usePlugin } from "@opensteer/client/react";
+import type { PluginEntry, HostClient } from "@opensteer/client/host";
+import type { TabId } from "@opensteer/core";
 import {
   useContext,
   useEffect,
@@ -20,16 +20,16 @@ import { AppFrame, AppLoadFailure, AppLoading, useAppTheme } from "./app-frame.j
 const noSubscription = () => () => undefined;
 
 /** While open as a tab it is a row that goes there, so a client never runs two copies. */
-export function AppCard({ entry }: { readonly entry: AppEntry }) {
+export function AppCard({ entry }: { readonly entry: PluginEntry }) {
   const client = useContext(TranscriptHostClientContext);
   const workspace = useOptionalWorkspace();
   const card = useRef<HTMLElement | null>(null);
-  const { appId } = entry;
+  const { pluginId } = entry;
   // The app's one tab, while the person's list has it: then this card is a way there.
   const appTab = useSyncExternalStore(client?.subscribe ?? noSubscription, () => {
     if (!client) return null;
     for (const tab of client.getSnapshot().tabs.rows.values())
-      if (tab.kind === "app" && tab.appId === appId) return tab;
+      if (tab.kind === "plugin" && tab.pluginId === pluginId) return tab;
     return null;
   });
   // The pressed control is replaced; the keyboard stays in this card.
@@ -128,7 +128,7 @@ function LiveApp({
 }: {
   readonly card: RefObject<HTMLElement | null>;
   readonly client: HostClient | null;
-  readonly entry: AppEntry;
+  readonly entry: PluginEntry;
   readonly onOpened: () => void;
   readonly workspace: WorkspaceState | null;
 }) {
@@ -146,10 +146,9 @@ function LiveApp({
     observer.observe(card.current);
     return () => observer.disconnect();
   }, [card, near]);
-  const parsedAppId = AppIdSchema.safeParse(entry.appId);
-  const app = useApp(client, parsedAppId.success ? parsedAppId.data : null);
-  const { view, failed, retry, reopen } = useAppView(client, entry.appId, theme, near);
-  const title = app?.name || view?.title || entry.title;
+  const plugin = usePlugin(client, entry.pluginId);
+  const { view, failed, retry, reopen } = useAppView(client, entry.pluginId, theme, near);
+  const title = plugin?.plugin.name || view?.title || entry.title;
   return (
     <>
       <header className="app-card__header">
@@ -163,7 +162,7 @@ function LiveApp({
               void act(
                 client,
                 { label: "open this app", done: "opened", happened: "this app opened" },
-                () => client.openTab({ kind: "app", appId: AppIdSchema.parse(entry.appId) }),
+                () => client.openTab({ kind: "plugin", pluginId: entry.pluginId }),
               )
                 .then((tab) => {
                   show({ kind: "tab", tabId: tab.tabId });
@@ -180,7 +179,7 @@ function LiveApp({
         <AppLoadFailure retry={retry} />
       ) : view ? (
         <AppFrame
-          appId={entry.appId}
+          pluginId={entry.pluginId}
           hostClient={client}
           key={view.url}
           url={view.url}

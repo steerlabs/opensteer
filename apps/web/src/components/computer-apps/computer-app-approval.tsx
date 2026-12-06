@@ -110,7 +110,7 @@ function ApprovalMark({ view }: { readonly view: ComputerAppApprovalView }) {
         <AppMark identity={view.app} machineId={view.runnerId} />
       ) : (
         <span className="intg-icon">
-          <Icon name={view.mark === "plugin" ? "puzzle" : "app"} />
+          <Icon name="app" />
         </span>
       )}
     </span>

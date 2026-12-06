@@ -35,31 +35,13 @@ function versionRow(node: ParentNode, version: number) {
   return found!;
 }
 
+const pluginId = "app_10000000-0000-4000-8000-000000000005";
+
 describe("Web plugin versions", () => {
   it("activates a retained version by number from Settings without launch approval controls", async () => {
     client = new MockHostClient({ latencyMs: 0 });
     await client.load();
     await client.rpc["plugins.accounts.list"]({});
-    const rpc = client.rpc;
-    const read = async (...args: Parameters<HostClient["rpc"]["plugins.get"]>) => {
-      const result = await rpc["plugins.get"](...args);
-      if (!result.ok) return result;
-      return {
-        ...result,
-        data: {
-          ...result.data,
-          versions: result.data.versions.map((version) => ({
-            ...version,
-            version: Number(version.id.split("_").at(-1)),
-          })),
-        },
-      };
-    };
-    Object.defineProperty(client, "rpc", {
-      value: new Proxy(rpc, {
-        get: (target, name) => (name === "plugins.get" ? read : Reflect.get(target, name)),
-      }),
-    });
     const dispatch = vi.spyOn(client, "dispatch");
     harness.client = client;
     const node = document.createElement("div");
@@ -68,12 +50,12 @@ describe("Web plugin versions", () => {
 
     await act(async () =>
       root!.render(
-        <MemoryRouter initialEntries={["/settings/plugins/installed/plg_linear"]}>
+        <MemoryRouter initialEntries={[`/settings/plugins/installed/${pluginId}`]}>
           <PluginsArea />
         </MemoryRouter>,
       ),
     );
-    await vi.waitFor(() => expect(versionRow(node, 3).textContent).toContain("In use"));
+    await vi.waitFor(() => expect(versionRow(node, 2).textContent).toContain("In use"));
     expect(versionRow(node, 1).textContent).toContain("Use this version");
     expect(node.textContent).not.toContain("Opensteer API access");
     expect(node.textContent).not.toContain("Use as Home");
@@ -88,7 +70,7 @@ describe("Web plugin versions", () => {
     expect(dispatch).toHaveBeenCalledWith({
       type: "plugins.version.activate",
       idempotencyKey: expect.any(String),
-      pluginId: "plg_linear",
+      pluginId,
       version: 1,
     });
     await vi.waitFor(() => expect(versionRow(node, 1).textContent).toContain("In use"));

@@ -1,4 +1,4 @@
-import { act, failureWords, readWords } from "../use-action.js";
+import { act, failureWords } from "../use-action.js";
 import { useId, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
@@ -7,11 +7,8 @@ import {
   pluginCatalogListView,
   pluginCatalogReader,
   pluginEngineNotice,
-  pluginEngineRefusal,
   pluginInstalledGroups,
-  pluginInstalledReader,
   pluginStatusView,
-  readInstalledPlugins,
   type PluginCatalogEntryView,
   type PluginEngineStateView,
   type PluginSummaryView,
@@ -21,6 +18,7 @@ import type { IntegrationDefinitionSummaryView } from "@opensteer/integration-co
 import {
   useDebouncedValue,
   usePagedList,
+  usePluginsList,
   usePluginEngine as usePluginEngineState,
 } from "@opensteer/client/react";
 import { useShell } from "../app-shell.js";
@@ -30,11 +28,11 @@ import { Icon } from "../icon.js";
 import { PluginIcon } from "../integration-icon.js";
 import { LoadingRows } from "../loading-rows.js";
 import { SectionHeader, SettingsError, SettingsSegmented } from "../settings/primitives.js";
-import { useSettingsRead } from "../settings/use-settings-read.js";
 import { AgentHomeSkills } from "./agent-home-skills.js";
 import { DeviceAppRows, SetUpDeviceApp } from "./device-app-catalog.js";
 import { PluginAccounts } from "./plugin-accounts.js";
 import { PluginPage } from "./plugin-page.js";
+import { useMoreInstalledPlugins } from "./use-more-installed-plugins.js";
 
 export const pluginsPath = "/settings/plugins";
 export const pluginPath = (pluginId: string) =>
@@ -85,25 +83,14 @@ export function PluginsArea() {
 
 function InstalledPlugins() {
   const { hostClient } = useShell();
-  const installed = useSettingsRead(
-    () => readInstalledPlugins(hostClient),
-    "plugins-installed",
-    true,
-  );
-  const refused = installed.data ? null : pluginEngineRefusal(installed.issue);
-  const engine = usePluginEngine(installed.data?.engine ?? refused);
+  const [search, setSearch] = useState("");
+  const query = useDebouncedValue(search.trim());
+  const filter = query ? { query } : {};
+  const { list, state: installed } = usePluginsList(hostClient, filter);
+  const engine = usePluginEngine(installed.engine);
   const [installing, setInstalling] = useState(false);
-  const cursor = installed.data?.cursor ?? null;
-  // Plugins past the first page load only when asked for, from where it ended.
-  const [showingMore, setShowingMore] = useState<string | null>(null);
-  const more = usePagedList(
-    cursor && showingMore === cursor ? pluginInstalledReader(hostClient, cursor) : null,
-    `installed-more:${cursor}`,
-    hostClient,
-  );
-  const first = installed.data?.plugins ?? null;
-  const plugins = first && showingMore === cursor ? [...first, ...more.items] : first;
-  const moreCursor = showingMore === cursor ? more.nextCursor : cursor;
+  const more = useMoreInstalledPlugins(hostClient, installed.cursor, filter);
+  const plugins = installed.plugins && [...installed.plugins, ...more.items];
   return (
     <div className="plugins-area">
       <SectionHeader
@@ -116,18 +103,29 @@ function InstalledPlugins() {
           </Link>
         }
       />
+      <label className="settings-plugin-search">
+        <Icon name="search" />
+        <input
+          aria-label="Search plugins"
+          maxLength={200}
+          onChange={(event) => setSearch(event.currentTarget.value)}
+          placeholder="Search plugins"
+          type="search"
+          value={search}
+        />
+      </label>
       <EngineNotice engine={engine} />
-      <SettingsError message={!refused ? installed.error : null} />
-      {installed.error && !installed.data ? (
-        <button className="btn plugins-retry" onClick={installed.reload} type="button">
+      <SettingsError message={installed.error} />
+      {installed.error && !plugins ? (
+        <button className="btn plugins-retry" onClick={() => void list.reload()} type="button">
           Try again
         </button>
-      ) : !installed.data ? (
-        <LoadingRows label="Loading plugins" rows={3} />
       ) : plugins === null ? (
         engine?.status === "unavailable" ? null : (
-          <LoadingRows label="Starting plugins" rows={3} />
+          <LoadingRows label="Loading plugins" rows={3} />
         )
+      ) : query && plugins.length === 0 ? (
+        <p className="settings-catalog__empty">No plugins match your search.</p>
       ) : plugins.length === 0 ? (
         <div className="plugins-empty">
           <span aria-hidden className="plugins-empty__glyph">
@@ -155,15 +153,10 @@ function InstalledPlugins() {
               </div>
             </section>
           ))}
-          <SettingsError message={readWords(more.error)} />
-          {moreCursor || more.loading ? (
-            <button
-              className="btn"
-              disabled={more.loading || more.loadingMore}
-              onClick={() => (showingMore === cursor ? more.more() : setShowingMore(cursor))}
-              type="button"
-            >
-              {more.loading || more.loadingMore ? "Loading…" : "Show more plugins"}
+          <SettingsError message={more.error} />
+          {more.hasMore ? (
+            <button className="btn" disabled={more.loading} onClick={more.more} type="button">
+              {more.loading ? "Loading…" : "Show more plugins"}
             </button>
           ) : null}
         </>
@@ -262,12 +255,8 @@ function PluginCatalog() {
   const [query, setQuery] = useState("");
   // Each pause in typing is one read of the Host, not each keystroke.
   const search = useDebouncedValue(query.trim());
-  const installed = useSettingsRead(
-    () => readInstalledPlugins(hostClient),
-    "plugins-installed",
-    true,
-  );
-  const engine = usePluginEngine(installed.data?.engine ?? null);
+  const { state: installed } = usePluginsList(hostClient);
+  const engine = usePluginEngine(installed.engine);
   const list = usePagedList(
     pluginCatalogReader(hostClient, search),
     `catalog:${search}`,
@@ -341,7 +330,7 @@ function PluginCatalog() {
       ) : (
         <div className="card plugins-catalog" role="list">
           {list.items.map((entry) => {
-            const already = pluginCatalogInstalled(entry, installed.data?.plugins ?? []);
+            const already = pluginCatalogInstalled(entry, installed.plugins ?? []);
             return (
               <div className="card__row plugins-catalog__row" key={entry.id} role="listitem">
                 <PluginIcon iconRef={entry.iconRef} id={entry.id} name={entry.name} />

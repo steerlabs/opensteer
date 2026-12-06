@@ -2,6 +2,7 @@ import { act, failureWords, readWords } from "../use-action.js";
 import { useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
+  activatePluginVersion,
   pluginEmptyToolsText,
   answerPluginScheduledRun,
   configurePluginSchedule,
@@ -24,6 +25,7 @@ import {
   pluginSkillsReader,
   pluginToolsReader,
   pluginVersionsReader,
+  readPlugin,
   readPluginWebhookSetup,
   removePlugin,
   removePluginWebhook,
@@ -36,7 +38,6 @@ import {
   type InstalledPluginView,
   type PluginRequirementTarget,
 } from "@opensteer/client/plugins";
-import { mutationIdempotencyKey, unwrapRpcResult } from "@opensteer/client/host";
 import {
   useAppView,
   usePluginScheduleRuns,
@@ -85,7 +86,7 @@ function usePluginAction() {
 export function PluginPage({ pluginId }: { readonly pluginId: string }) {
   const { hostClient } = useShell();
   const detail = useSettingsRead(
-    () => hostClient.rpc["plugins.get"]({ pluginId }).then(unwrapRpcResult),
+    () => readPlugin(hostClient, pluginId),
     `plugin:${pluginId}`,
     false,
     {
@@ -234,7 +235,7 @@ export function PluginPageView({
 }) {
   const { hostClient } = useShell();
   const theme = useAppTheme();
-  const { view, failed, retry, reopen } = useAppView(hostClient, pluginId, theme, true, "plugin");
+  const { view, failed, retry, reopen } = useAppView(hostClient, pluginId, theme);
   return (
     <Dialog title={title} wide onClose={onClose}>
       {view ? (
@@ -1131,17 +1132,10 @@ function VersionsSection({
                 disabled={action.pending !== null}
                 onClick={() =>
                   action.run("activate", () =>
-                    hostClient
-                      .dispatch({
-                        type: "plugins.version.activate",
-                        idempotencyKey: mutationIdempotencyKey(`plugin-version:${data.plugin.id}`),
-                        pluginId: data.plugin.id,
-                        version: confirming,
-                      })
-                      .then(() => {
-                        setConfirming(null);
-                        reload();
-                      }),
+                    activatePluginVersion(hostClient, data.plugin.id, confirming).then(() => {
+                      setConfirming(null);
+                      reload();
+                    }),
                   )
                 }
                 type="button"

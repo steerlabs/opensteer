@@ -1,8 +1,13 @@
 import { useId, useState } from "react";
-import { mutationIdempotencyKey, unwrapRpcResult } from "@opensteer/client/host";
+import {
+  appServerControls,
+  appStatus,
+  mutationIdempotencyKey,
+  unwrapRpcResult,
+} from "@opensteer/client/host";
 import { fixDeviceDraftText } from "@opensteer/client/settings";
 import { DeviceIdSchema } from "@opensteer/core";
-import { LocalMcpSecretValuesSchema } from "@opensteer/integration-core";
+import { pluginServerSecretsToSend } from "@opensteer/client/plugins";
 import type { PluginServerView, PluginSummaryView } from "@opensteer/protocol";
 import { Link } from "react-router";
 import { useShell } from "../app-shell.js";
@@ -13,13 +18,6 @@ import { SettingsError, SettingsRow } from "../settings/primitives.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
 import { useStartTaskFor } from "../start-task-draft.js";
 import { act, failureWords } from "../use-action.js";
-
-const serverState: Record<PluginServerView["state"], string> = {
-  running: "Running",
-  stopped: "Stopped",
-  failed: "Failed",
-  offline: "Offline",
-};
 
 export function PluginServer({
   plugin,
@@ -41,8 +39,7 @@ export function PluginServer({
       server.computerId !== null &&
       (machine.id === server.computerId || machine.selfRunnerId === server.computerId),
   );
-  const canStart = server.desiredState === "stopped" || server.state === "failed";
-  const canStop = server.desiredState === "running";
+  const controls = appServerControls({ server });
   const targets = snapshot.machines.filter(
     (machine) =>
       machine.id !== computer?.id &&
@@ -73,11 +70,11 @@ export function PluginServer({
       <h2 className="settings-group__title">Server</h2>
       <div className="card">
         <SettingsRow
-          title={serverState[server.state]}
+          title={appStatus({ server }, null)?.label}
           detail={computer ? <Link to={deviceRoute(computer.id)}>{computer.name}</Link> : undefined}
           action={
             <span className="form-actions">
-              {canStart ? (
+              {controls.start ? (
                 <button
                   className="btn btn--small"
                   disabled={pending}
@@ -87,7 +84,7 @@ export function PluginServer({
                   Start server
                 </button>
               ) : null}
-              {canStop ? (
+              {controls.stop ? (
                 <button
                   className="btn btn--small"
                   disabled={pending}
@@ -207,10 +204,7 @@ function EditSecrets({
   const [error, setError] = useState<string | null>(null);
   const formId = useId();
   const fields = read.data?.secrets ?? [];
-  const changes = Object.fromEntries(
-    fields.flatMap(({ name }) => (values[name] ? [[name, values[name]]] : [])),
-  );
-  const hasChanges = Object.keys(changes).length > 0;
+  const hasChanges = fields.some(({ name }) => Boolean(values[name]));
   return (
     <Dialog
       footer={
@@ -239,9 +233,9 @@ function EditSecrets({
         onSubmit={(event) => {
           event.preventDefault();
           if (pending || !hasChanges) return;
-          const parsed = LocalMcpSecretValuesSchema.safeParse(changes);
-          if (!parsed.success) {
-            setError("Enter valid values for the server secrets.");
+          const entered = pluginServerSecretsToSend(fields, values);
+          if (!entered.ok) {
+            setError(entered.message);
             return;
           }
           setPending(true);
@@ -251,7 +245,7 @@ function EditSecrets({
               type: "plugins.server.secrets.set",
               idempotencyKey: mutationIdempotencyKey(`plugin-server-secrets:${pluginId}`),
               pluginId,
-              secrets: parsed.data,
+              secrets: { ...entered.secrets },
             }),
           )
             .then(onSaved)
