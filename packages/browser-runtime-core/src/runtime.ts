@@ -2035,7 +2035,10 @@ export class BrowserRuntime implements NativePresentationSource {
         // supervisor restart must still run after it.
         await this.pages.shutdown(pageShutdownMs);
         if (failures.length)
-          throw new AggregateError(failures, "Browser resources could not be closed.");
+          throw new AggregateError(
+            failures,
+            `Browser resources could not be closed: ${failures.map((error) => (error instanceof Error ? error.message : String(error))).join("; ")}`,
+          );
         this.hosts.clear();
         this.sessions.clear();
       } finally {
