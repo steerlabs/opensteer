@@ -48,6 +48,7 @@ const socketSources = [
   "apps/host/src/server.ts",
   "apps/host/src/server/browser-source-registration.ts",
   "apps/host/src/server/connection-drain.ts",
+  "apps/host/src/server/runner-ingress.ts",
   "apps/host/src/shell/shell-routes.ts",
 ];
 
