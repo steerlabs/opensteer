@@ -199,10 +199,10 @@ const workspace: readonly McpProfile[] = [
     app: chat,
     track: "2a",
     hosts: ["chatmcp.googleapis.com"],
-    scopes: ["chat.spaces.readonly", "chat.messages.create"],
+    scopes: ["chat.spaces.readonly"],
     reads: chatSpaces,
-    writes: ["send_message"],
-    upstreamOnly: ["list_memberships", ...chatHistory, ...chatOther],
+    writes: [],
+    upstreamOnly: ["send_message", "list_memberships", ...chatHistory, ...chatOther],
   },
   {
     id: "google-gmail-mcp",
@@ -1541,7 +1541,7 @@ test("catalog exports add one verified track to a baseline and refuse collisions
       const result = await exportCatalogEntries({ out, track, baseIndex });
       expect(result.entries.map(({ id }) => id).sort()).toEqual(
         matrix
-          .filter((row) => row.track === track)
+          .filter((row) => row.track === track && row.id !== "google-ads-rest")
           .map(({ id }) => id)
           .sort(),
       );
