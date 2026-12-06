@@ -278,12 +278,12 @@ export default defineApp({}, { tools: router({ tick }) });`,
       },
       owner,
     );
-    const loadView = async (
-      view: { title: string; entryUrl?: string | null },
-      title = "Ticker",
-    ) => {
+    const pageView = (theme: "light" | "dark", subjectPluginId = pluginId) =>
+      testRpcData(host.origin, "plugins.page.view", { pluginId: subjectPluginId, theme }, owner);
+    const loadView = async (view: Awaited<ReturnType<typeof pageView>>, title = "Ticker") => {
       expect(view.title).toBe(title);
-      const entry = new URL(view.entryUrl!);
+      if (!view.entryUrl) throw new Error("Missing the plugin's isolated page URL");
+      const entry = new URL(view.entryUrl);
       expect(entry.origin).not.toBe(host.origin.origin);
       const login = await host.runtime.app.inject({
         method: "GET",
@@ -316,8 +316,6 @@ export default defineApp({}, { tools: router({ tick }) });`,
           payload: { method, params, idempotencyKey: randomUUID() },
         });
     };
-    const pageView = (theme: "light" | "dark", subjectPluginId = pluginId) =>
-      testRpcData(host.origin, "plugins.page.view", { pluginId: subjectPluginId, theme }, owner);
     expect(await (await fetch(host.origin)).text()).toContain("Standard Opensteer");
     const callDarkPage = await loadView(await pageView("dark"));
     const ownerCall = await callPluginTool(
