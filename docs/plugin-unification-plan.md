@@ -625,6 +625,38 @@ Stage 1 leaves these to later stages:
 - `plugin_hosted_deployments` has no version foreign keys yet, because the legacy hosted row
   names versions without one. The stage 4 hosted cutover adds same-plugin version keys.
 
+Stage 4 builds its hosted pieces before stage 2's command door lands. Each piece stands alone.
+
+- **The hosted service knows each attempt by the Home's operation ID.**
+  - Deploy metadata carries `operationId`. Replaying the same ID with the same archive returns the
+    same attempt. Replaying it with a different archive is refused.
+  - A cancel that names an operation stops only that attempt. If the attempt has not arrived yet,
+    the cancel fences its ID, and a later deploy under that ID is refused.
+  - `GET /v1/apps/:appId/operations/:operationId` reports the attempt's exact state and whether it
+    is the live copy.
+  - The deploy route and the build worker both check the archive digest the metadata names.
+- **The Home records each attempt on `plugin_hosted_deployments`**, in
+  `packages/database/src/plugin-hosted-operations.ts`.
+  - `recordHostedHandoff` writes the attempt under the connection row lock. It runs before any
+    upload and holds one open attempt per plugin.
+  - `settleHostedOperation` settles only the named attempt, and only on terminal evidence.
+  - `openHostedAttempts` and `referencedHostedDigests` read the record back.
+- **The Home keeps each exact archive by digest**, in `apps/host/src/apps/hosted-artifacts.ts`.
+- **Disconnect has a stopper for hosted attempts**, in
+  `apps/host/src/apps/hosted-operation-stopper.ts`. It cancels the exact attempt. It leaves the
+  attempt unknown until the service reports a terminal state.
+
+Wiring that waits for stage 2:
+
+- `AppService` must snapshot and keep the archive at command time, record the handoff, and send
+  `operationId`. It then follows the exact status and settles the attempt.
+- `connectionAttempts` must register a `hosted` attempt kind that uses the stopper.
+- The `plugins.hosted.deploy/remove/cancel` commands.
+- The artifact sweep.
+- The hosted cutover. The cutover adds same-plugin version keys once writers update
+  `plugin_hosted_deployments` directly. They cannot be added in the backfill's own migration,
+  because that table still has pending deferred trigger events there.
+
 When agent descriptions or guides change (including partial cutovers), update
 `tests/agent-context-budget.json` with the repo's measurement in
 `tests/agent-context-budget.test.ts` and compare it to the parent using

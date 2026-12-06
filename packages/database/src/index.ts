@@ -163,3 +163,4 @@ export * from "./command-request-store.js";
 export * from "./command-proposal-reach.js";
 export * from "./home-problems.js";
 export * from "./plugin-registry-store.js";
+export * from "./plugin-hosted-operations.js";
