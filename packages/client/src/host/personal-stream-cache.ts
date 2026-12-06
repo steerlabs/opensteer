@@ -1,4 +1,3 @@
-import { utf8ByteLength } from "@opensteer/core";
 import type {
   PersonalResumeCursor,
   PersonalShellSnapshotSchema,
@@ -8,9 +7,10 @@ import type { TranscriptState } from "./thread-transcript-store.js";
 /**
  * Raised whenever what a saved scope holds may be wrong for the current Host. 71: a shell saved
  * before the Host sent only sidebar tasks may hold the task that was selected as it loaded, a
- * nested helper among them, and a resume replays only what changed after it.
+ * nested helper among them, and a resume replays only what changed after it. 72 puts the fence
+ * in the mobile file header for bounded startup reads.
  */
-export const personalCacheFormat = 71;
+export const personalCacheFormat = 72;
 
 export interface PersonalCacheScope {
   readonly deploymentId: string;
@@ -37,7 +37,30 @@ type Identity = Pick<PersonalCacheScope, "deploymentId" | "viewerId" | "epoch">;
 
 type Viewer = Pick<PersonalCacheScope, "deploymentId" | "viewerId">;
 
+export type CheckpointQuietGate = (
+  callback: () => void,
+  options: { readonly maxDelayMs: number },
+) => (() => void) | void;
+
+export interface PreparedPersonalCheckpoint {
+  readonly checkpoint: PersonalStreamCheckpoint;
+  readonly fence: number;
+  readonly value: string;
+  readonly bytes: Uint8Array;
+}
+
+export function preparePersonalCheckpoint(
+  checkpoint: PersonalStreamCheckpoint,
+  fence: number,
+): PreparedPersonalCheckpoint | null {
+  const value = JSON.stringify({ ...checkpoint, fence });
+  const bytes = new TextEncoder().encode(value);
+  if (bytes.byteLength > personalCheckpointMaxBytes) return null;
+  return { checkpoint, fence, value, bytes };
+}
+
 export interface PersonalStreamCache {
+  readonly whenQuiet?: CheckpointQuietGate;
   /**
    * The fence a writer for this viewer takes once its identity is confirmed. A clear of the viewer,
    * its Deployment or everything raises the fence, so every write taken under an older one, from
@@ -53,6 +76,7 @@ export interface PersonalStreamCache {
     isCurrent: () => boolean,
     fence: number,
     session?: string,
+    prepared?: PreparedPersonalCheckpoint,
   ): Promise<void>;
   remove(scope: PersonalCacheScope): Promise<void>;
   removeThread(identity: Identity, threadId: string): Promise<void>;
@@ -118,9 +142,16 @@ export interface CheckpointStorage {
   write(
     key: string,
     value: string,
-    guard: Viewer & { readonly fence: number; readonly session?: string | undefined },
+    guard: Viewer & {
+      readonly fence: number;
+      readonly session?: string | undefined;
+      readonly isCurrent?: () => boolean;
+    },
+    bytes?: Uint8Array,
   ): Promise<boolean>;
   remove(keys: readonly string[]): Promise<void>;
+  /** Removes every key `matches` accepts, including files whose header scan is still pending. */
+  removeMatching?(matches: (key: string) => boolean): Promise<void>;
   /** Removes every key `matches` accepts and raises the fence for `scope`, together. */
   clear(matches: (key: string) => boolean, scope: Partial<Viewer>): Promise<void>;
 }
@@ -155,7 +186,11 @@ function storageKey(scope: PersonalCacheScope, threadId: string | null) {
  * current session without knowing the rest of the key.
  */
 export function checkpointKeyDeployment(key: string): string | null {
-  return parseKey(key)?.deploymentId ?? null;
+  return checkpointKeyViewer(key)?.deploymentId ?? null;
+}
+
+export function checkpointKeyViewer(key: string): Viewer | null {
+  return parseKey(key);
 }
 
 function parseKey(key: string): Key | null {
@@ -198,8 +233,40 @@ function parse(serialized: string | null): Stored | null {
 }
 
 /** Saved scope checkpoints, one storage key per scope. Callers validate what `load` returns. */
-export function createPersonalStreamCache(storage: CheckpointStorage): PersonalStreamCache {
+export function createPersonalStreamCache(
+  storage: CheckpointStorage,
+  options: { readonly whenQuiet?: CheckpointQuietGate } = {},
+): PersonalStreamCache {
   let tail = Promise.resolve();
+  let invalidations = noCheckpointFences;
+  const revoking = new Map<string, Partial<Viewer>>();
+  let removalGen = 0;
+  let activeReads = 0;
+  const activeRemovals = new Set<(key: Key) => boolean>();
+  const completedRemovals: Array<{ readonly gen: number; readonly match: (key: Key) => boolean }> =
+    [];
+  const covers = (scope: Partial<Viewer>, viewer: Viewer) =>
+    (scope.deploymentId === undefined || scope.deploymentId === viewer.deploymentId) &&
+    (scope.viewerId === undefined || scope.viewerId === viewer.viewerId);
+  const blocked = (viewer: Viewer, started: CheckpointFences) =>
+    checkpointFence(started, viewer) !== checkpointFence(invalidations, viewer) ||
+    [...revoking.values()].some((scope) => covers(scope, viewer));
+  const removed = (entry: Key, startedRemovalGen: number) => {
+    for (const match of activeRemovals) if (match(entry)) return true;
+    for (const done of completedRemovals)
+      if (done.gen > startedRemovalGen && done.match(entry)) return true;
+    return false;
+  };
+  const withRead = async <T>(work: (startedRemovalGen: number) => Promise<T>): Promise<T> => {
+    const startedRemovalGen = removalGen;
+    activeReads += 1;
+    try {
+      return await work(startedRemovalGen);
+    } finally {
+      activeReads -= 1;
+      if (activeReads === 0) completedRemovals.length = 0;
+    }
+  };
   const serial = <T>(work: () => Promise<T>): Promise<T> => {
     const done = tail.then(work);
     tail = done.then(
@@ -208,39 +275,67 @@ export function createPersonalStreamCache(storage: CheckpointStorage): PersonalS
     );
     return done;
   };
-  const keys = async () => {
+  const keys = async (removeStale = false) => {
     const listed = await storage.list();
     const parsed = listed.map((entry) => ({ ...entry, parsed: parseKey(entry.key) }));
     // Another format is never migrated: it is removed the first time it is seen.
-    const stale = parsed.filter(({ parsed }) => parsed?.format !== personalCacheFormat);
-    if (stale.length) await storage.remove(stale.map(({ key }) => key));
+    if (removeStale) {
+      const stale = parsed.filter(({ parsed }) => parsed?.format !== personalCacheFormat);
+      if (stale.length) await storage.remove(stale.map(({ key }) => key));
+    }
     return parsed.flatMap(({ parsed, savedAt, bytes }) =>
       parsed && parsed.format === personalCacheFormat ? [{ ...parsed, savedAt, bytes }] : [],
     );
   };
-  const removeWhere = (match: (key: Key) => boolean) =>
-    serial(async () => {
-      const doomed = (await keys()).filter(match).map(({ key }) => key);
-      if (doomed.length) await storage.remove(doomed);
+  const removeWhere = (match: (key: Key) => boolean) => {
+    const gen = ++removalGen;
+    activeRemovals.add(match);
+    return serial(async () => {
+      try {
+        if (storage.removeMatching) {
+          await storage.removeMatching((rawKey) => {
+            const parsed = parseKey(rawKey);
+            return Boolean(parsed && parsed.format === personalCacheFormat && match(parsed));
+          });
+        } else {
+          const doomed = (await keys(true)).filter(match).map(({ key }) => key);
+          if (doomed.length) await storage.remove(doomed);
+        }
+      } finally {
+        activeRemovals.delete(match);
+        if (activeReads > 0) completedRemovals.push({ gen, match });
+      }
     });
-  const clearWhere = (match: (key: Key) => boolean, scope: Partial<Viewer>) =>
-    serial(() =>
-      storage.clear((key) => {
+  };
+  const clearWhere = (match: (key: Key) => boolean, scope: Partial<Viewer>) => {
+    // Read-side invalidation starts at the call, even if the durable purge sits behind a write.
+    invalidations = raiseCheckpointFence(invalidations, scope);
+    revoking.set(JSON.stringify([scope.deploymentId, scope.viewerId]), scope);
+    const covered = [...revoking].filter(
+      ([, pending]) =>
+        (scope.deploymentId === undefined || scope.deploymentId === pending.deploymentId) &&
+        (scope.viewerId === undefined || scope.viewerId === pending.viewerId),
+    );
+    return serial(async () => {
+      await storage.clear((key) => {
         const parsed = parseKey(key);
         // Another format's key is never this viewer's to keep.
         return !parsed || parsed.format !== personalCacheFormat || match(parsed);
-      }, scope),
-    );
+      }, scope);
+      // A failed purge keeps its scope blocked until a successful purge covers it.
+      for (const [id, pending] of covered) if (revoking.get(id) === pending) revoking.delete(id);
+    });
+  };
   /** A record saved before its viewer's last clear is never handed out. */
   const current = async (held: Stored | null) => {
     if (!held?.scope) return null;
-    const fence = checkpointFence(await storage.fences(), held.scope);
-    if (held.fence < fence) return null;
+    const fences = await storage.fences().catch(() => null);
+    if (fences === null || held.fence !== checkpointFence(fences, held.scope)) return null;
     const { fence: _fence, ...checkpoint } = held;
     return checkpoint as PersonalStreamCheckpoint;
   };
   const evict = async () => {
-    const held = (await keys()).sort((a, b) => b.savedAt - a.savedAt);
+    const held = (await keys(true)).sort((a, b) => b.savedAt - a.savedAt);
     let total = 0;
     const doomed = held.filter((entry, index) => {
       total += entry.bytes;
@@ -249,51 +344,80 @@ export function createPersonalStreamCache(storage: CheckpointStorage): PersonalS
     if (doomed.length) await storage.remove(doomed.map(({ key }) => key));
   };
   return {
+    ...(options.whenQuiet ? { whenQuiet: options.whenQuiet } : {}),
     fence: (viewer) => serial(async () => checkpointFence(await storage.fences(), viewer)),
     latestShell: (deploymentId) =>
-      serial(async () => {
+      withRead(async (startedRemovalGen) => {
+        const started = invalidations;
+        // Until the index is read, any viewer in this search can own the newest shell.
+        if (
+          [...revoking.values()].some(
+            (scope) =>
+              deploymentId === undefined ||
+              scope.deploymentId === undefined ||
+              scope.deploymentId === deploymentId,
+          )
+        )
+          return null;
         const newest = (await keys())
           .filter(
             (entry) =>
-              entry.scopeKey === "shell" && (!deploymentId || entry.deploymentId === deploymentId),
+              entry.scopeKey === "shell" &&
+              (!deploymentId || entry.deploymentId === deploymentId) &&
+              !removed(entry, startedRemovalGen),
           )
           .sort((a, b) => b.savedAt - a.savedAt)[0];
-        const held = newest ? await current(parse(await storage.read(newest.key))) : null;
-        return held?.kind === "shell" ? held : null;
+        if (!newest || blocked(newest, started) || removed(newest, startedRemovalGen)) return null;
+        const held = await current(parse(await storage.read(newest.key)));
+        return held?.kind === "shell" &&
+          !blocked(newest, started) &&
+          !removed(newest, startedRemovalGen)
+          ? held
+          : null;
       }),
     load: (scope) =>
-      serial(async () => {
+      withRead(async (startedRemovalGen) => {
+        const started = invalidations;
+        if (blocked(scope, started)) return null;
         const threadId = scope.scopeKey.startsWith("thread:")
           ? scope.scopeKey.slice("thread:".length)
           : undefined;
-        if (threadId !== undefined || scope.scopeKey === "shell")
-          return current(parse(await storage.read(storageKey(scope, threadId ?? null))));
-        const entry = (await keys()).find(
-          (key) =>
-            key.deploymentId === scope.deploymentId &&
-            key.viewerId === scope.viewerId &&
-            key.epoch === scope.epoch &&
-            key.scopeKey === scope.scopeKey,
-        );
-        return entry ? current(parse(await storage.read(entry.key))) : null;
+        const key =
+          threadId !== undefined || scope.scopeKey === "shell"
+            ? storageKey(scope, threadId ?? null)
+            : (await keys()).find(
+                (key) =>
+                  key.deploymentId === scope.deploymentId &&
+                  key.viewerId === scope.viewerId &&
+                  key.epoch === scope.epoch &&
+                  key.scopeKey === scope.scopeKey,
+              )?.key;
+        const parsedKey = key ? parseKey(key) : null;
+        if (!key || !parsedKey || blocked(scope, started) || removed(parsedKey, startedRemovalGen))
+          return null;
+        const held = await current(parse(await storage.read(key)));
+        return !blocked(scope, started) && !removed(parsedKey, startedRemovalGen) ? held : null;
       }),
-    commit: (checkpoint, isCurrent, fence, session) =>
-      serial(async () => {
+    async commit(checkpoint, isCurrent, fence, session, prepared) {
+      if (!isCurrent()) return;
+      const payload =
+        prepared?.checkpoint === checkpoint && prepared.fence === fence
+          ? prepared
+          : preparePersonalCheckpoint(checkpoint, fence);
+      if (!payload) return;
+      const { scope } = checkpoint;
+      const key = storageKey(scope, threadOf(scope.scopeKey, checkpoint));
+      await serial(async () => {
         if (!isCurrent()) return;
-        const serialized = JSON.stringify({ ...checkpoint, fence });
-        if (utf8ByteLength(serialized) > personalCheckpointMaxBytes) return;
         const written = await storage.write(
-          storageKey(checkpoint.scope, threadOf(checkpoint.scope.scopeKey, checkpoint)),
-          serialized,
-          {
-            deploymentId: checkpoint.scope.deploymentId,
-            viewerId: checkpoint.scope.viewerId,
-            fence,
-            session,
-          },
+          key,
+          payload.value,
+          { deploymentId: scope.deploymentId, viewerId: scope.viewerId, fence, session, isCurrent },
+          payload.bytes,
         );
         if (written) await evict();
-      }),
+      });
+    },
     remove: (scope) =>
       removeWhere(
         (key) =>

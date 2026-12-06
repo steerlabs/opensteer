@@ -190,9 +190,10 @@ vi.mock("../ui/mobile-client-context.js", () => ({
       selection: { deploymentId: harness.deploymentId, hostClient: harness.hostClient },
     }),
   }),
-  useMobileState: () => ({
-    rows: [{ deploymentId: harness.deploymentId, name: "Mac mini" }],
-  }),
+  useMobileSelector: (select: (snapshot: unknown) => unknown) =>
+    select({
+      rows: [{ deploymentId: harness.deploymentId, name: "Mac mini" }],
+    }),
 }));
 vi.mock("../thread/first-message.js", async () => {
   const actual = await vi.importActual<typeof import("../thread/first-message.js")>(

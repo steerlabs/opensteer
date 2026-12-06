@@ -3,6 +3,8 @@ import { expect, test, vi } from "vitest";
 import {
   dropEarlierCheckpointFormats,
   fileCheckpointStorage,
+  personalSessionLabel,
+  type CurrentCheckpointSession,
 } from "./personal-checkpoint-files.js";
 
 const directory = "/private/personal-stream-v66";
@@ -18,7 +20,12 @@ const record = (words: string) =>
     words,
   });
 /** The session store's answer: which sign-in holds the Deployment now, if any. */
-const signedIn = (label: string | null) => async () => label;
+const session = (label: string | null) =>
+  label === null ? ({ kind: "none" } as const) : ({ kind: "held", label } as const);
+const signedIn =
+  (label: string | null): CurrentCheckpointSession =>
+  async () =>
+    session(label);
 const onDisk = async (fs: MemoryPrivateFilesystem) => (await fs.listFiles(directory)).toSorted();
 
 async function saved(fs: MemoryPrivateFilesystem) {
@@ -124,7 +131,7 @@ test("signed in again as someone else, the first sign-in's files are neither rea
 test("a load refuses a file whose session ended before any sweep ran", async () => {
   const fs = new MemoryPrivateFilesystem();
   let label: string | null = "login-1";
-  const storage = fileCheckpointStorage(fs, directory, async () => label);
+  const storage = fileCheckpointStorage(fs, directory, async () => session(label));
   await storage.write(key("shell"), record("shell"), guard);
   label = null;
   expect(await storage.read(key("shell"))).toBeNull();
@@ -152,4 +159,180 @@ test("earlier formats' saved state is removed on start, whatever its files", asy
   await dropEarlierCheckpointFormats(fs, "/private", 66);
   expect(await fs.listFiles("/private/personal-stream-v64")).toEqual([]);
   expect(await fs.listFiles("/private/personal-stream-v65")).toEqual([]);
+});
+
+test("a Keychain error during the sweep preserves every file and is asked again on use", async () => {
+  const fs = new MemoryPrivateFilesystem();
+  await saved(fs);
+  const before = await onDisk(fs);
+  const remove = vi.spyOn(fs, "removeFile");
+  const lookup = vi.fn<CurrentCheckpointSession>().mockRejectedValue(new Error("Keychain locked"));
+  const reopened = fileCheckpointStorage(fs, directory, lookup);
+  expect(await reopened.list()).toHaveLength(3);
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(remove).not.toHaveBeenCalled();
+  expect(await reopened.read(key("shell"))).toBeNull();
+  expect(await reopened.write(key("shell"), record("new"), guard)).toBe(false);
+  expect(await onDisk(fs)).toEqual(before);
+  expect(lookup).toHaveBeenCalledTimes(3);
+  lookup.mockResolvedValue(session("login-1"));
+  expect(await reopened.read(key("shell"))).toBe(record("shell"));
+  lookup.mockResolvedValue(session("login-2"));
+  expect(await fileCheckpointStorage(fs, directory, lookup).list()).toEqual([]);
+  expect(await onDisk(fs)).toEqual([]);
+});
+
+test("unavailable fences block reads, writes and clears until the existing fences load", async () => {
+  const fs = new MemoryPrivateFilesystem();
+  await saved(fs);
+  const path = `${directory}/fences.json`;
+  const before = JSON.stringify({ all: 4, deployments: {}, viewers: {} });
+  fs.put(path, before);
+  const read = fs.readFile.bind(fs);
+  const fail = vi
+    .spyOn(fs, "readFile")
+    .mockImplementation((file, maxBytes) =>
+      file === path ? Promise.reject(new Error("temporarily unreadable")) : read(file, maxBytes),
+    );
+  const writes = vi.spyOn(fs, "writeFileAtomic");
+  const storage = fileCheckpointStorage(fs, directory, signedIn("login-1"));
+  expect(await storage.list()).toEqual([]);
+  expect(await storage.read(key("shell"))).toBeNull();
+  expect(await storage.write(key("shell"), record("stale"), guard)).toBe(false);
+  await expect(storage.fences()).rejects.toThrow("temporarily unreadable");
+  await expect(storage.clear(() => true, viewer)).rejects.toThrow("temporarily unreadable");
+  expect(writes).not.toHaveBeenCalled();
+  expect(await onDisk(fs)).toHaveLength(4);
+  fail.mockRestore();
+  expect(await storage.fences()).toEqual({ all: 4, deployments: {}, viewers: {} });
+  expect(await storage.list()).toEqual([]);
+  expect(await storage.write(key("shell"), record("stale"), guard)).toBe(false);
+  expect(await storage.write(key("shell"), record("fresh"), { ...guard, fence: 4 })).toBe(true);
+  expect(new TextDecoder().decode((await read(path, 4096))!)).toBe(before);
+});
+
+test("sweeps a large body through the bounded header reader without decoding its contents", async () => {
+  const fs = new MemoryPrivateFilesystem();
+  const writer = fileCheckpointStorage(fs, directory, signedIn("login-1"));
+  const body = "!".repeat(1024 * 1024);
+  expect(await writer.write(key("shell"), body, guard)).toBe(true);
+  const [name] = await onDisk(fs);
+  const full = (await fs.readFile(`${directory}/${name}`, 2 * 1024 * 1024))!;
+  const load = vi.spyOn(fs, "readFile");
+  const readHeader = vi.fn(async (_path, maxHeaderBytes: number) => ({
+    prefix: full.subarray(0, maxHeaderBytes),
+    size: full.byteLength,
+  }));
+  const next = fileCheckpointStorage(fs, directory, signedIn("login-1"), { readHeader });
+  expect(await next.list()).toMatchObject([{ key: key("shell"), bytes: body.length }]);
+  expect(readHeader).toHaveBeenCalledExactlyOnceWith(`${directory}/${name}`, 4096);
+  expect(load.mock.calls.map(([path]) => path)).toEqual([`${directory}/fences.json`]);
+});
+
+test.each(["list", "read"] as const)(
+  "retries unreadable startup headers on a later %s without reopening storage",
+  async (access) => {
+    const fs = new MemoryPrivateFilesystem();
+    const writer = fileCheckpointStorage(fs, directory, signedIn("login-1"));
+    await writer.write(key("shell"), record("shell"), guard);
+    const [name] = await onDisk(fs);
+    const readHeader = vi
+      .fn(async (path: string, maxHeaderBytes: number) => {
+        const file = (await fs.readFile(path, 2 * 1024 * 1024))!;
+        return { prefix: file.subarray(0, maxHeaderBytes), size: file.byteLength };
+      })
+      .mockRejectedValueOnce(new Error("Protected data is unavailable."));
+    const reopened = fileCheckpointStorage(fs, directory, signedIn("login-1"), { readHeader });
+    expect(await reopened.list()).toEqual([]);
+    expect(await onDisk(fs)).toEqual([name]);
+    if (access === "read") expect(await reopened.read(key("shell"))).toBe(record("shell"));
+    expect(await reopened.list()).toMatchObject([{ key: key("shell") }]);
+    expect(await reopened.read(key("shell"))).toBe(record("shell"));
+    expect(readHeader).toHaveBeenCalledTimes(2);
+  },
+);
+
+test("task removal deletes a pending unreadable checkpoint once header reads recover", async () => {
+  const fs = new MemoryPrivateFilesystem();
+  const writer = fileCheckpointStorage(fs, directory, signedIn("login-1"));
+  await writer.write(key("thread:thr_removed"), record("thread:thr_removed"), guard);
+  await writer.write(key("thread:thr_kept"), record("thread:thr_kept"), guard);
+  const readHeader = vi
+    .fn(async (path: string, maxHeaderBytes: number) => {
+      const file = (await fs.readFile(path, 2 * 1024 * 1024))!;
+      return { prefix: file.subarray(0, maxHeaderBytes), size: file.byteLength };
+    })
+    .mockRejectedValueOnce(new Error("Protected data is unavailable."))
+    .mockRejectedValueOnce(new Error("Protected data is unavailable."));
+  const reopened = fileCheckpointStorage(fs, directory, signedIn("login-1"), { readHeader });
+  expect(await reopened.list()).toEqual([]);
+  await reopened.removeMatching?.((candidate) => candidate.includes("thr_removed"));
+  expect(await reopened.list()).toMatchObject([{ key: key("thread:thr_kept") }]);
+  expect(await reopened.read(key("thread:thr_removed"))).toBeNull();
+  expect(await reopened.read(key("thread:thr_kept"))).toBe(record("thread:thr_kept"));
+});
+
+test("task removal deletes a still-unreadable pending checkpoint so it cannot survive restart or unrelated clears", async () => {
+  const fs = new MemoryPrivateFilesystem();
+  const writer = fileCheckpointStorage(fs, directory, signedIn("login-1"));
+  await writer.write(key("thread:thr_removed"), record("thread:thr_removed"), guard);
+  const readHeader = vi.fn().mockRejectedValue(new Error("Protected data is unavailable."));
+  const reopened = fileCheckpointStorage(fs, directory, signedIn("login-1"), { readHeader });
+  expect(await reopened.list()).toEqual([]);
+  await reopened.removeMatching?.((candidate) => candidate.includes("thr_removed"));
+  // Even after a full app restart with recovered I/O, the removed checkpoint is gone on disk.
+  const afterRestart = fileCheckpointStorage(fs, directory, signedIn("login-1"));
+  expect(await afterRestart.list()).toEqual([]);
+  expect(await afterRestart.read(key("thread:thr_removed"))).toBeNull();
+});
+
+test("retrying removeMatching after a transient unlink error deletes the checkpoint on disk", async () => {
+  const fs = new MemoryPrivateFilesystem();
+  const writer = fileCheckpointStorage(fs, directory, signedIn("login-1"));
+  await writer.write(key("thread:thr_retry"), record("thread:thr_retry"), guard);
+  const removeSpy = vi
+    .spyOn(fs, "removeFile")
+    .mockRejectedValueOnce(new Error("Protected data is unavailable."));
+  await expect(
+    writer.removeMatching?.((candidate) => candidate.includes("thr_retry")),
+  ).rejects.toThrow("Protected data is unavailable.");
+  await writer.removeMatching?.((candidate) => candidate.includes("thr_retry"));
+  expect(removeSpy).toHaveBeenCalledTimes(2);
+  const afterRestart = fileCheckpointStorage(fs, directory, signedIn("login-1"));
+  expect(await afterRestart.read(key("thread:thr_retry"))).toBeNull();
+});
+
+test("checkpoint session lookup distinguishes a protected read error from a missing record", async () => {
+  const id = "dep_0192f4a1-1111-4000-8000-000000000001";
+  const load = vi.fn().mockRejectedValueOnce(new Error("locked")).mockResolvedValueOnce(null);
+  const label = personalSessionLabel({ load }, () => new Date("2026-09-14T00:00:00Z"));
+  expect(await label(id)).toEqual({ kind: "unknown" });
+  expect(await label(id)).toEqual({ kind: "none" });
+});
+
+test("rechecks the fence and lease after the credential or body read crosses a clear", async () => {
+  const fs = new MemoryPrivateFilesystem();
+  const lookup = vi.fn<CurrentCheckpointSession>().mockResolvedValue(session("login-1"));
+  const storage = fileCheckpointStorage(fs, directory, lookup);
+  await storage.write(key("shell"), record("old"), guard);
+  const loading = Promise.withResolvers<Awaited<ReturnType<CurrentCheckpointSession>>>();
+  lookup.mockReturnValueOnce(loading.promise);
+  const read = storage.read(key("shell"));
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(2));
+  await storage.clear(() => true, viewer);
+  loading.resolve(session("login-1"));
+  expect(await read).toBeNull();
+
+  const holding = Promise.withResolvers<Awaited<ReturnType<CurrentCheckpointSession>>>();
+  let current = true;
+  lookup.mockReturnValueOnce(holding.promise);
+  const write = storage.write(key("shell"), record("old writer"), {
+    ...guard,
+    fence: 1,
+    isCurrent: () => current,
+  });
+  current = false;
+  holding.resolve(session("login-1"));
+  expect(await write).toBe(false);
+  expect(await storage.list()).toEqual([]);
 });

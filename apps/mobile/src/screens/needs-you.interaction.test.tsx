@@ -97,6 +97,7 @@ vi.mock("../threads/task-row.js", () => ({
     </button>
   ),
 }));
+vi.mock("../thread/agent-session-hooks.js", () => ({ useSessionRow: () => null }));
 vi.mock("../thread/connected-agent-line.js", () => ({
   ConnectedAgentLine: (props: { onOpen: () => void; title: string }) => (
     <button data-agent onClick={props.onOpen}>
@@ -120,6 +121,8 @@ vi.mock("./deployment-gate.js", () => ({
 }));
 
 const client = {
+  connection: { getSnapshot: () => ({ phase: "ready" }), subscribe: () => () => undefined },
+  subscribe: () => () => undefined,
   getSnapshot: () => harness.snapshot,
   loadEarlierNeedsYou: vi.fn(async () => undefined),
 };

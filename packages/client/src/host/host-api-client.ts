@@ -133,6 +133,26 @@ export function forwardRpcAuthentication(source: HostApiClient, wrapper: HostApi
   const observers = authenticationObservers.get(source);
   if (observers) authenticationObservers.set(wrapper, observers);
 }
+/** Encodes a typed GET Host RPC request through the one URL and version encoder. */
+export function hostRpcGetRequest<Name extends keyof typeof hostApi>(
+  baseUrl: URL,
+  name: Name,
+  input: RpcInput<(typeof hostApi)[Name]>,
+  personalVersion?: number,
+): { readonly url: URL; readonly headers: Record<string, string> } {
+  const declaration = hostApi[name];
+  if (declaration.method !== "GET") {
+    throw new Error(`${name} is not a GET Host RPC method.`);
+  }
+  const payload = declaration.payload.parse(input);
+  const url = new URL(`/v1/rpc/${name}`, baseUrl);
+  url.searchParams.set("input", JSON.stringify(payload));
+  return {
+    headers: { accept: "application/json", ...apiVersionHeaders(personalVersion) },
+    url,
+  };
+}
+
 export function createHttpHostApiClient(options: HttpHostApiClientOptions): HostApiClient {
   const observers = new Set<() => void>();
   const observedOptions = {

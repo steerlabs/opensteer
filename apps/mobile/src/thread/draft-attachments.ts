@@ -1,3 +1,4 @@
+import { useDraftVersion } from "./use-draft-version.js";
 import { classifyClientFailure } from "@opensteer/client/connections";
 import {
   attachmentMaxBytes,
@@ -275,7 +276,7 @@ export function useDraftAttachments(options: {
     client.connection.subscribe,
     () => client.connection.getSnapshot().readyRevision,
   );
-  const draftVersion = useSyncExternalStore(drafts.subscribe, drafts.getVersion);
+  const draftVersion = useDraftVersion(drafts, deploymentId, userId, draftKey);
   // The scope is held by its own parts so that a caller's fresh object each
   // render does not restart uploads. A local scope is never a Thread scope.
   const fileThreadId = "kind" in options.files ? null : options.files.threadId;

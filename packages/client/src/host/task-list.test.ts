@@ -38,6 +38,33 @@ const pending = Object.values(base.requests)
   .flat()
   .find((request) => request.status === "pending")!;
 
+it("keeps unchanged TaskRow objects across machine presence updates", () => {
+  const initial = {
+    ...snapshot([entry(1, "Working", "running", 1, 1), entry(2, "Done working", "idle", 2, 2)]),
+    machines: base.machines,
+  };
+  const before = taskList(initial);
+  const presence = taskList({
+    ...initial,
+    machines: [...initial.machines],
+    tasks: {
+      ...initial.tasks!,
+      entries: initial.tasks!.entries.map((item) => ({ ...item, thread: { ...item.thread } })),
+    },
+  });
+  expect([...before.working, ...before.ready]).toHaveLength(2);
+  expect(presence.working[0]).toBe(before.working[0]);
+  expect(presence.ready[0]).toBe(before.ready[0]);
+
+  const changed = taskList({
+    ...initial,
+    waitingRequests: [asking(1, "Confirm the change")],
+  });
+  expect(changed.working[0]).not.toBe(before.working[0]);
+  expect(changed.working[0]?.tone).toBe("needs-you");
+  expect(changed.ready[0]).toBe(before.ready[0]);
+});
+
 function entry(
   index: number,
   title: string,

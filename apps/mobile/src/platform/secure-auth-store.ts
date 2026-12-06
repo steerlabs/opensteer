@@ -20,6 +20,7 @@ const HostBindingSchema = HostCredentialSchema.pick({ refreshToken: true, accoun
 const hostBindingRecord = (id: DeploymentId): string => `${hostRecord(id)}.binding`;
 
 const HostIndexSchema = DeploymentIdSchema.array().max(100);
+const mutationsByStore = new WeakMap<SecureRecordStore, MutationQueue>();
 
 /**
  * The client's credential store on a phone, one record per credential.
@@ -40,7 +41,8 @@ export function createSecureAuthStore(
   records: SecureRecordStore,
   onLoginIdWriteFailure?: (error: unknown) => void,
 ): ProtectedAuthStore {
-  const mutations = new MutationQueue();
+  const mutations = mutationsByStore.get(records) ?? new MutationQueue();
+  mutationsByStore.set(records, mutations);
 
   // Only hydration upgrades old records. Refreshes carry the hydrated ID with
   // the rotated tokens in the regular credential write.
@@ -59,12 +61,12 @@ export function createSecureAuthStore(
     }
   };
 
-  const readAccount = async (upgrade: boolean): Promise<AccountCredential | null> => {
+  const readAccount = async (): Promise<AccountCredential | null> => {
     const stored = await records.read(accountRecord);
     if (stored === null) return null;
     const parsed = AccountCredentialSchema.safeParse(safeJson(stored));
     if (!parsed.success) return null;
-    return upgrade ? withLoginId(accountRecord, parsed.data) : parsed.data;
+    return parsed.data;
   };
 
   const readHostIndex = async (): Promise<readonly DeploymentId[]> => {
@@ -74,34 +76,55 @@ export function createSecureAuthStore(
     return parsed.success ? parsed.data : [];
   };
 
-  const readHosts = async (upgrade: boolean): Promise<HostCredential[]> => {
-    const hosts: HostCredential[] = [];
-    for (const deploymentId of await readHostIndex()) {
-      const stored = await records.read(hostRecord(deploymentId));
-      if (stored === null) continue;
-      const parsed = LegacyHostCredentialSchema.safeParse(safeJson(stored));
-      if (parsed.success && parsed.data.deploymentId === deploymentId) {
-        const metadata = HostBindingSchema.safeParse(
-          safeJson((await records.read(hostBindingRecord(deploymentId))) ?? "null"),
-        ).data;
-        hosts.push({
-          ...(upgrade ? await withLoginId(hostRecord(deploymentId), parsed.data) : parsed.data),
+  const readHosts = async (): Promise<HostCredential[]> => {
+    const hosts = await Promise.all(
+      (await readHostIndex()).map(async (deploymentId) => {
+        const [stored, binding] = await Promise.allSettled([
+          records.read(hostRecord(deploymentId)),
+          records.read(hostBindingRecord(deploymentId)),
+        ]);
+        if (stored.status === "rejected") throw stored.reason;
+        if (stored.value === null) return null;
+        const parsed = LegacyHostCredentialSchema.safeParse(safeJson(stored.value));
+        if (!parsed.success || parsed.data.deploymentId !== deploymentId) return null;
+        if (binding.status === "rejected") throw binding.reason;
+        const metadata = HostBindingSchema.safeParse(safeJson(binding.value ?? "null")).data;
+        return {
+          ...parsed.data,
           ...(metadata?.refreshToken === parsed.data.refreshToken &&
           metadata?.accountIdentity !== undefined
             ? { accountIdentity: metadata.accountIdentity }
             : {}),
-        });
-      }
-    }
-    return hosts;
+        };
+      }),
+    );
+    return hosts.filter((host) => host !== null);
   };
 
-  const load = async (upgrade = false): Promise<ProtectedAuthState> => ({
-    ...emptyProtectedAuthState(),
-    account: await readAccount(upgrade),
-    hosts: await readHosts(upgrade),
-    signedOutTeams: HostIndexSchema.parse(safeJson((await records.read("signedOutTeams")) ?? "[]")),
-  });
+  const load = async (upgrade = false): Promise<ProtectedAuthState> => {
+    const [account, hosts, signedOut] = await Promise.all([
+      readAccount(),
+      readHosts(),
+      records.read("signedOutTeams"),
+    ]);
+    const signedOutTeams = HostIndexSchema.parse(safeJson(signedOut ?? "[]"));
+    if (!upgrade) return { ...emptyProtectedAuthState(), account, hosts, signedOutTeams };
+    const [upgradedAccount, upgradedHosts] = await Promise.all([
+      account && withLoginId(accountRecord, account),
+      Promise.all(
+        hosts.map(async ({ accountIdentity, ...host }) => ({
+          ...(await withLoginId(hostRecord(host.deploymentId), host)),
+          ...(accountIdentity === undefined ? {} : { accountIdentity }),
+        })),
+      ),
+    ]);
+    return {
+      ...emptyProtectedAuthState(),
+      account: upgradedAccount,
+      hosts: upgradedHosts,
+      signedOutTeams,
+    };
+  };
 
   /**
    * Drops Deployments from the index, then removes the records they named.

@@ -1,8 +1,9 @@
 import { clientLoginId, createId } from "@opensteer/core";
 import { createClientAction } from "../actions/client-action.js";
 import { expectedMutationSessionHeader, unsupportedVersionCloseCode } from "@opensteer/protocol";
-import type { ClientLifecycle, ClientNetworkState } from "./lifecycle.js";
+import type { ClientLifecycle, ClientNetworkPath, ClientNetworkState } from "./lifecycle.js";
 import { MockPersonalHost, MockPersonalSocket } from "../mock/mock-personal-host.js";
+import { HostTransportError } from "../connections/host-transport-error.js";
 import { describe, expect, it, vi } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { HttpHostClient, type WebSocketClient } from "./host-session-client.js";
@@ -143,6 +144,224 @@ describe("attachment reads", () => {
 });
 
 describe("personal connection admission", () => {
+  const failingSocket = () => {
+    const socket = new MockPersonalSocket(() => undefined);
+    queueMicrotask(() => socket.emit("error", {}));
+    return socket;
+  };
+
+  it.each([
+    [401, "sign-in"],
+    [403, "access-lost"],
+    [426, "update-app"],
+  ] as const)(
+    "reports HTTP %s within one explicit attempt during cooldown",
+    async (status, issue) => {
+      vi.useFakeTimers();
+      const first = Promise.withResolvers<Response>();
+      const diagnose = vi
+        .fn<typeof globalThis.fetch>()
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce(new Response(null, { status }));
+      const open = vi.fn(failingSocket);
+      const client = new HttpHostClient({
+        baseUrl: "http://scoped-host",
+        fetch: (input, init) =>
+          String(input).includes("/personal.shell.get")
+            ? diagnose(input, init)
+            : Promise.resolve(new Response(null, { status: 503 })),
+        realtimeLiveness: { idleMs: 12_000, deadlineMs: 4_000, diagnosticCooldownMs: 15_000 },
+        reconnectBaseDelayMs: 100,
+        random: () => 1,
+        webSocketFactory: open,
+      });
+      try {
+        await client.load();
+        expect(client.connection.getSnapshot()).toMatchObject({
+          phase: "recovering",
+          issue: { code: "connection", reason: "unreachable" },
+        });
+        await vi.advanceTimersByTimeAsync(100);
+        expect(open).toHaveBeenCalledTimes(2);
+        expect(diagnose).toHaveBeenCalledOnce();
+
+        client.connection.retry();
+        await client.load();
+        expect(client.connection.getSnapshot()).toMatchObject({
+          phase: "blocked",
+          scope: null,
+          issue: { code: issue },
+        });
+        expect(open).toHaveBeenCalledTimes(3);
+        expect(diagnose).toHaveBeenCalledTimes(2);
+        expect(diagnose.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+        first.resolve(new Response(null, { status: status === 401 ? 403 : 401 }));
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(client.connection.getSnapshot().issue?.code).toBe(issue);
+        expect(open).toHaveBeenCalledTimes(3);
+      } finally {
+        first.resolve(new Response(null, { status: 503 }));
+        client.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("bounds a silent explicit diagnostic at five seconds and cools down subsequent automatic retries", async () => {
+    vi.useFakeTimers();
+    const diagnose = vi.fn<typeof globalThis.fetch>(() => new Promise(() => {}));
+    const open = vi.fn(failingSocket);
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      fetch: diagnose,
+      random: () => 1,
+      realtimeLiveness: { idleMs: 12_000, deadlineMs: 4_000, diagnosticCooldownMs: 15_000 },
+      reconnectBaseDelayMs: 100,
+      webSocketFactory: open,
+    });
+    try {
+      client.connection.retry();
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(client.connection.getSnapshot().trying).toBe(true);
+      expect(open).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.connection.getSnapshot()).toMatchObject({
+        phase: "recovering",
+        issue: { code: "connection", reason: "unreachable" },
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(diagnose).toHaveBeenCalledOnce();
+    } finally {
+      client.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves cooldown on ordinary unreachable errors and diagnoses replacement attachments promptly", async () => {
+    vi.useFakeTimers();
+    const diagnose = vi
+      .fn<typeof globalThis.fetch>()
+      .mockRejectedValueOnce(new HostTransportError("unreachable"))
+      .mockRejectedValueOnce(new HostTransportError("deployment-changed"))
+      .mockResolvedValue(new Response(null, { status: 403 }));
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      fetch: diagnose,
+      random: () => 1,
+      realtimeLiveness: { idleMs: 12_000, deadlineMs: 4_000, diagnosticCooldownMs: 10_000 },
+      reconnectBaseDelayMs: 100,
+      webSocketFactory: failingSocket,
+    });
+    try {
+      await client.load();
+      await vi.advanceTimersByTimeAsync(450);
+      // Same unchanged attachment returning unreachable stays in cooldown across rapid retries.
+      expect(diagnose).toHaveBeenCalledOnce();
+      // After the 10s cooldown expires, call 2 gets deployment-changed, which resets cooldown so
+      // the next backoff retry diagnoses without waiting another 10s.
+      await vi.advanceTimersByTimeAsync(13_000);
+      expect(diagnose).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(diagnose).toHaveBeenCalledTimes(3);
+      expect(client.connection.getSnapshot()).toMatchObject({
+        phase: "blocked",
+        issue: { code: "access-lost" },
+      });
+    } finally {
+      client.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("acts on a definitive detached response after an automatic attempt has already failed", async () => {
+    const diagnosis = Promise.withResolvers<Response>();
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      fetch: () => diagnosis.promise,
+      reconnectBaseDelayMs: 10_000,
+      webSocketFactory: failingSocket,
+    });
+    try {
+      await client.load();
+      expect(client.connection.getSnapshot().phase).toBe("recovering");
+      diagnosis.resolve(new Response(null, { status: 403 }));
+      await vi.waitFor(() =>
+        expect(client.connection.getSnapshot()).toMatchObject({
+          phase: "blocked",
+          issue: { code: "access-lost" },
+        }),
+      );
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it.each([
+    {
+      opened: false,
+      label: "default",
+      liveness: undefined,
+      deadline: 15_000,
+    },
+    {
+      opened: false,
+      label: "mobile",
+      liveness: { idleMs: 12_000, deadlineMs: 4_000, openDeadlineMs: 5_000 },
+      deadline: 5_000,
+    },
+    {
+      opened: true,
+      label: "mobile",
+      liveness: { idleMs: 12_000, deadlineMs: 4_000, openDeadlineMs: 5_000 },
+      deadline: 15_000,
+    },
+    {
+      opened: true,
+      label: "short liveness",
+      liveness: { idleMs: 400, deadlineMs: 400 },
+      deadline: 800,
+    },
+  ])(
+    "uses a $deadline ms socket deadline (opened: $opened, $label)",
+    async ({ opened, liveness, deadline }) => {
+      vi.useFakeTimers();
+      const close = vi.fn();
+      const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 503 }));
+      const client = new HttpHostClient({
+        baseUrl: "http://scoped-host",
+        fetch,
+        ...(liveness ? { realtimeLiveness: liveness } : {}),
+        webSocketFactory: () => {
+          if (opened) return new MockPersonalSocket(() => undefined);
+          return {
+            readyState: 0,
+            binaryType: "arraybuffer",
+            close,
+            send: vi.fn(),
+            addEventListener: vi.fn(),
+          };
+        },
+      });
+      try {
+        const loaded = client.load();
+        await vi.advanceTimersByTimeAsync(deadline - 1);
+        expect(client.connection.getSnapshot().trying).toBe(true);
+        expect(fetch).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await loaded;
+        expect(client.connection.getSnapshot()).toMatchObject({
+          phase: "recovering",
+          issue: { code: "connection", reason: "unreachable" },
+        });
+        if (!opened) expect(close).toHaveBeenCalledOnce();
+      } finally {
+        client.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("admits a scoped connection before a ready-gated action and names the Host", async () => {
     const host = new MockPersonalHost();
     const client = new HttpHostClient({
@@ -212,12 +431,16 @@ describe("personal connection admission", () => {
   });
 
   it("defers personal attach while offline and aborts the old path before opening a socket", async () => {
-    let change: (network: ClientNetworkState, path: "same" | "changed") => void = () => {};
+    const listeners = new Set<(network: ClientNetworkState, path: ClientNetworkPath) => void>();
+    const change = (state: ClientNetworkState, path: ClientNetworkPath) =>
+      listeners.forEach((listener) => listener(state, path));
     const lifecycle: ClientLifecycle = {
       getSnapshot: () => ({ network: "offline", visibility: "foreground" }),
       onNetworkChange: (listener) => {
-        change = listener;
-        return () => {};
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
       },
       onBackground: () => () => {},
       onForeground: () => () => {},
@@ -253,6 +476,90 @@ describe("personal connection admission", () => {
       host.dispose();
     }
   });
+});
+
+it("refreshes unchanged detail cursors after synchronization with at most two side reads in flight", async () => {
+  const host = new MockPersonalHost();
+  const threadId = host.client.getSnapshot().threads.find(({ listed }) => listed)!.id;
+  const sideMethods = ["thread.assignments.list", "triggers.list", "thread.browserUsage.get"];
+  const calls: string[] = [];
+  const releaseReads = Promise.withResolvers<void>();
+  const heldSync: (() => void)[] = [];
+  const detailCursors: string[] = [];
+  let reattaching = false;
+  let detailSnapshots = 0;
+  let inFlight = 0;
+  let peak = 0;
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: ["task-family-v1"],
+    fetch: async (input, init) => {
+      const method = new URL(String(input)).pathname.split("/").at(-1)!;
+      if (!sideMethods.includes(method)) return host.fetch(input, init);
+      calls.push(method);
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      try {
+        if (reattaching) await releaseReads.promise;
+        return await host.fetch(input, init);
+      } finally {
+        inFlight--;
+      }
+    },
+    webSocketFactory: () => {
+      const socket = host.connect();
+      const deliver = socket.deliver.bind(socket);
+      socket.deliver = (frame) => {
+        if ("scope" in frame && frame.scope.kind === "thread" && frame.type === "host.snapshot")
+          detailSnapshots++;
+        if (
+          "scope" in frame &&
+          frame.scope.kind === "thread" &&
+          frame.type === "host.synchronized"
+        ) {
+          detailCursors.push(frame.throughSequence);
+          if (reattaching) {
+            heldSync.push(() => deliver(frame));
+            return;
+          }
+        }
+        deliver(frame);
+      };
+      return socket;
+    },
+  });
+  try {
+    client.activateThread(threadId);
+    await client.load();
+    await vi.waitFor(() => {
+      expect(calls).toEqual(sideMethods);
+      expect(client.getSnapshot().browserUsage?.[threadId]?.loading).toBe(false);
+    });
+    const retained = client.getSnapshot().browserUsage?.[threadId];
+    const firstSnapshotCount = detailSnapshots;
+    expect(firstSnapshotCount).toBeGreaterThan(0);
+    calls.length = 0;
+    peak = 0;
+    reattaching = true;
+    client.connection.retry();
+    await client.load();
+    await vi.waitFor(() => expect(heldSync).toHaveLength(1));
+    expect(detailSnapshots).toBe(firstSnapshotCount);
+    expect(detailCursors).toHaveLength(2);
+    expect(detailCursors[1]).toBe(detailCursors[0]);
+    expect(calls).toEqual([]);
+    expect(client.getSnapshot().browserUsage?.[threadId]).toBe(retained);
+    heldSync[0]!();
+    expect(calls).toEqual(sideMethods.slice(0, 2));
+    expect(inFlight).toBe(2);
+    releaseReads.resolve();
+    await vi.waitFor(() => expect(calls).toEqual(sideMethods));
+    expect(peak).toBe(2);
+  } finally {
+    releaseReads.resolve();
+    client.dispose();
+    host.dispose();
+  }
 });
 
 describe("mutation session fencing", () => {

@@ -1,21 +1,28 @@
-import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import {
+  StackActions,
+  useIsFocused,
+  useNavigation,
+  type StaticScreenProps,
+} from "@react-navigation/native";
 import { useClientConnectionEverReady, useUiSurfaces } from "@opensteer/client/react";
 import { normalizeThreadFolder } from "@opensteer/core";
 import { lazy, Suspense, useCallback, useLayoutEffect, type ReactNode } from "react";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { Gated } from "../ui/connection-gate.js";
 import { ConnectionTitle } from "../ui/connection-title.js";
-import { useHostValue, useMobileState, useSavedSurface } from "../ui/mobile-client-context.js";
+import { useHostValue, useMobileSelector, useSavedSurface } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
 import { Screen } from "../ui/screen.js";
 
 const HomeSurfacePane = lazy(() => import("./home-surface.js"));
 import { useVerticalBar } from "../ui/vertical-bar.js";
-import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
+import { DeploymentGate, useAttachedHostOf } from "./deployment-gate.js";
 import { NeedsYouCard, needsYouShown } from "./needs-you.js";
 import { HeldNewTaskPane, NewTaskPane } from "./new-task.js";
 import { useNotificationsIntro } from "./notifications-intro.js";
 import { useAiSetup } from "./setup-ai.js";
+import type { HostClient } from "@opensteer/client/host";
+import type { MobileClientState } from "../client/mobile-client.js";
 import { usePhoneSetup } from "../phone-setup/use-phone-setup.js";
 
 export type HomeScreenProps = StaticScreenProps<{
@@ -64,22 +71,32 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
   }, [navigation, noRow]);
   // With no row, Home reaches the top of the screen and keeps clear of the status bar itself.
   const topInset = noRow ? insets.top : 0;
-  const hostClient = useAttachedHost(deploymentId);
+  const hostClient = useAttachedHostOf(deploymentId);
   const answered = useClientConnectionEverReady(hostClient?.connection ?? null);
   const view = useSavedSurface(deploymentId, "tasks");
-  const { rows, selection } = useMobileState();
+  const focused = useIsFocused();
   // A saved view stands in for the first answer, also while it hands over to
   // the live list, and before this launch has reached the computer at all.
   const savedUserId = view.source === "saved" ? view.userId : null;
   const live = hostClient !== null && (answered || savedUserId !== null || view.source === "live");
-  const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
-  const held =
-    !live && savedUserId !== null && row?.signIn === null && selection.deploymentId === deploymentId
-      ? savedUserId
-      : null;
-  const setupDue = usePhoneSetup(hostClient, deploymentId);
-  const aiSetupDue = useAiSetup(setupDue ? null : hostClient, deploymentId);
-  useNotificationsIntro(setupDue || aiSetupDue ? null : hostClient);
+  const selectHeldHome = useCallback(
+    ({ rows, selection }: MobileClientState) => {
+      if (live || savedUserId === null || selection.deploymentId !== deploymentId) return null;
+      const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
+      return row?.signIn === null
+        ? { name: row.name, userId: savedUserId, connection: selection.session?.connection ?? null }
+        : null;
+    },
+    [deploymentId, live, savedUserId],
+  );
+  const held = useMobileSelector(
+    selectHeldHome,
+    (left, right) =>
+      left === right ||
+      (left?.name === right?.name &&
+        left?.userId === right?.userId &&
+        left?.connection === right?.connection),
+  );
   const clearHomeParams = useCallback(
     (next: { readonly compose?: boolean | undefined; readonly folder?: string | undefined }) => {
       if (typeof navigation.setParams === "function") {
@@ -127,46 +144,57 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
     />
   ) : null;
   return (
-    <Gated
-      gate={
-        live || held !== null ? null : (
-          <DeploymentGate deploymentId={deploymentId} paddingTop={topInset} />
-        )
-      }
-    >
-      {live ? (
-        <Screen edgeToEdge>
-          {!bypassHomeSurface && homeBinding && hostClient ? (
-            <Suspense fallback={null}>
-              <HomeSurfacePane
-                binding={homeBinding}
-                deploymentId={deploymentId}
-                fallback={defaultHome}
-                hostClient={hostClient}
-                onReset={() => void surfaces.reset("home")}
-                resetPending={surfaces.pendingSlot === "home"}
-                topInset={topInset}
-              />
-            </Suspense>
-          ) : (
-            defaultHome
-          )}
-        </Screen>
-      ) : held !== null ? (
-        <Screen edgeToEdge>
-          <HeldNewTaskPane
-            avoidKeyboard
-            connection={selection.session?.connection ?? null}
-            deploymentId={deploymentId}
-            key={deploymentId}
-            name={row?.name ?? null}
-            topInset={topInset}
-            userId={held}
-            voice
-            waiting={waiting}
-          />
-        </Screen>
-      ) : null}
-    </Gated>
+    <>
+      {focused ? <HomeSetupPrompts deploymentId={deploymentId} hostClient={hostClient} /> : null}
+      <Gated
+        gate={
+          live || held !== null ? null : (
+            <DeploymentGate deploymentId={deploymentId} paddingTop={topInset} />
+          )
+        }
+      >
+        {live ? (
+          <Screen edgeToEdge>
+            {!bypassHomeSurface && homeBinding && hostClient ? (
+              <Suspense fallback={null}>
+                <HomeSurfacePane
+                  binding={homeBinding}
+                  deploymentId={deploymentId}
+                  fallback={defaultHome}
+                  hostClient={hostClient}
+                  onReset={() => void surfaces.reset("home")}
+                  resetPending={surfaces.pendingSlot === "home"}
+                  topInset={topInset}
+                />
+              </Suspense>
+            ) : (
+              defaultHome
+            )}
+          </Screen>
+        ) : held !== null ? (
+          <Screen edgeToEdge>
+            <HeldNewTaskPane
+              avoidKeyboard
+              connection={held.connection}
+              deploymentId={deploymentId}
+              key={deploymentId}
+              name={held.name}
+              topInset={topInset}
+              userId={held.userId}
+              voice
+              waiting={waiting}
+            />
+          </Screen>
+        ) : null}
+      </Gated>
+    </>
   );
+}
+
+function HomeSetupPrompts(props: { deploymentId: string; hostClient: HostClient | null }): null {
+  const { deploymentId, hostClient } = props;
+  const setupDue = usePhoneSetup(hostClient, deploymentId);
+  const aiSetupDue = useAiSetup(setupDue ? null : hostClient, deploymentId);
+  useNotificationsIntro(setupDue || aiSetupDue ? null : hostClient);
+  return null;
 }
