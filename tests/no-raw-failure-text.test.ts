@@ -65,7 +65,7 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
       "Replies over internal Electron IPC to the desktop main process for preload RPC calls, never drawn on screen.",
   },
   "apps/desktop/src/browser/capture/encoder-page.ts": {
-    count: 2,
+    count: 4,
     reason:
       "Sends internal media encoder renderer diagnostic reasons over Electron IPC to the desktop main process, never drawn on screen.",
   },
@@ -73,6 +73,11 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     count: 3,
     reason:
       "Sends internal media encoder worker diagnostic reasons to the hidden encoder renderer and desktop main process, never drawn on screen.",
+  },
+  "apps/desktop/src/browser/capture/tab-capture-service.ts": {
+    count: 1,
+    reason:
+      "Extracts internal media capture service diagnostic reasons for desktop logs and TabStream retries, never drawn on screen.",
   },
   "apps/desktop/src/browser/editing-engine-journey.ts": {
     count: 1,

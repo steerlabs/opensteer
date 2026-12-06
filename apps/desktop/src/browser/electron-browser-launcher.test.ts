@@ -52,6 +52,8 @@ type MockViewWebContents = {
 };
 
 const electron = vi.hoisted(() => ({
+  brandedUserAgent:
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Opensteer/1.0 Chrome/152.0.7977.169 Electron/44.10.2 Safari/537.36",
   listenerErrors: [] as unknown[],
   restore: undefined as undefined | (() => Promise<void>),
   storage: undefined as undefined | (() => Promise<unknown>),
@@ -287,6 +289,7 @@ vi.mock("electron", () => {
   });
 
   const sessions = new Map<string, ReturnType<typeof makeSession>>();
+  let defaultUserAgent = electron.brandedUserAgent;
   return {
     ipcMain: { on: vi.fn(), off: vi.fn() },
     app: {
@@ -294,8 +297,7 @@ vi.mock("electron", () => {
       on: vi.fn(),
       whenReady: vi.fn(async () => undefined),
       getPreferredSystemLanguages: () => ["en-US"],
-      userAgentFallback:
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Opensteer/1.0 Chrome/152.0.7977.169 Electron/44.10.2 Safari/537.36",
+      userAgentFallback: electron.brandedUserAgent,
     },
     safeStorage: {
       isAsyncEncryptionAvailable: async () => true,
@@ -312,11 +314,10 @@ vi.mock("electron", () => {
     screen: { getDisplayMatching: vi.fn(() => ({ scaleFactor: 1 })), on: vi.fn(), off: vi.fn() },
     session: {
       defaultSession: {
-        setUserAgent: vi.fn(),
-        getUserAgent: vi.fn(
-          () =>
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Opensteer/1.0 Chrome/152.0.7977.169 Electron/44.10.2 Safari/537.36",
-        ),
+        setUserAgent: vi.fn((value: string) => {
+          defaultUserAgent = value;
+        }),
+        getUserAgent: vi.fn(() => defaultUserAgent),
       },
       fromPath: vi.fn((directory: string) => {
         if (!sessions.has(directory)) sessions.set(directory, makeSession());
@@ -340,6 +341,52 @@ const {
 afterEach(() => {
   const errors = electron.listenerErrors.splice(0);
   if (errors.length > 0) throw errors[0];
+});
+
+it("preserves the default session's branded user agent and both launchers' product token", async () => {
+  for (const partitionKey of ["session:user-agent-first", "session:user-agent-second"] as const) {
+    const launcher = new ElectronBrowserLauncher({
+      downloads: { accept: vi.fn() },
+      pagePolicyPreloadPath: "/browser-page-preload.cjs",
+    });
+    try {
+      expect(session.defaultSession.getUserAgent()).toBe(electron.brandedUserAgent);
+      expect(app.userAgentFallback).not.toMatch(/Opensteer|Electron/);
+      const browser = await launcher.launch({
+        partitionKey,
+        initialViewport: { width: 800, height: 600, devicePixelRatio: 1 },
+        storage: { kind: "guest" },
+      });
+      try {
+        const profile = vi.mocked(session.fromPartition).mock.results.at(-1)!.value;
+        const sendHeaders = vi.mocked(profile.webRequest.onBeforeSendHeaders).mock.calls[0]![0] as (
+          details: object,
+          answer: (value: object) => void,
+        ) => void;
+        const answer = vi.fn();
+        sendHeaders(
+          {
+            url: "https://accounts.google.com/",
+            resourceType: "mainFrame",
+            requestHeaders: { "User-Agent": app.userAgentFallback },
+          },
+          answer,
+        );
+        expect(answer).toHaveBeenCalledWith({
+          requestHeaders: expect.objectContaining({
+            "User-Agent": `${app.userAgentFallback} Opensteer/1.0`,
+          }),
+        });
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      launcher.close();
+    }
+  }
+  expect(session.defaultSession.setUserAgent).toHaveBeenCalledExactlyOnceWith(
+    electron.brandedUserAgent,
+  );
 });
 
 it("attributes renderer memory to its own frame trees and keeps unassigned counts separate", async () => {

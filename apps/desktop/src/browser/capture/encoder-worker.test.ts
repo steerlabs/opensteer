@@ -120,15 +120,15 @@ describe("StreamEncoderWorker", () => {
     );
 
     const posted: MediaRecord[] = [];
-    const uplinkPort = {
+    const uplinkPort = Object.assign(new EventTarget(), {
       onmessage: null as ((event: { data: unknown }) => void) | null,
       onmessageerror: null as (() => void) | null,
       postMessage: (raw: Uint8Array) => {
         posted.push(decodeMediaRecord(raw));
       },
-      start: () => undefined,
-      close: () => undefined,
-    };
+      start: vi.fn(),
+      close: vi.fn(),
+    });
 
     let controller!: ReadableStreamDefaultController<VideoFrame>;
     const readable = new ReadableStream<VideoFrame>({
@@ -156,10 +156,48 @@ describe("StreamEncoderWorker", () => {
     };
   }
 
+  it("opens the uplink before starting and stops when the remote port closes", async () => {
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 101,
+      stream: 4,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 4_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 1,
+        geometryRevision: 1,
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    try {
+      expect(env.uplinkPort.start).toHaveBeenCalledOnce();
+      expect(env.posted).toEqual([
+        expect.objectContaining({ type: MediaRecordType.OPEN, stream: 4 }),
+      ]);
+      expect(env.workerEvents).toEqual([{ type: "started", captureId: 101 }]);
+      env.uplinkPort.dispatchEvent(new Event("close"));
+      env.uplinkPort.dispatchEvent(new Event("close"));
+      expect(env.workerEvents).toEqual([
+        { type: "started", captureId: 101 },
+        { type: "fatal", captureId: 101, reason: "uplink-port-closed" },
+      ]);
+      await vi.waitFor(() => expect(env.uplinkPort.close).toHaveBeenCalledOnce());
+    } finally {
+      await worker.stop();
+    }
+  });
+
   it("P1-2: discards in-flight pre-updateConfig hardware chunks instead of stamping them with the new wire epoch", async () => {
     const env = setupEnvironment();
     const worker = new StreamEncoderWorker({
       type: "start",
+      captureId: 104,
       stream: 4,
       epoch: 1,
       maxLongSide: 2560,
@@ -234,6 +272,7 @@ describe("StreamEncoderWorker", () => {
     const env = setupEnvironment();
     const worker = new StreamEncoderWorker({
       type: "start",
+      captureId: 105,
       stream: 5,
       epoch: 1,
       maxLongSide: 2560,
@@ -265,7 +304,7 @@ describe("StreamEncoderWorker", () => {
         }),
       ).not.toThrow();
       expect(env.posted.filter((r) => r.type === MediaRecordType.FRAME)).toHaveLength(0);
-      expect(env.workerEvents).toEqual([]);
+      expect(env.workerEvents).toEqual([{ type: "started", captureId: 105 }]);
 
       // Next source frame is forced as a keyframe so the H.264 reference chain stays intact.
       env.enqueueFrame(1280, 800, 20_000);
@@ -287,6 +326,7 @@ describe("StreamEncoderWorker", () => {
       const env = setupEnvironment();
       const worker = new StreamEncoderWorker({
         type: "start",
+        captureId: 106,
         stream: 6,
         epoch: 1,
         maxLongSide: 2560,
@@ -359,6 +399,7 @@ describe("StreamEncoderWorker", () => {
     const env = setupEnvironment();
     const worker = new StreamEncoderWorker({
       type: "start",
+      captureId: 108,
       stream: 8,
       epoch: 1,
       maxLongSide: 2560,
@@ -380,13 +421,14 @@ describe("StreamEncoderWorker", () => {
     try {
       rate(30);
       rate(0);
-      expect(env.workerEvents).toEqual([]);
+      expect(env.workerEvents).toEqual([{ type: "started", captureId: 108 }]);
       rate(60);
       rate(60);
       rate(15);
       expect(env.workerEvents).toEqual([
-        { type: "capture-rate", stream: 8, maxFps: 60 },
-        { type: "capture-rate", stream: 8, maxFps: 15 },
+        { type: "started", captureId: 108 },
+        { type: "capture-rate", captureId: 108, maxFps: 60 },
+        { type: "capture-rate", captureId: 108, maxFps: 15 },
       ]);
     } finally {
       void worker.stop();
@@ -403,6 +445,7 @@ describe("StreamEncoderWorker", () => {
     const start = (env: ReturnType<typeof setupEnvironment>, maxLongSide = 2560) =>
       new StreamEncoderWorker({
         type: "start",
+        captureId: 107,
         stream: 7,
         epoch: 1,
         maxLongSide,
@@ -431,7 +474,7 @@ describe("StreamEncoderWorker", () => {
         env.enqueueFrame(1280, 800, 1_000);
         await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(1));
         output(env, "key");
-        expect(pictures(env)).toEqual([{ type: "picture", stream: 7, owed: false }]);
+        expect(pictures(env)).toEqual([{ type: "picture", captureId: 107, owed: false }]);
 
         env.uplinkPort.onmessage?.({ data: encodeKeyReqRecord(7, (1 << 16) | 1) });
         await vi.waitFor(() => expect(env.encoders[0]!.encoded).toHaveLength(2));
@@ -466,7 +509,7 @@ describe("StreamEncoderWorker", () => {
         expect(frames[0]!.type === MediaRecordType.FRAME && frames[0]!.header.codec).toBe(
           MediaCodec.H264_ANNEX_B,
         );
-        expect(pictures(env)).toEqual([{ type: "picture", stream: 7, owed: false }]);
+        expect(pictures(env)).toEqual([{ type: "picture", captureId: 107, owed: false }]);
 
         // The still is now the kept picture.
         env.uplinkPort.onmessage?.({ data: encodeKeyReqRecord(7, (1 << 16) | 1) });
@@ -537,7 +580,7 @@ describe("StreamEncoderWorker", () => {
         output(env, "key");
 
         worker.updateConfig(1, { ...config, geometryRevision: config.geometryRevision + 1 });
-        expect(pictures(env).at(-1)).toEqual({ type: "picture", stream: 7, owed: true });
+        expect(pictures(env).at(-1)).toEqual({ type: "picture", captureId: 107, owed: true });
         env.uplinkPort.onmessage?.({ data: encodeKeyReqRecord(7, (1 << 16) | 2) });
         await Promise.resolve();
         expect(env.encoders[0]!.encoded).toHaveLength(1);
@@ -555,7 +598,7 @@ describe("StreamEncoderWorker", () => {
         output(env, "key");
 
         worker.updateConfig(1, { ...config, viewportWidth: 1440, viewportHeight: 900 });
-        expect(pictures(env).at(-1)).toEqual({ type: "picture", stream: 7, owed: true });
+        expect(pictures(env).at(-1)).toEqual({ type: "picture", captureId: 107, owed: true });
         env.uplinkPort.onmessage?.({ data: encodeKeyReqRecord(7, (1 << 16) | 2) });
         await Promise.resolve();
         expect(env.encoders[0]!.encoded).toHaveLength(1);
@@ -574,7 +617,7 @@ describe("StreamEncoderWorker", () => {
             dest.set([0, 0, 0, 1, 0x65, 0x44]);
           },
         });
-        expect(pictures(env).at(-1)).toEqual({ type: "picture", stream: 7, owed: false });
+        expect(pictures(env).at(-1)).toEqual({ type: "picture", captureId: 107, owed: false });
         const configs = env.posted.filter((r) => r.type === MediaRecordType.CONFIG);
         const last = configs.at(-1);
         expect(last?.type === MediaRecordType.CONFIG && last.body.viewportWidth).toBe(1440);

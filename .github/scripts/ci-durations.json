@@ -151,7 +151,7 @@
     "apps/desktop/src/browser/browser-session-policy.test.ts": 1573,
     "apps/desktop/src/browser/capture/encoder-page.test.ts": 1561,
     "apps/desktop/src/browser/capture/encoder-worker.test.ts": 2190,
-    "apps/desktop/src/browser/capture/tab-capture-host.test.ts": 1560,
+    "apps/desktop/src/browser/capture/tab-capture-service.test.ts": 1560,
     "apps/desktop/src/browser/electron-browser-launcher.test.ts": 4387,
     "apps/desktop/src/browser/electron-clipboard-writes.test.ts": 1554,
     "apps/desktop/src/browser/extensions/crx3.test.ts": 1816,

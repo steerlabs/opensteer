@@ -61,6 +61,7 @@ interface PageConfigPayload {
 type WorkerInbound =
   | {
       readonly type: "start";
+      readonly captureId: number;
       readonly stream: number;
       /** Strictly monotonic session generation from TabStream (occupies upper 16 bits of wire epoch). */
       readonly epoch: number;
@@ -73,13 +74,15 @@ type WorkerInbound =
     }
   | {
       readonly type: "update-config";
+      readonly captureId: number;
       /** Monotonic config sequence from TabStream (decoupled from wire epoch). */
       readonly epoch: number;
       readonly config: PageConfigPayload;
     }
-  | { readonly type: "still"; readonly jpeg: Uint8Array<ArrayBuffer> }
+  | { readonly type: "still"; readonly captureId: number; readonly jpeg: Uint8Array<ArrayBuffer> }
   | {
       readonly type: "stop";
+      readonly captureId: number;
     };
 
 const H264_CODEC_CANDIDATES = [
@@ -95,6 +98,7 @@ const POSTER_MAX_LONG_SIDE = 640;
 const ENCODER_STALL_WATCHDOG_MS = 2_500;
 
 export class StreamEncoderWorker {
+  readonly captureId: number;
   readonly #stream: number;
   readonly #sessionGen: number;
   readonly #uplinkPort: MessagePort;
@@ -147,6 +151,7 @@ export class StreamEncoderWorker {
   #captureFps: number;
 
   constructor(msg: Extract<WorkerInbound, { type: "start" }>) {
+    this.captureId = msg.captureId;
     this.#stream = msg.stream;
     this.#sessionGen = Math.max(1, msg.epoch) & 0xffff;
     this.#config = msg.config;
@@ -158,6 +163,7 @@ export class StreamEncoderWorker {
 
     this.#uplinkPort.onmessage = (event) => this.#onHostRecord(event.data);
     this.#uplinkPort.onmessageerror = () => this.#fail("uplink-port-error");
+    this.#uplinkPort.addEventListener?.("close", () => this.#fail("uplink-port-closed"));
     this.#uplinkPort.start();
 
     this.#sendControl(
@@ -168,8 +174,11 @@ export class StreamEncoderWorker {
       }),
     );
 
+    const reader = msg.readable.getReader();
+    this.#reader = reader;
     this.#watchdogTimer = setInterval(() => this.#checkWatchdog(), 500);
-    void this.#pumpReadable(msg.readable);
+    this.#notify({ type: "started" });
+    void this.#pumpReadable(reader);
   }
 
   get #wireEpoch(): number {
@@ -280,9 +289,7 @@ export class StreamEncoderWorker {
     }
   }
 
-  async #pumpReadable(readable: ReadableStream<VideoFrame>): Promise<void> {
-    const reader = readable.getReader();
-    this.#reader = reader;
+  async #pumpReadable(reader: ReadableStreamDefaultReader<VideoFrame>): Promise<void> {
     try {
       while (!this.#closed) {
         const { value: frame, done } = await reader.read();
@@ -625,7 +632,7 @@ export class StreamEncoderWorker {
 
     if (key && this.#owed) {
       this.#owed = false;
-      this.#notify({ type: "picture", stream: this.#stream, owed: false });
+      this.#notify({ type: "picture", owed: false });
     }
 
     // Drain any withheld newest raw frame immediately if credit allows.
@@ -675,7 +682,7 @@ export class StreamEncoderWorker {
         this.#ratePlan.setLimits(rec.maxFps || 60, rec.maxBitrateBps || null);
         if (rec.maxFps > 0 && rec.maxFps !== this.#captureFps) {
           this.#captureFps = rec.maxFps;
-          this.#notify({ type: "capture-rate", stream: this.#stream, maxFps: rec.maxFps });
+          this.#notify({ type: "capture-rate", maxFps: rec.maxFps });
         }
         if (this.#encoderWidth > 0 && this.#encoderHeight > 0) {
           const plan = this.#ratePlan.plan(this.#encoderWidth, this.#encoderHeight);
@@ -718,7 +725,7 @@ export class StreamEncoderWorker {
   #owe(): void {
     if (this.#owed) return;
     this.#owed = true;
-    this.#notify({ type: "picture", stream: this.#stream, owed: true });
+    this.#notify({ type: "picture", owed: true });
   }
 
   #queueRetainedFrame(): void {
@@ -856,14 +863,14 @@ export class StreamEncoderWorker {
 
   #fail(reason: string): void {
     if (this.#closed) return;
-    this.#notify({ type: "fatal", stream: this.#stream, reason });
+    this.#notify({ type: "fatal", reason });
     void this.stop();
   }
 
   /** Tells the encoder page, which relays it to the TabStream. */
   #notify(message: Record<string, unknown>): void {
     if (typeof self !== "undefined" && typeof self.postMessage === "function") {
-      self.postMessage(message);
+      self.postMessage({ ...message, captureId: this.captureId });
     }
   }
 }
@@ -900,14 +907,16 @@ if (isDedicatedWorker) {
     if (msg.type === "start") {
       void active?.stop();
       active = new StreamEncoderWorker(msg);
+    } else if (active?.captureId !== msg.captureId) {
+      return;
     } else if (msg.type === "update-config") {
-      active?.updateConfig(msg.epoch, msg.config);
+      active.updateConfig(msg.epoch, msg.config);
     } else if (msg.type === "still") {
-      void active?.pushStill(msg.jpeg);
+      void active.pushStill(msg.jpeg);
     } else if (msg.type === "stop") {
       const current = active;
       active = null;
-      void current?.stop();
+      void current.stop();
     }
   };
 }

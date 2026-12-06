@@ -194,6 +194,7 @@ export async function runRunnerDaemon(
   let connection: ReconnectingHostConnection | undefined;
   let desktopControl: Awaited<ReturnType<typeof startDesktopRunnerControl>> | undefined;
   let stopActivity: (() => void) | undefined;
+  let shuttingDown = false;
   let cgroups: LinuxExecutionCgroups | null = null;
   if (process.platform === "linux") {
     const candidateRoot = discoverDelegatedCgroupRoot({ env: environment });
@@ -302,7 +303,17 @@ export async function runRunnerDaemon(
       notifyAwake: () => running.notifyAwake(),
       recheckEngines: () => running.recheckEngines(),
       wake: () => running.wake(),
-      attachMediaStreamPort: (stream, port) => running.attachMediaStreamPort(stream, port),
+      attachMediaStreamPort: (stream, port) => {
+        if (shuttingDown || shutdown.signal.aborted) {
+          try {
+            port.close?.();
+          } catch {
+            // Port already closed.
+          }
+          return;
+        }
+        running.attachMediaStreamPort(stream, port);
+      },
     });
     const onActivity = options.onActivity;
     if (runtime && onActivity) {
@@ -319,6 +330,7 @@ export async function runRunnerDaemon(
     }
     await connection.run(shutdown.signal);
   } finally {
+    shuttingDown = true;
     signal?.removeEventListener("abort", externalAbort);
     stopActivity?.();
     desktopControl?.close();
