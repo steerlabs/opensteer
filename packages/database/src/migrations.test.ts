@@ -143,12 +143,6 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     uiBuildsMigrationName,
     pluginRegistryMigrationName,
     pluginServerCutoverMigrationName,
-    "0151_managed_plugin_mcp",
-    "0152_plugin_page_selection",
-    "0153_plugin_server_lifecycle",
-    "0154_plugin_packaged_pages",
-    "0155_retire_plugin_placements",
-    "0156_plugin_server_components",
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

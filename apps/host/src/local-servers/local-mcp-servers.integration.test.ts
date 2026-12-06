@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { IntegrationServerIdSchema } from "@opensteer/integration-core/ids";
 import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
 
@@ -22,6 +22,7 @@ import { failureMessage, pluginCall } from "../runtime/computer-apps.test-suppor
 import { AgentConnectionStore, PluginRegistryStore } from "@opensteer/database";
 import { agentCommandDoor, agentCommandRegistry } from "../commands/agent-door.js";
 import { dispatchCommand } from "../commands/dispatch.js";
+import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import { PluginOwnerApi, type PluginOwnerApiOptions } from "../plugins/plugin-owner-api.js";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import type { PluginCommand } from "@opensteer/protocol";
@@ -356,15 +357,11 @@ integration("MCP servers on a computer", () => {
       contactLostAt: null,
     });
     expect(
-      await db
-        .selectFrom("integrationServers")
-        .select(["runtimeOwnerAttemptId", "runtimeRequested"])
-        .where("id", "=", IntegrationServerIdSchema.parse(attempt.resourceId))
-        .executeTakeFirst(),
-    ).toEqual({
-      runtimeOwnerAttemptId: attempt.id,
-      runtimeRequested: false,
-    });
+      await packages.options.store.localMcp.get(
+        IntegrationServerIdSchema.parse(attempt.resourceId),
+      ),
+    ).toBeNull();
+    expect(await packages.list(host.ownerId)).toEqual([]);
     const invalid = publish("invalid-launch-fixture");
     invalid.parts.server.launch.command = "/wrong/path/to/node";
     await expect(dispatchCommand(caller, invalid, door)).rejects.toMatchObject({
@@ -450,6 +447,44 @@ integration("MCP servers on a computer", () => {
     expect(await state(true).where("id", "=", running.id).executeTakeFirst()).toMatchObject({
       contactLostAt: null,
     });
+    await packages.add(
+      { userId: host.ownerId },
+      {
+        name: "native-clean-failure",
+        computerId: deviceId,
+        launch: { command: "opensteer-missing-executable-for-test" },
+      },
+      "native-clean-failure",
+    );
+    await waitForCondition(async () =>
+      (await packages.options.store.localMcp.list()).some(
+        (row) =>
+          row.pluginName === "native-clean-failure" &&
+          Boolean(row.statusDetail) &&
+          !row.runtimeRequested,
+      ),
+    );
+
+    const replacementTarget = (await startWorking("retire-start")) as {
+      output: { pluginId: string };
+    };
+    const unretired = await state(false).executeTakeFirstOrThrow();
+    const retire = vi
+      .spyOn(packages.options.localServers, "retireServerSessions")
+      .mockRejectedValueOnce(new Error("Retire acknowledgement lost"));
+    try {
+      await expect(
+        startWorking("retire-lost", replacementTarget.output.pluginId),
+      ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+    } finally {
+      retire.mockRestore();
+    }
+    const unsent = await state(true)
+      .where("resourceId", "=", unretired.resourceId)
+      .where("generation", ">", unretired.generation)
+      .executeTakeFirstOrThrow();
+    expect(unsent.contactLostAt).toBeNull();
+    expect(await state(false).where("id", "=", unretired.id).executeTakeFirst()).toBeDefined();
     const allAttempts = await db
       .selectFrom("pluginServerAttempts")
       .select("id")
@@ -613,6 +648,7 @@ integration("MCP servers on a computer", () => {
       expect(failedFrames).toEqual([
         expect.objectContaining({
           type: "runner.integrations.mcp.closed",
+          confirmed: true,
           error: expect.objectContaining({ code: "failed" }),
         }),
       ]);
@@ -888,8 +924,23 @@ integration("MCP servers on a computer", () => {
           { idempotencyKey: `${key}:${randomUUID()}`, ...command } as never,
           { headers: host.ownerHeaders },
         );
+      const awaitServer = async (step: string, predicate: () => Promise<boolean>) => {
+        try {
+          await waitForCondition(predicate, 30_000);
+        } catch (error) {
+          const row = await serverRow(host);
+          const state = await host.runtime.localServers.options.store.localMcp.get(row.id);
+          throw new Error(
+            `${step}: server is ${row.status}, requested=${state?.runtimeRequested}, detail=${row.statusDetail}`,
+            { cause: error },
+          );
+        }
+      };
       const started = (value: string) =>
-        waitForCondition(async () => (await readText(fixture.seenFile)) === value, 30_000);
+        awaitServer(
+          "Launch with corrected secrets",
+          async () => (await readText(fixture.seenFile)) === value,
+        );
 
       const install = (key: string, runnerId?: typeof computer.runnerId) =>
         host.runtime.localServers.installPackage({
@@ -931,7 +982,10 @@ integration("MCP servers on a computer", () => {
       );
       expect(await readText(fixture.seenFile)).toBeNull();
       await setSecrets({ CAMERA_PASSWORD: "hunter2" });
-      await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
+      await awaitServer(
+        "First secret entered",
+        async () => (await serverRow(host)).status === "active",
+      );
       await started("hunter2");
       const sealed = await host.store.database
         .selectFrom("integrationServerSecrets")
@@ -982,11 +1036,14 @@ integration("MCP servers on a computer", () => {
         serverId: server.id,
         type: "integration.server.secrets.set",
       });
-      await waitForCondition(
+      await awaitServer(
+        "Failed launch reports the diagnostic",
         async () => (await serverRow(host)).statusDetail?.includes("could not sign in") ?? false,
-        30_000,
       );
       expect((await serverRow(host)).statusDetail).not.toContain("leaky-hunter3");
+      expect(await host.runtime.localServers.options.store.localMcp.get(server.id)).toMatchObject({
+        runtimeRequested: false,
+      });
       expect(
         JSON.stringify(
           await testRpcData(
@@ -1009,7 +1066,7 @@ integration("MCP servers on a computer", () => {
       await writeFile(fixture.seenFile, "");
       await install("update");
       await started("swordfish:2");
-      await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
+      await awaitServer("Updated launch", async () => (await serverRow(host)).status === "active");
       expect((await serverRow(host)).transport).toMatchObject({ runnerId: computer.runnerId });
       // Registered again exactly so: nothing changes and nothing is asked.
       const before = await serverRow(host);
@@ -1039,7 +1096,10 @@ integration("MCP servers on a computer", () => {
         };
         await declare(["CAMERA_PASSWORD", "EXTRA_PASSWORD"]);
         await setSecrets({ EXTRA_PASSWORD: "extra" });
-        await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
+        await awaitServer(
+          "Additional secret entered",
+          async () => (await serverRow(host)).status === "active",
+        );
         await declare(["RENAMED_PASSWORD"]);
         expect(
           await host.store.database
@@ -1048,9 +1108,15 @@ integration("MCP servers on a computer", () => {
             .execute(),
         ).toEqual([]);
         await setSecrets({ RENAMED_PASSWORD: "renamed" });
-        await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
+        await awaitServer(
+          "Renamed secret entered",
+          async () => (await serverRow(host)).status === "active",
+        );
         await declare([]);
-        await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
+        await awaitServer(
+          "Secret removed from launch",
+          async () => (await serverRow(host)).status === "active",
+        );
         expect(
           await host.store.database
             .selectFrom("integrationServerSecrets")

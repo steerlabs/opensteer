@@ -171,10 +171,16 @@ export function compositeBackend(
         )
       : Effect.succeed(undefined);
   const version = (provider: PluginHostProvider) => VersionId.make(provider.version);
-  const componentFor = (app: string) =>
-    Effect.map(host.providers(), (providers) =>
-      providers.find((entry) => entry.componentOf === app),
-    );
+  const componentFor = (
+    app: string,
+    component: PluginAuthorizationResult["serverComponent"],
+    deployment?: string,
+  ) =>
+    component && (!deployment || deployment === component.deployment)
+      ? Effect.map(host.providers(), (providers) =>
+          providers.find((entry) => entry.componentOf === app && entry.id === component.id),
+        )
+      : Effect.succeed(undefined);
   const hostTools = (provider: PluginHostProvider) =>
     provider.tools.map((tool) =>
       Schema.decodeUnknownSync(Tool)({ ...tool, app: provider.id, version: provider.version }),
@@ -259,9 +265,12 @@ export function compositeBackend(
           owner,
           ...(input?.ids === undefined ? {} : { ids: input.ids }),
         });
-        const providers = (yield* host.providers()).filter(
-          (entry) => input?.ids === undefined || input.ids.includes(AppId.make(entry.id)),
-        );
+        const providers =
+          input?.ids?.some(isLocalProviderId) === false
+            ? []
+            : (yield* host.providers()).filter(
+                (entry) => input?.ids === undefined || input.ids.includes(AppId.make(entry.id)),
+              );
         const sandboxIds = new Set(
           installed.filter((app) => !visible || visible.includes(app.id)).map(({ id }) => id),
         );
@@ -301,7 +310,7 @@ export function compositeBackend(
       }),
     listTools: (input, options) =>
       Effect.gen(function* () {
-        const { grants, readOnlyGrant } = yield* checked("listTools", input.app);
+        const { grants, readOnlyGrant, serverComponent } = yield* checked("listTools", input.app);
         const access = grants?.[input.app];
         const local = yield* provider(input.app);
         if (local)
@@ -312,10 +321,7 @@ export function compositeBackend(
             routers: [],
           };
         const page = yield* listCloud(input, options, publishedOnly || access === "off");
-        const component =
-          input.version && input.version !== page.version
-            ? undefined
-            : yield* componentFor(input.app);
+        const component = yield* componentFor(input.app, serverComponent, page.version);
         const sandbox = page.items.map((tool) =>
           projectTool(tool, access, undefined, readOnlyGrant),
         );
@@ -333,7 +339,10 @@ export function compositeBackend(
       }),
     searchableTools: (input, options) =>
       Effect.gen(function* () {
-        const { grants, readOnlyGrant } = yield* checked("searchableTools", input.app);
+        const { grants, readOnlyGrant, serverComponent } = yield* checked(
+          "searchableTools",
+          input.app,
+        );
         const local = yield* provider(input.app);
         if (local)
           return {
@@ -342,7 +351,7 @@ export function compositeBackend(
             accounts: { app: {}, user: {} },
             routers: [],
           };
-        const component = yield* componentFor(input.app);
+        const component = yield* componentFor(input.app, serverComponent, input.version);
         if (component || publishedOnly || grants?.[input.app] === "off") {
           const page = yield* listCloud(
             input,
@@ -421,8 +430,15 @@ export function compositeBackend(
       }),
     callTool: (input, options) =>
       Effect.gen(function* () {
+        const permission = yield* permissionFor("callTool", input.app, input.tool, {
+          version: input.version,
+        });
         if (!isLocalProviderId(input.app)) {
-          const component = yield* componentFor(input.app);
+          const component = yield* componentFor(
+            input.app,
+            permission.serverComponent,
+            input.version,
+          );
           if (component?.tools.some(({ name }) => name === input.tool)) {
             const active = (yield* engine.apps.get({ app: input.app, owner })).activeVersion;
             if (input.version !== undefined && input.version !== active)
@@ -438,9 +454,6 @@ export function compositeBackend(
             );
           }
         }
-        const permission = yield* permissionFor("callTool", input.app, input.tool, {
-          version: input.version,
-        });
         const local = yield* provider(input.app);
         const listed = local
           ? hostTools(local).find((tool) => tool.name === input.tool)

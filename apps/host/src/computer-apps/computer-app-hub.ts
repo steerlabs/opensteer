@@ -135,6 +135,7 @@ export interface ComputerMcpSession {
 }
 
 interface McpSessionEntry {
+  exitUnconfirmed?: true;
   readonly serverId: IntegrationServerId;
   readonly ownerAttemptId?: string | undefined;
   readonly onclose: (error: ComputerMcpSessionError | null) => void;
@@ -2031,6 +2032,7 @@ export class ComputerAppHub {
     const session = entry.mcpSessions.get(message.sessionId);
     // A frame for a session the Host already closed races that close.
     if (!session) return;
+    if (session.exitUnconfirmed) return;
     if (session.closing && message.type !== "runner.integrations.mcp.closed") return;
     if (message.type === "runner.integrations.mcp.opened") {
       session.opening?.resolve();
@@ -2039,6 +2041,21 @@ export class ComputerAppHub {
     }
     if (message.type === "runner.integrations.mcp.message") {
       if (!session.opening) session.onmessage(message.message);
+      return;
+    }
+    if (!message.confirmed) {
+      session.exitUnconfirmed = true;
+      const error = new ComputerMcpSessionError(
+        "outcome-unknown",
+        "The computer did not confirm the MCP session ended.",
+      );
+      session.closing ??= Promise.withResolvers<void>();
+      void session.closing.promise.catch(() => undefined);
+      session.closing.reject(error);
+      if (session.opening) {
+        session.opening.reject(error);
+        session.opening = null;
+      } else session.onclose(error);
       return;
     }
     entry.mcpSessions.delete(message.sessionId);

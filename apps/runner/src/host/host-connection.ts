@@ -30,6 +30,7 @@ import {
   attemptStopStateCapability,
   runnerAgentStopCapability,
   agentSessionGuardsCapability,
+  appServerPreparedStartTimeoutMs,
   threadFoldersCapability,
   runnerRestartingCloseCode,
   sameRunnerConnectionFence,
@@ -2613,13 +2614,17 @@ export class AgentsWorkSession implements RunnerWorkSession {
       const signal = AbortSignal.any([
         this.#signal,
         controller.signal,
-        AbortSignal.timeout(30_000),
+        AbortSignal.timeout(
+          request.type === "host.app.start" && request.spec.prepare
+            ? appServerPreparedStartTimeoutMs
+            : 30_000,
+        ),
       ]);
       if (request.type === "host.app.stop") {
         // Older starts and tunnels end with the generation they served.
         for (const [id, entry] of this.#appRequests)
           if (id !== request.requestId && entry.appId === appId) entry.controller.abort();
-        await manager.stop(appId, request.generation);
+        await manager.stop(appId, request.generation, request.removePrepared);
         await this.#sendAppReport({ ...echo, ok: true });
         return;
       }

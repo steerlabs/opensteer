@@ -313,6 +313,11 @@ export class PluginAuthority {
       const access = grants[id];
       if (access) grants[alias] = access;
     }
+    const part = aliases.find((entry) => entry.id === input.plugin && entry.sandbox);
+    const serverComponent = part?.sandbox && {
+      id: part.alias,
+      deployment: part.sandbox.deploymentId,
+    };
     if (input.plugin && input.write && (grants[input.plugin] ?? "all") !== "all")
       return { allowed: false, grants };
     if (input.caller === pluginOwnerId) {
@@ -460,6 +465,7 @@ export class PluginAuthority {
       allowed: true,
       grants,
       ...(readOnlyGrant.length ? { readOnlyGrant } : {}),
+      ...(serverComponent ? { serverComponent } : {}),
       ...(caller.kind === "connection" ? { connected: true } : {}),
       ...(session
         ? {

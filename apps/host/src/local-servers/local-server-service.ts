@@ -586,6 +586,8 @@ export class LocalServerService {
         detail: unknown ? "The previous server start is unconfirmed." : detail,
         launchDigest,
         serverId,
+        stop: strict || handedOff,
+        failedLaunch: handedOff && !unknown,
         ...(handedOff ? { startKey, unknown } : {}),
         ...(server.runtimeOwnerAttemptId && !unknown
           ? { failedAttemptId: server.runtimeOwnerAttemptId }

@@ -574,6 +574,7 @@ export const AuthorizationResultSchema = z.strictObject({
   /** Apps a connection's grant holds for reading only: their writes read as absent. */
   readOnlyGrant: z.array(z.string()).optional(),
   pinnedVersion: id.optional(),
+  serverComponent: z.strictObject({ id, deployment: id }).optional(),
   connected: z.literal(true).optional(),
 });
 export type PluginAuthorizationResult = z.infer<typeof AuthorizationResultSchema>;

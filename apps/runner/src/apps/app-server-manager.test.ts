@@ -284,9 +284,11 @@ it("prepares a snapshot once, reuses its outputs, and skips preparation for an i
     resolveRoot: async (spec) => {
       if (!spec.snapshotDigest) return inPlace;
       const root = await mkdtemp(join(directory, "snapshot-"));
+      await writeFile(join(root, "removed.txt"), "source only");
+      await mkdir(join(root, "replaced"));
       await writeFile(
         join(root, "prepare.cjs"),
-        `require('node:fs').writeFileSync('server.cjs', ${JSON.stringify(crashServer)});`,
+        `const fs = require('node:fs'); fs.rmSync('removed.txt'); fs.rmdirSync('replaced'); fs.writeFileSync('replaced', 'file'); fs.writeFileSync('server.cjs', ${JSON.stringify(`const fs = require('node:fs'); if (fs.existsSync('removed.txt') || fs.readFileSync('replaced','utf8') !== 'file') process.exit(1); ${crashServer}`)});`,
       );
       return { root, remove: () => rm(root, { recursive: true, force: true }) };
     },
@@ -311,7 +313,10 @@ it("prepares a snapshot once, reuses its outputs, and skips preparation for an i
     await manager.stop(spec.appId, spec.generation);
     await manager.start({ ...portable, generation: 2 });
     expect(await (await fetch(`http://127.0.0.1:${spec.port}/`)).text()).toBe("ok");
-    await manager.stop(spec.appId, 2);
+    await manager.stop(spec.appId, 2, true);
+    await expect(readdir(join(directory, "private", "prepared", spec.appId))).rejects.toMatchObject(
+      { code: "ENOENT" },
+    );
     await writeFile(join(inPlace, "server.cjs"), crashServer);
     await manager.start({ ...spec, generation: 3, prepare: "exit 1" });
     expect(executions.filter((id) => id.endsWith(":prepare"))).toEqual([

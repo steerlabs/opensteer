@@ -19,6 +19,7 @@ import { sql, type Kysely } from "kysely";
 import {
   appMaxBytes,
   createId,
+  isRaisedBeforeEffect,
   OpensteerError,
   type AppId,
   type ComputerFolder,
@@ -180,6 +181,41 @@ function serviceFor(
 }
 
 describeStore("published app HTML", (it) => {
+  it("keeps HTML and bundle blobs referenced by a package's pages when collecting garbage", async ({
+    storeFixture: f,
+  }) => {
+    const fixture = await f.startRunFixture("retain-mcp-pages-blobs");
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-mcp-pages-gc-"));
+    const { service } = serviceFor(f.database, fixture.agentHome, { dataDirectory: directory });
+    const plugin = `app_${crypto.randomUUID()}`;
+    const htmlDigest = "a".repeat(64);
+    const bundleDigest = "b".repeat(64);
+    const orphan = "c".repeat(64);
+    try {
+      await mkdir(join(directory, "apps", "blobs"), { recursive: true });
+      await writeFile(join(directory, "apps", htmlDigest), "retained HTML");
+      await writeFile(join(directory, "apps", "blobs", bundleDigest), "retained bundle");
+      await writeFile(join(directory, "apps", "blobs", orphan), "unreferenced");
+      await sql`insert into plugin_registry_plugins (id, owner_id, name, source, latest_version, created_at, updated_at)
+        values (${plugin}, ${fixture.userId}, 'MCP pages', '{"kind":"package"}', 2, now(), now())`.execute(
+        f.database,
+      );
+      const bundle = JSON.stringify({
+        "index.html": { sha256: bundleDigest, sizeBytes: 15, contentType: "text/html" },
+      });
+      await sql`insert into plugin_registry_versions (plugin_id, version, created_at, pages, server, page_source)
+        values (${plugin}, 1, now(), jsonb_build_object('sha256', ${htmlDigest}::text, 'sizeBytes', 13), '{"kind":"attach"}', 'pages'),
+        (${plugin}, 2, now(), jsonb_build_object('bundle', ${bundle}::jsonb, 'sizeBytes', 15), '{"kind":"attach"}', 'pages')`.execute(
+        f.database,
+      );
+      await service.collectGarbage({ graceMs: 0, drainHostedCleanups: false });
+      expect((await readdir(join(directory, "apps"))).sort()).toEqual([htmlDigest, "blobs"]);
+      expect(await readdir(join(directory, "apps", "blobs"))).toEqual([bundleDigest]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("selects static pages while retaining an independently stoppable HTTP server", async ({
     storeFixture: f,
   }) => {
@@ -237,6 +273,10 @@ describeStore("published app HTML", (it) => {
         server: { kind: "http", page: true },
       });
       await service.stop(owner, pluginId);
+      expect(await service.get(fixture.userId, pluginId)).toMatchObject({
+        state: "stopped",
+        server: { desiredState: "stopped" },
+      });
       const response = await service.response({
         appId: pluginId,
         userId: fixture.userId,
@@ -259,185 +299,216 @@ describeStore("published app HTML", (it) => {
     }
   });
 
-  it("carries managed MCP over the declared app tunnel and closes the exact session on Disconnect", async ({
-    storeFixture: f,
-  }) => {
-    const fixture = await f.startRunFixture("managed-app-mcp");
-    await f.enablePersonalRemoteAccess();
-    const runnerId = createId("runner");
-    await enrollTestRunner(f.store, {
-      createdBy: fixture.userId,
-      runnerId,
-      name: "Remote MCP computer",
-      allowedModules: personalComputerGrant,
-      runnerKind: "local",
-      tokenSuffix: "managed-app-mcp",
-      environmentId: createId("environment"),
-    });
-    const relays = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-    await once(relays, "listening");
-    const address = relays.address();
-    if (!address || typeof address === "string") throw new Error("Expected a fixture relay port");
-    let service: AppService;
-    relays.on("connection", (socket, request) => {
-      const ticket = new URL(request.url ?? "/", "http://127.0.0.1").searchParams.get("ticket");
-      service.acceptTunnel(ticket ?? "", socket);
-    });
-    const sessions = new Map<string, StreamableHTTPServerTransport>();
-    const toolReceived = Promise.withResolvers<void>();
-    const finishTool = Promise.withResolvers<void>();
-    let calls = 0;
-    const intake: RequestListener = (request, reply) => {
-      if (request.url !== "/tools/mcp") {
-        reply.writeHead(404).end();
-        return;
-      }
-      const existing = request.headers["mcp-session-id"];
-      if (typeof existing === "string") {
-        const session = sessions.get(existing);
-        if (!session) {
+  it.for(["delete-200", "delete-405", "stateless"] as const)(
+    "carries managed MCP over the declared tunnel and settles Disconnect with %s",
+    async (mode, { storeFixture: f }) => {
+      const fixture = await f.startRunFixture("managed-app-mcp");
+      await f.enablePersonalRemoteAccess();
+      const runnerId = createId("runner");
+      await enrollTestRunner(f.store, {
+        createdBy: fixture.userId,
+        runnerId,
+        name: "Remote MCP computer",
+        allowedModules: personalComputerGrant,
+        runnerKind: "local",
+        tokenSuffix: "managed-app-mcp",
+        environmentId: createId("environment"),
+      });
+      const relays = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+      await once(relays, "listening");
+      const address = relays.address();
+      if (!address || typeof address === "string") throw new Error("Expected a fixture relay port");
+      let service: AppService;
+      relays.on("connection", (socket, request) => {
+        const ticket = new URL(request.url ?? "/", "http://127.0.0.1").searchParams.get("ticket");
+        service.acceptTunnel(ticket ?? "", socket);
+      });
+      const sessions = new Map<string, StreamableHTTPServerTransport>();
+      const toolReceived = Promise.withResolvers<void>();
+      const finishTool = Promise.withResolvers<void>();
+      let calls = 0;
+      let rejectDelete = false;
+      const intake: RequestListener = (request, reply) => {
+        if (request.url !== "/tools/mcp") {
           reply.writeHead(404).end();
           return;
         }
-        void session.handleRequest(request, reply).catch((error: Error) => reply.destroy(error));
-        return;
-      }
-      const server = new McpServer(
-        { name: "managed-fixture", version: "1" },
-        { capabilities: { tools: {} } },
-      );
-      const session = new StreamableHTTPServerTransport({
-        sessionIdGenerator: () => crypto.randomUUID(),
-        enableJsonResponse: true,
-        onsessioninitialized: (id) => {
-          sessions.set(id, session);
-        },
-        onsessionclosed: (id) => {
-          sessions.delete(id);
-        },
-      });
-      server.setRequestHandler(ListToolsRequestSchema, async () => ({
-        tools: [
-          { name: "count", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
-        ],
-      }));
-      server.setRequestHandler(CallToolRequestSchema, async () => {
-        if (++calls === 2) {
-          toolReceived.resolve();
-          await finishTool.promise;
+        const existing = request.headers["mcp-session-id"];
+        if (typeof existing === "string") {
+          if (request.method === "DELETE" && rejectDelete) {
+            reply.writeHead(405).end();
+            return;
+          }
+          const session = sessions.get(existing);
+          if (!session) {
+            reply.writeHead(404).end();
+            return;
+          }
+          void session.handleRequest(request, reply).catch((error: Error) => reply.destroy(error));
+          return;
         }
-        return { content: [{ type: "text", text: String(calls) }] };
-      });
-      void server
-        .connect(session as unknown as Transport)
-        .then(() => session.handleRequest(request, reply))
-        .catch((error: Error) => reply.destroy(error));
-    };
-    const remote = fakeRunner(runnerId, () => service, {
-      intake,
-      tunnel: new URL(`http://127.0.0.1:${address.port}`),
-    });
-    const actor = { kind: "person", ownerId: fixture.userId } as const;
-    const connections = new AgentConnectionStore(f.database);
-    const deviceId = await f.store.requireSelfDeviceId(runnerId);
-    const agent = await connections.create({
-      userId: fixture.userId,
-      label: "Selected managed MCP caller",
-      clientName: "Selected managed MCP caller",
-      accessMode: "full-access",
-      resource: "http://localhost/mcp",
-      expiresAt: new Date(Date.now() + 60_000),
-      grant: { scope: "selected", tasks: false, resources: [{ kind: "device", deviceId }] },
-    });
-    await connections.connect(agent.id, { accessHash: `hash-${crypto.randomUUID()}` });
-    const subject = { kind: "connection", agentConnectionId: agent.id } as const;
-    let verifyAttempt = false;
-    service = serviceFor(f.database, fixture.agentHome, {
-      tunnels: new AppTunnelHub({
-        ...remote.runners,
-        async requestApp(id, connection, request, signal) {
-          if (request.type === "host.app.connect" && verifyAttempt)
-            expect(
-              await f.database
-                .selectFrom("pluginServerAttempts")
-                .select("id")
-                .where("backend", "=", "http-mcp")
-                .where("terminalEvidenceAt", "is", null)
-                .where("connectionId", "=", agent.id)
-                .executeTakeFirst(),
-            ).toBeDefined();
-          return remote.runners.requestApp(id, connection, request, signal);
-        },
-      }),
-    }).service;
-    try {
-      await remote.connect();
-      const { appId, version } = await service.publish(
-        actor,
-        "mcp-page",
-        {
-          name: "Counter",
-          path: ".",
-          start: "fixture-server",
-        },
-        { targetRunnerId: runnerId, mcpPath: "/tools/mcp" },
-      );
-      expect(await service.managedMcpTools(fixture.userId, appId)).toMatchObject([
-        { name: "count", appId, version },
-      ]);
-      expect(sessions.size).toBe(0);
-      verifyAttempt = true;
-      const call = () =>
-        service.callManagedMcp({
-          appId,
-          version,
-          owner: fixture.userId,
-          subject,
-          connectionId: agent.id,
-          tool: "count",
-          args: {},
-          signal: AbortSignal.timeout(15_000),
-          authorize: async (tx) => {
-            const execution = await admitExecution(tx, { ownerUserId: fixture.userId, subject });
-            expect(
-              authorizeTarget(execution, {
-                kind: "plugin",
-                target: { kind: "local-server", serverId: appId },
-              }),
-            ).toBe("read-write");
-            expect(
-              authorizeTarget(execution, {
-                kind: "plugin",
-                target: { kind: "installed", pluginId: appId },
-              }),
-            ).toBeNull();
+        const server = new McpServer(
+          { name: "managed-fixture", version: "1" },
+          { capabilities: { tools: {} } },
+        );
+        const session = new StreamableHTTPServerTransport({
+          ...(mode === "stateless" ? {} : { sessionIdGenerator: () => crypto.randomUUID() }),
+          enableJsonResponse: true,
+          onsessioninitialized: (id) => {
+            sessions.set(id, session);
+          },
+          onsessionclosed: (id) => {
+            sessions.delete(id);
           },
         });
-      await expect(call()).resolves.toMatchObject({ content: [{ type: "text", text: "1" }] });
-      expect(sessions.size).toBe(0);
-      const interrupted = expect(call()).rejects.toMatchObject({ reason: "outcome_unknown" });
-      await toolReceived.promise;
-      const attempt = await f.database
-        .selectFrom("pluginServerAttempts")
-        .selectAll()
-        .where("terminalEvidenceAt", "is", null)
-        .where("connectionId", "=", agent.id)
-        .executeTakeFirstOrThrow();
-      await expect(service.stopConnectionServer(attempt)).resolves.toBe("ended");
-      await interrupted;
-      await expect(service.stopConnectionServer(attempt)).resolves.toBe("ended");
-      expect(sessions.size).toBe(0);
-      verifyAttempt = false;
-      await service.stop(actor, appId);
-      await expect(call()).rejects.toThrow(/server is stopped/);
-      expect(remote.starts).toHaveLength(1);
-    } finally {
-      finishTool.resolve();
-      await remote.disconnect();
-      for (const client of relays.clients) client.terminate();
-      await new Promise<void>((resolve) => relays.close(() => resolve()));
-    }
-  });
+        server.setRequestHandler(ListToolsRequestSchema, async () => ({
+          tools: [
+            { name: "count", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
+          ],
+        }));
+        server.setRequestHandler(CallToolRequestSchema, async () => {
+          if (++calls === 2) {
+            toolReceived.resolve();
+            await finishTool.promise;
+          }
+          return { content: [{ type: "text", text: String(calls) }] };
+        });
+        void server
+          .connect(session as unknown as Transport)
+          .then(() => session.handleRequest(request, reply))
+          .catch((error: Error) => reply.destroy(error));
+      };
+      const remote = fakeRunner(runnerId, () => service, {
+        intake,
+        tunnel: new URL(`http://127.0.0.1:${address.port}`),
+      });
+      const actor = { kind: "person", ownerId: fixture.userId } as const;
+      const connections = new AgentConnectionStore(f.database);
+      const deviceId = await f.store.requireSelfDeviceId(runnerId);
+      const agent = await connections.create({
+        userId: fixture.userId,
+        label: "Selected managed MCP caller",
+        clientName: "Selected managed MCP caller",
+        accessMode: "full-access",
+        resource: "http://localhost/mcp",
+        expiresAt: new Date(Date.now() + 60_000),
+        grant: { scope: "selected", tasks: false, resources: [{ kind: "device", deviceId }] },
+      });
+      await connections.connect(agent.id, { accessHash: `hash-${crypto.randomUUID()}` });
+      const subject = { kind: "connection", agentConnectionId: agent.id } as const;
+      let verifyAttempt = false;
+      service = serviceFor(f.database, fixture.agentHome, {
+        tunnels: new AppTunnelHub({
+          ...remote.runners,
+          async requestApp(id, connection, request, signal) {
+            if (request.type === "host.app.connect" && verifyAttempt)
+              expect(
+                await f.database
+                  .selectFrom("pluginServerAttempts")
+                  .select("id")
+                  .where("backend", "=", "http-mcp")
+                  .where("terminalEvidenceAt", "is", null)
+                  .where("connectionId", "=", agent.id)
+                  .executeTakeFirst(),
+              ).toBeDefined();
+            return remote.runners.requestApp(id, connection, request, signal);
+          },
+        }),
+      }).service;
+      try {
+        await remote.connect();
+        const { appId, version } = await service.publish(
+          actor,
+          "mcp-page",
+          {
+            name: "Counter",
+            path: ".",
+            start: "fixture-server",
+          },
+          { targetRunnerId: runnerId, mcpPath: "/tools/mcp" },
+        );
+        expect(await service.managedMcpTools(fixture.userId, appId)).toMatchObject([
+          { name: "count", appId, version },
+        ]);
+        expect(sessions.size).toBe(0);
+        const call = () =>
+          service.callManagedMcp({
+            appId,
+            version,
+            owner: fixture.userId,
+            subject,
+            connectionId: agent.id,
+            tool: "count",
+            args: {},
+            signal: AbortSignal.timeout(15_000),
+            authorize: async (tx) => {
+              const execution = await admitExecution(tx, { ownerUserId: fixture.userId, subject });
+              expect(
+                authorizeTarget(execution, {
+                  kind: "plugin",
+                  target: { kind: "local-server", serverId: appId },
+                }),
+              ).toBe("read-write");
+              expect(
+                authorizeTarget(execution, {
+                  kind: "plugin",
+                  target: { kind: "installed", pluginId: appId },
+                }),
+              ).toBeNull();
+            },
+          });
+        const switchAgents = (enabled: boolean) =>
+          f.database
+            .updateTable("devices")
+            .set({
+              accessPolicy: sql`jsonb_set(access_policy, '{agents}', to_jsonb(${enabled}::boolean))`,
+            })
+            .where("id", "=", deviceId)
+            .execute();
+        await switchAgents(false);
+        expect(await service.managedMcpTools(fixture.userId, appId)).toMatchObject([
+          { name: "count", refusal: { reason: "device-access-off" } },
+        ]);
+        await expect(call()).rejects.toMatchObject({ reason: "device-access-off" });
+        expect(calls).toBe(0);
+        await switchAgents(true);
+        verifyAttempt = true;
+        rejectDelete = mode === "delete-405";
+        await expect(call()).resolves.toMatchObject({ content: [{ type: "text", text: "1" }] });
+        expect(
+          await f.database
+            .selectFrom("pluginServerAttempts")
+            .select("terminalEvidenceAt")
+            .where("connectionId", "=", agent.id)
+            .executeTakeFirstOrThrow(),
+        ).toMatchObject({ terminalEvidenceAt: expect.any(Date) });
+        if (!rejectDelete) expect(sessions.size).toBe(0);
+        const interrupted = expect(call()).rejects.toMatchObject({ reason: "outcome_unknown" });
+        await toolReceived.promise;
+        const attempt = await f.database
+          .selectFrom("pluginServerAttempts")
+          .selectAll()
+          .where("terminalEvidenceAt", "is", null)
+          .where("connectionId", "=", agent.id)
+          .executeTakeFirstOrThrow();
+        const settlement = mode === "delete-200" ? "ended" : "contact-lost";
+        await expect(service.stopConnectionServer(attempt)).resolves.toBe(settlement);
+        await interrupted;
+        await expect(service.stopConnectionServer(attempt)).resolves.toBe(settlement);
+        if (!rejectDelete) expect(sessions.size).toBe(0);
+        verifyAttempt = false;
+        await service.stop(actor, appId);
+        await expect(call()).rejects.toThrow(/server is stopped/);
+        expect(remote.starts).toHaveLength(1);
+      } finally {
+        finishTool.resolve();
+        await Promise.all([...sessions.values()].map((session) => session.close()));
+        await remote.disconnect();
+        for (const client of relays.clients) client.terminate();
+        await new Promise<void>((resolve) => relays.close(() => resolve()));
+      }
+    },
+  );
 
   it("prepares a Home-source snapshot on the remote Runner before serving it", async ({
     storeFixture: f,
@@ -595,6 +666,17 @@ describeStore("published app HTML", (it) => {
         ),
       ).toBe(false);
       const actor = { kind: "person", ownerId: fixture.userId } as const;
+      await expect(
+        service.publish(
+          actor,
+          "unusable-prepare",
+          { name: "In place", path: ".", start: "serve" },
+          { prepare: "exit 1" },
+        ),
+      ).rejects.toMatchObject({
+        code: "bad_request",
+        message: expect.stringContaining("another computer"),
+      });
       await service.stop(actor, published.appId);
       expect(
         await result.store.canFetchServerSnapshot(
@@ -636,9 +718,25 @@ describeStore("published app HTML", (it) => {
       expect(inPlace.snapshotDigest).toBeUndefined();
       expect(files.download).toHaveBeenCalledOnce();
       await home.connect();
+      const rejectedMove = await service
+        .place(
+          actor,
+          deviceSource.appId,
+          deviceSource.version,
+          fixture.runnerId,
+          "cannot-move-device-source",
+        )
+        .catch((error: unknown) => error);
+      expect(rejectedMove).toMatchObject({ reason: "source-required" });
+      expect(isRaisedBeforeEffect(rejectedMove)).toBe(true);
       await expect(
         service.place(actor, published.appId, published.version, fixture.runnerId, "move"),
       ).resolves.toBe(published.version + 1);
+      const stale = await service
+        .place(actor, published.appId, published.version, runnerId, "stale-move")
+        .catch((error: unknown) => error);
+      expect(stale).toMatchObject({ code: "conflict" });
+      expect(isRaisedBeforeEffect(stale)).toBe(true);
       expect(remote.serving(published.appId)).toBe(false);
       expect(home.serving(published.appId)).toBe(false);
       const moved = await result.store.get(fixture.userId, published.appId);
@@ -669,6 +767,12 @@ describeStore("published app HTML", (it) => {
         snapshotDigest: spec!.snapshotDigest,
       });
       await service.stop(actor, deviceSource.appId);
+      await home.disconnect();
+      const offline = await service
+        .place(actor, published.appId, published.version, runnerId, "offline-source-move")
+        .catch((error: unknown) => error);
+      expect(offline).toMatchObject({ code: "runner_offline" });
+      expect(isRaisedBeforeEffect(offline)).toBe(true);
     } finally {
       await remote.disconnect();
       await home.disconnect();
@@ -1587,6 +1691,7 @@ describeStore("app lifecycle admission", (it) => {
     const deviceId = await new IntegrationPlatformStore(database).requireSelfDeviceId(f.runnerId);
     const plugins = new PluginOwnerApi({
       published: { registry, apps: b.service, deviceRunner: async () => f.runnerId },
+      folder: async () => ({ kind: "files", files: [] }),
       changed: () => {},
     } as unknown as PluginOwnerApiOptions);
     const door = agentCommandDoor({
@@ -1628,6 +1733,17 @@ describeStore("app lifecycle admission", (it) => {
     await expect(
       dispatchCommand(caller, command("bad-source", "../outside"), door),
     ).rejects.toMatchObject({ code: "bad_request" });
+    for (const sandbox of [undefined, { path: "plugin" }])
+      await expect(
+        dispatchCommand(
+          caller,
+          {
+            ...command(sandbox ? "bad-sandbox-pages" : "bad-pages"),
+            parts: { pages: { path: "bad.txt" }, sandbox },
+          },
+          door,
+        ),
+      ).rejects.toMatchObject({ code: "bad_request" });
     expect(await attempts()).toEqual([]);
     b.tunnels.start.mockRejectedValueOnce(
       new AppTunnelError("Health check failed", "server output"),
@@ -1663,6 +1779,8 @@ describeStore("app lifecycle admission", (it) => {
       expect.arrayContaining([
         ["offline", "failed"],
         ["bad-source", "failed"],
+        ["bad-pages", "failed"],
+        ["bad-sandbox-pages", "failed"],
         ["failed", "failed"],
         ["unknown", "unknown"],
       ]),
@@ -1686,6 +1804,29 @@ describeStore("app lifecycle admission", (it) => {
       status: "done",
       output: { pluginId, version: 2 },
     });
+    const malformedCatalog = {
+      ...command("malformed-catalog"),
+      parts: { server: { ...command("malformed-catalog").parts.server, mcpPath: "/mcp" } },
+    };
+    for (const cleanup of ["confirmed", "lost"] as const) {
+      b.tunnels.connect.mockRejectedValueOnce(
+        new AppTunnelError("Could not read the tool catalog"),
+      );
+      if (cleanup === "lost") b.tunnels.stop.mockRejectedValueOnce(new Error("Stop was lost"));
+      const key = `catalog-${cleanup}`;
+      const settled = dispatchCommand(caller, { ...malformedCatalog, idempotencyKey: key }, door);
+      if (cleanup === "confirmed")
+        await expect(settled).rejects.toMatchObject({ reason: "app_start_failed" });
+      else await expect(settled).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+      expect(
+        await database
+          .selectFrom("commandAttempts")
+          .select("state")
+          .where("callerKey", "=", caller.key)
+          .where("idempotencyKey", "=", key)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ state: cleanup === "confirmed" ? "failed" : "unknown" });
+    }
   });
 
   for (const lost of [false, true]) {

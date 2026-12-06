@@ -99,7 +99,11 @@ export async function requireRunnerDeviceAccess(
   runnerId: RunnerId,
   capability: DeviceCapability,
   online: boolean,
-  options: { readonly asleep?: boolean; readonly stopped?: boolean } = {},
+  options: {
+    readonly asleep?: boolean;
+    readonly stopped?: boolean;
+    readonly agents?: boolean;
+  } = {},
 ): Promise<void> {
   const runner = await database
     .selectFrom("deviceDrivers")
@@ -123,7 +127,8 @@ export async function requireRunnerDeviceAccess(
       capability,
       runner.name,
     );
-  if (!deviceAccess(runner.accessPolicy)[capability])
+  const access = deviceAccess(runner.accessPolicy);
+  if (!access[capability] || (options.agents && !access.agents))
     throw new DeviceAccessRefusal("device-access-off", runner.id, capability, runner.name);
 }
 

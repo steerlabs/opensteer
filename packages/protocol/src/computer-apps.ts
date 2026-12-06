@@ -598,6 +598,7 @@ export type McpSessionCloseCode = z.infer<typeof McpSessionCloseCodeSchema>;
 
 export const RunnerIntegrationsMcpClosedSchema = z.strictObject({
   ...integrationsFrameBase,
+  confirmed: z.boolean(),
   error: z
     .strictObject({ code: McpSessionCloseCodeSchema, message: z.string().min(1).max(4_096) })
     .nullable(),

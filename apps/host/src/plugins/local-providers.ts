@@ -306,13 +306,13 @@ export class LocalProviders {
       if (lineage && !grantHolds(lineage.grant, id, !readOnly)) continue;
       let entry = providers.get(row.appId);
       if (!entry) {
-        const blocked = !row.online
-          ? "The computer running this server is offline."
-          : row.lastError
-            ? "This plugin server failed."
-            : row.desiredState === "stopped"
-              ? "This plugin server is stopped."
-              : undefined;
+        const deviceBlocked =
+          row.refusal && deviceAccessBlocked(row.refusal, caller.kind === "connection");
+        const blocked = row.lastError
+          ? "This plugin server failed."
+          : row.desiredState === "stopped"
+            ? "This plugin server is stopped."
+            : undefined;
         entry = {
           version: row.version,
           provider: {
@@ -324,15 +324,17 @@ export class LocalProviders {
               .digest("hex")
               .slice(0, 32)}`,
             tools: [],
-            ...(blocked
-              ? {
-                  blocked: {
-                    code: "unavailable",
-                    message: blocked,
-                    next: "Use this tool after its server is running.",
-                  },
-                }
-              : {}),
+            ...(deviceBlocked
+              ? { blocked: deviceBlocked }
+              : blocked
+                ? {
+                    blocked: {
+                      code: "unavailable",
+                      message: blocked,
+                      next: "Use this tool after its server is running.",
+                    },
+                  }
+                : {}),
           },
         };
         providers.set(row.appId, entry);

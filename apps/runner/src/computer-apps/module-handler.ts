@@ -408,6 +408,7 @@ export class ComputerAppModuleHandler {
           await this.#send(stream, {
             type: "runner.integrations.mcp.closed",
             sessionId: message.sessionId,
+            confirmed: !error,
             error: error ?? null,
           });
         return;
@@ -1383,6 +1384,7 @@ export class ComputerAppModuleHandler {
     const stream = this.#stream;
     if (!stream) return;
     await this.#send(stream, {
+      confirmed: true,
       error: {
         code: "failed",
         message,

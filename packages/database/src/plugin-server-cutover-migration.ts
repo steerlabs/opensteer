@@ -6,7 +6,7 @@ import {
   registryLocalPackageSql,
   registryLocalSecretSql,
   registryLocalServerSql,
-  registryPackageVersionsSql,
+  registryPackageVersionProjection,
 } from "./plugin-registry-packages-migration.js";
 
 export const pluginServerCutoverMigrationName = "0150_plugin_server_cutover";
@@ -16,7 +16,9 @@ export async function applyPluginServerCutover(database: Kysely<unknown>) {
     alter table app_servers alter constraint app_servers_app_id_computer_id_fkey
       deferrable initially deferred;
     alter table plugins add column origin_connection_id text
-      references agent_connections(id) on delete set null
+      references agent_connections(id) on delete set null;
+    alter table plugin_versions add column pages jsonb;
+    alter table apps add column origin_connection_id text
   `.execute(database);
   await sql`alter table integration_servers add column runtime_version integer`.execute(database);
   // Rebuild the legacy launch projection before taking its one cutover snapshot. On Homes
@@ -24,7 +26,7 @@ export async function applyPluginServerCutover(database: Kysely<unknown>) {
   await sql
     .raw(
       [
-        registryPackageVersionsSql,
+        registryPackageVersionProjection(true),
         registryLocalServerSql(registryApprovedServerIntent, true),
         registryLocalPackageSql,
         registryLocalSecretSql,
@@ -101,7 +103,7 @@ export async function applyPluginServerCutover(database: Kysely<unknown>) {
       admitted_grant_revision integer not null,
       admitted_access_mode text not null,
       thread_id text,
-      backend text not null check (backend in ('http', 'mcp')),
+      backend text not null check (backend in ('http', 'mcp', 'http-mcp')),
       resource_id text not null,
       generation integer not null,
       runner_id text not null,
@@ -120,6 +122,7 @@ export async function applyPluginServerCutover(database: Kysely<unknown>) {
     alter table app_servers add column launch_pending boolean not null default false;
     alter table app_servers add column launch_digest text;
     alter table integration_servers add column runtime_requested boolean not null default false;
+    alter table integration_servers add column runtime_failed boolean not null default false;
     alter table integration_servers add column runtime_start_key text;
     alter table integration_servers add column runtime_owner_attempt_id text;
     update integration_servers server set runtime_requested = true
@@ -140,12 +143,66 @@ export async function applyPluginServerCutover(database: Kysely<unknown>) {
     where transport->>'type' = 'runner' and not runtime_requested and status <> 'disabled';
   `.execute(database);
 
-  await sql.raw(registryLocalServerSql("and legacy.runtime_requested", true)).execute(database);
+  await sql
+    .raw(registryLocalServerSql("and legacy.runtime_requested", true, true))
+    .execute(database);
   await sql`
+    update apps set origin_connection_id = plugin.origin_connection_id
+      from plugin_registry_plugins plugin where apps.id = plugin.id and plugin.origin_connection_id is not null;
+
+    create or replace function registry_app_identity(app apps) returns void language sql as $$
+      insert into plugin_registry_ids (kind, legacy_id, plugin_id) values ('app', app.id, app.id)
+        on conflict (kind, legacy_id) do nothing;
+      insert into plugin_registry_plugins
+        (id, owner_id, name, source, thread_id, run_id, creation_key, origin_connection_id,
+         latest_version, active_version_base, deleting, created_at, updated_at)
+      values
+        (app.id, app.owner_id, app.name, '{"kind":"app"}',
+         (select id from threads where id = app.thread_id), (select id from runs where id = app.run_id),
+         app.creation_key, app.origin_connection_id, app.latest_version, app.active_version_base,
+         app.deleting, app.created_at, app.updated_at)
+      on conflict (id) do update set
+        owner_id = excluded.owner_id, name = excluded.name, thread_id = excluded.thread_id,
+        run_id = excluded.run_id, creation_key = excluded.creation_key, latest_version = excluded.latest_version,
+        active_version_base = excluded.active_version_base, deleting = excluded.deleting, updated_at = excluded.updated_at
+      where (plugin_registry_plugins.owner_id, plugin_registry_plugins.name, plugin_registry_plugins.thread_id,
+          plugin_registry_plugins.run_id, plugin_registry_plugins.creation_key, plugin_registry_plugins.latest_version,
+          plugin_registry_plugins.active_version_base, plugin_registry_plugins.deleting, plugin_registry_plugins.updated_at)
+        is distinct from (excluded.owner_id, excluded.name, excluded.thread_id, excluded.run_id,
+          excluded.creation_key, excluded.latest_version, excluded.active_version_base, excluded.deleting, excluded.updated_at)
+    $$;
+
+create or replace function registry_app_version(item app_versions) returns void language sql as $$
+  insert into plugin_registry_versions
+    (plugin_id, version, pages, server, page_source, created_by_run, publish_caller_key,
+     publish_key, pruned_at, created_at)
+  values
+    (item.app_id, item.version, case
+      when item.bundle is not null then jsonb_build_object('bundle', item.bundle, 'sizeBytes', item.size_bytes)
+      when item.sha256 is not null then jsonb_build_object('sha256', item.sha256, 'sizeBytes', item.size_bytes)
+    end, case when item.server is not null then
+      jsonb_build_object('kind','http','source',case when item.server ? 'snapshotDigest'
+        then 'package' else 'in-place' end,'page',item.server->'page' is distinct from 'false'::jsonb,'spec',item.server)
+    end, case when item.server->>'pageSource' = 'pages'
+      and (item.bundle is not null or item.sha256 is not null) then 'pages'
+      when item.server is not null and item.server->'page' is distinct from 'false'::jsonb then 'server'
+      when item.bundle is not null or item.sha256 is not null then 'pages' end,
+    (select id from runs where id = item.created_by_run), case when item.created_by_run is not null
+      then jsonb_build_array('app', item.created_by_run)::text end, item.publish_key,
+    coalesce(item.pruned_at, case when item.server is null and item.bundle is null
+      and item.sha256 is null then item.created_at end), item.created_at)
+  on conflict (plugin_id, version) do update set pages = excluded.pages, server = excluded.server,
+    page_source = excluded.page_source, created_by_run = excluded.created_by_run, pruned_at = excluded.pruned_at
+  where (plugin_registry_versions.pages, plugin_registry_versions.server, plugin_registry_versions.page_source,
+      plugin_registry_versions.created_by_run, plugin_registry_versions.pruned_at) is distinct from
+    (excluded.pages, excluded.server, excluded.page_source, excluded.created_by_run, excluded.pruned_at)
+$$;
+
     create function registry_recheck_runner_placement() returns trigger language plpgsql as $$
     declare
       runner_key text;
       device_key text;
+      plugin_key text;
     begin
       if tg_table_name = 'runners' then
         runner_key := new.id;
@@ -156,22 +213,27 @@ export async function applyPluginServerCutover(database: Kysely<unknown>) {
         runner_key := old.runner_id;
       end if;
 
-      -- A detached placement must be explicitly placed again, even if the same Runner returns.
-      update integration_servers server set runtime_requested = false
-      from plugin_registry_ids mapping
-      join plugin_servers placement on placement.plugin_id = mapping.plugin_id
-      join plugin_registry_plugins plugin on plugin.id = placement.plugin_id
-      where mapping.kind = 'local-server' and mapping.legacy_id = server.id and server.runtime_requested
-        and (placement.computer_id = runner_key or (device_key is not null and exists (
-          select 1 from device_drivers driver where driver.runner_id = placement.computer_id
-            and driver.device_id = device_key and driver.role = 'self')))
-        and not exists (
-          select 1 from runners runner join device_drivers driver on driver.runner_id = runner.id
-          join devices device on device.id = driver.device_id
-          where runner.id = placement.computer_id and runner.revoked_at is null and driver.role = 'self'
-            and driver.detached_at is null and device.removed_at is null
-            and (device.owner_kind = 'deployment' or device.owner_user_id = plugin.owner_id)
-        );
+      -- Retirement changes the durable desired state for this generation. A later explicit
+      -- Start or Place advances the generation, even if the original computer returned.
+      for plugin_key in
+        select placement.plugin_id from plugin_servers placement
+        join plugin_registry_ids mapping on mapping.plugin_id = placement.plugin_id
+        join plugin_registry_plugins plugin on plugin.id = placement.plugin_id
+        where mapping.kind = 'local-server' and placement.desired_state = 'running'
+          and (placement.computer_id = runner_key or (device_key is not null and exists (
+            select 1 from device_drivers driver where driver.runner_id = placement.computer_id
+              and driver.device_id = device_key and driver.role = 'self')))
+          and not exists (
+            select 1 from runners runner join device_drivers driver on driver.runner_id = runner.id
+            join devices device on device.id = driver.device_id
+            where runner.id = placement.computer_id and runner.revoked_at is null and driver.role = 'self'
+              and driver.detached_at is null and device.removed_at is null
+              and (device.owner_kind = 'deployment' or device.owner_user_id = plugin.owner_id)
+          )
+        order by placement.plugin_id for no key update of placement
+      loop
+        update plugin_servers set desired_state = 'stopped' where plugin_id = plugin_key;
+      end loop;
       return null;
     end $$;
     create constraint trigger registry_recheck_runner_placement after update of revoked_at on runners
@@ -180,5 +242,29 @@ export async function applyPluginServerCutover(database: Kysely<unknown>) {
       deferrable initially deferred for each row execute function registry_recheck_runner_placement();
     create constraint trigger registry_recheck_runner_placement after delete or update of detached_at, runner_id, role, device_id on device_drivers
       deferrable initially deferred for each row execute function registry_recheck_runner_placement();
+
+    create table plugin_server_components (
+      plugin_id text primary key,
+      owner_id text not null references users(id) on delete cascade
+    );
+    create index plugin_server_components_owner on plugin_server_components(owner_id);
+    alter table plugin_registry_versions add column server_component_id text
+      references plugin_server_components(plugin_id) deferrable initially deferred;
+    alter table plugin_registry_versions add column server_component_tool_names text[];
+    create unique index plugin_registry_versions_server_component
+      on plugin_registry_versions(server_component_id) where server_component_id is not null;
+
+    create view plugin_active_server_links as
+      select plugin.id as plugin_id, plugin.active_version as version,
+        coalesce(version.server_component_id, plugin.id) as runtime_plugin_id,
+        placement.version as runtime_version
+      from plugin_registry_plugins plugin
+      join plugin_registry_versions version
+        on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
+      join plugin_servers placement
+        on placement.plugin_id = coalesce(version.server_component_id, plugin.id)
+      where not plugin.deleting and version.server is not null
+        and not exists (select 1 from plugin_server_components c where c.plugin_id = plugin.id)
+        and (version.server_component_id is not null or placement.version = plugin.active_version);
   `.execute(database);
 }

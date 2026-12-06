@@ -12,7 +12,6 @@ import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { sql, type Kysely } from "kysely";
 import { beforeEach, expect, it } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
-import { admitAgentOperation, beginAgentSession } from "./agent-session-store.js";
 import { AppStore } from "./app-store.js";
 import { createDatabase } from "./connection.js";
 import { getSelfDeviceId } from "./device-inventory-store.js";
@@ -416,29 +415,55 @@ it("preserves app, engine and runner estates and their backend identities across
   expect(registryUpgrade.results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
   ]);
-  const { session } = await beginAgentSession(database, {
-    userId: home.userId,
-    agentConnectionId: connectionId,
-  });
-  const { operation } = await admitAgentOperation(database, {
-    userId: home.userId,
-    agentConnectionId: connectionId,
-    sessionId: session.id,
-    operationKey: "legacy-tool-call",
-    tool: "plugin_call",
-    argumentDigest: sha,
-    target: {
-      grant: { kind: "plugin", target: { kind: "local-server", serverId: approved.id } },
-      name: "Read notes",
-      device: null,
+  const sessionId = createId("agentSession");
+  await database
+    .insertInto("agentSessions")
+    .values({
+      id: sessionId,
+      userId: home.userId,
+      threadId: home.threadId,
+      connectionId,
+      status: "active",
+      endedAt: null,
+      endReason: null,
+      stopNoticeDeliveredAt: null,
+    })
+    .execute();
+  const target = {
+    grant: {
+      kind: "plugin" as const,
+      target: { kind: "local-server" as const, serverId: approved.id },
     },
-    targetGeneration: "4",
-    grantRevision: 4,
-    mode: "approval-required",
-    effect: "read",
-    calls: "Read notes",
-    agentReason: null,
-  });
+    name: "Read notes",
+    device: null,
+  };
+  const operationId = createId("agentOperation");
+  await database
+    .insertInto("agentOperations")
+    .values({
+      id: operationId,
+      userId: home.userId,
+      connectionId,
+      sessionId,
+      operationKey: "legacy-tool-call",
+      tool: "plugin_call",
+      argumentDigest: sha,
+      target: jsonValue(target),
+      targetGeneration: "4",
+      grantRevision: 4,
+      mode: "approval-required",
+      effect: "read",
+      calls: "Read notes",
+      agentReason: null,
+      state: "admitted",
+      decision: null,
+      requestId: null,
+      handedOffAt: null,
+      completedAt: null,
+      outcome: null,
+      resultSummary: null,
+    })
+    .execute();
   await database
     .updateTable("agentConnections")
     .set({ revokedAt: publishedAt })
@@ -450,12 +475,6 @@ it("preserves app, engine and runner estates and their backend identities across
   const result = await migrateToLatest(database);
   expect(result.results).toEqual([
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
-    { migrationName: "0151_managed_plugin_mcp", direction: "Up", status: "Success" },
-    { migrationName: "0152_plugin_page_selection", direction: "Up", status: "Success" },
-    { migrationName: "0153_plugin_server_lifecycle", direction: "Up", status: "Success" },
-    { migrationName: "0154_plugin_packaged_pages", direction: "Up", status: "Success" },
-    { migrationName: "0155_retire_plugin_placements", direction: "Up", status: "Success" },
-    { migrationName: "0156_plugin_server_components", direction: "Up", status: "Success" },
   ]);
   const registry = new PluginRegistryStore(database);
   const all = database.selectFrom("pluginRegistryPlugins").selectAll().orderBy("id");
@@ -618,11 +637,11 @@ it("preserves app, engine and runner estates and their backend identities across
     await database
       .selectFrom("agentOperations")
       .select("target")
-      .where("id", "=", operation.id)
+      .where("id", "=", operationId)
       .executeTakeFirstOrThrow(),
   ).toEqual({
     target: {
-      ...operation.target,
+      ...target,
       grant: { kind: "plugin", target: { kind: "installed", pluginId: approvedPlugin } },
       serverId: approved.id,
     },
@@ -1080,6 +1099,7 @@ it("boots with a published app whose active version is absent, projected without
   await legacyApp(id, 1);
   expect((await migrateToLatest(database)).results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await new PluginRegistryStore(database).get(home.userId, id)).toMatchObject({
     id,
@@ -1102,6 +1122,7 @@ it("boots with an active engine version owned by a different principal, projecte
   );
   expect((await migrateToLatest(database)).results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await new PluginRegistryStore(database).get(home.userId, id)).toMatchObject({
     id,

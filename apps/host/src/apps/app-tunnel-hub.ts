@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { createWebSocketStream, type WebSocket } from "ws";
 import type { AppId, RunnerId } from "@opensteer/core";
+import { appServerPreparedStartTimeoutMs } from "@opensteer/protocol";
 import type {
   AppRuntimeSpec,
   HostAppRequest,
@@ -98,12 +99,19 @@ export class AppTunnelHub {
     connection: AppRunnerConnection,
     appId: AppId,
     generation: number,
+    removePrepared = false,
   ): Promise<void> {
     check(
       await this.#runners.requestApp(
         computerId,
         connection.connectionId,
-        { type: "host.app.stop", requestId: randomUUID(), appId, generation },
+        {
+          type: "host.app.stop",
+          requestId: randomUUID(),
+          appId,
+          generation,
+          ...(removePrepared ? { removePrepared: true } : {}),
+        },
         AbortSignal.any([AbortSignal.timeout(30_000), connection.signal]),
       ),
     );
@@ -126,7 +134,14 @@ export class AppTunnelHub {
             : app,
         ),
       },
-      AbortSignal.any([AbortSignal.timeout(60_000), connection.signal]),
+      AbortSignal.any([
+        AbortSignal.timeout(
+          apps.some(({ spec, desiredState }) => desiredState === "running" && spec.prepare)
+            ? appServerPreparedStartTimeoutMs + 10_000
+            : 60_000,
+        ),
+        connection.signal,
+      ]),
     );
   }
 

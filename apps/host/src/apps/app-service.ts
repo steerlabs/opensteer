@@ -69,6 +69,7 @@ import {
 } from "@opensteer/database";
 import type { Kysely, Transaction } from "kysely";
 import {
+  appServerPreparedStartTimeoutMs,
   appShareNext,
   type AppAccessGranted,
   type AppHostedLogsResult,
@@ -105,6 +106,7 @@ import { collectAppSources, snapshotAppFolder } from "./app-snapshot.js";
 import type { HostedAppsClientPort } from "./hosted-apps-client.js";
 import type { HostedAppSummary } from "@opensteer/control-plane-protocol";
 import { AppMcpSession } from "./app-mcp.js";
+import { DeviceAccessRefusal, requireRunnerDeviceAccess } from "../administration/device-access.js";
 import { answeredMcpError } from "../local-servers/mcp-clients.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
@@ -205,6 +207,7 @@ const appApiAccessChange: AppChangeEffect = { view: true, tab: false, surfaces: 
 const appRuntimeChange: AppChangeEffect = { view: true, tab: true, surfaces: true };
 
 interface AppServiceOptions {
+  readonly runnerActivity?: (runnerId: RunnerId) => { asleep: boolean; stopped: boolean };
   readonly dataDirectory: string;
   readonly apps: AppStore;
   readonly files: Pick<AgentHomeFiles, "list" | "download">;
@@ -437,6 +440,11 @@ export class AppService {
           ...(lifetime.sourceOnTarget ? { sourceOnTarget: true } : {}),
         };
         const placement = { runnerId, readsFiles: Boolean(lifetime.sourceOnTarget) };
+        if (lifetime.prepare && (lifetime.sourceOnTarget || runnerId === agentHome.computerId))
+          throw new OpensteerError({
+            code: "bad_request",
+            message: "Use prepare with an Agent home snapshot placed on another computer.",
+          });
         await this.#admit(actor, lifetime, placement);
         const { connection } = await this.#ready(runnerId, lifetime.signal);
         if (lifetime.pages || !lifetime.sourceOnTarget)
@@ -495,22 +503,30 @@ export class AppService {
       });
     if (previous) this.#options.changed(run.userId, [previous.id], appRuntimeChange);
     const abandon = async () => {
-      if (reservation.published) {
-        await this.#options.apps.cancelStart(spec.appId, spec.generation);
-        await this.#halt(runnerId, spec.appId, spec.generation).catch(() => undefined);
-        this.#options.changed(run.userId, [spec.appId], appRuntimeChange);
-      } else {
-        const record = await this.#options.apps.markDeleting(
-          run.userId,
-          spec.appId,
-          this.#options.tabs.removeTabs,
-        );
-        try {
-          await this.#halt(record.computerId, record.id, record.server!.generation);
+      try {
+        if (reservation.published) {
+          await this.#halt(runnerId, spec.appId, spec.generation, connection);
+          await this.#options.apps.cancelStart(spec.appId, spec.generation);
+        } else {
+          const record = await this.#options.apps.markDeleting(
+            run.userId,
+            spec.appId,
+            this.#options.tabs.removeTabs,
+          );
+          await this.#halt(
+            record.computerId,
+            record.id,
+            record.server!.generation,
+            connection,
+            true,
+          );
           await this.#remove(record);
-        } catch {
-          this.#options.changed(run.userId, [spec.appId], appRuntimeChange);
         }
+        return true;
+      } catch {
+        return false;
+      } finally {
+        this.#options.changed(run.userId, [spec.appId], appRuntimeChange);
       }
     };
     try {
@@ -539,8 +555,8 @@ export class AppService {
         this.#authorize(actor, lifetime, "read-write", placement),
       );
     } catch (error) {
-      await abandon();
-      throw error;
+      if (await abandon()) throw confirmedCommandFailure(startFailure(error));
+      throw outcomeUnknown("The computer did not confirm the unpublished server stopped.");
     }
   }
 
@@ -576,32 +592,45 @@ export class AppService {
     const id = parseAppId(appId);
     return this.#locks.run(id, async () => {
       const placement = { runnerId: target };
-      await this.#admit(actor, {}, placement);
       const scope = { threadId: null, runId: null, userId: owner };
       const callerKey = actor.kind === "command" ? actor.authority.caller.key : `person:${owner}`;
       const publishKey = JSON.stringify(["place", callerKey, id, operationKey]);
-      const replay = await this.#options.apps.publication(null, publishKey);
-      if (replay) return replay.version;
-      const app = await this.#options.apps.get(owner, id);
-      const server = app.version.server;
-      if (!app.server || !server || app.version.version !== expectedVersion)
-        throw new OpensteerError({ code: "conflict", message: "The server's version changed." });
-      if (target === app.computerId) return expectedVersion;
-      if (server.sourceOnTarget)
-        throw new OpensteerError({
-          code: "conflict",
-          reason: "source-required",
-          message: "Publish a snapshot from Agent home to move this server to another computer.",
-        });
-      const home = await this.#options.agentHome();
-      let descriptor = server;
-      if (!server.snapshotDigest) {
-        await this.#admit(actor, {}, { runnerId: home.computerId, readsFiles: true });
-        descriptor = { ...server, snapshotDigest: await this.#serverSnapshot(home, server.folder) };
-      }
-      const old = await this.#ready(app.computerId);
+      const prepared = await (async () => {
+        await this.#admit(actor, {}, placement);
+        const replay = await this.#options.apps.publication(null, publishKey);
+        if (replay) return { version: replay.version };
+        const app = await this.#options.apps.get(owner, id);
+        const server = app.version.server;
+        if (!app.server || !server || app.version.version !== expectedVersion)
+          throw new OpensteerError({ code: "conflict", message: "The server's version changed." });
+        if (target === app.computerId) return { version: expectedVersion };
+        if (server.sourceOnTarget)
+          throw new OpensteerError({
+            code: "conflict",
+            reason: "source-required",
+            message: "Publish a snapshot from Agent home to move this server to another computer.",
+          });
+        const home = await this.#options.agentHome();
+        let descriptor = server;
+        if (!server.snapshotDigest) {
+          await this.#admit(actor, {}, { runnerId: home.computerId, readsFiles: true });
+          descriptor = {
+            ...server,
+            snapshotDigest: await this.#serverSnapshot(home, server.folder),
+          };
+        }
+        return { app, descriptor, old: await this.#ready(app.computerId) };
+      })().catch((error: unknown) => {
+        throw raisedBeforeEffect(startFailure(error));
+      });
+      if (prepared.version !== undefined) return prepared.version;
+      const { app, descriptor, old } = prepared;
       const authorize = this.#authorize(actor, {}, "read-write", placement);
-      const stopped = await this.#options.apps.setDesiredState(owner, id, "stopped", authorize);
+      const stopped = await this.#options.apps
+        .setDesiredState(owner, id, "stopped", authorize)
+        .catch((error: unknown) => {
+          throw raisedBeforeEffect(startFailure(error));
+        });
       await this.#halt(app.computerId, id, stopped.server.generation, old.connection).catch(() => {
         throw outcomeUnknown("The original computer did not confirm the server stopped.");
       });
@@ -638,9 +667,13 @@ export class AppService {
     previous: PublishedApp | undefined,
     lifetime: AppCallLifetime,
   ) {
-    const source = { runnerId: (await this.#options.agentHome()).computerId, readsFiles: true };
-    await this.#admit(actor, lifetime, source);
-    const pages = await this.preparePages(input, lifetime);
+    const { source, pages } = await (async () => {
+      const source = { runnerId: (await this.#options.agentHome()).computerId, readsFiles: true };
+      await this.#admit(actor, lifetime, source);
+      return { source, pages: await this.preparePages(input, lifetime) };
+    })().catch((error: unknown) => {
+      throw error instanceof Error ? raisedBeforeEffect(error) : error;
+    });
     const result = await this.#options.apps.commit(
       {
         scope,
@@ -671,9 +704,13 @@ export class AppService {
     },
     lifetime: AppCallLifetime,
   ) {
-    return input.bundle || input.static
-      ? this.#readBundle(input.path, lifetime).then((bundle) => ({ bundle }))
-      : this.#readHtml(input.path, lifetime).then((html) => ({ html }));
+    return (
+      input.bundle || input.static
+        ? this.#readBundle(input.path, lifetime).then((bundle) => ({ bundle }))
+        : this.#readHtml(input.path, lifetime).then((html) => ({ html }))
+    ).catch((error: unknown) => {
+      throw error instanceof Error ? raisedBeforeEffect(error) : error;
+    });
   }
 
   async #readHtml(path: string, lifetime: AppCallLifetime) {
@@ -2011,7 +2048,7 @@ export class AppService {
       }
     if (record.server)
       try {
-        await this.#halt(record.computerId, id, record.server.generation);
+        await this.#halt(record.computerId, id, record.server.generation, undefined, true);
       } catch {
         this.#options.changed(ownerId, [id], appRuntimeChange);
         throw outcomeUnknown(
@@ -2253,13 +2290,35 @@ export class AppService {
     };
   }
 
-  managedMcpTools(owner: UserId, appId?: string) {
-    return this.#options.apps.managedMcpTools(owner, appId).then((rows) =>
-      rows.map((row) => ({
-        ...row,
-        online: this.#computers.has(row.computerId),
-      })),
-    );
+  async managedMcpTools(owner: UserId, appId?: string) {
+    const rows = await this.#options.apps.managedMcpTools(owner, appId);
+    const standing = new Map<RunnerId, Promise<DeviceAccessRefusal | null | undefined>>();
+    return (
+      await Promise.all(
+        rows.map(async (row) => {
+          let access = standing.get(row.computerId);
+          if (!access) {
+            access = this.#requireMcpDevice(this.#options.apps.database, row.computerId)
+              .then(() => undefined)
+              .catch((error: unknown) => {
+                if (error instanceof DeviceAccessRefusal) return error;
+                if (error instanceof OpensteerError && error.code === "not_found") return null;
+                throw error;
+              });
+            standing.set(row.computerId, access);
+          }
+          const refusal = await access;
+          return refusal === null ? [] : [{ ...row, refusal }];
+        }),
+      )
+    ).flat();
+  }
+
+  #requireMcpDevice(database: Kysely<DatabaseSchema>, runnerId: RunnerId) {
+    return requireRunnerDeviceAccess(database, runnerId, "apps", this.#computers.has(runnerId), {
+      ...this.#options.runnerActivity?.(runnerId),
+      agents: true,
+    });
   }
 
   async callManagedMcp(input: {
@@ -2299,24 +2358,29 @@ export class AppService {
     const id = randomUUID();
     this.#mcpSessions.set(id, { handoff, session });
     let recorded = false;
+    const checkHandoff = async (tx: Transaction<DatabaseSchema>) => {
+      if (input.connectionId)
+        await tx
+          .selectFrom("agentConnections")
+          .select("id")
+          .where("id", "=", input.connectionId)
+          .forShare()
+          .executeTakeFirst();
+      await input.authorize(tx);
+      const current = await new AppStore(tx).get(input.owner, input.appId);
+      if (
+        current.server?.generation !== spec.generation ||
+        current.server.desiredState !== "running" ||
+        current.server.lastError ||
+        current.version.version !== spec.version
+      )
+        throw missing();
+      await this.#requireMcpDevice(tx, current.computerId);
+      signal.throwIfAborted();
+    };
     try {
       await withPersonalTransaction(apps.database, async (tx) => {
-        if (input.connectionId)
-          await tx
-            .selectFrom("agentConnections")
-            .select("id")
-            .where("id", "=", input.connectionId)
-            .forShare()
-            .executeTakeFirst();
-        await input.authorize(tx);
-        const current = await new AppStore(tx).get(input.owner, input.appId);
-        if (
-          current.server?.generation !== spec.generation ||
-          current.server.desiredState !== "running" ||
-          current.version.version !== spec.version
-        )
-          throw missing();
-        signal.throwIfAborted();
+        await checkHandoff(tx);
         if (input.connectionId) {
           const execution = await admitExecution(tx, {
             ownerUserId: input.owner,
@@ -2327,14 +2391,23 @@ export class AppService {
           recorded = true;
         }
       });
-      const client = await session.connect();
-      signal.throwIfAborted();
+      await session.connect();
+      let submitted = false;
       try {
-        return await client.callTool({ name: input.tool, arguments: input.args }, undefined, {
-          signal,
-        });
+        const begin = async (tx: Transaction<DatabaseSchema>) => {
+          await checkHandoff(tx);
+          submitted = true;
+          const sent = session.request((client) =>
+            client.callTool({ name: input.tool, arguments: input.args }, undefined, { signal }),
+          );
+          void sent.catch(() => undefined);
+          return { sent };
+        };
+        return await (
+          await withPersonalTransaction(apps.database, begin)
+        ).sent;
       } catch (error) {
-        if (answeredMcpError(error)) throw error;
+        if (!submitted || answeredMcpError(error)) throw error;
         throw outcomeUnknown(
           "The server did not confirm the MCP tool call. Check its outcome before repeating it.",
         );
@@ -2373,11 +2446,13 @@ export class AppService {
       deadline,
     );
     try {
-      const client = await session.connect();
+      await session.connect();
       const tools = new Map<string, AppMcpTool>();
       let cursor: string | undefined;
       do {
-        const result = await client.listTools({ cursor }, { signal: deadline });
+        const result = await session.request((client) =>
+          client.listTools({ cursor }, { signal: deadline }),
+        );
         for (const tool of result.tools) {
           if (tools.has(tool.name) || tools.size >= 500 || !tool.name || tool.name.length > 200)
             throw new OpensteerError({
@@ -2433,7 +2508,7 @@ export class AppService {
       appId: app.id,
       name: app.name,
       kind,
-      state: app.version.server?.pageSource === "pages" ? "running" : state,
+      state,
       ...(server && app.version.server
         ? {
             localUrl: `http://127.0.0.1:${server.port}`,
@@ -2714,7 +2789,9 @@ export class AppService {
         connection,
         spec,
         AbortSignal.any([
-          AbortSignal.timeout(startTimeoutMs),
+          AbortSignal.timeout(
+            spec.prepare ? appServerPreparedStartTimeoutMs + 5_000 : startTimeoutMs,
+          ),
           ...(lifetime.signal ? [lifetime.signal] : []),
         ]),
       );
@@ -2752,6 +2829,7 @@ export class AppService {
     appId: AppId,
     generation: number,
     connection = this.#computers.get(computerId)?.connection,
+    remove = false,
   ): Promise<void> {
     const actual = this.#actual.get(appId);
     if (!actual || actual.generation <= generation) this.#options.tunnels.close(appId);
@@ -2763,7 +2841,13 @@ export class AppService {
         handoff.runnerConnectionId === connection.connectionId,
     );
     const closed = Promise.all(sessions.map(({ session }) => session.close()));
-    await this.#options.tunnels.stop(computerId, connection, appId, generation);
+    await this.#options.tunnels.stop(
+      computerId,
+      connection,
+      appId,
+      generation,
+      ...(remove ? ([true] as const) : []),
+    );
     if (connection.bootId)
       await confirmPluginServerStop(this.#options.apps.database, {
         backend: "http",

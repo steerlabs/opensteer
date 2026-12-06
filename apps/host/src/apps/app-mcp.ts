@@ -6,6 +6,7 @@ import { Readable, Transform } from "node:stream";
 import type { ReadableStream } from "node:stream/web";
 import { requestAppHttp } from "./app-proxy.js";
 import type { AppTunnelHub } from "./app-tunnel-hub.js";
+import { answeredMcpError } from "../local-servers/mcp-clients.js";
 
 export interface AppMcpTarget {
   readonly path: string;
@@ -20,8 +21,8 @@ export class AppMcpSession {
   readonly #work = new AbortController();
   readonly #signal: AbortSignal;
   #sent = false;
-  #initialized = false;
-  #deleted = false;
+  #settled = true;
+  #deleteStatus: number | undefined;
   #ending: Promise<boolean> | undefined;
 
   constructor(tunnels: Pick<AppTunnelHub, "connect">, target: AppMcpTarget, signal: AbortSignal) {
@@ -56,7 +57,7 @@ export class AppMcpSession {
             : {}),
           signal: lifetime,
         });
-        if (ending) this.#deleted = reply.status >= 200 && reply.status < 300;
+        if (ending) this.#deleteStatus = reply.status;
         if (reply.status >= 300 && reply.status < 400) {
           reply.body.destroy();
           throw new Error("The MCP endpoint redirected the request");
@@ -77,13 +78,26 @@ export class AppMcpSession {
     });
   }
 
-  async connect(): Promise<Client> {
-    await this.#client.connect(this.#transport as unknown as Transport, {
-      signal: AbortSignal.any([this.#signal, this.#work.signal]),
-      timeout: 15_000,
-    });
-    this.#initialized = true;
-    return this.#client;
+  async connect(): Promise<void> {
+    await this.request((client) =>
+      client.connect(this.#transport as unknown as Transport, {
+        signal: AbortSignal.any([this.#signal, this.#work.signal]),
+        timeout: 15_000,
+      }),
+    );
+  }
+
+  async request<T>(send: (client: Client) => Promise<T>): Promise<T> {
+    this.#work.signal.throwIfAborted();
+    this.#settled = false;
+    try {
+      const response = await send(this.#client);
+      this.#settled = true;
+      return response;
+    } catch (error) {
+      if (answeredMcpError(error)) this.#settled = true;
+      throw error;
+    }
   }
 
   close(): Promise<boolean> {
@@ -92,13 +106,16 @@ export class AppMcpSession {
   }
 
   async #close(): Promise<boolean> {
+    const settled = this.#settled || !this.#sent;
     this.#work.abort();
     try {
-      if (!this.#transport.sessionId) return this.#initialized || !this.#sent;
-      await this.#transport.terminateSession();
-      return this.#deleted;
-    } catch {
-      return false;
+      if (!this.#transport.sessionId) return settled;
+      await this.#transport.terminateSession().catch(() => undefined);
+      const status = this.#deleteStatus;
+      return (
+        status !== undefined &&
+        ((status >= 200 && status < 300) || (settled && (status === 404 || status === 405)))
+      );
     } finally {
       await this.#client.close().catch(() => undefined);
     }

@@ -65,6 +65,10 @@ export function confirmedCommandFailure(error: OpensteerError): OpensteerError {
   return error;
 }
 
+export function isConfirmedCommandFailure(error: unknown): error is OpensteerError {
+  return error instanceof OpensteerError && terminalFailures.has(error);
+}
+
 function failed(
   message: string,
   result: NonNullable<FailedReceipt["result"]>,
@@ -263,7 +267,7 @@ export async function runCommandEffect<T>(input: {
   try {
     output = await input.act(begun?.kind === "prior");
   } catch (error) {
-    if (error instanceof OpensteerError && terminalFailures.has(error)) {
+    if (isConfirmedCommandFailure(error)) {
       const receipt = failed(
         error.message.slice(0, 2_000).toWellFormed(),
         { type: input.attempt.type },

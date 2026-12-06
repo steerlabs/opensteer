@@ -55,15 +55,6 @@ import {
 } from "./plugin-server-cutover-migration.js";
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 export { pluginServerCutoverMigrationName } from "./plugin-server-cutover-migration.js";
-import { applyPluginPageSelection } from "./plugin-page-selection-migration.js";
-import {
-  applyPluginPlacementRetirement,
-  applyPluginServerLifecycle,
-} from "./plugin-server-lifecycle-migration.js";
-import {
-  registryLocalServerSql,
-  registryPackageVersionProjection,
-} from "./plugin-registry-packages-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1349,55 +1340,6 @@ export function migrationProvider(options?: {
               },
               [pluginRegistryMigrationName]: { up: applyPluginRegistry },
               [pluginServerCutoverMigrationName]: { up: applyPluginServerCutover },
-              "0151_managed_plugin_mcp": {
-                up: async (db) => {
-                  await sql`
-                    alter table plugin_server_attempts drop constraint plugin_server_attempts_backend_check;
-                    alter table plugin_server_attempts add check (backend in ('http', 'mcp', 'http-mcp'))
-                  `.execute(db);
-                },
-              },
-              "0152_plugin_page_selection": { up: applyPluginPageSelection },
-              "0153_plugin_server_lifecycle": { up: applyPluginServerLifecycle },
-              "0154_plugin_packaged_pages": {
-                up: async (db) => {
-                  await sql`alter table plugin_versions add column pages jsonb`.execute(db);
-                  await sql.raw(registryPackageVersionProjection(true)).execute(db);
-                  await sql
-                    .raw(registryLocalServerSql("and legacy.runtime_requested", true))
-                    .execute(db);
-                },
-              },
-              "0155_retire_plugin_placements": { up: applyPluginPlacementRetirement },
-              "0156_plugin_server_components": {
-                up: async (db) => {
-                  await sql`
-                    create table plugin_server_components (
-                      plugin_id text primary key,
-                      owner_id text not null references users(id) on delete cascade
-                    );
-                    create index plugin_server_components_owner on plugin_server_components(owner_id);
-                    alter table plugin_registry_versions add column server_component_id text
-                      references plugin_server_components(plugin_id);
-                    alter table plugin_registry_versions add column server_component_tool_names text[];
-                    create unique index plugin_registry_versions_server_component
-                      on plugin_registry_versions(server_component_id) where server_component_id is not null;
-
-                    create view plugin_active_server_links as
-                      select plugin.id as plugin_id, plugin.active_version as version,
-                        coalesce(version.server_component_id, plugin.id) as runtime_plugin_id,
-                        placement.version as runtime_version
-                      from plugin_registry_plugins plugin
-                      join plugin_registry_versions version
-                        on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
-                      join plugin_servers placement
-                        on placement.plugin_id = coalesce(version.server_component_id, plugin.id)
-                      where not plugin.deleting and version.server is not null
-                        and not exists (select 1 from plugin_server_components c where c.plugin_id = plugin.id)
-                        and (version.server_component_id is not null or placement.version = plugin.active_version);
-                  `.execute(db);
-                },
-              },
             }
           : {}),
       };

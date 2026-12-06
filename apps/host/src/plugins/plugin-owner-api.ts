@@ -1255,7 +1255,9 @@ export class PluginOwnerApi {
       throw new OpensteerError({ code: "bad_request", message: "Choose a part to publish." });
     const target = server && (await runtime.deviceRunner(server.targetDeviceId));
     if (server && !target)
-      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      throw raisedBeforeEffect(
+        new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
+      );
     const result = await runtime.apps.publish(
       authority ? { kind: "command", authority, command } : { kind: "person", ownerId: userId },
       command.idempotencyKey,
@@ -1447,19 +1449,24 @@ export class PluginOwnerApi {
   }
 
   async #place(command: PlaceCommand, userId: UserId, authority?: CommandAuthority) {
-    const runtime = this.#options.published;
-    const backend = await runtime?.registry.backend(userId, command.pluginId);
-    if (
-      !runtime ||
-      !backend?.activeVersion ||
-      (backend.kind !== "app" && backend.kind !== "local-server")
-    )
-      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-    if (backend.activeVersion !== command.version)
-      throw new OpensteerError({ code: "conflict", message: "The server's version changed." });
-    const runnerId = await runtime.deviceRunner(command.targetDeviceId);
-    if (!runnerId)
-      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    const { runtime, backend, runnerId } = await (async () => {
+      const runtime = this.#options.published;
+      const backend = await runtime?.registry.backend(userId, command.pluginId);
+      if (
+        !runtime ||
+        !backend?.activeVersion ||
+        (backend.kind !== "app" && backend.kind !== "local-server")
+      )
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      if (backend.activeVersion !== command.version)
+        throw new OpensteerError({ code: "conflict", message: "The server's version changed." });
+      const runnerId = await runtime.deviceRunner(command.targetDeviceId);
+      if (!runnerId)
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      return { runtime, backend, runnerId };
+    })().catch((error: unknown) => {
+      throw error instanceof Error ? raisedBeforeEffect(error) : error;
+    });
     let version: number | null | undefined;
     if (backend.kind === "app") {
       version = await runtime.apps.place(

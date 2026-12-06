@@ -1,12 +1,16 @@
 import { programEnvironment, spawnSupervised, type SupervisedProcess } from "@opensteer/harness";
 import { hostCommandPlatform, planShellLaunch } from "@opensteer/shared/command";
 import { createHash } from "node:crypto";
-import { cp, lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { AppRuntimeSpec } from "@opensteer/protocol";
+import {
+  appServerPreparationTimeoutMs,
+  appServerPreparedStartTimeoutMs,
+  type AppRuntimeSpec,
+} from "@opensteer/protocol";
 import type { HarnessProcessLaunchWrapper } from "@opensteer/harness";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -87,7 +91,10 @@ export class AppServerManager {
   }
 
   /** Starts the exact spec, or returns its port if it already runs. */
-  start(spec: AppRuntimeSpec, signal = AbortSignal.timeout(30_000)): Promise<number> {
+  start(
+    spec: AppRuntimeSpec,
+    signal = AbortSignal.timeout(spec.prepare ? appServerPreparedStartTimeoutMs : 30_000),
+  ): Promise<number> {
     const epoch = this.#epoch;
     try {
       this.#refuseStale(spec);
@@ -159,7 +166,7 @@ export class AppServerManager {
   }
 
   /** Stops this app at or below `generation` and refuses any later start up to it. */
-  stop(appId: string, generation: number): Promise<void> {
+  stop(appId: string, generation: number, removePrepared = false): Promise<void> {
     this.#stopped.set(appId, Math.max(this.#stopped.get(appId) ?? 0, generation));
     // Abort readiness before joining the queue, so a pending start cannot hold Stop for 30 seconds.
     const pending = this.#starting.get(appId);
@@ -170,9 +177,13 @@ export class AppServerManager {
       const preparation = this.#preparations.get(appId);
       if (preparation && preparation.generation <= generation) await preparation.stop();
       const server = this.#servers.get(appId);
-      if (!server || server.spec.generation > generation) return;
-      await this.#stop(server);
-      this.#emit({ appId, version: server.spec.version, generation, state: "stopped" });
+      if (server && server.spec.generation > generation) return;
+      if (server) {
+        await this.#stop(server);
+        this.#emit({ appId, version: server.spec.version, generation, state: "stopped" });
+      }
+      if (removePrepared && (this.#starting.get(appId)?.generation ?? 0) <= generation)
+        await rm(join(this.#preparedRoot(), appId), { recursive: true, force: true });
     });
   }
 
@@ -201,7 +212,7 @@ export class AppServerManager {
         this.#preparations.get(appId)?.generation ?? 0,
       );
       const app = wanted.get(appId);
-      if (!app) stops.push(this.stop(appId, entry));
+      if (!app) stops.push(this.stop(appId, entry, true));
       else if (app.desiredState === "stopped") stops.push(this.stop(appId, app.spec.generation));
     }
     for (const app of apps)
@@ -213,10 +224,27 @@ export class AppServerManager {
     const stopped = await Promise.allSettled(stops);
     const failed = stopped.find((result) => result.status === "rejected");
     if (failed) throw failed.reason;
+    const retained = await readdir(this.#preparedRoot()).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    await Promise.all(
+      retained
+        .filter((appId) => !wanted.has(appId))
+        .map((appId) => rm(join(this.#preparedRoot(), appId), { recursive: true, force: true })),
+    );
     await Promise.allSettled(
       apps
         .filter((app) => app.desiredState === "running")
-        .map((app) => this.start(app.spec, AbortSignal.any([signal, AbortSignal.timeout(30_000)]))),
+        .map((app) =>
+          this.start(
+            app.spec,
+            AbortSignal.any([
+              signal,
+              AbortSignal.timeout(app.spec.prepare ? appServerPreparedStartTimeoutMs : 30_000),
+            ]),
+          ),
+        ),
     );
   }
 
@@ -287,7 +315,6 @@ export class AppServerManager {
           spec.snapshotDigest,
           spec.prepare,
           folder,
-          privateRoot,
           workingDirectory,
           signal,
           async () => {
@@ -410,7 +437,6 @@ export class AppServerManager {
     digest: string,
     command: string,
     folder: string,
-    privateRoot: string,
     launchDirectory: string,
     signal: AbortSignal,
     discard: () => Promise<void>,
@@ -418,7 +444,7 @@ export class AppServerManager {
     const key = createHash("sha256")
       .update(JSON.stringify([digest, command]))
       .digest("hex");
-    const cache = join(privateRoot, "prepared", spec.appId);
+    const cache = join(this.#preparedRoot(), spec.appId);
     const prepared = join(cache, key);
     const copyOptions = { recursive: true, verbatimSymlinks: true } as const;
     const cached = await lstat(prepared).catch((error: NodeJS.ErrnoException) => {
@@ -427,6 +453,7 @@ export class AppServerManager {
     });
     signal.throwIfAborted();
     if (cached?.isDirectory()) {
+      await rm(folder, { recursive: true, force: true });
       await cp(prepared, folder, copyOptions);
       return;
     }
@@ -480,7 +507,7 @@ export class AppServerManager {
     this.#preparations.set(spec.appId, { generation: spec.generation, stop });
     let failure: unknown;
     try {
-      const { code } = await withTimeout(child.exited, 30_000, {
+      const { code } = await withTimeout(child.exited, appServerPreparationTimeoutMs, {
         signal,
         timeoutError: () => new Error("Server preparation timed out"),
       });
@@ -509,6 +536,13 @@ export class AppServerManager {
     } finally {
       await rm(staged, { force: true, recursive: true });
     }
+  }
+
+  #preparedRoot() {
+    return join(
+      this.#options.privateDirectory ?? join(tmpdir(), "opensteer-app-launches"),
+      "prepared",
+    );
   }
 
   #refuseStale(spec: AppRuntimeSpec): void {

@@ -30,7 +30,7 @@ export type LocalMcpFrame =
   | { readonly type: "runner.integrations.plugin-data.removed"; readonly pluginId: string }
   | Pick<RunnerIntegrationsMcpOpened, "sessionId" | "type">
   | Pick<RunnerIntegrationsMcpMessage, "message" | "sessionId" | "type">
-  | Pick<RunnerIntegrationsMcpClosed, "error" | "sessionId" | "type">;
+  | Pick<RunnerIntegrationsMcpClosed, "confirmed" | "error" | "sessionId" | "type">;
 
 /** How much of a program's stderr is kept, to say why it stopped. */
 const stderrTailBytes = 4_096;
@@ -189,13 +189,13 @@ export class LocalMcpServers {
       if (session.closing) return;
       // The program exited on its own; anything it started goes with it.
       session.closing = true;
-      void this.#closeSession(frame.sessionId, session)
-        .then(() =>
-          generation === this.#generation
-            ? this.#closed(frame.sessionId, "failed", stoppedSentence(session))
-            : undefined,
-        )
-        .catch(() => undefined);
+      void this.#reportExit(
+        frame.sessionId,
+        session,
+        generation,
+        "failed",
+        stoppedSentence(session),
+      );
     };
     try {
       await transport.start();
@@ -313,12 +313,31 @@ export class LocalMcpServers {
     this.#sessions.delete(sessionId);
     session.closing = true;
     const generation = this.#generation;
-    await this.#closeSession(sessionId, session);
-    if (generation === this.#generation) await this.#closed(sessionId, code, message);
+    await this.#reportExit(sessionId, session, generation, code, message);
   }
 
-  async #closed(sessionId: string, code: McpSessionCloseCode, message: string): Promise<void> {
+  async #reportExit(
+    sessionId: string,
+    session: Session,
+    generation: number,
+    code: McpSessionCloseCode,
+    message: string,
+  ) {
+    const confirmed = await this.#closeSession(sessionId, session).then(
+      () => true,
+      () => false,
+    );
+    if (generation === this.#generation) await this.#closed(sessionId, code, message, confirmed);
+  }
+
+  async #closed(
+    sessionId: string,
+    code: McpSessionCloseCode,
+    message: string,
+    confirmed = true,
+  ): Promise<void> {
     await this.#emit({
+      confirmed,
       error: { code, message: message.slice(0, 4_096) },
       sessionId,
       type: "runner.integrations.mcp.closed",

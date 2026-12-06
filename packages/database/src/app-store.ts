@@ -278,7 +278,7 @@ export class AppStore {
           this.database
             .selectFrom("pluginRegistryVersions")
             .select(sql<string | null>`pages->>'sha256'`.as("sha256"))
-            .where("sandbox", "is not", null),
+            .where("pages", "is not", null),
         )
         .execute()
     ).flatMap((row) => (row.sha256 ? [row.sha256] : []));
@@ -294,7 +294,7 @@ export class AppStore {
         this.database
           .selectFrom("pluginRegistryVersions")
           .select(sql<AppBundleManifest | null>`pages->'bundle'`.as("bundle"))
-          .where("sandbox", "is not", null),
+          .where("pages", "is not", null),
       )
       .execute();
     const digests = new Set<string>();
@@ -1678,6 +1678,7 @@ export class AppStore {
   ): Promise<{
     readonly app: PublishedApp;
     readonly retiredServer: { readonly generation: number } | null;
+    readonly retiredHosted: boolean;
     readonly revokedAccess: readonly string[];
   }> {
     const id = parseAppId(appId);
@@ -1731,6 +1732,7 @@ export class AppStore {
       return {
         app: { ...record, version: record.version },
         retiredServer,
+        retiredHosted: false,
         revokedAccess,
       };
     });

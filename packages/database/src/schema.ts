@@ -1770,6 +1770,7 @@ export interface IntegrationServerTable {
   /** For a server a computer runs, the launch its owner approved on it; null until then. */
   approvedLaunchDigest: Generated<string | null>;
   runtimeRequested: Generated<boolean>;
+  runtimeFailed: Generated<boolean>;
   runtimeStartKey: Generated<string | null>;
   runtimeOwnerAttemptId: Generated<string | null>;
   runtimeVersion: Generated<number | null>;

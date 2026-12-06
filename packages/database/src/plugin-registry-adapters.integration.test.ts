@@ -611,9 +611,14 @@ it("projects local package register and update through PluginStore", async () =>
         .executeTakeFirstOrThrow()
     ).pluginId;
   const pluginId = await canonical();
-  expect(await registry.versions(p.userId, pluginId)).toMatchObject([
-    { version: 1, packageDigest: sha },
-  ]);
+  const versions = () =>
+    database
+      .selectFrom("pluginRegistryVersions")
+      .selectAll()
+      .where("pluginId", "=", pluginId)
+      .orderBy("version", "desc")
+      .execute();
+  expect(await versions()).toMatchObject([{ version: 1, packageDigest: sha }]);
   await plugins.update({
     pluginId: id,
     digest: otherSha,
@@ -621,7 +626,7 @@ it("projects local package register and update through PluginStore", async () =>
     manifest: { name: "notes-package", version: "2.0.0" },
   });
   expect(await canonical()).toBe(pluginId);
-  expect(await registry.versions(p.userId, pluginId)).toMatchObject([
+  expect(await versions()).toMatchObject([
     { version: 2, packageDigest: otherSha },
     { version: 1, packageDigest: sha },
   ]);

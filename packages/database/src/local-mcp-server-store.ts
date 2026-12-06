@@ -164,6 +164,7 @@ export class LocalMcpServerStore {
         .updateTable("integrationServers")
         .set((eb) => ({
           runtimeRequested: running,
+          runtimeFailed: false,
           runtimeStartKey: null,
           runtimeOwnerAttemptId: command?.attemptId() ?? null,
           status: "needs-attention",
@@ -189,6 +190,7 @@ export class LocalMcpServerStore {
         .updateTable("integrationServers")
         .set((eb) => ({
           runtimeRequested: false,
+          runtimeFailed: false,
           runtimeStartKey: null,
           runtimeOwnerAttemptId: null,
           status: "needs-attention",
@@ -314,6 +316,7 @@ export class LocalMcpServerStore {
           status: "needs-attention",
           statusDetail: running ? "Waiting to start on the computer that runs it." : "Stopped.",
           runtimeRequested: running,
+          runtimeFailed: false,
           toolGeneration: eb("toolGeneration", "+", 1),
         }))
         .where("id", "=", serverId)
@@ -418,6 +421,7 @@ export class LocalMcpServerStore {
         .set({
           runtimeStartKey: null,
           runtimeRequested: false,
+          runtimeFailed: false,
           status: "needs-attention",
           statusDetail: "The previous server start is unconfirmed.",
         })
@@ -604,6 +608,19 @@ export class LocalMcpServerStore {
         });
       }
       await replaceSecrets(transaction, server.id, runnerId, input.secrets, now);
+      // Corrected input can start the person's failed launch. An explicit stop or a lost
+      // launch clears this eligibility, and a connected agent must ask for its own start.
+      await transaction
+        .updateTable("integrationServers")
+        .set((eb) => ({
+          runtimeRequested: true,
+          runtimeFailed: false,
+          toolGeneration: eb("toolGeneration", "+", 1),
+        }))
+        .where("id", "=", server.id)
+        .where("runtimeFailed", "=", true)
+        .where("runtimeOwnerAttemptId", "is", null)
+        .execute();
       return { runnerId };
     });
   }
@@ -699,6 +716,8 @@ export class LocalMcpServerStore {
     readonly serverId: IntegrationServerId;
     readonly startKey?: string;
     readonly unknown?: boolean;
+    readonly stop?: boolean;
+    readonly failedLaunch?: boolean;
     readonly failedAttemptId?: string;
   }): Promise<void> {
     await commitPersonalMutation(this.#database, async (transaction) => {
@@ -713,7 +732,10 @@ export class LocalMcpServerStore {
           statusDetail: input.detail.slice(0, 1_000),
           updatedAt: input.now ?? new Date(),
           runtimeStartKey: null,
-          ...(input.unknown || input.failedAttemptId ? { runtimeRequested: false } : {}),
+          runtimeFailed: input.failedLaunch === true,
+          ...(input.unknown || input.failedAttemptId || input.stop
+            ? { runtimeRequested: false }
+            : {}),
         })
         .where("id", "=", input.serverId)
         .execute();

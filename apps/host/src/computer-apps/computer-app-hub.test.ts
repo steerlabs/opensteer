@@ -1,5 +1,6 @@
 import { createId, type RunnerId } from "@opensteer/core";
 import type { RunnerAuxiliaryStream } from "@opensteer/orchestration";
+import { createIntegrationId } from "@opensteer/integration-core";
 import {
   agentSessionGuardsCapability,
   DisplayStreamIdSchema,
@@ -186,6 +187,67 @@ describe("ComputerAppHub", () => {
     hub.close();
     vi.useRealTimers();
   });
+
+  it.each([
+    [true, false],
+    [false, false],
+    [false, true],
+  ])(
+    "uses Runner exit evidence for an MCP close (confirmed=%s, raced=%s)",
+    async (confirmed, raced) => {
+      const peer = controlPeer();
+      const base = integrationsStream({ runnerId });
+      const stream = {
+        ...base,
+        identity: {
+          ...base.identity,
+          modules: {
+            integrations: {
+              platform: "darwin",
+              protocolVersion: runnerIntegrationsProtocolVersion,
+            },
+          },
+        },
+      } as RunnerAuxiliaryStream;
+      hub.attach(peer, stream);
+      const serverId = createIntegrationId("server");
+      const opening = hub.openMcpSession({
+        launch: { type: "streamable-http", url: "http://127.0.0.1:9000/mcp", headers: {} },
+        runnerId,
+        serverId,
+        onclose: () => undefined,
+        onmessage: () => undefined,
+        secrets: {},
+        signal: new AbortController().signal,
+      });
+      const request = peer.sent.find(({ type }) => type === "host.integrations.mcp.open")!;
+      if (request.type !== "host.integrations.mcp.open") throw new Error("Missing MCP open frame");
+      await hub.handleMessage(peer, stream, {
+        ...stream.fence,
+        module: "integrations",
+        type: "runner.integrations.mcp.opened",
+        sessionId: request.sessionId,
+      });
+      const session = await opening;
+      const closing = raced ? undefined : session.close();
+      const outcome = closing?.catch((error: unknown) => error);
+      await hub.handleMessage(peer, stream, {
+        ...stream.fence,
+        module: "integrations",
+        type: "runner.integrations.mcp.closed",
+        sessionId: request.sessionId,
+        confirmed,
+        error: { code: "failed", message: "Runner exit report" },
+      });
+      if (confirmed) await expect(outcome).resolves.toBeUndefined();
+      else {
+        if (outcome) expect(await outcome).toMatchObject({ reason: "outcome_unknown" });
+        await expect(hub.stopMcpServer(runnerId, serverId)).rejects.toMatchObject({
+          code: "outcome-unknown",
+        });
+      }
+    },
+  );
 
   function invokeInput(overrides: Partial<ComputerAppInvokeInput> = {}): ComputerAppInvokeInput {
     return {

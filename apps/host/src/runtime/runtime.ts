@@ -1179,6 +1179,7 @@ export async function createHostRuntime(
         requireRunnerDeviceAccess(database, runnerId, "apps", runners.isRunnerConnected(runnerId), {
           asleep: runners.isRunnerAsleep(runnerId),
           stopped: runners.agentsStoppedSince(runnerId) !== null,
+          agents: true,
         }),
       packageSource: (serverId, runnerId, launch) =>
         pluginPackages?.computerSource(serverId, runnerId, launch),
@@ -3911,6 +3912,10 @@ export async function createHostRuntime(
     });
     const appStore = new AppStore(database);
     apps = new AppService({
+      runnerActivity: (runnerId) => ({
+        asleep: runners.isRunnerAsleep(runnerId),
+        stopped: runners.agentsStoppedSince(runnerId) !== null,
+      }),
       hostedApps: hostedAppsClient,
       tunnels: new AppTunnelHub(runners, (spec) => pluginPackages?.appSource(spec)),
       dataDirectory,

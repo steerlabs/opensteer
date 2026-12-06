@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import { pluginPackageFormat, snapshotLocalServerPackage } from "@opensteer/agent-plugins";
 import {
   OpensteerError,
+  isRaisedBeforeEffect,
   raisedBeforeEffect,
   refused,
   type DeviceId,
@@ -25,6 +26,7 @@ import {
   type PluginStaticPages,
 } from "@opensteer/database";
 import type { CommandAuthority } from "../commands/dispatch.js";
+import { confirmedCommandFailure, isConfirmedCommandFailure } from "../commands/command-effect.js";
 import type { Command } from "@opensteer/protocol/command-table";
 import type { Kysely } from "kysely";
 import {
@@ -496,10 +498,32 @@ export class LocalServerRegistry {
     });
     if (applied && (!unchanged || setupThreadId !== undefined)) {
       if (!unchanged) {
-        for (const server of mutation.retiredSessions)
-          await localServers.retireServerSessions(server);
-        await this.#options.onSettingsChanged({ installationId: mutation.installation.id });
-        localServers.clients.invalidateInstallation(mutation.installation.id);
+        try {
+          for (const server of mutation.retiredSessions)
+            await localServers.retireServerSessions(server);
+          await this.#options.onSettingsChanged({ installationId: mutation.installation.id });
+          localServers.clients.invalidateInstallation(mutation.installation.id);
+        } catch {
+          if (runnerStart) {
+            const attemptId = runnerStart.attemptId();
+            const active = (await store.localMcp.list(mutation.installation.id)).find(
+              (server) => server.runtimeOwnerAttemptId === attemptId,
+            );
+            if (active)
+              await store.localMcp.recordFailure({
+                serverId: active.id,
+                launchDigest: active.launchDigest,
+                detail: "The previous server did not confirm it stopped.",
+                stop: true,
+                ...(attemptId ? { failedAttemptId: attemptId } : {}),
+              });
+          }
+          throw new OpensteerError({
+            code: "conflict",
+            message: "The previous server did not confirm it stopped.",
+            reason: "outcome_unknown",
+          });
+        }
       }
       if (runnerId !== null) {
         if (runnerStart) {
@@ -509,7 +533,31 @@ export class LocalServerRegistry {
           );
           if (!active)
             throw refused("conflict", "The server changed before the start could be confirmed.");
-          await localServers.discoverServer(active.id, active.runtimeOwnerAttemptId);
+          try {
+            await localServers.discoverServer(active.id, active.runtimeOwnerAttemptId);
+          } catch (error) {
+            if (
+              updating ||
+              !(error instanceof OpensteerError) ||
+              error.reason === "server-secret-required" ||
+              !(isRaisedBeforeEffect(error) || isConfirmedCommandFailure(error))
+            )
+              throw error;
+            try {
+              await this.removePublishedServer(
+                { userId: input.actorUserId },
+                { packageId: pluginId, serverId: active.id },
+                `${input.requestId}:failed`,
+              );
+            } catch {
+              throw new OpensteerError({
+                code: "conflict",
+                message: "The computer did not confirm cleanup of the unpublished server.",
+                reason: "outcome_unknown",
+              });
+            }
+            throw confirmedCommandFailure(error);
+          }
         } else if (componentPackageId) {
           const [server] = await store.localMcp.list(mutation.installation.id);
           if (server) await localServers.discoverServer(server.id, null);

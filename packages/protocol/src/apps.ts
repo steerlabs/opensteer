@@ -3,6 +3,9 @@ import { AppIdSchema, AppServerPrepareSchema, RunnerIdSchema } from "@opensteer/
 import { z } from "zod";
 import { ComputerFolderSchema } from "@opensteer/core";
 
+export const appServerPreparationTimeoutMs = 30_000;
+export const appServerPreparedStartTimeoutMs = 75_000;
+
 export const AppRuntimeSpecSchema = z.strictObject({
   appId: AppIdSchema,
   version: z.number().int().positive(),
@@ -69,6 +72,7 @@ export const HostAppRequestSchema = z.discriminatedUnion("type", [
     type: z.literal("host.app.stop"),
     appId: PublishedAppIdSchema,
     generation,
+    removePrepared: z.literal(true).optional(),
   }),
   z.strictObject({ ...request, type: z.literal("host.app.cancel"), appId: PublishedAppIdSchema }),
 ]);
