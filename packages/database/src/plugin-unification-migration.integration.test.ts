@@ -26,6 +26,7 @@ import {
   pluginFinalCutoverMigrationName,
 } from "./migrations.js";
 import { PluginRegistryStore } from "./plugin-registry-store.js";
+import { PluginAgentStore } from "./plugin-agent-store.js";
 import { PluginStore } from "./plugin-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import { emptyPublicSchema } from "./released-home.test-support.js";
@@ -1566,6 +1567,219 @@ it("retains Runner secrets and catalogue data, and migrates the schedule enabler
 });
 type FinalCutoverFixture = Awaited<ReturnType<typeof finalCutoverFixture>>;
 
+it("carries active Runner grants to plugin access and keeps an explicit restriction", async () => {
+  const { id, installationId, pluginId } = await finalCutoverFixture();
+  await sql`insert into integration_grants
+    (id, owner_user_id, installation_id, access, alias, is_default, status, created_by, revoked_at)
+    values
+      (${createIntegrationId("grant")}, ${home.userId}, ${installationId}, 'read', 'Read', true, 'active', ${home.userId}, null),
+      (${createIntegrationId("grant")}, ${home.userId}, ${installationId}, 'read-write', 'Old write', false, 'revoked', ${home.userId}, now())`.execute(
+    database,
+  );
+  await new PluginAgentStore(database).setAccess(home.userId, id, "off");
+  await migrateToLatest(database);
+  expect(
+    await database.selectFrom("pluginAgentSettings").select(["pluginId", "access"]).execute(),
+  ).toEqual(
+    expect.arrayContaining([
+      { pluginId, access: "read-only" },
+      { pluginId: id, access: "off" },
+    ]),
+  );
+  expect(await database.selectFrom("integrationGrants").select("id").execute()).toEqual([]);
+  expect(await database.selectFrom("integrationInstallations").select("id").execute()).toEqual([]);
+});
+
+it("removes a rebuildable Runner connection and detaches an independently retained one", async () => {
+  const { runner } = await finalCutoverFixture();
+  const runtime = createIntegrationId("connection");
+  const retained = createIntegrationId("connection");
+  await sql`insert into integration_connections
+    (id, owner_user_id, connection_kind, provider, connection_method, status, display_name,
+     capabilities, integration_server_id, runner_id)
+    values
+      (${runtime}, ${home.userId}, 'computer', 'mcp', 'computer', 'connected', 'Runner', '[]', ${runner.id}, ${home.runnerId}),
+      (${retained}, ${home.userId}, 'computer', 'calendar', 'computer', 'connected', 'Calendar', '[]', ${runner.id}, ${home.runnerId})`.execute(
+    database,
+  );
+  await sql`update integration_connections set computer_access = 'read' where id = ${retained}`.execute(
+    database,
+  );
+  await migrateToLatest(database);
+  expect(
+    await database
+      .selectFrom("integrationConnections")
+      .select(["id", "integrationServerId", "computerAccess"])
+      .execute(),
+  ).toEqual([{ id: retained, integrationServerId: null, computerAccess: "read" }]);
+});
+
+it("removes a duplicate Runner account only after proving its secret was carried forward", async () => {
+  const { runner, pluginId, encrypted } = await finalCutoverFixture();
+  const connection = createIntegrationId("connection");
+  const credential = createId("credential");
+  await sql`insert into credentials
+    (id, owner_id, name, provider, encrypted_payload, encryption_key_version, metadata)
+    values (${credential}, ${home.userId}, 'Runner account', 'mcp', ${Buffer.from("not carried")}, 1,
+      '{"accountIdentifier":"local-account"}')`.execute(database);
+  await sql`insert into integration_connections
+    (id, owner_user_id, connection_kind, provider, connection_method, status, display_name,
+     capabilities, integration_server_id, runner_id, credential_id, account_identifier)
+    values (${connection}, ${home.userId}, 'computer', 'mcp', 'computer', 'connected', 'Runner',
+      '[]', ${runner.id}, ${home.runnerId}, ${credential}, 'local-account')`.execute(database);
+  await expect(migrateToLatest(database)).rejects.toHaveProperty(
+    "cause.message",
+    expect.stringContaining("a Runner integration still has a dependent record"),
+  );
+  expect(await database.selectFrom("integrationConnections").select("id").execute()).toEqual([
+    { id: connection },
+  ]);
+  await sql`update credentials set encrypted_payload = ${encrypted} where id = ${credential}`.execute(
+    database,
+  );
+  await migrateToLatest(database);
+  expect(await database.selectFrom("integrationConnections").select("id").execute()).toEqual([]);
+  expect(await database.selectFrom("pluginServerSecrets").selectAll().execute()).toMatchObject([
+    { pluginId, sealedRecordId: runner.id, encryptedPayload: encrypted },
+  ]);
+});
+
+async function seedRunnerAccessRequest(
+  installationId: FinalCutoverFixture["installationId"],
+  requestedServerId: FinalCutoverFixture["runner"]["id"] | null,
+  status: "pending" | "declined",
+) {
+  const id = createId("request");
+  const payload = {
+    kind: "integration.access",
+    access: "read",
+    installationId,
+    manifest: null,
+    reason: "Read the notes",
+    requestedConnectionId: null,
+    requestedServerId,
+  };
+  const presentation = {
+    kind: "external",
+    title: "Machine tools access",
+    subject: { kind: "integration-installation", id: installationId },
+  };
+  await sql`insert into requests
+    (id, kind, status, mode, originating_thread_id, originating_run_id, call_id, requested_by, required_actor,
+     presentation, payload, resolved_at, resolved_by, response)
+    values (${id}, 'integration.access', ${status}, 'durable', ${home.threadId}, ${home.runId}, ${id},
+      ${home.userId}, 'requester', ${jsonValue(presentation)}::jsonb, ${jsonValue(payload)}::jsonb,
+      ${status === "declined" ? publishedAt : null},
+      ${status === "declined" ? home.userId : null},
+      ${status === "declined" ? JSON.stringify({ kind: "external", value: { decision: "declined" } }) : null}::jsonb)`.execute(
+    database,
+  );
+  await sql`insert into integration_request_details (request_id, installation_id, requested_server_id, access)
+    values (${id}, ${installationId}, ${requestedServerId}, 'read')`.execute(database);
+  return id;
+}
+
+it("retargets a pending Runner access Request and detaches the terminal Request's details", async () => {
+  const { installationId, pluginId, runner } = await finalCutoverFixture();
+  const pending = await seedRunnerAccessRequest(installationId, runner.id, "pending");
+  const terminal = await seedRunnerAccessRequest(installationId, runner.id, "declined");
+  await migrateToLatest(database);
+  const requests = new OpensteerStore(database).requests;
+  expect(await requests.get(pending)).toMatchObject({
+    id: pending,
+    status: "pending",
+    originatingRunId: home.runId,
+    kind: "person.question",
+    command: {
+      command: { type: "plugins.access.set", pluginId, access: "read-only" },
+      governs: { kind: "plugin", id: pluginId },
+    },
+  });
+  expect(await requests.get(terminal)).toMatchObject({
+    id: terminal,
+    status: "declined",
+    kind: "integration.access",
+    resolvedAt: publishedAt.toISOString(),
+  });
+  expect(
+    await database.selectFrom("integrationRequestDetails").selectAll().execute(),
+  ).toMatchObject([
+    { installationId: null, requestedServerId: null },
+    { installationId: null, requestedServerId: null },
+  ]);
+});
+
+it("keeps a pending installation-wide request answerable when its servers become separate plugins", async () => {
+  const { installationId, pluginId, runner } = await finalCutoverFixture();
+  const sibling = createIntegrationId("server");
+  await sql`insert into integration_servers
+    (id, installation_id, name, transport, connection_requirement, status, tool_generation)
+    select ${sibling}, installation_id, 'other', transport, connection_requirement, 'active', tool_generation
+    from integration_servers where id = ${runner.id}`.execute(database);
+  const pending = await seedRunnerAccessRequest(installationId, null, "pending");
+  await migrateToLatest(database);
+  const requests = new OpensteerStore(database).requests;
+  const request = await requests.get(pending);
+  const siblingPlugin = await new PluginRegistryStore(database).localServerId(sibling);
+  expect(siblingPlugin).toBeDefined();
+  expect(request).toMatchObject({
+    kind: "person.question",
+    status: "pending",
+    presentation: {
+      kind: "form",
+      fields: [
+        {
+          id: "plugin",
+          choices: expect.arrayContaining([
+            expect.objectContaining({ value: pluginId }),
+            expect.objectContaining({ value: siblingPlugin }),
+          ]),
+        },
+      ],
+    },
+  });
+  const response = { kind: "form", answers: { plugin: [pluginId] } } as const;
+  await expect(
+    requests.answerPersonQuestion({
+      requestId: pending,
+      expectedRevision: (await requests.revision(pending))!,
+      resolvedBy: home.userId,
+      response,
+    }),
+  ).resolves.toMatchObject({ request: { status: "fulfilled", response } });
+});
+
+it("discards expired and unexpired server-only prompts while retaining a device app prompt", async () => {
+  const { runner } = await finalCutoverFixture();
+  const expired = randomUUID();
+  const unexpired = randomUUID();
+  const app = randomUUID();
+  for (const [id, kind, expiry] of [
+    [expired, "server", sql`now() - interval '1 day'`],
+    [unexpired, "server", sql`now() + interval '1 day'`],
+    [app, "app", sql`now() + interval '1 day'`],
+  ] as const) {
+    const provider = kind === "server" ? runner.id : "apple-calendar";
+    const server =
+      kind === "server"
+        ? JSON.stringify({
+            installationTitle: "Machine tools",
+            name: "approved",
+            launch: runner.launch,
+            serverId: runner.id,
+          })
+        : null;
+    await sql`insert into computer_app_setup_requests
+      (id, kind, deployment_id, owner_user_id, runner_id, definition_id, definition_digest, access, server, expires_at)
+      select ${id}, ${kind}, id, ${home.userId}, ${home.runnerId}, ${provider}, ${sha}, 'read-write',
+        ${server}::jsonb, ${expiry} from deployments`.execute(database);
+  }
+  await migrateToLatest(database);
+  expect(
+    await database.selectFrom("computerAppSetupRequests").select(["id", "kind"]).execute(),
+  ).toEqual([{ id: app, kind: "app" }]);
+});
+
 it.each([
   ["hosted migration is missing", () => sql`create table app_hosted_deployments (id text)`],
   [
@@ -1648,7 +1862,7 @@ it.each([
     "a Runner integration still has a dependent record",
     ({ installationId }) =>
       sql`insert into integration_grants (id, owner_user_id, installation_id, access, alias, is_default, status, created_by)
-      values (${createIntegrationId("grant")}, ${home.userId}, ${installationId}, 'read', 'Retained', false, 'active', ${home.userId})`,
+      values (${createIntegrationId("grant")}, ${home.userId}, ${installationId}, 'unsupported', 'Retained', false, 'active', ${home.userId})`,
   ],
   [
     "transcript plugin reference is missing",
@@ -1664,9 +1878,10 @@ it.each([
     "server setup requests remain",
     ({ runner }) =>
       sql`insert into computer_app_setup_requests
-      (id, kind, deployment_id, owner_user_id, runner_id, definition_id, definition_digest, access, server)
+      (id, kind, deployment_id, owner_user_id, runner_id, definition_id, definition_digest, access, server, expires_at)
       select ${randomUUID()}, 'server', id, ${home.userId}, ${home.runnerId}, ${runner.id}, ${sha}, 'read-write',
-        ${JSON.stringify({ installationTitle: "Machine tools", name: "approved", launch: runner.launch, serverId: runner.id })}::jsonb
+        ${JSON.stringify({ installationTitle: "Machine tools", name: "approved", launch: runner.launch, serverId: "unmatched" })}::jsonb,
+        now() + interval '1 day'
       from deployments`,
   ],
 ] satisfies [string, (fixture: FinalCutoverFixture) => ReturnType<typeof sql>][])(

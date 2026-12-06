@@ -13,6 +13,7 @@ import {
   tabReferenceHref,
 } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
+import { Migrator } from "kysely/migration";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDatabase } from "./connection.js";
 import { jsonValue } from "./store-primitives.js";
@@ -410,7 +411,7 @@ describe("fresh personal/team lineage", () => {
         plugin("iin_00000000-0000-4000-8000-1000000000bb", "office-light", "2026-11-01T00:00:03Z"),
       ])
       .execute();
-    await migrateToLatest(database, migrationsBefore(pluginFinalCutoverMigrationName));
+    await migrateToLatest(database, migrationsBefore(personalCurrentStateMigrationName));
     expect(
       await database.selectFrom("plugins").select(["id", "name"]).orderBy("id").execute(),
     ).toEqual([
@@ -1045,7 +1046,11 @@ describe("fresh personal/team lineage", () => {
           .where("id", "=", DeviceIdSchema.parse(fixture.runnerId))
           .executeTakeFirstOrThrow()
       ).accessPolicy;
-    await migrateToLatest(database, migrationsBefore("0143_tasks_on_every_computer"));
+    const intermediate = await new Migrator({
+      db: database,
+      provider: migrationsBefore("0143_tasks_on_every_computer"),
+    }).migrateToLatest();
+    expect(intermediate.error).toBeUndefined();
     expect(await policy()).toEqual({ ...original, browser: true, apps: true });
     // Only then, on purpose: the Home's own computer is reachable from the person's own Runs on
     // their other computers, with its Agent home shared (a selected grant still holds no shell).
@@ -1104,7 +1109,7 @@ describe("fresh personal/team lineage", () => {
     ).toEqual(Object.keys(await migrationProvider().getMigrations()).map((name) => ({ name })));
   });
   it.each([
-    ["app_versions", "size_bytes", "integer", "NO"],
+    ["plugin_registry_versions", "pages", "jsonb", "NO"],
     ["computer_app_setup_requests", "app", "jsonb", "NO"],
     ["computer_app_setup_requests", "server", "jsonb", "NO"],
     ["integration_connections", "computer_app", "jsonb", "NO"],
@@ -1468,7 +1473,11 @@ it("reaches the same tabs/apps schema fresh and after preserving existing public
       name: string;
       threadId: string | null;
       runId: string | null;
-    }>`select id,owner_id,computer_id,name,thread_id,run_id from apps order by id`.execute(database)
+    }>`select plugin.id, plugin.owner_id, coalesce(placement.computer_id, plugin.source->>'computerId') as computer_id,
+      plugin.name, plugin.thread_id, plugin.run_id from plugin_registry_plugins plugin
+      left join plugin_servers placement on placement.plugin_id = plugin.id order by plugin.id`.execute(
+      database,
+    )
   ).rows;
   expect(rows).toHaveLength(3);
   for (const row of rows)
@@ -1484,7 +1493,9 @@ it("reaches the same tabs/apps schema fresh and after preserving existing public
       appId: string;
       port: number;
       desiredState: string;
-    }>`select app_id,port,desired_state from app_servers order by app_id`.execute(database)
+    }>`select plugin_id as app_id,port,desired_state from plugin_servers order by plugin_id`.execute(
+      database,
+    )
   ).rows;
   expect(ports).toHaveLength(2);
   expect(new Set(ports.map((row) => row.port)).size).toBe(2);
@@ -1494,21 +1505,26 @@ it("reaches the same tabs/apps schema fresh and after preserving existing public
     expect(row.desiredState).toBe("running");
   }
   await sql`delete from runs where id=${publisher.runId}`.execute(database);
-  expect((await sql`select run_id from apps`.execute(database)).rows).toEqual(
+  expect((await sql`select run_id from plugin_registry_plugins`.execute(database)).rows).toEqual(
     Array.from({ length: 3 }, () => ({ runId: null })),
   );
   await sql`update causal_chains set root_message_id=null where id=${publisher.causalChainId}`.execute(
     database,
   );
   await sql`delete from threads where id=${publisher.threadId}`.execute(database);
-  expect((await sql`select thread_id from apps`.execute(database)).rows).toEqual(
+  expect((await sql`select thread_id from plugin_registry_plugins`.execute(database)).rows).toEqual(
     Array.from({ length: 3 }, () => ({ threadId: null })),
   );
-  expect((await sql`select * from app_versions`.execute(database)).rows).toHaveLength(3);
+  expect((await sql`select * from plugin_registry_versions`.execute(database)).rows).toHaveLength(
+    3,
+  );
   await migrateToLatest(database);
   expect(
-    (await sql`select app_id,port,desired_state from app_servers order by app_id`.execute(database))
-      .rows,
+    (
+      await sql`select plugin_id as app_id,port,desired_state from plugin_servers order by plugin_id`.execute(
+        database,
+      )
+    ).rows,
   ).toEqual(ports);
   const upgraded = await catalog();
   await sql`drop schema public cascade;create schema public`.execute(database);
@@ -1574,12 +1590,12 @@ it("keeps a server's recorded home when the publishing computer can no longer be
     database,
   );
   await migrateToLatest(database);
-  expect((await sql`select id,computer_id from apps`.execute(database)).rows).toEqual([
-    { id: server, computerId: publisher.runnerId },
-  ]);
-  expect((await sql`select app_id from app_versions`.execute(database)).rows).toEqual([
-    { appId: server },
-  ]);
+  expect(
+    (await sql`select plugin_id as id,computer_id from plugin_servers`.execute(database)).rows,
+  ).toEqual([{ id: server, computerId: publisher.runnerId }]);
+  expect(
+    (await sql`select plugin_id as app_id from plugin_registry_versions`.execute(database)).rows,
+  ).toEqual([{ appId: server }]);
 });
 
 it("applies 0113_automations_contract in one migration from pre-script state and matches a fresh catalog", async () => {

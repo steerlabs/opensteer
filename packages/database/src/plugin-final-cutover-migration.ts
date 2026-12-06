@@ -3,9 +3,20 @@ import { sql, type Kysely } from "kysely";
 export const pluginFinalCutoverMigrationName = "0153_plugin_final_cutover_contract";
 
 export async function applyPluginFinalCutover(database: Kysely<unknown>) {
+  // A retained direct launch may name a package that was already removed.
+  await sql`select registry_local_server(server.id)
+    from integration_servers server
+    join integration_installations installation on installation.id = server.installation_id
+    where server.transport->>'type' = 'runner' and installation.plugin_id is not null
+      and not exists (select 1 from plugins package where package.id = installation.plugin_id)
+      and not exists (
+        select 1 from plugin_registry_ids mapping join plugin_registry_plugins plugin on plugin.id = mapping.plugin_id
+        where mapping.kind = 'local-server' and mapping.legacy_id = server.id)
+    order by server.id`.execute(database);
   // Older Hosts could still write a server selector after 0150. Move the known selections
   // before the gate checks for any target that could not be carried forward.
   await sql.raw(canonicalizeOperationTargets).execute(database);
+  await sql.raw(carryRunnerDependencies).execute(database);
   await sql.raw(dropGate).execute(database);
   await sql.raw(carryForward).execute(database);
 }
@@ -26,6 +37,193 @@ with carried as (
 )
 update requests request set agent_operation = jsonb_set(request.agent_operation, '{target}', carried.target)
 from carried where request.agent_operation->>'operationId' = carried.id;
+`;
+
+const carryRunnerDependencies = `
+create temporary table plugin_cutover_runner_servers on commit drop as
+select server.id, server.installation_id,
+  mapping.plugin_id as backing_id, coalesce(component.parent_plugin_id, mapping.plugin_id) as plugin_id,
+  plugin.owner_id, server.status, server.transport->>'runnerId' as runner_id
+from integration_servers server
+left join plugin_registry_ids mapping on mapping.kind = 'local-server' and mapping.legacy_id = server.id
+left join plugin_server_components component on component.plugin_id = mapping.plugin_id
+left join plugin_registry_plugins plugin on plugin.id = coalesce(component.parent_plugin_id, mapping.plugin_id)
+where server.transport->>'type' = 'runner';
+
+create temporary table plugin_cutover_runner_installations on commit drop as
+select distinct runner.installation_id from plugin_cutover_runner_servers runner
+where not exists (
+  select 1 from integration_servers shared where shared.installation_id = runner.installation_id
+    and shared.transport->>'type' is distinct from 'runner');
+
+-- Stage 4 also accepted direct settings on a Runner's provider ID. Move those
+-- before falling back to the older installation grant.
+insert into plugin_agent_settings (owner_user_id, plugin_id, access, author, version_authors)
+select distinct on (target.owner_id, target.plugin_id)
+  target.owner_id, target.plugin_id, setting.access, setting.author, setting.version_authors
+from plugin_cutover_runner_servers target
+join plugin_agent_settings setting on setting.owner_user_id = target.owner_id
+  and setting.plugin_id in ('app_server_' || target.id, target.backing_id)
+where setting.plugin_id <> target.plugin_id
+order by target.owner_id, target.plugin_id,
+  case setting.access when 'off' then 0 when 'read-only' then 1 else 2 end, setting.plugin_id
+on conflict (owner_user_id, plugin_id) do nothing;
+delete from plugin_agent_settings setting using plugin_cutover_runner_servers target
+where setting.owner_user_id = target.owner_id and setting.plugin_id <> target.plugin_id
+  and setting.plugin_id in ('app_server_' || target.id, target.backing_id);
+
+-- An explicit plugin setting already governs that plugin; carry the old access only
+-- where no setting replaced it. Installation-wide grants cover each of its servers.
+insert into plugin_agent_settings (owner_user_id, plugin_id, access, author)
+select target.owner_id, target.plugin_id,
+  case when bool_or(grant_row.access = 'read-write') then 'all' else 'read-only' end, 'agent'
+from integration_grants grant_row
+join plugin_cutover_runner_installations installation using (installation_id)
+join plugin_cutover_runner_servers target using (installation_id)
+where grant_row.status = 'active' and grant_row.revoked_at is null
+  and grant_row.owner_user_id = target.owner_id and grant_row.access in ('read', 'read-write')
+group by target.owner_id, target.plugin_id
+on conflict (owner_user_id, plugin_id) do nothing;
+
+delete from integration_grants grant_row using plugin_cutover_runner_installations installation
+where grant_row.installation_id = installation.installation_id and (
+  grant_row.status = 'revoked' or grant_row.revoked_at is not null
+  or (grant_row.access in ('read', 'read-write') and not exists (
+    select 1 from plugin_cutover_runner_servers target
+    left join plugin_agent_settings setting on (setting.owner_user_id, setting.plugin_id) =
+      (grant_row.owner_user_id, target.plugin_id)
+    where target.installation_id = grant_row.installation_id and setting.plugin_id is null)));
+
+-- Preserve terminal Request history. A pending request for an exact plugin is the
+-- ordinary access-setting command proposal, with its original Request and origin.
+with candidates as (
+  select distinct detail.request_id, plugin.id as plugin_id, plugin.name
+  from integration_request_details detail
+  join requests request on request.id = detail.request_id and request.kind = 'integration.access'
+    and request.status = 'pending'
+  join plugin_cutover_runner_servers target on (
+    detail.requested_server_id = target.id
+    or (detail.requested_server_id is null and detail.installation_id = target.installation_id
+      and detail.installation_id in
+        (select installation_id from plugin_cutover_runner_installations)))
+  join plugin_registry_plugins plugin on plugin.id = target.plugin_id and plugin.owner_id = request.requested_by
+), targets as (
+  select request_id, min(plugin_id) as plugin_id,
+    jsonb_agg(jsonb_build_object('label', left(name, 160), 'value', plugin_id)
+      order by name, plugin_id) as choices
+  from candidates group by request_id
+), proposal as (
+  select request.id, plugin.id as plugin_id, request.presentation->>'title' as title,
+    request.payload->>'reason' as reason, connection.id as connection_id, connection.grant_revision,
+    case when request.originating_agent_session_id is not null then 'connection'
+         when request.originating_run_id is not null then 'run' else 'program' end as proposer_kind,
+    coalesce(nullif(connection.label, ''), 'Agent') as proposer_name,
+    coalesce('connection:' || connection.id, 'automation:' || automation.id,
+      'task:' || task.lineage_root_thread_id, 'task:' || task.id) as proposer_key,
+    jsonb_build_object('type', 'plugins.access.set', 'pluginId', plugin.id,
+      'access', case detail.access when 'read' then 'read-only' else 'all' end) as arguments
+  from targets
+  join requests request on request.id = targets.request_id
+  join integration_request_details detail on detail.request_id = request.id
+  join plugin_registry_plugins plugin on plugin.id = targets.plugin_id and plugin.owner_id = request.requested_by
+  join threads task on task.id = request.originating_thread_id
+  left join agent_sessions session on session.id = request.originating_agent_session_id
+  left join runs run on run.id = request.originating_run_id
+  left join trigger_occurrences occurrence on occurrence.id = request.originating_occurrence_id
+  left join trigger_watch_activations watch on watch.id = request.originating_watch_activation_id
+  left join triggers automation on automation.id = coalesce(occurrence.trigger_id, watch.trigger_id)
+  left join agent_connections connection on connection.id = coalesce(session.connection_id,
+    run.connection_id, occurrence.connection_id, watch.connection_id,
+    automation.origin_connection_id, task.origin_connection_id)
+  where jsonb_array_length(targets.choices) = 1
+    and detail.access in ('read', 'read-write')
+), changed as (
+  update requests request set kind = 'person.question', required_actor = 'owner',
+    payload = '{"kind":"person.question"}'::jsonb,
+    presentation = jsonb_build_object('kind','form','title',proposal.title,
+      'fields',jsonb_build_array(jsonb_build_object('id','decision',
+        'prompt','Decline this request or approve the change to plugin access.',
+        'choices','[{"label":"Decline","value":"decline"}]'::jsonb,
+        'custom',false,'multiSelect',false,'secret',false))),
+    command = jsonb_build_object('type','plugins.access.set','family','plugins','face','approve',
+      'summary',proposal.title,'gives',null,'command',proposal.arguments,'secretPaths','[]'::jsonb,
+      'governs',jsonb_build_object('kind','plugin','id',proposal.plugin_id),
+      'askKey',encode(sha256(convert_to(request.id, 'UTF8')), 'hex'),
+      'argumentsDigest',encode(sha256(convert_to(proposal.arguments::text, 'UTF8')), 'hex'),
+      'proposer',jsonb_strip_nulls(jsonb_build_object(
+        'kind',proposal.proposer_kind,'name',proposal.proposer_name,'key',proposal.proposer_key,
+        'connectionId',proposal.connection_id,'grantRevision',proposal.grant_revision)) ||
+        '{"taskTitle":null}'::jsonb,
+      'agentReason',left(proposal.reason, 500),'editor',null)
+  from proposal where request.id = proposal.id returning request.id
+), choose as (
+  -- An unselected fan-out request cannot widen any one plugin. The existing
+  -- question keeps it answerable and gives the waiting task the person's choice.
+  update requests request set kind = 'person.question', required_actor = 'owner',
+    payload = '{"kind":"person.question"}'::jsonb,
+    presentation = jsonb_build_object('kind','form','title',request.presentation->>'title',
+      'fields',jsonb_build_array(jsonb_build_object('id','plugin',
+        'prompt','Which plugin should the agent use for this request?',
+        'custom',false,'multiSelect',false,'secret',false)
+        || case when jsonb_array_length(targets.choices) <= 100
+          then jsonb_build_object('choices',targets.choices) else '{}'::jsonb end))
+  from targets where request.id = targets.request_id
+    and jsonb_array_length(targets.choices) >= 2
+    and exists (select 1 from integration_request_details detail
+      where detail.request_id = request.id and detail.access in ('read', 'read-write'))
+  returning request.id
+)
+update integration_request_details detail set
+  installation_id = case when detail.installation_id in
+    (select installation_id from plugin_cutover_runner_installations) then null else detail.installation_id end,
+  requested_server_id = case when detail.requested_server_id in
+    (select id from plugin_cutover_runner_servers) then null else detail.requested_server_id end
+from requests request
+where request.id = detail.request_id
+  and (request.status <> 'pending' or request.id in (select id from changed union all select id from choose))
+  and (detail.requested_server_id in (select id from plugin_cutover_runner_servers)
+    or detail.installation_id in (select installation_id from plugin_cutover_runner_installations));
+
+-- Drop only reproducible Runner state or a duplicate with byte-for-byte credential
+-- evidence. A row with other dependents survives as a detached connection.
+with removed as (
+  delete from integration_connections connection using plugin_cutover_runner_servers target
+  where connection.integration_server_id = target.id and connection.owner_user_id = target.owner_id
+    and not exists (select 1 from channel_accounts where connection_id = connection.id)
+    and not exists (select 1 from credential_access_audit where connection_id = connection.id)
+    and not exists (select 1 from integration_grants where connection_id = connection.id)
+    and not exists (select 1 from integration_tools where connection_id = connection.id)
+    and not exists (select 1 from integration_tool_definitions where connection_id = connection.id)
+    and not exists (select 1 from integration_request_details where requested_connection_id = connection.id)
+    and (
+      (connection.connection_kind = 'computer' and connection.connection_method = 'computer'
+        and connection.computer_app is null and connection.computer_access is null
+        and connection.credential_id is null and connection.account_identifier is null
+        and connection.external_identity_id is null and connection.external_tenant_id is null)
+      or exists (select 1 from credentials credential
+        join plugin_server_secrets secret on secret.encrypted_payload = credential.encrypted_payload
+        where credential.id = connection.credential_id and credential.owner_id = target.owner_id
+          and secret.plugin_id = target.backing_id and secret.computer_id = target.runner_id
+          and secret.sealed_record_id = target.id
+          and (connection.account_identifier is null
+            or credential.metadata->>'accountIdentifier' = connection.account_identifier))
+    ) returning connection.id
+)
+update integration_connections connection set integration_server_id = null
+from plugin_cutover_runner_servers target
+where connection.integration_server_id = target.id and connection.owner_user_id = target.owner_id
+  and connection.id not in (select id from removed)
+  and ((connection.credential_id is null and connection.account_identifier is null
+        and connection.external_identity_id is null and connection.external_tenant_id is null)
+    or connection.computer_app is not null or connection.computer_access is not null
+    or exists (select 1 from channel_accounts where connection_id = connection.id)
+    or exists (select 1 from credential_access_audit where connection_id = connection.id));
+
+-- The app setup path reviews device data access. It cannot approve a Runner
+-- plugin launch, which now goes through ordinary plugin activation.
+delete from computer_app_setup_requests
+where kind = 'server' and (expires_at <= now()
+  or (server->>'serverId' = definition_id and access = 'read-write'));
 `;
 
 const dropGate = `
@@ -121,8 +319,8 @@ begin
     left join plugin_servers placement on placement.plugin_id = plugin.id
     where server.transport->>'type' = 'runner'
       and (plugin.id is null or item.server->>'backendServerId' is distinct from server.id
-        or (placement.computer_id, placement.generation) is distinct from
-          (server.transport->>'runnerId', server.tool_generation))
+        or placement.computer_id is distinct from server.transport->>'runnerId'
+        or (placement.computer_id is not null and placement.generation is distinct from server.tool_generation))
   ) then raise exception 'Plugin cutover: Runner server differs'; end if;
 
   if exists (
@@ -214,17 +412,12 @@ begin
   ) then raise exception 'Plugin cutover: open attempt has no canonical resource'; end if;
 
   if exists (
-    with runner_servers as (
-      select id, installation_id from integration_servers where transport->>'type' = 'runner'
-    ), runner_installations as (
-      select distinct runner.installation_id from runner_servers runner where not exists (
-        select 1 from integration_servers shared where shared.installation_id = runner.installation_id
-          and shared.transport->>'type' is distinct from 'runner')
-    )
-    select 1 from integration_connections where integration_server_id in (select id from runner_servers)
-    union all select 1 from integration_grants where installation_id in (select installation_id from runner_installations)
-    union all select 1 from integration_request_details where requested_server_id in (select id from runner_servers)
-      or installation_id in (select installation_id from runner_installations)
+    select 1 from integration_connections where integration_server_id in (select id from plugin_cutover_runner_servers)
+    union all select 1 from integration_grants where installation_id in
+      (select installation_id from plugin_cutover_runner_installations)
+    union all select 1 from integration_request_details where requested_server_id in
+      (select id from plugin_cutover_runner_servers)
+      or installation_id in (select installation_id from plugin_cutover_runner_installations)
   ) then raise exception 'Plugin cutover: a Runner integration still has a dependent record'; end if;
 
   if exists (select 1 from transcript_items item where item.app_id is not null and not exists (
@@ -312,7 +505,7 @@ begin
   execute format('alter table transcript_items add constraint %I %s',
     card_check, replace(definition, quote_literal('app'), quote_literal('plugin')));
 end $$;
-drop index transcript_root_activity;
+drop index if exists transcript_root_activity;
 create index transcript_root_activity on transcript_items(thread_id, position desc, id desc)
   where visible and node_id is null and kind in ('message','tool','place','plugin','request','node');
 
@@ -331,7 +524,9 @@ create index plugin_schedule_enabler on plugin_schedule_authority (enabler_conne
   where enabler_connection_id is not null;
 do $$
 begin
-  if to_regclass('plugin_engine.plugin_engine_schedules') is not null then
+  if exists (select 1 from pg_attribute
+    where attrelid = to_regclass('plugin_engine.plugin_engine_schedules')
+      and attname = 'approval_mode' and not attisdropped) then
     insert into plugin_schedule_authority (plugin_id, schedule_name, mode_ceiling, updated_at)
     select schedule.app, schedule.name,
       case when bool_or(schedule.approval_mode = 'browser') then 'approval-required' else 'full-access' end,
@@ -496,19 +691,17 @@ from plugin_server_tool_definitions definition
 join plugin_registry_versions version on (version.server_component_id, version.server_component_version)
   = (definition.plugin_id, definition.version);
 
+set constraints all immediate;
 create unique index plugin_registry_sandbox_deployment
   on plugin_registry_versions ((sandbox->>'deploymentId')) where sandbox is not null;
 
 drop view plugin_active_server_links, plugin_registry_active_packages;
-set constraints all immediate;
 alter table plugin_registry_versions drop column server_component_id, drop column server_component_version,
   drop column server_component_tool_names;
 delete from plugin_registry_plugins plugin using plugin_server_components component
   where plugin.id = component.plugin_id;
 drop table plugin_server_components, plugin_registry_ids, plugin_registry_version_ids;
 
-create temporary table plugin_cutover_runner_servers on commit drop as
-  select id, installation_id from integration_servers where transport->>'type' = 'runner';
 delete from integration_tools where server_id in (select id from plugin_cutover_runner_servers);
 delete from integration_tool_definitions where server_id in (select id from plugin_cutover_runner_servers);
 delete from integration_servers where id in (select id from plugin_cutover_runner_servers);

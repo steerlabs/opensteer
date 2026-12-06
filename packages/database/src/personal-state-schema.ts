@@ -551,7 +551,7 @@ const transcriptOrderIndexes = {
   transcript_run_place:
     "on transcript_items(run_id,position desc,id desc) where visible and kind = 'place'",
   transcript_root_activity: `on transcript_items(thread_id,position desc,id desc)
-    where visible and node_id is null and kind in ('message','tool','place','app','request','node')`,
+    where visible and node_id is null and kind in ('message','tool','place','plugin','request','node')`,
   transcript_node_activity: `on transcript_items(node_id,position desc,id desc)
     where visible and node_id is not null and kind in ('node-message','tool')`,
 };

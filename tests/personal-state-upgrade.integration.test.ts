@@ -313,6 +313,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0150_plugin_server_cutover",
       pluginConnectionsMigrationName,
       "0152_hosted_plugin_versions_contract",
+      "0153_plugin_final_cutover_contract",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {
