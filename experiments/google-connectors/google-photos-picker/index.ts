@@ -94,9 +94,25 @@ const pickedMedia = object({
   nextPageToken: string().optional(),
 });
 
-function checkedLink(value: string, expectedOrigin: string, path: RegExp) {
+const photosMediaHost = /^lh\d+\.(?:googleusercontent|ggpht)\.com$/u;
+const dotSegment = /(?:^|\/|%2f)(?:\.|%2e){1,2}(?:\/|%2f|$)/iu;
+
+function checkedLink(value: string, allowedHost: (hostname: string) => boolean) {
+  if (/[\p{Cc}\s]/u.test(value))
+    throw new Error("Unexpected URL in the Google Photos Picker response.");
   const url = new URL(value);
-  if (url.origin !== expectedOrigin || url.username || url.password || !path.test(url.pathname))
+  const rawPath = /^https:\/\/[^/?#\\]+(\/[^?#]*)/iu.exec(value)?.[1];
+  if (
+    url.protocol !== "https:" ||
+    url.port !== "" ||
+    url.username ||
+    url.password ||
+    !allowedHost(url.hostname) ||
+    url.pathname.length <= 1 ||
+    !rawPath ||
+    rawPath.includes("\\") ||
+    dotSegment.test(rawPath)
+  )
     throw new Error("Unexpected URL in the Google Photos Picker response.");
   return url.href;
 }
@@ -115,7 +131,7 @@ async function readSession(response: Awaited<ReturnType<typeof request>>) {
     ...(session.pickerUri === undefined
       ? {}
       : {
-          pickerUri: checkedLink(session.pickerUri, "https://photos.google.com", /^\/picker\//u),
+          pickerUri: checkedLink(session.pickerUri, (host) => host === "photos.google.com"),
         }),
   };
 }
@@ -173,10 +189,8 @@ export default defineApp(
                 ...item,
                 mediaFile: {
                   ...item.mediaFile,
-                  baseUrl: checkedLink(
-                    item.mediaFile.baseUrl,
-                    "https://lh3.googleusercontent.com",
-                    /^\/p\//u,
+                  baseUrl: checkedLink(item.mediaFile.baseUrl, (host) =>
+                    photosMediaHost.test(host),
                   ),
                 },
               }));
