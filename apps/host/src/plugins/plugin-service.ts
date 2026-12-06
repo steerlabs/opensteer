@@ -22,7 +22,7 @@ import {
   operations,
   callbackOperations,
   PluginServiceError,
-  PluginEngineReplyError,
+  PluginExecutionRefused,
   PluginBrokerError,
   checkPluginOutputSize,
   parseIpcMessage,
@@ -501,11 +501,17 @@ export class PluginService {
         pending.cleanup();
         if (message.type === "error")
           pending.reject(
-            new PluginEngineReplyError(
-              message.error.code,
-              message.error.message,
-              message.error.tag,
-            ),
+            message.beforeExecution
+              ? new PluginExecutionRefused(
+                  message.error.code,
+                  message.error.message,
+                  message.error.tag,
+                )
+              : new PluginServiceError(
+                  message.error.code,
+                  message.error.message,
+                  message.error.tag,
+                ),
           );
         else pending.resolve(message.result);
       }

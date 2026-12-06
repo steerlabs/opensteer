@@ -784,8 +784,7 @@ export class PluginServiceError extends Error {
     this.tag = tag;
   }
 }
-/** An error frame received from the engine for this exact request. */
-export class PluginEngineReplyError extends PluginServiceError {}
+export class PluginExecutionRefused extends PluginServiceError {}
 export const EngineInitSchema = z.strictObject({
   databaseUrl: id,
   directory: id,
@@ -846,7 +845,12 @@ const engineMessage = z.union([
     operation: z.enum(Object.keys(operations) as [PluginOperation, ...PluginOperation[]]),
     result: JsonSchema,
   }),
-  z.strictObject({ type: z.literal("error"), id, error: EngineErrorSchema }),
+  z.strictObject({
+    type: z.literal("error"),
+    id,
+    error: EngineErrorSchema,
+    beforeExecution: z.literal(true).optional(),
+  }),
   z.strictObject({ type: z.literal("fatal"), error: EngineErrorSchema }),
   z.union(callbackMembers),
   z.strictObject({ type: z.literal("callbackCancel"), id }),

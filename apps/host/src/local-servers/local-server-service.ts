@@ -1,7 +1,7 @@
 import { confirmedCommandFailure, isConfirmedCommandFailure } from "../commands/command-effect.js";
 import { readdir, realpath } from "node:fs/promises";
 import { basename } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { randomUUID } from "node:crypto";
 import type { AesGcmSecretVault } from "@opensteer/access/host";
 import { createCredentialResponseRedactor } from "@opensteer/access/host";
@@ -63,6 +63,7 @@ import { LocalMcpSecrets } from "./local-mcp-secrets.js";
 import {
   McpClientPool,
   answeredMcpError,
+  ToolMcpClient,
   McpToolCatalogError,
   connectMcpClient,
   listTools,
@@ -1055,7 +1056,7 @@ export class LocalServerService {
     onTransport?: (transport: ComputerMcpTransport) => void,
   ): Promise<Client> {
     const { transport } = server;
-    const client = new Client(
+    const client = new ToolMcpClient(
       { name: "opensteer-integration-host", version: "1.0.0" },
       transport.type === "runner" ? { capabilities: { elicitation: { form: {} } } } : {},
     );

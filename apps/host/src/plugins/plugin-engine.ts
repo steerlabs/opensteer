@@ -9,6 +9,7 @@ import {
   callbackOperations,
   JsonSchema,
   PluginServiceError,
+  PluginExecutionRefused,
   PluginBrokerError,
   checkPluginOutputSize,
   parseIpcMessage,
@@ -256,6 +257,7 @@ process.on("message", (raw: unknown) => {
         type: "error",
         id: message.id,
         error: { code: "unavailable", message: "Plugin engine is not ready" },
+        beforeExecution: true,
       });
       return;
     }
@@ -311,7 +313,13 @@ process.on("message", (raw: unknown) => {
         });
       }
     } catch (error) {
-      send({ type: "error", id: message.id, error: errorData(error) });
+      const failure = Cause.isCause(error) ? Cause.squash(error) : error;
+      send({
+        type: "error",
+        id: message.id,
+        error: errorData(failure),
+        ...(failure instanceof PluginExecutionRefused ? { beforeExecution: true } : {}),
+      });
     } finally {
       requests.delete(message.id);
       if (webhookDone) {

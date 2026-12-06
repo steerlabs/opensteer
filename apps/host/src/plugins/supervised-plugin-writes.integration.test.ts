@@ -104,15 +104,22 @@ integration("an installed plugin's write under a supervised connection", () => {
     const files = [
       ...pluginFixtureFiles(1).filter((file) => file.path !== "index.ts"),
       { path: "ui/index.html", content: "<!doctype html><h1>Ticker page</h1>" },
+      { path: "migrations/0001_ticks.sql", content: "CREATE TABLE ticks (source TEXT NOT NULL);" },
       {
         path: "index.ts",
         content: `
-import { defineApp, object, string, mutation, router } from "apps";
-const tick = mutation({ input: object({ source: string() }) }, async (_ctx, { source }) => {
+import { defineApp, object, string, mutation, query, router } from "apps";
+const tick = mutation({ input: object({ source: string() }) }, async ({ sql }, { source }) => {
   if (source === "confirmed failure") throw new Error("Ticker rejected the call");
+  if (source === "oversize reply") {
+    sql.exec("INSERT INTO ticks (source) VALUES (?)", source);
+    return "x".repeat(100_000);
+  }
   return "ticked " + source;
 });
-export default defineApp({}, { tools: router({ tick }) });`,
+const count = query({ input: object({}) }, async ({ sql }) =>
+  sql.exec("SELECT COUNT(*) AS written FROM ticks").one().written);
+export default defineApp({}, { tools: router({ tick, count }) });`,
       },
     ];
     const installed = (await host.runtime.plugins.install(
@@ -392,6 +399,37 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       contactLostAt: null,
     });
     expect(answered.result).toMatchObject({ status: "failed" });
+  });
+
+  it("records an oversized owner reply as unknown after the engine writes", async () => {
+    const call = {
+      pluginId,
+      tool: "tick",
+      input: { source: "oversize reply" },
+      idempotencyKey: randomUUID(),
+    };
+    const owner = { headers: host.ownerHeaders };
+    const unknown = await testRpcData(host.origin, "plugins.call", call, owner);
+    expect(unknown.result).toMatchObject({ status: "unknown" });
+    const { executionId } = executionReceipt.parse(unknown.result);
+    await expect(
+      host.runtime.pluginRequests.options.records.execution(executionId),
+    ).resolves.toMatchObject({
+      engineUnsent: null,
+      contactLostAt: expect.any(Date),
+      terminalEvidenceAt: expect.any(Date),
+    });
+    expect(await testRpcData(host.origin, "plugins.call", call, owner)).toEqual(unknown);
+    const count = await testRpcData(
+      host.origin,
+      "plugins.call",
+      { pluginId, tool: "count", input: {}, idempotencyKey: randomUUID() },
+      owner,
+    );
+    expect(count.result).toMatchObject({
+      status: "completed",
+      data: { execution: { value: { ok: true, value: 1 } } },
+    });
   });
 
   it("offers it, asks the person once, runs it once when allowed and not at all when refused", async () => {

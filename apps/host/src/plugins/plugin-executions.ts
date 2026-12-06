@@ -46,7 +46,7 @@ import {
   type PluginCaller,
   type PluginExecution,
   PluginServiceError,
-  PluginEngineReplyError,
+  PluginExecutionRefused,
   pluginComputerStoppedReason,
   operations,
 } from "./engine-protocol.js";
@@ -113,6 +113,9 @@ export class PluginExecutions {
     this.#changes.setMaxListeners(0);
   }
   report(execution: PluginExecution) {
+    // An owner call settles from its validated reply. Engine reports can arrive before
+    // the reply is encoded or reveal only that a cancelled scope finished draining.
+    if (execution.id.startsWith("owner:")) return;
     this.options.authority.execution(execution.id, execution.caller, true);
     this.#reports = this.#reports
       .then(() => this.#record(execution))
@@ -120,7 +123,6 @@ export class PluginExecutions {
       .finally(() => {
         if (terminal.has(execution.state)) {
           this.options.authority.execution(execution.id, execution.caller, false);
-          this.options.authority.endOwnerCall(execution.id);
         }
       });
   }
@@ -263,7 +265,6 @@ export class PluginExecutions {
           lifetime,
           (process) => commitPersonalMutation(database, (tx) => recordSend(tx, process)),
         );
-        await this.#reports;
         await this.#record(engine);
       } else {
         const result = localTool
@@ -297,15 +298,13 @@ export class PluginExecutions {
       }
       return receipt((await this.options.records.execution(id))!);
     } catch (error) {
-      await this.#reports;
       const row = await this.options.records.execution(id);
       if (row?.terminalEvidenceAt && terminal.has(row.state)) return receipt(row);
-      // A reply is evidence only when it came from the matching engine or server request.
+      // A reply-path error after a handoff needs positive evidence of refusal or failure.
       const lost =
         row?.engineUnsent === null &&
-        !(error instanceof PluginEngineReplyError) &&
+        !(error instanceof PluginExecutionRefused) &&
         !answeredMcpError(error);
-      this.options.authority.endOwnerCall(id);
       const now = new Date();
       const settled = await this.options.records.updateLive(id, {
         state: lost ? "interrupted" : "failed",
@@ -324,6 +323,7 @@ export class PluginExecutions {
       if (lost) return receipt((await this.options.records.execution(id))!);
       throw error;
     } finally {
+      this.options.authority.endOwnerCall(id);
       this.#submissions.delete(id);
     }
   }
@@ -404,17 +404,20 @@ export class PluginExecutions {
     const row = await this.options.records.execution(execution.id);
     if (!row || row.caller !== execution.caller) return;
     const answer = execution.result?.execution;
-    const ownerResult = row.ownerCallDigest !== null && execution.state === "completed";
+    const ownerCall = row.ownerCallDigest !== null;
+    const ownerResult = ownerCall && execution.state === "completed";
     const unconfirmed =
       contactLost ||
+      (ownerCall && row.engineUnsent === null && terminal.has(execution.state) && !ownerResult) ||
       (ownerResult && answer?.toolCalls.some(({ outcome }) => outcome === "interrupted"));
     const failed =
       ownerResult &&
       (answer?.ok === false || answer?.toolCalls.some(({ outcome }) => outcome === "failure"));
-    const state = unconfirmed && ownerResult ? "interrupted" : failed ? "failed" : execution.state;
+    const state = unconfirmed && ownerCall ? "interrupted" : failed ? "failed" : execution.state;
     const now = new Date();
     const evidence =
-      (execution.drained || contactLost) && !row.terminalEvidenceAt
+      (execution.drained || contactLost || (ownerCall && terminal.has(execution.state))) &&
+      !row.terminalEvidenceAt
         ? { terminalEvidenceAt: now, contactLostAt: unconfirmed ? now : null }
         : undefined;
     const result =
@@ -429,7 +432,7 @@ export class PluginExecutions {
       : await this.options.records.updateLive(execution.id, {
           state,
           result,
-          reason: unconfirmed && ownerResult ? pluginInterruptedReason : (execution.reason ?? null),
+          reason: unconfirmed && ownerCall ? pluginInterruptedReason : (execution.reason ?? null),
           ...evidence,
         });
     if (!updated && evidence)
