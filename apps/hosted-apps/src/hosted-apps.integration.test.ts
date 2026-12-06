@@ -9,6 +9,9 @@ import {
   hostedAppCancelPath,
   hostedAppInternalAccountDeletePath,
   hostedAppLogsPath,
+  hostedAppOperationPath,
+  CancelHostedAppResponseSchema,
+  HostedAppOperationStatusSchema,
   HostedAppSummarySchema,
   type HostedAppSummary,
 } from "@opensteer/control-plane-protocol";
@@ -654,6 +657,362 @@ describe("apps/hosted-apps standalone service (integration)", () => {
       expect(h.runtime.destroyedApps).toEqual([]);
     } finally {
       finishRetirement();
+      await h.close();
+    }
+  });
+
+  /** Each attempt a moment after the last, as a real clock orders them. */
+  function publishNext(...args: Parameters<typeof publish>) {
+    const [harness] = args;
+    harness.nowRef.current = new Date(harness.nowRef.current.getTime() + 1_000);
+    return publish(...args);
+  }
+
+  function controlHeaders(token: string) {
+    return {
+      host: "publish.opensteerapp.test",
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    };
+  }
+
+  async function operationStatus(
+    harness: Awaited<ReturnType<typeof createHarness>>,
+    token: string,
+    appId: string,
+    operationId: string,
+  ) {
+    const response = await harness.control(hostedAppOperationPath(appId, operationId), {
+      headers: controlHeaders(token),
+    });
+    const text = await response.text();
+    return {
+      status: response.status,
+      text,
+      operation:
+        response.status === 200
+          ? HostedAppOperationStatusSchema.parse(
+              (JSON.parse(text) as { operation: unknown }).operation,
+            )
+          : null,
+    };
+  }
+
+  async function summaryOf(
+    harness: Awaited<ReturnType<typeof createHarness>>,
+    token: string,
+    appId: string,
+  ) {
+    const response = await harness.control(hostedAppByAppIdPath(appId), {
+      headers: controlHeaders(token),
+    });
+    const text = await response.text();
+    return { text, hostedApp: HostedAppSummarySchema.parse(JSON.parse(text).hostedApp) };
+  }
+
+  it("replays an attempt by the Home's operation ID, ships only the archive it names, and keeps links on the live copy", async () => {
+    const h = await createHarness();
+    try {
+      const { token, accountId, deploymentId } = await makeToken();
+      const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+      const first = createAppArchive([{ path: "index.html", content: Buffer.from("Version one") }]);
+      const firstOperation = randomUUID();
+      const metadata = {
+        kind: "static" as const,
+        appId,
+        name: "Notes",
+        sourceVersion: 1,
+        sourceSha256: first.sha256,
+        operationId: firstOperation,
+      };
+      expect((await publishNext(h, token, metadata, first.archive)).status).toBe(200);
+      const app = (await h.store.getRow(accountId, deploymentId, appId))!;
+      const deploys = () =>
+        db.database
+          .selectFrom("publishedAppDeploys")
+          .select(["id", "operationId", "status"])
+          .where("publishedAppId", "=", app.id)
+          .orderBy("createdAt")
+          .execute();
+
+      // The Home lost the answer and sends the same attempt again: the first attempt is the answer.
+      const replay = await publishNext(h, token, metadata, first.archive);
+      expect(replay.status, await replay.clone().text()).toBe(200);
+      const replayed = HostedAppSummarySchema.parse(
+        ((await replay.json()) as { hostedApp: unknown }).hostedApp,
+      );
+      expect(replayed.live).toMatchObject({
+        sourceVersion: 1,
+        sourceSha256: first.sha256,
+        operationId: firstOperation,
+      });
+      expect(await deploys()).toEqual([
+        expect.objectContaining({ operationId: firstOperation, status: "succeeded" }),
+      ]);
+      // The replay's own reservation is released, so the next attempt can upload.
+      expect((await h.store.getRow(accountId, deploymentId, appId))?.uploadId).toBeNull();
+
+      // The same attempt with other contents is refused and records nothing.
+      const edited = createAppArchive([{ path: "index.html", content: Buffer.from("Edited") }]);
+      const conflicting = await publishNext(
+        h,
+        token,
+        { ...metadata, sourceSha256: edited.sha256 },
+        edited.archive,
+      );
+      expect(conflicting.status).toBe(409);
+      expect(await deploys()).toHaveLength(1);
+
+      // Bytes other than the ones a publish names never ship.
+      const mismatched = await publishNext(
+        h,
+        token,
+        { ...metadata, operationId: randomUUID(), sourceVersion: 2 },
+        edited.archive,
+      );
+      expect(mismatched.status).toBe(400);
+      expect((await summaryOf(h, token, appId)).hostedApp.live).toMatchObject({
+        sourceVersion: 1,
+        sourceSha256: first.sha256,
+      });
+
+      const accessId = randomUUID();
+      const grant = await h.control(hostedAppAccessGrantPath(appId), {
+        method: "POST",
+        headers: controlHeaders(token),
+        body: JSON.stringify({ accessId }),
+      });
+      const link = new URL(((await grant.json()) as { access: { link: string } }).access.link);
+      const host = `${replayed.appKey}.${hostedAppsDomain}`;
+      const redeem = await edgeRequest(h.port, `${link.pathname}${link.search}`, { host });
+      const cookie = (redeem.headers["set-cookie"]?.[0] ?? "").split(";")[0]!;
+      const page = async () => (await edgeRequest(h.port, "/", { host, cookie })).body;
+      expect(await page()).toBe("Version one");
+
+      // A source edit after publish ships only as a new attempt naming its own archive; the same
+      // link moves to it once it is live, and a rollback is one more attempt naming version 1.
+      const secondOperation = randomUUID();
+      expect(
+        (
+          await publishNext(
+            h,
+            token,
+            {
+              ...metadata,
+              sourceVersion: 2,
+              sourceSha256: edited.sha256,
+              operationId: secondOperation,
+            },
+            edited.archive,
+          )
+        ).status,
+      ).toBe(200);
+      expect(await page()).toBe("Edited");
+      expect((await operationStatus(h, token, appId, firstOperation)).operation).toMatchObject({
+        state: "succeeded",
+        terminal: true,
+        live: false,
+        sourceVersion: 1,
+        sourceSha256: first.sha256,
+      });
+      const rollback = randomUUID();
+      expect(
+        (await publishNext(h, token, { ...metadata, operationId: rollback }, first.archive)).status,
+      ).toBe(200);
+      expect(await page()).toBe("Version one");
+      expect((await operationStatus(h, token, appId, rollback)).operation).toMatchObject({
+        state: "succeeded",
+        terminal: true,
+        live: true,
+      });
+      expect((await summaryOf(h, token, appId)).hostedApp.access).toEqual([
+        expect.objectContaining({ accessId }),
+      ]);
+
+      // An attempt the service never saw is not found; it is never reported as settled.
+      expect((await operationStatus(h, token, appId, randomUUID())).status).toBe(404);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("cancels exactly the named attempt and fences one that has not arrived", async () => {
+    let releaseBuild!: () => void;
+    const buildGate = new Promise<void>((resolve) => {
+      releaseBuild = resolve;
+    });
+    let failBuild = false;
+    const h = await createHarness({
+      onBuild: async ({ signal }) => {
+        await new Promise<void>((resolve, reject) => {
+          const onAbort = () => reject(new Error("aborted"));
+          if (signal?.aborted) return onAbort();
+          signal?.addEventListener("abort", onAbort, { once: true });
+          void buildGate.then(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+          });
+        });
+        if (failBuild) throw new Error("ModuleNotFoundError: No module named 'flask'");
+      },
+    });
+    try {
+      const { token } = await makeToken();
+      const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+      const archive = createAppArchive([
+        { path: "server.js", content: Buffer.from("console.log('one');") },
+      ]);
+      const server = {
+        kind: "server" as const,
+        appId,
+        name: "Server",
+        sourceVersion: 1,
+        sourceSha256: archive.sha256,
+        startCommand: "node server.js",
+        env: { API_KEY: "super-secret-value" },
+      };
+      const liveOperation = randomUUID();
+      expect(
+        (await publishNext(h, token, { ...server, operationId: liveOperation }, archive.archive))
+          .status,
+      ).toBe(200);
+      releaseBuild();
+      await h.worker.idle();
+      expect((await operationStatus(h, token, appId, liveOperation)).operation).toMatchObject({
+        state: "succeeded",
+        terminal: true,
+        live: true,
+      });
+
+      // Disconnect before upload: the Home cancels an attempt the service has not seen. It is
+      // fenced, so the request still on its way can never start it, and that is terminal evidence.
+      const early = randomUUID();
+      const fence = await h.control(hostedAppCancelPath(appId), {
+        method: "POST",
+        headers: controlHeaders(token),
+        body: JSON.stringify({ operationId: early }),
+      });
+      expect(fence.status).toBe(200);
+      expect(CancelHostedAppResponseSchema.parse(await fence.json())).toMatchObject({
+        cancelled: false,
+        removed: false,
+        operation: { operationId: early, state: "cancelled", terminal: true, live: false },
+      });
+      const late = await publishNext(h, token, { ...server, operationId: early }, archive.archive);
+      expect(late.status).toBe(409);
+      expect((await summaryOf(h, token, appId)).hostedApp.operation).toBeNull();
+
+      // An interrupted replacement: the next attempt fails mid-build and the live copy stays.
+      failBuild = true;
+      const v2 = createAppArchive([
+        { path: "server.js", content: Buffer.from("console.log('two');") },
+      ]);
+      const failing = randomUUID();
+      expect(
+        (
+          await publishNext(
+            h,
+            token,
+            { ...server, sourceVersion: 2, sourceSha256: v2.sha256, operationId: failing },
+            v2.archive,
+          )
+        ).status,
+      ).toBe(200);
+      await h.worker.idle();
+      const afterFailure = await summaryOf(h, token, appId);
+      expect(afterFailure.hostedApp.live).toMatchObject({
+        sourceVersion: 1,
+        operationId: liveOperation,
+      });
+      expect(afterFailure.hostedApp.failure).toMatchObject({
+        sourceVersion: 2,
+        sourceSha256: v2.sha256,
+        operationId: failing,
+      });
+      expect((await operationStatus(h, token, appId, failing)).operation).toMatchObject({
+        state: "failed",
+        terminal: true,
+        live: false,
+        failure: { stage: "building" },
+      });
+
+      // Disconnect during build: cancelling another attempt's ID leaves the running one alone;
+      // cancelling the running one by its ID stops it, and its end is terminal evidence.
+      failBuild = false;
+      let releaseThird!: () => void;
+      const thirdGate = new Promise<void>((resolve) => {
+        releaseThird = resolve;
+      });
+      const builds = h.builder.builds.length;
+      vi.spyOn(h.builder, "build").mockImplementationOnce(async (input) => {
+        await new Promise<void>((resolve, reject) => {
+          input.signal?.addEventListener("abort", () => reject(new Error("aborted")), {
+            once: true,
+          });
+          void thirdGate.then(resolve);
+        });
+        throw new Error("unreachable");
+      });
+      const running = randomUUID();
+      expect(
+        (
+          await publishNext(
+            h,
+            token,
+            { ...server, sourceVersion: 3, sourceSha256: v2.sha256, operationId: running },
+            v2.archive,
+          )
+        ).status,
+      ).toBe(200);
+      await vi.waitFor(async () => {
+        expect((await operationStatus(h, token, appId, running)).operation?.state).toBe("building");
+      });
+      const other = await h.control(hostedAppCancelPath(appId), {
+        method: "POST",
+        headers: controlHeaders(token),
+        body: JSON.stringify({ operationId: failing }),
+      });
+      expect(CancelHostedAppResponseSchema.parse(await other.json())).toMatchObject({
+        cancelled: false,
+        operation: { operationId: failing, state: "failed", terminal: true },
+      });
+      expect((await operationStatus(h, token, appId, running)).operation).toMatchObject({
+        state: "building",
+        terminal: false,
+        cancelling: false,
+      });
+      const stop = await h.control(hostedAppCancelPath(appId), {
+        method: "POST",
+        headers: controlHeaders(token),
+        body: JSON.stringify({ operationId: running }),
+      });
+      expect(CancelHostedAppResponseSchema.parse(await stop.json())).toMatchObject({
+        cancelled: true,
+        operation: { operationId: running, cancelling: true, terminal: false },
+      });
+      await h.worker.idle();
+      releaseThird();
+      expect((await operationStatus(h, token, appId, running)).operation).toMatchObject({
+        state: "cancelled",
+        terminal: true,
+        live: false,
+      });
+      expect(h.builder.builds.length).toBe(builds);
+      const settled = await summaryOf(h, token, appId);
+      expect(settled.hostedApp.live).toMatchObject({
+        sourceVersion: 1,
+        operationId: liveOperation,
+      });
+
+      // Environment values never leave the service: not in a summary, status or cancel answer.
+      for (const operationId of [liveOperation, failing, running, early]) {
+        expect((await operationStatus(h, token, appId, operationId)).text).not.toContain(
+          "super-secret-value",
+        );
+      }
+      expect(settled.text).not.toContain("super-secret-value");
+      expect(settled.hostedApp.envKeys).toEqual(["API_KEY"]);
+    } finally {
       await h.close();
     }
   });

@@ -158,6 +158,27 @@ const deployPreparationMigration: Migration = {
   },
 };
 
+/**
+ * Names each attempt by the Home's operation ID, so a repeated deploy request returns its first
+ * attempt, and fences attempts cancelled before they arrived.
+ */
+const deployOperationsMigration: Migration = {
+  async up(database) {
+    await sql`alter table public.published_app_deploys add column operation_id uuid`.execute(
+      database,
+    );
+    await sql`create unique index published_app_deploys_operation_idx
+      on public.published_app_deploys (published_app_id, operation_id)
+      where operation_id is not null`.execute(database);
+    await sql`create table public.published_app_operation_fences (
+        published_app_id text not null references public.published_apps(id) on delete cascade,
+        operation_id uuid not null,
+        created_at timestamptz not null default now(),
+        primary key (published_app_id, operation_id)
+      )`.execute(database);
+  },
+};
+
 export async function migrateHostedAppsDatabase(
   database: Kysely<HostedAppsDatabaseSchema>,
 ): Promise<MigrationResultSet> {
@@ -171,6 +192,7 @@ export async function migrateHostedAppsDatabase(
           "0001_published_apps": initialMigration,
           "0002_fly_deployment_resources": flyDeploymentResourcesMigration,
           "0003_deploy_preparation": deployPreparationMigration,
+          "0004_deploy_operations": deployOperationsMigration,
         };
       },
     },

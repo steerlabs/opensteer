@@ -2,6 +2,7 @@ import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
   AppArchiveError,
+  appArchiveSha256,
   createAppArchive,
   extractAppArchive,
   shouldExcludeHostedAppPath,
@@ -94,5 +95,13 @@ describe("appArchive", () => {
     const forgedArchive = gzipSync(Buffer.concat([symlinkHeader, Buffer.alloc(1024, 0)]));
 
     expect(() => extractAppArchive(forgedArchive)).toThrow(/Unsupported tar entry type/u);
+  });
+
+  it("reads back the digest an archive was created with, and no other", () => {
+    const created = createAppArchive([{ path: "index.html", content: Buffer.from("One") }]);
+    expect(appArchiveSha256(created.archive)).toBe(created.sha256);
+    const other = createAppArchive([{ path: "index.html", content: Buffer.from("Two") }]);
+    expect(appArchiveSha256(other.archive)).not.toBe(created.sha256);
+    expect(() => appArchiveSha256(Buffer.from("not gzip"))).toThrow(AppArchiveError);
   });
 });

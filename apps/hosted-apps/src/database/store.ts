@@ -21,6 +21,7 @@ import {
   type HostedAppDeployId,
   type HostedAppId,
   type HostedAppKey,
+  type HostedAppOperationStatus,
   type HostedAppSummary,
 } from "@opensteer/control-plane-protocol";
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -306,18 +307,23 @@ export class HostedAppsStore {
     return uploadId;
   }
 
-  /** Records an attempt and its immutable storage paths before the publisher writes to R2. */
+  /**
+   * Records an attempt and its immutable storage paths before the publisher writes to R2. A
+   * request naming an attempt the service already recorded returns that attempt (`replayed`) and
+   * writes nothing; one naming a fenced attempt, or the same attempt with other contents, is
+   * refused.
+   */
   async prepareDeploy(input: {
     readonly accountId: ControlPlaneAccountId;
     readonly deploymentId: DeploymentId;
     readonly uploadId: string;
     readonly metadata: DeployHostedAppMetadata;
-  }): Promise<PublishedAppDeployRow> {
+  }): Promise<{ readonly preparation: PublishedAppDeployRow; readonly replayed: boolean }> {
     const now = this.#now();
     const { metadata, uploadId } = input;
     const expectedAppId = metadata.expectedHostedAppId;
     if (!expectedAppId) throw new HostedAppsError("not_found", "Hosted app was not found");
-    return this.#database.transaction().execute(async (tx) => {
+    const prepared = await this.#database.transaction().execute(async (tx) => {
       await lockAccount(tx, input.accountId);
       const app = await tx
         .selectFrom("publishedApps")
@@ -331,13 +337,45 @@ export class HostedAppsStore {
         .executeTakeFirst();
       if (!app)
         throw new HostedAppsError("not_found", "Hosted app was removed before deploy began");
+      const operationId = metadata.operationId ?? null;
+      if (operationId) {
+        const fenced = await tx
+          .selectFrom("publishedAppOperationFences")
+          .select("operationId")
+          .where("publishedAppId", "=", app.id)
+          .where("operationId", "=", operationId)
+          .executeTakeFirst();
+        const earlier = fenced
+          ? undefined
+          : await tx
+              .selectFrom("publishedAppDeploys")
+              .selectAll()
+              .where("publishedAppId", "=", app.id)
+              .where("operationId", "=", operationId)
+              .executeTakeFirst();
+        if (fenced || earlier) {
+          // This request's reservation is released either way; a recorded attempt keeps its files.
+          if (app.uploadId === uploadId)
+            await tx
+              .updateTable("publishedApps")
+              .set({ uploadId: null, uploadExpiresAt: null })
+              .where("id", "=", app.id)
+              .execute();
+          if (fenced) return { refused: "This app publish was cancelled" };
+          if (!sameAttempt(earlier!, metadata))
+            return {
+              refused: "This publish already sent different contents. Start a new publish instead.",
+            };
+          return { preparation: earlier!, replayed: true };
+        }
+      }
       assertUpload(app, uploadId, now);
       await assertNoActiveDeploy(tx, app.id);
 
       const server = metadata.kind === "server" ? metadata : null;
       const nextEnv = server ? applyHostedAppEnvPatch(this.#openEnv(app), server.env) : {};
       const id = HostedAppDeployIdSchema.parse("hdp_" + uploadId);
-      return tx
+      const preparation = await tx
         .insertInto("publishedAppDeploys")
         .values({
           id,
@@ -345,6 +383,7 @@ export class HostedAppsStore {
           kind: metadata.kind,
           sourceVersion: metadata.sourceVersion,
           sourceSha256: metadata.sourceSha256,
+          operationId,
           archiveKey: server ? "archives/" + app.id + "/" + uploadId + ".tar.gz" : null,
           staticPrefix: server ? null : "static/" + app.id + "/" + uploadId + "/",
           startCommand: server?.startCommand ?? null,
@@ -366,7 +405,95 @@ export class HostedAppsStore {
         })
         .returningAll()
         .executeTakeFirstOrThrow();
+      return { preparation, replayed: false };
     });
+    if ("refused" in prepared) throw new HostedAppsError("conflict", prepared.refused);
+    return prepared;
+  }
+
+  /** One attempt by the Home's operation ID, or null when the service never saw it. */
+  async getOperation(input: {
+    readonly accountId: ControlPlaneAccountId;
+    readonly deploymentId: DeploymentId;
+    readonly appId: AppId;
+    readonly operationId: string;
+  }): Promise<HostedAppOperationStatus | null> {
+    const app = await this.getRow(input.accountId, input.deploymentId, input.appId);
+    if (!app) return null;
+    return this.#operationStatus(this.#database, app, input.operationId);
+  }
+
+  async #operationStatus(
+    db: Kysely<HostedAppsDatabaseSchema> | Transaction<HostedAppsDatabaseSchema>,
+    app: PublishedAppRow,
+    operationId: string,
+  ): Promise<HostedAppOperationStatus | null> {
+    const deploy = await db
+      .selectFrom("publishedAppDeploys")
+      .selectAll()
+      .where("publishedAppId", "=", app.id)
+      .where("operationId", "=", operationId)
+      .executeTakeFirst();
+    if (deploy) {
+      const terminal =
+        deploy.status === "succeeded" ||
+        deploy.status === "failed" ||
+        deploy.status === "cancelled";
+      const newer =
+        deploy.status === "succeeded"
+          ? await db
+              .selectFrom("publishedAppDeploys")
+              .select("id")
+              .where("publishedAppId", "=", app.id)
+              .where("status", "=", "succeeded")
+              .where("createdAt", ">", deploy.createdAt)
+              .executeTakeFirst()
+          : undefined;
+      return {
+        operationId,
+        state: deploy.status,
+        terminal,
+        live:
+          deploy.status === "succeeded" &&
+          !newer &&
+          app.status !== "deleting" &&
+          app.liveVersion === deploy.sourceVersion &&
+          app.liveSha256 === deploy.sourceSha256,
+        kind: deploy.kind,
+        sourceVersion: deploy.sourceVersion,
+        sourceSha256: deploy.sourceSha256,
+        cancelling: !terminal && deploy.cancelRequestedAt !== null,
+        failure:
+          deploy.status === "failed"
+            ? {
+                stage: deploy.errorStage ?? "building",
+                message: deploy.errorMessage ?? "Deploy failed.",
+              }
+            : null,
+        createdAt: deploy.createdAt.toISOString(),
+        finishedAt: deploy.finishedAt ? deploy.finishedAt.toISOString() : null,
+      };
+    }
+    const fence = await db
+      .selectFrom("publishedAppOperationFences")
+      .select("createdAt")
+      .where("publishedAppId", "=", app.id)
+      .where("operationId", "=", operationId)
+      .executeTakeFirst();
+    if (!fence) return null;
+    return {
+      operationId,
+      state: "cancelled",
+      terminal: true,
+      live: false,
+      kind: null,
+      sourceVersion: null,
+      sourceSha256: null,
+      cancelling: false,
+      failure: null,
+      createdAt: fence.createdAt.toISOString(),
+      finishedAt: fence.createdAt.toISOString(),
+    };
   }
 
   /** Promotes prepared files or releases a prepared archive to the build queue. */
@@ -519,6 +646,29 @@ export class HostedAppsStore {
     readonly deploymentId: DeploymentId;
     readonly appId: AppId;
     readonly removeIfNeverLive?: boolean;
+    /** Cancels only this attempt, fencing it when it has not arrived yet. */
+    readonly operationId?: string;
+  }): Promise<{
+    readonly cancelled: boolean;
+    readonly removed: boolean;
+    readonly summary: HostedAppSummary | null;
+    readonly operation?: HostedAppOperationStatus | null;
+  }> {
+    const result = await this.#cancelActiveDeploy(input);
+    if (!input.operationId) return result;
+    const app = await this.getRow(input.accountId, input.deploymentId, input.appId);
+    return {
+      ...result,
+      operation: app ? await this.#operationStatus(this.#database, app, input.operationId) : null,
+    };
+  }
+
+  async #cancelActiveDeploy(input: {
+    readonly accountId: ControlPlaneAccountId;
+    readonly deploymentId: DeploymentId;
+    readonly appId: AppId;
+    readonly removeIfNeverLive?: boolean;
+    readonly operationId?: string;
   }): Promise<{
     readonly cancelled: boolean;
     readonly removed: boolean;
@@ -544,17 +694,40 @@ export class HostedAppsStore {
           .where("id", "=", app.id)
           .execute();
       }
+      if (input.operationId) {
+        const named = await tx
+          .selectFrom("publishedAppDeploys")
+          .select(["id", "status"])
+          .where("publishedAppId", "=", app.id)
+          .where("operationId", "=", input.operationId)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
+        if (!named) {
+          // Not arrived yet: fence it, so a request still on its way can never start it.
+          await tx
+            .insertInto("publishedAppOperationFences")
+            .values({ publishedAppId: app.id, operationId: input.operationId, createdAt: now })
+            .onConflict((oc) => oc.columns(["publishedAppId", "operationId"]).doNothing())
+            .execute();
+          return { kind: "none" as const, app };
+        }
+        if (!(activeDeployStatuses as readonly string[]).includes(named.status))
+          return { kind: "none" as const, app };
+      }
       const active = await tx
         .selectFrom("publishedAppDeploys")
         .selectAll()
         .where("publishedAppId", "=", app.id)
         .where("status", "in", [...activeDeployStatuses])
+        .$if(input.operationId !== undefined, (query) =>
+          query.where("operationId", "=", input.operationId!),
+        )
         .orderBy("createdAt", "desc")
         .forNoKeyUpdate()
         .executeTakeFirst();
 
       if (!active) {
-        if (input.removeIfNeverLive && app.liveVersion === null) {
+        if (input.removeIfNeverLive && app.liveVersion === null && !input.operationId) {
           await revokeAppAccess(tx, [app.id], now);
           const deleting = await tx
             .updateTable("publishedApps")
@@ -1961,6 +2134,20 @@ export class HostedAppsStore {
     const activeByApp = new Map<HostedAppId, PublishedAppDeployRow>();
     const lastFailureByApp = new Map<HostedAppId, PublishedAppDeployRow>();
     const lastSettledByApp = new Map<HostedAppId, PublishedAppDeployRow>();
+    // The newest succeeded attempt that published exactly what is live.
+    const liveByApp = new Map<HostedAppId, PublishedAppDeployRow>();
+    const liveRows = new Map(rows.map((row) => [row.id, row]));
+    for (const deploy of deployRows) {
+      const app = liveRows.get(deploy.publishedAppId);
+      if (
+        app &&
+        !liveByApp.has(app.id) &&
+        deploy.status === "succeeded" &&
+        deploy.sourceVersion === app.liveVersion &&
+        deploy.sourceSha256 === app.liveSha256
+      )
+        liveByApp.set(app.id, deploy);
+    }
     for (const deploy of deployRows) {
       if (
         !activeByApp.has(deploy.publishedAppId) &&
@@ -2003,7 +2190,12 @@ export class HostedAppsStore {
         url: this.originForAppKey(row.appKey),
         live:
           row.liveVersion !== null && row.deployedAt !== null && status !== "archived"
-            ? { sourceVersion: row.liveVersion, deployedAt: row.deployedAt.toISOString() }
+            ? {
+                sourceVersion: row.liveVersion,
+                deployedAt: row.deployedAt.toISOString(),
+                ...(row.liveSha256 ? { sourceSha256: row.liveSha256 } : {}),
+                ...attemptId(liveByApp.get(row.id)),
+              }
             : null,
         operation: active
           ? {
@@ -2011,6 +2203,8 @@ export class HostedAppsStore {
               sourceVersion: active.sourceVersion,
               startedAt: (active.startedAt ?? active.createdAt).toISOString(),
               ...(active.cancelRequestedAt ? { cancelling: true } : {}),
+              sourceSha256: active.sourceSha256,
+              ...attemptId(active),
             }
           : null,
         failure: failure
@@ -2019,6 +2213,8 @@ export class HostedAppsStore {
               sourceVersion: failure.sourceVersion,
               message: failure.errorMessage ?? "Deploy failed.",
               at: (failure.finishedAt ?? failure.createdAt).toISOString(),
+              sourceSha256: failure.sourceSha256,
+              ...attemptId(failure),
             }
           : null,
         persistentData: row.persistentData,
@@ -2170,6 +2366,20 @@ function normalizeEnvKeys(raw: unknown): string[] {
     }
   }
   return [];
+}
+
+function attemptId(deploy: PublishedAppDeployRow | undefined): { operationId?: string } {
+  return deploy?.operationId ? { operationId: deploy.operationId } : {};
+}
+
+/** A repeated request names the same attempt only with the same contents. */
+function sameAttempt(earlier: PublishedAppDeployRow, metadata: DeployHostedAppMetadata): boolean {
+  return (
+    earlier.kind === metadata.kind &&
+    earlier.sourceVersion === metadata.sourceVersion &&
+    earlier.sourceSha256 === metadata.sourceSha256 &&
+    earlier.startCommand === (metadata.kind === "server" ? metadata.startCommand : null)
+  );
 }
 
 function assertUpload(row: PublishedAppRow, uploadId: string, now: Date): void {

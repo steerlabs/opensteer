@@ -10,6 +10,7 @@ import {
   DeployHostedAppResponseSchema,
   HostedAppUploadResponseSchema,
   GetHostedAppResponseSchema,
+  GetHostedAppOperationResponseSchema,
   GrantHostedAppAccessResponseSchema,
   hostedAppAccessGrantPath,
   hostedAppAccessRevokePath,
@@ -18,6 +19,7 @@ import {
   hostedAppUploadPath,
   hostedAppDeployPath,
   hostedAppLogsPath,
+  hostedAppOperationPath,
   HostedAppLogsResponseSchema,
   hostPublishTokenPath,
   HostPublishTokenResponseSchema,
@@ -27,6 +29,7 @@ import {
   type HostedAppAccessSummary,
   type HostedAppCapabilitiesResponse,
   type HostedAppLogsResponse,
+  type HostedAppOperationStatus,
   type HostedAppSummary,
   type RevokeHostedAppAccessResponse,
 } from "@opensteer/control-plane-protocol";
@@ -54,12 +57,25 @@ export interface HostedAppsClientPort {
     archive: Uint8Array,
     signal?: AbortSignal,
   ): Promise<HostedAppSummary>;
-  /** Cancels an active deploy (and optionally removes the draft cloud record if never live). */
+  /**
+   * Cancels an active deploy (and optionally removes the draft cloud record if never live). Naming
+   * an `operationId` cancels only that attempt, and fences it when it has not arrived yet.
+   */
   cancel(
     appId: AppId,
-    input?: { readonly removeIfNeverLive?: boolean },
+    input?: { readonly removeIfNeverLive?: boolean; readonly operationId?: string },
   ): Promise<CancelHostedAppResponse>;
   get(appId: AppId, signal?: AbortSignal): Promise<HostedAppSummary>;
+  /**
+   * One attempt by the operation ID this Home sent with it; null when the service has no record
+   * of it. Null is not terminal evidence: a request may still be on its way. Cancel the attempt
+   * (which fences it) and read again for evidence.
+   */
+  operation(
+    appId: AppId,
+    operationId: string,
+    signal?: AbortSignal,
+  ): Promise<HostedAppOperationStatus | null>;
   remove(appId: AppId): Promise<void>;
   logs(appId: AppId): Promise<HostedAppLogsResponse>;
   grantAccess(
@@ -186,7 +202,7 @@ export class HostedAppsClient implements HostedAppsClientPort {
 
   async cancel(
     appId: AppId,
-    input?: { readonly removeIfNeverLive?: boolean },
+    input?: { readonly removeIfNeverLive?: boolean; readonly operationId?: string },
   ): Promise<CancelHostedAppResponse> {
     const session = await this.#requireSession();
     return this.#requestJson(
@@ -194,9 +210,38 @@ export class HostedAppsClient implements HostedAppsClientPort {
       session.token,
       "POST",
       hostedAppCancelPath(appId),
-      input?.removeIfNeverLive !== undefined ? { removeIfNeverLive: input.removeIfNeverLive } : {},
+      {
+        ...(input?.removeIfNeverLive !== undefined
+          ? { removeIfNeverLive: input.removeIfNeverLive }
+          : {}),
+        ...(input?.operationId !== undefined ? { operationId: input.operationId } : {}),
+      },
       CancelHostedAppResponseSchema,
     );
+  }
+
+  async operation(
+    appId: AppId,
+    operationId: string,
+    signal?: AbortSignal,
+  ): Promise<HostedAppOperationStatus | null> {
+    const session = await this.#requireSession();
+    try {
+      const parsed = await this.#requestJson(
+        session.publishApiUrl,
+        session.token,
+        "GET",
+        hostedAppOperationPath(appId, operationId),
+        undefined,
+        GetHostedAppOperationResponseSchema,
+        managementRequestTimeoutMs,
+        signal,
+      );
+      return parsed.operation;
+    } catch (error) {
+      if (error instanceof OpensteerError && error.code === "not_found") return null;
+      throw error;
+    }
   }
 
   async get(appId: AppId, signal?: AbortSignal): Promise<HostedAppSummary> {

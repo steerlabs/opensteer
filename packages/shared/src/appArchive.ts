@@ -309,13 +309,17 @@ export function createAppArchive(
 }
 
 /**
- * Extracts and validates a POSIX ustar `.tar.gz` buffer with strict size, path,
- * link-type, and secret-file limits.
+ * The digest `createAppArchive` reports for an archive: SHA-256 of its uncompressed tar stream,
+ * so an archive is checked against the publish that names it.
  */
-export function extractAppArchive(
+export function appArchiveSha256(
   archive: Uint8Array,
   options: ExtractAppArchiveOptions = {},
-): readonly AppArchiveEntry[] {
+): string {
+  return createHash("sha256").update(inflateAppArchive(archive, options)).digest("hex");
+}
+
+function inflateAppArchive(archive: Uint8Array, options: ExtractAppArchiveOptions): Buffer {
   const maxArchiveBytes = options.maxArchiveBytes ?? hostedAppMaxArchiveBytes;
   const maxUnpackedBytes = options.maxUnpackedBytes ?? hostedAppMaxUnpackedBytes;
   const maxFileCount = options.maxFileCount ?? hostedAppMaxFileCount;
@@ -344,6 +348,20 @@ export function extractAppArchive(
     throw new AppArchiveError("corrupt_archive", "App archive is not valid gzip data");
   }
 
+  return tarBuffer;
+}
+
+/**
+ * Extracts and validates a POSIX ustar `.tar.gz` buffer with strict size, path,
+ * link-type, and secret-file limits.
+ */
+export function extractAppArchive(
+  archive: Uint8Array,
+  options: ExtractAppArchiveOptions = {},
+): readonly AppArchiveEntry[] {
+  const maxUnpackedBytes = options.maxUnpackedBytes ?? hostedAppMaxUnpackedBytes;
+  const maxFileCount = options.maxFileCount ?? hostedAppMaxFileCount;
+  const tarBuffer = inflateAppArchive(archive, options);
   if (tarBuffer.byteLength < tarBlockBytes || tarBuffer.byteLength % tarBlockBytes !== 0) {
     throw new AppArchiveError("corrupt_archive", "App archive tar stream is truncated");
   }

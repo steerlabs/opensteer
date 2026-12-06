@@ -66,6 +66,8 @@ export interface PublishedAppDeployTable {
   kind: AppHostedKind;
   sourceVersion: number;
   sourceSha256: string;
+  /** The Home's ID for this attempt; null for attempts from a Home that names none. */
+  operationId: ColumnType<string | null, string | null | undefined, string | null>;
   archiveKey: string | null;
   staticPrefix: ColumnType<string | null, string | null | undefined, string | null>;
   startCommand: string | null;
@@ -96,8 +98,16 @@ export interface PublishedAppAccessTable {
   lastUsedAt: NullableTimestamp;
 }
 
+/** An attempt cancelled before it reached the service: it can never start afterwards. */
+export interface PublishedAppOperationFenceTable {
+  publishedAppId: HostedAppId;
+  operationId: string;
+  createdAt: Timestamp;
+}
+
 export interface HostedAppsDatabaseSchema {
   publishedApps: PublishedAppTable;
+  publishedAppOperationFences: PublishedAppOperationFenceTable;
   publishedAppAccountRevocations: { accountId: ControlPlaneAccountId; revokedBefore: Timestamp };
   publishedAppDeploys: PublishedAppDeployTable;
   publishedAppAccess: PublishedAppAccessTable;

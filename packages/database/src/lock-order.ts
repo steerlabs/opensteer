@@ -352,6 +352,7 @@ export const databaseLockOrder = [
   "published_app_account_revocations",
   "published_apps",
   "published_app_deploys",
+  "published_app_operation_fences",
   "published_app_access",
 ] as const;
 

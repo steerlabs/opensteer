@@ -250,6 +250,10 @@ function fakeHostedAppsClient() {
       }
       return entry.summary;
     },
+    // This Home names no attempts yet, so the service has none to report.
+    async operation() {
+      return null;
+    },
     async remove(appId) {
       calls.remove += 1;
       deployed.delete(appId);
@@ -891,6 +895,9 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
           operation: null,
           updatedAt: liveAt,
         };
+      },
+      async operation() {
+        return null;
       },
       async remove() {},
       async logs() {
