@@ -205,10 +205,9 @@ export const databaseLockOrder = [
   "app_kv",
   "plugin_kv",
   "ui_surfaces",
-  "app_hosted_deployments",
   "plugin_hosted_deployments",
-  "app_hosted_cleanup_queue",
   "plugin_hosted_cleanup_queue",
+  "plugin_hosted_sources",
   "bridge_deliveries",
   "bridge_link_codes",
   // Computer approvals and integration Grants precede Request settlement.

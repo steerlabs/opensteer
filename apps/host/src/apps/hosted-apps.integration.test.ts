@@ -8,6 +8,7 @@ import {
   HostedAppKeySchema,
   hostedAppShareLink,
   type DeployHostedAppMetadata,
+  type HostedAppOperationStatus,
   type HostedAppSummary,
 } from "@opensteer/control-plane-protocol";
 import { AppStore, type DatabaseSchema } from "@opensteer/database";
@@ -95,6 +96,8 @@ type CloudOutcome =
  * - Server deploys answer immediately with `operation: { stage: "building" }` and settle on `get`.
  * - `cancel` stops active deploys immediately (and deletes draft records when `removeIfNeverLive`).
  * - `revokeAccess` transitions live server apps to `unshared` with a 7-day `cleanupAt`.
+ * - Each attempt is known by its operation ID; a cancel naming one the service never received
+ *   fences it, so it can never start afterwards.
  */
 function fakeHostedAppsClient() {
   const deployed = new Map<
@@ -110,6 +113,47 @@ function fakeHostedAppsClient() {
   const calls = { register: 0, deploy: 0, cancel: 0, remove: 0 };
   let outcome: CloudOutcome = { kind: "live" };
   let failUpload: Error | null = null;
+  let holdUpload: Promise<void> | null = null;
+  const operations = new Map<string, HostedAppOperationStatus>();
+  const fenced = new Set<string>();
+  const finish = (
+    operationId: string | undefined,
+    state: "succeeded" | "failed" | "cancelled",
+    failure: HostedAppOperationStatus["failure"] = null,
+  ) => {
+    const current = operationId && operations.get(operationId);
+    if (!current || current.terminal) return;
+    operations.set(operationId, {
+      ...current,
+      state,
+      terminal: true,
+      live: state === "succeeded",
+      cancelling: false,
+      failure,
+      finishedAt: new Date().toISOString(),
+    });
+    // Only one attempt is live at a time.
+    if (state === "succeeded")
+      for (const [id, other] of operations)
+        if (id !== operationId && other.live) operations.set(id, { ...other, live: false });
+  };
+  const fence = (operationId: string): HostedAppOperationStatus => {
+    fenced.add(operationId);
+    const now = new Date().toISOString();
+    return {
+      operationId,
+      state: "cancelled",
+      terminal: true,
+      live: false,
+      kind: null,
+      sourceVersion: null,
+      sourceSha256: null,
+      cancelling: false,
+      failure: null,
+      createdAt: now,
+      finishedAt: now,
+    };
+  };
 
   const client: HostedAppsClientPort = {
     async isAvailable() {
@@ -152,15 +196,41 @@ function fakeHostedAppsClient() {
       deployed.set(appId, { summary, files: [], metadata: null, env: {}, revokedAccessIds: [] });
       return summary;
     },
-    async deploy(metadata, archive) {
+    async deploy(metadata, archive, signal) {
       calls.deploy += 1;
+      if (holdUpload)
+        await Promise.race([
+          holdUpload,
+          new Promise((_, reject) =>
+            signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
+          ),
+        ]);
       if (failUpload) throw failUpload;
       const entry = deployed.get(metadata.appId);
       if (!entry) throw new OpensteerError({ code: "not_found", message: "Not registered" });
+      if (metadata.operationId && fenced.has(metadata.operationId))
+        throw new OpensteerError({ code: "conflict", message: "This publish was cancelled." });
+      if (metadata.operationId && operations.has(metadata.operationId))
+        throw new OpensteerError({ code: "conflict", message: "Already deployed." });
       entry.files = extractAppArchive(archive).map((file) => file.path);
       entry.metadata = metadata;
       const now = new Date().toISOString();
+      if (metadata.operationId)
+        operations.set(metadata.operationId, {
+          operationId: metadata.operationId,
+          state: "building",
+          terminal: false,
+          live: false,
+          kind: metadata.kind,
+          sourceVersion: metadata.sourceVersion,
+          sourceSha256: metadata.sourceSha256,
+          cancelling: false,
+          failure: null,
+          createdAt: now,
+          finishedAt: null,
+        });
       if (metadata.kind === "static") {
+        finish(metadata.operationId, "succeeded");
         entry.summary = {
           ...entry.summary,
           kind: "static",
@@ -183,6 +253,8 @@ function fakeHostedAppsClient() {
           stage: "building",
           sourceVersion: metadata.sourceVersion,
           startedAt: now,
+          ...(metadata.operationId ? { operationId: metadata.operationId } : {}),
+          sourceSha256: metadata.sourceSha256,
         },
         failure: null,
         updatedAt: now,
@@ -192,11 +264,36 @@ function fakeHostedAppsClient() {
     async cancel(appId, input) {
       calls.cancel += 1;
       const entry = deployed.get(appId);
+      const named = input?.operationId;
+      if (named) {
+        const known = operations.get(named);
+        if (!known)
+          return {
+            cancelled: false,
+            removed: false,
+            hostedApp: entry?.summary ?? null,
+            operation: fence(named),
+          };
+        if (known.terminal || entry?.summary.operation?.operationId !== named)
+          return {
+            cancelled: false,
+            removed: false,
+            hostedApp: entry?.summary ?? null,
+            operation: known,
+          };
+      }
       if (!entry) throw new OpensteerError({ code: "not_found", message: "Not found" });
       const wasActive = entry.summary.operation !== null;
+      finish(entry.summary.operation?.operationId, "cancelled");
+      const status = named ? (operations.get(named) ?? null) : undefined;
       if (input?.removeIfNeverLive && !entry.summary.live) {
         deployed.delete(appId);
-        return { cancelled: wasActive, removed: true, hostedApp: null };
+        return {
+          cancelled: wasActive,
+          removed: true,
+          hostedApp: null,
+          ...(named ? { operation: status } : {}),
+        };
       }
       const now = new Date().toISOString();
       entry.summary = {
@@ -205,7 +302,12 @@ function fakeHostedAppsClient() {
         operation: null,
         updatedAt: now,
       };
-      return { cancelled: wasActive, removed: false, hostedApp: entry.summary };
+      return {
+        cancelled: wasActive,
+        removed: false,
+        hostedApp: entry.summary,
+        ...(named ? { operation: status } : {}),
+      };
     },
     async get(appId) {
       const entry = deployed.get(appId);
@@ -221,6 +323,7 @@ function fakeHostedAppsClient() {
             else env[key] = value;
           }
           entry.env = env;
+          finish(operation.operationId, "succeeded");
           entry.summary = {
             ...entry.summary,
             status: "live",
@@ -234,6 +337,10 @@ function fakeHostedAppsClient() {
             updatedAt: now,
           };
         } else {
+          finish(operation.operationId, "failed", {
+            stage: outcome.stage,
+            message: "ModuleNotFoundError: No module named 'flask'",
+          });
           entry.summary = {
             ...entry.summary,
             status: entry.summary.live ? "live" : "draft",
@@ -250,12 +357,15 @@ function fakeHostedAppsClient() {
       }
       return entry.summary;
     },
-    // This Home names no attempts yet, so the service has none to report.
-    async operation() {
-      return null;
+    async operation(appId, operationId) {
+      // An app's attempts are read through its record, as the service reads them.
+      if (deployed.has(appId)) await client.get(appId as never);
+      return operations.get(operationId) ?? null;
     },
     async remove(appId) {
       calls.remove += 1;
+      const entry = deployed.get(appId);
+      finish(entry?.summary.operation?.operationId, "cancelled");
       deployed.delete(appId);
     },
     async logs(appId) {
@@ -330,6 +440,17 @@ function fakeHostedAppsClient() {
     failUploadWith(error: Error | null) {
       failUpload = error;
     },
+    /** Holds every upload until the returned release is called, or its request is aborted. */
+    holdUploads() {
+      let release!: () => void;
+      holdUpload = new Promise((resolve) => (release = resolve));
+      return () => {
+        holdUpload = null;
+        release();
+      };
+    },
+    operations,
+    fenced,
   };
 }
 
@@ -502,15 +623,18 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
     ).rejects.toMatchObject({ reason: "app-share-not-published" });
 
     const person = { kind: "person", ownerId } as const;
-    const deploy = (
+    const deploy = async (
       input: { persistentData?: boolean; env?: Record<string, string | null> } = {},
+      idempotencyKey: string = randomUUID(),
     ) =>
-      service.deployHosted(person, {
-        type: "app.host.deploy",
-        idempotencyKey: randomUUID(),
-        appId,
-        ...input,
-      });
+      (
+        await service.deployHosted(person, {
+          type: "app.host.deploy",
+          idempotencyKey,
+          appId,
+          ...input,
+        })
+      ).app;
     const settled = async () => {
       await vi.waitFor(
         async () => expect((await service.read(ownerId, appId)).hosted?.operation).toBeNull(),
@@ -519,23 +643,33 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
       return service.read(ownerId, appId);
     };
 
-    // 2. Deploying answers at once, before packaging: the app has its cloud record and the
-    //    deploy's stage, and nothing is live yet.
-    const accepted = await deploy({
-      persistentData: true,
-      env: { OPENSTEER_WEBHOOK_URL: "https://hook.example.test/hooks/v1/abc" },
-    });
+    // 2. Deploying answers at once, once its attempt is recorded and handed off: the app has its
+    //    cloud record and the deploy in flight, and nothing is live yet.
+    hosted.settleWith({ kind: "pending" });
+    const firstKey = randomUUID();
+    const accepted = await deploy(
+      {
+        persistentData: true,
+        env: { OPENSTEER_WEBHOOK_URL: "https://hook.example.test/hooks/v1/abc" },
+      },
+      firstKey,
+    );
     expect(accepted.hosted).toMatchObject({
       kind: "server",
       live: null,
-      operation: { stage: "packaging", sourceVersion: 1 },
+      operation: { sourceVersion: 1 },
       failure: null,
     });
 
-    // Asking again while it runs answers the same deploy instead of starting another.
-    const again = await deploy();
+    // The same command asked again is the same attempt: it is never registered or sent twice.
+    const again = await deploy({}, firstKey);
     expect(again.hosted?.operation).not.toBeNull();
     expect(hosted.calls.register).toBe(1);
+    // Another publish while one is in flight is refused before anything leaves the Home.
+    await expect(deploy()).rejects.toMatchObject({ code: "conflict" });
+    expect(hosted.calls.register).toBe(1);
+    await vi.waitFor(() => expect(hosted.calls.deploy).toBe(1));
+    hosted.settleWith({ kind: "live" });
 
     // 3. A link can be made at once, before anything is live; it never leaks into results or
     //    agent list items.
@@ -577,15 +711,19 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
       failure: { stage: "checking", sourceVersion: 1, message: expect.stringContaining("flask") },
     });
 
-    // 6. An upload that fails before the cloud has it fails at uploading; live is untouched.
+    // 6. An upload that fails before the cloud has it fails at uploading; live is untouched. The
+    //    Home never sends it again: it fences the operation, which ends it.
     hosted.settleWith({ kind: "live" });
     hosted.failUploadWith(new Error("socket hang up"));
+    const deploysBefore = hosted.calls.deploy;
     await deploy();
     const uploadFailed = await settled();
     expect(uploadFailed.hosted).toMatchObject({
       live: { sourceVersion: 1 },
       failure: { stage: "uploading", message: "socket hang up" },
     });
+    expect(hosted.calls.deploy).toBe(deploysBefore + 1);
+    expect(hosted.fenced.size).toBe(1);
     hosted.failUploadWith(null);
 
     // 7. Environment changes are a patch: removing a key leaves the others as they are.
@@ -633,14 +771,20 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
     expect(deployed.has(appId)).toBe(false);
     hosted.settleWith({ kind: "live" });
 
-    // 9. A Host that stopped mid-upload ends that deploy as interrupted when it starts again.
+    // 9. A Host that stopped mid-upload ends that deploy as interrupted when it starts again: the
+    //    attempt is still recorded, the service never received it, and fencing it ends it.
+    const release = hosted.holdUploads();
     await deploy();
+    await vi.waitFor(() => expect(hosted.calls.deploy).toBe(deploysBefore + 4));
     await service.closeHostedOperations();
-    await store.updateHostedDeployment(ownerId, appId, {
-      ...(await store.get(ownerId, appId)).hosted!,
-      operation: { stage: "uploading", sourceVersion: 1, startedAt: new Date() },
-    });
-    deployed.get(appId)!.summary = { ...deployed.get(appId)!.summary, operation: null };
+    release();
+    const open = await db
+      .selectFrom("pluginServerAttempts")
+      .select(["id", "terminalEvidenceAt"])
+      .where("backend", "=", "hosted")
+      .where("terminalEvidenceAt", "is", null)
+      .execute();
+    expect(open).toHaveLength(1);
     const restarted = new AppService({
       dataDirectory: tmpdir(),
       apps: store,
@@ -661,6 +805,14 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
         }),
       { timeout: 5_000, interval: 50 },
     );
+    expect(hosted.fenced.has(open[0]!.id)).toBe(true);
+    expect(
+      await db
+        .selectFrom("pluginServerAttempts")
+        .select(["outcome", "terminalEvidenceAt"])
+        .where("id", "=", open[0]!.id)
+        .executeTakeFirstOrThrow(),
+    ).toMatchObject({ outcome: "cancelled", terminalEvidenceAt: expect.any(Date) });
     await restarted.closeHostedOperations();
   });
 
@@ -714,7 +866,7 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
         idempotencyKey: randomUUID(),
         appId: staticCommitted.appId,
       });
-      expect(staticDeployed.hosted).toMatchObject({
+      expect(staticDeployed.app.hosted).toMatchObject({
         kind: "static",
         status: "live",
         live: { sourceVersion: 1 },
@@ -772,8 +924,8 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
         idempotencyKey: randomUUID(),
         appId: bundleCommitted.appId,
       });
-      expect(bundleDeployed.hosted?.kind).toBe("static");
-      expect(bundleDeployed.hosted?.status).toBe("live");
+      expect(bundleDeployed.app.hosted?.kind).toBe("static");
+      expect(bundleDeployed.app.hosted?.status).toBe("live");
       expect(hosted.deployed.get(bundleCommitted.appId)?.files).toEqual(["app.css", "index.html"]);
 
       // 3. Server app with agent-declared `persistentData: true`:
@@ -907,6 +1059,13 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
     let registeredSummary!: HostedAppSummary;
     let pollCount = 0;
     let cancelCount = 0;
+    let operationId: string | undefined;
+    const building = () => ({
+      stage: "building" as const,
+      sourceVersion: 1,
+      startedAt: buildingStartedAt,
+      ...(operationId ? { operationId } : {}),
+    });
 
     const hostedApps: HostedAppsClientPort = {
       async isAvailable() {
@@ -942,11 +1101,12 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
         };
         return registeredSummary;
       },
-      async deploy() {
+      async deploy(metadata) {
+        operationId = metadata.operationId;
         return {
           ...registeredSummary,
           status: "draft",
-          operation: { stage: "building", sourceVersion: 1, startedAt: buildingStartedAt },
+          operation: building(),
           updatedAt: buildingStartedAt,
         };
       },
@@ -960,7 +1120,7 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
           return {
             ...registeredSummary,
             status: "draft",
-            operation: { stage: "building", sourceVersion: 1, startedAt: buildingStartedAt },
+            operation: building(),
             updatedAt: buildingStartedAt,
           };
         }
@@ -968,7 +1128,7 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
           return {
             ...registeredSummary,
             status: "draft",
-            operation: { stage: "starting", sourceVersion: 1, startedAt: buildingStartedAt },
+            operation: { ...building(), stage: "starting" },
             updatedAt: startingUpdatedAt,
           };
         }
@@ -980,8 +1140,23 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
           updatedAt: liveAt,
         };
       },
-      async operation() {
-        return null;
+      // The attempt is live once the record says so; reading it never advances the record.
+      async operation(_appId, id) {
+        if (id !== operationId) return null;
+        const live = pollCount >= 5;
+        return {
+          operationId: id,
+          state: live ? "succeeded" : "building",
+          terminal: live,
+          live,
+          kind: "server",
+          sourceVersion: 1,
+          sourceSha256: null,
+          cancelling: false,
+          failure: null,
+          createdAt: buildingStartedAt,
+          finishedAt: live ? liveAt : null,
+        };
       },
       async remove() {},
       async logs() {
@@ -1067,13 +1242,23 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
         const current = await service.read(ownerId, appId);
         expect(current.hosted?.operation).toBeNull();
         expect(current.hosted?.live?.sourceVersion).toBe(1);
+        // The attempt ends only on the service's own answer about it.
+        expect(
+          await store.database
+            .selectFrom("pluginServerAttempts")
+            .select("outcome")
+            .where("id", "=", operationId!)
+            .executeTakeFirstOrThrow(),
+        ).toEqual({ outcome: "live" });
       },
       { timeout: 15_000, interval: 100 },
     );
     await service.closeHostedOperations();
 
-    expect(pollCount).toBe(5);
+    // Five reads follow the publish to live; the sixth is the record written as it ends.
+    expect(pollCount).toBe(6);
     expect(cancelCount).toBe(1);
+    // Recorded, building, starting, live, and the attempt's end: never an unchanged poll.
     expect(changes).toHaveLength(5);
     for (const change of changes) {
       expect(change).toEqual({

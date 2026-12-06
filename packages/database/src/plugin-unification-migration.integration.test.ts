@@ -21,6 +21,7 @@ import {
   migrationProvider,
   pluginRegistryMigrationName,
   pluginServerCutoverMigrationName,
+  pluginHostedVersionsMigrationName,
 } from "./migrations.js";
 import { PluginRegistryStore } from "./plugin-registry-store.js";
 import { PluginStore } from "./plugin-store.js";
@@ -515,6 +516,7 @@ it("preserves app, engine and runner estates and their backend identities across
   const result = await migrateToLatest(database);
   expect(result.results).toEqual([
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginHostedVersionsMigrationName, direction: "Up", status: "Success" },
   ]);
   const registry = new PluginRegistryStore(database);
   const all = database.selectFrom("pluginRegistryPlugins").selectAll().orderBy("id");
@@ -1140,6 +1142,7 @@ it("boots with a published app whose active version is absent, projected without
   expect((await migrateToLatest(database)).results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginHostedVersionsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await new PluginRegistryStore(database).get(home.userId, id)).toMatchObject({
     id,
@@ -1163,6 +1166,7 @@ it("boots with an active engine version owned by a different principal, projecte
   expect((await migrateToLatest(database)).results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginHostedVersionsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await new PluginRegistryStore(database).get(home.userId, id)).toMatchObject({
     id,

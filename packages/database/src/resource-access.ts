@@ -2379,6 +2379,31 @@ async function commandReach(
     };
   }
   if (
+    command.type === "plugins.hosted.deploy" ||
+    command.type === "plugins.hosted.cancel" ||
+    command.type === "plugins.hosted.remove"
+  ) {
+    // A plugin's cloud copy: the plugin's own lineage, or a grant that writes the plugin.
+    const plugin = await database
+      .selectFrom("pluginRegistryPlugins")
+      .select(["id", "originConnectionId"])
+      .where("id", "=", command.pluginId)
+      .where("ownerId", "=", owner)
+      .where("deleting", "=", false)
+      .executeTakeFirst();
+    if (!plugin) return outOfReach;
+    const ownLineage = plugin.originConnectionId === (connection?.agentConnectionId ?? null);
+    if (
+      !ownLineage &&
+      authorizeTarget(execution, {
+        kind: "plugin",
+        target: { kind: "installed", pluginId: plugin.id },
+      }) !== "read-write"
+    )
+      return outOfReach;
+    return { ...inReach, ownLineage };
+  }
+  if (
     command.type === "app.start" ||
     command.type === "app.stop" ||
     command.type === "plugins.server.start" ||

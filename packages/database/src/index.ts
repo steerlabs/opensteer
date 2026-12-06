@@ -43,6 +43,7 @@ export * from "./resource-access.js";
 export * from "./run-personal-context.js";
 export * from "./command-attempts.js";
 export * from "./plugin-server-attempts.js";
+export * from "./plugin-hosted-attempts.js";
 export * from "./connection-liveness.js";
 export * from "./agent-grant-targets.js";
 
@@ -164,4 +165,3 @@ export * from "./command-request-store.js";
 export * from "./command-proposal-reach.js";
 export * from "./home-problems.js";
 export * from "./plugin-registry-store.js";
-export * from "./plugin-hosted-operations.js";

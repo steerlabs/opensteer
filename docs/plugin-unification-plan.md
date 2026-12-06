@@ -192,7 +192,7 @@ records and the source tables are dropped after their last consumer is cut over.
 | `plugin_server_secrets`                                    | `plugin_id, computer_id` PK, `sealed_record_id`, `encrypted_payload`, `updated_at`. Keep existing authenticated-data scope and seal migrated payloads to the old record ID. New writes use the canonical ID as the sealed record ID. Never inherit secrets on a device move.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `plugin_server_tools`, `plugin_server_tool_definitions`    | Move runner rows from `integration_tools` and `integration_tool_definitions`. Tools have `id` PK, `plugin_id`, `version`, `generation`, `name`, `title`, `description`, `input_schema`, `output_schema`, `annotations`, `schema_digest`, `definition_names`, `target`, `status`, `created_at`, `updated_at`. Unique `(plugin_id,version,generation,name)`. Definitions use `(plugin_id,version,generation)` PK, `definitions`, `updated_at`. A successful discovery replaces one generation transactionally. Search reads cached declarations without opening a server. Use conservative effect classification and recheck the live declaration before handoff.                                                                                                                                                                                                                                     |
 | `plugin_access`, `plugin_kv`                               | Rename `app_access`, `app_kv`, with their existing columns/indexes and `app_id → plugin_id`. No per-link target: every live link is a hosted-service link, and `0147_app_unified_hosted_publishing` revoked the links shared from a Home. Keep original token verification, expiry, revoked timestamps, usage, grantor and external hosted link. Keep KV key/value size and per-plugin quotas.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `plugin_hosted_deployments`, `plugin_hosted_cleanup_queue` | Rename corresponding `app_hosted_*` tables and FK keys. Keep deployment identity, kind (static/server), status (draft/live/unshared/archived), URL, persistent-data flag, env key names, live/operation/failure fields, operation cancellation and unshare/cleanup/archive dates. Add `live_source_digest`, `operation_source_digest`, `operation_id`, `operation_connection_id`, `failure_source_digest`. Cleanup retains plugin ID, cloud deployment ID if known, attempt identity if in flight, and creation date even after plugin removal. Per-version refs belong to the same plugin and pin their artifacts against GC.                                                                                                                                                                                                                                                                      |
+| `plugin_hosted_deployments`, `plugin_hosted_cleanup_queue` | Rename corresponding `app_hosted_*` tables and FK keys. Keep deployment identity, kind (static/server), status (draft/live/unshared/archived), URL, persistent-data flag, env key names, live/operation/failure fields, operation cancellation and unshare/cleanup/archive dates. Add `live_source_digest`, `operation_source_digest`, `operation_id`, `failure_source_digest`; the attempt and its connection live on `plugin_server_attempts`. Cleanup retains plugin ID, cloud deployment ID if known, and creation date even after plugin removal; an attempt in flight outlives it on `plugin_server_attempts`. Per-version refs belong to the same plugin and pin their artifacts against GC.                                                                                                                                                                                                 |
 | `agent_connections`                                        | Add `principal_kind`, nullable `plugin_id`, nullable `plugin_version`, nullable `parent_connection_id`, and `consent_source` (existing consent, plugin publisher, migrated app Read, migrated app Read & work). Unique live normal binding per plugin and live migrated binding per plugin/version. Check kind/credential/bridge fields, same owner, acyclic immutable parent links and one normal principal per binding. Reuse grant JSON, revision, access mode and cleanup columns. Preserve historical rows through deletion via a tombstone until cleanup.                                                                                                                                                                                                                                                                                                                                     |
 | Related rows                                               | Rename `personal_tabs.app_id` and `transcript_items.app_id` to `plugin_id`. Update tab and transcript discriminants and JSON projections. Keep `plugin_agent_settings`, `plugin_executions` and engine-owned `plugin_engine.*` unchanged structurally apart from nullable durable backend pins for migrated runtime receipts. Map legacy author rows by canonical plugin ID while retaining engine deployment IDs. Define lineage ownership for background engine records at configuration and handoff, using the version's recorded publisher where that work belongs to it. Remap local settings/targets by the same ID map. Keep generic non-runner integration rows, device-account settings, and their approvals. Keep `runner_plugin_data_removals(runner_id,plugin_id,created_at)` using its on-disk data key. Queue only unreferenced data keys, including packages shared by fan-out rows. |
 
@@ -623,10 +623,10 @@ Stage 1 leaves these to later stages:
   as pruned, an active pointer to a missing version or a foreign engine deployment projects as
   no active version, and the backfill reports them as warnings. The stage 5 drop gate asserts
   integrity before the source tables go.
-- `plugin_hosted_deployments` has no version foreign keys yet, because the legacy hosted row
-  names versions without one. The stage 4 hosted cutover adds same-plugin version keys.
+- `plugin_hosted_deployments` had no version foreign keys at first, because the legacy hosted
+  row named versions without one. The stage 4 hosted cutover adds them.
 
-Stage 4 builds its hosted pieces before stage 2's command door lands. Each piece stands alone.
+Stage 4 moves cloud publishing onto plugin versions and durable plugin attempts.
 
 - **The hosted service knows each attempt by the Home's operation ID.**
   - Deploy metadata carries `operationId`. Replaying the same ID with the same archive returns the
@@ -642,27 +642,38 @@ Stage 4 builds its hosted pieces before stage 2's command door lands. Each piece
     is the live copy.
   - The deploy route checks the archive digest the metadata names before anything ships or is
     queued, and the build worker checks it again before building.
-- **The Home records each attempt on `plugin_hosted_deployments`**, in
-  `packages/database/src/plugin-hosted-operations.ts`.
-  - `recordHostedHandoff` writes the attempt under the connection row lock. It runs before any
-    upload and holds one open attempt per plugin.
-  - `settleHostedOperation` settles only the named attempt, and only on terminal evidence.
-  - `openHostedAttempts` and `referencedHostedDigests` read the record back.
-- **The Home keeps each exact archive by digest**, in `apps/host/src/apps/hosted-artifacts.ts`.
-- **Disconnect has a stopper for hosted attempts**, in
-  `apps/host/src/apps/hosted-operation-stopper.ts`. It cancels the exact attempt. It leaves the
-  attempt unknown until the service reports a terminal state.
-
-Wiring that waits for stage 2:
-
-- `AppService` must snapshot and keep the archive at command time, record the handoff, and send
-  `operationId`. It then follows the exact status and settles the attempt.
-- `connectionAttempts` must register a `hosted` attempt kind that uses the stopper.
-- The `plugins.hosted.deploy/remove/cancel` commands.
-- The artifact sweep.
-- The hosted cutover. The cutover adds same-plugin version keys once writers update
-  `plugin_hosted_deployments` directly. They cannot be added in the backfill's own migration,
-  because that table still has pending deferred trigger events there.
+- **Each hosted version pins its exact source** in `plugin_hosted_sources`
+  (`packages/database/src/plugin-hosted-attempts.ts`): a verified snapshot in the stage 2
+  package store and the archive digest built from it, taken once per version. A version with a
+  package snapshot ships that snapshot. A static version ships its page blobs. An in-place server
+  version is pinned from its folder at its first cloud publish, and only while it is the active
+  version, so a later edit of the folder never changes what a rollback ships. Deploy and rollback
+  name the exact version.
+- **Each hosted attempt is a durable plugin attempt**: a `plugin_server_attempts` row with
+  backend `hosted`. Its ID is the operation ID, derived from the owner, plugin, command, asker
+  and idempotency key, so a replay of the same command is the same attempt. The plugin is its
+  resource, the version its generation and the archive digest its source.
+  - `recordHostedAttempt` writes it under the connection row lock, with the agent's admission
+    repeated there, before `register()`, any upload or any other request leaves the Home. One
+    attempt is open per plugin. A person's attempt has no connection.
+  - `connectionAttempts` lists an agent's open hosted attempts, so Disconnect stops them.
+    `stopPluginServerAttempt` (`apps/host/src/runtime/plugin-server-stopper.ts`) cancels the
+    exact operation and asks again until the service reports a terminal state.
+  - The Home never sends a deploy twice. It reads the operation's exact status, fences an
+    operation the service never received, and settles the attempt with the hosted row in one
+    transaction (`AppStore.settleHostedAttempt`): `live`, `failed`, or `cancelled` when it never
+    took effect. Contact lost leaves the outcome unknown.
+  - A Host that restarts resumes every open attempt the same way.
+  - Version pruning keeps every version the hosted row or an open attempt names.
+- **`plugins.hosted.deploy`, `plugins.hosted.cancel` and `plugins.hosted.remove`** go through
+  `dispatchCommand`. `admitCommand` asks a connection for lineage unless the plugin is its own,
+  and the plugin must be in reach: its own lineage or a read-write installed-plugin grant.
+- **Migration `0152_hosted_plugin_versions_contract`** drops the legacy `app_hosted_*` tables,
+  their adapter and the columns that only repeated the attempt. It adds the live, operation and
+  failure version keys (checked for every later write), `plugin_hosted_sources` and the hosted
+  attempt shape.
+- Nothing sweeps the package snapshot store yet. Pinned sources stay until their version is
+  removed.
 
 When agent descriptions or guides change (including partial cutovers), update
 `tests/agent-context-budget.json` with the repo's measurement in

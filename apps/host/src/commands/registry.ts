@@ -119,7 +119,10 @@ export function pluginServerCommandHandler(
     type !== "plugins.publish" &&
     type !== "plugins.server.start" &&
     type !== "plugins.server.stop" &&
-    type !== "plugins.server.place"
+    type !== "plugins.server.place" &&
+    type !== "plugins.hosted.deploy" &&
+    type !== "plugins.hosted.cancel" &&
+    type !== "plugins.hosted.remove"
   )
     return;
   return {

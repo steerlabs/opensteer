@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { RunnerId } from "@opensteer/core";
 import type { Command } from "@opensteer/protocol/command-table";
-import type { Kysely } from "kysely";
+import type { Kysely, Selectable } from "kysely";
 import { OpensteerError } from "@opensteer/core";
 import { admitCommand, commandNotFoundMessage, type AuthoritySubject } from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -77,6 +77,34 @@ export async function confirmPluginServerStop(
     .execute();
 }
 
-export function pluginServerAttempt(db: Kysely<DatabaseSchema>, id: string) {
-  return db.selectFrom("pluginServerAttempts").selectAll().where("id", "=", id).executeTakeFirst();
+/** A Runner-placed server attempt: the table's shape check holds its connection and stream. */
+export type RunnerServerAttempt = Omit<
+  Selectable<DatabaseSchema["pluginServerAttempts"]>,
+  | "backend"
+  | "connectionId"
+  | "admittedGrantRevision"
+  | "admittedAccessMode"
+  | "runnerId"
+  | "runnerBootId"
+  | "runnerConnectionId"
+> &
+  PluginServerHandoff & {
+    readonly connectionId: string;
+    readonly admittedGrantRevision: number;
+    readonly admittedAccessMode: NonNullable<
+      Selectable<DatabaseSchema["pluginServerAttempts"]>["admittedAccessMode"]
+    >;
+  };
+
+export async function pluginServerAttempt(
+  db: Kysely<DatabaseSchema>,
+  id: string,
+): Promise<RunnerServerAttempt | undefined> {
+  const row = await db
+    .selectFrom("pluginServerAttempts")
+    .selectAll()
+    .where("id", "=", id)
+    .where("backend", "<>", "hosted")
+    .executeTakeFirst();
+  return row as RunnerServerAttempt | undefined;
 }

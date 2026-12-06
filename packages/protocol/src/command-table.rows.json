@@ -2292,6 +2292,78 @@
       }
     },
     {
+      "type": "plugins.hosted.deploy",
+      "family": "plugins",
+      "governs": "a plugin's cloud copy ← `pluginId` and its exact version",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "`app-service.ts` `deployHosted`: pins the exact version's source, records the attempt for Disconnect, and ships it to Opensteer's hosted-apps service under one operation ID; requires Full access and keeps running after the command returns (X11); optional `env` carries runtime secrets (`secretFields` + `agentMaySet`)",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1194 publishes the pinned version to Opensteer's hosted-apps service",
+        "ongoing": true
+      }
+    },
+    {
+      "type": "plugins.hosted.cancel",
+      "family": "plugins",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "narrow",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "`app-service.ts` `cancelHosted`: cancels the plugin's publish in flight by its exact operation ID, fencing it if it has not arrived",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1197 cancels the operation on Opensteer's hosted-apps service",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "plugins.hosted.remove",
+      "family": "plugins",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "destroy",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "ask"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "`app-service.ts` `removeHosted`: ends any publish in flight and destroys the plugin's cloud copy, its persistent volume and its share links",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1200 destroys the cloud copy on Opensteer's hosted-apps service",
+        "ongoing": false
+      }
+    },
+    {
       "type": "plugins.install",
       "family": "plugins",
       "governs": "a plugin ← `source`",
@@ -4294,6 +4366,10 @@
     "app.access.revoke accessId": "same class (narrow); omitted: every entry ends, the app is private (app-store.ts revokeAccess)",
     "app.host.deploy persistentData": "same class (widen-self, Full access); omitted: uses app version's persistentData declaration or keeps existing persistent volume setting",
     "app.host.deploy env": "same class (widen-self, Full access, `secretFields` + `agentMaySet`); stripped from stored Requests; omitted: keeps existing hosted runtime env",
-    "app.host.cancel removeIfNeverLive": "same class (narrow); when true and nothing ever went live, also cleans up the draft cloud record on cancel"
+    "app.host.cancel removeIfNeverLive": "same class (narrow); when true and nothing ever went live, also cleans up the draft cloud record on cancel",
+    "plugins.hosted.deploy version": "same class (widen-self, Full access); omitted: the plugin's active version",
+    "plugins.hosted.deploy persistentData": "same class (widen-self, Full access); omitted: uses the version's persistentData declaration or keeps the existing persistent volume setting",
+    "plugins.hosted.deploy env": "same class (widen-self, Full access, `secretFields` + `agentMaySet`); stripped from stored Requests; omitted: keeps the existing hosted runtime env",
+    "plugins.hosted.cancel removeIfNeverLive": "same class (narrow); when true and nothing ever went live, also cleans up the draft cloud record on cancel"
   }
 }

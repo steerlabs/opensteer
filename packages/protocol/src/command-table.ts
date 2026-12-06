@@ -1124,6 +1124,35 @@ export const commandTable: CommandTable = {
     governsKinds: ["plugin", "local-server"],
     governs: (c) => resource("plugin", c.pluginId),
   },
+  "plugins.hosted.deploy": {
+    family: "plugins",
+    scope: "nameable",
+    step: "A",
+    // Ships one exact, pinned version to Opensteer's hosted-apps service, where it keeps running
+    // after the command returns (X11). Its attempt is charged to the connection for Disconnect.
+    // Optional `env` carries runtime secrets (`secretFields` + `agentMaySet`).
+    faces: one("widen-self", { fullAccess: true, lineage: true }),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+    secretFields: ["env"],
+    agentMaySet: ["env"],
+  },
+  "plugins.hosted.cancel": {
+    family: "plugins",
+    scope: "nameable",
+    step: "A",
+    faces: one("narrow"),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.hosted.remove": {
+    family: "plugins",
+    scope: "nameable",
+    step: "A",
+    faces: one("destroy"),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
   "plugins.access.set": {
     family: "plugins",
     scope: "nameable",

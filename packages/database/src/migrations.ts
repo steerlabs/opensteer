@@ -53,8 +53,13 @@ import {
   applyPluginServerCutover,
   pluginServerCutoverMigrationName,
 } from "./plugin-server-cutover-migration.js";
+import {
+  applyPluginHostedVersions,
+  pluginHostedVersionsMigrationName,
+} from "./plugin-hosted-versions-migration.js";
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 export { pluginServerCutoverMigrationName } from "./plugin-server-cutover-migration.js";
+export { pluginHostedVersionsMigrationName } from "./plugin-hosted-versions-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1340,6 +1345,7 @@ export function migrationProvider(options?: {
               },
               [pluginRegistryMigrationName]: { up: applyPluginRegistry },
               [pluginServerCutoverMigrationName]: { up: applyPluginServerCutover },
+              [pluginHostedVersionsMigrationName]: { up: applyPluginHostedVersions },
             }
           : {}),
       };

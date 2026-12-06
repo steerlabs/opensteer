@@ -105,6 +105,9 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "plugins.server.start": "Start a plugin server",
   "plugins.server.place": "Move a plugin server",
   "plugins.server.stop": "Stop a plugin server",
+  "plugins.hosted.deploy": "Publish a plugin to Opensteer's cloud",
+  "plugins.hosted.cancel": "Cancel a cloud plugin publish",
+  "plugins.hosted.remove": "Remove a plugin's cloud copy",
   "plugins.access.set": "Change what agents may do with a plugin",
   "plugins.account.create": "Add a plugin account",
   "plugins.account.remove": "Remove a plugin account",
@@ -465,6 +468,8 @@ export function commandGives(
       return "Anyone who has the link could open this app, without an Opensteer account, until you turn the link off.";
     case "app.host.deploy":
       return "A snapshot of this app's folder would be built and run in Opensteer's cloud.";
+    case "plugins.hosted.deploy":
+      return "This plugin version would be built and run in Opensteer's cloud.";
     case "browser.session.sign-in":
       return "Your Chrome sign-in for this site would be copied into a browser your agents use.";
     case "plugins.account.link":

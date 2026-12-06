@@ -350,6 +350,9 @@ it("publishes and manages a server through its registry identity", async () => {
     delete: vi.fn(),
     rollback: vi.fn(),
     place: vi.fn(),
+    deployHosted: vi.fn(),
+    cancelHosted: vi.fn(),
+    removeHosted: vi.fn(),
   };
   const { api } = setup({
     published: {
@@ -450,6 +453,9 @@ it("publishes an attached MCP server with static pages in the same registration"
         delete: vi.fn(),
         rollback: vi.fn(),
         place: vi.fn(),
+        deployHosted: vi.fn(),
+        cancelHosted: vi.fn(),
+        removeHosted: vi.fn(),
       },
       registry: {
         backend: vi.fn(),

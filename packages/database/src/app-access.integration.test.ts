@@ -127,8 +127,9 @@ it("keeps hosted releases and cloud links when retiring local Home links at upgr
     await migrateToLatest(database);
 
     expect(
-      await database.selectFrom("appHostedDeployments").selectAll().executeTakeFirst(),
+      await database.selectFrom("pluginHostedDeployments").selectAll().executeTakeFirst(),
     ).toMatchObject({
+      pluginId: appId,
       deploymentId: hostedId,
       url: origin,
       kind: "server",

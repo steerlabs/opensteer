@@ -1607,6 +1607,9 @@ export class MockPlugins {
       case "plugins.server.start":
       case "plugins.server.stop":
       case "plugins.server.place":
+      case "plugins.hosted.deploy":
+      case "plugins.hosted.cancel":
+      case "plugins.hosted.remove":
         throw refusal("not_found", "That item is unavailable.");
       case "plugins.install": {
         const source = command.source;

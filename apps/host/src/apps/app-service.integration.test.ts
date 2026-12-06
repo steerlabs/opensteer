@@ -485,12 +485,14 @@ describeStore("published app HTML", (it) => {
         if (!rejectDelete) expect(sessions.size).toBe(0);
         const interrupted = expect(call()).rejects.toMatchObject({ reason: "outcome_unknown" });
         await toolReceived.promise;
-        const attempt = await f.database
+        const { id: attemptId } = await f.database
           .selectFrom("pluginServerAttempts")
-          .selectAll()
+          .select("id")
           .where("terminalEvidenceAt", "is", null)
           .where("connectionId", "=", agent.id)
           .executeTakeFirstOrThrow();
+        // The stopper reads the attempt as Disconnect does.
+        const attempt = (await pluginServerAttempt(f.database, attemptId))!;
         const settlement = mode === "delete-200" ? "ended" : "contact-lost";
         await expect(service.stopConnectionServer(attempt)).resolves.toBe(settlement);
         await interrupted;

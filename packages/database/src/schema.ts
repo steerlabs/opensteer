@@ -2312,8 +2312,6 @@ export interface DatabaseSchema {
   appAccess: AppAccessTable;
   appKv: AppKvTable;
   uiSurfaces: UiSurfaceTable;
-  appHostedDeployments: AppHostedDeploymentTable;
-  appHostedCleanupQueue: AppHostedCleanupQueueTable;
   appServers: AppServerTable;
   appVersions: AppVersionTable;
   pluginRegistryPlugins: PluginRegistryPluginTable;
@@ -2356,20 +2354,32 @@ export interface DatabaseSchema {
     retired: Generated<boolean>;
     updatedAt: Timestamp;
   };
+  /**
+   * A plugin server's or hosted publish's durable attempt. Runner attempts carry their exact
+   * stream; a hosted attempt (`backend: "hosted"`) is named by its operation ID, its plugin and
+   * version, and has a connection only when an agent started it.
+   */
   pluginServerAttempts: {
     id: string;
-    connectionId: string;
-    admittedGrantRevision: number;
-    admittedAccessMode: ThreadAccessMode;
+    connectionId: string | null;
+    admittedGrantRevision: number | null;
+    admittedAccessMode: ThreadAccessMode | null;
     threadId: ThreadId | null;
-    backend: "http" | "mcp" | "http-mcp";
+    backend: "http" | "mcp" | "http-mcp" | "hosted";
     resourceId: string;
     generation: number;
-    runnerId: RunnerId;
-    runnerBootId: string;
-    runnerConnectionId: string;
+    runnerId: RunnerId | null;
+    runnerBootId: string | null;
+    runnerConnectionId: string | null;
+    sourceDigest: ColumnType<string | null, string | null | undefined, string | null>;
+    outcome: ColumnType<
+      "live" | "failed" | "cancelled" | null,
+      "live" | "failed" | "cancelled" | null | undefined,
+      "live" | "failed" | "cancelled" | null
+    >;
     terminalEvidenceAt: NullableTimestamp;
     contactLostAt: NullableTimestamp;
+    createdAt: Timestamp;
   };
   pluginServerSecrets: Omit<IntegrationServerSecretTable, "serverId" | "runnerId"> & {
     pluginId: string;
@@ -2397,13 +2407,20 @@ export interface DatabaseSchema {
     liveSourceDigest: string | null;
     operationSourceDigest: string | null;
     operationId: string | null;
-    operationConnectionId: string | null;
     failureSourceDigest: string | null;
+  };
+  /** The exact source each hosted version ships, taken once per version. */
+  pluginHostedSources: {
+    pluginId: string;
+    version: number;
+    kind: import("@opensteer/core").AppHostedKind;
+    snapshotDigest: string;
+    archiveSha256: string;
+    createdAt: Generated<Timestamp>;
   };
   pluginHostedCleanupQueue: Omit<AppHostedCleanupQueueTable, "appId"> & {
     pluginId: string;
     deploymentId: string | null;
-    operationId: string | null;
   };
   attachments: AttachmentTable;
   computerUsePolicies: ComputerUsePolicyTable;

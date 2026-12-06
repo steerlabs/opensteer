@@ -170,7 +170,11 @@ export class HostedAppsClient implements HostedAppsClientPort {
       session.token,
       "POST",
       hostedAppUploadPath(metadata.appId),
-      { hostedAppId: metadata.expectedHostedAppId, sizeBytes: archive.byteLength },
+      {
+        hostedAppId: metadata.expectedHostedAppId,
+        sizeBytes: archive.byteLength,
+        ...(metadata.operationId !== undefined ? { operationId: metadata.operationId } : {}),
+      },
       HostedAppUploadResponseSchema,
       managementRequestTimeoutMs,
       signal,
