@@ -12,7 +12,7 @@ import { autofillOptionId, useAutofillResultNotice } from "./autofill-chooser.js
 import { StreamedAutofill, type AutofillFieldBox } from "./streamed-autofill.js";
 import type { DesktopWindowRect } from "@opensteer/protocol/desktop";
 import { BrowserCropCue } from "./browser-crop-cue.js";
-import { browserPictureStatus, type BrowserPictureSource } from "./browser-picture.js";
+import { viewerPictureStatus, type MediaPictureSource } from "./browser-picture.js";
 import { MediaStreamCanvas } from "../../media/media-stream-canvas.js";
 import type { ViewerSurfaceSnapshot } from "../../media/media-viewer-client.js";
 import {
@@ -86,7 +86,7 @@ export function BrowserViewport({
   keyboardRef?: Ref<BrowserKeyboardHandle> | undefined;
   frames: BrowserFrameStore;
   /** What draws the page's pictures; null where nothing can. */
-  pictureSource: BrowserPictureSource | null;
+  pictureSource: MediaPictureSource | null;
   /** A new key subscribes to the picture again: Retry. */
   pictureKey?: number | undefined;
   /** The picture subscription's state (never called per frame). */
@@ -134,7 +134,7 @@ export function BrowserViewport({
 
   const [presentedSurfaceId, setPresentedSurfaceId] = useState<string | null>(null);
   const presentedFrameRef = useRef<BrowserFrameView | null>(null);
-  const pictureLive = browserPictureStatus(pictureSnapshot)?.state === "live";
+  const pictureLive = viewerPictureStatus(pictureSnapshot)?.state === "live";
   // A hidden or covered page takes no input. Keys never wait on a picture.
   const keyboardReady = canInput && visible && !occluded;
   // A pointer aims at a picture, so it waits for one from the current subscription: a stale
@@ -1046,8 +1046,7 @@ export function BrowserViewport({
             mode="control"
             onState={handlePicture}
             role="img"
-            sessionId={sessionId}
-            surfaceId={activeSurfaceId}
+            target={{ kind: "browser", sessionId, surfaceId: activeSurfaceId }}
           />
         ) : null}
         {cover}

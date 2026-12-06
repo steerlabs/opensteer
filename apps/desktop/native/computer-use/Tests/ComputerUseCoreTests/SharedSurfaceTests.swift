@@ -11,11 +11,11 @@ final class SharedSurfaceTests: XCTestCase {
     let notes = CaptureTarget(
       observationId: "notes",
       app: .init(bundleId: "com.apple.Notes", displayName: "Notes", teamId: nil),
-      process: process, windowID: 10)
+      process: process, windowID: 10, publicWindowId: "win_00000000-0000-4000-8000-000000000010")
     let calendar = CaptureTarget(
       observationId: "calendar",
       app: .init(bundleId: "com.apple.iCal", displayName: "Calendar", teamId: nil),
-      process: process, windowID: 20)
+      process: process, windowID: 20, publicWindowId: "win_00000000-0000-4000-8000-000000000020")
     targets.publish(notes, for: "session")
     targets.publish(calendar, for: "session")
     XCTAssertEqual(targets.current(for: "session", appKey: "com.apple.notes"), notes)

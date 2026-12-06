@@ -4,11 +4,13 @@ import {
   desktopAppOrigin,
   desktopHomeUiDeploymentId,
   desktopHomeUiOrigin,
+  desktopUrlOrigin,
   type DesktopHomeUiFiles,
 } from "../app/app-protocol.js";
 import { ZodError } from "zod";
 import {
   HomeUiCacheError,
+  homeUiBuildKey,
   type HomeUiBuildCache,
   type HomeUiCachedBuild,
 } from "./home-ui-cache.js";
@@ -39,9 +41,19 @@ type Log = (event: string, fields: Readonly<Record<string, string | number | boo
 /** What the window shows when Opensteer's own UI cannot load: nothing, and no Home's code. */
 const emptyPage = "about:blank";
 
+type WindowTarget =
+  | { readonly kind: "standard" }
+  | { readonly kind: "home"; readonly home: DeploymentId; readonly buildId: UiBuildId };
+
+function sameTarget(a: WindowTarget, b: WindowTarget): boolean {
+  return a.kind === "standard"
+    ? b.kind === "standard"
+    : b.kind === "home" && a.home === b.home && a.buildId === b.buildId;
+}
+
 /** The page is a Home's own UI (`app://home-ui-<Home>`). */
 export function isHomeUiUrl(url: string): boolean {
-  return desktopHomeUiDeploymentId(originOf(url)) !== null;
+  return desktopHomeUiDeploymentId(desktopUrlOrigin(url)) !== null;
 }
 
 /**
@@ -67,8 +79,8 @@ export class DesktopHomeUi {
   readonly #checkIntervalMs: number;
   readonly #bootTimeoutMs: number;
   readonly #listeners = new Set<(state: DesktopHomeUiState) => void>();
-  /** Builds that failed on this computer this session; never shown again until relaunch. */
-  readonly #failed = new Set<UiBuildId>();
+  /** Builds that failed on this computer this session, keyed by (Home, buildId); never shown again until relaunch. */
+  readonly #failed = new Set<string>();
   #preferences: Promise<HomeUiPreferences>;
   #window: HomeUiWindow | null = null;
   #attached: DeploymentId | null = null;
@@ -76,10 +88,18 @@ export class DesktopHomeUi {
   #ready: HomeUiCachedBuild | null = null;
   /** The build a Home's own UI origin serves now, and whose Home: changes only when the window does. */
   #served: { readonly home: DeploymentId; readonly build: HomeUiCachedBuild } | null = null;
+  /** Monotonic id of the main window's committed main-frame document. */
+  #documentId = 0;
+  /** Preload document tokens bound to the committed document id that first presented them. */
+  readonly #documentTokens = new Map<string, number>();
+  /** The navigation target currently in flight in the window, if any. */
+  #pending: { readonly generation: number; readonly target: WindowTarget } | null = null;
   /** A served build's document that has not started yet. */
   #booting: {
     readonly origin: string;
     readonly build: HomeUiCachedBuild;
+    /** Set once `committed()` observes the incoming document for this load. */
+    committedDocumentId: number | null;
     readonly timer: ReturnType<typeof setTimeout>;
   } | null = null;
   /** Opensteer's own UI was opened for a system screen; holds until the next attachment. */
@@ -87,6 +107,9 @@ export class DesktopHomeUi {
   /** The person chose Opensteer's own UI for the attached Home (View → Standard Opensteer). */
   #standardPreferred = false;
   #restoring: Promise<void> = Promise.resolve();
+  #switching: Promise<void> = Promise.resolve();
+  #loadGeneration = 0;
+  #entryGeneration: number | null = null;
   #checking: { readonly controller: AbortController; readonly done: Promise<void> } | null = null;
   #lastCheckAt = Number.NEGATIVE_INFINITY;
   #disposed = false;
@@ -125,10 +148,61 @@ export class DesktopHomeUi {
     return origin === this.servedOrigin();
   }
 
-  /** A document of a Home's own UI started: it read the window's place, as the stock app does. */
-  booted(origin: string): void {
-    if (this.#booting?.origin !== origin) return;
-    clearTimeout(this.#booting.timer);
+  /** Monotonic id of the main window's currently committed main-frame document. */
+  documentId(): number {
+    return this.#documentId;
+  }
+
+  /**
+   * The main window committed a main-frame document (`did-navigate`). Advances the
+   * document id so only boot signals from this newly committed document satisfy an
+   * active boot wait.
+   */
+  committed(url: string): number {
+    const nextId = ++this.#documentId;
+    for (const [token, seenId] of this.#documentTokens) {
+      if (seenId < nextId - 8) this.#documentTokens.delete(token);
+    }
+    if (this.#entryGeneration !== null && this.#pending?.generation === this.#entryGeneration) {
+      this.#entryGeneration = null;
+      this.#pending = null;
+    }
+    if (
+      this.#booting !== null &&
+      this.#booting.committedDocumentId === null &&
+      desktopUrlOrigin(url) === this.#booting.origin
+    ) {
+      this.#booting.committedDocumentId = nextId;
+    }
+    return nextId;
+  }
+
+  /**
+   * A document of a Home's own UI started (made an admitted bridge call or `/host/` request).
+   * Signals arriving before the incoming document commits, or belonging to an older document
+   * id or preload token, are ignored so an outgoing document cannot mask a broken reload.
+   */
+  booted(
+    origin: string,
+    signal?: { readonly documentId?: number; readonly documentToken?: string },
+  ): void {
+    let effectiveDocumentId = signal?.documentId;
+    if (signal?.documentToken) {
+      const existing = this.#documentTokens.get(signal.documentToken);
+      if (existing !== undefined) {
+        effectiveDocumentId = existing;
+      } else {
+        const bound = effectiveDocumentId ?? this.#documentId;
+        this.#documentTokens.set(signal.documentToken, bound);
+        effectiveDocumentId = bound;
+      }
+    }
+    const booting = this.#booting;
+    if (!booting || booting.origin !== origin) return;
+    if (booting.committedDocumentId === null) return;
+    if (effectiveDocumentId !== undefined && effectiveDocumentId !== booting.committedDocumentId)
+      return;
+    clearTimeout(booting.timer);
     this.#booting = null;
   }
 
@@ -153,19 +227,49 @@ export class DesktopHomeUi {
     if (this.#window === window) this.#window = null;
   }
 
+  /** Resolves once any in-flight Home UI restore or window switch has settled. */
+  async settled(): Promise<void> {
+    let current = this.#switching;
+    while (true) {
+      await current;
+      if (this.#switching === current) return;
+      current = this.#switching;
+    }
+  }
+
   /** Where a new main window opens: from what this computer already has, never the network. */
   async entryUrl(): Promise<string> {
     await this.#restoring;
     const build = this.#desired();
     this.#serve(build);
-    if (!build || !this.#served) return desktopAppEntryUrl;
+    if (!build || !this.#served) {
+      this.#entryGeneration = null;
+      this.#pending = null;
+      return desktopAppEntryUrl;
+    }
     const origin = desktopHomeUiOrigin(this.#served.home);
+    const generation = ++this.#loadGeneration;
+    this.#entryGeneration = generation;
+    this.#pending = {
+      generation,
+      target: { kind: "home", home: this.#served.home, buildId: build.buildId },
+    };
     this.#awaitBoot(origin, build);
     return `${origin}/`;
   }
 
-  /** A new main window could not open the Home's UI: that build is not used again. */
-  entryFailed(url: string, error: unknown): string {
+  /**
+   * A new main window could not open the Home's UI: that build is not used again, unless
+   * a newer attachment or switch already superseded this load (returns null).
+   */
+  entryFailed(url: string, error: unknown): string | null {
+    if (this.#entryGeneration !== null && this.#entryGeneration !== this.#loadGeneration)
+      return null;
+    const supersededEntry = this.#entryGeneration;
+    this.#entryGeneration = null;
+    if (supersededEntry !== null && this.#pending?.generation === supersededEntry)
+      this.#pending = null;
+    ++this.#loadGeneration;
     if (isHomeUiUrl(url)) this.#fail(this.#served?.build ?? null, error);
     this.#serve(null);
     return desktopAppEntryUrl;
@@ -179,16 +283,22 @@ export class DesktopHomeUi {
   async attach(deploymentId: DeploymentId | null): Promise<void> {
     if (this.#disposed) return;
     if (deploymentId !== this.#attached) {
+      ++this.#loadGeneration;
       this.#checking?.controller.abort();
       this.#checking = null;
       this.#attached = deploymentId;
       this.#standardForNow = false;
       this.#ready = null;
       if (this.#served && this.#served.home !== deploymentId) this.#serve(null);
-      this.#restoring = deploymentId ? this.#restore(deploymentId) : Promise.resolve();
-      await this.#restoring;
-      this.#emit();
-      await this.#apply("attach");
+      const transition = (async () => {
+        this.#restoring = deploymentId ? this.#restore(deploymentId) : Promise.resolve();
+        await this.#restoring;
+        if (this.#disposed || this.#attached !== deploymentId) return;
+        this.#emit();
+        await this.#apply("attach");
+      })();
+      await this.#trackSwitch(transition);
+      if (this.#disposed || this.#attached !== deploymentId) return;
     }
     if (deploymentId !== null) await this.#check();
   }
@@ -199,7 +309,7 @@ export class DesktopHomeUi {
    */
   async focus(): Promise<void> {
     if (this.#disposed || this.#attached === null) return;
-    const applied = this.#apply("focus");
+    const applied = this.#trackSwitch(this.#apply("focus"));
     const checked =
       this.#now() - this.#lastCheckAt >= this.#checkIntervalMs ? this.#check() : undefined;
     await Promise.all([applied, checked]);
@@ -208,7 +318,7 @@ export class DesktopHomeUi {
   /** The person asked (View → Reload Opensteer): look now and load what is current. */
   async reload(): Promise<void> {
     await this.#check();
-    await this.#apply("reload", true);
+    await this.#trackSwitch(this.#apply("reload", true));
   }
 
   /** View → Standard Opensteer, remembered for this Home. */
@@ -224,10 +334,13 @@ export class DesktopHomeUi {
     };
     if (standard) next.standard[deploymentId] = true;
     this.#preferences = Promise.resolve(next);
-    this.#standardPreferred = standard;
-    this.#standardForNow = false;
-    this.#emit();
-    await this.#apply("menu");
+    if (!this.#disposed && this.#attached === deploymentId) {
+      this.#standardPreferred = standard;
+      this.#standardForNow = false;
+      if (!this.#wantsHomeUi() && this.#served) this.#serve(null);
+      this.#emit();
+      await this.#trackSwitch(this.#apply("menu"));
+    }
     await this.#preferencesFile
       .write(next)
       .catch((error: unknown) => this.#log("desktop.home-ui.preferences-failed", fields(error)));
@@ -235,12 +348,49 @@ export class DesktopHomeUi {
 
   /** Opensteer's own UI at `path`, for something the Home's UI may not do. */
   async openStandard(pathname: string | undefined): Promise<void> {
+    const generation = ++this.#loadGeneration;
     this.#standardForNow = true;
     this.#serve(null);
     this.#emit();
     const window = this.#window;
-    if (!window) return;
-    await this.#load(window, `${desktopAppOrigin}${pathname ?? pathOf(window.url())}`);
+    if (!window) {
+      this.#pending = null;
+      return;
+    }
+    await this.#trackSwitch(
+      this.#load(window, `${desktopAppOrigin}${pathname ?? pathOf(window.url())}`, generation, {
+        kind: "standard",
+      }),
+    );
+  }
+
+  /**
+   * The served Home UI crashed, failed to load, or failed its preload script:
+   * stop serving that build this session and open Opensteer's own UI.
+   */
+  async rendererFailed(url: string, error: unknown): Promise<void> {
+    if (this.#disposed || !this.#served) return;
+    const servedOrigin = desktopHomeUiOrigin(this.#served.home);
+    const origin = desktopUrlOrigin(url);
+    if (origin !== servedOrigin && !(this.#booting && (url === "" || url === emptyPage))) return;
+    const generation = ++this.#loadGeneration;
+    this.#fail(this.#served.build, error);
+    this.#serve(null);
+    const window = this.#window;
+    if (!window) {
+      this.#pending = null;
+      return;
+    }
+    const current = window.url();
+    const place =
+      origin === servedOrigin
+        ? pathOf(url)
+        : current === "" || current === emptyPage
+          ? "/"
+          : pathOf(current);
+    await this.#trackSwitch(
+      this.#load(window, `${desktopAppOrigin}${place}`, generation, { kind: "standard" }),
+    );
   }
 
   dispose(): void {
@@ -274,8 +424,8 @@ export class DesktopHomeUi {
     if (this.#attached !== deploymentId) return;
     this.#standardPreferred = preferredStandard(preferences, deploymentId);
     const buildId = lastBuild(preferences, deploymentId);
-    if (!buildId || this.#failed.has(buildId)) return;
-    const build = await this.#cache.load(buildId).catch(() => null);
+    if (!buildId || this.#failed.has(homeUiBuildKey(deploymentId, buildId))) return;
+    const build = await this.#cache.load(deploymentId, buildId).catch(() => null);
     if (this.#attached === deploymentId && build) this.#ready = build;
   }
 
@@ -307,30 +457,36 @@ export class DesktopHomeUi {
     if (!current()) return;
     const build = usableWebBuild(found);
     let ready: HomeUiCachedBuild | null = null;
-    if (build && !this.#failed.has(build.buildId)) {
+    if (build && !this.#failed.has(homeUiBuildKey(deploymentId, build.buildId))) {
       try {
         ready =
-          this.#ready?.buildId === build.buildId
+          this.#ready?.deploymentId === deploymentId && this.#ready.buildId === build.buildId
             ? this.#ready
-            : ((await this.#cache.load(build.buildId)) ??
+            : ((await this.#cache.load(deploymentId, build.buildId)) ??
               (await this.#cache.store(
+                deploymentId,
                 await source.manifest(build.buildId, signal),
                 (file, fileSignal) => source.file(build.buildId, file, fileSignal),
                 {
                   signal,
-                  pinned: [this.#served?.build.buildId, this.#ready?.buildId].filter(
-                    (id): id is UiBuildId => id !== undefined,
-                  ),
+                  pinned: [this.#served?.build, this.#ready]
+                    .filter(
+                      (entry): entry is HomeUiCachedBuild => entry !== null && entry !== undefined,
+                    )
+                    .map(({ deploymentId: id, buildId }) => ({ deploymentId: id, buildId })),
                 },
               )));
       } catch (error) {
         if (!current()) return;
-        // A build that does not match its own manifest is not tried again this session;
-        // one that could not be fetched is tried at the next check.
-        if (error instanceof HomeUiCacheError || error instanceof ZodError)
-          this.#failed.add(build.buildId);
         this.#log("desktop.home-ui.build-failed", { buildId: build.buildId, ...fields(error) });
-        ready = null;
+        // A build that does not match its own manifest is not tried again this session;
+        // a transient fetch failure keeps the working ready build until the next check.
+        if (error instanceof HomeUiCacheError || error instanceof ZodError) {
+          this.#failed.add(homeUiBuildKey(deploymentId, build.buildId));
+          ready = null;
+        } else {
+          return;
+        }
       }
     } else if (found.platforms.web.active && !found.platforms.web.active.compatible) {
       this.#log("desktop.home-ui.build-incompatible", {
@@ -359,57 +515,111 @@ export class DesktopHomeUi {
       .catch((error: unknown) => this.#log("desktop.home-ui.preferences-failed", fields(error)));
   }
 
-  /** Switches the window when what it shows is not what it should, keeping its place. */
+  /** Switches the window when what it shows (or is loading) is not what it should, keeping its place. */
   async #apply(reason: "attach" | "focus" | "menu" | "reload", force = false): Promise<void> {
     const window = this.#window;
     if (!window || this.#disposed) return;
-    // The preference read is settled by now; it is read here, synchronously, from then on.
-    this.#standardPreferred =
-      this.#attached !== null && preferredStandard(await this.#preferences, this.#attached);
+    const attached = this.#attached;
+    const preferences = await this.#preferences;
+    if (this.#disposed || this.#attached !== attached) return;
+    this.#standardPreferred = attached !== null && preferredStandard(preferences, attached);
     const desired = this.#desired();
     const url = window.url();
-    const origin = originOf(url);
-    // What the window shows: the stock UI, the build served now, or nothing it should keep
-    // (another Home's or build's UI, or the empty page).
-    let showing: UiBuildId | "standard" | null;
-    if (origin === desktopAppOrigin) showing = "standard";
-    else if (this.#served && origin === desktopHomeUiOrigin(this.#served.home))
-      showing = this.#served.build.buildId;
-    else if (isHomeUiUrl(url) || url === emptyPage) showing = null;
-    else return;
-    const target = desired?.buildId ?? "standard";
-    if (!force && showing === target) return;
-    this.#log("desktop.home-ui.switch", { reason, to: target });
+    const origin = desktopUrlOrigin(url);
+    // What the window is loading or currently shows: the pending target takes precedence over
+    // the still-committed URL so switching away from a pending custom load supersedes it.
+    let showing: WindowTarget | null;
+    if (this.#pending !== null) {
+      showing = this.#pending.target;
+    } else if (origin === desktopAppOrigin) {
+      showing = this.#served === null ? { kind: "standard" } : null;
+    } else if (this.#served && origin === desktopHomeUiOrigin(this.#served.home)) {
+      showing = { kind: "home", home: this.#served.home, buildId: this.#served.build.buildId };
+    } else if (
+      isHomeUiUrl(url) ||
+      url === emptyPage ||
+      (url === "" && this.#entryGeneration !== null)
+    ) {
+      showing = null;
+    } else {
+      return;
+    }
+    const target: WindowTarget = desired
+      ? { kind: "home", home: desired.deploymentId, buildId: desired.buildId }
+      : { kind: "standard" };
+    if (!force && showing !== null && sameTarget(showing, target)) return;
+    const generation = ++this.#loadGeneration;
+    this.#log("desktop.home-ui.switch", {
+      reason,
+      to: target.kind === "home" ? target.buildId : "standard",
+    });
     this.#serve(desired);
-    const place = url === emptyPage ? "/" : pathOf(url);
+    const place = url === emptyPage || url === "" ? "/" : pathOf(url);
     const served = this.#served;
     await this.#load(
       window,
       `${served ? desktopHomeUiOrigin(served.home) : desktopAppOrigin}${place}`,
+      generation,
+      target,
     );
   }
 
-  async #load(window: HomeUiWindow, url: string): Promise<void> {
+  async #load(
+    window: HomeUiWindow,
+    url: string,
+    generation: number,
+    target: WindowTarget,
+  ): Promise<void> {
     const served = this.#served;
-    const homeUi = served !== null && originOf(url) === desktopHomeUiOrigin(served.home);
+    const homeUi = served !== null && desktopUrlOrigin(url) === desktopHomeUiOrigin(served.home);
+    const documentBefore = this.#documentId;
+    this.#pending = { generation, target };
     if (homeUi) this.#awaitBoot(desktopHomeUiOrigin(served.home), served.build);
     try {
       await window.load(url);
+      if (
+        !this.#disposed &&
+        generation === this.#loadGeneration &&
+        this.#documentId === documentBefore
+      ) {
+        this.committed(url);
+      }
     } catch (error) {
+      // A superseded load (e.g. Electron's ERR_ABORTED from a newer switch or reload) must
+      // never fail a healthy build or clobber the newer attachment.
+      if (this.#disposed || generation !== this.#loadGeneration) return;
       if (!homeUi) {
-        await this.#standardFailed(window, error);
+        await this.#standardFailed(window, error, generation);
         return;
       }
+      const fallbackGeneration = ++this.#loadGeneration;
       this.#fail(served.build, error);
       this.#serve(null);
-      await window
-        .load(`${desktopAppOrigin}${pathOf(url)}`)
-        .catch((fallback: unknown) => this.#standardFailed(window, fallback));
+      this.#pending = { generation: fallbackGeneration, target: { kind: "standard" } };
+      try {
+        const fallbackBefore = this.#documentId;
+        const fallbackUrl = `${desktopAppOrigin}${pathOf(url)}`;
+        await window.load(fallbackUrl);
+        if (
+          !this.#disposed &&
+          fallbackGeneration === this.#loadGeneration &&
+          this.#documentId === fallbackBefore
+        ) {
+          this.committed(fallbackUrl);
+        }
+      } catch (fallback: unknown) {
+        await this.#standardFailed(window, fallback, fallbackGeneration);
+      } finally {
+        if (this.#pending?.generation === fallbackGeneration) this.#pending = null;
+      }
+    } finally {
+      if (this.#pending?.generation === generation) this.#pending = null;
     }
   }
 
   /** Opensteer's own UI did not load: the window keeps nothing of a Home's UI, and focus tries again. */
-  async #standardFailed(window: HomeUiWindow, error: unknown): Promise<void> {
+  async #standardFailed(window: HomeUiWindow, error: unknown, generation: number): Promise<void> {
+    if (this.#disposed || generation !== this.#loadGeneration) return;
     this.#log("desktop.home-ui.standard-load-failed", fields(error));
     if (!isHomeUiUrl(window.url())) return;
     await window
@@ -424,19 +634,32 @@ export class DesktopHomeUi {
       if (this.#booting?.timer !== timer) return;
       this.#booting = null;
       if (this.#served?.build !== build) return;
+      const generation = ++this.#loadGeneration;
       this.#fail(build, new Error("The Home's UI did not start."));
       this.#serve(null);
       const window = this.#window;
-      if (!window || originOf(window.url()) !== origin) return;
-      void this.#load(window, `${desktopAppOrigin}${pathOf(window.url())}`);
+      if (!window) return;
+      const current = window.url();
+      if (current !== "" && current !== emptyPage && desktopUrlOrigin(current) !== origin) return;
+      const place = current === "" || current === emptyPage ? "/" : pathOf(current);
+      void this.#trackSwitch(
+        this.#load(window, `${desktopAppOrigin}${place}`, generation, { kind: "standard" }),
+      );
     }, this.#bootTimeoutMs);
-    this.#booting = { origin, build, timer };
+    this.#booting = { origin, build, committedDocumentId: null, timer };
+  }
+
+  #trackSwitch(work: Promise<void>): Promise<void> {
+    const settled = work.catch(() => undefined);
+    this.#switching = this.#switching.then(() => settled);
+    return work;
   }
 
   #fail(build: HomeUiCachedBuild | null, error: unknown): void {
     if (!build) return;
-    this.#failed.add(build.buildId);
-    if (this.#ready?.buildId === build.buildId) this.#ready = null;
+    this.#failed.add(homeUiBuildKey(build.deploymentId, build.buildId));
+    if (this.#ready?.deploymentId === build.deploymentId && this.#ready.buildId === build.buildId)
+      this.#ready = null;
     this.#log("desktop.home-ui.load-failed", { buildId: build.buildId, ...fields(error) });
     this.#emit();
   }
@@ -444,16 +667,6 @@ export class DesktopHomeUi {
   #emit(): void {
     const state = this.state();
     for (const listener of this.#listeners) listener(state);
-  }
-}
-
-/** Node reads `app:` as a non-special scheme, whose `origin` is "null". */
-function originOf(url: string): string | null {
-  try {
-    const parsed = new URL(url);
-    return `${parsed.protocol}//${parsed.host}`;
-  } catch {
-    return null;
   }
 }
 

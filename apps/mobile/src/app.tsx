@@ -86,7 +86,7 @@ import {
 import { createMobileLifecycle } from "./platform/lifecycle.js";
 import { mobileHostFetch } from "./platform/expo-host-fetch.js";
 import { binaryAppConfig } from "./platform/binary-app-config.js";
-import { createHomeUiUpdates } from "./platform/home-ui-updates.js";
+import { createHomeUiUpdates, homeUiOverrideOwnerFile } from "./platform/home-ui-updates.js";
 import * as Updates from "expo-updates";
 import { createDocumentPrivateFilesystem } from "./platform/private-filesystem.js";
 import { openReactNativeSocket } from "./platform/react-native-socket.js";
@@ -335,7 +335,16 @@ function mobileClient(): MobileRoot {
     },
     notificationPreviews: previews,
     // The attached Home's mobile UI, from the next launch on. A mock Home has none.
-    homeUi: configuration.mock ? null : createHomeUiUpdates({ updates: Updates, platform }),
+    homeUi: configuration.mock
+      ? null
+      : createHomeUiUpdates({
+          updates: Updates,
+          platform,
+          owner: homeUiOverrideOwnerFile({
+            filePath: `${root}${storeName}/home-ui-override.json`,
+            privateFiles,
+          }),
+        }),
     lifecycle,
     ...(!configuration.mock ? { savedViewStore: createExpoSavedViews(storeName) } : {}),
     portalOrigin: configuration.portalOrigin,

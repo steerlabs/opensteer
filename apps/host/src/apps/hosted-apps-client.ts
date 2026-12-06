@@ -1,32 +1,40 @@
-import { OpensteerError, type AppId } from "@opensteer/core";
 import {
+  OpensteerError,
+  raisedBeforeEffect,
+  type AppHostedKind,
+  type AppId,
+} from "@opensteer/core";
+import {
+  CancelHostedAppResponseSchema,
   DeleteHostedAppResponseSchema,
   DeployHostedAppResponseSchema,
-  encodeHostedAppDeployBody,
+  HostedAppUploadResponseSchema,
   GetHostedAppResponseSchema,
   GrantHostedAppAccessResponseSchema,
   hostedAppAccessGrantPath,
   hostedAppAccessRevokePath,
   hostedAppByAppIdPath,
-  hostedAppCapabilitiesPath,
-  HostedAppCapabilitiesResponseSchema,
-  hostedAppDeployContentType,
+  hostedAppCancelPath,
+  hostedAppUploadPath,
   hostedAppDeployPath,
   hostedAppLogsPath,
   HostedAppLogsResponseSchema,
+  hostPublishTokenPath,
+  HostPublishTokenResponseSchema,
   RevokeHostedAppAccessResponseSchema,
+  type CancelHostedAppResponse,
   type DeployHostedAppMetadata,
   type HostedAppAccessSummary,
   type HostedAppCapabilitiesResponse,
   type HostedAppLogsResponse,
   type HostedAppSummary,
+  type RevokeHostedAppAccessResponse,
 } from "@opensteer/control-plane-protocol";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 
-const capabilitiesTtlMs = 60_000;
-const negativeCapabilitiesTtlMs = 15_000;
-const maxControlPlaneResponseBytes = 256 * 1_024;
-// The cloud answers once it has the archive; the time is the upload's, on a slow uplink.
+const negativeTokenTtlMs = 15_000;
+const tokenRefreshSkewMs = 60_000;
+const maxResponseBytes = 256 * 1_024;
 const deployRequestTimeoutMs = 5 * 60 * 1_000;
 const managementRequestTimeoutMs = 30_000;
 
@@ -38,14 +46,19 @@ export interface HostedAppsAccountLink {
 export interface HostedAppsClientPort {
   isAvailable(): Promise<boolean>;
   capabilities(): Promise<HostedAppCapabilitiesResponse>;
-  /** The app's cloud record, created with nothing live when it has none. */
-  register(appId: AppId, name: string): Promise<HostedAppSummary>;
-  /** Uploads the archive and starts a deploy; answers with the deploy in progress. */
+  /** Registers an app's cloud record so a share link can be minted right away. */
+  register(appId: AppId, name: string, kind: AppHostedKind): Promise<HostedAppSummary>;
+  /** Uploads a static or server archive and starts (or commits) the cloud deploy. */
   deploy(
     metadata: DeployHostedAppMetadata,
     archive: Uint8Array,
     signal?: AbortSignal,
   ): Promise<HostedAppSummary>;
+  /** Cancels an active deploy (and optionally removes the draft cloud record if never live). */
+  cancel(
+    appId: AppId,
+    input?: { readonly removeIfNeverLive?: boolean },
+  ): Promise<CancelHostedAppResponse>;
   get(appId: AppId, signal?: AbortSignal): Promise<HostedAppSummary>;
   remove(appId: AppId): Promise<void>;
   logs(appId: AppId): Promise<HostedAppLogsResponse>;
@@ -53,22 +66,32 @@ export interface HostedAppsClientPort {
     appId: AppId,
     input: { readonly accessId: string; readonly expiresAt: string | null },
   ): Promise<HostedAppAccessSummary>;
-  revokeAccess(appId: AppId, accessId?: string): Promise<number>;
+  revokeAccess(appId: AppId, accessId?: string): Promise<RevokeHostedAppAccessResponse>;
+}
+
+interface CachedPublishSession {
+  readonly linkKey: string;
+  readonly enabled: boolean;
+  readonly publishApiUrl?: string;
+  readonly hostedAppsDomain?: string;
+  readonly token?: string;
+  readonly maxAppsPerAccount: number;
+  readonly maxArchiveBytes: number;
+  readonly expiresAtMs: number;
 }
 
 /**
- * Host-to-Control-Plane client for cloud-hosted server apps. Authenticates
- * using the Home's active `personal_remote_account_link` (`Bearer osc_...`).
+ * Host client for Opensteer's standalone `apps/hosted-apps` service:
+ * 1. Requests a short-lived Ed25519 JWT from the linked Account service (`POST /v1/host/publish-token`)
+ *    and caches it until 60s before expiry.
+ * 2. Sends all publish, cancel, access, log, and delete calls directly to `publishApiUrl`
+ *    (`publish.opensteerapp.com`), keeping GKE Account pods off the publish path.
  */
 export class HostedAppsClient implements HostedAppsClientPort {
   readonly #accountLink: () => Promise<HostedAppsAccountLink | null>;
   readonly #fetch: typeof fetch;
   readonly #nowMs: () => number;
-  #capabilitiesCache: {
-    readonly key: string;
-    readonly expiresAt: number;
-    readonly value: HostedAppCapabilitiesResponse;
-  } | null = null;
+  #sessionCache: CachedPublishSession | null = null;
 
   constructor(options: {
     readonly accountLink: () => Promise<HostedAppsAccountLink | null>;
@@ -90,8 +113,8 @@ export class HostedAppsClient implements HostedAppsClientPort {
   }
 
   async capabilities(): Promise<HostedAppCapabilitiesResponse> {
-    const link = await this.#accountLink();
-    if (!link) {
+    const session = await this.#resolveSession();
+    if (!session || !session.enabled || !session.publishApiUrl || !session.token) {
       return {
         enabled: false,
         hostedAppsDomain: null,
@@ -99,44 +122,25 @@ export class HostedAppsClient implements HostedAppsClientPort {
         maxArchiveBytes: 50 * 1_024 * 1_024,
       };
     }
-    const cacheKey = `${link.issuer}:${link.hostCredential.slice(0, 12)}`;
-    const now = this.#nowMs();
-    if (
-      this.#capabilitiesCache &&
-      this.#capabilitiesCache.key === cacheKey &&
-      this.#capabilitiesCache.expiresAt > now
-    ) {
-      return this.#capabilitiesCache.value;
-    }
-    try {
-      const value = await this.#requestJson(
-        link,
-        "GET",
-        hostedAppCapabilitiesPath,
-        undefined,
-        HostedAppCapabilitiesResponseSchema,
-        10_000,
-      );
-      this.#capabilitiesCache = {
-        key: cacheKey,
-        expiresAt: now + capabilitiesTtlMs,
-        value,
-      };
-      return value;
-    } catch {
-      const fallback: HostedAppCapabilitiesResponse = {
-        enabled: false,
-        hostedAppsDomain: null,
-        maxAppsPerAccount: 20,
-        maxArchiveBytes: 50 * 1_024 * 1_024,
-      };
-      this.#capabilitiesCache = {
-        key: cacheKey,
-        expiresAt: now + negativeCapabilitiesTtlMs,
-        value: fallback,
-      };
-      return fallback;
-    }
+    return {
+      enabled: true,
+      hostedAppsDomain: session.hostedAppsDomain ?? null,
+      maxAppsPerAccount: session.maxAppsPerAccount,
+      maxArchiveBytes: session.maxArchiveBytes,
+    };
+  }
+
+  async register(appId: AppId, name: string, kind: AppHostedKind): Promise<HostedAppSummary> {
+    const session = await this.#requireSession({ beforeEffect: true });
+    const parsed = await this.#requestJson(
+      session.publishApiUrl,
+      session.token,
+      "PUT",
+      hostedAppByAppIdPath(appId),
+      { name, kind },
+      GetHostedAppResponseSchema,
+    );
+    return parsed.hostedApp;
   }
 
   async deploy(
@@ -144,27 +148,62 @@ export class HostedAppsClient implements HostedAppsClientPort {
     archive: Uint8Array,
     signal?: AbortSignal,
   ): Promise<HostedAppSummary> {
-    const link = await this.#requireLink();
-    const payload = encodeHostedAppDeployBody(metadata, archive);
+    const session = await this.#requireSession();
+    const upload = await this.#requestJson(
+      session.publishApiUrl,
+      session.token,
+      "POST",
+      hostedAppUploadPath(metadata.appId),
+      { hostedAppId: metadata.expectedHostedAppId, sizeBytes: archive.byteLength },
+      HostedAppUploadResponseSchema,
+      managementRequestTimeoutMs,
+      signal,
+    );
     const timeout = AbortSignal.timeout(deployRequestTimeoutMs);
-    const response = await this.#fetch(new URL(hostedAppDeployPath, link.issuer), {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${link.hostCredential}`,
-        "content-type": hostedAppDeployContentType,
-      },
-      body: new Uint8Array(payload),
+    const response = await this.#fetch(upload.url, {
+      method: "PUT",
+      headers: { "content-length": String(archive.byteLength), "if-none-match": "*" },
+      body: new Uint8Array(archive),
       redirect: "error",
       signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     });
-    const parsed = await parseControlPlaneResponse(response, DeployHostedAppResponseSchema);
+    await response.body?.cancel();
+    if (!response.ok) {
+      throw new OpensteerError({ code: "internal", message: "Could not upload the app archive." });
+    }
+    const parsed = await this.#requestJson(
+      session.publishApiUrl,
+      session.token,
+      "POST",
+      hostedAppDeployPath(metadata.appId),
+      { metadata, uploadId: upload.uploadId },
+      DeployHostedAppResponseSchema,
+      deployRequestTimeoutMs,
+      signal,
+    );
     return parsed.hostedApp;
   }
 
+  async cancel(
+    appId: AppId,
+    input?: { readonly removeIfNeverLive?: boolean },
+  ): Promise<CancelHostedAppResponse> {
+    const session = await this.#requireSession();
+    return this.#requestJson(
+      session.publishApiUrl,
+      session.token,
+      "POST",
+      hostedAppCancelPath(appId),
+      input?.removeIfNeverLive !== undefined ? { removeIfNeverLive: input.removeIfNeverLive } : {},
+      CancelHostedAppResponseSchema,
+    );
+  }
+
   async get(appId: AppId, signal?: AbortSignal): Promise<HostedAppSummary> {
-    const link = await this.#requireLink();
+    const session = await this.#requireSession();
     const parsed = await this.#requestJson(
-      link,
+      session.publishApiUrl,
+      session.token,
       "GET",
       hostedAppByAppIdPath(appId),
       undefined,
@@ -175,22 +214,11 @@ export class HostedAppsClient implements HostedAppsClientPort {
     return parsed.hostedApp;
   }
 
-  async register(appId: AppId, name: string): Promise<HostedAppSummary> {
-    const link = await this.#requireLink();
-    const parsed = await this.#requestJson(
-      link,
-      "PUT",
-      hostedAppByAppIdPath(appId),
-      { name },
-      GetHostedAppResponseSchema,
-    );
-    return parsed.hostedApp;
-  }
-
   async remove(appId: AppId): Promise<void> {
-    const link = await this.#requireLink();
+    const session = await this.#requireSession();
     await this.#requestJson(
-      link,
+      session.publishApiUrl,
+      session.token,
       "DELETE",
       hostedAppByAppIdPath(appId),
       undefined,
@@ -199,9 +227,10 @@ export class HostedAppsClient implements HostedAppsClientPort {
   }
 
   async logs(appId: AppId): Promise<HostedAppLogsResponse> {
-    const link = await this.#requireLink();
+    const session = await this.#requireSession();
     return this.#requestJson(
-      link,
+      session.publishApiUrl,
+      session.token,
       "GET",
       hostedAppLogsPath(appId),
       undefined,
@@ -213,9 +242,10 @@ export class HostedAppsClient implements HostedAppsClientPort {
     appId: AppId,
     input: { readonly accessId: string; readonly expiresAt: string | null },
   ): Promise<HostedAppAccessSummary> {
-    const link = await this.#requireLink();
+    const session = await this.#requireSession({ beforeEffect: true });
     const parsed = await this.#requestJson(
-      link,
+      session.publishApiUrl,
+      session.token,
       "POST",
       hostedAppAccessGrantPath(appId),
       {
@@ -227,32 +257,92 @@ export class HostedAppsClient implements HostedAppsClientPort {
     return parsed.access;
   }
 
-  async revokeAccess(appId: AppId, accessId?: string): Promise<number> {
-    const link = await this.#requireLink();
-    const parsed = await this.#requestJson(
-      link,
+  async revokeAccess(appId: AppId, accessId?: string): Promise<RevokeHostedAppAccessResponse> {
+    const session = await this.#requireSession();
+    return this.#requestJson(
+      session.publishApiUrl,
+      session.token,
       "POST",
       hostedAppAccessRevokePath(appId),
       accessId ? { accessId } : {},
       RevokeHostedAppAccessResponseSchema,
     );
-    return parsed.revoked;
   }
 
-  async #requireLink(): Promise<HostedAppsAccountLink> {
-    const link = await this.#accountLink();
-    if (!link) {
-      throw new OpensteerError({
+  async #requireSession(options?: { beforeEffect: true }): Promise<{
+    readonly publishApiUrl: string;
+    readonly token: string;
+  }> {
+    const session = await this.#resolveSession();
+    if (!session || !session.enabled || !session.publishApiUrl || !session.token) {
+      const error = new OpensteerError({
         code: "conflict",
         reason: "hosted-apps-unavailable",
-        message: "Sign in to your Opensteer account to host server apps in the cloud.",
+        message: "Sign in to your Opensteer account to share apps.",
       });
+      throw options?.beforeEffect ? raisedBeforeEffect(error) : error;
     }
-    return link;
+    return { publishApiUrl: session.publishApiUrl, token: session.token };
+  }
+
+  async #resolveSession(): Promise<CachedPublishSession | null> {
+    const link = await this.#accountLink();
+    if (!link) return null;
+    const linkKey = `${link.issuer}:${link.hostCredential.slice(0, 12)}`;
+    const now = this.#nowMs();
+    if (
+      this.#sessionCache &&
+      this.#sessionCache.linkKey === linkKey &&
+      this.#sessionCache.expiresAtMs > now
+    ) {
+      return this.#sessionCache;
+    }
+    try {
+      const response = await this.#fetch(new URL(hostPublishTokenPath, link.issuer), {
+        method: "POST",
+        headers: { authorization: `Bearer ${link.hostCredential}` },
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
+      });
+      const parsed = await parseJsonResponse(response, HostPublishTokenResponseSchema);
+      if (!parsed.enabled) {
+        this.#sessionCache = {
+          linkKey,
+          enabled: false,
+          maxAppsPerAccount: 20,
+          maxArchiveBytes: 50 * 1_024 * 1_024,
+          expiresAtMs: now + negativeTokenTtlMs,
+        };
+        return this.#sessionCache;
+      }
+      const tokenExpiryMs = Date.parse(parsed.expiresAt);
+      const cacheUntil = Math.max(now + 10_000, tokenExpiryMs - tokenRefreshSkewMs);
+      this.#sessionCache = {
+        linkKey,
+        enabled: true,
+        publishApiUrl: parsed.publishApiUrl,
+        hostedAppsDomain: parsed.hostedAppsDomain,
+        token: parsed.token,
+        maxAppsPerAccount: parsed.maxAppsPerAccount,
+        maxArchiveBytes: parsed.maxArchiveBytes,
+        expiresAtMs: cacheUntil,
+      };
+      return this.#sessionCache;
+    } catch {
+      this.#sessionCache = {
+        linkKey,
+        enabled: false,
+        maxAppsPerAccount: 20,
+        maxArchiveBytes: 50 * 1_024 * 1_024,
+        expiresAtMs: now + negativeTokenTtlMs,
+      };
+      return this.#sessionCache;
+    }
   }
 
   async #requestJson<T>(
-    link: HostedAppsAccountLink,
+    baseUrl: string,
+    token: string,
     method: string,
     path: string,
     body: unknown,
@@ -261,26 +351,29 @@ export class HostedAppsClient implements HostedAppsClientPort {
     signal?: AbortSignal,
   ): Promise<T> {
     const timeout = AbortSignal.timeout(timeoutMs);
-    const response = await this.#fetch(new URL(path, link.issuer), {
+    const response = await this.#fetch(new URL(path, baseUrl), {
       method,
       headers: {
-        authorization: `Bearer ${link.hostCredential}`,
+        authorization: `Bearer ${token}`,
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       redirect: "error",
       signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     });
-    return parseControlPlaneResponse(response, schema);
+    if (response.status === 401) {
+      this.#sessionCache = null;
+    }
+    return parseJsonResponse(response, schema);
   }
 }
 
-async function parseControlPlaneResponse<T>(
+async function parseJsonResponse<T>(
   response: Response,
   schema: { parse(input: unknown): T },
 ): Promise<T> {
   const bytes = await readBoundedResponse(response, {
-    maximumBytes: maxControlPlaneResponseBytes,
+    maximumBytes: maxResponseBytes,
     sizeError: () =>
       new OpensteerError({
         code: "internal",

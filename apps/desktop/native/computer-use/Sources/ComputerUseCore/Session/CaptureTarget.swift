@@ -16,10 +16,12 @@ struct CaptureTarget: Sendable, Equatable {
   let app: AppIdentity
   let process: ProcessStamp
   let windowID: CGWindowID
+  let publicWindowId: String
   var windowToken: AXWindowToken? = nil
 
   func matchesWindow(_ other: CaptureTarget) -> Bool {
-    process == other.process && windowID == other.windowID && windowToken == other.windowToken
+    publicWindowId == other.publicWindowId && process == other.process
+      && windowID == other.windowID && windowToken == other.windowToken
       && AppCatalog.sameIdentity(app, other.app)
   }
 }

@@ -2,6 +2,8 @@ import { act, failureWords, refusalReason } from "../use-action.js";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { DeviceIdSchema, type BrowserSurfaceId } from "@opensteer/core";
 import {
+  displayPictureWords,
+  mediaPictureRetry,
   openWindowTabAgain,
   opensWindowAgain,
   type HostClient,
@@ -247,6 +249,12 @@ export function OwnerView({
   const reopenEligible =
     hostConnected && (computer === null || (readiness !== computer && current?.state !== "ready"));
   const resting = phone && source === null;
+  // A Mac window's picture says why it withholds or lost its picture, in the computer's words.
+  const pictureWords = displayPictureWords(display.pictureStatus, {
+    machine: machineName,
+    phone,
+    target: targetName,
+  });
   const ordinaryState: {
     readonly words: string;
     readonly busy: boolean;
@@ -282,13 +290,15 @@ export function OwnerView({
               target: targetName,
             }),
           }
-        : shown
-          ? null
-          : {
-              busy: true,
-              reopen: false,
-              words: phone ? `Connecting to ${machineName}…` : display.startingWords,
-            };
+        : pictureWords !== null
+          ? { busy: false, reopen: mediaPictureRetry(display.pictureStatus), words: pictureWords }
+          : shown
+            ? null
+            : {
+                busy: true,
+                reopen: false,
+                words: phone ? `Connecting to ${machineName}…` : display.startingWords,
+              };
   const state = restarting
     ? { busy: true, reopen: false, words: "Reconnecting…" }
     : timedOut

@@ -1,14 +1,5 @@
-import {
-  accountRouter,
-  defineApp,
-  defineProvider,
-  oauth2,
-  renameTools,
-  withApprovals,
-  ProviderError,
-} from "apps";
+import { accountRouter, defineApp, defineProvider, oauth2, renameTools, ProviderError } from "apps";
 import { mcpRouter } from "apps/mcp";
-import { always } from "apps/operations/approval";
 
 const server = {
   url: "https://chatmcp.googleapis.com/mcp/v1",
@@ -20,7 +11,6 @@ const headers = (account: { readonly fields: { readonly access_token: string } }
 
 const tools = {
   search_conversations: "query",
-  send_message: "mutation",
 } as const;
 
 const provider = defineProvider({
@@ -33,10 +23,7 @@ const provider = defineProvider({
       tokenUrl: "https://oauth2.googleapis.com/token",
       revocationUrl: "https://oauth2.googleapis.com/revoke",
       tokenEndpointAuthMethod: "client_secret_post",
-      scopes: [
-        "https://www.googleapis.com/auth/chat.spaces.readonly",
-        "https://www.googleapis.com/auth/chat.messages.create",
-      ],
+      scopes: ["https://www.googleapis.com/auth/chat.spaces.readonly"],
       authorizationParams: {
         access_type: "offline",
         prompt: "consent",
@@ -60,10 +47,7 @@ export default defineApp(
           { ...server, account, headers: headers(account), signal },
           tools,
         );
-        const allowed = renameTools(router, (name) =>
-          Object.hasOwn(tools, name) ? name : undefined,
-        );
-        return withApprovals(allowed, (tool) => (tool.kind === "mutation" ? always() : undefined));
+        return renameTools(router, (name) => (Object.hasOwn(tools, name) ? name : undefined));
       },
       { signal },
     ),

@@ -274,22 +274,35 @@ it("preserves app, engine and runner estates and their backend identities across
   await sql`insert into app_kv (app_id, key, value, size_bytes)
     values (${html}, 'counter', '{"value":2}', 11)`.execute(database);
   const deploymentId = `had_${randomUUID()}`;
+  const staticDeploymentId = `had_${randomUUID()}`;
+  const archivedDeploymentId = `had_${randomUUID()}`;
   const hostedLink = "https://visitor.example.invalid/share/retained";
+  // A live server app mid-redeploy, a static app being unshared while its upload is cancelled, and
+  // an archived static app: every hosted kind and lifecycle state the standalone service records.
   await sql`insert into app_hosted_deployments
-    (app_id, deployment_id, url, persistent_data, env_keys, live_version, deployed_at, operation_stage,
-     operation_version, operation_started_at, failure_stage, failure_version, failure_message, failed_at)
-    values (${server}, ${deploymentId}, 'https://retained.example.invalid', true, '["KEY"]', 1, ${archivedAt},
-      'building', 1, ${publishedAt}, 'starting', 1, 'Exited', ${archivedAt})`.execute(database);
+    (app_id, deployment_id, kind, status, url, persistent_data, env_keys, live_version, deployed_at,
+     operation_stage, operation_version, operation_started_at, operation_cancelling, failure_stage,
+     failure_version, failure_message, failed_at, unshared_at, cleanup_at, archived_at)
+    values (${server}, ${deploymentId}, 'server', 'live', 'https://retained.example.invalid', true, '["KEY"]', 1,
+      ${archivedAt}, 'building', 1, ${publishedAt}, false, 'starting', 1, 'Exited', ${archivedAt}, null, null, null),
+      (${html}, ${staticDeploymentId}, 'static', 'unshared', 'https://static.example.invalid', false, '[]', 3,
+      ${archivedAt}, 'uploading', 3, ${publishedAt}, true, null, null, null, null, ${publishedAt}, ${publishedAt},
+      null),
+      (${bundle}, ${archivedDeploymentId}, 'static', 'archived', 'https://archived.example.invalid', false, '[]',
+      null, null, null, null, null, false, null, null, null, null, ${archivedAt}, ${archivedAt}, ${publishedAt})
+  `.execute(database);
   await sql`insert into app_hosted_cleanup_queue (app_id, created_at) values (${appId()}, ${publishedAt})`.execute(
     database,
   );
   const homeLinkId = randomUUID();
   const hostedLinkId = randomUUID();
-  await sql`insert into app_access (id, app_id, kind, granted_by, created_at, last_used_at, external_link)
-    values (${homeLinkId}, ${html}, 'link', '{"kind":"user-session"}', ${archivedAt}, ${publishedAt}, null),
-      (${hostedLinkId}, ${server}, 'link', '{"kind":"user-session"}', ${archivedAt}, null, ${hostedLink})`.execute(
-    database,
-  );
+  // A link shared from the Home itself was revoked when sharing moved to the hosted service.
+  await sql`insert into app_access
+    (id, app_id, kind, granted_by, created_at, last_used_at, external_link, revoked_at)
+    values (${homeLinkId}, ${html}, 'link', '{"kind":"user-session"}', ${archivedAt}, ${publishedAt}, null,
+      ${publishedAt}),
+      (${hostedLinkId}, ${server}, 'link', '{"kind":"user-session"}', ${archivedAt}, null, ${hostedLink},
+      null)`.execute(database);
   const deviceId = await getSelfDeviceId(database, home.runnerId);
   expect(deviceId).not.toBeNull();
   const openTab = createId("tab");
@@ -437,12 +450,12 @@ it("preserves app, engine and runner estates and their backend identities across
   const result = await migrateToLatest(database);
   expect(result.results).toEqual([
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
-    { migrationName: "0150_managed_plugin_mcp", direction: "Up", status: "Success" },
-    { migrationName: "0151_plugin_page_selection", direction: "Up", status: "Success" },
-    { migrationName: "0152_plugin_server_lifecycle", direction: "Up", status: "Success" },
-    { migrationName: "0153_plugin_packaged_pages", direction: "Up", status: "Success" },
-    { migrationName: "0154_retire_plugin_placements", direction: "Up", status: "Success" },
-    { migrationName: "0155_plugin_server_components", direction: "Up", status: "Success" },
+    { migrationName: "0151_managed_plugin_mcp", direction: "Up", status: "Success" },
+    { migrationName: "0152_plugin_page_selection", direction: "Up", status: "Success" },
+    { migrationName: "0153_plugin_server_lifecycle", direction: "Up", status: "Success" },
+    { migrationName: "0154_plugin_packaged_pages", direction: "Up", status: "Success" },
+    { migrationName: "0155_retire_plugin_placements", direction: "Up", status: "Success" },
+    { migrationName: "0156_plugin_server_components", direction: "Up", status: "Success" },
   ]);
   const registry = new PluginRegistryStore(database);
   const all = database.selectFrom("pluginRegistryPlugins").selectAll().orderBy("id");
@@ -481,23 +494,65 @@ it("preserves app, engine and runner estates and their backend identities across
     { pluginId: html, key: "counter", value: { value: 2 }, sizeBytes: 11 },
   ]);
   expect(
-    await database.selectFrom("pluginAccess").selectAll().orderBy("target").execute(),
+    await database
+      .selectFrom("pluginAccess")
+      .selectAll()
+      .orderBy("externalLink", (order) => order.nullsFirst())
+      .execute(),
   ).toMatchObject([
-    { id: homeLinkId, pluginId: html, target: "home-pages", lastUsedAt: publishedAt },
-    { id: hostedLinkId, pluginId: server, target: "hosted", externalLink: hostedLink },
+    {
+      id: homeLinkId,
+      pluginId: html,
+      externalLink: null,
+      lastUsedAt: publishedAt,
+      revokedAt: publishedAt,
+    },
+    { id: hostedLinkId, pluginId: server, externalLink: hostedLink, revokedAt: null },
   ]);
-  expect(await database.selectFrom("pluginHostedDeployments").selectAll().execute()).toMatchObject([
+  expect(
+    await database.selectFrom("pluginHostedDeployments").selectAll().orderBy("url").execute(),
+  ).toMatchObject([
+    {
+      pluginId: bundle,
+      deploymentId: archivedDeploymentId,
+      kind: "static",
+      status: "archived",
+      liveVersion: null,
+      operationCancelling: false,
+      unsharedAt: archivedAt,
+      cleanupAt: archivedAt,
+      archivedAt: publishedAt,
+    },
     {
       pluginId: server,
       deploymentId,
+      kind: "server",
+      status: "live",
       envKeys: ["KEY"],
       persistentData: true,
       liveVersion: 1,
       operationVersion: 1,
       operationStage: "building",
+      operationCancelling: false,
       failureVersion: 1,
       failureMessage: "Exited",
+      unsharedAt: null,
+      cleanupAt: null,
+      archivedAt: null,
       liveSourceDigest: null,
+    },
+    {
+      pluginId: html,
+      deploymentId: staticDeploymentId,
+      kind: "static",
+      status: "unshared",
+      liveVersion: 3,
+      operationStage: "uploading",
+      operationVersion: 3,
+      operationCancelling: true,
+      unsharedAt: publishedAt,
+      cleanupAt: publishedAt,
+      archivedAt: null,
     },
   ]);
   expect(await database.selectFrom("pluginHostedCleanupQueue").selectAll().execute()).toHaveLength(
@@ -505,24 +560,24 @@ it("preserves app, engine and runner estates and their backend identities across
   );
   expect(
     (
-      await sql`select id, plugin_id, generation, closed_at from personal_tabs order by generation`.execute(
+      await sql`select id, app_id, generation, closed_at from personal_tabs order by generation`.execute(
         database,
       )
     ).rows,
   ).toEqual([
-    { id: openTab, pluginId: html, generation: "1", closedAt: null },
-    { id: closedTab, pluginId: server, generation: "4", closedAt: publishedAt },
+    { id: openTab, appId: html, generation: "1", closedAt: null },
+    { id: closedTab, appId: server, generation: "4", closedAt: publishedAt },
   ]);
   expect(
     (
-      await sql`select id, plugin_id, position, view from transcript_items where plugin_id is not null`.execute(
+      await sql`select id, app_id, position, view from transcript_items where app_id is not null`.execute(
         database,
       )
     ).rows,
   ).toEqual([
     {
       id: `app:${html}`,
-      pluginId: html,
+      appId: html,
       position: "11",
       view: { title: "Retained card", version: 1 },
     },
@@ -1020,20 +1075,21 @@ it("records the origin once for both pages and server publications", async () =>
   });
 });
 
-it("rolls back the migration when a published app's active version is absent", async () => {
+it("boots with a published app whose active version is absent, projected without one", async () => {
   const id = appId();
   await legacyApp(id, 1);
-  await expect(migrateToLatest(database)).rejects.toMatchObject({
-    cause: expect.objectContaining({ code: "23503" }),
+  expect((await migrateToLatest(database)).results).toEqual([
+    { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
+  ]);
+  expect(await new PluginRegistryStore(database).get(home.userId, id)).toMatchObject({
+    id,
+    latestVersion: 1,
+    activeVersion: null,
   });
-  expect(
-    (await sql`select to_regclass('public.plugin_registry_plugins') as registry`.execute(database))
-      .rows,
-  ).toEqual([{ registry: null }]);
   expect(await database.selectFrom("apps").select("id").execute()).toEqual([{ id }]);
 });
 
-it("rolls back on an active engine version owned by a different principal", async () => {
+it("boots with an active engine version owned by a different principal, projected inactive", async () => {
   const id = appId();
   await engineSchema();
   await sql`insert into plugin_engine.plugin_engine_deployments (id, code, owner, build, created_at)
@@ -1044,11 +1100,15 @@ it("rolls back on an active engine version owned by a different principal", asyn
     values (${id}, 'personal', 'code_owner', 'notes', 'Notes', 'foreign_deployment', ${archivedAt})`.execute(
     database,
   );
-  await expect(migrateToLatest(database)).rejects.toMatchObject({
-    cause: expect.objectContaining({
-      message: expect.stringContaining("foreign or missing active deployment"),
-    }),
+  expect((await migrateToLatest(database)).results).toEqual([
+    { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
+  ]);
+  expect(await new PluginRegistryStore(database).get(home.userId, id)).toMatchObject({
+    id,
+    latestVersion: 0,
+    activeVersion: null,
   });
+  expect(await database.selectFrom("pluginRegistryVersions").selectAll().execute()).toEqual([]);
   expect(
     (
       await sql`select id, active_deployment from plugin_engine.plugin_engine_apps`.execute(

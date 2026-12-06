@@ -1,4 +1,4 @@
-import { ComputerViewIdSchema, IsoDateTimeSchema } from "@opensteer/core";
+import { ComputerViewIdSchema, IsoDateTimeSchema, TabIdSchema } from "@opensteer/core";
 import { z } from "zod";
 import { ComputerUseSessionIdSchema } from "./computer-use-id.js";
 import { RunnerAuxiliaryFrameFenceSchema } from "./runner-auxiliary.js";
@@ -59,25 +59,46 @@ export type DisplayStreamId = z.infer<typeof DisplayStreamIdSchema>;
 /** Read only from previous-release viewers, whose Take over named a control; never issued. */
 export const DisplayControlIdSchema = z.string().regex(new RegExp(`^dcl_${uuid}$`, "i"));
 
-/** Viewer authority is independent of the shared phone producer. */
+/** A task's Watch: the session's current window for `appKey`, or its phone display. */
+export const TaskSessionDisplaySourceSchema = z.strictObject({
+  kind: z.literal("task-session"),
+  sessionId: ComputerUseSessionIdSchema,
+  appKey: z.string().min(1).max(255).optional(),
+});
+/** A person's Take over: the target bound to that owner-view record. */
+export const OwnerViewDisplaySourceSchema = z.strictObject({
+  kind: z.literal("owner-view"),
+  viewId: ComputerViewIdSchema,
+  generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+});
+/** A person's open window or phone tab; the Home resolves it and it never reaches a producer. */
+export const TabDisplaySourceSchema = z.strictObject({
+  kind: z.literal("tab"),
+  tabId: TabIdSchema,
+});
+/** How a viewer names a display. Viewer authority is independent of the shared producer. */
 export const DisplaySourceSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("task-session"),
-    sessionId: ComputerUseSessionIdSchema,
-    appKey: z.string().min(1).max(255).optional(),
-  }),
-  z.strictObject({
-    kind: z.literal("owner-view"),
-    viewId: ComputerViewIdSchema,
-    generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  }),
+  TaskSessionDisplaySourceSchema,
+  OwnerViewDisplaySourceSchema,
+  TabDisplaySourceSchema,
 ]);
 export type DisplaySource = z.infer<typeof DisplaySourceSchema>;
-export const DisplayDemandSchema = z.array(DisplaySourceSchema).max(8);
+/** The sources a producer (Runner, helper, phone) is told about: never a tab. */
+export const DisplayProducerSourceSchema = z.discriminatedUnion("kind", [
+  TaskSessionDisplaySourceSchema,
+  OwnerViewDisplaySourceSchema,
+]);
+export type DisplayProducerSource = z.infer<typeof DisplayProducerSourceSchema>;
+export const DisplayDemandSchema = z.array(DisplayProducerSourceSchema).max(8);
 export function displaySourceKey(source: DisplaySource): string {
-  return source.kind === "task-session"
-    ? `task:${source.sessionId}:${source.appKey ?? "phone"}`
-    : `owner:${source.viewId}:${source.generation}`;
+  switch (source.kind) {
+    case "task-session":
+      return `task:${source.sessionId}:${source.appKey ?? "phone"}`;
+    case "owner-view":
+      return `owner:${source.viewId}:${source.generation}`;
+    case "tab":
+      return `tab:${source.tabId}`;
+  }
 }
 
 /** The helper mints this token for one verified process and exact window lifetime. */
@@ -197,6 +218,10 @@ export const DisplayStreamReasonSchema = z.enum([
   "owner-revoked",
   "locked-screen",
   "data-socket-failed",
+  /** The helper's current capture target is not the window a tab or Watch named. */
+  "window-not-current",
+  /** No live session holds the window a tab names. */
+  "no-current-session",
 ]);
 export type DisplayStreamReason = z.infer<typeof DisplayStreamReasonSchema>;
 
@@ -491,12 +516,64 @@ export function decodeDisplayViewerFrame(value: Uint8Array): {
   const { header, payload } = decodeEnvelope(value);
   return { header: DisplayViewerFrameHeaderSchema.parse(header), payload };
 }
+// A Mac window's still: one small JPEG after its stream goes quiet.
+export const macVideoPosterMaxLongSide = 640;
+export const macVideoPosterMaxPayloadBytes = 512 * 1_024;
+const posterDimension = z.number().int().positive().max(macVideoPosterMaxLongSide);
+/** The helper's poster for one capture generation, on the same attachment as its frames. */
+export const MacVideoPosterHeaderSchema = z.strictObject({
+  streamId: DisplayStreamIdSchema,
+  generation: DisplayGenerationSchema,
+  poster: z.literal("jpeg"),
+  width: posterDimension,
+  height: posterDimension,
+});
+export type MacVideoPosterHeader = z.infer<typeof MacVideoPosterHeaderSchema>;
+function validatePosterPayload(payload: Uint8Array): void {
+  if (payload.byteLength < 1 || payload.byteLength > macVideoPosterMaxPayloadBytes)
+    throw new Error("Invalid display poster payload size.");
+}
+export function encodeMacVideoPoster(
+  header: MacVideoPosterHeader,
+  payload: Uint8Array,
+): Uint8Array {
+  validatePosterPayload(payload);
+  return encodeEnvelope(MacVideoPosterHeaderSchema.parse(header), payload);
+}
+export function decodeMacVideoPoster(value: Uint8Array): {
+  readonly header: MacVideoPosterHeader;
+  readonly payload: Uint8Array;
+} {
+  const { header, payload } = decodeEnvelope(value);
+  validatePosterPayload(payload);
+  return { header: MacVideoPosterHeaderSchema.parse(header), payload };
+}
+export type MacVideoAttachmentRecord =
+  | {
+      readonly kind: "frame";
+      readonly header: DisplayMediaFrameHeader;
+      readonly payload: Uint8Array;
+    }
+  | {
+      readonly kind: "poster";
+      readonly header: MacVideoPosterHeader;
+      readonly payload: Uint8Array;
+    };
+/** One record of the helper's attachment: a frame, or a poster (its header names `poster`). */
+export function decodeMacVideoAttachmentRecord(value: Uint8Array): MacVideoAttachmentRecord {
+  const { header, payload } = decodeEnvelope(value);
+  if (typeof header === "object" && header !== null && "poster" in header) {
+    validatePosterPayload(payload);
+    return { kind: "poster", header: MacVideoPosterHeaderSchema.parse(header), payload };
+  }
+  return { kind: "frame", header: DisplayMediaFrameHeaderSchema.parse(header), payload };
+}
 function validatePayload(payload: Uint8Array): void {
   if (payload.byteLength < 1 || payload.byteLength > displayMaxFramePayloadBytes)
     throw new Error("Invalid display frame payload size.");
 }
 function encodeEnvelope(
-  header: DisplayViewerFrameHeader | DisplayMediaFrameHeader,
+  header: DisplayViewerFrameHeader | DisplayMediaFrameHeader | MacVideoPosterHeader,
   payload: Uint8Array,
 ): Uint8Array {
   validatePayload(payload);

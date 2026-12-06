@@ -43,6 +43,11 @@ import {
 export { temporaryComputersMigrationName } from "./temporary-computers-migration.js";
 import { SIDEBAR_TASK_SQL, sidebarTaskMigrationName } from "./sidebar-task-migration.js";
 export { sidebarTaskMigrationName } from "./sidebar-task-migration.js";
+import {
+  APP_UNIFIED_HOSTED_PUBLISHING_SQL,
+  appUnifiedHostedPublishingMigrationName,
+} from "./app-unified-hosted-migration.js";
+export { appUnifiedHostedPublishingMigrationName } from "./app-unified-hosted-migration.js";
 import { applyPluginRegistry, pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 import {
   applyPluginServerCutover,
@@ -1332,6 +1337,11 @@ export function migrationProvider(options?: {
                   await sql.raw(SIDEBAR_TASK_SQL).execute(database);
                 },
               },
+              [appUnifiedHostedPublishingMigrationName]: {
+                async up(database) {
+                  await sql.raw(APP_UNIFIED_HOSTED_PUBLISHING_SQL).execute(database);
+                },
+              },
               [uiBuildsMigrationName]: {
                 async up(database) {
                   await sql.raw(UI_BUILDS_SQL).execute(database);
@@ -1339,7 +1349,7 @@ export function migrationProvider(options?: {
               },
               [pluginRegistryMigrationName]: { up: applyPluginRegistry },
               [pluginServerCutoverMigrationName]: { up: applyPluginServerCutover },
-              "0150_managed_plugin_mcp": {
+              "0151_managed_plugin_mcp": {
                 up: async (db) => {
                   await sql`
                     alter table plugin_server_attempts drop constraint plugin_server_attempts_backend_check;
@@ -1347,9 +1357,9 @@ export function migrationProvider(options?: {
                   `.execute(db);
                 },
               },
-              "0151_plugin_page_selection": { up: applyPluginPageSelection },
-              "0152_plugin_server_lifecycle": { up: applyPluginServerLifecycle },
-              "0153_plugin_packaged_pages": {
+              "0152_plugin_page_selection": { up: applyPluginPageSelection },
+              "0153_plugin_server_lifecycle": { up: applyPluginServerLifecycle },
+              "0154_plugin_packaged_pages": {
                 up: async (db) => {
                   await sql`alter table plugin_versions add column pages jsonb`.execute(db);
                   await sql.raw(registryPackageVersionProjection(true)).execute(db);
@@ -1358,8 +1368,8 @@ export function migrationProvider(options?: {
                     .execute(db);
                 },
               },
-              "0154_retire_plugin_placements": { up: applyPluginPlacementRetirement },
-              "0155_plugin_server_components": {
+              "0155_retire_plugin_placements": { up: applyPluginPlacementRetirement },
+              "0156_plugin_server_components": {
                 up: async (db) => {
                   await sql`
                     create table plugin_server_components (

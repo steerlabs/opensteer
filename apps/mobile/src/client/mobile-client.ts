@@ -1435,6 +1435,8 @@ export class MobileClient {
     this.#selectionFileLoaded = true;
     this.#releaseAttachment();
     this.#attachedDeploymentId = id;
+    // Before this Home is dialed, and whether or not it can be: no other Home's build opens.
+    await this.#homeUi?.select(id);
     this.#beginSavedView(
       id,
       this.#attachmentAttempt,
@@ -1531,6 +1533,11 @@ export class MobileClient {
     signal?: AbortSignal,
   ): Promise<AttachmentOutcome> {
     const current = () => !signal?.aborted && this.#isCurrentSelection(id, attempt);
+    // A launch running another Home's build reopens as the standard interface rather than hand
+    // it this Home's client. Should the reload not happen, nothing is attached: the person
+    // reopens Opensteer, whose standard interface attaches as usual.
+    if (this.#homeUi && !(await this.#homeUi.admit(id))) return { kind: "unroutable" };
+    if (!current()) return { kind: "superseded" };
     let catalog: DeploymentCatalog;
     // An external catalog writer can overtake either fence read. Reassert this
     // explicit selection and resolve again; a route and a credential from two
@@ -1879,11 +1886,14 @@ export class MobileClient {
   }
 
   async #deselectNow(): Promise<void> {
+    // Back on the list, no Home is this phone's: the next launch is stock.
+    const left = this.#attachedDeploymentId ?? this.#selectionPreference ?? null;
     await this.#selectionFile.write(null);
     this.savedViews.select(null, null, () => false);
     this.#selectionPreference = null;
     this.#selectionFileLoaded = true;
     this.#releaseAttachment();
+    if (left !== null) this.#homeUi?.forget(left);
     await this.#republish();
   }
 
@@ -1907,6 +1917,7 @@ export class MobileClient {
     this.#selectionFileLoaded = true;
     this.#releaseAttachment();
     this.#attachedDeploymentId = id;
+    await this.#homeUi?.select(id);
   }
 
   /**

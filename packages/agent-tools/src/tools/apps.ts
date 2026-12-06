@@ -12,7 +12,7 @@ export const app_publish = defineAgentTool({
   name: "app_publish",
   title: "Publish an app",
   description:
-    "Publish UTF-8 HTML, a static bundle with static: true and index.html, or a server folder from Agent home. Use appId from app_list to update an app. With Full access, start runs and verifies a server listening on 127.0.0.1 at PORT before publishing. Its port stays fixed. Publishing HTML or a static bundle stops the app's previous server. Publishing adds a chat card. Open its tab with tab_open using kind app.",
+    "Publish UTF-8 HTML, a static bundle with static: true and index.html, or a server folder from Agent home. Use appId from app_list to update an app. With Full access, start runs and verifies a server listening on 127.0.0.1 at PORT before publishing. Its port stays fixed. Set persistentData to keep the hosted server's ./data in the cloud. Publishing HTML or a static bundle stops the local server. Publishing adds a chat card. Open its tab with tab_open using kind app.",
   input: AppPublishInputSchema,
   output: AppPublishOutputSchema,
   access: "write",

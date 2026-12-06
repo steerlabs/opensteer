@@ -4,13 +4,20 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { createId } from "@opensteer/core";
+import {
+  MediaRecordType,
+  decodeMediaRecord,
+  encodeAckRecord,
+  type MediaFrameRecord,
+} from "@opensteer/media";
+import { MediaUplink } from "@opensteer/runner-client";
 import { WebSocketServer } from "ws";
 import { expect, it, vi } from "vitest";
 import {
   ComputerUseBridgeRequestSchema,
   HostIntegrationsDisplayResolveSchema,
-  HostIntegrationsDisplayStartSchema,
-  HostIntegrationsDisplayDemandSchema,
+  HostIntegrationsMediaStartSchema,
+  HostIntegrationsMediaDemandSchema,
   RunnerAuxiliaryFrameFenceSchema,
   DisplaySourceSchema,
   DisplayStreamIdSchema,
@@ -72,7 +79,8 @@ it.each([
     let relay: MacWindowVideoRelay | undefined;
     const requests: ComputerUseBridgeRequest[] = [];
     const events: MacVideoEvent[] = [];
-    const received: Buffer[] = [];
+    const received: MediaFrameRecord[] = [];
+    let uplink: MediaUplink | undefined;
     const credits: unknown[] = [];
     const waitingInputs: { timeout: number | undefined; reply: () => void }[] = [];
     let now = 10;
@@ -221,6 +229,7 @@ it.each([
                 bindingId,
                 ...(supported && !legacy ? { editingVersion: 1 } : {}),
               },
+              windowId: "win_00000000-0000-4000-8000-000000000042",
             });
           } else if (frame.method === "display.start") answer({ attachmentToken });
           else if (frame.method === "display.input") {
@@ -246,15 +255,17 @@ it.each([
           } else answer({});
         });
       });
-      host.on("connection", (socket) => {
+      host.on("connection", (socket, request) => {
+        expect(request.url).toBe("/internal/v1/media");
+        expect(request.headers.authorization).toBe("Bearer fixture.ticket.value");
         socket.on("message", (raw, binary) => {
           expect(binary).toBe(true);
-          received.push(Buffer.from(raw as Buffer));
+          const record = decodeMediaRecord(new Uint8Array(raw as Buffer));
+          if (record.type !== MediaRecordType.FRAME) return;
+          received.push(record);
           socket.send(
-            JSON.stringify({
-              type: "display.ack",
-              sequence: decodeDisplayMediaFrame(Buffer.from(raw as Buffer)).header.sequence,
-            }),
+            encodeAckRecord(record.header.stream, record.header.epoch, record.header.sequence),
+            { binary: true },
           );
         });
       });
@@ -264,13 +275,19 @@ it.each([
           url: new URL(`http://127.0.0.1:${desktopAddress.port}/computer-use`),
         },
       });
-      relay = new MacWindowVideoRelay(
-        handler,
-        { hostOrigin: new URL(`http://127.0.0.1:${hostAddress.port}`), mode: "development" },
-        async (event) => {
-          events.push(event);
+      uplink = new MediaUplink({
+        transport: {
+          hostOrigin: new URL(`http://127.0.0.1:${hostAddress.port}`),
+          mode: "development",
         },
-      );
+        requestTicket: async () => undefined,
+      });
+      uplink.activate();
+      await uplink.connectWithTicket("fixture.ticket.value");
+      await expect.poll(() => uplink!.connected).toBe(true);
+      relay = new MacWindowVideoRelay(handler, uplink, async (event) => {
+        events.push(event);
+      });
       relay.handle(
         HostIntegrationsDisplayResolveSchema.parse({
           ...fence,
@@ -302,36 +319,44 @@ it.each([
       });
       if (peer.startsWith("uncached-")) handler.releaseSessions();
       relay.handle(
-        HostIntegrationsDisplayStartSchema.parse({
+        HostIntegrationsMediaStartSchema.parse({
           ...fence,
-          type: "host.integrations.display.start",
-          display: "main",
-          revision: 0,
+          type: "host.integrations.media.start",
+          stream: 7,
           streamId,
           target: { kind: "mac-window", bindingId },
           sources: [source],
           maxLongSide: 1280,
           maxFps: 60,
-          ...(peer !== "unconfirmed-profile" ? { displayProfile: 1, maxBitrate: null } : {}),
+          maxBitrate: null,
           timeoutMs: 5_000,
-          dataTicket: "fixture.ticket.value",
         }),
       );
       await expect.poll(() => received.length).toBe(1);
-      expect(received[0]?.equals(Buffer.from(media))).toBe(true);
+      const helperFrame = decodeDisplayMediaFrame(media);
+      expect(received[0]?.header).toMatchObject({
+        stream: 7,
+        epoch: 1,
+        sequence: 0,
+        keySequence: 0,
+        width: 320,
+        height: 240,
+      });
+      expect(Buffer.from(received[0]!.payload).equals(Buffer.from(helperFrame.payload))).toBe(true);
+      // The bridge negotiates the rate profile: a helper without it gets 30 fps and no cap.
+      const profile = peer === "current" || peer === "unconfirmed-profile";
       const started = requests.find((r) => r.method === "display.start");
-      expect(started?.params).toMatchObject({ maxFps: peer === "current" ? 60 : 30 });
-      if (peer === "current") expect(started?.params).toHaveProperty("maxBitrate", null);
+      expect(started?.params).toMatchObject({ maxFps: profile ? 60 : 30 });
+      if (profile) expect(started?.params).toHaveProperty("maxBitrate", null);
       else expect(started?.params).not.toHaveProperty("maxBitrate");
-      for (const maxBitrate of [900_000, null]) {
+      for (const [index, maxBitrate] of [900_000, null].entries()) {
         const count = requests.filter((r) => r.method === "display.demand").length;
         relay.handle(
-          HostIntegrationsDisplayDemandSchema.parse({
+          HostIntegrationsMediaDemandSchema.parse({
             ...fence,
-            type: "host.integrations.display.demand",
+            type: "host.integrations.media.demand",
             streamId,
-            display: "main",
-            revision: 1,
+            revision: index + 1,
             sources: [source],
             maxBitrate,
           }),
@@ -342,7 +367,7 @@ it.each([
           { timeout: 2_000 },
         );
         const params = requests.filter((r) => r.method === "display.demand").at(-1)?.params;
-        if (peer === "current") expect(params).toHaveProperty("maxBitrate", maxBitrate);
+        if (profile) expect(params).toHaveProperty("maxBitrate", maxBitrate);
         else expect(params).not.toHaveProperty("maxBitrate");
       }
       await expect.poll(() => credits).toEqual([{ type: "display.ack", sequence: 0 }]);
@@ -494,12 +519,11 @@ it.each([
       if (unchangedReadiness || peer === "readiness-failed") {
         if (peer === "warm-unchanged-readiness")
           relay.handle(
-            HostIntegrationsDisplayDemandSchema.parse({
+            HostIntegrationsMediaDemandSchema.parse({
               ...fence,
-              type: "host.integrations.display.demand",
-              display: "main",
+              type: "host.integrations.media.demand",
               streamId,
-              revision: 1,
+              revision: 3,
               sources: [],
               warm: { sources: [source], durationMs: 1000 },
             }),
@@ -558,12 +582,11 @@ it.each([
       if (peer === "readiness" || peer === "warm-readiness") {
         if (peer === "warm-readiness")
           relay.handle(
-            HostIntegrationsDisplayDemandSchema.parse({
+            HostIntegrationsMediaDemandSchema.parse({
               ...fence,
-              type: "host.integrations.display.demand",
-              display: "main",
+              type: "host.integrations.media.demand",
               streamId,
-              revision: 1,
+              revision: 3,
               sources: [],
               warm: { sources: [source], durationMs: 1000 },
             }),
@@ -618,7 +641,7 @@ it.each([
             passed: true,
             requests,
             events,
-            exactMediaBytes: received[0]?.length,
+            exactMediaBytes: received[0]?.payload.byteLength,
             credits,
             boundary: "real Runner and loopback sockets; previous Desktop strict resolve schema",
           },
@@ -630,7 +653,8 @@ it.each([
     } finally {
       clock?.mockRestore();
       wallClock?.mockRestore();
-      relay?.close();
+      void relay?.close();
+      uplink?.deactivate();
       handler?.close();
       for (const server of [desktop, host]) {
         for (const socket of server.clients) socket.terminate();

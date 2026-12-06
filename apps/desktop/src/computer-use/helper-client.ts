@@ -1,7 +1,7 @@
 import { LengthPrefixedFrameReader } from "@opensteer/shared/lengthPrefixedJson";
 import {
   MacVideoDiagnosticEnvelopeSchema,
-  decodeDisplayMediaFrame,
+  decodeMacVideoAttachmentRecord,
   DisplayAckSchema,
   macWindowVideoResults,
   macWindowVideoParams,
@@ -377,11 +377,12 @@ export class ComputerUseHelperClient {
       params = demand;
     }
     if (method === "display.resolve") {
-      const resolved = macWindowVideoParams["display.resolve"].parse(params);
+      const { ownerInputVersion, ...resolved } =
+        macWindowVideoParams["display.resolve"].parse(params);
       params = {
-        source: resolved.source,
-        ...(connection.ownerInputVersion === 2 && resolved.ownerInputVersion === 2
-          ? { ownerInputVersion: 2 }
+        ...resolved,
+        ...(connection.ownerInputVersion === 2 && ownerInputVersion === 2
+          ? { ownerInputVersion }
           : {}),
       };
     }
@@ -465,7 +466,7 @@ export class ComputerUseHelperClient {
           try {
             for (const frame of reader.push(chunk)) {
               if (phase === 2) {
-                decodeDisplayMediaFrame(frame);
+                decodeMacVideoAttachmentRecord(frame);
                 onFrame(frame);
                 continue;
               }

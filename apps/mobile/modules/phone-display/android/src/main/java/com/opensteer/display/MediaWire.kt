@@ -90,9 +90,10 @@ data class MediaConfigBody(
   val captureWidth: Double,
   val captureHeight: Double,
   val deviceScaleFactor: Double,
-  val geometryRevision: Int,
+  val geometryRevision: Long,
   val captureRevision: Int? = null,
   val crop: MediaCropRect? = null,
+  val displayWindow: Boolean? = null,
 )
 
 data class MediaOpenBody(
@@ -113,10 +114,20 @@ data class MediaCloseBody(
   val requestId: String? = null,
   val tryAgain: Boolean? = null,
 )
+sealed interface MediaDisplaySource {
+  data class TaskSession(val sessionId: String, val appKey: String?) : MediaDisplaySource
+  data class OwnerView(val viewId: String, val generation: Long) : MediaDisplaySource
+  data class Tab(val tabId: String) : MediaDisplaySource
+}
+
+sealed interface MediaSubscribeTarget {
+  data class Browser(val sessionId: String, val surfaceId: String) : MediaSubscribeTarget
+  data class Display(val source: MediaDisplaySource) : MediaSubscribeTarget
+}
+
 data class MediaSubscribeBody(
   val requestId: String,
-  val sessionId: String,
-  val surfaceId: String,
+  val target: MediaSubscribeTarget,
   val mode: String,
   /** The largest picture this device decodes; the stream never exceeds its viewers' smallest. */
   val maxLongSide: Int,
@@ -210,13 +221,57 @@ object MediaWire {
     val sb = StringBuilder(160)
     sb.append('{')
     sb.append("\"requestId\":\"").append(escapeJson(body.requestId)).append('"')
-    sb.append(",\"sessionId\":\"").append(escapeJson(body.sessionId)).append('"')
-    sb.append(",\"surfaceId\":\"").append(escapeJson(body.surfaceId)).append('"')
+    sb.append(",\"target\":").append(encodeTarget(body.target))
     sb.append(",\"mode\":\"").append(escapeJson(body.mode)).append('"')
     sb.append(",\"maxLongSide\":").append(body.maxLongSide)
     sb.append(",\"viewLongSide\":").append(body.viewLongSide)
     sb.append('}')
     return encodeControlJson(MediaRecordType.SUBSCRIBE, 0L, sb.toString())
+  }
+
+  private fun jsonString(value: String): String = "\"${escapeJson(value)}\""
+
+  private fun encodeTarget(target: MediaSubscribeTarget): String = when (target) {
+    is MediaSubscribeTarget.Browser ->
+      """{"kind":"browser","sessionId":${jsonString(target.sessionId)},"surfaceId":${jsonString(target.surfaceId)}}"""
+    is MediaSubscribeTarget.Display -> {
+      val source = when (val source = target.source) {
+        is MediaDisplaySource.TaskSession -> {
+          val app = source.appKey?.let { ""","appKey":${jsonString(it)}""" } ?: ""
+          """{"kind":"task-session","sessionId":${jsonString(source.sessionId)}$app}"""
+        }
+        is MediaDisplaySource.OwnerView ->
+          """{"kind":"owner-view","viewId":${jsonString(source.viewId)},"generation":${source.generation}}"""
+        is MediaDisplaySource.Tab -> """{"kind":"tab","tabId":${jsonString(source.tabId)}}"""
+      }
+      """{"kind":"display","source":$source}"""
+    }
+  }
+
+  internal fun decodeTarget(target: Map<*, *>): MediaSubscribeTarget {
+    return when (target["kind"]) {
+      "browser" -> MediaSubscribeTarget.Browser(
+        target["sessionId"] as String,
+        target["surfaceId"] as String,
+      )
+      "display" -> {
+        val source = target["source"] as Map<*, *>
+        MediaSubscribeTarget.Display(when (source["kind"]) {
+          "task-session" -> MediaDisplaySource.TaskSession(source["sessionId"] as String, source["appKey"] as String?)
+          "owner-view" -> {
+            val number = (source["generation"] as Number).toDouble()
+            val generation = number.toLong()
+            if (generation !in 1L..9_007_199_254_740_991L || generation.toDouble() != number) {
+              throw MediaWireFormatException("Invalid owner view generation")
+            }
+            MediaDisplaySource.OwnerView(source["viewId"] as String, generation)
+          }
+          "tab" -> MediaDisplaySource.Tab(source["tabId"] as String)
+          else -> throw MediaWireFormatException("Unknown display source")
+        })
+      }
+      else -> throw MediaWireFormatException("Unknown media target")
+    }
   }
 
   fun encodeUnsubscribe(stream: Long?, requestId: String?): ByteArray {
@@ -255,6 +310,7 @@ object MediaWire {
       sb.append(",\"crop\":{\"x\":").append(jsonNumber(crop.x)).append(",\"y\":").append(jsonNumber(crop.y))
       sb.append(",\"width\":").append(jsonNumber(crop.width)).append(",\"height\":").append(jsonNumber(crop.height)).append('}')
     }
+    if (body.displayWindow == true) sb.append(",\"displayWindow\":true")
     sb.append('}')
     return encodeControlJson(MediaRecordType.CONFIG, stream, sb.toString())
   }
@@ -405,26 +461,33 @@ object MediaWire {
                 captureWidth = (map["captureWidth"] as Number).toDouble(),
                 captureHeight = (map["captureHeight"] as Number).toDouble(),
                 deviceScaleFactor = (map["deviceScaleFactor"] as Number).toDouble(),
-                geometryRevision = (map["geometryRevision"] as Number).toInt(),
+                geometryRevision = (map["geometryRevision"] as Number).toLong(),
+                displayWindow = map["displayWindow"]?.let {
+                  if (it != true) throw MediaWireFormatException("Invalid CONFIG.displayWindow")
+                  true
+                },
                 captureRevision = (map["captureRevision"] as? Number)?.toInt(),
                 crop = crop,
               ),
             )
           }
-          MediaRecordType.STATE -> MediaWireRecord.State(
-            stream = stream,
-            body = MediaStateBody(
-              state = map["state"] as String,
-              epoch = (map["epoch"] as? Number)?.toLong() ?: 0L,
-              reason = map["reason"] as? String,
-            ),
-          )
+          MediaRecordType.STATE -> {
+            val state = map["state"] as String
+            val epoch = (map["epoch"] as Number).toDouble()
+            val reason = map["reason"] as String?
+            if (state !in setOf("starting", "live", "asleep", "protected", "failed") ||
+              epoch.toLong() !in 0L..0xffffffffL || epoch.toLong().toDouble() != epoch ||
+              (reason != null && reason.length !in 1..256) || (state == "protected" && reason == null)
+            ) {
+              throw MediaWireFormatException("Invalid STATE")
+            }
+            MediaWireRecord.State(stream, MediaStateBody(state, epoch.toLong(), reason))
+          }
           MediaRecordType.SUBSCRIBE -> MediaWireRecord.Subscribe(
             stream = stream,
             body = MediaSubscribeBody(
               requestId = map["requestId"] as String,
-              sessionId = map["sessionId"] as String,
-              surfaceId = map["surfaceId"] as String,
+              target = decodeTarget(map["target"] as Map<*, *>),
               mode = map["mode"] as String,
               maxLongSide = (map["maxLongSide"] as Number).toInt(),
               viewLongSide = (map["viewLongSide"] as Number).toInt(),

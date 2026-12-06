@@ -23,7 +23,7 @@ import {
 } from "@opensteer/protocol";
 import { randomUUID } from "node:crypto";
 
-import { TabIdSchema, WindowIdSchema, type TabId } from "@opensteer/core";
+import { TabIdSchema, WindowIdSchema, type TabId, type WindowId } from "@opensteer/core";
 import {
   AgentOperationTargetSchema,
   agentGrantAccess,
@@ -318,6 +318,17 @@ function computerApprovalGeneration(
   );
 }
 
+/**
+ * A Run's bind opened, or reauthorized, the person's open tab for a device target (`windowId`:
+ * a Mac window; absent: the phone screen).
+ */
+export type DeviceTabUsed = (
+  claims: RunToolScope,
+  tabId: TabId,
+  title: string,
+  target: { readonly deviceId: DeviceId; readonly windowId?: WindowId },
+) => void;
+
 export class DeviceService {
   readonly #listConnections: (
     ownerUserId: UserId,
@@ -346,7 +357,7 @@ export class DeviceService {
   readonly #deviceApps: DeviceComputerAppsPort;
   readonly #onDeviceTargetAcquired:
     ((target: import("../tabs/ports.js").DeviceNativeTargetAcquired) => Promise<TabId>) | undefined;
-  readonly #onTabUsed: ((claims: RunToolScope, tabId: TabId, title: string) => void) | undefined;
+  readonly #onTabUsed: DeviceTabUsed | undefined;
   readonly #nativeTabs: Pick<NativeTabTargets, "acquired" | "captureMembership"> | undefined;
   readonly #tabs: Pick<TabServicePort, "get" | "authorizeBind"> | undefined;
   readonly #nativeTabTarget:
@@ -397,7 +408,7 @@ export class DeviceService {
     readonly onDeviceTargetAcquired?: (
       target: import("../tabs/ports.js").DeviceNativeTargetAcquired,
     ) => Promise<TabId>;
-    readonly onTabUsed?: (claims: RunToolScope, tabId: TabId, title: string) => void;
+    readonly onTabUsed?: DeviceTabUsed;
     readonly nativeTabs?: Pick<NativeTabTargets, "acquired" | "captureMembership">;
     readonly tabs?: Pick<TabServicePort, "get" | "authorizeBind">;
     readonly nativeTabTarget?: (ownerId: UserId, tabId: TabId) => Promise<NativeReplTabTarget>;
@@ -1615,6 +1626,7 @@ export class DeviceService {
         signal?.throwIfAborted();
         const runClaims: RunToolScope = { ...run, aud: "opensteer-run-tools" };
         let tabId: TabId;
+        let open = true;
         if (existingTab) {
           await existingTab.authorize();
           tabId = existingTab.tabId;
@@ -1641,8 +1653,20 @@ export class DeviceService {
                 ...targetAcquired,
                 computerId: await this.#store.requireDeviceSelfRunnerId(placement.deviceId),
               });
+          // Acquisition answers a singleton the person closed with that closed tab: no place.
+          if (this.#tabs)
+            open = await this.#tabs.authorizeBind(runClaims, tabId).then(
+              () => true,
+              () => false,
+            );
         }
-        this.#onTabUsed?.(runClaims, tabId, result?.window?.title ?? placement.runnerName);
+        // The tab row exists now: the Run's place and presence are told by it from here on.
+        const boundWindow = mac ? WindowIdSchema.safeParse(result?.window?.windowId) : undefined;
+        if (open)
+          this.#onTabUsed?.(runClaims, tabId, result?.window?.title ?? placement.runnerName, {
+            deviceId: placement.deviceId,
+            ...(boundWindow?.success ? { windowId: boundWindow.data } : {}),
+          });
         return {
           value: z.json().parse(
             mac

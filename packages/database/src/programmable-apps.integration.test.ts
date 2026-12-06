@@ -7,7 +7,6 @@ import { createDatabase } from "./connection.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
 import { readPersonalTaskPage } from "./personal-task-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
-import { admitAppVisitor } from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
 import { cloneTestDatabase } from "./test-database.test-support.js";
 import { createThread, enqueueThreadInput, listThreadsForOwner } from "./thread-store.js";
@@ -52,8 +51,8 @@ async function withStore(
   }
 }
 
-it("commits static bundles, tracks bundle digests, and admits bundle share-link visitors", async () => {
-  await withStore(async ({ store, database, publisher, scope }) => {
+it("commits static bundles and tracks bundle digests", async () => {
+  await withStore(async ({ store, publisher, scope }) => {
     const indexSha = "1".repeat(64);
     const jsSha = "2".repeat(64);
     const bundle = {
@@ -82,28 +81,6 @@ it("commits static bundles, tracks bundle digests, and admits bundle share-link 
     expect(await store.referencedBundleDigests()).toEqual(
       expect.arrayContaining([indexSha, jsSha]),
     );
-
-    const granted = await store.grantAccess({
-      ownerId: publisher.userId,
-      appId: committed.appId,
-      kind: "link",
-      expiresAt: null,
-      identity: {
-        requestedBy: publisher.userId,
-        idempotencyKey: randomUUID(),
-        type: "app.access.grant",
-        request: { appId: committed.appId },
-        authoritySource: { kind: "user-session", userId: publisher.userId },
-      },
-    });
-    const visitor = await admitAppVisitor(database, {
-      appId: committed.appId,
-      accessId: granted.accessId,
-      use: true,
-    });
-    expect(visitor?.version.version).toBe(1);
-    expect(visitor?.version.bundle).toEqual(bundle);
-    expect(visitor?.version.sha256).toBeNull();
   });
 });
 
@@ -299,25 +276,6 @@ it("keeps active_version downgrade-safe when an older Host bumps latest_version"
     const fetched = await store.get(publisher.userId, v1.appId);
     expect(fetched.version.version).toBe(3);
     expect(fetched.latestVersion).toBe(3);
-
-    const granted = await store.grantAccess({
-      ownerId: publisher.userId,
-      appId: v1.appId,
-      kind: "link",
-      expiresAt: null,
-      identity: {
-        requestedBy: publisher.userId,
-        idempotencyKey: randomUUID(),
-        type: "app.access.grant",
-        request: { appId: v1.appId },
-        authoritySource: { kind: "user-session", userId: publisher.userId },
-      },
-    });
-    const admitted = await admitAppVisitor(database, {
-      appId: v1.appId,
-      accessId: granted.accessId,
-    });
-    expect(admitted?.version.version).toBe(3);
   });
 });
 
@@ -454,11 +412,16 @@ it("retires hosted deployments, revokes hosted links, and queues cloud cleanup o
     await store.upsertHostedDeployment(publisher.userId, v1.appId, {
       deploymentId: "had_00000000-0000-4000-8000-000000000001",
       url: "https://hosted.example.test",
+      kind: "server",
+      status: "live",
       live: { sourceVersion: 2, deployedAt: new Date() },
       operation: null,
       failure: null,
       persistentData: false,
       envKeys: [],
+      unsharedAt: null,
+      cleanupAt: null,
+      archivedAt: null,
       updatedAt: new Date(),
     });
     const granted = await store.grantAccess({
@@ -478,22 +441,19 @@ it("retires hosted deployments, revokes hosted links, and queues cloud cleanup o
 
     const rolled = await store.rollback(publisher.userId, v1.appId, 1);
     expect(rolled.app.version.version).toBe(1);
-    expect(rolled.retiredHosted).toBe(true);
-    expect(rolled.revokedAccess).toEqual([granted.accessId]);
+    // Local rollback never silently breaks or deletes the cloud-shared copy.
+    expect(rolled.retiredHosted).toBe(false);
+    expect(rolled.revokedAccess).toEqual([]);
 
     const hosted = await database
       .selectFrom("appHostedDeployments")
       .selectAll()
       .where("appId", "=", v1.appId)
       .execute();
-    expect(hosted).toEqual([]);
+    expect(hosted).toHaveLength(1);
 
-    const cleanup = await database
-      .selectFrom("appHostedCleanupQueue")
-      .selectAll()
-      .where("appId", "=", v1.appId)
-      .execute();
-    expect(cleanup).toHaveLength(1);
+    const activeAccess = await store.access(publisher.userId, [v1.appId]);
+    expect(activeAccess.map((entry) => entry.id)).toEqual([granted.accessId]);
   });
 });
 

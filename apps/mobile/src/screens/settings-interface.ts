@@ -52,9 +52,14 @@ export function useInterfaceSetting(
   const source = hostClient === null ? undefined : mobileInterfaceSource(hostClient);
   // undefined while the first read is out; the section appears once the Home has answered.
   const [active, setActive] = useState<MobileInterfaceBuild | null | undefined>(undefined);
-  // The Home's choice is confirmed; opening it here is this phone's part, which, should the
-  // reload fail, the next launch does instead.
-  const open = useCallback(() => openStandard().catch(() => undefined), [openStandard]);
+  // The Home's choice is confirmed; opening it here is this phone's part. The reload can fail
+  // (an app updated from the store since the build was set) or wait behind the launch's own
+  // check, so the action does not wait for it: a failure asks the person to reopen Opensteer,
+  // which opens the standard interface.
+  const [reopen, setReopen] = useState(false);
+  const open = useCallback(() => {
+    void openStandard().catch(() => setReopen(true));
+  }, [openStandard]);
   useEffect(() => {
     setActive(undefined);
     if (!source) return;
@@ -75,7 +80,7 @@ export function useInterfaceSetting(
       // The command's own receipt is the confirmation; nothing read afterwards can undo it.
       await source!.useStandard();
       setActive(null);
-      await open();
+      open();
     },
     reconcile: async () => {
       // Only the Home's own record says whether the command took, including a build it holds
@@ -83,7 +88,7 @@ export function useInterfaceSetting(
       const held = await source!.read();
       setActive(held);
       if (held !== null) return notDone("switched");
-      await open();
+      open();
       return { kind: "confirmed", value: undefined };
     },
   });
@@ -95,7 +100,10 @@ export function useInterfaceSetting(
   );
   return {
     title: model.title,
-    detail: model.detail,
+    detail:
+      reopen && !model.custom
+        ? "Reopen Opensteer to finish switching to the standard interface."
+        : model.detail,
     action: model.custom ? { label: "Use standard interface", disabled: standard.running } : null,
     line: settingsFooter(standard.line) ?? null,
     onAction: () => void standard.run(undefined),

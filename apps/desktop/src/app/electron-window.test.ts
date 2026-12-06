@@ -303,3 +303,30 @@ it("keeps real-origin redirects inside the app and opens departures externally",
   });
   expect(shell.openExternal).not.toHaveBeenCalled();
 });
+
+it("leaves a superseded Home UI entry load alone when entry.failed returns null", async () => {
+  pageLoad.next = Promise.reject(new Error("ERR_ABORTED (-3)"));
+  const failed = vi.fn(() => null);
+  const factory = new ElectronWindowFactory(
+    { mode: "production" } as unknown as DesktopConfiguration,
+    {
+      bridgeToken: "token",
+      preloadPath: "/preload.cjs",
+      quit: vi.fn(),
+      entry: {
+        url: async () => "app://home-ui-00000000-0000-4000-8000-00000000000a/",
+        failed,
+      },
+    },
+  );
+  const created = factory.create(() => undefined, { show: false });
+  // Attach isDestroyed/destroy on mock window so ElectronWindowFactory can inspect it.
+  Object.assign(created.window, { isDestroyed: () => false, destroy: vi.fn() });
+  await expect(created.loaded).resolves.toBeUndefined();
+  expect(failed).toHaveBeenCalledOnce();
+  expect(vi.mocked(created.window.webContents.loadURL)).toHaveBeenCalledOnce();
+  expect(
+    (created.window as unknown as { destroy: ReturnType<typeof vi.fn> }).destroy,
+  ).not.toHaveBeenCalled();
+  pageLoad.next = Promise.resolve();
+});

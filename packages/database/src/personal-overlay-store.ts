@@ -41,7 +41,15 @@ function decodeOverlayCursor(cursor: string) {
 export function activeRunQueue(tx: Read, threadId: ThreadId) {
   return tx
     .selectFrom("runs")
-    .select(["id", "status", "revision", "createdAt", "runOrdinal", "startHoldReason"])
+    .select([
+      "id",
+      "status",
+      "revision",
+      "createdAt",
+      "runOrdinal",
+      "startHoldReason",
+      "latestPlace",
+    ])
     .select(sql<boolean>`finish_intent is not null`.as("finishing"))
     .where("threadId", "=", threadId)
     .where(sql<boolean>`status in ('queued','starting','running','waiting')`)
@@ -49,10 +57,14 @@ export function activeRunQueue(tx: Read, threadId: ThreadId) {
     .limit(2)
     .execute()
     .then((runs) =>
-      runs.map(({ startHoldReason, ...run }) => ({
+      runs.map(({ startHoldReason, latestPlace, ...run }) => ({
         ...run,
         ...(startHoldReason ? { startHoldReason } : {}),
         createdAt: run.createdAt.toISOString(),
+        // Where the Run is now, published with the Run's revision whenever it moves.
+        place: latestPlace
+          ? { tabId: latestPlace.tabId, title: latestPlace.title, site: latestPlace.site }
+          : null,
       })),
     );
 }

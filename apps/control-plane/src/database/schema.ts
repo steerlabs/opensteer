@@ -544,8 +544,6 @@ export interface TelemetryEventTable {
 }
 
 export interface ControlPlaneDatabaseSchema {
-  hostedApps: import("../hosted-apps/tables.js").HostedAppTable;
-  hostedAppAccess: import("../hosted-apps/tables.js").HostedAppAccessTable;
   telemetryEvents: TelemetryEventTable;
   agentDirectoryState: AgentDirectoryStateTable;
   agentDirectoryEntries: AgentDirectoryEntryTable;

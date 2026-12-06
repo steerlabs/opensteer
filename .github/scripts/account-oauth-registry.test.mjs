@@ -106,7 +106,7 @@ esac
 function assertNoSecrets(result, document) {
   const values = Object.values(document).filter((value) => value.length > 1);
   // A plain value can leak even if the full registry string does not.
-  values.push(...(document[registryKey]?.match(/fake-[a-z]+-(?:id|secret)-[0-9]+/gu) ?? []));
+  values.push(...(document[registryKey]?.match(/fake-[a-z-]+-(?:id|secret)-[0-9]+/gu) ?? []));
   for (const value of values) {
     assert.ok(!result.stdout.includes(value), "stdout carries a secret value");
     assert.ok(!result.stderr.includes(value), "stderr carries a secret value");
@@ -146,7 +146,7 @@ test("rebuilds the registry from the template with the held credentials and pres
     assert.equal(result.status, 0, result.stderr);
     assert.equal(
       result.stdout,
-      "Included: google, microsoft, slack, discord, github\n" +
+      `Included: ${registry.map(({ provider }) => provider).join(", ")}\n` +
         "Skipped, no credentials: none\n" +
         `Added opensteer-account-runtime version ${Number(version) + 1}\n`,
     );
@@ -181,7 +181,11 @@ test("a dry run names the included and skipped providers and adds nothing", () =
     assert.equal(result.status, 0, result.stderr);
     assert.equal(
       result.stdout,
-      "Included: google\nSkipped, no credentials: microsoft, slack, discord, github\n" +
+      "Included: google\n" +
+        `Skipped, no credentials: ${registry
+          .slice(1)
+          .map(({ provider }) => provider)
+          .join(", ")}\n` +
         "Dry run: no version added\n",
     );
     assert.doesNotMatch(result.calls, /versions add/);
@@ -254,7 +258,9 @@ test("the Account init expands only complete Google credential groups", () => {
 
 test("refuses a registry the service would reject, without adding or printing a value", () => {
   // A GitHub App without its installation URL fails the service's own registry schema.
-  const { installationUrl: _installationUrl, ...github } = registry.at(-1);
+  const { installationUrl: _installationUrl, ...github } = registry.find(
+    ({ provider }) => provider === "github",
+  );
   const document = legacyDocument([github]);
   const f = fixture(document);
   try {

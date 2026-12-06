@@ -141,6 +141,48 @@ describe("place activity presence", () => {
     expect(store.get(otherKey)).toHaveLength(1);
     store.dispose();
   });
+
+  // Failure mode: a notice for a just-bound window's tab arrives before the tab list names that
+  // tab, and the next reconcile discards it, so the acting ring never shows.
+  it("holds a notice for a tab not listed yet, and lets it go only once its wait is over", () => {
+    let now = 0;
+    const store = new PlaceActivityStore(() => now);
+    const ready = (listed: ReadonlyMap<string, boolean>) => (place: string) => listed.get(place);
+    store.apply({ type: "host.place-activity", activity });
+    store.apply({
+      type: "host.place-activity",
+      activity: {
+        ...activity,
+        tabId: otherSurfaceId,
+        runId: createId("run"),
+        threadId: createId("thread"),
+      },
+    });
+    // Neither tab is listed yet: both are held through reconciles within their acting window.
+    store.reconcile(ready(new Map()));
+    now = 999;
+    store.reconcile(ready(new Map()));
+    expect(store.get(key)).toHaveLength(1);
+    expect(store.get(otherKey)).toHaveLength(1);
+    // The list caught up: one tab is listed and ready, the other listed and unavailable.
+    store.reconcile(
+      ready(
+        new Map([
+          [key, true],
+          [otherKey, false],
+        ]),
+      ),
+    );
+    expect(store.get(key)).toHaveLength(1);
+    expect(store.get(otherKey)).toEqual([]);
+    // A tab that is never listed lets its record go once the record's own window has passed.
+    now = 1000;
+    store.reconcile(ready(new Map([[key, true]])));
+    expect(store.get(key)).toHaveLength(1);
+    store.reconcile(ready(new Map()));
+    expect(store.get(key)).toEqual([]);
+    store.dispose();
+  });
 });
 
 /*

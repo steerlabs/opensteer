@@ -1,9 +1,9 @@
 import { presentClientIssue } from "@opensteer/client/feedback";
 import type { ViewerSurfaceSnapshot } from "../../media/media-viewer-client.js";
 import {
-  browserPictureStatus,
+  viewerPictureStatus,
   browserPictureUnplayable,
-  useBrowserPictureSource,
+  useMediaPictureSource,
 } from "./browser-picture.js";
 import {
   browserCloseUnconfirmed,
@@ -206,7 +206,7 @@ export function PlaceBrowserView({
   const mode = useBrowserPresentationMode(hostClient, sessionId, sessionReady);
   const native = mode.mode === "native";
   // The page shown natively on this computer is not streamed at all.
-  const pictureSource = useBrowserPictureSource(hostClient, !native);
+  const pictureSource = useMediaPictureSource(hostClient, !native);
   const [mediaState, setMediaState] = useState<ViewerSurfaceSnapshot | null>(null);
   // Retry subscribes to the picture again.
   const [pictureKey, setPictureKey] = useState(0);
@@ -318,7 +318,7 @@ export function PlaceBrowserView({
   const viewer = useSyncExternalStore(subscribeViewer, readViewer, readViewer);
   // One state for the person from the control socket and the picture together, and the input
   // it lets through: keys whenever the socket is admitted, a pointer only on a fresh picture.
-  const view = browserViewState(viewer, browserPictureStatus(mediaState), "control");
+  const view = browserViewState(viewer, viewerPictureStatus(mediaState), "control");
   // A Cloud Computer's browser sleeps and wakes; every other browser is `not-pooled` and shows
   // nothing of it.
   const sleep = useBrowserSleep(hostClient, tabId, viewed?.reopenedAt);

@@ -192,6 +192,17 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
         })
       ).app as App;
     },
+    async cancelHostedApp(appId: AppId, input?: { readonly removeIfNeverLive?: boolean }) {
+      return (
+        await send({
+          type: "app.host.cancel",
+          appId,
+          ...(input?.removeIfNeverLive !== undefined
+            ? { removeIfNeverLive: input.removeIfNeverLive }
+            : {}),
+        })
+      ).app as App;
+    },
     async removeHostedApp(appId: AppId) {
       return (await send({ type: "app.host.remove", appId })).app as App;
     },

@@ -64,11 +64,16 @@ export function configureDesktopSession(
   usbDevices: Pick<DesktopUsbDeviceAccess, "permitsRequest"> | null,
   downloads: Pick<DesktopDownloads, "accept">,
   attachedHost?: () => Promise<import("./navigation-policy.js").AttachedHost | null>,
+  admitsHomeUi?: (origin: string) => boolean,
 ): void {
-  configureDesktopPermissions(session, policy, usbDevices, () =>
-    process.platform === "darwin"
-      ? systemPreferences.askForMediaAccess("microphone")
-      : Promise.resolve(true),
+  configureDesktopPermissions(
+    session,
+    usbDevices,
+    () =>
+      process.platform === "darwin"
+        ? systemPreferences.askForMediaAccess("microphone")
+        : Promise.resolve(true),
+    admitsHomeUi,
   );
   for (const preload of session.getPreloadScripts()) session.unregisterPreloadScript(preload.id);
   downloads.accept(session);
@@ -198,7 +203,7 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
   readonly #log: DesktopWindowLog;
   readonly #entry: {
     readonly url: () => Promise<string>;
-    readonly failed: (url: string, error: unknown) => string;
+    readonly failed: (url: string, error: unknown) => string | null;
   } | null;
 
   constructor(
@@ -212,11 +217,11 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
       readonly policy?: DesktopAppOriginPolicy;
       /**
        * Where a new window opens (default: Opensteer's own UI), and where it
-       * opens instead when that page could not load.
+       * opens instead when that page could not load (null when superseded).
        */
       readonly entry?: {
         readonly url: () => Promise<string>;
-        readonly failed: (url: string, error: unknown) => string;
+        readonly failed: (url: string, error: unknown) => string | null;
       };
     },
   ) {
@@ -292,10 +297,13 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
       try {
         await window.webContents.loadURL(url);
       } catch (error) {
-        // The Home's own UI that cannot load gives way to Opensteer's own, never a blank window.
+        // The Home's own UI that cannot load gives way to Opensteer's own, never a blank window;
+        // a load superseded by a newer switch returns null and leaves the newer load alone.
         if (!entry || url === desktopAppEntryUrl || window.isDestroyed()) throw error;
+        const fallback = entry.failed(url, error);
+        if (fallback === null) return;
         this.#log("desktop.window.entry-failed", { url });
-        await window.webContents.loadURL(entry.failed(url, error));
+        await window.webContents.loadURL(fallback);
       }
     };
     const loaded = open().then(

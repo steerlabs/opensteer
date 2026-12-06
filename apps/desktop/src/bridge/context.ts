@@ -7,6 +7,7 @@ import type { DesktopBrowserPresentationManager } from "../browser/browser-prese
 import type { IpcMain, IpcMainInvokeEvent, NativeImage, WebContents, WebFrameMain } from "electron";
 import type { DesktopUpdates } from "@opensteer/client/connections";
 import type { DeploymentId } from "@opensteer/core";
+import { admittedDesktopUi, type DesktopUiAuthority } from "../app/app-protocol.js";
 import type {
   DesktopOpenInChromeResult,
   DesktopComputerAppSetupStatus,
@@ -29,11 +30,12 @@ import type { LocalRunnerService } from "../supervisor/local-runner-service.js";
 import type { ComputerUsePermissions } from "@opensteer/protocol";
 import type { ComputerUseRunnerTargetResult } from "../supervisor/local-runner-authority.js";
 
-import { desktopHomeUiDeploymentId } from "@opensteer/protocol/desktop";
 import { DesktopSystemUiRequiredError } from "./desktop-bridge-tiers.js";
 
 export interface BridgeEnvelope {
   readonly bridgeToken: string;
+  /** Per-document token created once when the preload loads for a main-frame document. */
+  readonly documentToken?: string;
   readonly input?: unknown;
 }
 
@@ -86,7 +88,7 @@ export interface DesktopBridgeOptions {
     /** Whether the Home's own UI at `origin` is the one the window may show now. */
     readonly admits: (origin: string) => boolean;
     /** A document of the Home's own UI at `origin` started, as the stock app's boot does. */
-    readonly booted: (origin: string) => void;
+    readonly booted: (origin: string, documentToken?: string) => void;
   };
   readonly log?: (
     event: string,
@@ -290,47 +292,51 @@ export function assertAuthorizedRenderer(
   context: DesktopBridgeContext,
   event: IpcMainInvokeEvent,
   envelope: BridgeEnvelope,
-): void {
+): DesktopUiAuthority {
   if (!envelope || envelope.bridgeToken !== context.options.bridgeToken) {
     throw new Error("Desktop bridge capability is invalid.");
   }
   const frame = event.senderFrame;
-  if (!frame || frame !== event.sender.mainFrame) {
+  if (!frame || frame !== event.sender.mainFrame || frame.detached) {
     throw new Error("Desktop bridge calls are allowed only from the main application frame.");
   }
-  let senderUrl: URL;
-  try {
-    senderUrl = new URL(frame.url);
-  } catch {
-    throw new Error("Desktop bridge sender URL is invalid.");
-  }
-  const homeUi = desktopHomeUiDeploymentId(`app://${senderUrl.hostname}`) !== null;
-  if (
-    senderUrl.protocol !== "app:" ||
-    (senderUrl.hostname !== "opensteer" && !homeUi) ||
-    senderUrl.port ||
-    senderUrl.username ||
-    senderUrl.password
-  ) {
+  const caller = admittedDesktopUi(frame.url, context.options.homeUi?.admits);
+  if (caller === null) {
     throw new Error("Desktop bridge sender is not the bundled Opensteer application.");
   }
-  if (!homeUi) return;
-  // A Home's own UI holds that Home's authority and no more, and only while it is the
-  // UI the window shows: a document left over from another Home or build holds none.
-  if (!context.options.homeUi?.admits(`app://${senderUrl.hostname}`))
-    throw new Error("Desktop bridge sender is not the Home's UI this window shows.");
-  if (!context.homeTierCalls.has(event)) throw new DesktopSystemUiRequiredError();
+  if (caller.kind === "home") {
+    if (!context.homeTierCalls.has(event)) throw new DesktopSystemUiRequiredError();
+    // Any admitted bridge call shows the Home's own UI started running.
+    if (typeof envelope.documentToken === "string" && envelope.documentToken.length > 0) {
+      context.options.homeUi?.booted(caller.origin, envelope.documentToken);
+    } else {
+      context.options.homeUi?.booted(caller.origin);
+    }
+  }
+  return caller;
 }
 
-/** The Home's own UI origin the call came from, or null when it came from elsewhere. */
-export function homeUiOriginOf(event: Pick<IpcMainInvokeEvent, "senderFrame">): string | null {
-  try {
-    const url = new URL(event.senderFrame?.url ?? "");
-    const origin = `${url.protocol}//${url.host}`;
-    return desktopHomeUiDeploymentId(origin) !== null ? origin : null;
-  } catch {
-    return null;
-  }
+/**
+ * The Home a bridge call speaks for: for Opensteer's own UI, whatever it named;
+ * for a Home's own UI, its own Home (refusing a call that names another).
+ */
+export function bindHomeDeployment(caller: DesktopUiAuthority, named: DeploymentId): DeploymentId;
+export function bindHomeDeployment(
+  caller: DesktopUiAuthority,
+  named: DeploymentId | undefined,
+): DeploymentId | undefined;
+export function bindHomeDeployment(
+  caller: DesktopUiAuthority,
+  named: string | undefined,
+): string | undefined;
+export function bindHomeDeployment(
+  caller: DesktopUiAuthority,
+  named: string | undefined,
+): string | undefined {
+  if (caller.kind === "stock") return named;
+  if (named !== undefined && named !== caller.deploymentId)
+    throw new Error("A Home's own UI may name only its own Home.");
+  return caller.deploymentId;
 }
 
 /**
@@ -354,18 +360,20 @@ export function trackLocalExecutionRenderer(
   if (!tracked) bindToDocument(sender, () => senders.delete(sender));
 }
 
-/** Calls `forget` once, when `sender`'s main-frame document is replaced or it goes away. */
+/** Calls `forget` once, when `sender`'s main-frame document is replaced, crashes, or goes away. */
 export function bindToDocument(
   sender: Pick<WebContents, "once" | "removeListener">,
   forget: () => void,
 ): void {
   const end = () => {
     sender.removeListener("did-navigate", end);
+    sender.removeListener("render-process-gone", end);
     sender.removeListener("destroyed", end);
     forget();
   };
   // Not did-start-loading: Electron fires that for every route change and iframe; did-navigate
   // is a committed main-frame document, never a blocked or same-document navigation.
   sender.once("did-navigate", end);
+  sender.once("render-process-gone", end);
   sender.once("destroyed", end);
 }

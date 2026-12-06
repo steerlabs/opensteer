@@ -34,6 +34,7 @@ import {
 } from "../packages/database/src/browser-pool-migration.js";
 import { bridgeConnectionsMigrationName } from "../packages/database/src/bridge-connections-migration.js";
 import { chatRoutesEndMigrationName } from "../packages/database/src/chat-routes-end-migration.js";
+import { appUnifiedHostedPublishingMigrationName } from "../packages/database/src/app-unified-hosted-migration.js";
 import { OpensteerStore } from "../packages/database/src/store.js";
 import { AgentConnectionStore } from "../packages/database/src/agent-connection-store.js";
 import { TabStore } from "../packages/database/src/tab-store.js";
@@ -305,15 +306,16 @@ test("carries a person's work from a database the released Home last migrated th
       "0144_runs_without_a_count_contract",
       "0145_temporary_computers",
       "0146_sidebar_is_parentless_task_contract",
-      "0147_ui_builds_contract",
-      "0148_plugin_registry",
-      "0149_plugin_server_cutover",
-      "0150_managed_plugin_mcp",
-      "0151_plugin_page_selection",
-      "0152_plugin_server_lifecycle",
-      "0153_plugin_packaged_pages",
-      "0154_retire_plugin_placements",
-      "0155_plugin_server_components",
+      appUnifiedHostedPublishingMigrationName,
+      "0148_ui_builds_contract",
+      "0149_plugin_registry",
+      "0150_plugin_server_cutover",
+      "0151_managed_plugin_mcp",
+      "0152_plugin_page_selection",
+      "0153_plugin_server_lifecycle",
+      "0154_plugin_packaged_pages",
+      "0155_retire_plugin_placements",
+      "0156_plugin_server_components",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

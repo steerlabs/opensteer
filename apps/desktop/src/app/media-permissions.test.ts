@@ -1,7 +1,6 @@
 import type { Session, WebContents } from "electron";
 import { expect, it, vi } from "vitest";
 import { configureDesktopPermissions } from "./media-permissions.js";
-import { DesktopAppOriginPolicy } from "./navigation-policy.js";
 
 function fixture() {
   const session = {
@@ -12,7 +11,6 @@ function fixture() {
   const contents = { isDestroyed: vi.fn(() => false), getURL: vi.fn(() => "app://opensteer/") };
   configureDesktopPermissions(
     session,
-    new DesktopAppOriginPolicy(),
     { permitsRequest: (origin) => origin === "app://opensteer" },
     ask,
   );
@@ -137,4 +135,46 @@ it("denies consent that resolves after destruction or navigation away", async ()
   await vi.waitFor(() => expect(callback).toHaveBeenCalledWith(false));
   f.contents.isDestroyed.mockReturnValue(true);
   expect(f.check(f.wc, "media", "app://opensteer", { ...audio, mediaType: "audio" })).toBe(false);
+});
+
+it("grants audio, notifications, and sanitized clipboard write only to an admitted Home UI, never USB or after revocation", async () => {
+  const home = "app://home-ui-00000000-0000-4000-8000-00000000000a";
+  let admitted: string | null = home;
+  const session = {
+    setPermissionCheckHandler: vi.fn<Session["setPermissionCheckHandler"]>(),
+    setPermissionRequestHandler: vi.fn<Session["setPermissionRequestHandler"]>(),
+  };
+  let resolveMic!: (granted: boolean) => void;
+  const ask = vi.fn(() => new Promise<boolean>((done) => (resolveMic = done)));
+  const contents = { isDestroyed: vi.fn(() => false), getURL: vi.fn(() => `${home}/workspaces`) };
+  configureDesktopPermissions(
+    session,
+    { permitsRequest: (origin) => origin === "app://opensteer" },
+    ask,
+    (origin) => origin === admitted,
+  );
+  const wc = contents as unknown as WebContents;
+  const check = session.setPermissionCheckHandler.mock.calls[0]![0]!;
+  const request = session.setPermissionRequestHandler.mock.calls[0]![0]!;
+  const homeAudio = {
+    isMainFrame: true,
+    requestingUrl: `${home}/workspaces`,
+    securityOrigin: home,
+    mediaTypes: ["audio"] as Array<"audio" | "video">,
+  };
+
+  expect(check(wc, "media", home, { ...homeAudio, mediaType: "audio" })).toBe(true);
+  expect(check(wc, "clipboard-sanitized-write", home, homeAudio)).toBe(true);
+  expect(check(wc, "notifications", home, homeAudio)).toBe(true);
+  expect(check(wc, "usb", home, homeAudio)).toBe(false);
+  expect(check(wc, "media", "app://opensteer", { ...homeAudio, mediaType: "audio" })).toBe(false);
+
+  // Revoking the Home UI while microphone consent is pending denies the grant.
+  const cb = vi.fn();
+  request(wc, "media", cb, homeAudio);
+  admitted = null;
+  resolveMic(true);
+  await vi.waitFor(() => expect(cb).toHaveBeenCalledWith(false));
+  expect(check(wc, "media", home, { ...homeAudio, mediaType: "audio" })).toBe(false);
+  expect(check(wc, "clipboard-sanitized-write", home, homeAudio)).toBe(false);
 });

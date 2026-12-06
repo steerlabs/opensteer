@@ -316,7 +316,8 @@ final class HelperWireFixtureTests: XCTestCase {
     }
     results["display.input-reset"] = Wire.EmptyResult()
     results["display.input"] = MacOwnerInput.Result(sequence: 0, outcome: "dispatched")
-    results["display.resolve"] = MacWindowVideoRegistry.ResolveResult(target: Self.videoTarget)
+    results["display.resolve"] = MacWindowVideoRegistry.ResolveResult(
+      target: Self.videoTarget, windowId: Self.videoWindowId)
     results["display.start"] = MacWindowVideoRegistry.StartResult(attachmentToken: Self.bindingId)
     for method in ["display.demand", "display.refresh", "display.stop", "display.attach"] {
       results[method] = Wire.EmptyResult()
@@ -533,6 +534,7 @@ final class HelperWireFixtureTests: XCTestCase {
 
   private static let streamId = "dsp_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
   private static let bindingId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+  private static let videoWindowId = "win_00000000-0000-4000-8000-000000000042"
   private static let ownerSource = MacVideoSource(kind: "owner-view", sessionId: nil, appKey: nil,
     viewId: "cvw_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", generation: 1)
   private static let videoTarget = MacVideoTarget(kind: "mac-window", bindingId: bindingId)
@@ -554,7 +556,8 @@ final class HelperWireFixtureTests: XCTestCase {
         "geometry": .number(1), "sequence": .number(0),
         "events": .array([.object(["kind": .string("copy"),
           "contextId": .string("00000000-0000-4000-8000-000000000001")])])]),
-      "display.resolve": .object(["source": source]),
+      "display.resolve": .object(["source": source, "ownerInputVersion": .number(2),
+        "expectedWindowId": .string(videoWindowId)]),
       "display.start": .object([
         "streamId": .string(streamId), "target": target, "sources": .array([source]),
         "maxLongSide": .number(1280), "maxFps": .number(30),
@@ -607,7 +610,9 @@ final class HelperWireFixtureTests: XCTestCase {
       case "display.input":
         _ = try envelope.decodeParams(MacOwnerInput.InputParams.self, method: method)
       case "display.resolve":
-        _ = try envelope.decodeParams(MacWindowVideoRegistry.ResolveParams.self, method: method)
+        let params = try envelope.decodeParams(MacWindowVideoRegistry.ResolveParams.self, method: method)
+        XCTAssertEqual(params.expectedWindowId, Self.videoWindowId)
+        XCTAssertEqual(params.ownerInputVersion, 2)
       case "display.start":
         _ = try envelope.decodeParams(MacWindowVideoRegistry.StartParams.self, method: method)
       case "display.demand":

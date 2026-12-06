@@ -6,7 +6,8 @@ import { connect } from "node:net";
 import { duplexPair } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 import { afterEach, expect, it, vi } from "vitest";
-import { createId } from "@opensteer/core";
+import { createId, type DeploymentId } from "@opensteer/core";
+import { desktopHomeUiOrigin } from "@opensteer/protocol/desktop";
 import { appOriginHeader, appOriginKey } from "@opensteer/shared/appFrame";
 import { closeHttpServerNow } from "@opensteer/shared/httpServer";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -22,6 +23,8 @@ import { registerResponseCompression } from "../server/response-compression.js";
 import { rejectDuplicateCredentialHeaders } from "../identity/request-credential-headers.js";
 import { testHostApiContext } from "../server/test-host-api-context.js";
 
+const deploymentId = "dep_33333333-3333-4333-8333-333333333333" as DeploymentId;
+const homeUiOrigin = desktopHomeUiOrigin(deploymentId);
 const appId = "app_11111111-1111-4111-8111-111111111111";
 const otherApp = "app_22222222-2222-4222-8222-222222222222";
 const key = appOriginKey(appId);
@@ -164,6 +167,7 @@ async function fixture(networked?: { readonly canonical: string; readonly suffix
       identity: { isSessionCurrent: async (sessionId) => !ended.has(sessionId) },
       signingKey,
       canonicalOrigin: networked?.canonical ?? "http://127.0.0.1:1234",
+      deploymentId,
       realOrigins: true,
       ...(networked ? { appHostSuffix: networked.suffix } : {}),
     });
@@ -274,7 +278,7 @@ it("hijacks app authorities before Host hooks, matched routes, parsing and compr
       expect(result.headers["clear-site-data"]).toBeUndefined();
       expect(result.headers["x-frame-options"]).toBeUndefined();
       expect(result.headers["content-security-policy"]).toBe(
-        "frame-ancestors app://opensteer http://localhost:1234 http://127.0.0.1:1234",
+        `frame-ancestors app://opensteer ${homeUiOrigin} http://localhost:1234 http://127.0.0.1:1234`,
       );
       expect(result.headers["cache-control"]).toBe("private, max-age=20");
       expect(result.headers["referrer-policy"]).toBe("same-origin");
@@ -463,7 +467,7 @@ it("enforces Fetch Metadata and Origin isolation and emits Connect and Safari-aw
     });
     expect(response.statusCode).toBe(200);
     expect(response.headers["content-security-policy"]).toBe(
-      "frame-ancestors app://opensteer https://connect-11111111-2222-4333-8444-555555555555.example.test",
+      `frame-ancestors app://opensteer ${homeUiOrigin} https://connect-11111111-2222-4333-8444-555555555555.example.test`,
     );
   } finally {
     await f.close();
@@ -491,14 +495,14 @@ it("keeps the loopback and Connect entry URLs and their framing byte for byte", 
     const loopback = new URL(entry("127.0.0.1:1234")!);
     const served = await f.inject(loopback.pathname + loopback.search);
     expect(served.headers["content-security-policy"]).toBe(
-      "frame-ancestors app://opensteer http://localhost:1234 http://127.0.0.1:1234",
+      `frame-ancestors app://opensteer ${homeUiOrigin} http://localhost:1234 http://127.0.0.1:1234`,
     );
     const routed = new URL(connect);
     const connected = await f.inject(routed.pathname + routed.search, undefined, {
       [appOriginHeader]: routed.origin,
     });
     expect(connected.headers["content-security-policy"]).toBe(
-      "frame-ancestors app://opensteer https://connect-11111111-2222-4333-8444-555555555555.example.test",
+      `frame-ancestors app://opensteer ${homeUiOrigin} https://connect-11111111-2222-4333-8444-555555555555.example.test`,
     );
   } finally {
     await f.close();
@@ -546,7 +550,7 @@ it("opens a networked Home's apps at `https://<appkey>.<suffix>` on its canonica
       expect(first.body).toBe("");
       expect(f.seen.length).toBe(before);
       expect(first.headers["content-security-policy"]).toBe(
-        `frame-ancestors ${layout.canonical} app://opensteer`,
+        `frame-ancestors ${layout.canonical} app://opensteer ${homeUiOrigin}`,
       );
       // The app's own cookie works in a cross-site frame (partitioned, CHIPS) and stays host-only
       // on the app's host: `__Host-`, Secure, SameSite=None, Partitioned, Path=/, no Domain.
@@ -555,11 +559,24 @@ it("opens a networked Home's apps at `https://<appkey>.<suffix>` on its canonica
         /^__Host-opensteer-app=[^;]+; HttpOnly; Secure; SameSite=None; Partitioned; Path=\/; Max-Age=\d+$/mu,
       );
       expect(set).not.toMatch(/Domain=/iu);
-      const loaded = await f.inject("/x/y?a=1&b=2", cookieOf(first));
+      const otherHomeUi = desktopHomeUiOrigin(createId("deployment"));
+      // Request headers naming another Home's UI origin never change frame-ancestors; only this
+      // Host's own deploymentId is admitted.
+      const loaded = await f.inject("/x/y?a=1&b=2", cookieOf(first), {
+        "sec-fetch-site": "cross-site",
+        "sec-fetch-mode": "navigate",
+        referer: `${otherHomeUi}/`,
+      });
       expect(loaded.statusCode).toBe(200);
       expect(loaded.headers["content-security-policy"]).toBe(
-        `frame-ancestors ${layout.canonical} app://opensteer`,
+        `frame-ancestors ${layout.canonical} app://opensteer ${homeUiOrigin}`,
       );
+      expect(loaded.headers["content-security-policy"]).not.toContain(otherHomeUi);
+      const crossOrigin = await f.inject("/x/y?a=1&b=2", cookieOf(first), {
+        origin: otherHomeUi,
+      });
+      expect(crossOrigin.statusCode).toBe(403);
+      expect(crossOrigin.headers["content-security-policy"]).not.toContain(otherHomeUi);
       expect(loaded.headers["referrer-policy"]).toBe("same-origin");
       expect(f.seen.at(-1)?.path).toBe("/x/y?a=1&b=2");
       expect(f.seen.at(-1)?.headers.host).toMatch(/^127\.0\.0\.1:\d+$/u);
@@ -802,6 +819,7 @@ it("gives a shared Deployment no real origin, which would hold one person's logi
     identity: { isSessionCurrent: async () => true },
     signingKey,
     canonicalOrigin: "http://127.0.0.1:1234",
+    deploymentId,
     realOrigins: false,
   });
   expect(gateway.entryUrl(appId, session, "light", { host: "127.0.0.1:1234" })).toBeUndefined();
@@ -814,6 +832,7 @@ it("opens no app on a networked Home, which has no address apart from its own", 
     identity: { isSessionCurrent: async () => true },
     signingKey,
     canonicalOrigin: "https://home.example.test",
+    deploymentId,
     realOrigins: false,
   });
   expect(() => gateway.requireAppAddress()).toThrow(

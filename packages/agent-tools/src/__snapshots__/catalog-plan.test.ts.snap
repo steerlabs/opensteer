@@ -740,7 +740,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Publish UTF-8 HTML, a static bundle with static: true and index.html, or a server folder from Agent home. Use appId from app_list to update an app. With Full access, start runs and verifies a server listening on 127.0.0.1 at PORT before publishing. Its port stays fixed. Publishing HTML or a static bundle stops the app's previous server. Publishing adds a chat card. Open its tab with tab_open using kind app.",
+    "description": "Publish UTF-8 HTML, a static bundle with static: true and index.html, or a server folder from Agent home. Use appId from app_list to update an app. With Full access, start runs and verifies a server listening on 127.0.0.1 at PORT before publishing. Its port stays fixed. Set persistentData to keep the hosted server's ./data in the cloud. Publishing HTML or a static bundle stops the local server. Publishing adds a chat card. Open its tab with tab_open using kind app.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -760,8 +760,12 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "minLength": 1,
           "type": "string",
         },
+        "persistentData": {
+          "description": "Set true to keep the hosted server's ./data on a persistent volume.",
+          "type": "boolean",
+        },
         "start": {
-          "description": "Shell command on the hosting computer; the server reads PORT from its environment.",
+          "description": "Shell command on the hosting computer. The server reads PORT from its environment.",
           "maxLength": 16384,
           "minLength": 1,
           "type": "string",

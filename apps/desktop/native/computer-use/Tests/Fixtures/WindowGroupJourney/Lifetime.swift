@@ -23,7 +23,7 @@ import ApplicationServices
     let bound = try app.windows[info.ref].unwrap("liveness retained AX")
     let target = CaptureTarget(
       observationId: bound.ref, app: app.identity, process: bound.process, windowID: bound.windowID,
-      windowToken: AXWindowToken(element: bound.element))
+      publicWindowId: info.windowId, windowToken: AXWindowToken(element: bound.element))
     // Deliberately do not call watch(): no destroy notification reaches this owner.
     let owner = OwnerViewWindow.Binding(target: target, element: bound.element)
     _ = try owner.group()

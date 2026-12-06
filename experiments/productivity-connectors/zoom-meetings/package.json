@@ -1,0 +1,12 @@
+{
+  "name": "@opensteer-plugins/zoom-meetings",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "apps": "*"
+  },
+  "pluginEngine": {
+    "title": "Zoom Meetings",
+    "description": "List, schedule, and update your Zoom meetings."
+  }
+}

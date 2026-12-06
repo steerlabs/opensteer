@@ -1,7 +1,5 @@
 import { DeploymentAccessRefusal } from "../../connections/deployment-access-service.js";
 import {
-  desktopHomeUiDeploymentId,
-  desktopHostRouteOrigin,
   type DeploymentAccessSnapshot,
   DeploymentAccessSnapshotSchema,
   DesktopAccessRefusedSchema,
@@ -11,9 +9,9 @@ import {
   DesktopRemoveAccountDeploymentInputSchema,
   DesktopSelectDeploymentInputSchema,
 } from "@opensteer/protocol/desktop";
+import type { DesktopUiAuthority } from "../../app/app-protocol.js";
 import {
   assertAuthorizedRenderer,
-  homeUiOriginOf,
   type DesktopBridgeContext,
   type DesktopBridgeHandler,
   trackRenderer,
@@ -23,32 +21,26 @@ export function handleGetDeploymentAccessSnapshot(
   context: DesktopBridgeContext,
 ): DesktopBridgeHandler {
   return (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
+    const caller = assertAuthorizedRenderer(context, event, envelope);
     trackRenderer(context.accessSenders, event.sender);
-    const homeUi = homeUiOriginOf(event);
-    // The stock app reads this first as it starts; so does every Home's own UI built on it.
-    if (homeUi !== null) context.options.homeUi?.booted(homeUi);
     return accessSnapshotFor(
-      context,
-      homeUi ?? desktopHostRouteOrigin,
+      caller,
       DeploymentAccessSnapshotSchema.parse(context.options.access.snapshot()),
     );
   };
 }
 
 /**
- * What a window UI at `origin` sees of this app's places. Opensteer's own UI sees them
- * all; a Home's own UI sees only that Home, while it is the UI the window shows, and
- * nothing of the account, other Homes, or setting this computer up.
+ * What a window UI sees of this app's places. Opensteer's own UI sees them all;
+ * a Home's own UI sees only that Home, and nothing of the account, other Homes,
+ * or setting this computer up.
  */
 export function accessSnapshotFor(
-  context: DesktopBridgeContext,
-  origin: string | null,
+  caller: DesktopUiAuthority,
   snapshot: DeploymentAccessSnapshot,
-): DeploymentAccessSnapshot | null {
-  if (origin === desktopHostRouteOrigin) return snapshot;
-  const home = desktopHomeUiDeploymentId(origin);
-  if (home === null || !context.options.homeUi?.admits(origin!)) return null;
+): DeploymentAccessSnapshot {
+  if (caller.kind === "stock") return snapshot;
+  const home = caller.deploymentId;
   const selected = snapshot.selectedDeploymentId === home ? home : null;
   return {
     account: { available: snapshot.account.available, status: snapshot.account.status },

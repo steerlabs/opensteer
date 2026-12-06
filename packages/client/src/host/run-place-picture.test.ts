@@ -9,7 +9,7 @@ import { encodeDisplayViewerFrame } from "@opensteer/protocol";
 import { expect, it } from "vitest";
 import { sharedDisplayStreams, type DisplayFrame } from "../integrations/phone-display-stream.js";
 import { tabFixture, tabStoreFixture } from "../test-support/tab-fixtures.js";
-import type { Tab, TabId } from "@opensteer/core";
+import type { Tab, TabId, TabState } from "@opensteer/core";
 import type { TabViewer } from "@opensteer/protocol";
 import { BrowserWatchStore } from "./browser-watch.js";
 import type { HostClient, HostSnapshot } from "./client.js";
@@ -96,7 +96,7 @@ class Socket implements WebSocketClient {
 
 const app = { bundleId: "com.apple.TextEdit", displayName: "TextEdit", teamId: null };
 
-function fixture(phone = true) {
+function fixture(native: "phone" | "window" = "phone") {
   const sockets: Socket[] = [];
   const displays: Socket[] = [];
   const watch = new BrowserWatchStore(
@@ -114,8 +114,8 @@ function fixture(phone = true) {
     tabFixture({ tabId: otherTabId }),
     tabFixture({
       tabId: nativeTabId,
-      kind: phone ? "phone" : "window",
-      ...(phone ? {} : { bundleId: app.bundleId }),
+      kind: native,
+      ...(native === "window" ? { bundleId: "com.apple.TextEdit" } : {}),
       computer: { computerId: machineId, name: "Mac" },
     }),
   ]);
@@ -128,6 +128,7 @@ function fixture(phone = true) {
   const activityListeners = new Set<() => void>();
   const places = new RunPlaceStore();
   const listeners = new Set<() => void>();
+  // The Run's own session at the phone or Mac app, as a Home lists it.
   let snapshot = {
     session: "authenticated",
     user: { id: "user" },
@@ -142,8 +143,8 @@ function fixture(phone = true) {
             {
               sessionId: displaySessionId,
               runId,
-              display: phone,
-              apps: phone ? [] : [app],
+              display: native === "phone",
+              apps: native === "phone" ? [] : [app],
             },
           ],
         },
@@ -165,16 +166,16 @@ function fixture(phone = true) {
       activityListeners.add(listener);
       return () => activityListeners.delete(listener);
     },
-    runPlace: places.get,
-    subscribeRunPlace: places.subscribe,
-    browserWatchState: watch.get,
-    subscribeBrowserWatch: watch.subscribe,
-    retainBrowserWatch: watch.retain.bind(watch),
     connectComputerDisplay: () => {
       const socket = new Socket();
       displays.push(socket);
       return socket;
     },
+    runPlace: places.get,
+    subscribeRunPlace: places.subscribe,
+    browserWatchState: watch.get,
+    subscribeBrowserWatch: watch.subscribe,
+    retainBrowserWatch: watch.retain.bind(watch),
   } as unknown as HostClient;
   let sequence = 0;
   function enter(place: PlaceRef, id = runId) {
@@ -203,6 +204,11 @@ function fixture(phone = true) {
     },
     setTabs(rows: readonly Tab[]) {
       tabs.seed({ tabs: [...rows], layout: tabs.layout, complete: true });
+    },
+    setState(id: string, state: TabState) {
+      this.setTabs(
+        [...tabs.rows.values()].map((tab) => (tab.tabId === id ? { ...tab, state } : tab)),
+      );
     },
     rebind(id: string, sessionId: string) {
       viewers.set(id, { kind: "page", sessionId, surfaceId: id } as TabViewer);
@@ -258,11 +264,7 @@ it("holds the tab's Watch across forms and takes its picture from what its media
     f.sockets.at(-1)!.admit();
     expect(read()).toMatchObject({ usable: true, fresh: true });
     // Asleep, the tab is another stream: the view shows its still, which is never fresh.
-    f.setTabs(
-      [...f.client.getSnapshot().tabs.rows.values()].map((tab) =>
-        tab.tabId === tabId ? { ...tab, state: "asleep" } : tab,
-      ),
-    );
+    f.setState(tabId, "asleep");
     expect(read()).toMatchObject({ usable: false, fresh: false });
     drawn(false);
     expect(read()).toMatchObject({ usable: true, fresh: false, aspect: 4 / 3 });
@@ -286,73 +288,60 @@ it("holds the tab's Watch across forms and takes its picture from what its media
   }
 });
 
-it.each(["phone", "window"] as const)(
-  "holds a %s display without leaking credit and fences cleared or revoked reports",
+// A Mac window is on the media plane: even where a phone's display stream could be decoded, it
+// never takes the display path.
+it.each(["window"] as const)(
+  "takes a %s place's picture from what its view of the tab reports, as a page's",
   (kind) => {
-    const f = fixture(kind === "phone");
-    const place: PlaceRef = nativeTabId;
-    const key = place;
-    f.enter(place);
+    const f = fixture(kind);
+    f.enter(nativeTabId);
     const release = retainRunPlacePicture(f.client, threadId, runId, true);
     const read = () => runPlacePicture(f.client, threadId);
-    try {
-      const socket = f.displays[0]!;
-      socket.open();
-      socket.receive({
-        type: "display.state",
-        state: "live",
-        generation: 1,
-        width: 720,
-        height: 1280,
-      });
-      socket.displayFrame(1);
-      expect(socket.sent).toContainEqual({ type: "display.ack", sequence: 1 });
-      const first = attachRunPlaceDisplay(f.client, threadId, key)!;
-      const second = attachRunPlaceDisplay(f.client, threadId, key)!;
-      expect(f.displays).toHaveLength(1);
-      const frames: DisplayFrame[] = [];
-      first.onFrame((frame) => frames.push(frame));
-      second.onFrame((frame) => frames.push(frame));
-      socket.displayFrame(2);
-      frames[0]!.done();
-      expect(socket.sent).not.toContainEqual({ type: "display.ack", sequence: 2 });
-      second.release();
-      expect(socket.sent).toContainEqual({ type: "display.ack", sequence: 2 });
-      reportRunPlacePicture(f.client, threadId, key, { kind: "drawn", width: 720, height: 1280 });
-      expect(read()).toEqual({ placeKey: key, usable: true, fresh: true, aspect: 720 / 1280 });
-      first.release();
-      expect(socket.readyState).toBe(1);
-      socket.displayFrame(3);
-      expect(socket.sent).toContainEqual({ type: "display.ack", sequence: 3 });
-      sharedDisplayStreams(f.client).suspend(true);
-      expect(read()).toMatchObject({ usable: true, fresh: false });
-      sharedDisplayStreams(f.client).suspend(false);
-      const next = f.displays[1]!;
-      next.open();
-      expect(read()).toMatchObject({ usable: true, fresh: false });
-      next.receive({
-        type: "display.state",
-        state: "live",
-        generation: 1,
-        width: 720,
-        height: 1280,
-      });
-      next.displayFrame(1);
-      expect(read()).toMatchObject({ usable: true, fresh: false });
-      reportRunPlacePicture(f.client, threadId, key, { kind: "drawn", width: 720, height: 1280 });
-      expect(read()).toMatchObject({ usable: true, fresh: true });
-      reportRunPlacePicture(f.client, threadId, key, { kind: "cleared" });
-      expect(read()).toMatchObject({ usable: false, fresh: false, aspect: 720 / 1280 });
-      reportRunPlacePicture(f.client, threadId, "another-place", {
+    const drawn = (stale: boolean) =>
+      reportRunPlacePicture(f.client, threadId, nativeTabId, {
         kind: "drawn",
-        width: 1,
-        height: 1,
+        width: 720,
+        height: 1280,
+        stale,
       });
-      expect(read().usable).toBe(false);
-      reportRunPlacePicture(f.client, threadId, key, { kind: "drawn", width: 720, height: 1280 });
-      next.close(4003);
-      reportRunPlacePicture(f.client, threadId, key, { kind: "drawn", width: 720, height: 1280 });
-      expect(read().usable).toBe(false);
+    try {
+      // The owner holds no socket of its own: the view's media subscription carries the picture.
+      expect(f.sockets).toHaveLength(0);
+      expect(f.displays).toHaveLength(0);
+      expect(attachRunPlaceDisplay(f.client, threadId, nativeTabId)).toBeNull();
+      expect(read()).toEqual({ placeKey: nativeTabId, usable: false, fresh: false, aspect: null });
+      drawn(true);
+      expect(read()).toEqual({
+        placeKey: nativeTabId,
+        usable: true,
+        fresh: false,
+        aspect: 720 / 1280,
+      });
+      drawn(false);
+      expect(read()).toMatchObject({ usable: true, fresh: true });
+      // Remounting forms keeps the picture; a report for another place does not count.
+      const unmount = subscribeRunPlacePicture(f.client, threadId, () => {});
+      unmount();
+      reportRunPlacePicture(f.client, threadId, "another-place", { kind: "cleared" });
+      expect(read()).toMatchObject({ usable: true, fresh: true });
+      // A protected or lost picture is cleared by the view, and the owner stops counting it.
+      reportRunPlacePicture(f.client, threadId, nativeTabId, { kind: "cleared" });
+      expect(read()).toMatchObject({ usable: false, fresh: false, aspect: 720 / 1280 });
+      drawn(false);
+      // With no live source the tab sleeps: what the view draws then is its still, never fresh.
+      f.setState(nativeTabId, "asleep");
+      expect(read()).toMatchObject({ usable: false, fresh: false });
+      drawn(false);
+      expect(read()).toMatchObject({ usable: true, fresh: false });
+      f.setState(nativeTabId, "open");
+      expect(read()).toMatchObject({ usable: false, fresh: false });
+      drawn(false);
+      expect(read()).toMatchObject({ usable: true, fresh: true });
+      // An unavailable tab has no picture, and nothing its view reports counts.
+      f.setState(nativeTabId, "unavailable");
+      expect(read()).toMatchObject({ usable: false, fresh: false });
+      drawn(false);
+      expect(read()).toMatchObject({ usable: false, fresh: false });
       f.update({ session: "authentication-required", user: null });
       clearRunPlacePictures(f.client);
       expect(read()).toEqual({ placeKey: null, usable: false, fresh: false, aspect: null });
@@ -391,8 +380,82 @@ it("asks a sleeping tab's view again after a replacement session, and never call
   }
 });
 
-it.each(["phone", "window"] as const)("holds no %s display until decoding is available", (kind) => {
-  const f = fixture(kind === "phone");
+// A phone's screen shows on the display socket until phones move to the media plane.
+it("holds a phone display without leaking credit and fences cleared or revoked reports", () => {
+  const f = fixture("phone");
+  const key: PlaceRef = nativeTabId;
+  f.enter(key);
+  const release = retainRunPlacePicture(f.client, threadId, runId, true);
+  const read = () => runPlacePicture(f.client, threadId);
+  try {
+    const socket = f.displays[0]!;
+    socket.open();
+    socket.receive({
+      type: "display.state",
+      state: "live",
+      generation: 1,
+      width: 720,
+      height: 1280,
+    });
+    socket.displayFrame(1);
+    expect(socket.sent).toContainEqual({ type: "display.ack", sequence: 1 });
+    const first = attachRunPlaceDisplay(f.client, threadId, key)!;
+    const second = attachRunPlaceDisplay(f.client, threadId, key)!;
+    expect(f.displays).toHaveLength(1);
+    const frames: DisplayFrame[] = [];
+    first.onFrame((frame) => frames.push(frame));
+    second.onFrame((frame) => frames.push(frame));
+    socket.displayFrame(2);
+    frames[0]!.done();
+    expect(socket.sent).not.toContainEqual({ type: "display.ack", sequence: 2 });
+    second.release();
+    expect(socket.sent).toContainEqual({ type: "display.ack", sequence: 2 });
+    reportRunPlacePicture(f.client, threadId, key, { kind: "drawn", width: 720, height: 1280 });
+    expect(read()).toEqual({ placeKey: key, usable: true, fresh: true, aspect: 720 / 1280 });
+    first.release();
+    expect(socket.readyState).toBe(1);
+    socket.displayFrame(3);
+    expect(socket.sent).toContainEqual({ type: "display.ack", sequence: 3 });
+    sharedDisplayStreams(f.client).suspend(true);
+    expect(read()).toMatchObject({ usable: true, fresh: false });
+    sharedDisplayStreams(f.client).suspend(false);
+    const next = f.displays[1]!;
+    next.open();
+    expect(read()).toMatchObject({ usable: true, fresh: false });
+    next.receive({
+      type: "display.state",
+      state: "live",
+      generation: 1,
+      width: 720,
+      height: 1280,
+    });
+    next.displayFrame(1);
+    expect(read()).toMatchObject({ usable: true, fresh: false });
+    reportRunPlacePicture(f.client, threadId, key, { kind: "drawn", width: 720, height: 1280 });
+    expect(read()).toMatchObject({ usable: true, fresh: true });
+    reportRunPlacePicture(f.client, threadId, key, { kind: "cleared" });
+    expect(read()).toMatchObject({ usable: false, fresh: false, aspect: 720 / 1280 });
+    reportRunPlacePicture(f.client, threadId, "another-place", {
+      kind: "drawn",
+      width: 1,
+      height: 1,
+    });
+    expect(read().usable).toBe(false);
+    reportRunPlacePicture(f.client, threadId, key, { kind: "drawn", width: 720, height: 1280 });
+    next.close(4003);
+    reportRunPlacePicture(f.client, threadId, key, { kind: "drawn", width: 720, height: 1280 });
+    expect(read().usable).toBe(false);
+    f.update({ session: "authentication-required", user: null });
+    clearRunPlacePictures(f.client);
+    expect(read()).toEqual({ placeKey: null, usable: false, fresh: false, aspect: null });
+  } finally {
+    release();
+    f.dispose();
+  }
+});
+
+it("holds no phone display until decoding is available", () => {
+  const f = fixture("phone");
   const place: PlaceRef = nativeTabId;
   f.enter(place);
   const incapable = retainRunPlacePicture(f.client, threadId, runId, false);
@@ -415,7 +478,7 @@ it.each(["phone", "window"] as const)("holds no %s display until decoding is ava
 });
 
 it("requests a decodable picture after a delayed decoder attaches, coalescing repeated requests", () => {
-  const f = fixture();
+  const f = fixture("phone");
   const place: PlaceRef = nativeTabId;
   f.enter(place);
   const release = retainRunPlacePicture(f.client, threadId, runId, true);
@@ -439,8 +502,8 @@ it("requests a decodable picture after a delayed decoder attaches, coalescing re
   }
 });
 
-it("stops watching a window when its exact tab loses this Run's activity, including after remount", () => {
-  const f = fixture(false);
+it("stops watching a phone when its exact tab loses this Run's activity, including after remount", () => {
+  const f = fixture("phone");
   f.enter(nativeTabId);
   const first = retainRunPlacePicture(f.client, threadId, runId, true);
   first();

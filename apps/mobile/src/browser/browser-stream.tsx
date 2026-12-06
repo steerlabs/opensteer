@@ -15,7 +15,6 @@ import type {
   BrowserTabPicture,
   BrowserWatchState,
   HostClient,
-  RunPlacePictureReport,
 } from "@opensteer/client/host";
 import {
   useCallback,
@@ -45,14 +44,9 @@ import { LastPictureChip } from "../ui/last-picture-chip.js";
 import Animated from "react-native-reanimated";
 import { browserFrameContentRect, browserCropCue } from "@opensteer/shared/browserPresentation";
 import { browserPictureFence, framePlacement, mobileBrowserPoint } from "./browser-frame.js";
-import {
-  nativeMediaSurfaceView,
-  type NativeMediaStatePayload,
-} from "../computers/phone-display-native.js";
-import { getMobileMockMedia } from "./media-host-registry.js";
-import { mediaPictureGeometry, mediaPictureStatus } from "./media-picture.js";
-import { MockMediaSurface } from "./mock-media-surface.js";
-import { useMobileMediaEndpoint } from "./use-mobile-media-endpoint.js";
+import type { NativeMediaStatePayload } from "../computers/phone-display-native.js";
+import { browserMediaPicture, mediaPictureStatus } from "./media-picture.js";
+import { MobileMediaSurface } from "./mobile-media-surface.js";
 
 export interface BrowserStreamProps {
   /** On screen in the foreground: pictures flow while it is. */
@@ -87,23 +81,12 @@ export interface BrowserStreamProps {
   /** The page's own size, as each new picture reports it, so a preview takes its shape. */
   readonly onPageSize?: (size: { readonly height: number; readonly width: number }) => void;
   readonly onPresentedGeometry?: (revision: number | null) => void;
-  /** What the view has drawn, for a Run place's owner: a picture (stale or not), or nothing. */
-  readonly onPicture?: (report: RunPlacePictureReport) => void;
   readonly onPointerDown?: () => void;
   /** The person tapped the page: a field may now have focus. */
   readonly onTap?: () => void;
   /** The person scrolled the page. */
   readonly onScroll?: () => void;
   readonly session: Pick<BrowserSessionSummary, "id" | "state">;
-  /** Passive Run preview: keep the last picture as the view moves between sessions. */
-  readonly preserveLastFrame?: boolean;
-  /** What a preview stays one picture for while its tab is rebound to another session. */
-  readonly previewSessionId?: string;
-  /**
-   * The Run place's picture owner holds this tab's watch: the view only draws
-   * what arrives, with no lease or words of its own; its caller shows the state.
-   */
-  readonly sharedWatch?: boolean;
   /** The Home's still of the tab: its last picture while the media link has drawn none. */
   readonly still?: BrowserTabPicture | null;
   readonly style?: StyleProp<ViewStyle>;
@@ -133,12 +116,7 @@ export function BrowserStream(props: BrowserStreamProps) {
   const reader = useRef({ client: props.hostClient, epoch: 0 });
   if (reader.current.client !== props.hostClient)
     reader.current = { client: props.hostClient, epoch: reader.current.epoch + 1 };
-  return (
-    <BrowserStreamView
-      key={`${reader.current.epoch}:${props.preserveLastFrame && !props.interactive ? (props.previewSessionId ?? props.session.id) : props.session.id}`}
-      {...props}
-    />
-  );
+  return <BrowserStreamView key={`${reader.current.epoch}:${props.session.id}`} {...props} />;
 }
 
 function BrowserStreamView({
@@ -147,7 +125,6 @@ function BrowserStreamView({
   hostClient,
   label,
   onPageSize,
-  onPicture,
   onPresentedGeometry,
   onScroll,
   onTap,
@@ -157,8 +134,6 @@ function BrowserStreamView({
   interactive = false,
   inputEnabled = true,
   inputEpoch,
-  preserveLastFrame = false,
-  sharedWatch = false,
   held = false,
   still = null,
   tabId,
@@ -180,16 +155,15 @@ function BrowserStreamView({
   );
   const active = requestedActive && !presentationError;
   const kept = interactive && held;
-  const preserve = preserveLastFrame && !interactive;
   const frames = interactive ? hostClient.browserFrames : hostClient.browserWatchFrames;
-  const mockMedia = getMobileMockMedia(hostClient);
-  // Fixed for the view's lifetime: the native surface, unless the Home is the mock one.
-  const [MediaSurface] = useState(() => (mockMedia ? null : nativeMediaSurfaceView()));
-  const { endpoint: mediaEndpoint, refreshAuth: refreshMediaAuth } = useMobileMediaEndpoint(
-    hostClient,
-    mockMedia === null,
+  const target = useMemo(
+    () =>
+      session.id && tabId
+        ? { kind: "browser" as const, sessionId: session.id, surfaceId: tabId }
+        : null,
+    [session.id, tabId],
   );
-  const mediaIdentity = `${preserve ? tabId : `${session.id}:${tabId}`}:${attempt}`;
+  const mediaIdentity = `${session.id}:${tabId}:${attempt}`;
   // What the media surface last reported, kept only for the surface that reported it.
   const [reported, setReported] = useState<{
     readonly identity: string;
@@ -197,11 +171,8 @@ function BrowserStreamView({
   } | null>(null);
   const mediaState = reported?.identity === mediaIdentity ? reported.state : null;
   const onMediaState = useCallback(
-    (event: { nativeEvent: NativeMediaStatePayload }) => {
-      setReported({ identity: mediaIdentity, state: event.nativeEvent });
-      if (event.nativeEvent.reason === "auth-expired") refreshMediaAuth();
-    },
-    [mediaIdentity, refreshMediaAuth],
+    (state: NativeMediaStatePayload) => setReported({ identity: mediaIdentity, state }),
+    [mediaIdentity],
   );
   const feed = useBrowserFeedState(hostClient, session.id, tabId, interactive);
   // Taps on a stale picture, which its chip acknowledges.
@@ -220,7 +191,7 @@ function BrowserStreamView({
   // The client bounds how many browser targets it holds; past that it refuses, and says so.
   const [leaseError, setLeaseError] = useState<string | null>(null);
   useEffect(() => {
-    if (!active || (sharedWatch && !interactive)) return;
+    if (!active) return;
     try {
       const release = interactive
         ? hostClient.retainBrowserViewer(session.id, tabId, { selected: true })
@@ -233,7 +204,7 @@ function BrowserStreamView({
       setLeaseError("This page can’t be shown.");
       return;
     }
-  }, [active, attempt, awake, hostClient, interactive, session.id, sharedWatch, tabId]);
+  }, [active, attempt, awake, hostClient, interactive, session.id, tabId]);
   // Held apart from the picture, so the picture coming and going reuses this socket. Off screen
   // it is still a viewer to the Home, which keeps the browser awake for it, so once nobody has
   // seen the page for the grace the hold keeps only the page, with no socket. The new hold is
@@ -264,8 +235,9 @@ function BrowserStreamView({
   );
 
   // The frame the media surface shows, which input maps onto, and what the view rules make of it.
-  const shownFrame = useMemo(() => mediaPictureGeometry(mediaState, tabId), [mediaState, tabId]);
-  const showsStill = shownFrame === null && still !== null && ready;
+  const shownFrame = useMemo(() => browserMediaPicture(mediaState, tabId), [mediaState, tabId]);
+  const showsStill =
+    shownFrame === null && still !== null && ready && mediaState?.phase !== "protected";
   const picture = mediaPictureStatus(mediaState, showsStill);
   const view = browserViewState(feed, picture, interactive ? "control" : "watch");
   useEffect(() => {
@@ -283,17 +255,6 @@ function BrowserStreamView({
     if (shownWidth !== null && shownHeight !== null)
       onPageSize?.({ height: shownHeight, width: shownWidth });
   }, [onPageSize, shownHeight, shownWidth]);
-  const pictureWidth = shownWidth ?? (showsStill ? still.width : null);
-  const pictureHeight = shownHeight ?? (showsStill ? still.height : null);
-  useEffect(() => {
-    if (!onPicture) return;
-    onPicture(
-      pictureWidth !== null && pictureHeight !== null
-        ? { kind: "drawn", width: pictureWidth, height: pictureHeight, stale: view.stale }
-        : { kind: "cleared" },
-    );
-  }, [onPicture, pictureHeight, pictureWidth, view.stale]);
-
   const input = useRef({
     active,
     ready,
@@ -501,7 +462,7 @@ function BrowserStreamView({
   );
   // A Cloud Computer's browser waking, for the person's own view of the page; a Watch shows its
   // last picture as it always does. Every other browser is `not-pooled` and shows nothing new.
-  const sleep = useBrowserSleep(hostClient, interactive && !sharedWatch ? (tabId ?? null) : null);
+  const sleep = useBrowserSleep(hostClient, interactive ? (tabId ?? null) : null);
   const pooled = sleep.browser.kind !== "not-pooled";
   const browserWaits =
     sleep.browser.kind === "waking" ||
@@ -509,7 +470,7 @@ function BrowserStreamView({
     sleep.browser.kind === "restarting";
   // The page as it last was, dimmed and labelled while it is not the page as it is now. A live
   // picture is never dimmed (`browserViewState`), also while its control socket reconnects.
-  const waits = !sharedWatch && view.shows === "last-picture";
+  const waits = view.shows === "last-picture";
   // A tap on the picture while it wakes is not sent, and the picture says so.
   const [refused, setRefused] = useState(false);
   useEffect(() => {
@@ -538,29 +499,19 @@ function BrowserStreamView({
         : view.error
           ? presentClientIssue(view.error).title
           : null;
-  const words = sharedWatch
-    ? null
-    : (presentationError ??
-      leaseError ??
-      pictureError ??
-      (view.shows === "nothing"
-        ? browserWaits && feedError === null
-          ? (wakeAlone?.text ?? null)
-          : view.waking && feedError === null
-            ? tabWakingWords
-            : streamLabel(session.state, feedState, feedError)
-        : null));
+  const words =
+    presentationError ??
+    leaseError ??
+    pictureError ??
+    (view.shows === "nothing"
+      ? browserWaits && feedError === null
+        ? (wakeAlone?.text ?? null)
+        : view.waking && feedError === null
+          ? tabWakingWords
+          : streamLabel(session.state, feedState, feedError)
+      : null);
   const retry =
     feedError !== null || presentationError !== null || leaseError !== null || view.retry;
-  const surfaceProps = {
-    accessibilityLabel: shownFrame ? label : undefined,
-    active: active && ready,
-    mode: interactive ? ("control" as const) : ("watch" as const),
-    onMediaState,
-    sessionId: session.id,
-    style: styles.image,
-    surfaceId: tabId,
-  };
 
   return (
     <View
@@ -602,22 +553,20 @@ function BrowserStreamView({
       style={[styles.stage, style]}
     >
       <View key={`media:${mediaIdentity}`} pointerEvents="none" style={styles.image}>
-        {mockMedia ? (
-          <MockMediaSurface media={mockMedia} {...surfaceProps} />
-        ) : MediaSurface && mediaEndpoint ? (
-          <MediaSurface
-            {...surfaceProps}
-            accessibilityElementsHidden={!shownFrame}
-            accessibilityIgnoresInvertColors
-            apiVersion={mediaEndpoint.apiVersion}
-            authHeader={mediaEndpoint.authHeader}
-            cornerRadius={browserCropCue.radius}
-            endpointUrl={mediaEndpoint.endpointUrl}
-            importantForAccessibility={shownFrame ? "auto" : "no-hide-descendants"}
-            preserve={preserve}
-            upscale={shownFrame?.header.capture === undefined}
-          />
-        ) : null}
+        <MobileMediaSurface
+          accessibilityLabel={shownFrame ? label : undefined}
+          accessibilityElementsHidden={!shownFrame}
+          accessibilityIgnoresInvertColors
+          active={active && ready}
+          cornerRadius={browserCropCue.radius}
+          hostClient={hostClient}
+          importantForAccessibility={shownFrame ? "auto" : "no-hide-descendants"}
+          mode={interactive ? "control" : "watch"}
+          onState={onMediaState}
+          style={styles.image}
+          target={target}
+          upscale={shownFrame?.header.capture === undefined}
+        />
       </View>
       {shownFrame?.header.capture ? (
         <View

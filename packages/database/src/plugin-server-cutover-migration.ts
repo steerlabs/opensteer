@@ -9,7 +9,7 @@ import {
   registryPackageVersionsSql,
 } from "./plugin-registry-packages-migration.js";
 
-export const pluginServerCutoverMigrationName = "0149_plugin_server_cutover";
+export const pluginServerCutoverMigrationName = "0150_plugin_server_cutover";
 
 export async function applyPluginServerCutover(database: Kysely<unknown>) {
   await sql`

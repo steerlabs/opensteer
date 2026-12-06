@@ -14,9 +14,13 @@ export const AppKvKeySchema = z.string().regex(/^[A-Za-z0-9._:/-]{1,200}$/u);
 export const AppIdSchema = z.string().regex(/^app_[0-9a-f-]{36}$/u);
 export const AppHostedDeploymentIdSchema = z.string().regex(/^had_[0-9a-f-]{36}$/u);
 export type AppHostedDeploymentId = z.infer<typeof AppHostedDeploymentIdSchema>;
+export const AppHostedKindSchema = z.enum(["static", "server"]);
+export type AppHostedKind = z.infer<typeof AppHostedKindSchema>;
+export const AppHostedStatusSchema = z.enum(["draft", "live", "unshared", "archived"]);
+export type AppHostedStatus = z.infer<typeof AppHostedStatusSchema>;
 /**
- * Where a cloud deploy is. The Host packages and uploads the app's folder; Opensteer's cloud then
- * builds an image, starts it, and checks that it answers a request before it is live.
+ * Where a cloud deploy is. The Host packages and uploads the app; Opensteer's cloud then
+ * builds (for server apps), starts, and checks that it answers a request before it is live.
  */
 export const AppHostedStageSchema = z.enum([
   "packaging",
@@ -80,6 +84,7 @@ export const AppHostedOperationSchema = z.object({
   stage: AppHostedStageSchema,
   sourceVersion: z.number().int().positive(),
   startedAt: z.iso.datetime({ offset: true }),
+  cancelling: z.boolean().optional(),
 });
 export type AppHostedOperation = z.infer<typeof AppHostedOperationSchema>;
 /** The last deploy that did not go live, until another one starts. */
@@ -111,12 +116,17 @@ export function applyHostedAppEnvPatch(
 }
 export const AppHostedViewSchema = z.object({
   deploymentId: AppHostedDeploymentIdSchema,
+  kind: AppHostedKindSchema.optional(),
+  status: AppHostedStatusSchema.optional(),
   url: z.url().max(1_024),
   live: AppHostedLiveSchema.nullable(),
   operation: AppHostedOperationSchema.nullable(),
   failure: AppHostedFailureSchema.nullable(),
   persistentData: z.boolean(),
   envKeys: z.array(AppHostedEnvKeySchema).max(hostedAppMaxEnvVars),
+  unsharedAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  cleanupAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  archivedAt: z.iso.datetime({ offset: true }).nullable().optional(),
   updatedAt: z.iso.datetime({ offset: true }),
 });
 export type AppHostedView = z.infer<typeof AppHostedViewSchema>;
@@ -183,6 +193,7 @@ export const AppServerSpecSchema = z.strictObject({
     .regex(/^[a-f0-9]{64}$/u)
     .optional(),
   sourceOnTarget: z.literal(true).optional(),
+  persistentData: z.boolean().optional(),
 });
 export type AppServerSpec = z.infer<typeof AppServerSpecSchema>;
 
@@ -220,7 +231,11 @@ export const AppPublishInputSchema = z.strictObject({
     .min(1)
     .max(16384)
     .optional()
-    .describe("Shell command on the hosting computer; the server reads PORT from its environment."),
+    .describe("Shell command on the hosting computer. The server reads PORT from its environment."),
+  persistentData: z
+    .boolean()
+    .optional()
+    .describe("Set true to keep the hosted server's ./data on a persistent volume."),
 });
 export type AppPublishInput = z.infer<typeof AppPublishInputSchema>;
 /** One entry of an app's access list. */
@@ -263,6 +278,7 @@ export const AppServerSchema = z.strictObject({
   port: z.number().int().min(49152).max(65535),
   generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   lastError: z.string().max(2000).nullable(),
+  persistentData: z.boolean().optional(),
 });
 export type AppServer = z.infer<typeof AppServerSchema>;
 export const AppSchema = z.strictObject({

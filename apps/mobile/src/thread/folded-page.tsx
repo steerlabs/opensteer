@@ -1,7 +1,7 @@
 import { pageSiteLabel, type HostClient, type TabDestination } from "@opensteer/client/host";
 import { useRunPageView, useRunPlaceView, type RunPlaceView } from "@opensteer/client/react";
 import { useIsFocused } from "@react-navigation/native";
-import { memo, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet } from "react-native";
 import Animated from "react-native-reanimated";
 import { agentWorkingLabel } from "../browser/acting-dot.js";
@@ -15,7 +15,6 @@ import {
   PlaceSurface,
   pictureRadius,
   pictureWords,
-  usePainted,
 } from "./live-place.js";
 
 /** Small enough to sit inside a 34pt dock capsule, so it asks for a small picture. */
@@ -34,6 +33,7 @@ export const FoldedPage = memo(function FoldedPage(props: {
   readonly hostClient: HostClient;
   readonly onOpen: (destination: TabDestination) => void;
   readonly onUnfold: () => void;
+  readonly onWords: (words: string | null) => void;
   /** Whether the page fits above the conversation; without room the tab opens instead. */
   readonly room: boolean;
   readonly runId: string;
@@ -50,6 +50,7 @@ function FoldedPicture(props: {
   readonly hostClient: HostClient;
   readonly onOpen: (destination: TabDestination) => void;
   readonly onUnfold: () => void;
+  readonly onWords: (words: string | null) => void;
   readonly room: boolean;
   readonly threadId: string;
 }): ReactNode {
@@ -61,7 +62,7 @@ function FoldedPicture(props: {
   const active = focused && !sidebarVisible && foreground;
   // The picture the page itself would show: the conversation's pane holds it.
   const [{ picture }] = useRunPageView(hostClient, threadId);
-  const [painted, setPainted] = usePainted(place);
+  const [painted, setPainted] = useState(false);
   const { title, site } = place;
   const siteLabel = site ? pageSiteLabel(site) : null;
   return (
@@ -84,6 +85,7 @@ function FoldedPicture(props: {
           place={place}
           hostClient={hostClient}
           onPainted={setPainted}
+          onWords={props.onWords}
           threadId={threadId}
         />
         <PictureCover place={place} glyph={13} painted={painted} picture={picture} />

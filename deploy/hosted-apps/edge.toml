@@ -1,0 +1,19 @@
+app = "opensteer-apps-edge"
+primary_region = "iad"
+
+[env]
+  NODE_ENV = "production"
+  HOSTED_APPS_ROLE = "edge"
+  HOSTED_APPS_DOMAIN = "opensteerapp.com"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_start_machines = true
+  auto_stop_machines = "off"
+
+[[http_service.checks]]
+  method = "GET"
+  path = "/healthz"
+  interval = "15s"
+  timeout = "2s"

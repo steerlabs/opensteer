@@ -54,10 +54,28 @@
   at each launch without waiting for it, and what the Home says (the standard interface, or that
   it no longer knows this phone) applies from the next launch; that launch first waits for one
   answer from the Home. Choosing the standard interface in the phone's Settings opens it at once.
-  A phone that can no longer reach the Home it got a build from keeps that build: to return it to
-  the standard interface without the Home, delete and reinstall Opensteer on an iPhone, or clear
-  its storage on Android (Settings → Apps → Opensteer → Storage → Clear storage). Both also sign
-  the phone out.
+  A phone that can no longer reach the Home it got a build from keeps that build until the person
+  signs out of that Home, removes it or switches to another Home there. If the build no longer
+  offers those, delete and reinstall Opensteer on an iPhone, or clear its storage on Android
+  (Settings → Apps → Opensteer → Storage → Clear storage). Both also sign the phone out.
+- **A custom mobile interface runs as the whole app.** Its JavaScript can use every sign-in the
+  phone holds, including other Homes'. Switching to another Home reopens the standard interface
+  before that Home is opened (should the reload not come, it stays unopened, shown as offline,
+  until Opensteer is reopened), but a build written to skip that step keeps running. Keep the standard interface on a phone
+  signed in to Homes that must stay apart.
+- **Choosing the standard interface on the phone may need a reopen.** Settings opens it at once by
+  reloading the app. After Opensteer was updated from the App Store or Play Store while a custom
+  interface was set, or while the launch's own check of the Home is still out (up to a minute),
+  the reload can fail or never come; Settings then says to reopen Opensteer, and the next launch
+  opens the standard interface.
+- **A mobile build reaches the phones of one app version per platform.** It is made for one
+  runtime version on iOS and one on Android; phones on any other version keep the standard
+  interface until their app is updated to it. The Home lists the last eight versions phones
+  reported per platform.
+- **An app update can open a custom interface one launch late.** When an update from the store
+  keeps the runtime version but carries a newer standard interface than the active build,
+  expo-updates passes over the older build at that launch; the next launch waits for it to
+  download from the Home and opens it.
 
 ## Not built, on purpose
 

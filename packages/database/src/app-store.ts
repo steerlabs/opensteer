@@ -26,7 +26,9 @@ import {
   type AppApiGrantAccess,
   type AppBundleManifest,
   type AppHostedDeploymentId,
+  type AppHostedKind,
   type AppHostedStage,
+  type AppHostedStatus,
   type AppId,
   type AppServerSpec,
   type AppUiSlot,
@@ -70,12 +72,15 @@ export interface AppServerRecord {
 /** The Host's copy of an app's cloud record, with the Host's own stages while it uploads. */
 export interface AppHostedRecord {
   readonly deploymentId: AppHostedDeploymentId;
+  readonly kind: AppHostedKind;
+  readonly status: AppHostedStatus;
   readonly url: string;
   readonly live: { readonly sourceVersion: number; readonly deployedAt: Date } | null;
   readonly operation: {
     readonly stage: AppHostedStage;
     readonly sourceVersion: number;
     readonly startedAt: Date;
+    readonly cancelling?: boolean;
   } | null;
   readonly failure: {
     readonly stage: AppHostedStage;
@@ -85,6 +90,9 @@ export interface AppHostedRecord {
   } | null;
   readonly persistentData: boolean;
   readonly envKeys: readonly string[];
+  readonly unsharedAt: Date | null;
+  readonly cleanupAt: Date | null;
+  readonly archivedAt: Date | null;
   readonly updatedAt: Date;
 }
 
@@ -93,6 +101,8 @@ export type HostedDeploymentUpdateOutcome = "updated" | "unchanged" | "missing";
 function hostedColumns(hosted: AppHostedRecord) {
   return {
     deploymentId: hosted.deploymentId,
+    kind: hosted.kind,
+    status: hosted.status,
     url: hosted.url,
     persistentData: hosted.persistentData,
     envKeys: jsonValue(hosted.envKeys),
@@ -101,10 +111,14 @@ function hostedColumns(hosted: AppHostedRecord) {
     operationStage: hosted.operation?.stage ?? null,
     operationVersion: hosted.operation?.sourceVersion ?? null,
     operationStartedAt: hosted.operation?.startedAt ?? null,
+    operationCancelling: Boolean(hosted.operation?.cancelling),
     failureStage: hosted.failure?.stage ?? null,
     failureVersion: hosted.failure?.sourceVersion ?? null,
     failureMessage: hosted.failure?.message ?? null,
     failedAt: hosted.failure?.at ?? null,
+    unsharedAt: hosted.unsharedAt,
+    cleanupAt: hosted.cleanupAt,
+    archivedAt: hosted.archivedAt,
     updatedAt: hosted.updatedAt,
   };
 }
@@ -113,6 +127,8 @@ type HostedColumnKey = keyof ReturnType<typeof hostedColumns>;
 
 const hostedColumnKeys = {
   deploymentId: true,
+  kind: true,
+  status: true,
   url: true,
   persistentData: true,
   envKeys: true,
@@ -121,10 +137,14 @@ const hostedColumnKeys = {
   operationStage: true,
   operationVersion: true,
   operationStartedAt: true,
+  operationCancelling: true,
   failureStage: true,
   failureVersion: true,
   failureMessage: true,
   failedAt: true,
+  unsharedAt: true,
+  cleanupAt: true,
+  archivedAt: true,
   updatedAt: true,
 } as const satisfies Record<HostedColumnKey, true>;
 
@@ -398,8 +418,8 @@ export class AppStore {
   }
 
   /**
-   * Adds one entry to a page app's access list, recorded in the command ledger with who granted
-   * it (`identity`): a repeat of the same key answers what the first did.
+   * Adds one cloud share link entry to an app's access list, recorded in the command ledger with
+   * who granted it (`identity`): a repeat of the same key answers what the first did.
    */
   async grantAccess(input: {
     readonly ownerId: UserId;
@@ -413,43 +433,23 @@ export class AppStore {
     return withDatabaseTransaction(this.database, (tx) =>
       administrationCommand(tx, input.identity, async () => {
         const app = await lockApp(tx, input.ownerId, parseAppId(input.appId));
-        const activeVersion = effectiveActiveVersion(
-          app.latestVersion,
-          app.activeVersion,
-          app.activeVersionBase,
-        );
-        const current = await tx
-          .selectFrom("appVersions")
-          .select("server")
-          .where("appId", "=", app.id)
-          .where("version", "=", activeVersion)
-          .executeTakeFirstOrThrow();
-        if (current.server) {
-          if (!input.externalLink) {
-            throw new OpensteerError({
-              code: "conflict",
-              reason: "app-share-server",
-              message:
-                "Only page apps can be shared for now: this app runs a server on your computer.",
-            });
-          }
-          const hosted = await tx
-            .selectFrom("appHostedDeployments")
-            .select("appId")
-            .where("appId", "=", app.id)
-            .executeTakeFirst();
-          if (!hosted) {
-            throw new OpensteerError({
-              code: "conflict",
-              reason: "app-share-server",
-              message:
-                "Host this server app in Opensteer's cloud before sharing it: local servers stay private on your computer.",
-            });
-          }
-        } else if (input.externalLink) {
+        if (!input.externalLink) {
           throw new OpensteerError({
-            code: "bad_request",
-            message: "Page apps cannot store external cloud share links.",
+            code: "conflict",
+            reason: "app-share-not-published",
+            message: "Publish this app to Opensteer's cloud before sharing it.",
+          });
+        }
+        const hosted = await tx
+          .selectFrom("appHostedDeployments")
+          .select("appId")
+          .where("appId", "=", app.id)
+          .executeTakeFirst();
+        if (!hosted) {
+          throw new OpensteerError({
+            code: "conflict",
+            reason: "app-share-not-published",
+            message: "Publish this app to Opensteer's cloud before sharing it.",
           });
         }
         const now = new Date();
@@ -1060,27 +1060,8 @@ export class AppStore {
           .executeTakeFirst();
         if (retired) retiredServer = { generation: Number(retired.generation) };
       }
-      // A server is a program on the person's computer answering whoever reaches it: publishing
-      // one revokes every local page link so nothing is shared unseen on the person's computer,
-      // while publishing HTML over a hosted server revokes hosted cloud links and clears its
-      // hosted projection. (After its server row: the lock order.)
-      const revokedAccess = input.server
-        ? await revokeAllAccess(tx, app.id, "local")
-        : await revokeAllAccess(tx, app.id, "hosted");
-      if (!input.server) {
-        const deletedHosted = await tx
-          .deleteFrom("appHostedDeployments")
-          .where("appId", "=", app.id)
-          .returning("appId")
-          .executeTakeFirst();
-        if (deletedHosted) {
-          await tx
-            .insertInto("appHostedCleanupQueue")
-            .values({ appId: app.id, createdAt: mutation.state.now })
-            .onConflict((oc) => oc.column("appId").doNothing())
-            .execute();
-        }
-      }
+      // Hosting keeps the explicitly shared version. A local publish only clears legacy local links.
+      const revokedAccess = await revokeAllAccess(tx, app.id, "local");
       if (threadId) {
         const existingCard = await tx
           .selectFrom("transcriptItems")
@@ -1697,7 +1678,6 @@ export class AppStore {
   ): Promise<{
     readonly app: PublishedApp;
     readonly retiredServer: { readonly generation: number } | null;
-    readonly retiredHosted: boolean;
     readonly revokedAccess: readonly string[];
   }> {
     const id = parseAppId(appId);
@@ -1742,31 +1722,15 @@ export class AppStore {
         .returning("generation")
         .executeTakeFirst();
       if (retired) retiredServer = { generation: Number(retired.generation) };
-      // Rolling back to a static version retires any hosted cloud server and revokes its hosted
-      // share links, matching static publication cleanup (and its lock order after appServers).
-      const revokedAccess = target.server ? [] : await revokeAllAccess(tx, app.id, "hosted");
-      const deletedHosted = target.server
-        ? undefined
-        : await tx
-            .deleteFrom("appHostedDeployments")
-            .where("appId", "=", app.id)
-            .returning("appId")
-            .executeTakeFirst();
-      const retiredHosted = Boolean(deletedHosted);
-      if (deletedHosted) {
-        await tx
-          .insertInto("appHostedCleanupQueue")
-          .values({ appId: app.id, createdAt: mutation.state.now })
-          .onConflict((oc) => oc.column("appId").doNothing())
-          .execute();
-      }
+      // Local version rollback never silently deletes or breaks the cloud-shared copy;
+      // the owner explicitly updates or removes the cloud copy when ready.
+      const revokedAccess = await revokeAllAccess(tx, app.id, "local");
       mutation.bumpResource("tab");
       const [record] = await this.#records(tx, (query) => query.where("apps.id", "=", app.id));
       if (!record?.version) throw missing();
       return {
         app: { ...record, version: record.version },
         retiredServer,
-        retiredHosted,
         revokedAccess,
       };
     });
@@ -2042,6 +2006,9 @@ export class AppStore {
                 row.hostedUpdatedAt != null
                   ? {
                       deploymentId: row.hostedDeploymentId,
+                      kind: row.hostedKind ?? "server",
+                      status:
+                        row.hostedStatus ?? (row.hostedLiveVersion != null ? "live" : "draft"),
                       url: row.hostedUrl,
                       live:
                         row.hostedLiveVersion != null && row.hostedDeployedAt != null
@@ -2056,6 +2023,7 @@ export class AppStore {
                               stage: row.hostedOperationStage,
                               sourceVersion: row.hostedOperationVersion,
                               startedAt: row.hostedOperationStartedAt ?? row.hostedUpdatedAt,
+                              ...(row.hostedOperationCancelling ? { cancelling: true } : {}),
                             }
                           : null,
                       failure:
@@ -2069,6 +2037,9 @@ export class AppStore {
                           : null,
                       persistentData: row.hostedPersistentData,
                       envKeys: Array.isArray(row.hostedEnvKeys) ? row.hostedEnvKeys : [],
+                      unsharedAt: row.hostedUnsharedAt ?? null,
+                      cleanupAt: row.hostedCleanupAt ?? null,
+                      archivedAt: row.hostedArchivedAt ?? null,
                       updatedAt: row.hostedUpdatedAt,
                     }
                   : null,
@@ -2106,6 +2077,8 @@ function appQuery(database: Kysely<DatabaseSchema>, sharedAt?: Date, includeHost
         .leftJoin("appHostedDeployments", "appHostedDeployments.appId", "apps.id")
         .select([
           "appHostedDeployments.deploymentId as hostedDeploymentId",
+          "appHostedDeployments.kind as hostedKind",
+          "appHostedDeployments.status as hostedStatus",
           "appHostedDeployments.url as hostedUrl",
           "appHostedDeployments.persistentData as hostedPersistentData",
           "appHostedDeployments.envKeys as hostedEnvKeys",
@@ -2114,10 +2087,14 @@ function appQuery(database: Kysely<DatabaseSchema>, sharedAt?: Date, includeHost
           "appHostedDeployments.operationStage as hostedOperationStage",
           "appHostedDeployments.operationVersion as hostedOperationVersion",
           "appHostedDeployments.operationStartedAt as hostedOperationStartedAt",
+          "appHostedDeployments.operationCancelling as hostedOperationCancelling",
           "appHostedDeployments.failureStage as hostedFailureStage",
           "appHostedDeployments.failureVersion as hostedFailureVersion",
           "appHostedDeployments.failureMessage as hostedFailureMessage",
           "appHostedDeployments.failedAt as hostedFailedAt",
+          "appHostedDeployments.unsharedAt as hostedUnsharedAt",
+          "appHostedDeployments.cleanupAt as hostedCleanupAt",
+          "appHostedDeployments.archivedAt as hostedArchivedAt",
           "appHostedDeployments.updatedAt as hostedUpdatedAt",
         ]),
     )

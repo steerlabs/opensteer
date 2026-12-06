@@ -206,12 +206,80 @@ describe("media-wire binary codec", () => {
         stream: 0,
         body: {
           requestId: "r1",
-          sessionId: "bsn_1",
-          surfaceId: "tab_1",
+          target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" },
           mode: "control",
           maxLongSide: 4096,
           viewLongSide: 1920,
         },
+      }),
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: {
+          requestId: "r2",
+          target: {
+            kind: "display",
+            source: { kind: "task-session", sessionId: "cus_1", appKey: "com.apple.Notes" },
+          },
+          mode: "watch",
+          maxLongSide: 1920,
+          viewLongSide: 640,
+        },
+      }),
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: {
+          requestId: "r3",
+          target: {
+            kind: "display",
+            source: { kind: "owner-view", viewId: "cvw_1", generation: 3 },
+          },
+          mode: "control",
+          maxLongSide: 1920,
+          viewLongSide: 1920,
+        },
+      }),
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: {
+          requestId: "r4",
+          target: { kind: "display", source: { kind: "tab", tabId: "tab_window_1" } },
+          mode: "watch",
+          maxLongSide: 1280,
+          viewLongSide: 320,
+        },
+      }),
+      encodeControlRecord({
+        type: MediaRecordType.STATE,
+        stream: 7,
+        body: { state: "protected", epoch: 4, reason: "minimized" },
+      }),
+      encodeControlRecord({
+        type: MediaRecordType.CONFIG,
+        stream: 7,
+        body: {
+          epoch: 5,
+          codec: MediaCodec.H264_ANNEX_B,
+          viewportWidth: 800,
+          viewportHeight: 600,
+          captureWidth: 800,
+          captureHeight: 600,
+          deviceScaleFactor: 1,
+          geometryRevision: 5,
+          displayWindow: true,
+        },
+      }),
+      encodeControlRecord({
+        type: MediaRecordType.CLOSE,
+        stream: 7,
+        body: { requestId: "r2", reason: "window-not-current", code: 1013, tryAgain: true },
+      }),
+      encodeControlRecord({
+        type: MediaRecordType.UNSUBSCRIBE,
+        stream: 0,
+        body: { requestId: "r2" },
       }),
       encodeControlRecord({
         type: MediaRecordType.UNSUBSCRIBE,
@@ -296,7 +364,9 @@ describe("media-wire binary codec", () => {
       posterHex: string;
       configHex: string;
       subscribeHex: string;
+      displaySubscribeHex: string;
       stateHex: string;
+      protectedStateHex: string;
       openHex: string;
       jpegConfigHex: string;
       jpegFrameHex: string;
@@ -360,14 +430,33 @@ describe("media-wire binary codec", () => {
       stream: 0,
       body: {
         requestId: "r1",
-        sessionId: "bsn_1",
-        surfaceId: "tab_1",
+        target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" },
         mode: "control",
         maxLongSide: 1920,
         viewLongSide: 1280,
       },
     });
     expect(Buffer.from(subscribe).toString("hex")).toBe(vectors.subscribeHex);
+
+    const displaySubscribe = encodeControlRecord({
+      type: MediaRecordType.SUBSCRIBE,
+      stream: 0,
+      body: {
+        requestId: "r2",
+        target: { kind: "display", source: { kind: "tab", tabId: "tab_1" } },
+        mode: "watch",
+        maxLongSide: 1920,
+        viewLongSide: 640,
+      },
+    });
+    expect(Buffer.from(displaySubscribe).toString("hex")).toBe(vectors.displaySubscribeHex);
+
+    const protectedState = encodeControlRecord({
+      type: MediaRecordType.STATE,
+      stream: 0x01020304,
+      body: { state: "protected", epoch: 3, reason: "minimized" },
+    });
+    expect(Buffer.from(protectedState).toString("hex")).toBe(vectors.protectedStateHex);
 
     const state = encodeControlRecord({
       type: MediaRecordType.STATE,
@@ -422,5 +511,131 @@ describe("media-wire binary codec", () => {
       body: { reason: "tab-closed" },
     });
     expect(Buffer.from(close).toString("hex")).toBe(vectors.closeHex);
+  });
+});
+
+describe("media-wire SUBSCRIBE, STATE and CONFIG bodies", () => {
+  const subscribe = (body: unknown) =>
+    encodeControlRecord({ type: MediaRecordType.SUBSCRIBE, stream: 0, body } as never);
+  const decodeSubscribe = (body: unknown) => {
+    const record = decodeMediaRecord(subscribe(body));
+    if (record.type !== MediaRecordType.SUBSCRIBE) throw new Error("expected SUBSCRIBE");
+    return record.body;
+  };
+  const base = { requestId: "r1", mode: "watch", maxLongSide: 1920, viewLongSide: 640 };
+  const browser = { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" };
+  const display = (source: unknown) => ({ ...base, target: { kind: "display", source } });
+
+  it("reads each target and source exactly", () => {
+    expect(decodeSubscribe({ ...base, target: browser })).toEqual({ ...base, target: browser });
+    const sources = [
+      { kind: "task-session", sessionId: "cus_1" },
+      { kind: "task-session", sessionId: "cus_1", appKey: "a".repeat(255) },
+      { kind: "owner-view", viewId: "cvw_1", generation: Number.MAX_SAFE_INTEGER },
+      { kind: "tab", tabId: "t".repeat(256) },
+    ];
+    for (const source of sources) {
+      expect(decodeSubscribe(display(source))).toEqual(display(source));
+    }
+    expect(decodeSubscribe({ ...base, requestId: "r".repeat(128), target: browser })).toEqual({
+      ...base,
+      requestId: "r".repeat(128),
+      target: browser,
+    });
+  });
+
+  it("refuses every malformed, unknown or out-of-bounds shape", () => {
+    const invalid: unknown[] = [
+      // The previous flat body.
+      { ...base, sessionId: "bsn_1", surfaceId: "tab_1" },
+      { ...base },
+      { ...base, target: browser, sessionId: "bsn_1" },
+      { ...base, target: browser, extra: 1 },
+      { ...base, target: null },
+      { ...base, target: [] },
+      { ...base, target: "browser" },
+      { ...base, target: { kind: "phone" } },
+      { ...base, target: { ...browser, extra: true } },
+      { ...base, target: { kind: "browser", sessionId: "bsn_1" } },
+      { ...base, target: { kind: "browser", surfaceId: "tab_1" } },
+      { ...base, target: { ...browser, sessionId: "" } },
+      { ...base, target: { ...browser, sessionId: "s".repeat(129) } },
+      { ...base, target: { ...browser, surfaceId: "t".repeat(257) } },
+      { ...base, target: { ...browser, sessionId: 1 } },
+      { ...base, target: { kind: "display" } },
+      { ...base, target: { kind: "display", source: { kind: "tab", tabId: "t" }, extra: 1 } },
+      { ...base, requestId: "", target: browser },
+      { ...base, requestId: "r".repeat(129), target: browser },
+      { ...base, mode: "steer", target: browser },
+      { ...base, maxLongSide: 0, target: browser },
+      { ...base, maxLongSide: 16_385, target: browser },
+      { ...base, viewLongSide: 1.5, target: browser },
+      { ...base, viewLongSide: undefined, target: browser },
+      display(null),
+      display({}),
+      display({ kind: "browser", sessionId: "bsn_1" }),
+      display({ kind: "task-session" }),
+      display({ kind: "task-session", sessionId: "" }),
+      display({ kind: "task-session", sessionId: "s".repeat(129) }),
+      display({ kind: "task-session", sessionId: "cus_1", appKey: "" }),
+      display({ kind: "task-session", sessionId: "cus_1", appKey: "a".repeat(256) }),
+      display({ kind: "task-session", sessionId: "cus_1", viewId: "cvw_1" }),
+      display({ kind: "owner-view", viewId: "cvw_1" }),
+      display({ kind: "owner-view", viewId: "cvw_1", generation: 0 }),
+      display({ kind: "owner-view", viewId: "cvw_1", generation: -1 }),
+      display({ kind: "owner-view", viewId: "cvw_1", generation: 1.5 }),
+      display({ kind: "owner-view", viewId: "cvw_1", generation: "1" }),
+      display({ kind: "owner-view", viewId: "cvw_1", generation: Number.MAX_SAFE_INTEGER + 1 }),
+      display({ kind: "owner-view", viewId: "v".repeat(129), generation: 1 }),
+      display({ kind: "owner-view", viewId: "cvw_1", generation: 1, appKey: "x" }),
+      display({ kind: "tab" }),
+      display({ kind: "tab", tabId: "" }),
+      display({ kind: "tab", tabId: "t".repeat(257) }),
+      display({ kind: "tab", tabId: "tab_1", sessionId: "cus_1" }),
+      display({ kind: "Tab", tabId: "tab_1" }),
+    ];
+    for (const body of invalid) {
+      expect(() => decodeMediaRecord(subscribe(body)), JSON.stringify(body)).toThrow(
+        MediaWireError,
+      );
+    }
+  });
+
+  it("reads protected only with its reason", () => {
+    const state = (body: unknown) =>
+      decodeMediaRecord(
+        encodeControlRecord({ type: MediaRecordType.STATE, stream: 3, body } as never),
+      );
+    expect(state({ state: "protected", epoch: 2, reason: "locked-screen" })).toEqual({
+      type: MediaRecordType.STATE,
+      stream: 3,
+      body: { state: "protected", epoch: 2, reason: "locked-screen" },
+    });
+    expect(() => state({ state: "protected", epoch: 2 })).toThrow(MediaWireError);
+    expect(() => state({ state: "hidden", epoch: 2, reason: "x" })).toThrow(MediaWireError);
+  });
+
+  it("reads displayWindow only as true", () => {
+    const config = {
+      epoch: 1,
+      codec: MediaCodec.H264_ANNEX_B,
+      viewportWidth: 640,
+      viewportHeight: 480,
+      captureWidth: 640,
+      captureHeight: 480,
+      deviceScaleFactor: 1,
+      geometryRevision: 1,
+    };
+    const decode = (body: unknown) =>
+      decodeMediaRecord(
+        encodeControlRecord({ type: MediaRecordType.CONFIG, stream: 3, body } as never),
+      );
+    expect(decode({ ...config, displayWindow: true })).toMatchObject({
+      body: { displayWindow: true },
+    });
+    expect(decode(config)).not.toHaveProperty("body.displayWindow");
+    for (const displayWindow of [1, false, "true", null]) {
+      expect(() => decode({ ...config, displayWindow })).toThrow(MediaWireError);
+    }
   });
 });

@@ -309,8 +309,8 @@ describe("one mixed list", () => {
     expect(button(container, "Launch prep, group of 4 tabs")).toBeDefined();
     expect(row(container, "Inventory sync").getAttribute("aria-label")).toContain("App stopped");
     expect(row(container, "Old draft").getAttribute("aria-label")).toContain("Window closed");
-    expect(row(container, "Launch plan").querySelector("[data-app-icon]")).toMatchObject({
-      dataset: { appIcon: "com.apple.Notes" },
+    expect(row(container, "Old draft").querySelector("[data-app-icon]")).toMatchObject({
+      dataset: { appIcon: "com.apple.iWork.Pages" },
     });
   });
 
@@ -658,27 +658,35 @@ describe("the tab sheet over a tab", () => {
 });
 
 describe("the grid's pictures", () => {
-  it("draws a page's still from the Home and an icon for a tab with none, never a stream", async () => {
+  it("draws stills for pages and windows and an icon for a tab with none", async () => {
     const { container, host } = await mount();
     const watched = vi.spyOn(host, "retainBrowserWatch");
-    await vi.waitFor(() =>
-      expect(row(container, "Le Petit Jardin").querySelector("[data-picture]")).not.toBeNull(),
-    );
-    // A phone's screen and a Mac's window have no still: their card is their icon.
+    const display = vi.spyOn(host, "connectComputerDisplay");
+    await vi.waitFor(() => {
+      for (const title of ["Le Petit Jardin", "Launch plan"])
+        expect(row(container, title).querySelector("[data-picture]")).not.toBeNull();
+    });
+    // A phone's screen is on the display socket, and the Home keeps no still of it.
     expect(row(container, "Pixel 7").querySelector("[data-picture]")).toBeNull();
+    expect(row(container, "Old draft").querySelector("[data-picture]")).toBeNull();
+    expect(row(container, "Old draft").querySelector("[data-app-icon]")).not.toBeNull();
     expect(watched).not.toHaveBeenCalled();
+    expect(display).not.toHaveBeenCalled();
   });
 
-  it("pictures every page the Home has carried, and no other kind of tab", async () => {
+  it("pictures each available tab that has a still", async () => {
     const { container, host } = await mount();
     const pictured = () =>
       [...container.querySelectorAll<HTMLButtonElement>('button[data-testid^="tab:"]')]
         .filter((button) => button.querySelector("[data-picture]") !== null)
         .map((button) => button.getAttribute("data-testid"));
-    const pages = [...host.getSnapshot().tabs.rows.values()].filter(
-      (tab) => tab.kind === "page" && tab.state !== "unavailable",
-    );
-    await vi.waitFor(() => expect(pictured()).toHaveLength(pages.length));
-    expect(pictured().every((id) => id?.startsWith("tab:page:"))).toBe(true);
+    // As the Home serves stills: a page's or a window's, never a phone's.
+    const expected = [...host.getSnapshot().tabs.rows.values()]
+      .filter(
+        (tab) => (tab.kind === "page" || tab.kind === "window") && tab.state !== "unavailable",
+      )
+      .map((tab) => `tab:${tab.kind}:${tab.state}`)
+      .sort();
+    await vi.waitFor(() => expect(pictured().sort()).toEqual(expected));
   });
 });

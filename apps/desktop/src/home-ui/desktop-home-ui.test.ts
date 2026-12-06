@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createId, type DeploymentId } from "@opensteer/core";
@@ -100,12 +100,16 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+async function cacheDirectory(): Promise<string> {
+  const directory = await mkdtemp(path.join(tmpdir(), "opensteer-desktop-home-ui-"));
+  directories.push(directory);
+  return directory;
+}
+
 async function setup(
   options: { preferences?: MemoryPreferences; directory?: string; source?: HomeUiSource } = {},
 ) {
-  const directory =
-    options.directory ?? (await mkdtemp(path.join(tmpdir(), "opensteer-desktop-home-ui-")));
-  directories.push(directory);
+  const directory = options.directory ?? (await cacheDirectory());
   const home = new FakeHome();
   const window = new FakeWindow();
   const preferences = options.preferences ?? new MemoryPreferences();
@@ -447,6 +451,481 @@ describe("the main window's UI for its Home", () => {
     await ui.focus();
     expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
     expect(ui.state()).toEqual({ available: false, standard: false });
+  });
+  it("ignores superseded ERR_ABORTED load failures without blacklisting or clobbering the new Home", async () => {
+    const dir = await cacheDirectory();
+    const cache = new HomeUiBuildCache({ directory: dir });
+    const homeA = newHome();
+    const homeB = newHome();
+    const sourceA = new FakeHome();
+    const sourceB = new FakeHome();
+    sourceA.active = { n: 1, compatible: true };
+    sourceB.active = { n: 2, compatible: true };
+    const preferences = new MemoryPreferences();
+    preferences.value.lastBuild[homeA.deployment] = buildId(1);
+    preferences.value.lastBuild[homeB.deployment] = buildId(2);
+    // Pre-populate both builds in cache.
+    await cache.store(
+      homeA.deployment,
+      await sourceA.manifest(buildId(1)),
+      () => sourceA.file(buildId(1)),
+      { signal: new AbortController().signal },
+    );
+    await cache.store(
+      homeB.deployment,
+      await sourceB.manifest(buildId(2)),
+      () => sourceB.file(buildId(2)),
+      { signal: new AbortController().signal },
+    );
+
+    let current = "app://opensteer/";
+    const loads: string[] = [];
+    let abortPending: ((err: Error) => void) | null = null;
+    let holdFirst = true;
+    const win: HomeUiWindow = {
+      url: () => current,
+      load: (url) => {
+        loads.push(url);
+        if (abortPending) {
+          const abort = abortPending;
+          abortPending = null;
+          abort(new Error(`ERR_ABORTED (-3) loading '${url}'`));
+        }
+        if (holdFirst) {
+          holdFirst = false;
+          return new Promise<void>((_resolve, reject) => {
+            abortPending = reject;
+          });
+        }
+        current = url;
+        return Promise.resolve();
+      },
+    };
+
+    const ui = new DesktopHomeUi({
+      cache,
+      preferences,
+      source: (id) => (id === homeA.deployment ? sourceA : sourceB),
+    });
+    controllers.push(ui);
+    ui.setWindow(win);
+
+    const attachA = ui.attach(homeA.deployment);
+    await vi.waitFor(() => expect(loads).toEqual([`${homeA.origin}/`]));
+    // Switch to Home B while Home A's loadURL is still in flight (aborts Home A with ERR_ABORTED).
+    await ui.attach(homeB.deployment);
+    await attachA;
+    await ui.settled();
+
+    expect(ui.servedOrigin()).toBe(homeB.origin);
+    expect(win.url()).toBe(`${homeB.origin}/`);
+    expect(loads).not.toContain("app://opensteer/");
+    // Home A's healthy build was NOT blacklisted and loads again when switching back.
+    await ui.attach(homeA.deployment);
+    expect(ui.servedOrigin()).toBe(homeA.origin);
+    expect(win.url()).toBe(`${homeA.origin}/`);
+  });
+
+  it("ignores superseded entryFailed and bails out of a superseded restore", async () => {
+    const dir = await cacheDirectory();
+    const cache = new HomeUiBuildCache({ directory: dir });
+    const homeA = newHome();
+    const homeB = newHome();
+    const sourceA = new FakeHome();
+    const sourceB = new FakeHome();
+    sourceA.active = { n: 1, compatible: true };
+    sourceB.active = { n: 2, compatible: true };
+    await cache.store(
+      homeA.deployment,
+      await sourceA.manifest(buildId(1)),
+      () => sourceA.file(buildId(1)),
+      { signal: new AbortController().signal },
+    );
+    await cache.store(
+      homeB.deployment,
+      await sourceB.manifest(buildId(2)),
+      () => sourceB.file(buildId(2)),
+      { signal: new AbortController().signal },
+    );
+
+    const preferences = new MemoryPreferences();
+    preferences.value.lastBuild[homeA.deployment] = buildId(1);
+    preferences.value.lastBuild[homeB.deployment] = buildId(2);
+    const win = new FakeWindow();
+    const ui = new DesktopHomeUi({
+      cache,
+      preferences,
+      source: (id) => (id === homeA.deployment ? sourceA : sourceB),
+    });
+    controllers.push(ui);
+    ui.setWindow(win);
+
+    // entryUrl() starts Home A; before its load settles, attach(homeB) takes over.
+    await ui.attach(homeA.deployment);
+    const entry = await ui.entryUrl();
+    expect(entry).toBe(`${homeA.origin}/`);
+    await ui.attach(homeB.deployment);
+    // Superseded entryFailed returns null and leaves Home B intact without blacklisting Home A.
+    expect(ui.entryFailed(entry, new Error("ERR_ABORTED"))).toBeNull();
+    expect(ui.servedOrigin()).toBe(homeB.origin);
+    await ui.attach(homeA.deployment);
+    expect(ui.servedOrigin()).toBe(homeA.origin);
+  });
+
+  it("falls back to stock UI on empty-URL boot timeout and on renderer/load/preload failures", async () => {
+    vi.useFakeTimers();
+    try {
+      const { ui, home, window } = await setup();
+      const { deployment, origin } = newHome();
+      home.active = { n: 1, compatible: true };
+      window.current = "";
+      await ui.attach(deployment);
+      expect(await ui.entryUrl()).toBe(`${origin}/`);
+      // Window still has empty URL when 15s timeout fires: falls back to stock UI.
+      await vi.advanceTimersByTimeAsync(15_000);
+      await ui.settled();
+      expect(ui.servedOrigin()).toBeNull();
+      expect(window.current).toBe("app://opensteer/");
+
+      // Next build loads, then crashes via rendererFailed (render-process-gone / did-fail-load / preload-error).
+      home.active = { n: 2, compatible: true };
+      await ui.reload();
+      expect(ui.servedOrigin()).toBe(origin);
+      expect(window.current).toBe(`${origin}/`);
+      // Failure on another origin is ignored.
+      await ui.rendererFailed("app://opensteer/", new Error("stock"));
+      expect(ui.servedOrigin()).toBe(origin);
+      // Failure on served origin falls back to stock and blacklists build 2.
+      await ui.rendererFailed(`${origin}/workspaces/1`, new Error("render-process-gone: crashed"));
+      expect(ui.servedOrigin()).toBeNull();
+      expect(window.current).toBe("app://opensteer/workspaces/1");
+      await ui.reload();
+      expect(ui.servedOrigin()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the working ready build on a transient fetch failure and re-checks attachment in setStandard", async () => {
+    const dir = await cacheDirectory();
+    const cache = new HomeUiBuildCache({ directory: dir });
+    const homeA = newHome();
+    const homeB = newHome();
+    const sourceA = new FakeHome();
+    const sourceB = new FakeHome();
+    sourceA.active = { n: 1, compatible: true };
+    sourceB.active = { n: 2, compatible: true };
+    const preferences = new MemoryPreferences();
+    let now = 0;
+    const win = new FakeWindow();
+    const ui = new DesktopHomeUi({
+      cache,
+      preferences,
+      source: (id) => (id === homeA.deployment ? sourceA : sourceB),
+      now: () => now,
+    });
+    controllers.push(ui);
+    ui.setWindow(win);
+
+    await ui.attach(homeA.deployment);
+    await ui.focus();
+    expect(ui.servedOrigin()).toBe(homeA.origin);
+
+    // Home A publishes build 3, but fetching its files hits a transient network error.
+    sourceA.active = { n: 3, compatible: true };
+    sourceA.file.mockRejectedValueOnce(new Error("network reset"));
+    now += 61_000;
+    await ui.focus();
+    // Working build 1 stays ready and remembered; next focus stays on Home A instead of reverting to stock.
+    expect(preferences.value.lastBuild[homeA.deployment]).toBe(buildId(1));
+    await ui.focus();
+    expect(ui.servedOrigin()).toBe(homeA.origin);
+
+    // Pre-populate Home B's build in cache so restore can serve it immediately.
+    await cache.store(
+      homeB.deployment,
+      await sourceB.manifest(buildId(2)),
+      () => sourceB.file(buildId(2)),
+      { signal: new AbortController().signal },
+    );
+
+    // setStandard(true) on Home A that settles after attachment already moved to Home B does not flip Home B to standard.
+    let finishRead!: (prefs: HomeUiPreferences) => void;
+    const delayedPrefs = {
+      read: () =>
+        new Promise<HomeUiPreferences>((resolve) => {
+          finishRead = resolve;
+        }),
+      write: vi.fn(async () => undefined),
+    };
+    const ui2 = new DesktopHomeUi({
+      cache,
+      preferences: delayedPrefs,
+      source: (id) => (id === homeA.deployment ? sourceA : sourceB),
+    });
+    controllers.push(ui2);
+    ui2.setWindow(win);
+    const a = ui2.attach(homeA.deployment);
+    const setting = ui2.setStandard(true);
+    const b = ui2.attach(homeB.deployment);
+    finishRead({ standard: {}, lastBuild: { [homeB.deployment]: buildId(2) } });
+    await Promise.all([a, setting, b]);
+    expect(ui2.state().standard).toBe(false);
+    expect(ui2.servedOrigin()).toBe(homeB.origin);
+  });
+
+  it("never shares cached manifests or failed-build state between two Homes with the same buildId", async () => {
+    const dir = await cacheDirectory();
+    const cache = new HomeUiBuildCache({ directory: dir });
+    const homeA = newHome();
+    const homeB = newHome();
+
+    const makeSource = (label: string, tamper = false): HomeUiSource => {
+      const html = `<p>${label}</p>`;
+      return {
+        get: vi.fn(async () => ({
+          sourceRevision: null,
+          hostApiVersion: 1,
+          platforms: {
+            web: {
+              active: {
+                buildId: buildId(1),
+                platform: "web" as const,
+                createdAt: "2026-12-01T00:00:00.000Z",
+                hostApiVersion: 1,
+                compatible: true,
+                fileCount: 1,
+                sizeBytes: Buffer.byteLength(html),
+                author: { kind: "run" as const },
+              },
+              builds: [],
+            },
+            mobile: { active: null, builds: [] },
+          },
+        })),
+        manifest: vi.fn(async (id: UiBuildId) => ({
+          buildId: id,
+          platform: "web" as const,
+          files: [
+            {
+              path: "index.html",
+              sha256: createHash("sha256").update(html).digest("hex"),
+              sizeBytes: Buffer.byteLength(html),
+              contentType: "text/html",
+            },
+          ],
+        })),
+        file: vi.fn(async () => new TextEncoder().encode(tamper ? "tampered" : html)),
+      };
+    };
+
+    const sourceA = makeSource("home-A-code");
+    const sourceB = makeSource("home-B-code");
+    const win = new FakeWindow();
+    const ui = new DesktopHomeUi({
+      cache,
+      preferences: new MemoryPreferences(),
+      source: (id) => (id === homeA.deployment ? sourceA : sourceB),
+    });
+    controllers.push(ui);
+    ui.setWindow(win);
+
+    // Home A caches and serves buildId(1) with Home A's manifest.
+    await ui.attach(homeA.deployment);
+    await ui.focus();
+    const servedA = ui.files(homeA.deployment)?.file("index.html");
+    expect(await readFile(servedA!.filePath, "utf8")).toBe("<p>home-A-code</p>");
+
+    // Home B also reports buildId(1) with a DIFFERENT manifest: it must fetch and serve Home B's code, never Home A's.
+    await ui.attach(homeB.deployment);
+    await ui.focus();
+    expect(sourceB.manifest).toHaveBeenCalledOnce();
+    const servedB = ui.files(homeB.deployment)?.file("index.html");
+    expect(await readFile(servedB!.filePath, "utf8")).toBe("<p>home-B-code</p>");
+
+    // Failing buildId(1) on Home A must not poison buildId(1) on Home B.
+    const ui2 = new DesktopHomeUi({
+      cache: new HomeUiBuildCache({ directory: await cacheDirectory() }),
+      preferences: new MemoryPreferences(),
+      source: (id) =>
+        id === homeA.deployment ? makeSource("bad-A", true) : makeSource("good-B", false),
+    });
+    controllers.push(ui2);
+    const win2 = new FakeWindow();
+    ui2.setWindow(win2);
+    await ui2.attach(homeA.deployment);
+    await ui2.focus();
+    expect(ui2.servedOrigin()).toBeNull();
+    await ui2.attach(homeB.deployment);
+    await ui2.focus();
+    expect(ui2.servedOrigin()).toBe(homeB.origin);
+    expect(await readFile(ui2.files(homeB.deployment)!.file("index.html")!.filePath, "utf8")).toBe(
+      "<p>good-B</p>",
+    );
+  });
+
+  it("supersedes a pending custom load when Standard Opensteer is chosen while the committed URL is still stock", async () => {
+    const dir = await cacheDirectory();
+    const cache = new HomeUiBuildCache({ directory: dir });
+    const homeA = newHome();
+    const homeB = newHome();
+    const sourceA = new FakeHome();
+    const sourceB = new FakeHome();
+    sourceA.active = { n: 1, compatible: true };
+    sourceB.active = null;
+    const preferences = new MemoryPreferences();
+
+    let current = "app://opensteer/workspaces/1";
+    const loads: string[] = [];
+    let abortPending: ((err: Error) => void) | null = null;
+    let holdCustom = true;
+    const win: HomeUiWindow = {
+      url: () => current,
+      load: (url) => {
+        loads.push(url);
+        if (abortPending) {
+          const abort = abortPending;
+          abortPending = null;
+          abort(new Error(`ERR_ABORTED (-3) loading '${url}'`));
+        }
+        if (holdCustom && url.startsWith(homeA.origin)) {
+          holdCustom = false;
+          return new Promise<void>((_resolve, reject) => {
+            abortPending = reject;
+          });
+        }
+        current = url;
+        return Promise.resolve();
+      },
+    };
+
+    const ui = new DesktopHomeUi({
+      cache,
+      preferences,
+      source: (id) => (id === homeA.deployment ? sourceA : sourceB),
+    });
+    controllers.push(ui);
+    ui.setWindow(win);
+
+    await ui.attach(homeA.deployment);
+    // Start switching from stock to Home A's custom UI, holding load() before commit so window.url() is still stock.
+    const focusing = ui.focus();
+    await vi.waitFor(() => expect(loads).toEqual([`${homeA.origin}/workspaces/1`]));
+    expect(win.url()).toBe("app://opensteer/workspaces/1");
+    expect(ui.admits(homeA.origin)).toBe(true);
+
+    // Choose Standard Opensteer while the custom load is still pending.
+    await ui.setStandard(true);
+    await focusing;
+    await ui.settled();
+
+    expect(ui.admits(homeA.origin)).toBe(false);
+    expect(ui.servedOrigin()).toBeNull();
+    expect(win.url()).toBe("app://opensteer/workspaces/1");
+    // The pending custom navigation was cancelled with a stock reload, and build 1 was NOT blacklisted.
+    expect(loads).toEqual([`${homeA.origin}/workspaces/1`, "app://opensteer/workspaces/1"]);
+
+    // Switching back to custom UI still works because the superseded ERR_ABORTED did not fail build 1.
+    holdCustom = true;
+    const customAgain = ui.setStandard(false);
+    await vi.waitFor(() => expect(loads).toHaveLength(3));
+    // Now switch to Home B (no custom UI) while Home A's custom load is pending from stock: must also cancel it.
+    await ui.attach(homeB.deployment);
+    await customAgain;
+    await ui.settled();
+    expect(ui.admits(homeA.origin)).toBe(false);
+    expect(ui.servedOrigin()).toBeNull();
+    expect(win.url()).toBe("app://opensteer/workspaces/1");
+    expect(loads).toEqual([
+      `${homeA.origin}/workspaces/1`,
+      "app://opensteer/workspaces/1",
+      `${homeA.origin}/workspaces/1`,
+      "app://opensteer/workspaces/1",
+    ]);
+  });
+
+  it("ignores outgoing-document boot signals during a same-Home reload so a blank build still falls back", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const dir = await cacheDirectory();
+    const cache = new HomeUiBuildCache({ directory: dir });
+    const { deployment, origin } = newHome();
+    const home = new FakeHome();
+    home.active = { n: 1, compatible: true };
+
+    let current = "app://opensteer/workspaces/1";
+    let finishReload!: () => void;
+    let holdReload = false;
+    const win: HomeUiWindow = {
+      url: () => current,
+      load: (url) => {
+        if (holdReload) {
+          holdReload = false;
+          return new Promise<void>((resolve) => {
+            finishReload = () => {
+              current = url;
+              resolve();
+            };
+          });
+        }
+        current = url;
+        return Promise.resolve();
+      },
+    };
+
+    const ui = new DesktopHomeUi({
+      cache,
+      preferences: new MemoryPreferences(),
+      source: () => home,
+      bootTimeoutMs: 15_000,
+    });
+    controllers.push(ui);
+    ui.setWindow(win);
+
+    // Load build 1 and boot it with its committed document id and preload token.
+    await ui.attach(deployment);
+    await ui.focus();
+    const doc1Id = ui.documentId();
+    ui.booted(origin, { documentId: doc1Id, documentToken: "preload-doc-1" });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(ui.servedOrigin()).toBe(origin);
+
+    // Publish blank build 2 and trigger a same-Home reload while holding commit.
+    home.active = { n: 2, compatible: true };
+    holdReload = true;
+    const reloading = ui.reload();
+    await vi.waitFor(() => expect(finishReload).toBeTypeOf("function"));
+
+    // Before the incoming document commits: outgoing document's /host/ request and bridge call MUST NOT clear boot wait.
+    ui.booted(origin, { documentId: doc1Id });
+    ui.booted(origin, { documentId: doc1Id, documentToken: "preload-doc-1" });
+    ui.booted(origin);
+
+    // Commit the incoming blank document (did-navigate).
+    const doc2Id = ui.committed(`${origin}/workspaces/1`);
+    expect(doc2Id).toBeGreaterThan(doc1Id);
+    finishReload();
+    await reloading;
+
+    // Even after commit, a late signal carrying the outgoing document id or outgoing preload token MUST NOT boot doc 2.
+    ui.booted(origin, { documentId: doc1Id });
+    ui.booted(origin, { documentId: doc2Id, documentToken: "preload-doc-1" });
+
+    // Blank build 2 never boots, so the timeout fires, blacklists build 2, and falls back to stock UI.
+    await vi.advanceTimersByTimeAsync(15_000);
+    await ui.settled();
+    expect(ui.servedOrigin()).toBeNull();
+    expect(ui.admits(origin)).toBe(false);
+    expect(win.url()).toBe("app://opensteer/workspaces/1");
+
+    // A healthy build 3 whose newly committed document sends a fresh documentId and preload token DOES stay booted.
+    home.active = { n: 3, compatible: true };
+    await ui.reload();
+    const doc3Id = ui.documentId();
+    expect(doc3Id).toBeGreaterThan(doc2Id);
+    ui.booted(origin, { documentId: doc3Id, documentToken: "preload-doc-3" });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(ui.servedOrigin()).toBe(origin);
+    expect(win.url()).toBe(`${origin}/workspaces/1`);
   });
 });
 

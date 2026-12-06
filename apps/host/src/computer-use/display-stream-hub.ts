@@ -2,7 +2,6 @@ import { sameDeviceDriver } from "./device-drivers.js";
 import type { DeviceDriverIdentity } from "@opensteer/core";
 import { routeTarget, type ComputerTargetId } from "../computer-apps/computer-app-hub.js";
 import { type DeviceDisplayAuthorization, type DeviceDriverRoute } from "./device-drivers.js";
-import { DisplayLinkRate, macLinkRate } from "./display-link-rate.js";
 import { DisplayViewerBitrate } from "./display-viewer-bitrate.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -13,17 +12,12 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
-  displayFirstFrameTimeoutMs,
   displayInputPatienceMs,
   macOwnerInputViewerReplyMs,
-  macDisplayMaxWindows,
-  macDisplayMaxWarmWindows,
-  macDisplayWarmMs,
-  macDisplayProfileHysteresisMs,
   type MacWindowTarget,
   sameRunnerAuxiliaryFence,
   displaySourceKey,
-  type DisplaySource,
+  type DisplayProducerSource,
   type ComputerViewId,
   displayViewerCloseCodes,
   decodeDisplayMediaFrame,
@@ -57,6 +51,7 @@ import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
 import type { WebSocket } from "ws";
 import type { RunnerAuthenticator } from "../agents/runner-authenticator.js";
 import type { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
+import type { NativeCapture, NativeCaptures } from "../media/native-captures.js";
 import { installWebSocketLiveness } from "../server/websocket-liveness.js";
 import type { ComputerViewService } from "./computer-view-service.js";
 import type { ComputerUseService } from "./computer-use-service.js";
@@ -73,36 +68,8 @@ const displayMaxViewers = 8;
 // Credit is decoder feedback, not proof that the network drained its writes.
 const displaySocketBufferedBytes = 8 * 1_024 * 1_024;
 const displayReplayBudgetMs = 500;
-/**
- * A Mac window makes keys only on demand, so its cache can hold a long chain.
- * Before a viewer's link is measured, replay only what a slow link takes quickly;
- * a phone's own refresh threshold already bounds its chain.
- */
-const macUnmeasuredReplayBytes = 512 * 1_024;
 const displayKeyframeRetryMs = 1_500;
 const displayResumeTimeoutMs = 2_000;
-/** How often a Mac viewer's path is re-measured while it sits empty. */
-const displayRoundTripPingMs = 2_000;
-/** How long after a viewer's input it still counts as driving the window. */
-const macDrivingMs = 30_000;
-
-/**
- * The long side a Mac budget keeps legible at ten frames a second, matching the
- * helper's cadence floor (MacVideoRate.cadenceBitsPerPixel). Below it the
- * encoder cannot meet its budget at full size, and the queue it builds costs
- * far more than the pixels.
- */
-function macLegibleLongSide(
-  bitrate: number | null,
-  { width, height }: { width: number; height: number },
-): number {
-  if (bitrate === null) return Infinity;
-  const aspect = width > 0 && height > 0 ? Math.max(width, height) / Math.min(width, height) : 1.5;
-  const pixels = bitrate / (0.05 * 10);
-  return Math.max(320, Math.floor(Math.sqrt(pixels * aspect) / 16) * 16);
-}
-/** The original Mac budget, kept while a viewer that cannot report its link watches. */
-const macUnmeasuredViewerBitrate = 2_500_000;
 const displayDeliveryEstimateLifetimeMs = 5_000;
 const displayCongestionRefreshMs = 2_000;
 
@@ -128,13 +95,6 @@ type PhoneEvent = Extract<
 interface Viewer {
   readonly displayWindow: boolean;
   readonly bitrate: DisplayViewerBitrate;
-  /** A Mac viewer's measured link; phones keep their own controller. */
-  readonly link: DisplayLinkRate | null;
-  /** The payload and send time of this viewer's outstanding round-trip ping. */
-  ping: { readonly payload: string; readonly at: number } | null;
-  pingedAt: number;
-  /** When this viewer last sent accepted input; the driver sets a Mac budget. */
-  inputAt: number;
   readonly ackDelays: { readonly at: number; readonly delay: number }[];
   readonly sharedInput: boolean;
   readonly phoneOwnerControl: boolean;
@@ -150,13 +110,12 @@ interface Viewer {
     clipboard: Record<string, number>;
     contextUpdates: number;
   };
-  readonly source: DisplaySource;
+  readonly source: DisplayProducerSource;
   readonly actor: UserId;
   readonly socket: WebSocket;
   readonly outstanding: Map<number, { readonly bytes: number; readonly sentAt: number }>;
   // Sent before a decoder reset; their acks must not credit repeated sequences.
   readonly discarded: number[];
-  maxLongSide: number;
   bytes: number;
   keyframeAt: number;
   keyframePending: boolean;
@@ -177,45 +136,45 @@ interface PendingInput {
   copy: boolean;
   readonly cut: boolean;
 }
-interface Stream {
+/** What a viewer's control rides on: a phone's stream, or one exact Mac window's control lane. */
+interface LaneBase {
   readonly phonePower?: 1;
-  readonly displayProfile?: 1;
-  maxBitrate: number | null;
-  bitrateAt: number;
   readonly sharedInput?: 1;
   readonly phoneOwnerControl?: 1;
+  readonly editingVersion?: 1;
+  readonly displayCut?: 1;
   readonly pendingPower: Map<number, { viewer: Viewer; sequence: number }>;
   holder: Viewer | null;
-  /** Releases overflowed even their reserved room: this stream takes no more input. */
+  /** Releases overflowed even their reserved room: this lane takes no more input. */
   inputClosed?: boolean;
   /** The person-lane sequence of the holder's latest batch. */
   holderSequence: number;
   readonly held: Set<string>;
   inputSequence: number;
   readonly pending: Map<number, PendingInput>;
-  readonly editingVersion?: 1;
-  readonly displayCut?: 1;
-  readonly authorities: Map<string, { source: DisplaySource; actor: UserId }>;
-  maxLongSide: number;
-  profileAt: number | null;
+  readonly authorities: Map<string, { source: DisplayProducerSource; actor: UserId }>;
   readonly key: string;
-  readonly target: MacWindowTarget | undefined;
-  readonly firstFrameDeadline: number;
+  readonly deviceId: ComputerTargetId;
+  readonly route?: DeviceDriverRoute | undefined;
+  readonly fence: RunnerAuxiliaryFrameFence & { readonly module: "integrations" };
+  readonly viewers: Set<Viewer>;
+  state: DisplayViewerState;
+  generation: number;
+}
+interface Stream extends LaneBase {
+  readonly target?: undefined;
+  readonly displayProfile?: 1;
+  maxBitrate: number | null;
+  bitrateAt: number;
   firstKey: boolean;
   revision: number;
   demandKey: string;
-  readonly deviceId: ComputerTargetId;
-  readonly route?: DeviceDriverRoute | undefined;
   readonly streamId: DisplayStreamId;
-  readonly fence: RunnerAuxiliaryFrameFence & { readonly module: "integrations" };
   readonly nonce: string;
   readonly expiresAt: number;
-  readonly viewers: Set<Viewer>;
-  state: DisplayViewerState;
   data: WebSocket | null;
   claimed: boolean;
   sequence: number;
-  generation: number;
   mediaGeneration: number;
   /**
    * The newest generation the phone declared protected or ended. The phone ends
@@ -231,12 +190,27 @@ interface Stream {
   resumeDeadline: number | null;
   stopAt: number | null;
 }
+/**
+ * Control of one exact Mac window target. Its picture comes from the media plane: this lane
+ * never starts, demands or stops a capture, and carries the person's input only to the capture
+ * of its target that is live, at the generation of that capture's picture.
+ */
+interface MacControl extends LaneBase {
+  readonly target: MacWindowTarget;
+  /** The capture of this target last seen: its events are about this lane. */
+  capture: DisplayStreamId | null;
+  /** The capture the holder's input went to: its release goes there too. */
+  inputStreamId: DisplayStreamId | null;
+}
+type Lane = Stream | MacControl;
 export interface DisplayStreamHubOptions {
   readonly authenticator: Pick<
     RunnerAuthenticator,
     "issueDisplayDataTicket" | "verifyDisplayDataTicket"
   >;
-  readonly computerApps: Pick<ComputerAppHub, "displayStream" | "sendDisplay" | "resolveDisplay">;
+  readonly computerApps: Pick<ComputerAppHub, "displayStream" | "sendDisplay">;
+  /** Where a Mac window's capture lives; display control only follows it. */
+  readonly nativeCaptures: NativeCaptures;
   readonly computerUse: Pick<ComputerUseService, "noteOwnerActivity" | "isDisplaySessionLive"> & {
     authorizeDisplay(
       sessionId: ComputerUseSessionId,
@@ -246,11 +220,11 @@ export interface DisplayStreamHubOptions {
   };
   readonly computerViews: Pick<ComputerViewService, "isDisplayLive" | "endDisplaySource"> & {
     authorizeDisplay(
-      source: Extract<DisplaySource, { kind: "owner-view" }>,
+      source: Extract<DisplayProducerSource, { kind: "owner-view" }>,
       actor: UserId,
     ): Promise<DeviceDisplayAuthorization | RunnerId>;
     authorizeInput?(
-      source: Extract<DisplaySource, { kind: "owner-view" }>,
+      source: Extract<DisplayProducerSource, { kind: "owner-view" }>,
       actor: UserId,
     ): Promise<DeviceDisplayAuthorization | RunnerId>;
   };
@@ -270,18 +244,33 @@ function releasesHeldInput(event: DisplayInputEvent): boolean {
     : event.kind === "key" && event.action === "up";
 }
 /**
- * A stream holds at most this many unanswered batches. A batch of releases only has room beyond
+ * A lane holds at most this many unanswered batches. A batch of releases only has room beyond
  * it, so a press is never stranded by a full lane, and that room is itself bounded: a person
  * holds at most a few modifiers, keys and buttons at once.
  */
 const displayInputLane = 128;
 const displayReleaseRoom = 32;
 
+type ViewerOptions = {
+  readonly editing?: boolean;
+  readonly displayCut?: boolean;
+  readonly sharedInput?: boolean;
+  readonly phoneOwnerControl?: boolean;
+  readonly displayWindow?: boolean;
+};
+type ViewerAttachment = {
+  handle: (message: DisplayViewerClientMessage, receivedAt?: number) => void;
+  close: (trigger?: string, code?: number) => void;
+};
+const detached: ViewerAttachment = { handle: () => undefined, close: () => undefined };
+
 export class DisplayStreamHub {
   readonly #options: DisplayStreamHubOptions;
   readonly #streams = new Map<DisplayStreamId, Stream>();
   readonly #byTarget = new Map<string, Stream>();
-  readonly #resolving = new Map<string, Promise<MacWindowTarget>>();
+  /** Mac window control lanes by exact capture target key. */
+  readonly #controls = new Map<string, MacControl>();
+  readonly #unsubscribe: () => void;
   readonly #now: () => number;
   #timer: NodeJS.Timeout | undefined;
   #closed = false;
@@ -289,14 +278,21 @@ export class DisplayStreamHub {
   constructor(options: DisplayStreamHubOptions) {
     this.#options = options;
     this.#now = options.now ?? Date.now;
+    this.#unsubscribe = options.nativeCaptures.subscribe((targetKey) => {
+      const control = this.#controls.get(targetKey);
+      if (control) this.#follow(control);
+    });
   }
 
   hasStreamForDevice(deviceId: DeviceId): boolean {
-    for (const stream of this.#streams.values()) if (stream.deviceId === deviceId) return true;
+    for (const stream of this.#lanes()) if (stream.deviceId === deviceId) return true;
     return false;
   }
 
-  async authorize(source: DisplaySource, actor: UserId): Promise<DeviceDisplayAuthorization> {
+  async authorize(
+    source: DisplayProducerSource,
+    actor: UserId,
+  ): Promise<DeviceDisplayAuthorization> {
     if (this.#closed) throw new OpensteerError({ code: "forbidden", message: "Host stopping" });
     const runnerId =
       source.kind === "task-session"
@@ -308,29 +304,18 @@ export class DisplayStreamHub {
   }
 
   async attachViewer(
-    source: DisplaySource,
+    source: DisplayProducerSource,
     actor: UserId,
     socket: WebSocket,
-    options: {
-      readonly editing?: boolean;
-      readonly displayCut?: boolean;
-      readonly sharedInput?: boolean;
-      readonly phoneOwnerControl?: boolean;
-      readonly displayWindow?: boolean;
-    } = {},
-  ): Promise<{
-    handle: (message: DisplayViewerClientMessage, receivedAt?: number) => void;
-    close: (trigger?: string, code?: number) => void;
-  }> {
-    const deadline = this.#now() + displayFirstFrameTimeoutMs;
+    options: ViewerOptions = {},
+  ): Promise<ViewerAttachment> {
     const authorization = await this.authorize(source, actor);
     const runnerId = authorization.deviceId;
-    if (socket.readyState !== socket.OPEN)
-      return { handle: () => undefined, close: () => undefined };
+    if (socket.readyState !== socket.OPEN) return detached;
     const live = this.#options.computerApps.displayStream(runnerId);
     if (!live) {
       socket.close(displayViewerCloseCodes.tryAgain, "Display stream unavailable");
-      return { handle: () => undefined, close: () => undefined };
+      return detached;
     }
     if (live === "unsupported" || !sameDisplayRoute(live.route, authorization.route)) {
       this.#json(socket, {
@@ -341,52 +326,14 @@ export class DisplayStreamHub {
         height: 0,
       });
       socket.close(displayViewerCloseCodes.ended, "Display unsupported");
-      return { handle: () => undefined, close: () => undefined };
+      return detached;
     }
-    let target: MacWindowTarget | undefined;
-    if (live.mac) {
-      const resolvingKey = `${JSON.stringify(live.fence)}:${displaySourceKey(source)}`;
-      let resolution = this.#resolving.get(resolvingKey);
-      if (!resolution) {
-        resolution = this.#options.computerApps.resolveDisplay(
-          runnerId,
-          source,
-          Math.max(1, deadline - this.#now()),
-        );
-        this.#resolving.set(resolvingKey, resolution);
-        void resolution
-          .finally(() => {
-            if (this.#resolving.get(resolvingKey) === resolution)
-              this.#resolving.delete(resolvingKey);
-          })
-          .catch(() => undefined);
-      }
-      try {
-        target = await resolution;
-      } catch {
-        const reason = this.#now() >= deadline ? "capture-timeout" : "target-unavailable";
-        this.#json(socket, {
-          type: "display.state",
-          state: "failed",
-          reason,
-          generation: 0,
-          width: 0,
-          height: 0,
-        });
-        if (source.kind === "owner-view")
-          this.#options.computerViews.endDisplaySource(source, runnerId, reason);
-        socket.close(displayViewerCloseCodes.ended, "Window capture failed");
-        return { handle: () => undefined, close: () => undefined };
-      }
-    }
+    if (live.mac) return await this.#attachControl(source, actor, socket, options, runnerId, live);
     if (socket.readyState !== socket.OPEN || !this.#sourceLive(source, actor, runnerId))
-      return { handle: () => undefined, close: () => undefined };
-    let authorized = !target && source.kind === "task-session";
+      return detached;
+    let authorized = source.kind === "task-session";
     const inputRevision = this.#inputRevisions.get(runnerId);
-    if (
-      source.kind === "owner-view" &&
-      (target?.editingVersion === 1 || live.phoneOwnerControl === 1)
-    ) {
+    if (source.kind === "owner-view" && live.phoneOwnerControl === 1) {
       try {
         authorized = authorizationMatches(
           await this.#options.computerViews.authorizeInput?.(source, actor),
@@ -407,9 +354,9 @@ export class DisplayStreamHub {
       !sameDisplayRoute(current.route, live.route)
     ) {
       socket.close(displayViewerCloseCodes.ended, "Window fence ended");
-      return { handle: () => undefined, close: () => undefined };
+      return detached;
     }
-    const key = `${runnerId}:${live.route?.generation ?? "self"}:${JSON.stringify(live.fence)}:${target?.bindingId ?? "main"}`;
+    const key = `${runnerId}:${live.route?.generation ?? "self"}:${JSON.stringify(live.fence)}:main`;
     let stream = this.#byTarget.get(key);
     if (stream && !this.#current(stream)) {
       this.#endUnavailable(stream, "Display stream ended");
@@ -417,51 +364,16 @@ export class DisplayStreamHub {
     }
     if (!this.#sourceLive(source, actor, runnerId)) {
       socket.close(displayViewerCloseCodes.ended, "Display authority ended");
-      return { handle: () => undefined, close: () => undefined };
+      return detached;
     }
-    let machineStreams = [...this.#streams.values()].filter((entry) => entry.deviceId === runnerId);
+    const machineStreams = [...this.#streams.values()].filter(
+      (entry) => entry.deviceId === runnerId,
+    );
     if (
-      !stream &&
-      target &&
-      machineStreams.filter((entry) => entry.target).length >= macDisplayMaxWindows
+      machineStreams.reduce((count, entry) => count + entry.viewers.size, 0) >= displayMaxViewers
     ) {
-      const warm = machineStreams
-        .filter((entry) => entry.target && entry.stopAt !== null)
-        .sort((a, b) => a.stopAt! - b.stopAt!)[0];
-      if (warm) {
-        this.#end(warm, displayViewerCloseCodes.ended, "Warm capacity eviction");
-        machineStreams = machineStreams.filter((entry) => entry !== warm);
-      }
-    }
-    if (
-      machineStreams.reduce((count, entry) => count + entry.viewers.size, 0) >= displayMaxViewers ||
-      (!stream &&
-        target &&
-        machineStreams.filter((entry) => entry.target).length >= macDisplayMaxWindows)
-    ) {
-      if (target) {
-        this.#json(socket, {
-          type: "display.state",
-          state: "failed",
-          reason: "capacity",
-          generation: 0,
-          width: 0,
-          height: 0,
-        });
-        this.#options.log?.("computer.display.lifecycle", {
-          transition: "failed",
-          reason: "capacity",
-          machineId: runnerId,
-          ...source,
-        });
-        if (source.kind === "owner-view")
-          this.#options.computerViews.endDisplaySource(source, runnerId, "capacity");
-      }
-      socket.close(
-        target ? displayViewerCloseCodes.ended : displayViewerCloseCodes.tryAgain,
-        "Too many display viewers",
-      );
-      return { handle: () => undefined, close: () => undefined };
+      socket.close(displayViewerCloseCodes.tryAgain, "Too many display viewers");
+      return detached;
     }
     const joining = stream !== undefined;
     let start: HostIntegrationsOperation | null = null;
@@ -470,25 +382,20 @@ export class DisplayStreamHub {
       const issued = this.#options.authenticator.issueDisplayDataTicket({
         fence: live.fence,
         display: "main",
-        ...(target ? { target } : {}),
         streamId,
       });
       stream = {
         ...(live.displayProfile === 1 ? { displayProfile: 1 as const } : {}),
-        maxBitrate: live.displayProfile === 1 && target ? macLinkRate.initialBitrate : null,
+        maxBitrate: null,
         bitrateAt: -Infinity,
-        ...(live.sharedInput === 1 && !target ? { sharedInput: 1 as const } : {}),
+        ...(live.sharedInput === 1 ? { sharedInput: 1 as const } : {}),
         ...(live.editingVersion === 1 ? { editingVersion: 1 as const } : {}),
-        ...(live.displayCut === 1 && !target ? { displayCut: 1 as const } : {}),
+        ...(live.displayCut === 1 ? { displayCut: 1 as const } : {}),
         ...(live.phonePower === 1 ? { phonePower: 1 as const } : {}),
-        ...(live.phoneOwnerControl === 1 && !target ? { phoneOwnerControl: 1 as const } : {}),
+        ...(live.phoneOwnerControl === 1 ? { phoneOwnerControl: 1 as const } : {}),
         pendingPower: new Map(),
         authorities: new Map(),
-        maxLongSide: displayDefaultMaxLongSide,
-        profileAt: null,
         key,
-        target,
-        firstFrameDeadline: deadline,
         firstKey: false,
         revision: 0,
         demandKey: "",
@@ -519,39 +426,24 @@ export class DisplayStreamHub {
         pending: new Map(),
       };
       this.#streams.set(streamId, stream);
-      if (!this.#timer) {
-        this.#timer = setInterval(() => this.sweep(), 100);
-        this.#timer.unref();
-      }
+      this.#startSweeping();
       this.#byTarget.set(key, stream);
       this.#options.onState?.(runnerId, streamId, stream.state);
       start = {
         ...stream.fence,
         ...routeTarget(stream.route),
         type: "host.integrations.display.start",
-        // An unmeasured Mac viewer starts moderate so a cellular link is not flooded first.
-        ...(live.displayProfile === 1
-          ? { displayProfile: 1 as const, maxBitrate: target ? macLinkRate.initialBitrate : null }
-          : {}),
-        ...(live.sharedInput === 1 && !target ? { sharedInput: 1 as const } : {}),
+        ...(live.displayProfile === 1 ? { displayProfile: 1 as const, maxBitrate: null } : {}),
+        ...(live.sharedInput === 1 ? { sharedInput: 1 as const } : {}),
         ...(live.editingVersion === 1 ? { editingVersion: 1 as const } : {}),
-        ...(live.displayCut === 1 && !target ? { displayCut: 1 as const } : {}),
-        ...(target
-          ? {
-              target,
-              timeoutMs: Math.max(
-                1,
-                Math.min(displayFirstFrameTimeoutMs, Math.floor(deadline - this.#now())),
-              ),
-            }
-          : {}),
+        ...(live.displayCut === 1 ? { displayCut: 1 as const } : {}),
         display: "main",
         revision: 0,
         sources: [source],
         streamId,
         dataTicket: issued.ticket,
         maxLongSide: displayDefaultMaxLongSide,
-        maxFps: target && live.displayProfile === 1 ? 60 : displayDefaultMaxFps,
+        maxFps: displayDefaultMaxFps,
       };
     }
     const attached = stream;
@@ -562,53 +454,9 @@ export class DisplayStreamHub {
       !this.#sourceLive(source, actor, runnerId)
     ) {
       socket.close(displayViewerCloseCodes.ended, "Display authority ended");
-      return { handle: () => undefined, close: () => undefined };
+      return detached;
     }
-    const viewer: Viewer = {
-      phoneOwnerControl: options.phoneOwnerControl === true,
-      displayWindow: options.displayWindow === true,
-      ackDelays: [],
-      bitrate: new DisplayViewerBitrate(),
-      link:
-        attached.target && attached.displayProfile === 1 && options.displayWindow === true
-          ? new DisplayLinkRate(macLinkRate)
-          : null,
-      sharedInput: options.sharedInput === true,
-      authorized,
-      inputSequence: -1,
-      checkedAt: this.#now(),
-      checking: false,
-      editing: options.editing === true,
-      displayCut: options.editing === true && options.displayCut === true && !target,
-      inputCounters: { operations: {}, refusals: {}, clipboard: {}, contextUpdates: 0 },
-      source,
-      actor,
-      socket,
-      outstanding: new Map(),
-      discarded: [],
-      maxLongSide: displayDefaultMaxLongSide,
-      bytes: 0,
-      keyframeAt: -Infinity,
-      keyframePending: false,
-      waiting: true,
-      replayIndex: null,
-      replayThrough: null,
-      slowSince: null,
-      recoverySample: null,
-      deliveryEstimate: null,
-      ping: null,
-      pingedAt: -Infinity,
-      inputAt: -Infinity,
-    };
-    if (viewer.link) {
-      const link = viewer.link;
-      socket.on("pong", (data: Buffer) => {
-        if (viewer.ping?.payload !== data.toString()) return;
-        link.roundTrip(this.#now() - viewer.ping.at, this.#now());
-        viewer.ping = null;
-      });
-      this.#ping(viewer);
-    }
+    const viewer = this.#viewer(source, actor, socket, options, authorized);
     attached.viewers.add(viewer);
     attached.authorities.set(displaySourceKey(source), { source, actor });
     this.#log(attached, "open");
@@ -633,8 +481,7 @@ export class DisplayStreamHub {
       if (!attached.viewers.delete(viewer)) return;
       this.#viewerRemoved(attached, viewer, viewer.removalTrigger ?? trigger, code);
       this.#demand(attached);
-      if (!attached.target && attached.viewers.size === 0)
-        attached.stopAt = this.#now() + displayDemandGraceMs;
+      if (attached.viewers.size === 0) attached.stopAt = this.#now() + displayDemandGraceMs;
     };
     socket.once("close", (code) => close("socket-close", code));
     socket.once("error", () => close("socket-error"));
@@ -645,6 +492,191 @@ export class DisplayStreamHub {
     };
   }
 
+  /**
+   * A Mac window's display socket carries control only: it resolves its source to the exact
+   * capture target and follows that target's capture, which the media plane starts and stops.
+   */
+  async #attachControl(
+    source: DisplayProducerSource,
+    actor: UserId,
+    socket: WebSocket,
+    options: ViewerOptions,
+    runnerId: ComputerTargetId,
+    live: Exclude<ReturnType<ComputerAppHub["displayStream"]>, null | "unsupported">,
+  ): Promise<ViewerAttachment> {
+    const resolved = await this.#options.nativeCaptures
+      .resolve({ ownerId: actor, runnerId, source })
+      .catch(() => null);
+    if (this.#closed) throw new OpensteerError({ code: "forbidden", message: "Host stopping" });
+    if (socket.readyState !== socket.OPEN || !this.#sourceLive(source, actor, runnerId))
+      return detached;
+    if (!resolved) {
+      this.#json(socket, {
+        type: "display.state",
+        state: "failed",
+        reason: "target-unavailable",
+        generation: 0,
+        width: 0,
+        height: 0,
+      });
+      socket.close(displayViewerCloseCodes.ended, "Window unavailable");
+      return detached;
+    }
+    let authorized = false;
+    const inputRevision = this.#inputRevisions.get(runnerId);
+    if (source.kind === "owner-view" && resolved.target.editingVersion === 1) {
+      try {
+        authorized = authorizationMatches(
+          await this.#options.computerViews.authorizeInput?.(source, actor),
+          runnerId,
+          live.route,
+        );
+      } catch {
+        authorized = false;
+      }
+    }
+    if (inputRevision !== this.#inputRevisions.get(runnerId)) authorized = false;
+    if (this.#closed) throw new OpensteerError({ code: "forbidden", message: "Host stopping" });
+    const current = this.#options.computerApps.displayStream(runnerId);
+    if (
+      !current ||
+      current === "unsupported" ||
+      !sameRunnerAuxiliaryFence(current.fence, live.fence) ||
+      !sameRunnerAuxiliaryFence(resolved.fence, live.fence) ||
+      !sameDisplayRoute(current.route, live.route)
+    ) {
+      socket.close(displayViewerCloseCodes.ended, "Window fence ended");
+      return detached;
+    }
+    let control = this.#controls.get(resolved.targetKey);
+    if (control && !this.#current(control)) {
+      this.#endUnavailable(control, "Display control ended");
+      control = undefined;
+    }
+    if (socket.readyState !== socket.OPEN || !this.#sourceLive(source, actor, runnerId)) {
+      socket.close(displayViewerCloseCodes.ended, "Display authority ended");
+      return detached;
+    }
+    if (!control) {
+      control = {
+        target: resolved.target,
+        capture: null,
+        inputStreamId: null,
+        pendingPower: new Map(),
+        authorities: new Map(),
+        key: resolved.targetKey,
+        deviceId: runnerId,
+        route: live.route,
+        fence: live.fence,
+        viewers: new Set(),
+        state: { type: "display.state", state: "starting", generation: 0, width: 0, height: 0 },
+        generation: 0,
+        holder: null,
+        holderSequence: -1,
+        held: new Set(),
+        inputSequence: 0,
+        pending: new Map(),
+      };
+      this.#controls.set(control.key, control);
+      this.#startSweeping();
+    }
+    const attached = control;
+    this.#follow(attached);
+    const viewer = this.#viewer(source, actor, socket, options, authorized);
+    attached.viewers.add(viewer);
+    attached.authorities.set(displaySourceKey(source), { source, actor });
+    this.#log(attached, "open");
+    this.#viewerState(attached, viewer, attached.state);
+    const close = (trigger = "detach", code?: number) => {
+      if (!attached.viewers.delete(viewer)) return;
+      this.#viewerRemoved(attached, viewer, viewer.removalTrigger ?? trigger, code);
+      if (!attached.viewers.size) {
+        this.#end(attached, displayViewerCloseCodes.ended, "Display control ended");
+        return;
+      }
+      attached.authorities.clear();
+      for (const remaining of attached.viewers)
+        attached.authorities.set(displaySourceKey(remaining.source), {
+          source: remaining.source,
+          actor: remaining.actor,
+        });
+    };
+    socket.once("close", (code) => close("socket-close", code));
+    socket.once("error", () => close("socket-error"));
+    return {
+      handle: (message, receivedAt = performance.now()) =>
+        this.#viewerMessage(attached, viewer, message, receivedAt),
+      close,
+    };
+  }
+
+  #viewer(
+    source: DisplayProducerSource,
+    actor: UserId,
+    socket: WebSocket,
+    options: ViewerOptions,
+    authorized: boolean,
+  ): Viewer {
+    return {
+      phoneOwnerControl: options.phoneOwnerControl === true,
+      displayWindow: options.displayWindow === true,
+      ackDelays: [],
+      bitrate: new DisplayViewerBitrate(),
+      sharedInput: options.sharedInput === true,
+      authorized,
+      inputSequence: -1,
+      checkedAt: this.#now(),
+      checking: false,
+      editing: options.editing === true,
+      displayCut: options.editing === true && options.displayCut === true,
+      inputCounters: { operations: {}, refusals: {}, clipboard: {}, contextUpdates: 0 },
+      source,
+      actor,
+      socket,
+      outstanding: new Map(),
+      discarded: [],
+      bytes: 0,
+      keyframeAt: -Infinity,
+      keyframePending: false,
+      waiting: true,
+      replayIndex: null,
+      replayThrough: null,
+      slowSince: null,
+      recoverySample: null,
+      deliveryEstimate: null,
+    };
+  }
+
+  /**
+   * Brings a Mac control lane to its target's capture as it is now: live at the generation of
+   * the capture's current picture, else starting (the media plane tells viewers why there is no
+   * picture). Returns that capture.
+   */
+  #follow(control: MacControl): NativeCapture | null {
+    if (!this.#open(control)) return null;
+    const capture = this.#options.nativeCaptures.capture(control.key);
+    if (capture) control.capture = capture.streamId;
+    const next: DisplayViewerState =
+      capture?.generation != null
+        ? {
+            type: "display.state",
+            state: "live",
+            generation: capture.generation,
+            width: 0,
+            height: 0,
+          }
+        : {
+            type: "display.state",
+            state: "starting",
+            generation: control.generation,
+            width: 0,
+            height: 0,
+          };
+    if (next.state === "live") control.generation = next.generation;
+    this.#publishState(control, next);
+    return capture;
+  }
+
   claimDataSocket(ticket: string): DisplayDataTicketClaims {
     const claims = this.#options.authenticator.verifyDisplayDataTicket(ticket);
     const stream = this.#streams.get(claims.streamId);
@@ -652,7 +684,7 @@ export class DisplayStreamHub {
       !stream ||
       stream.claimed ||
       stream.nonce !== claims.nonce ||
-      stream.target?.bindingId !== claims.target?.bindingId ||
+      claims.target !== undefined ||
       stream.streamId !== claims.streamId ||
       !sameRunnerAuxiliaryFence(stream.fence, claims) ||
       !this.#current(stream)
@@ -677,8 +709,7 @@ export class DisplayStreamHub {
       stream.data
     )
       return;
-    if (stream.target) this.#failCapture(stream, "capture-failed");
-    else this.#end(stream, displayViewerCloseCodes.tryAgain, "Display data socket failed");
+    this.#end(stream, displayViewerCloseCodes.tryAgain, "Display data socket failed");
   }
 
   attachDataSocket(claims: DisplayDataTicketClaims, socket: WebSocket): void {
@@ -686,7 +717,7 @@ export class DisplayStreamHub {
     if (
       !stream ||
       !stream.claimed ||
-      stream.target?.bindingId !== claims.target?.bindingId ||
+      claims.target !== undefined ||
       stream.data ||
       stream.streamId !== claims.streamId ||
       !sameRunnerAuxiliaryFence(stream.fence, claims) ||
@@ -722,10 +753,6 @@ export class DisplayStreamHub {
         }
         stream.sequence = header.sequence;
         stream.mediaGeneration = header.generation;
-        if (stream.target && !stream.firstKey && !header.key) {
-          this.#json(socket, { type: "display.ack", sequence: header.sequence });
-          return;
-        }
         if (header.generation > stream.generation) {
           this.#clearCache(stream);
           stream.generation = header.generation;
@@ -769,7 +796,6 @@ export class DisplayStreamHub {
             }
           }
           if (
-            !stream.target &&
             !header.key &&
             cachedBytes <= displayGopRefreshBytes &&
             this.#cachedDeltaBytes(stream) > displayGopRefreshBytes
@@ -782,7 +808,7 @@ export class DisplayStreamHub {
               continue;
             }
             if (viewer.waiting && !header.key) continue;
-            if (!this.#hasCredit(viewer, envelope.byteLength, false, header.key)) {
+            if (!this.#hasCredit(viewer, envelope.byteLength, false)) {
               if (viewer.displayWindow) {
                 this.#stall(stream, viewer);
               }
@@ -815,14 +841,12 @@ export class DisplayStreamHub {
         }
         this.#json(socket, { type: "display.ack", sequence: header.sequence });
       } catch {
-        if (stream.target) this.#failCapture(stream, "capture-failed");
-        else this.#end(stream, displayViewerCloseCodes.tryAgain, "Invalid display media", 4002);
+        this.#end(stream, displayViewerCloseCodes.tryAgain, "Invalid display media", 4002);
       }
     });
     const lost = () => {
       if (this.#streams.get(stream.streamId) !== stream) return;
-      if (stream.target) this.#failCapture(stream, "capture-failed");
-      else this.#end(stream, displayViewerCloseCodes.tryAgain, "Display data socket ended");
+      this.#end(stream, displayViewerCloseCodes.tryAgain, "Display data socket ended");
     };
     socket.once("error", lost);
     socket.once("close", lost);
@@ -830,8 +854,11 @@ export class DisplayStreamHub {
 
   handlePhoneEvent(runnerId: ComputerTargetId, event: PhoneEvent): void {
     const stream = this.#streams.get(event.streamId);
+    if (!stream) {
+      this.#controlEvent(runnerId, event);
+      return;
+    }
     if (
-      !stream ||
       stream.deviceId !== runnerId ||
       !this.#current(stream) ||
       (stream.route?.role === "screen" &&
@@ -857,13 +884,9 @@ export class DisplayStreamHub {
         });
       return;
     }
-    if (event.type === "runner.integrations.mac-owner.event") {
-      if (!stream.target) return;
-      this.#inputEvent(stream, event.message, undefined, event.source);
-      return;
-    }
+    if (event.type === "runner.integrations.mac-owner.event") return;
     if (event.type === "runner.integrations.display.editing") {
-      if (!stream.target && stream.editingVersion === 1)
+      if (stream.editingVersion === 1)
         this.#inputEvent(
           stream,
           { type: "display.editing", generation: event.geometry, context: event.context },
@@ -876,7 +899,6 @@ export class DisplayStreamHub {
       event.type === "runner.integrations.display.input-result" ||
       event.type === "runner.integrations.display.clipboard"
     ) {
-      if (stream.target) return;
       const message =
         event.type === "runner.integrations.display.input-result"
           ? {
@@ -903,22 +925,7 @@ export class DisplayStreamHub {
       return;
     }
     if (event.type === "runner.integrations.display.source-changed") {
-      stream.authorities.delete(displaySourceKey(event.source));
-      for (const viewer of stream.viewers) {
-        if (displaySourceKey(viewer.source) !== displaySourceKey(event.source)) continue;
-        this.#viewerState(stream, viewer, {
-          ...stream.state,
-          state: "protected",
-          width: 0,
-          height: 0,
-        });
-        stream.viewers.delete(viewer);
-        this.#viewerRemoved(stream, viewer, "source-changed", displayViewerCloseCodes.tryAgain);
-        viewer.socket.close(displayViewerCloseCodes.tryAgain, "Window target changed");
-      }
-      this.#demand(stream);
-      if (!stream.target && !stream.viewers.size)
-        stream.stopAt = this.#now() + displayDemandGraceMs;
+      this.#sourceChanged(stream, event.source);
       return;
     }
     if (event.type === "runner.integrations.display.source-ended") {
@@ -931,7 +938,7 @@ export class DisplayStreamHub {
     if (event.generation < stream.generation) return;
     // Media already proves this generation started, regardless of state-socket delay.
     if (event.state === "starting" && event.generation <= stream.mediaGeneration) return;
-    if (!stream.target && event.state === "failed" && event.reason === "data-socket-failed") {
+    if (event.state === "failed" && event.reason === "data-socket-failed") {
       this.#end(stream, displayViewerCloseCodes.tryAgain, "Display data socket ended");
       return;
     }
@@ -975,29 +982,63 @@ export class DisplayStreamHub {
       [...stream.viewers].some((viewer) => viewer.waiting)
     )
       this.#refresh(stream);
-    if (event.state === "failed" || event.state === "stopped") {
-      const retiredWarm =
-        event.state === "stopped" &&
-        event.reason === "capacity" &&
-        stream.stopAt !== null &&
-        !stream.viewers.size;
-      if (stream.target && !retiredWarm)
-        this.#failOwnerSources(
-          stream,
-          event.reason === "data-socket-failed"
-            ? "capture-failed"
-            : (event.reason ?? "capture-failed"),
-        );
+    if (event.state === "failed" || event.state === "stopped")
       this.#end(stream, displayViewerCloseCodes.ended, "Display stopped");
+  }
+
+  /** A Mac capture's event reaches the control lane following that capture. */
+  #controlEvent(runnerId: ComputerTargetId, event: PhoneEvent): void {
+    let control: MacControl | undefined;
+    for (const entry of this.#controls.values())
+      if (entry.deviceId === runnerId && entry.capture === event.streamId) control = entry;
+    if (!control || !this.#current(control)) return;
+    if (!sameRunnerAuxiliaryFence(control.fence, event)) {
+      this.#endUnavailable(control, "Display fence ended");
+      return;
     }
+    if (event.type === "runner.integrations.mac-owner.event") {
+      this.#inputEvent(control, event.message, undefined, event.source);
+      return;
+    }
+    if (event.type === "runner.integrations.display.source-changed") {
+      this.#sourceChanged(control, event.source);
+      return;
+    }
+    // The native media provider owns the capture: it ends an owner view whose source ended.
+    if (event.type === "runner.integrations.display.source-ended")
+      this.#endSource(control, event.source, event.reason);
+  }
+
+  /** A source whose window moved leaves this lane; its viewers reconnect and resolve again. */
+  #sourceChanged(stream: Lane, source: DisplayProducerSource): void {
+    stream.authorities.delete(displaySourceKey(source));
+    for (const viewer of stream.viewers) {
+      if (displaySourceKey(viewer.source) !== displaySourceKey(source)) continue;
+      this.#viewerState(stream, viewer, {
+        ...stream.state,
+        state: "protected",
+        width: 0,
+        height: 0,
+      });
+      stream.viewers.delete(viewer);
+      this.#viewerRemoved(stream, viewer, "source-changed", displayViewerCloseCodes.tryAgain);
+      viewer.socket.close(displayViewerCloseCodes.tryAgain, "Window target changed");
+    }
+    if (stream.target) {
+      if (!stream.viewers.size)
+        this.#end(stream, displayViewerCloseCodes.tryAgain, "Window target changed");
+      return;
+    }
+    this.#demand(stream);
+    if (!stream.viewers.size) stream.stopAt = this.#now() + displayDemandGraceMs;
   }
 
   /**
-   * Records and relays the stream's state, unless it already is that state: a
+   * Records and relays the lane's state, unless it already is that state: a
    * phone's late announcement of a generation the Host made live from its media
    * must not reach viewers as a second, replay-less state.
    */
-  #publishState(stream: Stream, next: DisplayViewerState): void {
+  #publishState(stream: Lane, next: DisplayViewerState): void {
     const current = stream.state;
     if (
       current.state === next.state &&
@@ -1025,10 +1066,10 @@ export class DisplayStreamHub {
       stream.pending.clear();
     }
     stream.state = next;
-    this.#options.onState?.(stream.deviceId, stream.streamId, next);
+    if (!stream.target) this.#options.onState?.(stream.deviceId, stream.streamId, next);
     this.#log(
       stream,
-      next.state === "live" && !stream.firstKey
+      next.state === "live" && !stream.target && !stream.firstKey
         ? "first-frame"
         : next.state === "protected"
           ? "suppressed"
@@ -1038,7 +1079,7 @@ export class DisplayStreamHub {
     for (const viewer of stream.viewers) this.#viewerState(stream, viewer, next);
   }
 
-  #viewerState(stream: Stream, viewer: Viewer, state: DisplayViewerState): void {
+  #viewerState(stream: Lane, viewer: Viewer, state: DisplayViewerState): void {
     const {
       editingVersion: _editingVersion,
       displayCut: _displayCut,
@@ -1052,7 +1093,7 @@ export class DisplayStreamHub {
       ...(viewer.displayWindow ? { displayWindow: 1 } : {}),
       ...(this.#inputAvailable(stream, viewer) ? { sharedInput: 1 } : {}),
       ...(this.#powerAvailable(stream, viewer) ? { phoneOwnerControl: 1 } : {}),
-      ...(viewer.displayCut && stream.displayCut === 1 && !stream.target ? { displayCut: 1 } : {}),
+      ...(viewer.displayCut && stream.displayCut === 1 ? { displayCut: 1 } : {}),
       ...(viewer.editing &&
       (stream.editingVersion === 1 ||
         (viewer.source.kind === "owner-view" && stream.target?.editingVersion === 1))
@@ -1062,7 +1103,7 @@ export class DisplayStreamHub {
   }
 
   #viewerMessage(
-    stream: Stream,
+    stream: Lane,
     viewer: Viewer,
     message: DisplayViewerClientMessage,
     receivedAt: number,
@@ -1074,100 +1115,13 @@ export class DisplayStreamHub {
       !this.#current(stream)
     )
       return;
-    if (message.type === "display.viewport") {
-      if (stream.target && viewer.maxLongSide !== message.maxLongSide) {
-        viewer.maxLongSide = message.maxLongSide;
-        stream.profileAt = this.#now() + macDisplayProfileHysteresisMs;
-      }
-      return;
-    }
-    if (message.type === "display.keyframe") {
-      // A request whose key never arrived may ask again; nothing periodic repairs it.
-      const since = this.#now() - viewer.keyframeAt;
-      if (since < (viewer.keyframePending ? displayKeyframeRetryMs : displayRefreshCoalescingMs))
-        return;
-      viewer.keyframeAt = this.#now();
-      viewer.keyframePending = true;
-      // Discard unsent replay work and reset decoder credit. Writes already sent
-      // precede the reset state on the socket and still receive exactly one ack.
-      if (
-        viewer.discarded.length + viewer.outstanding.size >
-        displayGopCacheFrames +
-          (viewer.displayWindow ? displayViewerWindowFrames : displayViewerCreditFrames)
-      ) {
-        viewer.socket.close(
-          displayViewerCloseCodes.tryAgain,
-          "Display decoder resets did not drain",
-        );
-        return;
-      }
-      viewer.discarded.push(...viewer.outstanding.keys());
-      viewer.outstanding.clear();
-      viewer.link?.forget();
-      viewer.bytes = 0;
-      viewer.recoverySample = null;
-      viewer.replayIndex = null;
-      viewer.replayThrough = null;
-      viewer.waiting = true;
-      if (!this.#replay(stream, viewer) && stream.state.state === "live") this.#refresh(stream);
-      return;
-    }
-    if (message.type === "display.ack") {
-      if (viewer.discarded.length > 0) {
-        if (viewer.discarded[0] === message.sequence) {
-          viewer.discarded.shift();
-          viewer.slowSince = null;
-          if (viewer.replayIndex !== null) this.#drainCache(stream, viewer);
-        }
-        return;
-      }
-      // Only actually sent, unacknowledged sequences can return credit. Replaying
-      // a GOP can legitimately output sequences older than a prior acknowledgement.
-      const acknowledged = viewer.outstanding.get(message.sequence);
-      if (!acknowledged) return;
-      const acknowledgedBytes = [...viewer.outstanding].reduce(
-        (bytes, [sequence, frame]) => (sequence <= message.sequence ? bytes + frame.bytes : bytes),
-        0,
-      );
-      if (viewer.displayWindow) {
-        const at = this.#now();
-        const delay = at - acknowledged.sentAt;
-        // A monotonic queue keeps the minimum of the recent samples without
-        // letting queued decoder/network work permanently inflate the budget.
-        while (
-          viewer.ackDelays.at(-1)?.delay !== undefined &&
-          viewer.ackDelays.at(-1)!.delay >= delay
-        )
-          viewer.ackDelays.pop();
-        viewer.ackDelays.push({ at, delay });
-        if (viewer.ackDelays.length > displayGopCacheFrames) viewer.ackDelays.shift();
-        if (viewer.link) viewer.link.ack(message.sequence, at);
-        else viewer.bitrate.ack(at, acknowledgedBytes, delay, viewer.ackDelays[0]!.delay);
-        this.#bitrate(stream);
-      }
-      // Decoder outputs in stream order: acknowledgement returns all earlier credits.
-      for (const [sequence, frame] of viewer.outstanding)
-        if (sequence <= message.sequence) {
-          viewer.outstanding.delete(sequence);
-          viewer.bytes -= frame.bytes;
-        }
-      // Any valid acknowledgement is progress, even while a byte-only replay
-      // still has more than four frames outstanding.
-      viewer.slowSince = null;
-      if (viewer.outstanding.size === 0) this.#ping(viewer);
-      if (viewer.waiting && viewer.outstanding.size === 0) {
-        const sample = viewer.recoverySample;
-        viewer.recoverySample = null;
-        const now = this.#now();
-        if (sample && now > sample.sentAt)
-          viewer.deliveryEstimate = {
-            bytesPerMs: sample.bytes / (now - sample.sentAt),
-            measuredAt: now,
-          };
-        if (!this.#replay(stream, viewer) && stream.state.state === "live")
-          this.#refresh(stream, displayCongestionRefreshMs);
-      }
-      if (viewer.replayIndex !== null) this.#drainCache(stream, viewer);
+    if (
+      message.type === "display.viewport" ||
+      message.type === "display.keyframe" ||
+      message.type === "display.ack"
+    ) {
+      // A Mac window's picture and its decoder feedback travel on the media plane.
+      if (!stream.target) this.#pictureMessage(stream, viewer, message);
       return;
     }
     if (message.type === "display.control") {
@@ -1182,7 +1136,11 @@ export class DisplayStreamHub {
     if (message.type === "display.power") {
       if (!viewer.phoneOwnerControl || message.sequence <= viewer.inputSequence) return;
       viewer.inputSequence = message.sequence;
-      if (!this.#powerAvailable(stream, viewer) || stream.pendingPower.size >= 128) {
+      if (
+        stream.target ||
+        !this.#powerAvailable(stream, viewer) ||
+        stream.pendingPower.size >= 128
+      ) {
         this.#json(viewer.socket, {
           type: "display.power.result",
           sequence: message.sequence,
@@ -1213,6 +1171,8 @@ export class DisplayStreamHub {
     if (message.type !== "display.input" || "controlId" in message) return;
     if (!viewer.sharedInput || message.sequence <= viewer.inputSequence) return;
     viewer.inputSequence = message.sequence;
+    // Input reaches only the capture live for this exact target now, at its picture's generation.
+    const capture = stream.target ? this.#follow(stream) : null;
     const extended = message.events.some(
       (event) => !["pointer", "scroll", "nav", "text"].includes(event.kind),
     );
@@ -1236,21 +1196,27 @@ export class DisplayStreamHub {
         ? "unavailable"
         : message.geometry !== stream.generation
           ? "stale"
-          : stream.holder && stream.holder !== viewer
-            ? "contended"
-            : (extended && !editing) ||
-                (!stream.target &&
-                  message.events.some(
-                    (event) =>
-                      event.kind === "mouse" || (event.kind === "paste" && "items" in event),
-                  )) ||
-                (message.events.some((event) => event.kind === "cut") &&
-                  (!viewer.displayCut || stream.displayCut !== 1))
-              ? "unsupported"
-              : stream.pending.size >= displayInputLane && !releaseOnly
-                ? // A full lane sent nothing: the viewer says so, never that it was too large.
-                  "unavailable"
-                : null;
+          : stream.target &&
+              !capture?.sources.some(
+                (source) => displaySourceKey(source) === displaySourceKey(viewer.source),
+              )
+            ? // The helper takes owner input only for a source its capture serves.
+              "unavailable"
+            : stream.holder && stream.holder !== viewer
+              ? "contended"
+              : (extended && !editing) ||
+                  (!stream.target &&
+                    message.events.some(
+                      (event) =>
+                        event.kind === "mouse" || (event.kind === "paste" && "items" in event),
+                    )) ||
+                  (message.events.some((event) => event.kind === "cut") &&
+                    (!viewer.displayCut || stream.displayCut !== 1))
+                ? "unsupported"
+                : stream.pending.size >= displayInputLane && !releaseOnly
+                  ? // A full lane sent nothing: the viewer says so, never that it was too large.
+                    "unavailable"
+                  : null;
     if (!reason && releaseOnly && stream.pending.size >= displayInputLane + displayReleaseRoom) {
       stream.inputClosed = true;
       this.#resetInput(stream);
@@ -1266,8 +1232,6 @@ export class DisplayStreamHub {
       });
       return;
     }
-    // Only accepted input makes a viewer the driver whose link sets the budget.
-    viewer.inputAt = this.#now();
     const sequence = stream.inputSequence++;
     if (editing)
       stream.pending.set(sequence, {
@@ -1286,12 +1250,14 @@ export class DisplayStreamHub {
     }
     stream.holder = stream.held.size ? viewer : null;
     stream.holderSequence = sequence;
-    if (stream.target && viewer.source.kind === "owner-view") {
+    if (stream.target) {
+      if (!capture || viewer.source.kind !== "owner-view") return;
+      stream.inputStreamId = capture.streamId;
       this.#send(stream, {
         ...stream.fence,
         type: "host.integrations.mac-owner.input",
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
-        streamId: stream.streamId,
+        streamId: capture.streamId,
         source: viewer.source,
         geometry: message.geometry,
         sequence,
@@ -1316,20 +1282,110 @@ export class DisplayStreamHub {
     }
   }
 
-  #inputAuthorization(stream: Stream, viewer: Viewer, authorized: boolean): void {
-    if (
-      !stream.viewers.has(viewer) ||
-      this.#streams.get(stream.streamId) !== stream ||
-      viewer.authorized === authorized
-    )
+  #pictureMessage(
+    stream: Stream,
+    viewer: Viewer,
+    message: Extract<
+      DisplayViewerClientMessage,
+      { type: "display.viewport" | "display.keyframe" | "display.ack" }
+    >,
+  ): void {
+    if (message.type === "display.viewport") return;
+    if (message.type === "display.keyframe") {
+      // A request whose key never arrived may ask again; nothing periodic repairs it.
+      const since = this.#now() - viewer.keyframeAt;
+      if (since < (viewer.keyframePending ? displayKeyframeRetryMs : displayRefreshCoalescingMs))
+        return;
+      viewer.keyframeAt = this.#now();
+      viewer.keyframePending = true;
+      // Discard unsent replay work and reset decoder credit. Writes already sent
+      // precede the reset state on the socket and still receive exactly one ack.
+      if (
+        viewer.discarded.length + viewer.outstanding.size >
+        displayGopCacheFrames +
+          (viewer.displayWindow ? displayViewerWindowFrames : displayViewerCreditFrames)
+      ) {
+        viewer.socket.close(
+          displayViewerCloseCodes.tryAgain,
+          "Display decoder resets did not drain",
+        );
+        return;
+      }
+      viewer.discarded.push(...viewer.outstanding.keys());
+      viewer.outstanding.clear();
+      viewer.bytes = 0;
+      viewer.recoverySample = null;
+      viewer.replayIndex = null;
+      viewer.replayThrough = null;
+      viewer.waiting = true;
+      if (!this.#replay(stream, viewer) && stream.state.state === "live") this.#refresh(stream);
+      return;
+    }
+    if (viewer.discarded.length > 0) {
+      if (viewer.discarded[0] === message.sequence) {
+        viewer.discarded.shift();
+        viewer.slowSince = null;
+        if (viewer.replayIndex !== null) this.#drainCache(stream, viewer);
+      }
+      return;
+    }
+    // Only actually sent, unacknowledged sequences can return credit. Replaying
+    // a GOP can legitimately output sequences older than a prior acknowledgement.
+    const acknowledged = viewer.outstanding.get(message.sequence);
+    if (!acknowledged) return;
+    const acknowledgedBytes = [...viewer.outstanding].reduce(
+      (bytes, [sequence, frame]) => (sequence <= message.sequence ? bytes + frame.bytes : bytes),
+      0,
+    );
+    if (viewer.displayWindow) {
+      const at = this.#now();
+      const delay = at - acknowledged.sentAt;
+      // A monotonic queue keeps the minimum of the recent samples without
+      // letting queued decoder/network work permanently inflate the budget.
+      while (
+        viewer.ackDelays.at(-1)?.delay !== undefined &&
+        viewer.ackDelays.at(-1)!.delay >= delay
+      )
+        viewer.ackDelays.pop();
+      viewer.ackDelays.push({ at, delay });
+      if (viewer.ackDelays.length > displayGopCacheFrames) viewer.ackDelays.shift();
+      viewer.bitrate.ack(at, acknowledgedBytes, delay, viewer.ackDelays[0]!.delay);
+      this.#bitrate(stream);
+    }
+    // Decoder outputs in stream order: acknowledgement returns all earlier credits.
+    for (const [sequence, frame] of viewer.outstanding)
+      if (sequence <= message.sequence) {
+        viewer.outstanding.delete(sequence);
+        viewer.bytes -= frame.bytes;
+      }
+    // Any valid acknowledgement is progress, even while a byte-only replay
+    // still has more than four frames outstanding.
+    viewer.slowSince = null;
+    if (viewer.waiting && viewer.outstanding.size === 0) {
+      const sample = viewer.recoverySample;
+      viewer.recoverySample = null;
+      const now = this.#now();
+      if (sample && now > sample.sentAt)
+        viewer.deliveryEstimate = {
+          bytesPerMs: sample.bytes / (now - sample.sentAt),
+          measuredAt: now,
+        };
+      if (!this.#replay(stream, viewer) && stream.state.state === "live")
+        this.#refresh(stream, displayCongestionRefreshMs);
+    }
+    if (viewer.replayIndex !== null) this.#drainCache(stream, viewer);
+  }
+
+  #inputAuthorization(stream: Lane, viewer: Viewer, authorized: boolean): void {
+    if (!stream.viewers.has(viewer) || !this.#open(stream) || viewer.authorized === authorized)
       return;
     viewer.authorized = authorized;
     if (!authorized && stream.holder === viewer) this.#resetInput(stream);
-    this.#demand(stream);
+    if (!stream.target) this.#demand(stream);
     this.#viewerState(stream, viewer, stream.state);
   }
 
-  #inputAvailable(stream: Stream, viewer: Viewer): boolean {
+  #inputAvailable(stream: Lane, viewer: Viewer): boolean {
     return (
       viewer.sharedInput &&
       viewer.authorized &&
@@ -1341,7 +1397,7 @@ export class DisplayStreamHub {
     );
   }
 
-  #powerAvailable(stream: Stream, viewer: Viewer): boolean {
+  #powerAvailable(stream: Lane, viewer: Viewer): boolean {
     return (
       stream.phoneOwnerControl === 1 &&
       (stream.route?.role !== "screen" || stream.phonePower === 1) &&
@@ -1352,7 +1408,7 @@ export class DisplayStreamHub {
     );
   }
 
-  #inputSources(stream: Stream): DisplaySource[] {
+  #inputSources(stream: Stream): DisplayProducerSource[] {
     return [
       ...new Map(
         [...stream.viewers]
@@ -1365,26 +1421,27 @@ export class DisplayStreamHub {
   /** Called inside the approval mutation's Runner admission turn, before later work can leave. */
   withdrawOwnerInput(runnerId: ComputerTargetId): void {
     this.#inputRevisions.set(runnerId, (this.#inputRevisions.get(runnerId) ?? 0) + 1);
-    for (const stream of this.#streams.values()) {
+    for (const stream of this.#lanes()) {
       if (stream.deviceId !== runnerId) continue;
       for (const viewer of stream.viewers)
         if (viewer.source.kind === "owner-view") this.#inputAuthorization(stream, viewer, false);
     }
   }
 
-  #resetInput(stream: Stream): void {
+  #resetInput(stream: Lane): void {
     const holder = stream.holder;
     if (!holder) return;
     stream.holder = null;
     stream.held.clear();
-    if (stream.target && holder.source.kind === "owner-view")
-      this.#send(stream, {
-        ...stream.fence,
-        type: "host.integrations.mac-owner.input-reset",
-        streamId: stream.streamId,
-        source: holder.source,
-      });
-    else
+    if (stream.target) {
+      if (holder.source.kind === "owner-view" && stream.inputStreamId)
+        this.#send(stream, {
+          ...stream.fence,
+          type: "host.integrations.mac-owner.input-reset",
+          streamId: stream.inputStreamId,
+          source: holder.source,
+        });
+    } else
       this.#send(stream, {
         ...stream.fence,
         type: "host.integrations.display.input-reset",
@@ -1398,10 +1455,10 @@ export class DisplayStreamHub {
   }
 
   #inputEvent(
-    stream: Stream,
+    stream: Lane,
     message: DisplayInputResult | DisplayClipboard | DisplayEditing,
     geometry?: number,
-    source?: DisplaySource,
+    source?: DisplayProducerSource,
   ): void {
     if (stream.state.state !== "live" || (geometry !== undefined && geometry !== stream.generation))
       return;
@@ -1440,7 +1497,7 @@ export class DisplayStreamHub {
       !this.#viewerLive(stream, pending.viewer)
     ) {
       // Its viewer left or lost input: the reply is spent here, so the
-      // stream's receipt allowance never counts work that is no longer owed.
+      // lane's receipt allowance never counts work that is no longer owed.
       stream.pending.delete(message.sequence);
       return;
     }
@@ -1468,7 +1525,7 @@ export class DisplayStreamHub {
     if (!pending.result && !pending.copy) stream.pending.delete(message.sequence);
   }
 
-  #sameSource(source: DisplaySource, viewer: DisplaySource): boolean {
+  #sameSource(source: DisplayProducerSource, viewer: DisplayProducerSource): boolean {
     return source.kind === "task-session"
       ? viewer.kind === "task-session" && source.sessionId === viewer.sessionId
       : displaySourceKey(source) === displaySourceKey(viewer);
@@ -1487,29 +1544,20 @@ export class DisplayStreamHub {
   #cachedDeltaBytes(stream: Stream): number {
     return stream.cacheBytes - (stream.cache[0]?.bytes.byteLength ?? 0);
   }
-  #hasCredit(viewer: Viewer, bytes: number, replay = false, key = false): boolean {
-    // A measured link carries what fits a round trip and a short queue; a fixed
-    // megabyte is seconds of stale video on a slow one. A key replaces the
-    // chain, is rare, and would otherwise only trigger another key.
-    const credit = viewer.link
-      ? viewer.link.creditBytes(this.#now(), displayViewerCreditBytes)
-      : displayViewerCreditBytes;
+  #hasCredit(viewer: Viewer, bytes: number, replay = false): boolean {
     return (
       (replay ||
         (viewer.displayWindow
           ? viewer.outstanding.size < displayViewerWindowFrames && this.#withinCreditAge(viewer)
           : viewer.outstanding.size < displayViewerCreditFrames)) &&
-      (viewer.outstanding.size === 0 ||
-        (key && viewer.link !== null) ||
-        viewer.bytes + bytes <= credit)
+      (viewer.outstanding.size === 0 || viewer.bytes + bytes <= displayViewerCreditBytes)
     );
   }
   #withinCreditAge(viewer: Viewer): boolean {
     const now = this.#now();
     while (viewer.ackDelays[0] && now - viewer.ackDelays[0].at >= 10_000) viewer.ackDelays.shift();
     const oldest = viewer.outstanding.values().next().value;
-    // A measured link knows its round trip net of a slow first key's transfer.
-    const base = viewer.link ? viewer.link.baseRtt(now) : (viewer.ackDelays[0]?.delay ?? 400);
+    const base = viewer.ackDelays[0]?.delay ?? 400;
     return !oldest || now - oldest.sentAt <= Math.min(1_500, base + 250);
   }
   #stall(stream: Stream, viewer: Viewer): void {
@@ -1518,8 +1566,7 @@ export class DisplayStreamHub {
     const queued = oldest
       ? Math.max(0, now - oldest.sentAt - (viewer.ackDelays[0]?.delay ?? 400))
       : 0;
-    if (viewer.link) viewer.link.stalled(now, oldest?.sentAt ?? now);
-    else viewer.bitrate.stall(now, queued, oldest?.sentAt ?? now);
+    viewer.bitrate.stall(now, queued, oldest?.sentAt ?? now);
     this.#bitrate(stream);
   }
   #sendFrame(viewer: Viewer, frame: CachedFrame): void {
@@ -1527,7 +1574,6 @@ export class DisplayStreamHub {
       bytes: frame.bytes.byteLength,
       sentAt: this.#now(),
     });
-    viewer.link?.sent(frame.sequence, frame.bytes.byteLength, this.#now());
     viewer.bytes += frame.bytes.byteLength;
     this.#binary(viewer.socket, frame.bytes);
   }
@@ -1550,11 +1596,7 @@ export class DisplayStreamHub {
     if (!last) return false;
     const estimate = viewer.deliveryEstimate;
     const fresh = estimate && this.#now() - estimate.measuredAt < displayDeliveryEstimateLifetimeMs;
-    const budget = fresh
-      ? estimate.bytesPerMs * displayReplayBudgetMs
-      : stream.target
-        ? macUnmeasuredReplayBytes
-        : Infinity;
+    const budget = fresh ? estimate.bytesPerMs * displayReplayBudgetMs : Infinity;
     if (stream.cache.length > 1 && stream.cacheBytes > budget) {
       viewer.slowSince ??= this.#now();
       return false;
@@ -1607,49 +1649,36 @@ export class DisplayStreamHub {
       streamId: stream.streamId,
     });
   }
-  #current(stream: Stream): boolean {
+  *#lanes(): Iterable<Lane> {
+    yield* this.#streams.values();
+    yield* this.#controls.values();
+  }
+  #open(stream: Lane): boolean {
+    return stream.target
+      ? this.#controls.get(stream.key) === stream
+      : this.#streams.get(stream.streamId) === stream;
+  }
+  #current(stream: Lane): boolean {
     const live = this.#options.computerApps.displayStream(stream.deviceId);
     return (
       !this.#closed &&
-      this.#streams.get(stream.streamId) === stream &&
+      this.#open(stream) &&
       live !== null &&
       live !== "unsupported" &&
       sameRunnerAuxiliaryFence(live.fence, stream.fence) &&
       sameDisplayRoute(live.route, stream.route)
     );
   }
-  #send(stream: Stream, message: HostIntegrationsOperation): void {
+  #send(stream: Lane, message: HostIntegrationsOperation): void {
     void this.#options.computerApps
       .sendDisplay(stream.fence, { ...message, ...routeTarget(stream.route) })
       .then((sent) => {
-        if (!sent) {
-          if (stream.target) this.#failCapture(stream, "capture-failed");
-          else
-            this.#end(
-              stream,
-              displayViewerCloseCodes.tryAgain,
-              "Display command could not be sent",
-            );
-        }
+        if (!sent)
+          this.#end(stream, displayViewerCloseCodes.tryAgain, "Display command could not be sent");
       })
       .catch(() => {
-        if (stream.target) this.#failCapture(stream, "capture-failed");
-        else
-          this.#end(stream, displayViewerCloseCodes.tryAgain, "Display command could not be sent");
+        this.#end(stream, displayViewerCloseCodes.tryAgain, "Display command could not be sent");
       });
-  }
-  /**
-   * Measures a Mac viewer's round trip while nothing is in flight. The client's
-   * WebSocket answers below its decoder, and the payload tells this pong from
-   * the liveness check's.
-   */
-  #ping(viewer: Viewer): void {
-    const now = this.#now();
-    if (!viewer.link || viewer.ping || now - viewer.pingedAt < displayRoundTripPingMs) return;
-    if (viewer.socket.readyState !== viewer.socket.OPEN) return;
-    viewer.ping = { payload: `rtt:${now}`, at: now };
-    viewer.pingedAt = now;
-    viewer.socket.ping(viewer.ping.payload);
   }
   #canSend(socket: WebSocket, bytes: number): boolean {
     if (socket.readyState !== socket.OPEN) return false;
@@ -1672,14 +1701,19 @@ export class DisplayStreamHub {
         if (error) socket.close(displayViewerCloseCodes.tryAgain, "Display send failed");
       });
   }
+  #startSweeping(): void {
+    if (this.#timer) return;
+    this.#timer = setInterval(() => this.sweep(), 100);
+    this.#timer.unref();
+  }
   sweep(): void {
-    for (const stream of this.#streams.values()) {
+    for (const stream of this.#lanes()) {
       if (!this.#current(stream)) {
         this.#endUnavailable(stream, "Display session ended");
         continue;
       }
       for (const viewer of stream.viewers) this.#viewerLive(stream, viewer);
-      this.#bitrate(stream);
+      if (!stream.target) this.#bitrate(stream);
       for (const viewer of stream.viewers) {
         // Every owner viewer that can type is rechecked, idle or not, so a
         // granted or removed approval reaches it without a reconnect.
@@ -1716,22 +1750,7 @@ export class DisplayStreamHub {
             source,
             source.kind === "task-session" ? "session-ended" : "owner-ended",
           );
-      if (stream.profileAt !== null && this.#now() >= stream.profileAt && stream.viewers.size) {
-        stream.profileAt = null;
-        const requested = Math.min(
-          Math.max(...[...stream.viewers].map((viewer) => viewer.maxLongSide)),
-          stream.target ? macLegibleLongSide(stream.maxBitrate, stream.state) : Infinity,
-        );
-        if (Math.abs(requested - stream.maxLongSide) >= 160) {
-          stream.maxLongSide = requested;
-          stream.demandKey = "";
-          this.#demand(stream);
-        }
-      }
-      if (stream.target && !stream.firstKey && this.#now() >= stream.firstFrameDeadline) {
-        this.#failCapture(stream, "capture-timeout");
-        continue;
-      }
+      if (stream.target) continue;
       if (!stream.data && this.#now() >= stream.expiresAt) {
         this.#end(stream, displayViewerCloseCodes.tryAgain, "Display start timed out");
         continue;
@@ -1762,23 +1781,23 @@ export class DisplayStreamHub {
         (stream.state.state === "live" || stream.state.state === "warming") &&
         stream.refreshPendingAt !== null &&
         ([...stream.viewers].some((viewer) => viewer.waiting) ||
-          (!stream.target && this.#cachedDeltaBytes(stream) > displayGopRefreshBytes)) &&
+          this.#cachedDeltaBytes(stream) > displayGopRefreshBytes) &&
         this.#now() >= stream.refreshPendingAt
       )
         this.#refresh(stream);
       else if (
         ![...stream.viewers].some((viewer) => viewer.waiting) &&
-        (stream.target || this.#cachedDeltaBytes(stream) <= displayGopRefreshBytes)
+        this.#cachedDeltaBytes(stream) <= displayGopRefreshBytes
       )
         stream.refreshPendingAt = null;
     }
   }
-  #sourceLive(source: DisplaySource, actor: UserId, runnerId: ComputerTargetId): boolean {
+  #sourceLive(source: DisplayProducerSource, actor: UserId, runnerId: ComputerTargetId): boolean {
     return source.kind === "task-session"
       ? this.#options.computerUse.isDisplaySessionLive(source.sessionId, runnerId, source.appKey)
       : this.#options.computerViews.isDisplayLive(source, actor, runnerId);
   }
-  #viewerLive(stream: Stream, viewer: Viewer): boolean {
+  #viewerLive(stream: Lane, viewer: Viewer): boolean {
     if (!stream.viewers.has(viewer)) return false;
     if (this.#sourceLive(viewer.source, viewer.actor, stream.deviceId)) return true;
     this.#endSource(
@@ -1790,17 +1809,9 @@ export class DisplayStreamHub {
   }
   #updateBitrate(stream: Stream): boolean {
     if (stream.displayProfile !== 1) return false;
-    // The person driving a Mac window sets its budget; spectators on slower
-    // links skip frames rather than holding the driver to their rate.
-    const now = this.#now();
-    const driving = stream.target
-      ? [...stream.viewers].filter((viewer) => now - viewer.inputAt < macDrivingMs)
-      : [];
-    const caps = (driving.length ? driving : [...stream.viewers]).flatMap((viewer) => {
-      const cap = viewer.link ? viewer.link.cap : viewer.bitrate.cap;
-      if (viewer.displayWindow) return cap === null ? [] : [cap];
-      return stream.target ? [macUnmeasuredViewerBitrate] : [];
-    });
+    const caps = [...stream.viewers].flatMap((viewer) =>
+      viewer.displayWindow && viewer.bitrate.cap !== null ? [viewer.bitrate.cap] : [],
+    );
     const cap = caps.length ? Math.min(...caps) : null;
     if (cap === stream.maxBitrate) return false;
     const decreasing = cap !== null && (stream.maxBitrate === null || cap < stream.maxBitrate);
@@ -1814,9 +1825,6 @@ export class DisplayStreamHub {
       return false;
     stream.maxBitrate = cap;
     stream.bitrateAt = this.#now();
-    // The picture size follows the budget once it settles, through the same
-    // hysteresis as a viewer's own resize, whichever path changed the cap.
-    if (stream.target) stream.profileAt = this.#now() + macDisplayProfileHysteresisMs;
     return true;
   }
   #bitrate(stream: Stream): void {
@@ -1828,12 +1836,6 @@ export class DisplayStreamHub {
         [...stream.viewers].map((viewer) => [displaySourceKey(viewer.source), viewer.source]),
       ).values(),
     ];
-    const warmSources =
-      stream.target && !sources.length
-        ? [...stream.authorities.values()]
-            .filter(({ source, actor }) => this.#sourceLive(source, actor, stream.deviceId))
-            .map(({ source }) => source)
-        : [];
     if (sources.length) {
       stream.stopAt = null;
       stream.authorities.clear();
@@ -1843,48 +1845,28 @@ export class DisplayStreamHub {
           actor: viewer.actor,
         });
     }
-    const warm = warmSources.length
-      ? { sources: warmSources, durationMs: macDisplayWarmMs }
-      : undefined;
     const inputSources = stream.phoneOwnerControl === 1 ? this.#inputSources(stream) : undefined;
     this.#updateBitrate(stream);
     const maxBitrate = stream.displayProfile === 1 ? stream.maxBitrate : undefined;
-    const key = JSON.stringify({ sources, warm, inputSources, maxBitrate });
+    const key = JSON.stringify({ sources, inputSources, maxBitrate });
     if (stream.demandKey === key) return;
     stream.demandKey = key;
     if (!sources.length) {
       this.#clearCache(stream);
-      if (stream.target) {
-        if (!warm) {
-          this.#end(stream, displayViewerCloseCodes.ended, "Display authority ended");
-          return;
-        }
-        stream.stopAt ??= this.#now() + macDisplayWarmMs;
-        this.#publishState(stream, { ...stream.state, state: "warming" });
-        const warming = [...this.#streams.values()]
-          .filter(
-            (entry) => entry.deviceId === stream.deviceId && entry.target && entry.stopAt !== null,
-          )
-          .sort((a, b) => a.stopAt! - b.stopAt!);
-        for (const old of warming.slice(0, Math.max(0, warming.length - macDisplayMaxWarmWindows)))
-          this.#end(old, displayViewerCloseCodes.ended, "Warm capacity eviction");
-      } else {
-        // Fence pre-disconnect generations so an in-flight frame cannot leak
-        // past a delayed privacy shield on rejoin, while reporting "warming"
-        // (never a synthetic privacy shield) until a new generation arrives.
-        stream.withheldThrough = Math.max(stream.withheldThrough, stream.generation);
-        stream.resumeDeadline = null;
-        if (stream.state.state === "live" || stream.state.state === "starting")
-          this.#publishState(stream, {
-            type: "display.state",
-            state: "warming",
-            generation: stream.generation,
-            width: stream.state.width,
-            height: stream.state.height,
-          });
-      }
+      // Fence pre-disconnect generations so an in-flight frame cannot leak
+      // past a delayed privacy shield on rejoin, while reporting "warming"
+      // (never a synthetic privacy shield) until a new generation arrives.
+      stream.withheldThrough = Math.max(stream.withheldThrough, stream.generation);
+      stream.resumeDeadline = null;
+      if (stream.state.state === "live" || stream.state.state === "starting")
+        this.#publishState(stream, {
+          type: "display.state",
+          state: "warming",
+          generation: stream.generation,
+          width: stream.state.width,
+          height: stream.state.height,
+        });
     } else if (
-      !stream.target &&
       stream.generation > 0 &&
       stream.withheldThrough >= stream.generation &&
       (stream.state.state === "warming" ||
@@ -1901,16 +1883,14 @@ export class DisplayStreamHub {
       sources,
       ...(inputSources ? { inputSources } : {}),
       ...(maxBitrate !== undefined ? { maxBitrate } : {}),
-      ...(warm ? { warm } : {}),
-      ...(stream.target ? { maxLongSide: stream.maxLongSide } : {}),
     });
   }
-  #log(stream: Stream, transition: string, reason?: string): void {
+  #log(stream: Lane, transition: string, reason?: string): void {
     const details = {
       transition,
       reason: reason ?? transition,
       machineId: stream.deviceId,
-      streamId: stream.streamId,
+      streamId: stream.target ? stream.capture : stream.streamId,
       mediaGeneration: stream.generation,
     };
     if (!stream.authorities.size) this.#options.log?.("computer.display.lifecycle", details);
@@ -1921,7 +1901,7 @@ export class DisplayStreamHub {
       });
   }
   #viewerRemoved(
-    stream: Stream,
+    stream: Lane,
     viewer: Viewer,
     trigger: string,
     code?: number,
@@ -1934,7 +1914,7 @@ export class DisplayStreamHub {
     for (const [sequence, pending] of stream.pending)
       if (pending.viewer === viewer) stream.pending.delete(sequence);
     this.#options.log?.("computer.display.viewer-removed", {
-      streamId: stream.streamId,
+      streamId: stream.target ? stream.capture : stream.streamId,
       mediaGeneration: stream.generation,
       kind: source.kind,
       ...(source.kind === "task-session"
@@ -1947,8 +1927,8 @@ export class DisplayStreamHub {
       ...(viewer.editing ? { editing: viewer.inputCounters } : {}),
     });
   }
-  #endSource(stream: Stream, source: DisplaySource, reason: DisplayStreamReason): void {
-    if (this.#streams.get(stream.streamId) !== stream) return;
+  #endSource(stream: Lane, source: DisplayProducerSource, reason: DisplayStreamReason): void {
+    if (!this.#open(stream)) return;
     let removed = stream.authorities.delete(displaySourceKey(source));
     for (const viewer of stream.viewers) {
       if (displaySourceKey(viewer.source) !== displaySourceKey(source)) continue;
@@ -1965,10 +1945,10 @@ export class DisplayStreamHub {
       this.#end(stream, displayViewerCloseCodes.ended, reason);
       return;
     }
-    this.#demand(stream);
+    if (!stream.target) this.#demand(stream);
   }
   endSession(sessionId: ComputerUseSessionId): void {
-    for (const stream of this.#streams.values())
+    for (const stream of this.#lanes())
       for (const { source } of stream.authorities.values())
         if (source.kind === "task-session" && source.sessionId === sessionId)
           this.#endSource(stream, source, "session-ended");
@@ -1979,7 +1959,7 @@ export class DisplayStreamHub {
     generation: number,
     reason: "closed" | "expired" | "revoked" | "disconnected" | "host-restarted",
   ): void {
-    for (const stream of this.#streams.values())
+    for (const stream of this.#lanes())
       this.#endSource(
         stream,
         { kind: "owner-view", viewId, generation },
@@ -1991,14 +1971,14 @@ export class DisplayStreamHub {
       );
   }
   forgetDriver(binding: DeviceDriverIdentity): void {
-    for (const stream of this.#streams.values())
+    for (const stream of this.#lanes())
       if (sameDeviceDriver(stream.route, binding))
         this.#end(stream, displayViewerCloseCodes.ended, "Device driver changed", 4003);
   }
 
   forgetDevice(deviceId: ComputerTargetId): void {
     this.withdrawOwnerInput(deviceId);
-    for (const stream of this.#streams.values())
+    for (const stream of this.#lanes())
       if (stream.deviceId === deviceId)
         this.#end(stream, displayViewerCloseCodes.ended, "Device driver changed", 4003);
   }
@@ -2013,7 +1993,7 @@ export class DisplayStreamHub {
         : reason === "host-shutdown"
           ? displayViewerCloseCodes.hostShutdown
           : displayViewerCloseCodes.ended;
-    for (const stream of this.#streams.values())
+    for (const stream of this.#lanes())
       if (stream.route?.runnerId === runnerId || (!stream.route && stream.deviceId === runnerId))
         this.#end(
           stream,
@@ -2023,28 +2003,8 @@ export class DisplayStreamHub {
           reason === "device-restarting" ? reason : undefined,
         );
   }
-  #failOwnerSources(stream: Stream, reason: DisplayStreamReason): void {
-    for (const viewer of stream.viewers)
-      if (viewer.source.kind === "owner-view")
-        this.#options.computerViews.endDisplaySource(viewer.source, stream.deviceId, reason);
-  }
-  #failCapture(stream: Stream, reason: DisplayStreamReason): void {
-    if (this.#streams.get(stream.streamId) !== stream) return;
-    this.#clearCache(stream);
-    stream.withheldThrough = Number.MAX_SAFE_INTEGER;
-    this.#publishState(stream, {
-      type: "display.state",
-      state: "failed",
-      reason,
-      generation: stream.generation,
-      width: 0,
-      height: 0,
-    });
-    this.#failOwnerSources(stream, reason);
-    this.#end(stream, displayViewerCloseCodes.ended, "Window capture failed");
-  }
 
-  #endUnavailable(stream: Stream, reason: string): void {
+  #endUnavailable(stream: Lane, reason: string): void {
     const code =
       stream.target || this.#options.computerApps.displayStream(stream.deviceId) === "unsupported"
         ? displayViewerCloseCodes.ended
@@ -2053,18 +2013,18 @@ export class DisplayStreamHub {
   }
 
   /**
-   * Ends a stream. A viewer the Host closes for good first learns how it ended:
+   * Ends a lane. A viewer the Host closes for good first learns how it ended:
    * the phone's own final state can lose the race to its session's end, which
    * reaches the Host by another path.
    */
   #end(
-    stream: Stream,
+    stream: Lane,
     code: number,
     reason: string,
     dataCode = code,
     ended?: DisplayStreamReason,
   ): void {
-    if (this.#streams.get(stream.streamId) !== stream) return;
+    if (!this.#open(stream)) return;
     const endReason =
       ended ??
       (["stopped", "failed", "unsupported"].includes(stream.state.state)
@@ -2086,20 +2046,25 @@ export class DisplayStreamHub {
         height: stream.state.height,
         ...(ended === undefined ? {} : { reason: ended }),
       });
-    this.#streams.delete(stream.streamId);
-    if (!this.#streams.size) {
+    if (stream.target) this.#controls.delete(stream.key);
+    else {
+      this.#streams.delete(stream.streamId);
+      if (this.#byTarget.get(stream.key) === stream) this.#byTarget.delete(stream.key);
+    }
+    if (!this.#streams.size && !this.#controls.size) {
       clearInterval(this.#timer);
       this.#timer = undefined;
     }
-    if (this.#byTarget.get(stream.key) === stream) this.#byTarget.delete(stream.key);
     this.#resetInput(stream);
-    this.#send(stream, {
-      ...stream.fence,
-      type: "host.integrations.display.stop",
-      display: "main",
-      streamId: stream.streamId,
-    });
-    stream.data?.close(dataCode, reason);
+    if (!stream.target) {
+      this.#send(stream, {
+        ...stream.fence,
+        type: "host.integrations.display.stop",
+        display: "main",
+        streamId: stream.streamId,
+      });
+      stream.data?.close(dataCode, reason);
+    }
     for (const viewer of stream.viewers) {
       stream.viewers.delete(viewer);
       this.#viewerRemoved(stream, viewer, "end", code, endReason);
@@ -2109,7 +2074,8 @@ export class DisplayStreamHub {
   }
   close(): void {
     if (this.#closed) return;
-    for (const stream of this.#streams.values())
+    this.#unsubscribe();
+    for (const stream of this.#lanes())
       this.#end(stream, displayViewerCloseCodes.hostShutdown, "Host stopping");
     this.#closed = true;
   }

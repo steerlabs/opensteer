@@ -27,8 +27,10 @@ export class PluginSkillCache {
   readonly #root: string;
   readonly #packages: string;
   readonly #databaseUrl: string;
-  constructor(dataDirectory: string, databaseUrl: string) {
+  readonly #owner: string;
+  constructor(dataDirectory: string, databaseUrl: string, owner: string) {
     this.#databaseUrl = databaseUrl;
+    this.#owner = owner;
     this.#root = join(dataDirectory, "plugins", "active");
     this.#packages = join(dataDirectory, "plugins", "data", "packages");
   }
@@ -137,7 +139,7 @@ export class PluginSkillCache {
         .map((name) => this.get(name.slice(0, -5))),
     );
     if (!entries.some((entry) => entry?.hasSkills)) return [];
-    const active = await engineActiveVersions(this.#databaseUrl);
+    const active = await engineActiveVersions(this.#databaseUrl, this.#owner);
     return entries.flatMap((entry) =>
       entry?.hasSkills &&
       active.get(entry.pluginId) === entry.version &&
