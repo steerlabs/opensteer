@@ -1,9 +1,21 @@
-import { expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createId } from "@opensteer/core";
-import type { OpensteerStore, PluginAgentStore } from "@opensteer/database";
+import {
+  PluginRegistryStore,
+  type OpensteerStore,
+  type PluginAgentStore,
+} from "@opensteer/database";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { PluginAuthority, pluginCaller } from "./plugin-authority.js";
 import { PluginExecutions } from "./plugin-executions.js";
+
+beforeEach(() => {
+  vi.spyOn(PluginRegistryStore.prototype, "componentProviders").mockResolvedValue([]);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 test.each(["page", "webhook"])(
   "rechecks standing access for an owner %s after the engine startup wait",

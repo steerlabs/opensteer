@@ -106,6 +106,7 @@ export async function startPrivateMachineHost(
     | "browserActivityClock"
     | "executionClock"
     | "integrationFetch"
+    | "homeFilesTransport"
     | "onPersonalScopeCut"
     | "onPersonalReaction"
     | "runCapabilityLifetimeSeconds"

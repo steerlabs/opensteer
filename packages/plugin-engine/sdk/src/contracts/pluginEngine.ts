@@ -200,6 +200,12 @@ export interface ResourceLifecycle {
     app: AppId,
     operation: "deploy" | "activate" | "schedule" | "workflow",
   ) => Effect.Effect<void, StorageError>;
+  /** Validate host requirements against the retained build before it activates or migrates data. */
+  readonly validateDeployment?: (
+    tools: Effect.Effect<readonly string[], import("./version.ts").VersionBuildFailed>,
+    owner: OwnerId,
+    name: string,
+  ) => Effect.Effect<void, import("./version.ts").VersionBuildFailed>;
   readonly scheduleApprovalDefault?: Effect.Effect<"browser" | "automatic">;
   /** Product check before supplying resolved capabilities to a workflow. */
   readonly workflowContextResolved?: (

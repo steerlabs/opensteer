@@ -12,6 +12,7 @@ import {
 } from "./test-database.test-support.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { pauseAfterLock } from "./lock-race.test-support.js";
+import { LegacyMcpLaunchReviews } from "./legacy-mcp-launch-reviews.test-support.js";
 
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import {
@@ -2653,7 +2654,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
           })
           .where("id", "=", setup.gui.serverId)
           .execute();
-        await platform.localMcp.requestApprovals();
+        await new LegacyMcpLaunchReviews(database).requestApprovals();
         setupRequestId = (await platform.listComputerAppSetupRequests(setup.ownerUserId))[0]!.id;
       } else {
         const pending = await platform.requestComputerAppSetup({
@@ -2685,9 +2686,12 @@ integration.sequential("PostgreSQL computer app connections", () => {
       };
       const decide = () =>
         decision === "mcp-allow"
-          ? held.localMcp.approve({ ...input, secrets: async () => null })
+          ? new LegacyMcpLaunchReviews(barrier.database).approve({
+              ...input,
+              secrets: async () => null,
+            })
           : decision === "mcp-deny"
-            ? held.localMcp.decline(input)
+            ? new LegacyMcpLaunchReviews(barrier.database).decline(input)
             : held.setComputerUsePolicy({
                 ownerUserId: setup.ownerUserId,
                 runnerId: setup.runnerId,
@@ -2743,7 +2747,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
     });
   }
 
-  it("changes a server's secrets only for its computer's owner, while it runs as approved", async ({
+  it("changes a server's secrets only for its computer's owner, for the exact launch", async ({
     storeFixture,
   }) => {
     const { database, guiFixture, platform, store } = storeFixture;
@@ -2769,7 +2773,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
         .where("id", "=", setup.gui.serverId)
         .execute();
     await setLaunch({});
-    await platform.localMcp.requestApprovals();
+    await new LegacyMcpLaunchReviews(database).requestApprovals();
     const asked = (await platform.listComputerAppSetupRequests(setup.ownerUserId)).find(
       ({ kind }) => kind === "server",
     );
@@ -2777,7 +2781,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
     await setLaunch({ EDITION: "unreviewed" });
     let sealedUnreviewedSecrets = false;
     await expect(
-      platform.localMcp.approve({
+      new LegacyMcpLaunchReviews(database).approve({
         actorUserId: setup.ownerUserId,
         runnerId: setup.runnerId,
         setupRequestId: asked.id,
@@ -2793,7 +2797,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
     expect(sealedUnreviewedSecrets).toBe(false);
     expect((await platform.localMcp.get(setup.gui.serverId))?.approvedLaunchDigest).toBeNull();
     await setLaunch({});
-    await platform.localMcp.approve({
+    await new LegacyMcpLaunchReviews(database).approve({
       actorUserId: setup.ownerUserId,
       runnerId: setup.runnerId,
       secrets: async (current) => {
@@ -2823,22 +2827,21 @@ integration.sequential("PostgreSQL computer app connections", () => {
       Buffer.from("sealed+"),
     );
 
-    // Launched differently, it waits for approval, which takes its secrets.
+    // A stale launch witness is refused, but the owner can enter secrets for the new version.
     await setLaunch({ EDITION: "2" });
     const relaunched = await platform.localMcp.get(server.id);
-    await expect(change(setup.ownerUserId, relaunched?.launchDigest)).rejects.toMatchObject({
-      code: "conflict",
-      message: "It's waiting for approval. Enter its secrets when you approve it.",
-    });
+    expect(relaunched?.launchDigest).not.toBe(server.launchDigest);
+    await expect(change(setup.ownerUserId)).rejects.toMatchObject({ code: "conflict" });
+    await change(setup.ownerUserId, relaunched?.launchDigest);
     expect(await platform.localMcp.secrets(server.id, setup.runnerId)).toEqual(
-      Buffer.from("sealed+"),
+      Buffer.from("sealed++"),
     );
   });
 
   it("asks again about a declined server installed again as a launch it once approved", async ({
     storeFixture,
   }) => {
-    const { guiFixture, platform } = storeFixture;
+    const { database, guiFixture, platform } = storeFixture;
     const setup = await guiFixture("server-declined-revert");
     const installationId = createIntegrationId("installation");
     const serverId = createIntegrationId("server");
@@ -2881,7 +2884,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
         ],
       });
     const ask = async () => {
-      await platform.localMcp.requestApprovals();
+      await new LegacyMcpLaunchReviews(database).requestApprovals();
       const asked = (await platform.listComputerAppSetupRequests(setup.ownerUserId)).find(
         ({ kind }) => kind === "server",
       );
@@ -2889,14 +2892,14 @@ integration.sequential("PostgreSQL computer app connections", () => {
       return asked;
     };
     await installAs("approved");
-    await platform.localMcp.approve({
+    await new LegacyMcpLaunchReviews(database).approve({
       actorUserId: setup.ownerUserId,
       runnerId: setup.runnerId,
       secrets: async () => null,
       setupRequestId: (await ask()).id,
     });
     await installAs("declined");
-    await platform.localMcp.decline({
+    await new LegacyMcpLaunchReviews(database).decline({
       actorUserId: setup.ownerUserId,
       runnerId: setup.runnerId,
       setupRequestId: (await ask()).id,
@@ -2910,7 +2913,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
   it("asks the computer a server moves to, and keeps none of what was entered for the last", async ({
     storeFixture,
   }) => {
-    const { guiFixture, platform } = storeFixture;
+    const { database, guiFixture, platform } = storeFixture;
     const setup = await guiFixture("server-moves");
     const other = await guiFixture("server-moves-other");
     const launch = {
@@ -2953,12 +2956,12 @@ integration.sequential("PostgreSQL computer app connections", () => {
         ],
       });
     await installOn(setup.runnerId, "server-moves-first");
-    await platform.localMcp.requestApprovals();
+    await new LegacyMcpLaunchReviews(database).requestApprovals();
     const asked = (await platform.listComputerAppSetupRequests(setup.ownerUserId)).find(
       ({ kind }) => kind === "server",
     );
     if (!asked) throw new Error("The first computer was not asked");
-    await platform.localMcp.approve({
+    await new LegacyMcpLaunchReviews(database).approve({
       actorUserId: setup.ownerUserId,
       runnerId: setup.runnerId,
       secrets: async () => Buffer.from("entered-on-the-first"),
@@ -2969,12 +2972,12 @@ integration.sequential("PostgreSQL computer app connections", () => {
     const moved = await platform.localMcp.get(serverId);
     expect(moved).toMatchObject({ approvedLaunchDigest: null, runnerId: other.runnerId });
     expect(await platform.localMcp.secrets(serverId, other.runnerId)).toBeNull();
-    await platform.localMcp.requestApprovals();
+    await new LegacyMcpLaunchReviews(database).requestApprovals();
     const askedOther = (await platform.listComputerAppSetupRequests(other.ownerUserId)).find(
       ({ kind }) => kind === "server",
     );
     if (!askedOther) throw new Error("The computer it moved to was not asked");
-    await platform.localMcp.approve({
+    await new LegacyMcpLaunchReviews(database).approve({
       actorUserId: other.ownerUserId,
       runnerId: other.runnerId,
       secrets: async (current) => {

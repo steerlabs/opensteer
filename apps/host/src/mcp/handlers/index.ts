@@ -56,7 +56,7 @@ export function agentToolHandlers(options: {
       : {}),
     ...options.plugins?.handlers(),
     ...(options.localServers ? localServerToolHandlers(options.localServers) : {}),
-    ...appToolHandlers(options.apps),
+    ...appToolHandlers(options.apps, commands),
     ...(options.browser
       ? {
           browser_use: (c: ToolCall<"browser_use">) => options.browser!.browser_use(c),

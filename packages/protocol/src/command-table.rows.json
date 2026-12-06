@@ -2196,6 +2196,102 @@
       }
     },
     {
+      "type": "plugins.publish",
+      "family": "plugins",
+      "governs": "a plugin ← its proposed parts",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "A held placement can publish in the caller’s own lineage.",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1114 publishes source and records a connected server before Runner handoff",
+        "ongoing": true
+      }
+    },
+    {
+      "type": "plugins.server.start",
+      "family": "plugins",
+      "governs": "a server ← `pluginId` and its placement",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "Starts an exact registered generation on the held computer.",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1091 starts a Runner process or loopback transport",
+        "ongoing": true
+      }
+    },
+    {
+      "type": "plugins.server.place",
+      "family": "plugins",
+      "governs": "a server ← `pluginId`, `version`, `targetDeviceId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "Fences the old generation and records the retained source on the named computer.",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1195 stops the old transport and may start the retained launch on the target",
+        "ongoing": true
+      }
+    },
+    {
+      "type": "plugins.server.stop",
+      "family": "plugins",
+      "governs": "a server ← `pluginId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "narrow",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "Stops the generation and waits for Runner evidence when connected.",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1091 stops a Runner process or closes a loopback transport",
+        "ongoing": false
+      }
+    },
+    {
       "type": "plugins.install",
       "family": "plugins",
       "governs": "a plugin ← `source`",
@@ -3586,7 +3682,7 @@
         }
       ],
       "step": "A",
-      "note": "`AppActor` (`app-service.ts:51-53`); X11: an app server runs on, in no connection's Disconnect set, so a connection asks unless that lineage is its own",
+      "note": "`AppActor` (`app-service.ts:51-53`); a connected start records the app generation in its Disconnect set",
       "effect": {
         "where": "outside",
         "why": "app-routes.ts:61: the app's process",
@@ -3986,6 +4082,26 @@
     "tab.group.close tabIds": "same class: only the members the card listed close, and a group whose shown members changed is refused; omitted: every member now (tab-store.ts closeGroup)",
     "settings.plugin.enabled.set target.kind": "same class: which kind of thing is turned on or off",
     "settings.plugin.enabled.set enabled": "face: false narrow, true approve",
+    "plugins.publish pageSource": "Choose the page source when several parts serve pages.",
+    "plugins.publish parts.sandbox": "Build a sandbox plugin from Agent home.",
+    "plugins.publish parts.pages": "Publish static page files.",
+    "plugins.publish parts.pages.bundle": "Read the page source as a bundle.",
+    "plugins.publish parts.server": "Publish the selected server part.",
+    "plugins.publish parts.server.kind": "Select HTTP start, stdio launch or loopback attach.",
+    "plugins.publish parts.server.launch.args": "Pass arguments to the program.",
+    "plugins.publish parts.server.launch.cwd": "Choose the program working directory.",
+    "plugins.publish parts.server.launch.env": "Supply the launch environment.",
+    "plugins.publish parts.server.launch.secrets": "Declare secret fields without values.",
+    "plugins.publish parts.server.launch.secrets.[].description": "Describe an input field.",
+    "plugins.publish parts.server.page": "Declare whether the HTTP server serves pages.",
+    "plugins.publish parts.server.mcpPath": "Declare the MCP path on the same server port.",
+    "plugins.publish parts.server.prepare": "Prepare portable dependencies on the target computer before first start.",
+    "plugins.publish parts.server.sourceOnTarget": "Read an in-place source folder on the target computer.",
+    "plugins.publish parts.server.source": "Read source files from Agent home.",
+    "plugins.publish parts.server.url": "Reach a loopback MCP server.",
+    "plugins.publish pluginId": "Update the named plugin.",
+    "plugins.version.activate version": "Select a version by registry number.",
+    "plugins.version.activate versionId": "Select an engine version by its existing ID.",
     "plugins.install source.kind": "same class (widen-self): a new plugin, catalog or by address; lead decision D10; folder: a folder inside Agent home, your own agents only, as today's tool reads it (the lead's ruling); under a connection's grant the kind is not in the schema",
     "plugins.install source.url": "same class (widen-self): the plugin's server receives only what an agent sends it in a call (lead decision D10)",
     "plugins.access.set access": "face: off narrow; otherwise the store decides against the stored access",

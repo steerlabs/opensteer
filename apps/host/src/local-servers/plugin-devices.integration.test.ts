@@ -1,13 +1,10 @@
 import { createIntegrationId } from "@opensteer/integration-core";
 import { randomBytes, randomUUID } from "node:crypto";
-import {
-  createDeviceServices,
-  type DeviceServicesTestOptions,
-} from "../devices/device-services.test-support.js";
+import { createDeviceServices } from "../devices/device-services.test-support.js";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createId, type RunnerId } from "@opensteer/core";
+import { createId } from "@opensteer/core";
 import { expect, vi } from "vitest";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import { IntegrationPlatformStore, personalComputerGrant } from "@opensteer/database";
@@ -17,9 +14,14 @@ import {
   reachOnlyModules,
 } from "@opensteer/database/test-support/store";
 import { executeDeviceAdministration } from "../devices/device-administration.js";
+import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
+
+function offlineComputerApps() {
+  return new ComputerAppHub({ knownDefinitionIds: () => new Set(), onChanged: () => undefined });
+}
 
 describeStore("plugin devices", (test) => {
-  test("agent installs retain their nearest task, personal devices and refresh approval context", async ({
+  test("agent installs retain their nearest task, personal devices and refresh setup task context", async ({
     storeFixture: f,
   }) => {
     const run = await f.createRunFixture("plugin-device");
@@ -43,10 +45,7 @@ describeStore("plugin devices", (test) => {
       dataDirectory: directory,
       definitions: [],
       listConnections: async () => [],
-      computerApps: {
-        withRunnerAdmission: async <A>(_runner: RunnerId, work: () => Promise<A> | A): Promise<A> =>
-          work(),
-      } as DeviceServicesTestOptions["computerApps"],
+      computerApps: offlineComputerApps(),
       isRunnerConnected: () => false,
       secretVault: new AesGcmSecretVault(
         new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
@@ -105,17 +104,7 @@ describeStore("plugin devices", (test) => {
           setupThreadId: run.thread.id,
         },
       ]);
-      const request = () =>
-        f.database
-          .selectFrom("computerAppSetupRequests")
-          .selectAll()
-          .where("kind", "=", "server")
-          .executeTakeFirstOrThrow();
-      expect(await request()).toMatchObject({
-        threadId: run.thread.id,
-
-        threadTitle: run.thread.title,
-      });
+      expect(await platform.listComputerAppSetupRequests(run.userId)).toEqual([]);
       const secondTask = { ...parent, id: createId("thread"), title: "Second task" };
       secondTask.lineageRootThreadId = secondTask.id;
       await f.database.insertInto("threads").values(secondTask).execute();
@@ -126,7 +115,7 @@ describeStore("plugin devices", (test) => {
       });
       expect((await platform.plugins.list())[0]?.versions).toHaveLength(1);
       expect((await platform.plugins.list())[0]?.setupThreadId).toBe(secondTask.id);
-      expect(await request()).toMatchObject({ threadId: secondTask.id });
+      expect(await platform.listComputerAppSetupRequests(run.userId)).toEqual([]);
       await writeFile(join(pluginDirectory, "server.cjs"), "// Updated device server\n");
       await service.installAgentPlugin({
         ...input,
@@ -194,15 +183,7 @@ describeStore("plugin devices", (test) => {
           transport: { ...retained.transport, runnerId: pluginComputerId },
         })
         .execute();
-      const replacementRequest = (await platform.listComputerAppSetupRequests(moved.userId)).find(
-        (r) => r.server?.name === "camera-fixture",
-      );
-      if (!replacementRequest) throw new Error("Replacement approval was not opened");
-      await platform.localMcp.decline({
-        actorUserId: moved.userId,
-        runnerId: moved.runnerId,
-        setupRequestId: replacementRequest.id,
-      });
+      await platform.localMcp.requestState(moved.userId, retained.id, false);
       const currentDevice = (
         await platform.settings.otherDevices(run.userId, [
           { id: pluginComputerId, name: "Old", status: "offline" },
@@ -210,7 +191,7 @@ describeStore("plugin devices", (test) => {
         ])
       )[0];
       expect(currentDevice?.computer?.id).toBe(moved.runnerId);
-      expect(currentDevice?.issue).toContain("declined");
+      expect(currentDevice?.issue).toContain("Stopped");
       expect(currentDevice?.issue).not.toContain("Old failure");
       const personViewer = run.userId;
 
@@ -285,21 +266,16 @@ describeStore("plugin devices", (test) => {
     const platform = new IntegrationPlatformStore(f.database);
     const foreign = createId("user");
     const directory = await mkdtemp(join(tmpdir(), "plugin-removal-authority-"));
-    const removeRunnerData = vi.fn(async () => undefined);
+    const computerApps = offlineComputerApps();
+    const removeRunnerData = vi
+      .spyOn(computerApps, "removePluginData")
+      .mockResolvedValue(undefined);
     const service = createDeviceServices({
       store: platform,
       dataDirectory: directory,
       definitions: [],
       listConnections: async () => [],
-      computerApps: {
-        withRunnerAdmission: async <A>(_runner: RunnerId, work: () => Promise<A> | A): Promise<A> =>
-          work(),
-        withDeviceAdmissions: async <A>(
-          _devices: readonly string[],
-          work: () => Promise<A>,
-        ): Promise<A> => work(),
-        removePluginData: removeRunnerData,
-      } as unknown as DeviceServicesTestOptions["computerApps"],
+      computerApps,
       isRunnerConnected: () => false,
       secretVault: new AesGcmSecretVault(
         new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),

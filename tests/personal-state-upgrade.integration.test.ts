@@ -309,6 +309,7 @@ test("carries a person's work from a database the released Home last migrated th
       appUnifiedHostedPublishingMigrationName,
       "0148_ui_builds_contract",
       "0149_plugin_registry",
+      "0150_plugin_server_cutover",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

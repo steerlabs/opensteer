@@ -1,5 +1,227 @@
-/** Stage 5 removes the package and runner integration adapters. */
-export const PLUGIN_REGISTRY_PACKAGES_SQL = `
+export const registryApprovedServerIntent =
+  "and legacy.approved_launch_digest = registry_launch_digest(legacy.transport->'launch')";
+
+export function registryLocalServerSql(
+  intent: string,
+  projectOrigin = false,
+  retainRetiredPlacement = false,
+) {
+  return `create or replace function registry_local_server(server_key text) returns void language plpgsql as $$
+declare
+  legacy record;
+  registered_id text;
+  owner_key text;
+  runner_key text;
+  descriptor jsonb;
+  selected_version integer;
+  pinned_version integer;
+  pinned_server jsonb;
+  pinned_pages jsonb;
+  refresh_tools boolean;
+begin
+  select s.*, i.plugin_id as package_key, i.title, i.description, i.provenance,
+    i.status as installation_status, i.created_by, p.installed_by, p.setup_thread_id, p.source,
+    coalesce(p.name, i.title) as package_name, p.current_version_id,
+    ${projectOrigin ? "p.origin_connection_id" : "null::text"} as origin_connection_id
+  into legacy
+  from integration_servers s join integration_installations i on i.id = s.installation_id
+  left join plugins p on p.id = i.plugin_id
+  where s.id = server_key and s.transport->>'type' = 'runner';
+
+  select plugin_id into registered_id from plugin_registry_ids
+    where kind = 'local-server' and legacy_id = server_key;
+
+  if legacy.id is null then
+    delete from plugin_registry_plugins where id = registered_id;
+    return;
+  end if;
+
+  owner_key := coalesce(legacy.installed_by, legacy.created_by, (
+    select owner_id from personal_settings where singleton_key = 'personal'
+  ));
+  if owner_key is null or coalesce(legacy.transport->'launch'->>'type', '') not in ('stdio', 'streamable-http') then
+    if current_setting('opensteer.plugin_registry_backfill', true) = 'on' then
+      raise exception 'Runner plugin server % has no Home owner or an invalid launch', server_key;
+    end if;
+    raise warning 'Skipping registry projection for Runner plugin server % with no owner or an invalid launch', server_key;
+    return;
+  end if;
+
+  if registered_id is null then
+    registered_id := registry_local_id('server', server_key);
+    if legacy.package_key is not null and (
+      select count(*) from integration_servers s
+      join integration_installations i on i.id = s.installation_id
+      where i.plugin_id = legacy.package_key and s.transport->>'type' = 'runner'
+    ) = 1 and not exists (
+      select 1 from plugin_registry_ids where plugin_id = registry_local_id('package-server', legacy.package_key)
+    ) then
+      registered_id := registry_local_id('package-server', legacy.package_key);
+    end if;
+    insert into plugin_registry_ids values ('local-server', server_key, registered_id, legacy.package_key);
+  end if;
+
+  runner_key := legacy.transport->>'runnerId';
+  descriptor := jsonb_build_object(
+    'kind', case legacy.transport->'launch'->>'type' when 'stdio' then 'stdio' else 'attach' end,
+    'page', false, 'source', 'package', 'launch', legacy.transport->'launch',
+    'dataKey', coalesce(legacy.transport->'launch'->>'pluginId', legacy.package_key),
+    'computerId', runner_key, 'serverName', legacy.name, 'backendServerId', legacy.id,
+    'installationId', legacy.installation_id, 'snapshotDigest', legacy.provenance->>'snapshotDigest');
+
+  insert into plugin_registry_plugins
+    (id, owner_id, name, namespace, description, source, thread_id, created_at, updated_at, origin_connection_id)
+  values (registered_id, owner_key, legacy.title, registry_local_namespace(legacy.package_name, legacy.id),
+    legacy.description, coalesce(legacy.source, '{"kind":"package"}'::jsonb), legacy.setup_thread_id,
+    legacy.created_at, legacy.updated_at, legacy.origin_connection_id)
+  on conflict (id) do update set name = excluded.name, description = excluded.description,
+    source = excluded.source, thread_id = excluded.thread_id, updated_at = excluded.updated_at,
+    origin_connection_id = excluded.origin_connection_id
+  where (plugin_registry_plugins.name, plugin_registry_plugins.description, plugin_registry_plugins.source,
+    plugin_registry_plugins.thread_id, plugin_registry_plugins.origin_connection_id) is distinct from
+    (excluded.name, excluded.description, excluded.source, excluded.thread_id, excluded.origin_connection_id);
+
+  ${
+    projectOrigin
+      ? `
+  select version.version, version.server, version.pages into pinned_version, pinned_server, pinned_pages
+  from plugin_registry_versions version
+  where version.plugin_id = registered_id and version.version = legacy.runtime_version
+    and version.pruned_at is null
+    and version.server->'launch' = descriptor->'launch';
+  if pinned_version is not null and pinned_server->>'computerId' <> runner_key then
+    descriptor := jsonb_set(pinned_server, '{computerId}', to_jsonb(runner_key));
+    select version into selected_version from plugin_registry_versions
+      where plugin_id = registered_id and server = descriptor and pruned_at is null
+        and pages is not distinct from pinned_pages
+      order by version desc limit 1;
+    if selected_version is null then
+      insert into plugin_registry_versions
+        (plugin_id, version, server, package_digest, package_format, package_manifest, created_at, pages, page_source)
+      select registered_id, plugin.latest_version + 1, descriptor, retained.package_digest,
+        retained.package_format, retained.package_manifest, legacy.updated_at, retained.pages, retained.page_source
+      from plugin_registry_plugins plugin join plugin_registry_versions retained
+        on retained.plugin_id = plugin.id and retained.version = pinned_version
+      where plugin.id = registered_id
+      returning version into selected_version;
+      update plugin_registry_plugins set latest_version = selected_version where id = registered_id;
+    end if;
+    ${retainRetiredPlacement ? "perform registry_link_component_move(registered_id, selected_version);" : ""}
+    pinned_version := selected_version;
+  end if;`
+      : ""
+  }
+  if pinned_version is not null then
+    selected_version := pinned_version;
+    update plugin_registry_plugins set active_version = selected_version
+      where id = registered_id and active_version is distinct from selected_version;
+  else
+  if legacy.package_key is not null and not exists (
+    select 1 from plugin_registry_plugins plugin
+    join plugin_registry_version_ids backend
+      on (backend.plugin_id, backend.version) = (plugin.id, plugin.active_version)
+    join plugin_registry_versions version
+      on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
+    where plugin.id = registered_id and backend.legacy_version_id = legacy.current_version_id
+      and version.server is not null
+  ) then
+    perform registry_package_versions(registered_id, legacy.package_key, descriptor);
+  end if;
+  select active_version into selected_version from plugin_registry_plugins where id = registered_id;
+  if legacy.current_version_id is not null and selected_version is not null and exists (
+    select 1 from plugin_registry_versions version
+    where version.plugin_id = registered_id and version.version = selected_version
+      and version.package_digest = descriptor->'launch'->>'packageDigest'
+      and version.server is distinct from descriptor
+  ) then
+    -- A new placement of the same retained package gets a version of its own.
+    insert into plugin_registry_versions
+      (plugin_id, version, server, package_digest, package_format, package_manifest, created_at, pages, page_source)
+    select registered_id, plugin.latest_version + 1, descriptor, previous.package_digest,
+      previous.package_format, previous.package_manifest, legacy.updated_at, previous.pages, previous.page_source
+    from plugin_registry_plugins plugin join plugin_registry_versions previous
+      on previous.plugin_id = plugin.id and previous.version = selected_version
+    where plugin.id = registered_id
+    returning version into selected_version;
+    update plugin_registry_version_ids set version = selected_version
+      where plugin_id = registered_id and legacy_version_id = legacy.current_version_id;
+    update plugin_registry_plugins set latest_version = selected_version, active_version = selected_version
+      where id = registered_id;
+  end if;
+  if legacy.current_version_id is null or selected_version is null then
+    -- Direct runner integrations without a package version still have a durable launch.
+    -- A changed direct launch gets its own version, with no approval inherited.
+    select version into selected_version from plugin_registry_versions where plugin_id = registered_id
+      and server = descriptor order by version desc limit 1;
+    if selected_version is null then
+      select latest_version + 1 into selected_version from plugin_registry_plugins where id = registered_id;
+      insert into plugin_registry_versions (plugin_id, version, server, created_at)
+        values (registered_id, selected_version, descriptor, legacy.updated_at);
+      update plugin_registry_plugins set latest_version = selected_version where id = registered_id;
+    end if;
+    update plugin_registry_plugins set active_version = selected_version
+      where id = registered_id and active_version is distinct from selected_version;
+  end if;
+  end if;
+
+  refresh_tools := not exists (
+    select 1 from plugin_servers placement where placement.plugin_id = registered_id
+      and placement.version = selected_version and placement.generation = legacy.tool_generation
+  );
+  if exists (select 1 from runners where id = runner_key) then
+    insert into plugin_servers (plugin_id, version, computer_id, desired_state, generation, last_error, updated_at)
+    values (registered_id, selected_version, runner_key,
+      case when legacy.status <> 'disabled' and legacy.installation_status <> 'disabled'
+        ${intent}
+        ${
+          retainRetiredPlacement
+            ? `
+        and not exists (
+          select 1 from plugin_servers previous where previous.plugin_id = registered_id
+            and previous.computer_id = runner_key and previous.generation = legacy.tool_generation
+            and previous.retired
+        )`
+            : ""
+        }
+        and (pinned_version is not null or legacy.current_version_id is null or exists (
+          select 1 from plugin_versions version where version.id = legacy.current_version_id
+            and version.digest = descriptor->'launch'->>'packageDigest'
+        ))
+        and exists (
+          select 1 from runners runner
+          join device_drivers driver on driver.runner_id = runner.id
+          join devices device on device.id = driver.device_id
+          where runner.id = runner_key and runner.revoked_at is null and driver.role = 'self'
+            and driver.detached_at is null and device.removed_at is null
+            and (device.owner_kind = 'deployment' or device.owner_user_id = owner_key)
+        ) then 'running' else 'stopped' end,
+      legacy.tool_generation, legacy.status_detail, legacy.updated_at)
+    on conflict (plugin_id) do update set version = excluded.version, computer_id = excluded.computer_id,
+      desired_state = excluded.desired_state, generation = excluded.generation,
+      last_error = excluded.last_error, updated_at = excluded.updated_at${
+        retainRetiredPlacement
+          ? `,
+      retired = plugin_servers.retired and plugin_servers.computer_id = excluded.computer_id
+        and plugin_servers.generation = excluded.generation`
+          : ""
+      }
+    where (plugin_servers.version, plugin_servers.computer_id, plugin_servers.desired_state,
+      plugin_servers.generation, plugin_servers.last_error) is distinct from
+      (excluded.version, excluded.computer_id, excluded.desired_state, excluded.generation, excluded.last_error);
+  else
+    delete from plugin_servers where plugin_id = registered_id;
+  end if;
+
+  perform registry_local_secret(server_key);
+  if refresh_tools then
+    perform registry_local_tool_catalog(server_key, registered_id, selected_version, legacy.tool_generation);
+  end if;
+end $$;
+
+`;
+}
+
+const registryLocalIdsSql = `
 create function registry_local_id(domain text, legacy_id text) returns text
   language sql immutable strict as $$
   -- A namespace-derived UUIDv8. The domain separates packages, servers, and skills-only copies.
@@ -38,7 +260,13 @@ create function registry_launch_digest(launch jsonb) returns text language sql i
     jsonb_build_object('launch', launch, 'localMcpLaunch', 1)), 'UTF8')), 'base64'), '+/', '-_'), '=')
 $$;
 
-create function registry_package_versions(registered_id text, package_key text, descriptor jsonb)
+`;
+
+export const registryPackageVersionsSql = registryPackageVersionProjection(false);
+
+export function registryPackageVersionProjection(withPages: boolean) {
+  return `
+create or replace function registry_package_versions(registered_id text, package_key text, descriptor jsonb)
   returns void language sql as $$
   with pending as materialized (
     select legacy.*, (coalesce((
@@ -50,9 +278,11 @@ create function registry_package_versions(registered_id text, package_key text, 
       where existing.plugin_id = registered_id and existing.legacy_version_id = legacy.id)
   ), inserted as (
     insert into plugin_registry_versions
-      (plugin_id, version, server, package_digest, package_format, package_manifest, created_at)
+      (plugin_id, version, server, package_digest, package_format, package_manifest, created_at
+        ${withPages ? ", pages, page_source" : ""})
     select registered_id, pending.version, case when pending.digest = descriptor->'launch'->>'packageDigest'
         then descriptor end, pending.digest, pending.package_format, pending.manifest, pending.created_at
+        ${withPages ? ", pending.pages, case when pending.pages is not null then 'pages' end" : ""}
     from pending order by pending.version
     returning version
   )
@@ -68,145 +298,20 @@ create function registry_package_versions(registered_id text, package_key text, 
       and version.version = mapping.version and version.server is null
       and legacy.digest = descriptor->'launch'->>'packageDigest';
 
-  update plugin_registry_plugins plugin set latest_version = coalesce((
-      select max(version) from plugin_registry_versions where plugin_id = registered_id), 0),
-    active_version = (
-      select mapping.version from plugin_registry_version_ids mapping join plugins package
-        on package.current_version_id = mapping.legacy_version_id and package.id = package_key
-      where mapping.plugin_id = registered_id)
-    where plugin.id = registered_id;
-$$;
+  update plugin_registry_plugins plugin set latest_version = next.latest, active_version = next.active
+    from (
+      select coalesce((select max(version) from plugin_registry_versions where plugin_id = registered_id), 0) latest,
+        (select mapping.version from plugin_registry_version_ids mapping join plugins package
+          on package.current_version_id = mapping.legacy_version_id and package.id = package_key
+          where mapping.plugin_id = registered_id) active
+    ) next
+    where plugin.id = registered_id
+      and (plugin.latest_version, plugin.active_version) is distinct from (next.latest, next.active);
+$$;`;
+}
 
-create function registry_local_server(server_key text) returns void language plpgsql as $$
-declare
-  legacy record;
-  registered_id text;
-  owner_key text;
-  runner_key text;
-  descriptor jsonb;
-  selected_version integer;
-  launch_digest text;
-  refresh_tools boolean;
-begin
-  select s.*, i.plugin_id as package_key, i.title, i.description, i.provenance,
-    i.status as installation_status, i.created_by, p.installed_by, p.setup_thread_id, p.source,
-    coalesce(p.name, i.title) as package_name, p.current_version_id
-  into legacy
-  from integration_servers s join integration_installations i on i.id = s.installation_id
-  left join plugins p on p.id = i.plugin_id
-  where s.id = server_key and s.transport->>'type' = 'runner';
-
-  select plugin_id into registered_id from plugin_registry_ids
-    where kind = 'local-server' and legacy_id = server_key;
-
-  if legacy.id is null then
-    delete from plugin_registry_plugins where id = registered_id;
-    return;
-  end if;
-
-  if registered_id is null then
-    registered_id := registry_local_id('server', server_key);
-    if legacy.package_key is not null and (
-      select count(*) from integration_servers s
-      join integration_installations i on i.id = s.installation_id
-      where i.plugin_id = legacy.package_key and s.transport->>'type' = 'runner'
-    ) = 1 and not exists (
-      select 1 from plugin_registry_ids where plugin_id = registry_local_id('package-server', legacy.package_key)
-    ) then
-      registered_id := registry_local_id('package-server', legacy.package_key);
-    end if;
-    insert into plugin_registry_ids values ('local-server', server_key, registered_id, legacy.package_key);
-  end if;
-
-  owner_key := coalesce(legacy.installed_by, legacy.created_by, (
-    select owner_id from personal_settings where singleton_key = 'personal'
-  ));
-  if owner_key is null then
-    raise exception 'Runner plugin server % has no Home owner', server_key;
-  end if;
-  if legacy.transport->'launch'->>'type' not in ('stdio', 'streamable-http')
-      or legacy.transport->'launch'->>'type' is null then
-    raise exception 'Runner plugin server % has an invalid launch', server_key;
-  end if;
-  runner_key := legacy.transport->>'runnerId';
-  launch_digest := registry_launch_digest(legacy.transport->'launch');
-  descriptor := jsonb_build_object(
-    'kind', case legacy.transport->'launch'->>'type' when 'stdio' then 'stdio' else 'attach' end,
-    'page', false, 'source', 'package', 'launch', legacy.transport->'launch',
-    'dataKey', coalesce(legacy.transport->'launch'->>'pluginId', legacy.package_key),
-    'computerId', runner_key, 'serverName', legacy.name, 'backendServerId', legacy.id,
-    'installationId', legacy.installation_id, 'snapshotDigest', legacy.provenance->>'snapshotDigest');
-
-  insert into plugin_registry_plugins
-    (id, owner_id, name, namespace, description, source, thread_id, created_at, updated_at)
-  values (registered_id, owner_key, legacy.title, registry_local_namespace(legacy.package_name, legacy.id),
-    legacy.description, coalesce(legacy.source, '{"kind":"package"}'::jsonb), legacy.setup_thread_id,
-    legacy.created_at, legacy.updated_at)
-  on conflict (id) do update set name = excluded.name, description = excluded.description,
-    source = excluded.source, thread_id = excluded.thread_id, updated_at = excluded.updated_at;
-
-  if legacy.package_key is not null and not exists (
-    select 1 from plugin_registry_plugins plugin
-    join plugin_registry_version_ids backend
-      on (backend.plugin_id, backend.version) = (plugin.id, plugin.active_version)
-    join plugin_registry_versions version
-      on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
-    where plugin.id = registered_id and backend.legacy_version_id = legacy.current_version_id
-      and version.server is not null
-  ) then
-    perform registry_package_versions(registered_id, legacy.package_key, descriptor);
-  end if;
-  select active_version into selected_version from plugin_registry_plugins where id = registered_id;
-  if legacy.current_version_id is null or selected_version is null then
-    -- Direct runner integrations without a package version still have a durable launch.
-    -- A changed direct launch gets its own version, with no approval inherited.
-    select version into selected_version from plugin_registry_versions where plugin_id = registered_id
-      and server = descriptor order by version desc limit 1;
-    if selected_version is null then
-      select latest_version + 1 into selected_version from plugin_registry_plugins where id = registered_id;
-      insert into plugin_registry_versions (plugin_id, version, server, created_at)
-        values (registered_id, selected_version, descriptor, legacy.updated_at);
-      update plugin_registry_plugins set latest_version = selected_version where id = registered_id;
-    end if;
-    update plugin_registry_plugins set active_version = selected_version where id = registered_id;
-  end if;
-
-  refresh_tools := not exists (
-    select 1 from plugin_servers placement where placement.plugin_id = registered_id
-      and placement.version = selected_version and placement.generation = legacy.tool_generation
-  );
-  if exists (select 1 from runners where id = runner_key) then
-    insert into plugin_servers (plugin_id, version, computer_id, desired_state, generation, last_error, updated_at)
-    values (registered_id, selected_version, runner_key,
-      case when legacy.status <> 'disabled' and legacy.installation_status <> 'disabled'
-        and legacy.approved_launch_digest = launch_digest
-        and (legacy.current_version_id is null or exists (
-          select 1 from plugin_versions version where version.id = legacy.current_version_id
-            and version.digest = descriptor->'launch'->>'packageDigest'
-        ))
-        and exists (
-          select 1 from runners runner
-          join device_drivers driver on driver.runner_id = runner.id
-          join devices device on device.id = driver.device_id
-          where runner.id = runner_key and runner.revoked_at is null and driver.role = 'self'
-            and driver.detached_at is null and device.removed_at is null
-            and (device.owner_kind = 'deployment' or device.owner_user_id = owner_key)
-        ) then 'running' else 'stopped' end,
-      legacy.tool_generation, legacy.status_detail, legacy.updated_at)
-    on conflict (plugin_id) do update set version = excluded.version, computer_id = excluded.computer_id,
-      desired_state = excluded.desired_state, generation = excluded.generation,
-      last_error = excluded.last_error, updated_at = excluded.updated_at;
-  else
-    delete from plugin_servers where plugin_id = registered_id;
-  end if;
-
-  perform registry_local_secret(server_key);
-  if refresh_tools then
-    perform registry_local_tool_catalog(server_key, registered_id, selected_version, legacy.tool_generation);
-  end if;
-end $$;
-
-create function registry_local_package(package_key text) returns void language plpgsql as $$
+export const registryLocalPackageSql = `
+create or replace function registry_local_package(package_key text) returns void language plpgsql as $$
 declare
   package plugins%rowtype;
   registered_id text;
@@ -242,11 +347,15 @@ begin
   from personal_settings settings left join plugin_versions version on version.id = package.current_version_id
   where singleton_key = 'personal'
   on conflict (id) do update set name = excluded.name, description = excluded.description, source = excluded.source,
-    thread_id = excluded.thread_id, updated_at = excluded.updated_at;
+    thread_id = excluded.thread_id, updated_at = excluded.updated_at
+  where (plugin_registry_plugins.name, plugin_registry_plugins.description, plugin_registry_plugins.source,
+    plugin_registry_plugins.thread_id) is distinct from (excluded.name, excluded.description, excluded.source,
+    excluded.thread_id);
   perform registry_package_versions(registered_id, package_key, null);
-end $$;
+end $$;`;
 
-create function mirror_registry_local_source() returns trigger language plpgsql as $$
+export const mirrorRegistryLocalSourceSql = `
+create or replace function mirror_registry_local_source() returns trigger language plpgsql as $$
 begin
   case tg_table_name
   when 'plugins' then
@@ -256,6 +365,9 @@ begin
       if old.plugin_id is not null then perform registry_local_package(old.plugin_id); end if;
     elsif new.plugin_id is not null then
       perform registry_local_package(new.plugin_id);
+    else
+      perform registry_local_server(id) from integration_servers
+        where installation_id = new.id and transport->>'type' = 'runner' order by id;
     end if;
   when 'integration_servers' then
     if tg_op = 'DELETE' then
@@ -273,7 +385,9 @@ begin
     end if;
   end case;
   return null;
-end $$;
+end $$;`;
+
+const registryLocalAdaptersSql = `
 
 -- The Runner's discovery writes its complete catalogue before incrementing the
 -- legacy server generation. Project that same generation under ordered tool locks.
@@ -316,7 +430,15 @@ begin
       updated_at = excluded.updated_at;
 end $$;
 
-create function registry_local_secret(server_key text) returns void language sql as $$
+create function mirror_registry_local_secret() returns trigger language plpgsql as $$
+begin
+  perform registry_local_secret(case when tg_op = 'DELETE' then old.server_id else new.server_id end);
+  return null;
+end $$;
+`;
+
+export const registryLocalSecretSql = `
+create or replace function registry_local_secret(server_key text) returns void language sql as $$
   delete from plugin_server_secrets secret where sealed_record_id = server_key and not exists (
     select 1 from integration_server_secrets legacy
     where legacy.server_id = server_key and legacy.runner_id = secret.computer_id
@@ -331,17 +453,16 @@ create function registry_local_secret(server_key text) returns void language sql
     is distinct from (secret.encrypted_payload, secret.updated_at)
   on conflict (plugin_id, computer_id) do update set encrypted_payload = excluded.encrypted_payload,
     updated_at = excluded.updated_at
-$$;
+$$;`;
 
-create function mirror_registry_local_secret() returns trigger language plpgsql as $$
-begin
-  perform registry_local_secret(case when tg_op = 'DELETE' then old.server_id else new.server_id end);
-  return null;
-end $$;
-
+export const registryLocalBackfillSql = `
+select set_config('opensteer.plugin_registry_backfill', 'on', true);
 select registry_local_package(id) from plugins order by id;
 select registry_local_server(s.id) from integration_servers s join integration_installations i
   on i.id = s.installation_id where s.transport->>'type' = 'runner' and i.plugin_id is null order by s.id;
+select set_config('opensteer.plugin_registry_backfill', 'off', true);`;
+
+const registryLocalTriggersSql = `
 -- Refuse a current version pointing to another package. The legacy FK checks only existence.
 do $$
 begin
@@ -355,8 +476,11 @@ end $$;
 insert into plugin_registry_ids (kind, legacy_id, plugin_id)
 select distinct 'local-server', entry->'target'->>'serverId',
   registry_local_id('server', entry->'target'->>'serverId')
-from agent_connections connection cross join lateral jsonb_array_elements(connection.grant::jsonb->'resources') resources(entry)
+from agent_connections connection cross join lateral jsonb_array_elements(case
+  when jsonb_typeof(connection.grant::jsonb->'resources') = 'array' then connection.grant::jsonb->'resources'
+  else '[]'::jsonb end) resources(entry)
 where entry->>'kind' = 'plugin' and entry->'target'->>'kind' = 'local-server'
+  and entry->'target'->>'serverId' is not null
   and not exists (select 1 from plugin_registry_ids where kind = 'local-server'
     and legacy_id = entry->'target'->>'serverId');
 
@@ -379,3 +503,16 @@ create constraint trigger mirror_registry_local_source after insert or update or
 create constraint trigger mirror_registry_local_secret after insert or update or delete on integration_server_secrets
   deferrable initially deferred for each row execute function mirror_registry_local_secret();
 `;
+
+/** Stage 5 removes the package and runner integration adapters. */
+export const PLUGIN_REGISTRY_PACKAGES_SQL = [
+  registryLocalIdsSql,
+  registryPackageVersionsSql,
+  registryLocalServerSql(registryApprovedServerIntent),
+  registryLocalPackageSql,
+  mirrorRegistryLocalSourceSql,
+  registryLocalSecretSql,
+  registryLocalAdaptersSql,
+  registryLocalBackfillSql,
+  registryLocalTriggersSql,
+].join("\n");

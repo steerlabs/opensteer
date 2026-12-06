@@ -6,12 +6,22 @@ import {
   localTargetBlocked,
 } from "../devices/target-blocked.js";
 import type { Blocked } from "@opensteer/core";
-import { isPhoneDisplayDefinitionId } from "@opensteer/core";
+import {
+  AppIdSchema,
+  isPhoneDisplayDefinitionId,
+  OpensteerError,
+  type AppId,
+} from "@opensteer/core";
 import { isLocalProviderId, localNamespace, slugify } from "./provider-names.js";
 import { createHash } from "node:crypto";
 import { localToolBlocked, type LocalToolResponse } from "../local-servers/mcp-clients.js";
 import type { DeviceId, UserId } from "@opensteer/core";
-import type { IntegrationPlatformStore, IntegrationRequester } from "@opensteer/database";
+import {
+  commandNotFoundMessage,
+  type IntegrationPlatformStore,
+  type IntegrationRequester,
+} from "@opensteer/database";
+import type { AppService } from "../apps/app-service.js";
 import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
 import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
 import { integrationToolEffect } from "@opensteer/integration-core/effect";
@@ -26,7 +36,7 @@ import {
   localServerStatus,
   type LocalServerService,
 } from "../local-servers/local-server-service.js";
-import type { AgentCaller } from "../mcp/agent-caller.js";
+import { callerLineage, type AgentCaller } from "../mcp/agent-caller.js";
 import type { ToolCaller } from "../agents/tool-caller.js";
 import { normalizeToolError } from "@opensteer/agent-tools";
 import { agentToolFailure, internalToolFailureCode } from "../mcp/agent-tool-failure.js";
@@ -39,8 +49,9 @@ import {
   type PluginCaller,
   type PluginHostProvider,
   type PluginJson,
+  HostToolSchema,
 } from "./engine-protocol.js";
-import type { PluginAuthority } from "./plugin-authority.js";
+import { grantHolds, type PluginAuthority } from "./plugin-authority.js";
 import type { PluginElicit } from "./plugin-service.js";
 
 /**
@@ -65,7 +76,6 @@ type Located = PluginHostProvider & {
   readonly requestName: string;
   /** The app's own title, without its device. */
   readonly title: string;
-  readonly waitingForLaunchApproval?: true;
   /**
    * What a local server's own state on its computer keeps it from (waiting for the person's
    * approval, stopped, failed): its app's line and every operation's reason, from this one value.
@@ -81,6 +91,8 @@ interface LocalProvidersOptions {
     "withAvailability" | "callTool" | "localDeviceAccessBlocked" | "localDiscoveryFacts"
   >;
   readonly localServers: Pick<LocalServerService, "callTool">;
+  readonly managedApps?: Pick<AppService, "managedMcpTools" | "callManagedMcp">;
+  readonly registry?: Pick<import("@opensteer/database").PluginRegistryStore, "componentProviders">;
   readonly authority: Pick<PluginAuthority, "caller" | "authorize"> &
     Partial<Pick<PluginAuthority, "session">>;
 }
@@ -89,34 +101,60 @@ export class LocalProviders {
   constructor(options: LocalProvidersOptions) {
     this.#options = options;
   }
+
+  async #components(owner: UserId, plugin?: string) {
+    const rows = await this.#options.registry?.componentProviders(owner, plugin);
+    return new Map((rows ?? []).map((row) => [`app_server_${row.legacyId}`, row]));
+  }
+
   async providers(context: PluginCaller): Promise<PluginHostProvider[]> {
     const caller = this.#options.authority.caller(context.caller);
     if (!caller) return [];
-    return (
-      await this.#list(
+    const [{ providers }, managed, components] = await Promise.all([
+      this.#list(
         caller,
         undefined,
         this.#options.authority.session?.(context.caller)?.operation.bindingId,
-      )
-    ).providers.map(
-      ({
-        kind: _k,
-        computer: _m,
-        phoneAddedAt: _added,
-        ownerUnavailable: _detail,
-        installationId: _i,
-        installationName: _n,
-        serverId: _s,
-        connectionId: _c,
-        transport: _t,
-        requestName: _r,
-        title: _title,
-        waitingForLaunchApproval: _approval,
-        launchBlocked: _launch,
-        toolBlockers,
-        ...provider
-      }) => (Object.keys(toolBlockers).length ? { ...provider, toolBlockers } : provider),
-    );
+      ),
+      this.#managed(caller),
+      this.#components(caller.userId),
+    ]);
+    return [
+      ...managed.map(({ provider }) => provider),
+      ...providers.map(
+        ({
+          kind: _k,
+          computer: _m,
+          phoneAddedAt: _added,
+          ownerUnavailable: _detail,
+          installationId: _i,
+          installationName: _n,
+          serverId: _s,
+          connectionId: _c,
+          transport: _t,
+          requestName: _r,
+          title: _title,
+          launchBlocked: _launch,
+          toolBlockers,
+          ...provider
+        }) => (Object.keys(toolBlockers).length ? { ...provider, toolBlockers } : provider),
+      ),
+    ].flatMap((provider) => {
+      const component = components.get(provider.id);
+      if (!component) return [provider];
+      if (!component.id || !component.namespace || !component.name) return [];
+      return [
+        {
+          ...provider,
+          componentOf: component.id,
+          name: component.name,
+          slug: component.namespace,
+          tools: provider.tools.filter((tool) =>
+            component.serverComponentToolNames?.includes(tool.name),
+          ),
+        },
+      ];
+    });
   }
 
   /** The person-facing name of a provider this caller can see, for its Requests. */
@@ -124,6 +162,8 @@ export class LocalProviders {
     if (!isLocalProviderId(plugin)) return undefined;
     const caller = this.#options.authority.caller(context.caller);
     if (!caller) return "Local tool";
+    const managed = managedAppId(plugin);
+    if (managed) return (await this.#managed(caller, managed))[0]?.provider.name;
     return (
       (
         await this.#list(
@@ -144,6 +184,13 @@ export class LocalProviders {
     const session = this.#options.authority.session?.(input.caller);
     if (!caller || (caller.kind === "connection" && !session))
       throw failure("Local tools are called only from a task or its programs.");
+    const component = input.plugin.startsWith("app_server_")
+      ? (await this.#components(caller.userId, input.plugin)).get(input.plugin)
+      : undefined;
+    if (component && (!component.id || !component.serverComponentToolNames?.includes(input.tool)))
+      throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+    const managed = managedAppId(input.plugin);
+    if (managed) return this.#callManaged(input, caller, managed, signal);
     // Each call a program makes is its own listing: what is lent is read again, never kept from
     // the program's earlier calls (lentNow).
     if (session?.program || caller.kind === "program") forgetLent(caller);
@@ -245,33 +292,122 @@ export class LocalProviders {
         },
       };
     }
-    if (result[localToolBlocked]) return { kind: "blocked", blocked: result[localToolBlocked] };
-    if (Array.isArray(result.content) && result.content.some((part) => part.type !== "text")) {
-      const mcp = LocalMcpResultSchema.parse(result);
-      if (jsonBytes(mcp) > directMcpResultBytes)
-        throw failure(`${provider.name}'s answer was too large to carry; ask for less.`);
-      return { kind: "mcp", result: mcp };
+    return hostToolResult(result, provider.name, input.tool);
+  }
+
+  async #managed(caller: AgentCaller, appId?: AppId) {
+    const apps = this.#options.managedApps;
+    if (!apps) return [];
+    const lineage = callerLineage(caller);
+    const providers = new Map<AppId, { version: number; provider: PluginHostProvider }>();
+    for (const row of await apps.managedMcpTools(caller.userId, appId)) {
+      const id = `app_server_${row.appId}`;
+      const readOnly = integrationToolEffect(row.annotations) === "read";
+      if (lineage && !grantHolds(lineage.grant, id, !readOnly)) continue;
+      let entry = providers.get(row.appId);
+      if (!entry) {
+        const deviceBlocked =
+          row.refusal && deviceAccessBlocked(row.refusal, caller.kind === "connection");
+        const blocked = row.lastError
+          ? "This plugin server failed."
+          : row.desiredState === "stopped"
+            ? "This plugin server is stopped."
+            : undefined;
+        entry = {
+          version: row.version,
+          provider: {
+            id,
+            name: row.appName,
+            slug: localNamespace(slugify(row.appName), id),
+            version: `dpl_${createHash("sha256")
+              .update(JSON.stringify([id, row.version]))
+              .digest("hex")
+              .slice(0, 32)}`,
+            tools: [],
+            ...(deviceBlocked
+              ? { blocked: deviceBlocked }
+              : blocked
+                ? {
+                    blocked: {
+                      code: "unavailable",
+                      message: blocked,
+                      next: "Use this tool after its server is running.",
+                    },
+                  }
+                : {}),
+          },
+        };
+        providers.set(row.appId, entry);
+      }
+      entry.provider.tools.push(
+        HostToolSchema.parse({
+          name: row.name,
+          description: row.description,
+          inputSchema: row.inputSchema,
+          ...(row.outputSchema ? { outputSchema: row.outputSchema } : {}),
+          readOnly,
+        }),
+      );
     }
-    const text = (Array.isArray(result.content) ? result.content : [])
-      .flatMap((part: { type?: unknown; text?: unknown }) =>
-        part.type === "text" && typeof part.text === "string" ? [part.text] : [],
-      )
-      .join("\n");
-    if (result.isError)
+    return [...providers.values()];
+  }
+
+  async #callManaged(
+    input: PluginCaller & { execution: string; plugin: string; tool: string; input: PluginJson },
+    caller: AgentCaller,
+    appId: AppId,
+    signal: AbortSignal,
+  ): Promise<HostToolResult> {
+    const missing = () =>
+      new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+    const [entry] = await this.#managed(caller, appId);
+    const tool = entry?.provider.tools.find(({ name }) => name === input.tool);
+    if (!entry || !tool || !this.#options.managedApps) throw missing();
+    if (entry.provider.blocked) return { kind: "blocked", blocked: entry.provider.blocked };
+    if (!input.input || typeof input.input !== "object" || Array.isArray(input.input))
+      throw failure(`${input.tool} takes an object of arguments.`);
+    const session = this.#options.authority.session?.(input.caller);
+    const lineage = callerLineage(caller);
+    try {
+      const result = await this.#options.managedApps.callManagedMcp({
+        appId,
+        owner: caller.userId,
+        version: entry.version,
+        subject: { kind: "binding", bindingId: session?.operation.bindingId ?? caller.key },
+        ...(lineage ? { connectionId: lineage.agentConnectionId } : {}),
+        authorize: async (tx) => {
+          const permission = await this.#options.authority.authorize(
+            {
+              ...input,
+              operation: "call",
+              write: !tool.readOnly,
+              version: entry.provider.version,
+            },
+            signal,
+            tx,
+          );
+          if (
+            !permission.allowed ||
+            permission.grants?.[input.plugin] === "off" ||
+            (permission.grants?.[input.plugin] === "read-only" && !tool.readOnly)
+          )
+            throw missing();
+        },
+        tool: input.tool,
+        args: input.input,
+        signal,
+      });
+      return hostToolResult(result, entry.provider.name, input.tool);
+    } catch (error) {
+      const access = deviceAccessBlocked(error, caller.kind === "connection");
+      if (access) return { kind: "blocked", blocked: access };
+      const refusal = agentToolFailure(error, tool.readOnly ? "read" : "write");
+      if (refusal.code === internalToolFailureCode) throw error;
+      const { code, message, next } = normalizeToolError(refusal);
       return {
         kind: "blocked",
-        blocked: {
-          code: "unavailable",
-          message: text.slice(0, 2_000) || `${provider.name} could not complete ${input.tool}.`,
-          next: "Continue without this tool and tell the person what the message says.",
-        },
+        blocked: { code, message, next: next ?? "Continue without this tool." },
       };
-    if (result.structuredContent)
-      return { kind: "value", value: JSON.parse(JSON.stringify(result.structuredContent)) };
-    try {
-      return { kind: "value", value: JSON.parse(text) as PluginJson };
-    } catch {
-      return { kind: "value", value: text };
     }
   }
 
@@ -305,7 +441,6 @@ export class LocalProviders {
         title: `${entry.name.slice(0, 240 - suffix.length)}${suffix}`,
         computer: entry.computer,
         unavailable: (entry.ownerUnavailable ?? entry.blocked?.message)?.slice(0, 1000) ?? null,
-        ...(entry.waitingForLaunchApproval ? { waitingForLaunchApproval: true as const } : {}),
         tools: entry.blocked
           ? []
           : entry.tools.map(({ name, readOnly }) => ({ name, readOnly: readOnly === true })),
@@ -586,9 +721,6 @@ export class LocalProviders {
               transport: "runner",
               requestName: serverName,
               title: entry.installation.title,
-              ...(launchStatus?.state === "waiting"
-                ? { waitingForLaunchApproval: true as const }
-                : {}),
               ...(launchStatus?.blocked ? { launchBlocked: launchStatus.blocked } : {}),
               blocked:
                 launchStatus?.blocked ??
@@ -700,6 +832,42 @@ export class LocalProviders {
   }
 }
 
+function hostToolResult(result: LocalToolResponse, provider: string, tool: string): HostToolResult {
+  if (result[localToolBlocked]) return { kind: "blocked", blocked: result[localToolBlocked] };
+  if (Array.isArray(result.content) && result.content.some((part) => part.type !== "text")) {
+    const mcp = LocalMcpResultSchema.parse(result);
+    if (jsonBytes(mcp) > directMcpResultBytes)
+      throw failure(`${provider}'s answer was too large to carry; ask for less.`);
+    return { kind: "mcp", result: mcp };
+  }
+  const text = (Array.isArray(result.content) ? result.content : [])
+    .flatMap((part: { type?: unknown; text?: unknown }) =>
+      part.type === "text" && typeof part.text === "string" ? [part.text] : [],
+    )
+    .join("\n");
+  if (result.isError)
+    return {
+      kind: "blocked",
+      blocked: {
+        code: "unavailable",
+        message: text.slice(0, 2_000) || `${provider} could not complete ${tool}.`,
+        next: "Continue without this tool and tell the person what the message says.",
+      },
+    };
+  if (result.structuredContent)
+    return { kind: "value", value: JSON.parse(JSON.stringify(result.structuredContent)) };
+  try {
+    return { kind: "value", value: JSON.parse(text) as PluginJson };
+  } catch {
+    return { kind: "value", value: text };
+  }
+}
+
+function managedAppId(provider: string): AppId | undefined {
+  if (!provider.startsWith("app_server_app_")) return;
+  return AppIdSchema.safeParse(provider.slice("app_server_".length)).data;
+}
+
 /**
  * The order an app's one line takes its reason in, when none of its operations can run: what the
  * device reports first, then the person's setup, then the grant, and the task's mode last. A task's
@@ -750,7 +918,6 @@ function provider(input: {
   requestName: string;
   title: string;
   unavailable: string | undefined;
-  waitingForLaunchApproval?: true;
   launchBlocked?: Blocked;
   blocked?: Blocked | undefined;
   tools: PluginHostProvider["tools"];
@@ -777,7 +944,6 @@ function provider(input: {
     title: input.title,
     ...(input.phoneAddedAt ? { phoneAddedAt: input.phoneAddedAt } : {}),
     ...(input.unavailable ? { ownerUnavailable: input.unavailable } : {}),
-    ...(input.waitingForLaunchApproval ? { waitingForLaunchApproval: true as const } : {}),
     ...(input.launchBlocked ? { launchBlocked: input.launchBlocked } : {}),
     ...(input.blocked
       ? { blocked: input.blocked }

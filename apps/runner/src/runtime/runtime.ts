@@ -129,7 +129,11 @@ import {
 import type { MachineFactsSource } from "../machine-facts.js";
 import { planAgentSkills, type AgentSkillBundle } from "../skills/agent-skills.js";
 import type { RunnerLogger } from "../host/host-connection.js";
-import { cacheRunPlugins } from "../skills/plugin-cache.js";
+import {
+  cacheRunPlugins,
+  launchPluginPackage,
+  readComputerPluginPackage,
+} from "../skills/plugin-cache.js";
 import { resolveSkillPlan } from "../skills/skill-plan.js";
 import { type AgentHomeSkills, discoverAgentHomeSkills } from "../skills/agent-home-skills.js";
 import {
@@ -838,7 +842,20 @@ export class RunnerRuntime {
       new ExecutionContainment({ bootId: options.bootId, dataDirectory: options.dataDirectory });
     this.appServers = new AppServerManager({
       privateDirectory: join(options.dataDirectory, "private", "app-servers"),
-      resolveRoot: (spec) => options.agentHome.folder(spec.folder, spec.agentHome),
+      pluginDataDirectory: join(options.dataDirectory, "plugin-data"),
+      resolveRoot: (spec, signal) =>
+        spec.snapshotDigest
+          ? launchPluginPackage({
+              stateDirectory: options.dataDirectory,
+              digest: spec.snapshotDigest,
+              fetchSnapshot: () => readComputerPluginPackage(spec.packageSource, signal),
+            })
+          : options.agentHome.folder(spec.folder, spec.agentHome, {
+              sourceOnTarget:
+                spec.targetRunnerId === spec.folder.computerId &&
+                spec.agentHome.computerId === spec.folder.computerId &&
+                spec.agentHome.path === spec.folder.path,
+            }),
       planLaunch: (id) => this.#planProgramLaunch(id),
       terminate: (id, stopEngine) => this.#containment.terminate(id, stopEngine),
     });

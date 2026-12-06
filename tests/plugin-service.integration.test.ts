@@ -20,7 +20,12 @@ import {
   ownTestDatabaseProducer,
 } from "../packages/database/src/test-database.test-support.js";
 import { createDatabase } from "../packages/database/src/connection.js";
-import { PluginAgentStore } from "../packages/database/src/index.js";
+import { PluginAgentStore, PluginRegistryStore } from "../packages/database/src/index.js";
+import {
+  PluginOwnerApi,
+  type PluginOwnerApiOptions,
+} from "../apps/host/src/plugins/plugin-owner-api.js";
+import { testHostApiContext } from "../apps/host/src/server/test-host-api-context.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import {
@@ -476,7 +481,7 @@ test("oversized execution results are refused before IPC and terminal state is p
   expect(await service.request("executions", {}, caller)).toEqual([]);
 });
 
-test("a skill refresh that failed fails no install and is repaired by the next, and a replay changes no author", async (context) => {
+async function personalPluginService(context: import("vitest").TestContext) {
   const clone = await cloneTestDatabase("host");
   const directory = await mkdtemp(join(tmpdir(), "opensteer-plugin-publication-"));
   context.onTestFinished(() => rm(directory, { force: true, recursive: true }));
@@ -489,7 +494,7 @@ test("a skill refresh that failed fails no install and is repaired by the next, 
   const service = new PluginService({
     databaseUrl: clone.url,
     dataDirectory: directory,
-    owner: "owner",
+    owner: "personal",
     credentialKey: new Uint8Array(32).fill(1),
     origin: "https://fixture.invalid",
     npmRegistry: registry.origin,
@@ -499,6 +504,12 @@ test("a skill refresh that failed fails no install and is repaired by the next, 
   });
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => service.close() }));
   context.onTestFinished(() => service.close());
+  return { database, directory, personal, service, settings };
+}
+
+test("a skill refresh that failed fails no install and is repaired by the next, and a replay changes no author", async (context) => {
+  const { directory, personal, service, settings } = await personalPluginService(context);
+  const caller = { caller: "personal", mode: "automatic" } as const;
   const authors = (plugin: string, versions: string[]) =>
     settings
       .versionAuthors(
@@ -551,4 +562,79 @@ test("a skill refresh that failed fails no install and is repaired by the next, 
     "catalog",
     "agent",
   ]);
+});
+
+test("publishes a sandbox and static pages as one version and restores its selected source", async (context) => {
+  const { database, personal, service, settings } = await personalPluginService(context);
+  const registry = new PluginRegistryStore(database);
+  const pages = { sha256: "a".repeat(64), sizeBytes: 42 };
+  const api = new PluginOwnerApi({
+    service,
+    settings,
+    published: { registry, apps: { preparePages: async () => ({ html: pages }) } },
+    folder: async () => ({
+      kind: "files",
+      files: [
+        ...pluginFixtureFiles(1),
+        { path: "ui/index.html", content: "<!doctype html><title>Sandbox page</title>" },
+      ],
+    }),
+    assertOwner: async () => {},
+    changed: () => {},
+  } as unknown as PluginOwnerApiOptions);
+  const session = testHostApiContext(personal.userId);
+  const command = {
+    type: "plugins.publish",
+    idempotencyKey: "sandbox-with-pages",
+    name: "Sandbox and Pages",
+    parts: { sandbox: { path: "plugin" }, pages: { path: "built/index.html" } },
+  } as const;
+  await expect(api.command(command, session)).rejects.toThrow(/Choose pageSource/);
+  const first = await api.command({ ...command, pageSource: "pages" }, session);
+  if (first.type !== "plugins.publish") throw new Error("Missing publication receipt");
+  expect(await registry.staticPage(personal.userId, first.pluginId)).toEqual(pages);
+  expect(
+    await database
+      .selectFrom("pluginRegistryVersions")
+      .selectAll()
+      .where("pluginId", "=", first.pluginId)
+      .where("version", "=", first.version)
+      .executeTakeFirstOrThrow(),
+  ).toMatchObject({ sandbox: { hasPage: true }, pages, pageSource: "pages" });
+  await expect(
+    api.command(
+      {
+        ...command,
+        idempotencyKey: "sandbox-namespace-collision",
+        name: "Sandbox-and-Pages",
+        pageSource: "pages",
+      },
+      session,
+    ),
+  ).rejects.toThrow();
+  const second = await api.command(
+    {
+      ...command,
+      idempotencyKey: "select-sandbox-page",
+      pluginId: first.pluginId,
+      pageSource: "sandbox",
+    },
+    session,
+  );
+  expect(second).toMatchObject({
+    type: "plugins.publish",
+    pluginId: first.pluginId,
+    version: first.version + 1,
+  });
+  expect(await registry.staticPage(personal.userId, first.pluginId)).toBeUndefined();
+  await api.command(
+    {
+      type: "plugins.version.activate",
+      idempotencyKey: "restore-static-page",
+      pluginId: first.pluginId,
+      version: first.version,
+    },
+    session,
+  );
+  expect(await registry.staticPage(personal.userId, first.pluginId)).toEqual(pages);
 });

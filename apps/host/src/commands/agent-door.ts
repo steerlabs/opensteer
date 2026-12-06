@@ -10,6 +10,7 @@ import {
 } from "../administration/administration-service.js";
 import type { AppService } from "../apps/app-service.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
+import type { PluginOwnerApi } from "../plugins/plugin-owner-api.js";
 import { commandAttempts } from "./command-effect.js";
 import {
   agentCommandAdmission,
@@ -19,7 +20,7 @@ import {
   type CommandAuthority,
 } from "./dispatch.js";
 import type { UiBuildService } from "../ui/ui-build-service.js";
-import { uiCommandHandler, type CommandRegistry } from "./registry.js";
+import { pluginServerCommandHandler, uiCommandHandler, type CommandRegistry } from "./registry.js";
 
 export type TriggerCommand = Extract<HostApiCommand, { readonly type: `trigger.${string}` }>;
 
@@ -34,6 +35,8 @@ export const agentAutomationTypes: ReadonlySet<CommandType> = new Set([
 
 /** The app commands a handler runs for agents as well as the person: access list and cloud hosting. */
 export const agentAppTypes: ReadonlySet<CommandType> = new Set([
+  "app.start",
+  "app.stop",
   "app.access.grant",
   "app.access.revoke",
   "app.host.deploy",
@@ -44,6 +47,8 @@ type AppDoorCommand = Extract<
   HostApiCommand,
   {
     readonly type:
+      | "app.start"
+      | "app.stop"
       | "app.access.grant"
       | "app.access.revoke"
       | "app.host.deploy"
@@ -70,9 +75,17 @@ export function agentCommandRegistry(
   automations?: AgentAutomationExecutor,
   apps?: Pick<
     AppService,
-    "grantAccess" | "revokeAccess" | "deployHosted" | "cancelHosted" | "removeHosted"
+    | "get"
+    | "start"
+    | "stop"
+    | "grantAccess"
+    | "revokeAccess"
+    | "deployHosted"
+    | "cancelHosted"
+    | "removeHosted"
   >,
   ui?: Pick<UiBuildService, "command">,
+  plugins?: PluginOwnerApi,
 ): CommandRegistry {
   const personOnly = {
     accepts: "person" as const,
@@ -87,6 +100,7 @@ export function agentCommandRegistry(
     (Object.keys(commandTable) as CommandType[]).map((type) => [
       type,
       uiCommandHandler(type, ui) ??
+        (plugins && pluginServerCommandHandler(type, plugins)) ??
         (agentAdministrationTypes.has(type)
           ? {
               accepts: "any" as const,
@@ -112,7 +126,10 @@ export function agentCommandRegistry(
                 run: async (
                   actor: { readonly kind: string },
                   command: unknown,
-                  { authority }: { readonly authority: CommandAuthority | null },
+                  {
+                    authority,
+                    replaying,
+                  }: { readonly authority: CommandAuthority | null; readonly replaying?: boolean },
                 ) => {
                   if (actor.kind === "person" || !authority)
                     throw new OpensteerError({
@@ -123,6 +140,17 @@ export function agentCommandRegistry(
                   const appCmd = command as AppDoorCommand;
                   const agentActor = { kind: "agent" as const, authority };
                   switch (appCmd.type) {
+                    case "app.start":
+                    case "app.stop":
+                      return {
+                        type: appCmd.type,
+                        app: replaying
+                          ? await apps.get(authority.caller.userId, appCmd.appId)
+                          : await apps[appCmd.type === "app.start" ? "start" : "stop"](
+                              { kind: "command", authority, command: appCmd },
+                              appCmd.appId,
+                            ),
+                      };
                     case "app.access.grant":
                       return apps.grantAccess(agentActor, appCmd);
                     case "app.access.revoke":

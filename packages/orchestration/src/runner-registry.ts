@@ -1919,11 +1919,12 @@ export class RunnerRegistry {
    */
   appConnection(
     computerId: RunnerId,
-  ): { connectionId: RunnerConnectionId; signal: AbortSignal } | undefined {
+  ): { connectionId: RunnerConnectionId; bootId: string; signal: AbortSignal } | undefined {
     const connection = this.#byRunner.get(computerId);
     return connection
       ? {
           connectionId: connection.identity.connectionId,
+          bootId: connection.identity.bootId,
           signal: connection.disconnected.controller.signal,
         }
       : undefined;
@@ -1942,7 +1943,10 @@ export class RunnerRegistry {
         : "generation" in request
           ? request.generation
           : 1;
-    if ("spec" in request && request.spec.folder.computerId !== computerId)
+    if (
+      "spec" in request &&
+      (request.spec.targetRunnerId ?? request.spec.folder.computerId) !== computerId
+    )
       throw new OpensteerError({
         code: "bad_request",
         message: "App folder belongs to another computer.",

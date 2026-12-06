@@ -17,9 +17,7 @@ import {
 /**
  * The Host's MCP client transport for a server one computer runs: the
  * session is carried over that computer's `integrations` stream, and the
- * computer starts the server — or reaches it on its own loopback — only as
- * its owner approved through the Host. Everything above this is the same MCP client
- * every other server gets.
+ * computer starts the server or reaches it on its own loopback after Host admission.
  */
 export class ComputerMcpTransport implements Transport {
   onclose?: () => void;
@@ -34,6 +32,8 @@ export class ComputerMcpTransport implements Transport {
   >;
   readonly #target: {
     readonly authorize: () => Promise<void>;
+    readonly beforeHandoff?: (() => Promise<void>) | undefined;
+    readonly owner?: { readonly id: string; readonly runnerConnectionId: string } | undefined;
     readonly deviceId: DeviceId;
     readonly launch: LocalMcpLaunch;
     readonly runnerId: RunnerId;
@@ -45,6 +45,7 @@ export class ComputerMcpTransport implements Transport {
   /** Aborted by `close`, ending a session the computer is still starting. */
   readonly #abandoned = new AbortController();
   #closed = false;
+  #closing: Promise<boolean> | undefined;
   #session: ComputerMcpSession | undefined;
 
   constructor(
@@ -54,6 +55,8 @@ export class ComputerMcpTransport implements Transport {
     >,
     target: {
       readonly authorize: () => Promise<void>;
+      readonly beforeHandoff?: (() => Promise<void>) | undefined;
+      readonly owner?: { readonly id: string; readonly runnerConnectionId: string } | undefined;
       readonly deviceId: DeviceId;
       readonly launch: LocalMcpLaunch;
       readonly runnerId: RunnerId;
@@ -78,6 +81,8 @@ export class ComputerMcpTransport implements Transport {
           runnerId: this.#target.runnerId,
           secrets: this.#target.secrets,
           serverId: this.#target.serverId,
+          beforeHandoff: this.#target.beforeHandoff,
+          owner: this.#target.owner,
           onclose: (error) => {
             if (this.#closed) return;
             this.#closed = true;
@@ -150,11 +155,30 @@ export class ComputerMcpTransport implements Transport {
   }
 
   async close(): Promise<void> {
-    if (this.#closed) return;
+    await this.confirmClosed();
+  }
+
+  // The SDK closes the transport itself on an initialize error. Discovery can
+  // still await the outcome of that exact close, including an unconfirmed exit.
+  confirmClosed(): Promise<boolean> {
+    this.#closing ??= this.#close();
+    return this.#closing;
+  }
+
+  async #close(): Promise<boolean> {
+    if (this.#closed)
+      return this.closeError?.code !== "offline" && this.closeError?.code !== "outcome-unknown";
     this.#closed = true;
     this.#abandoned.abort();
-    await this.#session?.close();
-    this.onclose?.();
+    try {
+      if (!this.#session) return false;
+      await this.#session.close();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.onclose?.();
+    }
   }
 }
 

@@ -291,6 +291,7 @@ export const databaseLockOrder = [
   "runner_event_receipts",
   "personal_attention",
   "client_changes",
+  "plugin_server_attempts",
   // The deferred integration trigger writes generations at COMMIT, after Personal projections.
   "integration_authority_generations",
   // Stage 1 mirrors legacy mutations before commit. Canonical writers take identity,
@@ -299,6 +300,8 @@ export const databaseLockOrder = [
   "plugin_registry_plugins",
   "plugin_registry_versions",
   "plugin_registry_version_ids",
+  // Engine publication projects the new version and its backend ID before claiming the journal.
+  "plugin_server_components",
   "plugin_servers",
   "plugin_server_secrets",
   "plugin_server_tools",

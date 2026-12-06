@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import { z } from "zod";
-import type { IntegrationPlatformStore, OpensteerStore } from "@opensteer/database";
-import { type RunnerId, RunnerIdSchema } from "@opensteer/core";
+import type { AppStore, IntegrationPlatformStore, OpensteerStore } from "@opensteer/database";
+import { AppIdSchema, type RunnerId, RunnerIdSchema } from "@opensteer/core";
 import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
 import type { IntegrationServerId } from "@opensteer/integration-core/ids";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
@@ -18,6 +18,13 @@ const computerClaims = SignedTokenClaimsSchema.extend({
   serverId: z.string(),
   runnerId: RunnerIdSchema,
   launchDigest: z.string(),
+});
+const appClaims = SignedTokenClaimsSchema.extend({
+  aud: z.literal("app-server-package"),
+  appId: AppIdSchema,
+  digest: z.string().regex(/^[a-f0-9]{64}$/u),
+  runnerId: RunnerIdSchema,
+  generation: z.number().int().positive(),
 });
 type PackageScope = Awaited<ReturnType<PluginPackagesTokenService["authenticate"]>>;
 /**
@@ -54,19 +61,48 @@ export class PluginPackageService {
   readonly #computer:
     { tokens: SignedTokenService; store: IntegrationPlatformStore; publicUrl: URL } | undefined;
   readonly #directory: string;
+  readonly #apps: Pick<AppStore, "canFetchServerSnapshot"> | undefined;
   readonly #tokens: PluginPackagesTokenService;
   readonly #stillGranted: (scope: PackageScope, digest: string) => Promise<boolean>;
   constructor(options: {
     snapshotDirectory: string;
     tokens: PluginPackagesTokenService;
     computer?: { tokens: SignedTokenService; store: IntegrationPlatformStore; publicUrl: URL };
+    apps?: Pick<AppStore, "canFetchServerSnapshot">;
     /** Whether the Run may still read this package under its connection's current grant. */
     stillGranted?: (scope: PackageScope, digest: string) => Promise<boolean>;
   }) {
     this.#computer = options.computer;
+    this.#apps = options.apps;
     this.#directory = options.snapshotDirectory;
     this.#tokens = options.tokens;
     this.#stillGranted = options.stillGranted ?? (async () => true);
+  }
+
+  appSource(
+    spec: Pick<
+      import("@opensteer/protocol").AppRuntimeSpec,
+      "appId" | "generation" | "snapshotDigest" | "targetRunnerId"
+    >,
+  ) {
+    if (!this.#computer || !spec.snapshotDigest || !spec.targetRunnerId) return undefined;
+    const digest = spec.snapshotDigest;
+    return {
+      url: new URL(
+        `/internal/v1/computer-plugin-packages/${digest}`,
+        this.#computer.publicUrl,
+      ).toString(),
+      token: this.#computer.tokens.issue(
+        {
+          aud: "app-server-package",
+          appId: spec.appId,
+          digest,
+          runnerId: spec.targetRunnerId,
+          generation: spec.generation,
+        },
+        300,
+      ),
+    };
   }
   computerSource(serverId: IntegrationServerId, runnerId: RunnerId, launch: LocalMcpLaunch) {
     if (!this.#computer || !launch.packageDigest) return undefined;
@@ -89,7 +125,23 @@ export class PluginPackageService {
   }
   async computerSnapshot(token: string, digest: string) {
     if (!this.#computer) throw new Error("Computer package delivery unavailable");
-    const claims = this.#computer.tokens.verify(token, computerClaims);
+    const claims = this.#computer.tokens.verify(token, z.union([computerClaims, appClaims]));
+    if (claims.aud === "app-server-package") {
+      if (
+        claims.digest !== digest ||
+        !(await this.#apps?.canFetchServerSnapshot(
+          claims.appId,
+          claims.runnerId,
+          claims.generation,
+          digest,
+        ))
+      )
+        throw new OpensteerError({
+          code: "forbidden",
+          message: "Package is no longer assigned to this computer",
+        });
+      return this.#files(digest);
+    }
     const server = await this.#computer.store.localMcp.get(claims.serverId as IntegrationServerId);
     if (
       claims.digest !== digest ||
@@ -97,11 +149,11 @@ export class PluginPackageService {
       server.status === "disabled" ||
       server.runnerId !== claims.runnerId ||
       server.launchDigest !== claims.launchDigest ||
-      server.approvedLaunchDigest !== claims.launchDigest
+      !server.running
     )
       throw new OpensteerError({
         code: "forbidden",
-        message: "Package launch is not approved on this computer",
+        message: "Package is no longer assigned to this computer",
       });
     return this.#files(digest);
   }

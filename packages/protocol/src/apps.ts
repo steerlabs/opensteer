@@ -1,7 +1,10 @@
 import { TaskRuntimeFenceSchema } from "./runner-identity.js";
-import { AppIdSchema } from "@opensteer/core";
+import { AppIdSchema, AppServerPrepareSchema, RunnerIdSchema } from "@opensteer/core";
 import { z } from "zod";
 import { ComputerFolderSchema } from "@opensteer/core";
+
+export const appServerPreparationTimeoutMs = 30_000;
+export const appServerPreparedStartTimeoutMs = 75_000;
 
 export const AppRuntimeSpecSchema = z.strictObject({
   appId: AppIdSchema,
@@ -9,8 +12,15 @@ export const AppRuntimeSpecSchema = z.strictObject({
   /** The server's folder, which the Runner refuses unless it resolves inside `agentHome`. */
   folder: ComputerFolderSchema,
   agentHome: ComputerFolderSchema,
+  targetRunnerId: RunnerIdSchema.optional(),
+  snapshotDigest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/u)
+    .optional(),
+  packageSource: z.strictObject({ url: z.url(), token: z.string().min(1).max(8192) }).optional(),
 
   command: z.string().min(1).max(16_384),
+  prepare: AppServerPrepareSchema.optional(),
   generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   port: z.number().int().min(49152).max(65535),
 });
@@ -24,7 +34,7 @@ export const RunnerAppResultSchema = z.strictObject({
   ok: z.boolean(),
   generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   port: z.number().int().min(49152).max(65535).optional(),
-  reason: z.literal("port_in_use").optional(),
+  reason: z.enum(["port_in_use", "termination_unknown"]).optional(),
   error: z.string().max(2_000).optional(),
   logTail: z.string().max(16_384).optional(),
 });
@@ -62,6 +72,7 @@ export const HostAppRequestSchema = z.discriminatedUnion("type", [
     type: z.literal("host.app.stop"),
     appId: PublishedAppIdSchema,
     generation,
+    removePrepared: z.literal(true).optional(),
   }),
   z.strictObject({ ...request, type: z.literal("host.app.cancel"), appId: PublishedAppIdSchema }),
 ]);

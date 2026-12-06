@@ -30,6 +30,7 @@ import {
   attemptStopStateCapability,
   runnerAgentStopCapability,
   agentSessionGuardsCapability,
+  appServerPreparedStartTimeoutMs,
   threadFoldersCapability,
   runnerRestartingCloseCode,
   sameRunnerConnectionFence,
@@ -2604,7 +2605,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
       }
       if (
         (request.type === "host.app.start" || request.type === "host.app.connect") &&
-        request.spec.folder.computerId !== request.fence.runnerId
+        (request.spec.targetRunnerId ?? request.spec.folder.computerId) !== request.fence.runnerId
       )
         throw new Error("App folder belongs to another computer");
       if (this.#appRequests.has(request.requestId)) throw new Error("Duplicate app request");
@@ -2613,13 +2614,17 @@ export class AgentsWorkSession implements RunnerWorkSession {
       const signal = AbortSignal.any([
         this.#signal,
         controller.signal,
-        AbortSignal.timeout(30_000),
+        AbortSignal.timeout(
+          request.type === "host.app.start" && request.spec.prepare
+            ? appServerPreparedStartTimeoutMs
+            : 30_000,
+        ),
       ]);
       if (request.type === "host.app.stop") {
         // Older starts and tunnels end with the generation they served.
         for (const [id, entry] of this.#appRequests)
           if (id !== request.requestId && entry.appId === appId) entry.controller.abort();
-        await manager.stop(appId, request.generation);
+        await manager.stop(appId, request.generation, request.removePrepared);
         await this.#sendAppReport({ ...echo, ok: true });
         return;
       }
@@ -2672,7 +2677,12 @@ export class AgentsWorkSession implements RunnerWorkSession {
     };
     try {
       this.#assertAppFence(request.fence);
-      if (request.apps.some((app) => app.spec.folder.computerId !== request.fence.runnerId))
+      if (
+        request.apps.some(
+          (app) =>
+            (app.spec.targetRunnerId ?? app.spec.folder.computerId) !== request.fence.runnerId,
+        )
+      )
         throw new Error("App folder belongs to another computer");
       await this.#options.agents.runtime.appServers.sync(request.apps, this.#signal);
       await this.#sendAppReport({ ...echo, ok: true });

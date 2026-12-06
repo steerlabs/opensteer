@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { createWebSocketStream, type WebSocket } from "ws";
 import type { AppId, RunnerId } from "@opensteer/core";
+import { appServerPreparedStartTimeoutMs } from "@opensteer/protocol";
 import type {
   AppRuntimeSpec,
   HostAppRequest,
@@ -28,6 +29,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 /** One computer's current admitted Runner connection. */
 export interface AppRunnerConnection {
   readonly connectionId: RunnerConnectionId;
+  readonly bootId?: string;
   /** Aborts when this connection ends. */
   readonly signal: AbortSignal;
 }
@@ -59,11 +61,16 @@ interface Ticket {
 
 export class AppTunnelHub {
   readonly #runners: AppRunners;
+  readonly #packageSource: (spec: AppRuntimeSpec) => AppRuntimeSpec["packageSource"];
   readonly #tickets = new Map<string, Ticket>();
   readonly #streams = new Map<string, Set<Duplex>>();
   readonly #counts = new Map<string, number>();
-  constructor(runners: AppRunners) {
+  constructor(
+    runners: AppRunners,
+    packageSource: (spec: AppRuntimeSpec) => AppRuntimeSpec["packageSource"] = () => undefined,
+  ) {
     this.#runners = runners;
+    this.#packageSource = packageSource;
   }
 
   connection(computerId: RunnerId): AppRunnerConnection | undefined {
@@ -77,13 +84,13 @@ export class AppTunnelHub {
   ): Promise<number> {
     const result = check(
       await this.#runners.requestApp(
-        spec.folder.computerId,
+        spec.targetRunnerId ?? spec.folder.computerId,
         connection.connectionId,
-        { type: "host.app.start", requestId: randomUUID(), spec },
+        { type: "host.app.start", requestId: randomUUID(), spec: this.#withPackageSource(spec) },
         AbortSignal.any([signal, connection.signal]),
       ),
     );
-    if (result.port !== spec.port) throw new AppTunnelError("App server answered on another port");
+    if (result.port !== spec.port) throw new Error("App server answered on another port");
     return spec.port;
   }
 
@@ -92,13 +99,19 @@ export class AppTunnelHub {
     connection: AppRunnerConnection,
     appId: AppId,
     generation: number,
+    removePrepared = false,
   ): Promise<void> {
-    this.close(appId);
     check(
       await this.#runners.requestApp(
         computerId,
         connection.connectionId,
-        { type: "host.app.stop", requestId: randomUUID(), appId, generation },
+        {
+          type: "host.app.stop",
+          requestId: randomUUID(),
+          appId,
+          generation,
+          ...(removePrepared ? { removePrepared: true } : {}),
+        },
         AbortSignal.any([AbortSignal.timeout(30_000), connection.signal]),
       ),
     );
@@ -112,9 +125,29 @@ export class AppTunnelHub {
     return this.#runners.syncApps(
       computerId,
       connection.connectionId,
-      { type: "host.apps.sync", requestId: randomUUID(), apps },
-      AbortSignal.any([AbortSignal.timeout(60_000), connection.signal]),
+      {
+        type: "host.apps.sync",
+        requestId: randomUUID(),
+        apps: apps.map((app) =>
+          app.desiredState === "running"
+            ? { ...app, spec: this.#withPackageSource(app.spec) }
+            : app,
+        ),
+      },
+      AbortSignal.any([
+        AbortSignal.timeout(
+          apps.some(({ spec, desiredState }) => desiredState === "running" && spec.prepare)
+            ? appServerPreparedStartTimeoutMs + 10_000
+            : 60_000,
+        ),
+        connection.signal,
+      ]),
     );
+  }
+
+  #withPackageSource(spec: AppRuntimeSpec): AppRuntimeSpec {
+    const packageSource = this.#packageSource(spec);
+    return packageSource ? { ...spec, packageSource } : spec;
   }
 
   /** Ends every open tunnel to this app; Stop and Delete withdraw them at once. */
@@ -137,12 +170,14 @@ export class AppTunnelHub {
   async connect(
     spec: AppRuntimeSpec,
     signal: AbortSignal,
+    expectedConnection?: RunnerConnectionId,
   ): Promise<{ stream: Duplex; port: number }> {
     const count = this.#counts.get(spec.appId) ?? 0;
     if (count >= 64) throw new AppTunnelError("Too many requests to this app");
-    const computerId = spec.folder.computerId;
+    const computerId = spec.targetRunnerId ?? spec.folder.computerId;
     const connection = this.#runners.appConnection(computerId);
-    if (!connection) throw new AppTunnelError("The app's computer is not connected");
+    if (!connection || (expectedConnection && connection.connectionId !== expectedConnection))
+      throw new AppTunnelError("The app's computer is not connected");
     this.#counts.set(spec.appId, count + 1);
     const release = () => {
       const n = this.#counts.get(spec.appId) ?? 1;
@@ -213,7 +248,13 @@ export class AppTunnelHub {
 }
 
 function check(result: RunnerAppResult): RunnerAppResult {
+  if (!result.ok && result.reason === "termination_unknown")
+    throw new Error(result.error ?? "The computer did not confirm the server process ended");
   if (!result.ok)
-    throw new AppTunnelError(result.error ?? "App server failed", result.logTail, result.reason);
+    throw new AppTunnelError(
+      result.error ?? "App server failed",
+      result.logTail,
+      result.reason === "port_in_use" ? result.reason : undefined,
+    );
   return result;
 }

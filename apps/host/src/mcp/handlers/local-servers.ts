@@ -10,7 +10,11 @@ export function localServerToolHandlers(registry: LocalServerRegistry): Partial<
       if (c.caller.kind === "connection") requireRun(c.caller);
       const { operationKey: _operationKey, ...registration } = c.input;
       return registry.add(
-        { userId: c.caller.userId, threadId: callerThread(c.caller).id },
+        {
+          userId: c.caller.userId,
+          threadId: callerThread(c.caller).id,
+          subject: { kind: "binding", bindingId: c.caller.key },
+        },
         registration,
         operationId(c.caller, c.operationKey, "local_server_add"),
         c.checkLive,

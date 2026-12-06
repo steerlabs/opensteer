@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createId, type AgentGrant, type ThreadAccessMode, type ThreadId } from "@opensteer/core";
 import {
   AgentConnectionStore,
+  AppStore,
   beginAgentSession,
   commandHolds,
   type CommandHolder,
@@ -39,6 +40,22 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
     const database = f.database;
     const fixture = await f.startRunFixture("holds-reach");
     const owner = fixture.userId;
+    const apps = new AppStore(database);
+    const scope = { userId: owner, threadId: fixture.threadId, runId: fixture.run.id };
+    const reservation = await apps.reserve({
+      scope,
+      name: "Fixture server",
+      creationKey: "holds-reach-app",
+      computerId: fixture.runnerId,
+    });
+    await apps.commit({
+      scope,
+      appId: reservation.appId,
+      name: "Fixture server",
+      publishKey: "holds-reach-app",
+      server: { folder: fixture.agentHome, command: "node server.js" },
+      serverGeneration: reservation.generation,
+    });
     const types = Object.keys(commandTable) as CommandType[];
     const samples = new Map(types.map((type) => [type, sampleCommand(type)]));
     const governed = (type: CommandType, command: unknown): CommandResource | null => {
@@ -162,6 +179,11 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
       tasks: true,
       resources: [
         { kind: "browser-profile", profileId: profile.id },
+        {
+          kind: "plugin",
+          target: { kind: "installed", pluginId: reservation.appId },
+          access: "read-write",
+        },
         ...sampleIds("chrome").map((sourceId) => ({ kind: "chrome-tabs" as const, sourceId })),
         ...sampleIds("plugin").map((pluginId) => ({
           kind: "plugin" as const,
@@ -313,7 +335,7 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
     const anyoneGrant = {
       scope: "selected",
       tasks: true,
-      resources: sampleIds("plugin").map((pluginId) => ({
+      resources: [reservation.appId, ...sampleIds("plugin")].map((pluginId) => ({
         kind: "plugin" as const,
         target: { kind: "installed" as const, pluginId },
         access: "read-write" as const,
@@ -394,6 +416,7 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
         "browser-session": browserSession,
         "tab-group": tabGroup,
         "device-setup": deviceSetup,
+        app: reservation.appId,
       } as Record<string, string>;
     };
     const callers: readonly (readonly [string, AgentCaller, Record<string, string>])[] = [
@@ -463,6 +486,14 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
 
     // The same command in the caller's own profile, where the sample names a Guest page.
     const inProfile: Partial<Record<CommandType, Record<string, unknown>>> = {
+      "plugins.server.start": { type: "plugins.server.start", pluginId: reservation.appId },
+      "plugins.server.stop": { type: "plugins.server.stop", pluginId: reservation.appId },
+      "plugins.server.place": {
+        type: "plugins.server.place",
+        pluginId: reservation.appId,
+        targetDeviceId: deviceId,
+        version: 1,
+      },
       "tab.open": {
         type: "tab.open",
         target: { kind: "page", url: "about:blank", profileId: profile.id },

@@ -101,9 +101,17 @@ describe("the command registry", () => {
       },
       secretDigestKey: Buffer.alloc(32, 0x33),
     });
+    const agentHandlers = new Set<CommandType>([
+      "ui.publish",
+      "ui.activate",
+      "plugins.publish",
+      "plugins.server.start",
+      "plugins.server.stop",
+      "plugins.server.place",
+    ]);
     for (const type of Object.keys(commandTable) as CommandType[]) {
       routed.family.length = 0;
-      expect(registry[type].accepts).toBe(expectedFamily(type) === "ui" ? "any" : "person");
+      expect(registry[type].accepts, type).toBe(agentHandlers.has(type) ? "any" : "person");
       await dispatchCommand(
         personActor(context),
         { type } as HostApiCommand,

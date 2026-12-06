@@ -1063,6 +1063,14 @@ export const commandTable: CommandTable = {
   },
 
   // Plugins
+  "plugins.publish": {
+    family: "plugins",
+    scope: "nameable",
+    step: "A",
+    faces: one("widen-self", { lineage: true, fullAccess: true }),
+    governsKinds: ["plugin", "device"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
   "plugins.install": {
     family: "plugins",
     scope: "new",
@@ -1090,6 +1098,30 @@ export const commandTable: CommandTable = {
     step: "A",
     faces: one("destroy"),
     governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.server.start": {
+    family: "plugins",
+    scope: "nameable",
+    step: "A",
+    faces: one("widen-self", { fullAccess: true, lineage: true }),
+    governsKinds: ["device"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.server.place": {
+    family: "plugins",
+    scope: "nameable",
+    step: "A",
+    faces: one("widen-self", { fullAccess: true, lineage: true }),
+    governsKinds: ["device"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.server.stop": {
+    family: "plugins",
+    scope: "nameable",
+    step: "A",
+    faces: one("narrow"),
+    governsKinds: ["plugin", "local-server"],
     governs: (c) => resource("plugin", c.pluginId),
   },
   "plugins.access.set": {
@@ -1562,8 +1594,7 @@ export const commandTable: CommandTable = {
     family: "tabs-apps",
     scope: "home",
     step: "A",
-    // An app server runs on, in no connection's Disconnect set (X11).
-    faces: one("widen-self", { lineage: true }),
+    faces: one("widen-self", { lineage: true, fullAccess: true }),
     governsKinds: ["app"],
     governs: (c) => resource("app", c.appId),
   },

@@ -124,7 +124,13 @@ import {
   InteractionId,
   type McpExecutionResult,
 } from "@opensteer/plugin-engine-mcp";
-import { engineAccounts, InstallAuthor, migrateEngineProduct } from "./engine-accounts.js";
+import {
+  engineAccounts,
+  InstallAuthor,
+  PublishSandbox,
+  ActivateSandbox,
+  migrateEngineProduct,
+} from "./engine-accounts.js";
 import {
   accountSelectionDigest,
   compositeBackend,
@@ -1100,6 +1106,10 @@ export async function startEngine(
                     InstallAuthor,
                     input.kind === "catalog" ? "catalog" : "agent",
                   ),
+                  Effect.provideService(
+                    PublishSandbox,
+                    input.kind === "files" ? input.publication : undefined,
+                  ),
                   Effect.map((result) => ({
                     status: "installed" as const,
                     plugin: result.app,
@@ -1258,11 +1268,13 @@ export async function startEngine(
           case "activate": {
             const input = operations.activate.input.parse(raw);
             const app = AppId.make(input.plugin);
-            const activated = yield* engine.apps.activate({
-              app,
-              version: VersionId.make(input.version),
-              owner,
-            });
+            const activated = yield* engine.apps
+              .activate({
+                app,
+                version: VersionId.make(input.version),
+                owner,
+              })
+              .pipe(Effect.provideService(ActivateSandbox, true));
             yield* reconcileEnginePage(app, VersionId.make(input.version));
             yield* publishTools(app);
             return activated;

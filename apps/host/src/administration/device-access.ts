@@ -20,13 +20,13 @@ export class DeviceAccessRefusal extends OpensteerError {
   override readonly reason:
     "device-access-off" | "device-asleep" | "device-offline" | "device-stopped";
   readonly machineId: DeviceId;
-  readonly capability: DeviceCapability;
+  readonly capability: DeviceCapability | undefined;
   /** The device's name, when the refusal knows it. */
   readonly machineName: string | undefined;
   constructor(
     reason: "device-access-off" | "device-asleep" | "device-offline" | "device-stopped",
     machineId: DeviceId,
-    capability: DeviceCapability,
+    capability: DeviceCapability | "agents",
     machineName?: string,
   ) {
     super({
@@ -42,12 +42,18 @@ export class DeviceAccessRefusal extends OpensteerError {
             ? "This device is asleep. Wait until it wakes before using it."
             : reason === "device-offline"
               ? "Device is offline. Do not request access."
-              : `${capability} is off. Use computer_access_request if needed.`,
-      details: { machineId, capability, ...(machineName ? { machineName } : {}) },
+              : capability === "agents"
+                ? "Agents access is off. The person can turn it on in Opensteer."
+                : `${capability} is off. Use computer_access_request if needed.`,
+      details: {
+        machineId,
+        ...(capability === "agents" ? {} : { capability }),
+        ...(machineName ? { machineName } : {}),
+      },
     });
     this.reason = reason;
     this.machineId = machineId;
-    this.capability = capability;
+    this.capability = capability === "agents" ? undefined : capability;
     this.machineName = machineName;
   }
 }
@@ -99,7 +105,11 @@ export async function requireRunnerDeviceAccess(
   runnerId: RunnerId,
   capability: DeviceCapability,
   online: boolean,
-  options: { readonly asleep?: boolean; readonly stopped?: boolean } = {},
+  options: {
+    readonly asleep?: boolean;
+    readonly stopped?: boolean;
+    readonly agents?: boolean;
+  } = {},
 ): Promise<void> {
   const runner = await database
     .selectFrom("deviceDrivers")
@@ -123,8 +133,11 @@ export async function requireRunnerDeviceAccess(
       capability,
       runner.name,
     );
-  if (!deviceAccess(runner.accessPolicy)[capability])
+  const access = deviceAccess(runner.accessPolicy);
+  if (!access[capability])
     throw new DeviceAccessRefusal("device-access-off", runner.id, capability, runner.name);
+  if (options.agents && !access.agents)
+    throw new DeviceAccessRefusal("device-access-off", runner.id, "agents", runner.name);
 }
 
 export type DeviceNeedsEvaluationResult =

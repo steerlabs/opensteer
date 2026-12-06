@@ -57,6 +57,18 @@ type IncompleteReceipt = UnknownReceipt & {
 type Receipt = DoneReceipt | FailedReceipt | IncompleteReceipt;
 type ResultRecord = Record<string, unknown> & { readonly type: string };
 
+const terminalFailures = new WeakSet<OpensteerError>();
+
+/** The exact destination supplied evidence that its requested effect failed. */
+export function confirmedCommandFailure(error: OpensteerError): OpensteerError {
+  terminalFailures.add(error);
+  return error;
+}
+
+export function isConfirmedCommandFailure(error: unknown): error is OpensteerError {
+  return error instanceof OpensteerError && terminalFailures.has(error);
+}
+
 function failed(
   message: string,
   result: NonNullable<FailedReceipt["result"]>,
@@ -112,7 +124,14 @@ function tabCloseReceipt({ type, closed, failed: failures, groupClosed }: Result
  * status is not necessarily evidence about the command. The schema coverage test checks this table.
  */
 export const commandResultReceipts: Partial<
-  Record<CommandType, (output: ResultRecord) => Receipt | undefined>
+  Record<
+    CommandType,
+    | ((output: ResultRecord) => Receipt | undefined)
+    | {
+        readonly capture: (output: ResultRecord) => Receipt | undefined;
+        readonly replay: (result: unknown) => ResultRecord | undefined;
+      }
+  >
 > = {
   "machine.access.update": ({ type, outcome }) =>
     outcome === "conflict"
@@ -142,6 +161,16 @@ export const commandResultReceipts: Partial<
   },
   "tab.close": tabCloseReceipt,
   "tab.group.close": tabCloseReceipt,
+  "plugins.server.place": {
+    capture: (output) => {
+      const result = PluginCommandResultSchema.safeParse(output).data;
+      return result?.type === "plugins.server.place" ? { status: "done", result } : undefined;
+    },
+    replay: (output) => {
+      const result = PluginCommandResultSchema.safeParse(output).data;
+      return result?.type === "plugins.server.place" ? result : undefined;
+    },
+  },
   "plugins.install": (output) => {
     const command = PluginCommandResultSchema.safeParse(output).data;
     if (command?.type !== "plugins.install") return undefined;
@@ -167,10 +196,10 @@ export const commandResultReceipts: Partial<
   },
 };
 
-function commandResultReceipt(type: string, output: unknown): Receipt | undefined {
-  if (!isRecord(output) || output.type !== type || !Object.hasOwn(commandResultReceipts, type))
-    return undefined;
-  return commandResultReceipts[type as CommandType]?.({ ...output, type });
+function commandReceiptPolicy(type: string) {
+  return Object.hasOwn(commandResultReceipts, type)
+    ? commandResultReceipts[type as CommandType]
+    : undefined;
 }
 
 /**
@@ -202,7 +231,7 @@ export async function runCommandEffect<T>(input: {
   readonly attempts: CommandAttempts | undefined;
   readonly attempt: CommandAttemptInput;
   readonly readmit?: ((transaction: Kysely<DatabaseSchema>) => Promise<void>) | undefined;
-  readonly act: () => Promise<T>;
+  readonly act: (replaying: boolean) => Promise<T>;
   /** Runs a lost attempt receipt's one later write (default: after 30 seconds). */
   readonly later?: LaterWork;
 }): Promise<CommandEffectOutcome<T>> {
@@ -212,6 +241,17 @@ export async function runCommandEffect<T>(input: {
   // One key, one attempt (K1): one that is running or may have happened is not sent again.
   if (begun?.kind === "prior" && begun.state !== "done")
     return { status: "unknown", error: new Error(`An attempt with this key is ${begun.state}`) };
+  const policy = commandReceiptPolicy(input.attempt.type);
+  if (begun?.kind === "prior" && policy && typeof policy !== "function") {
+    const receipt = begun.outcome;
+    const result = receipt?.status === "done" ? policy.replay(receipt.result) : undefined;
+    if (receipt?.status === "done" && result?.type === input.attempt.type)
+      return { status: "done", output: result as T, receipt };
+    return {
+      status: "unknown",
+      error: new Error("The original command result was not recorded."),
+    };
+  }
   // One that is done is replayed by the handler's own lookup, with no second attempt.
   const id = begun?.kind === "begun" ? begun.id : null;
   // The attempt's receipt of what is already known: if it cannot be written, the caller is still
@@ -240,13 +280,25 @@ export async function runCommandEffect<T>(input: {
   };
   let output: T;
   try {
-    output = await input.act();
+    output = await input.act(begun?.kind === "prior");
   } catch (error) {
-    const failed = isRaisedBeforeEffect(error) || (!outside && error instanceof OpensteerError);
-    await settle(failed ? "failed" : "unknown");
-    return failed ? { status: "failed", error } : { status: "unknown", error };
+    if (isConfirmedCommandFailure(error)) {
+      const receipt = failed(
+        error.message.slice(0, 2_000).toWellFormed(),
+        { type: input.attempt.type },
+        error.code,
+      );
+      await settle("failed", receipt);
+      return { status: "failed", error, receipt };
+    }
+    const rejected = isRaisedBeforeEffect(error) || (!outside && error instanceof OpensteerError);
+    await settle(rejected ? "failed" : "unknown");
+    return rejected ? { status: "failed", error } : { status: "unknown", error };
   }
-  const receipt = commandResultReceipt(input.attempt.type, output);
+  const type = input.attempt.type;
+  const capture = typeof policy === "function" ? policy : policy?.capture;
+  const receipt =
+    isRecord(output) && output.type === type ? capture?.({ ...output, type }) : undefined;
   if (receipt?.status === "failed") {
     await settle("failed", receipt);
     return {

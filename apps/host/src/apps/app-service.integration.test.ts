@@ -2,7 +2,7 @@ import { DeviceIdSchema } from "@opensteer/core";
 import Fastify from "fastify";
 import { slackChannelProviderManifest } from "@opensteer/channel-core";
 import { once } from "node:events";
-import { createServer, request, type Server } from "node:http";
+import { createServer, request, type RequestListener, type Server } from "node:http";
 import { Readable } from "node:stream";
 import { IdentityService } from "@opensteer/identity";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -19,6 +19,7 @@ import { sql, type Kysely } from "kysely";
 import {
   appMaxBytes,
   createId,
+  isRaisedBeforeEffect,
   OpensteerError,
   type AppId,
   type ComputerFolder,
@@ -29,7 +30,13 @@ import {
 } from "@opensteer/core";
 import {
   AgentConnectionStore,
+  admitExecution,
+  authorizeTarget,
   AppStore,
+  PluginRegistryStore,
+  pluginServerAttempt,
+  IntegrationPlatformStore,
+  personalComputerGrant,
   TabStore,
   ChannelStore,
   withPersonalTransaction,
@@ -42,11 +49,23 @@ import {
   type RunnerConnectionId,
 } from "@opensteer/protocol";
 import { expect, vi } from "vitest";
-import { describeStore } from "@opensteer/database/test-support/store";
+import { describeStore, enrollTestRunner } from "@opensteer/database/test-support/store";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import { startPersonalQueuedRunFixture } from "@opensteer/database/test-support/personal-run";
 import { AppService } from "./app-service.js";
-import { AppTunnelHub, type AppRunners } from "./app-tunnel-hub.js";
+import { AppTunnelError, AppTunnelHub, type AppRunners } from "./app-tunnel-hub.js";
+import { PluginOwnerApi, type PluginOwnerApiOptions } from "../plugins/plugin-owner-api.js";
+import { agentCommandDoor, agentCommandRegistry } from "../commands/agent-door.js";
+import type { AdministrationService } from "../administration/administration-service.js";
+import { dispatchCommand } from "../commands/dispatch.js";
+import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { readVerifiedPluginSnapshot } from "@opensteer/agent-plugins";
+import { AppServerManager, launchPluginPackage, openAppTunnel } from "@opensteer/runner";
+import { Server as McpServer } from "@modelcontextprotocol/sdk/server/index.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { WebSocketServer } from "ws";
 
 const html = "<title>First</title><body><h1>First</h1>";
 
@@ -162,6 +181,618 @@ function serviceFor(
 }
 
 describeStore("published app HTML", (it) => {
+  it("keeps HTML and bundle blobs referenced by a package's pages when collecting garbage", async ({
+    storeFixture: f,
+  }) => {
+    const fixture = await f.startRunFixture("retain-mcp-pages-blobs");
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-mcp-pages-gc-"));
+    const { service } = serviceFor(f.database, fixture.agentHome, { dataDirectory: directory });
+    const plugin = `app_${crypto.randomUUID()}`;
+    const htmlDigest = "a".repeat(64);
+    const bundleDigest = "b".repeat(64);
+    const orphan = "c".repeat(64);
+    try {
+      await mkdir(join(directory, "apps", "blobs"), { recursive: true });
+      await writeFile(join(directory, "apps", htmlDigest), "retained HTML");
+      await writeFile(join(directory, "apps", "blobs", bundleDigest), "retained bundle");
+      await writeFile(join(directory, "apps", "blobs", orphan), "unreferenced");
+      await sql`insert into plugin_registry_plugins (id, owner_id, name, source, latest_version, created_at, updated_at)
+        values (${plugin}, ${fixture.userId}, 'MCP pages', '{"kind":"package"}', 2, now(), now())`.execute(
+        f.database,
+      );
+      const bundle = JSON.stringify({
+        "index.html": { sha256: bundleDigest, sizeBytes: 15, contentType: "text/html" },
+      });
+      await sql`insert into plugin_registry_versions (plugin_id, version, created_at, pages, server, page_source)
+        values (${plugin}, 1, now(), jsonb_build_object('sha256', ${htmlDigest}::text, 'sizeBytes', 13), '{"kind":"attach"}', 'pages'),
+        (${plugin}, 2, now(), jsonb_build_object('bundle', ${bundle}::jsonb, 'sizeBytes', 15), '{"kind":"attach"}', 'pages')`.execute(
+        f.database,
+      );
+      await service.collectGarbage({ graceMs: 0, drainHostedCleanups: false });
+      expect((await readdir(join(directory, "apps"))).sort()).toEqual([htmlDigest, "blobs"]);
+      expect(await readdir(join(directory, "apps", "blobs"))).toEqual([bundleDigest]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("selects static pages while retaining an independently stoppable HTTP server", async ({
+    storeFixture: f,
+  }) => {
+    const fixture = await f.startRunFixture("composite-http-page");
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-composite-page-"));
+    let service: AppService;
+    const runner = fakeRunner(fixture.runnerId, () => service);
+    service = serviceFor(f.database, fixture.agentHome, {
+      dataDirectory: directory,
+      tunnels: new AppTunnelHub(runner.runners),
+    }).service;
+    const owner = { kind: "person", ownerId: fixture.userId } as const;
+    const api = new PluginOwnerApi({
+      assertOwner: async () => {},
+      changed: () => {},
+      published: {
+        registry: new PluginRegistryStore(f.database),
+        apps: service,
+        deviceRunner: async () => fixture.runnerId,
+      },
+    } as unknown as PluginOwnerApiOptions);
+    const command = {
+      type: "plugins.publish",
+      idempotencyKey: "both-page-parts",
+      name: "Static front and HTTP server",
+      parts: {
+        pages: { path: "index.html" },
+        server: {
+          kind: "start",
+          targetDeviceId: await f.store.requireSelfDeviceId(fixture.runnerId),
+          page: true,
+          source: ".",
+          start: "fixture-server",
+        },
+      },
+    } as const;
+    try {
+      await runner.connect();
+      const context = testHostApiContext(fixture.userId);
+      await expect(api.command(command, context)).rejects.toThrow(/Choose pageSource/);
+      expect(runner.starts).toHaveLength(0);
+      const result = await api.command({ ...command, pageSource: "pages" }, context);
+      if (result.type !== "plugins.publish") throw new Error("Missing publication receipt");
+      const { pluginId, version } = result;
+      expect(
+        await f.database
+          .selectFrom("pluginRegistryVersions")
+          .selectAll()
+          .where("pluginId", "=", pluginId)
+          .where("version", "=", version)
+          .executeTakeFirstOrThrow(),
+      ).toMatchObject({
+        pageSource: "pages",
+        pages: { sha256: expect.any(String) },
+        server: { kind: "http", page: true },
+      });
+      await service.stop(owner, pluginId);
+      expect(await service.get(fixture.userId, pluginId)).toMatchObject({
+        state: "stopped",
+        server: { desiredState: "stopped" },
+      });
+      const response = await service.response({
+        appId: pluginId,
+        userId: fixture.userId,
+        originMode: { origin: "https://composite.fixture.invalid", parents: [] },
+        theme: "light",
+        path: "/",
+        prefix: "",
+        method: "GET",
+        headers: {},
+        signal: AbortSignal.timeout(2_000),
+      });
+      expect(response.status).toBe(200);
+      let page = "";
+      for await (const chunk of response.body) page += String(chunk);
+      expect(page).toContain("<h1>First</h1>");
+      expect(runner.serving(pluginId)).toBe(false);
+    } finally {
+      await runner.disconnect();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.for(["delete-200", "delete-405", "stateless"] as const)(
+    "carries managed MCP over the declared tunnel and settles Disconnect with %s",
+    async (mode, { storeFixture: f }) => {
+      const fixture = await f.startRunFixture("managed-app-mcp");
+      await f.enablePersonalRemoteAccess();
+      const runnerId = createId("runner");
+      await enrollTestRunner(f.store, {
+        createdBy: fixture.userId,
+        runnerId,
+        name: "Remote MCP computer",
+        allowedModules: personalComputerGrant,
+        runnerKind: "local",
+        tokenSuffix: "managed-app-mcp",
+        environmentId: createId("environment"),
+      });
+      const relays = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+      await once(relays, "listening");
+      const address = relays.address();
+      if (!address || typeof address === "string") throw new Error("Expected a fixture relay port");
+      let service: AppService;
+      relays.on("connection", (socket, request) => {
+        const ticket = new URL(request.url ?? "/", "http://127.0.0.1").searchParams.get("ticket");
+        service.acceptTunnel(ticket ?? "", socket);
+      });
+      const sessions = new Map<string, StreamableHTTPServerTransport>();
+      const toolReceived = Promise.withResolvers<void>();
+      const finishTool = Promise.withResolvers<void>();
+      let calls = 0;
+      let rejectDelete = false;
+      const intake: RequestListener = (request, reply) => {
+        if (request.url !== "/tools/mcp") {
+          reply.writeHead(404).end();
+          return;
+        }
+        const existing = request.headers["mcp-session-id"];
+        if (typeof existing === "string") {
+          if (request.method === "DELETE" && rejectDelete) {
+            reply.writeHead(405).end();
+            return;
+          }
+          const session = sessions.get(existing);
+          if (!session) {
+            reply.writeHead(404).end();
+            return;
+          }
+          void session.handleRequest(request, reply).catch((error: Error) => reply.destroy(error));
+          return;
+        }
+        const server = new McpServer(
+          { name: "managed-fixture", version: "1" },
+          { capabilities: { tools: {} } },
+        );
+        const session = new StreamableHTTPServerTransport({
+          ...(mode === "stateless" ? {} : { sessionIdGenerator: () => crypto.randomUUID() }),
+          enableJsonResponse: true,
+          onsessioninitialized: (id) => {
+            sessions.set(id, session);
+          },
+          onsessionclosed: (id) => {
+            sessions.delete(id);
+          },
+        });
+        server.setRequestHandler(ListToolsRequestSchema, async () => ({
+          tools: [
+            { name: "count", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
+          ],
+        }));
+        server.setRequestHandler(CallToolRequestSchema, async () => {
+          if (++calls === 2) {
+            toolReceived.resolve();
+            await finishTool.promise;
+          }
+          return { content: [{ type: "text", text: String(calls) }] };
+        });
+        void server
+          .connect(session as unknown as Transport)
+          .then(() => session.handleRequest(request, reply))
+          .catch((error: Error) => reply.destroy(error));
+      };
+      const remote = fakeRunner(runnerId, () => service, {
+        intake,
+        tunnel: new URL(`http://127.0.0.1:${address.port}`),
+      });
+      const actor = { kind: "person", ownerId: fixture.userId } as const;
+      const connections = new AgentConnectionStore(f.database);
+      const deviceId = await f.store.requireSelfDeviceId(runnerId);
+      const agent = await connections.create({
+        userId: fixture.userId,
+        label: "Selected managed MCP caller",
+        clientName: "Selected managed MCP caller",
+        accessMode: "full-access",
+        resource: "http://localhost/mcp",
+        expiresAt: new Date(Date.now() + 60_000),
+        grant: { scope: "selected", tasks: false, resources: [{ kind: "device", deviceId }] },
+      });
+      await connections.connect(agent.id, { accessHash: `hash-${crypto.randomUUID()}` });
+      const subject = { kind: "connection", agentConnectionId: agent.id } as const;
+      let verifyAttempt = false;
+      service = serviceFor(f.database, fixture.agentHome, {
+        tunnels: new AppTunnelHub({
+          ...remote.runners,
+          async requestApp(id, connection, request, signal) {
+            if (request.type === "host.app.connect" && verifyAttempt)
+              expect(
+                await f.database
+                  .selectFrom("pluginServerAttempts")
+                  .select("id")
+                  .where("backend", "=", "http-mcp")
+                  .where("terminalEvidenceAt", "is", null)
+                  .where("connectionId", "=", agent.id)
+                  .executeTakeFirst(),
+              ).toBeDefined();
+            return remote.runners.requestApp(id, connection, request, signal);
+          },
+        }),
+      }).service;
+      try {
+        await remote.connect();
+        const { appId, version } = await service.publish(
+          actor,
+          "mcp-page",
+          {
+            name: "Counter",
+            path: ".",
+            start: "fixture-server",
+          },
+          { targetRunnerId: runnerId, mcpPath: "/tools/mcp" },
+        );
+        expect(await service.managedMcpTools(fixture.userId, appId)).toMatchObject([
+          { name: "count", appId, version },
+        ]);
+        expect(sessions.size).toBe(0);
+        const call = () =>
+          service.callManagedMcp({
+            appId,
+            version,
+            owner: fixture.userId,
+            subject,
+            connectionId: agent.id,
+            tool: "count",
+            args: {},
+            signal: AbortSignal.timeout(15_000),
+            authorize: async (tx) => {
+              const execution = await admitExecution(tx, { ownerUserId: fixture.userId, subject });
+              expect(
+                authorizeTarget(execution, {
+                  kind: "plugin",
+                  target: { kind: "local-server", serverId: appId },
+                }),
+              ).toBe("read-write");
+              expect(
+                authorizeTarget(execution, {
+                  kind: "plugin",
+                  target: { kind: "installed", pluginId: appId },
+                }),
+              ).toBeNull();
+            },
+          });
+        const switchAgents = (enabled: boolean) =>
+          f.database
+            .updateTable("devices")
+            .set({
+              accessPolicy: sql`jsonb_set(access_policy, '{agents}', to_jsonb(${enabled}::boolean))`,
+            })
+            .where("id", "=", deviceId)
+            .execute();
+        await switchAgents(false);
+        expect(await service.managedMcpTools(fixture.userId, appId)).toMatchObject([
+          { name: "count", refusal: { reason: "device-access-off" } },
+        ]);
+        await expect(call()).rejects.toMatchObject({ reason: "device-access-off" });
+        expect(calls).toBe(0);
+        await switchAgents(true);
+        verifyAttempt = true;
+        rejectDelete = mode === "delete-405";
+        await expect(call()).resolves.toMatchObject({ content: [{ type: "text", text: "1" }] });
+        expect(
+          await f.database
+            .selectFrom("pluginServerAttempts")
+            .select("terminalEvidenceAt")
+            .where("connectionId", "=", agent.id)
+            .executeTakeFirstOrThrow(),
+        ).toMatchObject({ terminalEvidenceAt: expect.any(Date) });
+        if (!rejectDelete) expect(sessions.size).toBe(0);
+        const interrupted = expect(call()).rejects.toMatchObject({ reason: "outcome_unknown" });
+        await toolReceived.promise;
+        const attempt = await f.database
+          .selectFrom("pluginServerAttempts")
+          .selectAll()
+          .where("terminalEvidenceAt", "is", null)
+          .where("connectionId", "=", agent.id)
+          .executeTakeFirstOrThrow();
+        const settlement = mode === "delete-200" ? "ended" : "contact-lost";
+        await expect(service.stopConnectionServer(attempt)).resolves.toBe(settlement);
+        await interrupted;
+        await expect(service.stopConnectionServer(attempt)).resolves.toBe(settlement);
+        if (!rejectDelete) expect(sessions.size).toBe(0);
+        verifyAttempt = false;
+        await service.stop(actor, appId);
+        await expect(call()).rejects.toThrow(/server is stopped/);
+        expect(remote.starts).toHaveLength(1);
+      } finally {
+        finishTool.resolve();
+        await Promise.all([...sessions.values()].map((session) => session.close()));
+        await remote.disconnect();
+        for (const client of relays.clients) client.terminate();
+        await new Promise<void>((resolve) => relays.close(() => resolve()));
+      }
+    },
+  );
+
+  it("prepares a Home-source snapshot on the remote Runner before serving it", async ({
+    storeFixture: f,
+  }) => {
+    const fixture = await f.startRunFixture("remote-prepare");
+    await f.enablePersonalRemoteAccess();
+    const runnerId = createId("runner");
+    await enrollTestRunner(f.store, {
+      createdBy: fixture.userId,
+      runnerId,
+      name: "Remote build computer",
+      allowedModules: personalComputerGrant,
+      runnerKind: "local",
+      tokenSuffix: "remote-prepare",
+      environmentId: createId("environment"),
+    });
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-remote-prepare-"));
+    const serverSource = `require('node:http').createServer((_, out) => out.end('built on Runner')).listen(process.env.PORT, '127.0.0.1');`;
+    const files = htmlFiles(() =>
+      Buffer.from(
+        `require('node:fs').writeFileSync('server.cjs', ${JSON.stringify(serverSource)});`,
+      ),
+    );
+    const list = await files.list();
+    files.list.mockResolvedValue({
+      ...list,
+      entries: [{ ...list.entries[0]!, name: "prepare.cjs" }],
+    });
+    const manager = new AppServerManager({
+      privateDirectory: join(directory, "runner", "private"),
+      resolveRoot: (spec) => {
+        const digest = spec.snapshotDigest!;
+        return launchPluginPackage({
+          stateDirectory: join(directory, "runner"),
+          digest,
+          fetchSnapshot: async () =>
+            (
+              await readVerifiedPluginSnapshot(
+                join(directory, "plugins", "data", "packages", digest),
+                digest,
+              )
+            ).map(({ path, mode, bytes }) => ({ path, mode, content: bytes.toString("base64") })),
+        });
+      },
+      planLaunch: async () => (launch) => launch,
+      terminate: async (_id, stop) => {
+        await stop();
+        return "proven";
+      },
+    });
+    let service: AppService;
+    const remote = fakeRunner(runnerId, () => service);
+    let started: AppRuntimeSpec | undefined;
+    service = serviceFor(f.database, fixture.agentHome, {
+      dataDirectory: directory,
+      files,
+      tunnels: new AppTunnelHub({
+        ...remote.runners,
+        async requestApp(id, connection, request, signal) {
+          if (request.type === "host.app.start") {
+            started = request.spec;
+            await manager.start(request.spec, signal);
+            return remote.result(request.spec.appId, request.spec.generation, {
+              ok: true,
+              port: request.spec.port,
+            });
+          }
+          return remote.runners.requestApp(id, connection, request, signal);
+        },
+      }),
+    }).service;
+    try {
+      await remote.connect();
+      await service.publish(
+        { kind: "person", ownerId: fixture.userId },
+        "portable-prepare",
+        { name: "Remote prepared app", path: ".", start: `${process.execPath} server.cjs` },
+        { targetRunnerId: runnerId, prepare: `${process.execPath} prepare.cjs` },
+      );
+      expect(started).toMatchObject({ targetRunnerId: runnerId, folder: fixture.agentHome });
+      expect(await (await fetch(`http://127.0.0.1:${started!.port}`)).text()).toBe(
+        "built on Runner",
+      );
+    } finally {
+      await manager.stopAll();
+      await remote.disconnect();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("pins Home source for a remote computer and runs a device source in place", async ({
+    storeFixture: f,
+  }) => {
+    const fixture = await f.startRunFixture("remote-app-snapshot");
+    const runnerId = createId("runner");
+    await f.enablePersonalRemoteAccess();
+    await enrollTestRunner(f.store, {
+      createdBy: fixture.userId,
+      runnerId,
+      name: "Secondary computer",
+      allowedModules: personalComputerGrant,
+      runnerKind: "local",
+      tokenSuffix: "remote-app-snapshot",
+      environmentId: createId("environment"),
+    });
+    const dataDirectory = await mkdtemp(join(tmpdir(), "app-server-snapshot-"));
+    let service: AppService;
+    const remote = fakeRunner(runnerId, () => service);
+    const home = fakeRunner(fixture.runnerId, () => service);
+    const runners = (id: RunnerId) => (id === runnerId ? remote.runners : home.runners);
+    const files = htmlFiles(() => Buffer.from(html));
+    const result = serviceFor(f.database, fixture.agentHome, {
+      dataDirectory,
+      files,
+      tunnels: new AppTunnelHub({
+        appConnection: (id) => runners(id).appConnection(id),
+        requestApp: (id, ...args) => runners(id).requestApp(id, ...args),
+        syncApps: (id, ...args) => runners(id).syncApps(id, ...args),
+      }),
+    });
+    service = result.service;
+    await remote.connect();
+    try {
+      const published = await service.publish(
+        { kind: "person", ownerId: fixture.userId },
+        "snapshot",
+        {
+          name: "Remote",
+          path: ".",
+          start: "node server.js",
+        },
+        { targetRunnerId: runnerId },
+      );
+      const [spec] = remote.starts;
+      expect(spec).toMatchObject({
+        appId: published.appId,
+        targetRunnerId: runnerId,
+        folder: fixture.agentHome,
+        snapshotDigest: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      });
+      expect(
+        await result.store.canFetchServerSnapshot(
+          published.appId,
+          runnerId,
+          spec!.generation,
+          spec!.snapshotDigest!,
+        ),
+      ).toBe(true);
+      expect(
+        await result.store.canFetchServerSnapshot(
+          published.appId,
+          fixture.runnerId,
+          spec!.generation,
+          spec!.snapshotDigest!,
+        ),
+      ).toBe(false);
+      const actor = { kind: "person", ownerId: fixture.userId } as const;
+      await expect(
+        service.publish(
+          actor,
+          "unusable-prepare",
+          { name: "In place", path: ".", start: "serve" },
+          { prepare: "exit 1" },
+        ),
+      ).rejects.toMatchObject({
+        code: "bad_request",
+        message: expect.stringContaining("another computer"),
+      });
+      await service.stop(actor, published.appId);
+      expect(
+        await result.store.canFetchServerSnapshot(
+          published.appId,
+          runnerId,
+          spec!.generation,
+          spec!.snapshotDigest!,
+        ),
+      ).toBe(false);
+      expect(files.download).toHaveBeenCalledOnce();
+
+      const publishDeviceSource = (key: string) =>
+        service.publish(
+          actor,
+          key,
+          { name: "Device folder", path: "/srv/device-app", start: "node server.js" },
+          { targetRunnerId: runnerId, sourceOnTarget: true },
+        );
+      await expect(publishDeviceSource("files-off")).rejects.toMatchObject({ code: "not_found" });
+      const deviceId = await f.store.requireSelfDeviceId(runnerId);
+      const device = await f.database
+        .selectFrom("devices")
+        .select(["accessPolicy", "accessPolicyRevision"])
+        .where("id", "=", deviceId)
+        .executeTakeFirstOrThrow();
+      await f.store.updateDeviceAccessPolicy({
+        deviceId,
+        ownerId: fixture.userId,
+        allowDeployment: false,
+        expectedRevision: device.accessPolicyRevision,
+        policy: { ...device.accessPolicy, reach: "owner" },
+      });
+      const deviceSource = await publishDeviceSource("device-folder");
+      const inPlace = remote.starts.at(-1)!;
+      expect(inPlace).toMatchObject({
+        appId: deviceSource.appId,
+        folder: { computerId: runnerId, path: "/srv/device-app" },
+      });
+      expect(inPlace.snapshotDigest).toBeUndefined();
+      expect(files.download).toHaveBeenCalledOnce();
+      await home.connect();
+      const rejectedMove = await service
+        .place(
+          actor,
+          deviceSource.appId,
+          deviceSource.version,
+          fixture.runnerId,
+          "cannot-move-device-source",
+        )
+        .catch((error: unknown) => error);
+      expect(rejectedMove).toMatchObject({ reason: "source-required" });
+      expect(isRaisedBeforeEffect(rejectedMove)).toBe(true);
+      await expect(
+        service.place(actor, published.appId, published.version, fixture.runnerId, "move"),
+      ).resolves.toBe(published.version + 1);
+      const stale = await service
+        .place(actor, published.appId, published.version, runnerId, "stale-move")
+        .catch((error: unknown) => error);
+      expect(stale).toMatchObject({ code: "conflict" });
+      expect(isRaisedBeforeEffect(stale)).toBe(true);
+      expect(remote.serving(published.appId)).toBe(false);
+      expect(home.serving(published.appId)).toBe(false);
+      const moved = await result.store.get(fixture.userId, published.appId);
+      expect(moved).toMatchObject({
+        computerId: fixture.runnerId,
+        server: { desiredState: "stopped" },
+      });
+      await service.start(actor, published.appId);
+      expect(home.starts).toMatchObject([
+        {
+          appId: published.appId,
+          snapshotDigest: spec!.snapshotDigest,
+          targetRunnerId: fixture.runnerId,
+        },
+      ]);
+      expect(files.download).toHaveBeenCalledOnce();
+      await expect(
+        service.rollback(fixture.userId, published.appId, published.version),
+      ).resolves.toMatchObject({
+        version: published.version,
+        state: "stopped",
+        computerId: fixture.runnerId,
+      });
+      await service.start(actor, published.appId);
+      expect(home.starts.at(-1)).toMatchObject({
+        appId: published.appId,
+        version: published.version,
+        snapshotDigest: spec!.snapshotDigest,
+      });
+      await service.stop(actor, deviceSource.appId);
+      await home.disconnect();
+      const offline = await service
+        .place(actor, published.appId, published.version, runnerId, "offline-source-move")
+        .catch((error: unknown) => error);
+      expect(offline).toMatchObject({ code: "runner_offline" });
+      expect(isRaisedBeforeEffect(offline)).toBe(true);
+      // The placement is committed even if starting its server fails on the destination.
+      await home.connect();
+      remote.failNextStart("Destination start failed", "startup diagnostic");
+      await expect(
+        service.place(actor, published.appId, published.version, runnerId, "failed-destination"),
+      ).resolves.toBe(published.version + 2);
+      expect(home.serving(published.appId)).toBe(false);
+      expect(remote.serving(published.appId)).toBe(false);
+      expect(await result.store.get(fixture.userId, published.appId)).toMatchObject({
+        computerId: runnerId,
+        version: { version: published.version + 2 },
+        server: { lastError: expect.stringContaining("Destination start failed") },
+      });
+    } finally {
+      await remote.disconnect();
+      await home.disconnect();
+      await rm(dataDirectory, { recursive: true, force: true });
+    }
+  });
+
   it("fences app cookies and live responses on session expiry, owner state and personal route rotation", async ({
     storeFixture,
   }) => {
@@ -693,8 +1324,8 @@ describeStore("published app HTML", (it) => {
       .where("id", "=", f.run.id)
       .execute();
     await expect(publish({ path: "server", start: "node server.js" })).rejects.toMatchObject({
-      code: "forbidden",
-      message: expect.stringContaining("full-access"),
+      code: "conflict",
+      reason: "asks-person",
     });
     expect(await appCards(database, f.run.id)).toEqual([]);
     expect(await database.selectFrom("apps").selectAll().execute()).toEqual([]);
@@ -1026,6 +1657,7 @@ describeStore("app lifecycle admission", (it) => {
     const controller = new AbortController();
     const connection = {
       connectionId: `rcn_${crypto.randomUUID()}` as RunnerConnectionId,
+      bootId: `rbt_${crypto.randomUUID()}`,
       signal: controller.signal,
     };
     const tunnels = {
@@ -1041,6 +1673,309 @@ describeStore("app lifecycle admission", (it) => {
       tunnels: tunnels as unknown as ConstructorParameters<typeof AppService>[0]["tunnels"],
     });
     return { ...built, tunnels, controller, connection };
+  }
+
+  it("settles rejected, confirmed failed, and lost HTTP publications from Runner evidence", async ({
+    storeFixture: { database, startRunFixture },
+  }) => {
+    const f = await startRunFixture("server-start-evidence");
+    const connections = new AgentConnectionStore(database);
+    const created = await connections.create({
+      userId: f.userId,
+      label: "Publisher",
+      clientName: "Publisher",
+      accessMode: "full-access",
+      resource: "http://localhost/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+      grant: { scope: "everything" },
+    });
+    await connections.connect(created.id, { accessHash: crypto.randomUUID() });
+    const caller = {
+      kind: "connection" as const,
+      key: `connection:${created.id}`,
+      connectionId: created.id,
+      userId: f.userId,
+      grant: { scope: "everything" } as const,
+      grantRevision: 1,
+      accessMode: "full-access" as const,
+    };
+    const b = await setup(database, f.agentHome);
+    const registry = new PluginRegistryStore(database);
+    const deviceId = await new IntegrationPlatformStore(database).requireSelfDeviceId(f.runnerId);
+    const plugins = new PluginOwnerApi({
+      published: { registry, apps: b.service, deviceRunner: async () => f.runnerId },
+      folder: async () => ({ kind: "files", files: [] }),
+      changed: () => {},
+    } as unknown as PluginOwnerApiOptions);
+    const door = agentCommandDoor({
+      database,
+      registry: agentCommandRegistry(
+        {} as AdministrationService,
+        undefined,
+        b.service,
+        undefined,
+        plugins,
+      ),
+      secretDigestKey: Buffer.alloc(32),
+    });
+    const command = (idempotencyKey: string, source = ".") => ({
+      type: "plugins.publish" as const,
+      idempotencyKey,
+      name: idempotencyKey,
+      parts: {
+        server: {
+          kind: "start" as const,
+          source,
+          start: "serve",
+          targetDeviceId: deviceId,
+          page: true,
+        },
+      },
+    });
+    const attempts = () =>
+      database
+        .selectFrom("pluginServerAttempts")
+        .selectAll()
+        .where("connectionId", "=", created.id)
+        .execute();
+    await expect(dispatchCommand(caller, command("offline"), door)).rejects.toMatchObject({
+      code: "runner_offline",
+    });
+    expect(await attempts()).toEqual([]);
+    await b.service.onRunnerConnected(f.runnerId);
+    await expect(
+      dispatchCommand(caller, command("bad-source", "../outside"), door),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    for (const sandbox of [undefined, { path: "plugin" }])
+      await expect(
+        dispatchCommand(
+          caller,
+          {
+            ...command(sandbox ? "bad-sandbox-pages" : "bad-pages"),
+            parts: { pages: { path: "bad.txt" }, sandbox },
+          },
+          door,
+        ),
+      ).rejects.toMatchObject({ code: "bad_request" });
+    expect(await attempts()).toEqual([]);
+    b.tunnels.start.mockRejectedValueOnce(
+      new AppTunnelError("Health check failed", "server output"),
+    );
+    await expect(dispatchCommand(caller, command("failed"), door)).rejects.toMatchObject({
+      message: expect.stringContaining("server output"),
+    });
+    expect(await attempts()).toMatchObject([
+      { terminalEvidenceAt: expect.any(Date), contactLostAt: null },
+    ]);
+    b.tunnels.start.mockRejectedValueOnce(new Error("Contact lost"));
+    b.tunnels.stop.mockRejectedValueOnce(new Error("Contact lost"));
+    await expect(dispatchCommand(caller, command("unknown"), door)).rejects.toBeInstanceOf(
+      OperationOutcomeUnknown,
+    );
+    const lost = (await attempts()).find(({ terminalEvidenceAt }) => !terminalEvidenceAt);
+    const reservation = await database
+      .selectFrom("appServers")
+      .select("launchPending")
+      .where("appId", "=", lost!.resourceId as AppId)
+      .executeTakeFirstOrThrow();
+    expect(reservation.launchPending).toBe(true);
+    expect(lost?.terminalEvidenceAt).toBeNull();
+    expect(
+      (
+        await database
+          .selectFrom("commandAttempts")
+          .select(["idempotencyKey", "state"])
+          .where("callerKey", "=", caller.key)
+          .execute()
+      ).map(({ idempotencyKey, state }) => [idempotencyKey, state]),
+    ).toEqual(
+      expect.arrayContaining([
+        ["offline", "failed"],
+        ["bad-source", "failed"],
+        ["bad-pages", "failed"],
+        ["bad-sandbox-pages", "failed"],
+        ["failed", "failed"],
+        ["unknown", "unknown"],
+      ]),
+    );
+    expect(b.tunnels.start).toHaveBeenCalledTimes(2);
+    const started = await dispatchCommand(caller, command("initial"), door);
+    expect(started).toMatchObject({ status: "done", output: { version: 1 } });
+    const { pluginId } = (started as { output: { pluginId: string } }).output;
+    const prior = (await attempts()).find(({ resourceId }) => resourceId === pluginId)!;
+    b.tunnels.start.mockImplementationOnce(async (_connection?: unknown, spec?: AppRuntimeSpec) => {
+      expect(await pluginServerAttempt(database, prior.id)).toMatchObject({
+        terminalEvidenceAt: expect.any(Date),
+        contactLostAt: null,
+      });
+      expect(spec).toMatchObject({ appId: pluginId, generation: prior.generation + 1 });
+      return spec!.port;
+    });
+    await expect(
+      dispatchCommand(caller, { ...command("replace"), pluginId }, door),
+    ).resolves.toMatchObject({
+      status: "done",
+      output: { pluginId, version: 2 },
+    });
+    const malformedCatalog = {
+      ...command("malformed-catalog"),
+      parts: { server: { ...command("malformed-catalog").parts.server, mcpPath: "/mcp" } },
+    };
+    for (const cleanup of ["confirmed", "lost"] as const) {
+      b.tunnels.connect.mockRejectedValueOnce(
+        new AppTunnelError("Could not read the tool catalog"),
+      );
+      if (cleanup === "lost") b.tunnels.stop.mockRejectedValueOnce(new Error("Stop was lost"));
+      const key = `catalog-${cleanup}`;
+      const settled = dispatchCommand(caller, { ...malformedCatalog, idempotencyKey: key }, door);
+      if (cleanup === "confirmed")
+        await expect(settled).rejects.toMatchObject({ reason: "app_start_failed" });
+      else await expect(settled).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+      expect(
+        await database
+          .selectFrom("commandAttempts")
+          .select("state")
+          .where("callerKey", "=", caller.key)
+          .where("idempotencyKey", "=", key)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ state: cleanup === "confirmed" ? "failed" : "unknown" });
+    }
+  });
+
+  for (const lost of [false, true]) {
+    it(`records the connected server before the frame and ${lost ? "fences a lost stream" : "waits for Disconnect stop evidence"}`, async ({
+      storeFixture,
+    }) => {
+      const { database, store } = storeFixture;
+      const f = await storeFixture.startRunFixture("connected-plugin-server");
+      const connections = new AgentConnectionStore(database);
+      const connection = await connections.create({
+        userId: f.userId,
+        label: "Plugin publisher",
+        clientName: "Plugin publisher",
+        accessMode: "full-access",
+        resource: "http://localhost/mcp",
+        expiresAt: new Date(Date.now() + 60 * 60_000),
+        grant: { scope: "everything" },
+      });
+      await connections.connect(connection.id, { accessHash: `hash-${crypto.randomUUID()}` });
+      const b = await setup(database, f.agentHome);
+      const registry = new PluginRegistryStore(database);
+      const deviceId = await new IntegrationPlatformStore(database).requireSelfDeviceId(f.runnerId);
+      const plugins = new PluginOwnerApi({
+        published: { registry, apps: b.service, deviceRunner: async () => f.runnerId },
+        changed: () => {},
+      } as unknown as PluginOwnerApiOptions);
+      const caller = {
+        kind: "connection" as const,
+        key: `connection:${connection.id}`,
+        connectionId: connection.id,
+        userId: f.userId,
+        grant: { scope: "everything" } as const,
+        grantRevision: 1,
+        accessMode: "full-access" as const,
+      };
+      const door = agentCommandDoor({
+        database,
+        registry: agentCommandRegistry(
+          {} as AdministrationService,
+          undefined,
+          b.service,
+          undefined,
+          plugins,
+        ),
+        secretDigestKey: Buffer.alloc(32),
+      });
+      await b.service.onRunnerConnected(f.runnerId);
+      for (const phase of ["publish", "start"] as const) {
+        b.tunnels.start.mockImplementationOnce(
+          async (_connection?: unknown, spec?: AppRuntimeSpec) => {
+            expect(
+              await database
+                .selectFrom("pluginServerAttempts")
+                .selectAll()
+                .where("resourceId", "=", spec!.appId)
+                .where("generation", "=", spec!.generation)
+                .executeTakeFirstOrThrow(),
+            ).toMatchObject({
+              connectionId: connection.id,
+              runnerConnectionId: b.connection.connectionId,
+              runnerBootId: b.connection.bootId,
+              terminalEvidenceAt: null,
+            });
+            return spec!.port;
+          },
+        );
+        if (phase === "publish") {
+          expect(
+            await dispatchCommand(
+              caller,
+              {
+                type: "plugins.publish",
+                idempotencyKey: "publish",
+                name: "Lineage server",
+                parts: {
+                  server: {
+                    kind: "start",
+                    source: "apps/test",
+                    start: "serve",
+                    targetDeviceId: deviceId,
+                    page: true,
+                  },
+                },
+              },
+              door,
+            ),
+          ).toMatchObject({ status: "done" });
+        } else {
+          const plugin = await database
+            .selectFrom("pluginRegistryPlugins")
+            .select("id")
+            .where("originConnectionId", "=", connection.id)
+            .executeTakeFirstOrThrow();
+          const start = lost
+            ? { type: "app.start" as const, idempotencyKey: "start", appId: plugin.id }
+            : {
+                type: "plugins.server.start" as const,
+                idempotencyKey: "start",
+                pluginId: plugin.id,
+              };
+          await b.service.stop({ kind: "person", ownerId: f.userId }, plugin.id);
+          expect(await dispatchCommand(caller, start, door)).toMatchObject({ status: "done" });
+          expect(await dispatchCommand(caller, start, door)).toMatchObject({ status: "done" });
+          expect(b.tunnels.start).toHaveBeenCalledTimes(2);
+        }
+      }
+      const attempt = await database
+        .selectFrom("pluginServerAttempts")
+        .selectAll()
+        .where("connectionId", "=", connection.id)
+        .where("terminalEvidenceAt", "is", null)
+        .executeTakeFirstOrThrow();
+      if (lost) {
+        b.controller.abort();
+        await b.service.onRunnerDisconnected(f.runnerId, b.connection.connectionId);
+      }
+      await connections.revoke(f.userId, connection.id);
+      const cleanup = await store.driveConnectionCleanups({
+        stopper: {
+          async stop(a) {
+            if (a.kind !== "plugin-server") return;
+            const server = await pluginServerAttempt(database, a.id);
+            return server ? b.service.stopConnectionServer(server) : undefined;
+          },
+        },
+      });
+      expect(cleanup.failures).toEqual([]);
+      expect(cleanup.settled).toContain(connection.id);
+      const ended = await pluginServerAttempt(database, attempt.id);
+      expect(ended?.terminalEvidenceAt).toBeInstanceOf(Date);
+      expect(ended?.contactLostAt !== null).toBe(lost);
+      expect((await b.store.get(f.userId, attempt.resourceId)).server?.desiredState).toBe(
+        "stopped",
+      );
+      expect(b.tunnels.stop).toHaveBeenCalledTimes(lost ? 1 : 2);
+    });
   }
 
   for (const operation of ["start", "publish"] as const)
@@ -1515,10 +2450,15 @@ async function text(body: Readable): Promise<string> {
 }
 
 /**
- * A controlled Runner: each started app is an in-process HTTP server on its fixed port.
+ * A controlled Runner: each started app is an in-process HTTP server. Direct probes
+ * use its fixed port. The relay simulates a remote machine on its own loopback.
  * Process-tree containment is proven by the Runner's own manager tests.
  */
-function fakeRunner(computerId: RunnerId, service: () => AppService) {
+function fakeRunner(
+  computerId: RunnerId,
+  service: () => AppService,
+  { intake, tunnel }: { readonly intake?: RequestListener; readonly tunnel?: URL } = {},
+) {
   const base = RunnerConnectionFenceSchema.parse({
     runnerId: computerId,
     bootId: `rbt_${crypto.randomUUID()}`,
@@ -1573,8 +2513,8 @@ function fakeRunner(computerId: RunnerId, service: () => AppService) {
     if (running) running.generation = spec.generation;
     else {
       starts.push(spec);
-      const server = createServer((_request, response) => response.end(spec.appId));
-      server.listen(spec.port, "127.0.0.1");
+      const server = createServer(intake ?? ((_request, response) => response.end(spec.appId)));
+      server.listen(tunnel ? 0 : spec.port, "127.0.0.1");
       await once(server, "listening", { signal: AbortSignal.timeout(2_000) });
       servers.set(spec.appId, { server, generation: spec.generation });
     }
@@ -1584,11 +2524,31 @@ function fakeRunner(computerId: RunnerId, service: () => AppService) {
   const runners: AppRunners = {
     appConnection: (id) =>
       id === computerId && current
-        ? { connectionId: current.connectionId, signal: current.controller.signal }
+        ? {
+            connectionId: current.connectionId,
+            signal: current.controller.signal,
+            bootId: base.bootId,
+          }
         : undefined,
-    requestApp: async (_computer, connectionId, request) => {
+    requestApp: async (_computer, connectionId, request, signal) => {
       if (current?.connectionId !== connectionId) throw new Error("App connection was replaced");
       if (request.type === "host.app.start") return start(request.spec);
+      if (request.type === "host.app.connect" && tunnel) {
+        const { spec, ticket } = request;
+        const running = servers.get(spec.appId);
+        if (running?.generation !== spec.generation)
+          return result(spec.appId, spec.generation, { ok: false, error: "Stale connection" });
+        const address = running.server.address();
+        if (!address || typeof address === "string") throw new Error("Expected the Runner port");
+        await openAppTunnel(
+          { hostUrl: tunnel, mode: "development", controlCaPath: undefined },
+          ticket,
+          address.port,
+          current.controller.signal,
+          signal,
+        );
+        return result(spec.appId, spec.generation, { ok: true, port: spec.port });
+      }
       if (request.type === "host.app.stop") {
         await close(request.appId, request.generation);
         return result(request.appId, request.generation, { ok: true });
@@ -1606,6 +2566,7 @@ function fakeRunner(computerId: RunnerId, service: () => AppService) {
   };
   return {
     runners,
+    result,
     starts,
     serving: (appId: string) => servers.has(appId),
     failNextStart: (error: string, logTail: string) => {

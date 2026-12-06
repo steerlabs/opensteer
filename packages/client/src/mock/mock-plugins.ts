@@ -1603,6 +1603,11 @@ export class MockPlugins {
     }
     await this.#ready();
     switch (command.type) {
+      case "plugins.publish":
+      case "plugins.server.start":
+      case "plugins.server.stop":
+      case "plugins.server.place":
+        throw refusal("not_found", "That item is unavailable.");
       case "plugins.install": {
         const source = command.source;
         const entry =
@@ -1688,9 +1693,12 @@ export class MockPlugins {
       }
       case "plugins.version.activate": {
         const plugin = this.#plugin(command.pluginId);
-        if (!plugin.versions.some((version) => version.id === command.versionId))
+        const versionId =
+          command.versionId ??
+          (command.version === undefined ? undefined : plugin.versions.at(-command.version)?.id);
+        if (!versionId || !plugin.versions.some((version) => version.id === versionId))
           throw refusal("not_found", "That version is no longer kept.");
-        plugin.activeVersion = command.versionId;
+        plugin.activeVersion = versionId;
         this.#changed();
         return { type: command.type };
       }

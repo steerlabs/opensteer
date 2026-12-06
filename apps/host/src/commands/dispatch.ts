@@ -270,7 +270,14 @@ export async function dispatchCommand(
         idempotencyKey: (command as { readonly idempotencyKey: string }).idempotencyKey,
       },
       readmit: readmit ? (transaction) => readmit(transaction, actor, command, subject) : undefined,
-      act: () => handler.run(actor, command as never, { context: null, authority }),
+      act: (replaying) => {
+        if (
+          replaying &&
+          (command.type === "plugins.server.start" || command.type === "plugins.server.stop")
+        )
+          return Promise.resolve({ type: command.type });
+        return handler.run(actor, command as never, { context: null, authority, replaying });
+      },
     });
     if (effect.status === "done")
       return { status: "done", output: commandAgentOutput(command, effect.output) };

@@ -1,4 +1,8 @@
-import { IntegrationInstallStore } from "@opensteer/database";
+import {
+  AgentConnectionStore,
+  IntegrationInstallStore,
+  PluginRegistryStore,
+} from "@opensteer/database";
 import {
   pluginPackageFormat,
   readPluginSnapshot,
@@ -6,8 +10,12 @@ import {
 } from "@opensteer/agent-plugins";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import Fastify from "fastify";
 import { sql } from "kysely";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rename, rm, writeFile, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -17,10 +25,16 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { LocalMcpServers } from "@opensteer/runner";
 import { createId, DeviceIdSchema, type RequestId } from "@opensteer/core";
 import { computer_list, local_server_add } from "@opensteer/agent-tools/tools";
+import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
 import { DeviceDriverResolver } from "../computer-use/device-drivers.js";
 import { ComputerMcpTransport } from "./computer-mcp-transport.js";
 import { DeviceService } from "../devices/device-service.js";
 import { LocalServerService } from "./local-server-service.js";
+import {
+  connectionCredentialPrefix,
+  credentialHash,
+} from "../mcp/connections/connection-authenticator.js";
+import { mcpResourcePath } from "../mcp/connections/connection-oauth.js";
 import { testRpcData } from "../server/test-host-api-request.js";
 import {
   connectComputerAppMachine,
@@ -56,6 +70,118 @@ integration("local servers as plugin tools", () => {
   afterEach(async () => {
     for (const close of closers.splice(0)) await close().catch(() => undefined);
   }, 60_000);
+
+  it.each(["stdio", "loopback HTTP"] as const)(
+    "publishes and disconnects a selected computer's %s MCP server through the command door",
+    async (transport) => {
+      const work = await mkdtemp(join(tmpdir(), "opensteer-connected-server-"));
+      closers.push(() => rm(work, { recursive: true, force: true }));
+      const launch =
+        transport === "stdio"
+          ? { kind: "launch", launch: { command: "node", args: [await pairingServer(work)] } }
+          : { kind: "attach", url: await loopbackMcp(closers) };
+      const host = await startMachineAccessWireHost(databaseUrl, {
+        remoteAccess: true,
+        manualRunner: true,
+      });
+      closers.unshift(() => host.close());
+      const homeComputer = await connectCallerMachine(host, {
+        name: "Home computer",
+        token: host.hostingRunnerEnrollmentToken,
+      });
+      closers.unshift(() => homeComputer.close());
+      const localMcp = new LocalMcpServers({ stateDirectory: join(work, "runner-state") });
+      const computer = await connectComputerAppMachine(host, [], { desktop: { localMcp } });
+      closers.unshift(() => computer.close());
+      const deviceId = await host.store.requireSelfDeviceId(computer.runnerId);
+      const database = host.store.database;
+      const connections = new AgentConnectionStore(database);
+      const resource = new URL(mcpResourcePath, host.origin).href;
+      const connection = await connections.create({
+        userId: host.ownerId,
+        label: "Local plugin publisher",
+        clientName: "Local plugin publisher",
+        accessMode: "full-access",
+        resource,
+        expiresAt: new Date(Date.now() + 60_000),
+        grant: { scope: "selected", tasks: false, resources: [{ kind: "device", deviceId }] },
+      });
+      const token = `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`;
+      await connections.connect(connection.id, { accessHash: credentialHash(token) });
+      const gateway = await integrationGateway({ token, url: resource });
+      closers.unshift(() => gateway.close());
+
+      const realOpen = ComputerAppHub.prototype.openMcpSession;
+      const opening = vi
+        .spyOn(ComputerAppHub.prototype, "openMcpSession")
+        .mockImplementationOnce(async function (this: ComputerAppHub, input) {
+          expect(
+            await database
+              .selectFrom("pluginServerAttempts")
+              .selectAll()
+              .where("resourceId", "=", input.serverId)
+              .executeTakeFirstOrThrow(),
+          ).toMatchObject({
+            id: input.owner?.id,
+            connectionId: connection.id,
+            backend: "mcp",
+            runnerId: computer.runnerId,
+            terminalEvidenceAt: null,
+          });
+          return realOpen.call(this, input);
+        });
+      try {
+        await expect(
+          gateway.call("opensteer_command", {
+            command: {
+              type: "plugins.publish",
+              name: "connected-mcp",
+              parts: {
+                server: {
+                  ...launch,
+                  targetDeviceId: deviceId,
+                },
+              },
+            },
+          }),
+        ).resolves.toMatchObject({ status: "done" });
+        expect(opening).toHaveBeenCalledOnce();
+      } finally {
+        opening.mockRestore();
+      }
+      const server = await database
+        .selectFrom("integrationServers")
+        .selectAll()
+        .executeTakeFirstOrThrow();
+      expect(server.status).toBe("active");
+      expect(
+        await database
+          .selectFrom("integrationTools")
+          .select("name")
+          .where("serverId", "=", server.id)
+          .where("name", "=", "status")
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ name: "status" });
+      await dispatch(host, { type: "connection.revoke", connectionId: connection.id });
+      await vi.waitFor(async () => {
+        const attempt = await database
+          .selectFrom("pluginServerAttempts")
+          .selectAll()
+          .where("resourceId", "=", server.id)
+          .executeTakeFirstOrThrow();
+        expect(attempt.terminalEvidenceAt).toBeInstanceOf(Date);
+        expect(attempt.contactLostAt).toBeNull();
+      });
+      expect(
+        await database
+          .selectFrom("integrationServers")
+          .select("runtimeRequested")
+          .where("id", "=", server.id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ runtimeRequested: false });
+    },
+    60_000,
+  );
 
   it("places and lists a local server by Device ID and waits for its opening before uninstall", async () => {
     const host = await startMachineAccessWireHost(databaseUrl, {
@@ -114,7 +240,7 @@ integration("local servers as plugin tools", () => {
     expect(computerId).toBe(id);
     const launch = { name: "fixture-placement", url: "http://127.0.0.1:12345/mcp" };
     expect(await gateway.call("local_server_add", { ...launch, computerId })).toMatchObject({
-      server: { computerId: id, state: "waiting" },
+      server: { computerId: id, state: "approved" },
     });
     expect(await gateway.call("local_server_list", {})).toMatchObject({
       servers: [{ name: launch.name, computerId: id }],
@@ -139,7 +265,7 @@ integration("local servers as plugin tools", () => {
           headers: host.ownerHeaders,
         },
       ),
-    ).toMatchObject({ waitingForLaunchApproval: true });
+    ).not.toHaveProperty("waitingForLaunchApproval");
 
     const hub = host.runtime.computerApps;
     const openingEntered = Promise.withResolvers<void>();
@@ -224,20 +350,33 @@ integration("local servers as plugin tools", () => {
     const removal = { name: launch.name, operationKey: randomUUID() };
     const first = await add(input);
     await expect(gateway.call("local_server_remove", removal)).resolves.toEqual({ ok: true });
-    const replacement = await add({
-      ...input,
-      url: "http://127.0.0.1:12346/mcp",
-      operationKey: randomUUID(),
+    const replacementUrl = "http://127.0.0.1:12346/mcp";
+    const discovery = Promise.withResolvers<void>();
+    const open = hub.openMcpSession.bind(hub);
+    const holdDiscovery = vi.spyOn(hub, "openMcpSession").mockImplementation(async (request) => {
+      if (request.launch.type === "streamable-http" && request.launch.url === replacementUrl)
+        await discovery.promise;
+      return open(request);
     });
-    expect(replacement.server.pluginId).not.toBe(first.server.pluginId);
-    await expect(gateway.call("local_server_remove", removal)).resolves.toEqual({ ok: true });
-    await expect(gateway.call("local_server_list", {})).resolves.toEqual({
-      servers: [replacement.server],
-    });
-    await expect(add(input)).resolves.toEqual(first);
-    await expect(gateway.call("local_server_list", {})).resolves.toEqual({
-      servers: [replacement.server],
-    });
+    try {
+      const replacement = await add({
+        ...input,
+        url: replacementUrl,
+        operationKey: randomUUID(),
+      });
+      expect(replacement.server.pluginId).not.toBe(first.server.pluginId);
+      await expect(gateway.call("local_server_remove", removal)).resolves.toEqual({ ok: true });
+      await expect(gateway.call("local_server_list", {})).resolves.toEqual({
+        servers: [replacement.server],
+      });
+      await expect(add(input)).resolves.toEqual(first);
+      await expect(gateway.call("local_server_list", {})).resolves.toEqual({
+        servers: [replacement.server],
+      });
+    } finally {
+      holdDiscovery.mockRestore();
+      discovery.resolve();
+    }
     for (const [tool, args] of [
       ["local_server_add", { ...input, url: "http://127.0.0.1:12347/mcp" }],
       ["local_server_remove", { ...removal, name: "other-server" }],
@@ -246,26 +385,20 @@ integration("local servers as plugin tools", () => {
         isError: true,
         structuredContent: { error: { code: "conflict" } },
       });
-    const [pending] = await database
-      .selectFrom("computerAppSetupRequests")
-      .select(["id"])
-      .where("kind", "=", "server")
-      .execute();
-    if (!pending) throw new Error("No approval for the replacement server");
-    await host.runtime.localServers.options.store.localMcp.decline({
-      actorUserId: host.ownerId,
-      runnerId: computer.runnerId,
-      setupRequestId: pending.id,
-    });
-    await expect(gateway.call("local_server_list", {})).resolves.toMatchObject({
-      servers: [
-        {
-          state: "declined",
-          detail:
-            "The computer's owner declined running it there. Register it again with local_server_add to ask again.",
-        },
-      ],
-    });
+    const current = (await host.runtime.localServers.options.store.localMcp.list())[0]!;
+    const canonical = await new PluginRegistryStore(database).localServerId(current.id);
+    expect(canonical).toBeDefined();
+    await dispatch(host, { type: "plugins.server.stop", pluginId: canonical });
+    const reopen = vi.spyOn(ComputerAppHub.prototype, "openMcpSession");
+    try {
+      expect(await gateway.call("local_server_list", {})).toMatchObject({
+        servers: [{ state: "unavailable", detail: "Stopped." }],
+      });
+      await gateway.call("plugin_search", { query: launch.name });
+      expect(reopen).not.toHaveBeenCalled();
+    } finally {
+      reopen.mockRestore();
+    }
   }, 60_000);
 
   it("names a renamed duplicate by its plugin's name wherever an agent finds it", async () => {
@@ -310,7 +443,7 @@ integration("local servers as plugin tools", () => {
     }
   }, 60_000);
 
-  it("asks once again after an update for a server allowed before it, listing its tools blocked meanwhile", async () => {
+  it("upgrades a retained server snapshot without a launch review", async () => {
     const work = await mkdtemp(join(tmpdir(), "opensteer-local-server-upgrade-"));
     closers.push(() => rm(work, { recursive: true, force: true }));
     const program = await pairingServer(work);
@@ -337,25 +470,7 @@ integration("local servers as plugin tools", () => {
       launch: { command: "node", args: [program] },
     })) as { server: { path: string } };
     const status = `${added.server.path}.status`;
-    const namespace = /"([^"]+)"/u.exec(status)![1]!;
     const database = host.store.database;
-    const allow = async () => {
-      const setup = await vi.waitFor(
-        async () => {
-          const row = await database
-            .selectFrom("computerAppSetupRequests")
-            .select("id")
-            .where("kind", "=", "server")
-            .executeTakeFirst();
-          expect(row, "The launch approval did not open").toBeDefined();
-          return row!;
-        },
-        { timeout: 10_000 },
-      );
-      expect(
-        await computer.answer(setup.id, { setupRequestId: setup.id, kind: "allow" }),
-      ).toMatchObject({ kind: "allowed" });
-    };
     const callable = () =>
       vi.waitFor(
         async () =>
@@ -366,14 +481,13 @@ integration("local servers as plugin tools", () => {
           ).toMatchObject({ structuredContent: { ready: true } }),
         { timeout: 30_000 },
       );
-    await allow();
     const installed = await vi.waitFor(
       async () => {
         const row = await database
           .selectFrom("integrationServers")
           .select(["id", "installationId", "status", "transport"])
           .executeTakeFirstOrThrow();
-        expect(row.status, "The approved server was not discovered").toBe("active");
+        expect(row.status, "The server was not discovered").toBe("active");
         return row;
       },
       { timeout: 15_000 },
@@ -418,7 +532,6 @@ integration("local servers as plugin tools", () => {
     // What the upgraded Host does as it starts.
     const service = host.runtime.localServers.options.localServers as LocalServerService;
     await service.upgradePackages();
-    await service.requestLocalServerApprovals();
     await service.upgradePackages();
     const [current] = await host.runtime.localServers.options.store.plugins.current(host.ownerId);
     expect(current?.digest).toBe(digest);
@@ -435,40 +548,33 @@ integration("local servers as plugin tools", () => {
     );
     expect(await database.selectFrom("pluginVersions").select("id").execute()).toHaveLength(2);
     expect(await gateway.call("local_server_list", {})).toMatchObject({
-      servers: [{ name: "tv", state: "waiting" }],
-    });
-    // Its tools stay listed while it waits, refused with why.
-    const waiting = { code: "setup_required", message: expect.stringContaining("approval") };
-    expect(await gateway.call("plugin_search", { namespace })).toMatchObject({
-      items: expect.arrayContaining([expect.objectContaining({ path: status })]),
-      namespaces: [{ blocked: waiting }],
+      servers: [{ name: "tv", state: "approved" }],
     });
     expect(
-      await gateway.callRaw("plugin_call", {
-        calls: { path: status, input: { caller: "upgrade", mode: "call" } },
-      }),
-    ).toMatchObject({ isError: true, structuredContent: { error: waiting } });
-    // The person's usual approval, saying why it asks again and nothing about file changes.
-    const [setup] = await database
-      .selectFrom("computerAppSetupRequests")
-      .select("id")
-      .where("kind", "=", "server")
-      .execute();
-    const review = (await testRpcData(
-      host.origin,
-      "integration.computer.setup.review",
-      { setupRequestId: setup!.id },
-      { headers: host.ownerHeaders },
-    )) as { request: { reason: string } };
-    expect(review.request.reason).toMatch(
-      /Opensteer was updated since you allowed it, so it needs allowing again\. Allowing it covers this command .* Once allowed, it runs as you on this computer, with your permissions, not in a sandbox\.$/u,
-    );
-    expect(review.request.reason).not.toMatch(/changed/iu);
-    await allow();
+      await host.runtime.localServers.options.store.listComputerAppSetupRequests(host.ownerId),
+    ).toEqual([]);
+    await callable();
+    const registry = new PluginRegistryStore(database);
+    const pluginId = (await registry.localServerId(installed.id))!;
+    const prior = (await registry.backend(host.ownerId, pluginId))?.activeVersion;
+    expect(prior).toBeGreaterThan(0);
+    await gateway.call("local_server_add", {
+      name: "tv",
+      computerId: computer.runnerId,
+      launch: { command: "node", args: [program], env: { PLUGIN_FIXTURE_REVISION: "replacement" } },
+    });
+    expect((await registry.backend(host.ownerId, pluginId))?.activeVersion).toBeGreaterThan(prior!);
+    await dispatch(host, { type: "plugins.version.activate", pluginId, version: prior });
+    expect((await registry.backend(host.ownerId, pluginId))?.activeVersion).toBe(prior);
+    expect(await host.runtime.localServers.options.store.localMcp.get(installed.id)).toMatchObject({
+      runtimeRequested: false,
+      launch: { packageDigest: digest },
+    });
+    await dispatch(host, { type: "plugins.server.start", pluginId });
     await callable();
   }, 90_000);
 
-  it("is registered by an agent, approved by the owner, asks each caller its own question and is removed with its data", async () => {
+  it("starts after registration, asks each caller its own question and is removed with its data", async () => {
     const work = await mkdtemp(join(tmpdir(), "opensteer-local-server-tools-"));
     closers.push(() => rm(work, { recursive: true, force: true }));
     const server = await pairingServer(work);
@@ -490,7 +596,7 @@ integration("local servers as plugin tools", () => {
     const gateway = await integrationGateway(first.integrationTools);
     closers.unshift(() => gateway.close());
 
-    // The agent registers the server on the Mac; nothing runs until its owner approves.
+    // The agent registers the server on the Mac, where discovery starts it.
     const added = await gateway.call("local_server_add", {
       name: "tv",
       computerId: computer.runnerId,
@@ -502,7 +608,7 @@ integration("local servers as plugin tools", () => {
         name: "tv",
         path: expect.stringMatching(/^tools\["local-tv-[0-9a-f]{8}"\]$/u),
         kind: "program",
-        state: "waiting",
+        state: "approved",
       },
     });
     const pair = `${(added as { server: { path: string } }).server.path}.pair`;
@@ -518,28 +624,16 @@ integration("local servers as plugin tools", () => {
     expect(
       await host.store.database.selectFrom("pluginVersions").select("id").execute(),
     ).toHaveLength(1);
-    const setup = await vi.waitFor(
-      async () => {
-        const row = await host.store.database
-          .selectFrom("computerAppSetupRequests")
-          .select("id")
-          .where("kind", "=", "server")
-          .executeTakeFirst();
-        expect(row, "The launch approval did not open").toBeDefined();
-        return row!;
-      },
-      { timeout: 10_000 },
-    );
     expect(
-      await computer.answer(setup.id, { setupRequestId: setup.id, kind: "allow" }),
-    ).toMatchObject({ kind: "allowed" });
+      await host.runtime.localServers.options.store.listComputerAppSetupRequests(host.ownerId),
+    ).toEqual([]);
     const installation = await vi.waitFor(
       async () => {
         const row = await host.store.database
           .selectFrom("integrationServers")
           .select(["id", "installationId", "status"])
           .executeTakeFirst();
-        expect(row?.status, "The approved server was not discovered").toBe("active");
+        expect(row?.status, "The server was not discovered").toBe("active");
         return row!;
       },
       { timeout: 15_000 },
@@ -977,6 +1071,26 @@ function dispatch(host: MachineAccessHost, command: Record<string, unknown>) {
     { ...command, idempotencyKey: randomUUID() } as never,
     { headers: host.ownerHeaders },
   );
+}
+
+async function loopbackMcp(closers: (() => Promise<void>)[]) {
+  const listener = Fastify({ forceCloseConnections: true });
+  closers.push(() => listener.close());
+  const mcp = new McpServer({ name: "loopback-fixture", version: "1" });
+  mcp.registerTool("status", { annotations: { readOnlyHint: true } }, async () => ({
+    content: [{ type: "text", text: "ready" }],
+  }));
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: randomUUID,
+    enableJsonResponse: true,
+  });
+  await mcp.connect(transport as unknown as Transport);
+  listener.addHook("onClose", () => mcp.close());
+  listener.all("/mcp", async (request, reply) => {
+    reply.hijack();
+    await transport.handleRequest(request.raw, reply.raw, request.body);
+  });
+  return `${await listener.listen({ host: "127.0.0.1", port: 0 })}/mcp`;
 }
 
 /** A TV's pairing server: each call asks for the code shown on screen and answers with it. */

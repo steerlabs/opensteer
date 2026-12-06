@@ -2,7 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ErrorCode, McpError, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { CredentialResponseRedactor } from "@opensteer/access/host";
-import { refused, type Blocked } from "@opensteer/core";
+import { OpensteerError, refused, type Blocked } from "@opensteer/core";
 import type { CallableIntegrationTool } from "@opensteer/database";
 import { integrationSchemaDigest } from "@opensteer/integration-core/digest";
 import type {
@@ -193,6 +193,12 @@ export async function connectMcpClient(
   }
 }
 
+export class McpToolCatalogError extends OpensteerError {
+  constructor(message: string) {
+    super({ code: "conflict", message });
+  }
+}
+
 /**
  * Every tool a server lists, page by page, as the Host records them. The
  * whole listing is bounded — by pages, by time, and by a cursor that comes
@@ -207,7 +213,7 @@ export async function listTools(client: Client): Promise<readonly IntegrationToo
   do {
     const remaining = deadline - Date.now();
     if (remaining <= 0 || cursors.size >= maximumToolPages) {
-      throw refused("conflict", "The MCP server did not finish listing its tools");
+      throw new McpToolCatalogError("The MCP server did not finish listing its tools");
     }
     const page = await client.listTools(cursor === undefined ? undefined : { cursor }, {
       maxTotalTimeout: remaining,
@@ -215,12 +221,12 @@ export async function listTools(client: Client): Promise<readonly IntegrationToo
     });
     listed.push(...page.tools);
     if (listed.length > maximumToolsPerServer) {
-      throw refused("conflict", `MCP server exposes more than ${maximumToolsPerServer} tools`);
+      throw new McpToolCatalogError(`MCP server exposes more than ${maximumToolsPerServer} tools`);
     }
     cursor = page.nextCursor;
     if (cursor !== undefined) {
       if (cursors.has(cursor))
-        throw refused("conflict", "The MCP server listed the same page twice");
+        throw new McpToolCatalogError("The MCP server listed the same page twice");
       cursors.add(cursor);
     }
   } while (cursor !== undefined);

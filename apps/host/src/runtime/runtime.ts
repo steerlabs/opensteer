@@ -37,7 +37,12 @@ import { PluginOAuthService } from "../plugins/plugin-oauth-service.js";
 import { PluginOAuthStore } from "../plugins/plugin-oauth-store.js";
 import { PluginAuthority } from "../plugins/plugin-authority.js";
 import { PluginExecutions } from "../plugins/plugin-executions.js";
-import { PluginAgentStore, PluginRegistryStore, requirePersonalOwner } from "@opensteer/database";
+import {
+  PluginAgentStore,
+  PluginRegistryStore,
+  pluginServerAttempt,
+  requirePersonalOwner,
+} from "@opensteer/database";
 import { PluginToolHandlers } from "../mcp/handlers/plugins.js";
 import { LocalProviders } from "../plugins/local-providers.js";
 import { LocalServerRegistry } from "../local-servers/local-server-registry.js";
@@ -93,6 +98,7 @@ import { executionLeaseDrain } from "./execution-leases.js";
 import { initializePersonalState } from "./personal-state.js";
 import { OwnerProfileService } from "../administration/owner-profile.js";
 import { AgentHomeFiles } from "../threads/agent-home-files.js";
+import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
 import { HostOutputImageStore } from "../threads/host-output-images.js";
 import {
   findPersonalSettings,
@@ -517,6 +523,7 @@ export interface HostRuntimeOptions {
    * only by default. A journey points it at an upstream of its own.
    */
   readonly integrationFetch?: typeof globalThis.fetch;
+  readonly homeFilesTransport?: HomeFilesTransport;
   readonly logger?: boolean | Record<string, unknown>;
   readonly personalAccountGrantFetch?: typeof globalThis.fetch;
   /** Explicit mount-facing endpoint, primarily for split-ingress deployments and tests. */
@@ -678,6 +685,7 @@ export async function createHostRuntime(
     /** The connected agents' sessions, once made: the tab service, made first, tells them of closes. */
     let agentSessionsLate: AgentSessionService | undefined;
     let apps: AppService | undefined;
+    let settlePluginPublications: (() => Promise<void>) | undefined;
     const tabStore = new TabStore(database);
     const toolActivity = new AgentToolActivityStore(database);
     const store = new OpensteerStore(database, {
@@ -1172,6 +1180,7 @@ export async function createHostRuntime(
         requireRunnerDeviceAccess(database, runnerId, "apps", runners.isRunnerConnected(runnerId), {
           asleep: runners.isRunnerAsleep(runnerId),
           stopped: runners.agentsStoppedSince(runnerId) !== null,
+          agents: true,
         }),
       packageSource: (serverId, runnerId, launch) =>
         pluginPackages?.computerSource(serverId, runnerId, launch),
@@ -1185,7 +1194,12 @@ export async function createHostRuntime(
       },
       onComputerUseEvent: (deviceId, event, route) =>
         computerUse?.handleHelperEvent(deviceId, event, route),
-      onRunnerDetached: (runnerId, reason) => {
+      onRunnerDetached: (runnerId, reason, fence) => {
+        localServers.computerRunnerDetached({
+          runnerId,
+          runnerBootId: fence.bootId,
+          runnerConnectionId: fence.auxiliaryStreamId,
+        });
         mediaHub.notifyProducerLost(`${runnerId}:integrations`, reason);
         nativeMedia?.routeChanged(runnerId);
         if (reason === "device-restarting") displayStreams?.forgetRunner(runnerId, reason);
@@ -1221,6 +1235,7 @@ export async function createHostRuntime(
         tabs?.changed();
         announceResources("tab");
         localServers.computerRunnerAttached(runnerId);
+        void settlePluginPublications?.().catch(reportMutationFailure);
       },
     });
     computerUse = new ComputerUseService({
@@ -2031,7 +2046,7 @@ export async function createHostRuntime(
     const outputImageStore = new HostOutputImageStore(dataDirectory);
     const files = new AgentHomeFiles({
       agentHome: async () => (await personalExecution()).options.agentHome,
-      transport: {
+      transport: options.homeFilesTransport ?? {
         relay: runFileRelay,
         requestHomeFile: (runnerId, request, signal) =>
           requiredService(runnerRegistry, "Runner registry").requestHomeFile(
@@ -2409,6 +2424,10 @@ export async function createHostRuntime(
       computerApps,
       dataDirectory,
       isRunnerConnected,
+      runnerActivity: (runnerId) => ({
+        asleep: runnerRegistry?.isRunnerAsleep(runnerId) ?? false,
+        stopped: !!runnerRegistry?.agentsStoppedSince(runnerId),
+      }),
       onConnectionsChanged,
       onSettingsChanged,
       secretVault: integrationVault,
@@ -2606,6 +2625,12 @@ export async function createHostRuntime(
       store: integrationPlatformStore,
       devices,
       localServers,
+      managedApps: {
+        managedMcpTools: (owner, appId) =>
+          requiredService(apps, "Apps").managedMcpTools(owner, appId),
+        callManagedMcp: (input) => requiredService(apps, "Apps").callManagedMcp(input),
+      },
+      registry: new PluginRegistryStore(database),
       authority: pluginAuthority,
     });
     const providerNames = localProviders;
@@ -2624,7 +2649,6 @@ export async function createHostRuntime(
       requestId: "startup:ensure-built-in-integrations",
     });
     await localServers.upgradePackages();
-    await localServers.requestLocalServerApprovals();
     await store.recoverThreadWorkQueues();
     await store.restartExecutionLeases(new Date(executionNow() + config.executionLeaseMs));
     finishLoop.start();
@@ -3143,6 +3167,7 @@ export async function createHostRuntime(
             tabs?.changed();
             void apps
               ?.onRunnerConnected(identity.runnerId)
+              .then(() => settlePluginPublications?.())
               .catch((error) => app.log.warn({ err: error }, "App reconciliation failed"));
             notices.notify({ runnerId: identity.runnerId });
             // macOS applies a Full Disk Access grant only once the app has quit
@@ -3896,11 +3921,17 @@ export async function createHostRuntime(
         return { issuer, hostCredential: row.hostCredential };
       },
     });
+    const appStore = new AppStore(database);
+    const runnerActivity = (runnerId: RunnerId) => ({
+      asleep: runners.isRunnerAsleep(runnerId),
+      stopped: runners.agentsStoppedSince(runnerId) !== null,
+    });
     apps = new AppService({
+      runnerActivity,
       hostedApps: hostedAppsClient,
-      tunnels: new AppTunnelHub(runners),
+      tunnels: new AppTunnelHub(runners, (spec) => pluginPackages?.appSource(spec)),
       dataDirectory,
-      apps: new AppStore(database),
+      apps: appStore,
       tabs: { removeTabs: (tx, id) => tabStore.removeTabs(tx, id) },
       changed: (owner, ids, effect) =>
         dispatchAppChange(
@@ -3921,6 +3952,7 @@ export async function createHostRuntime(
     // Deploys run on in the cloud while the Host is away; follow the ones it left.
     await apps.resumeHostedOperations().catch(() => undefined);
     const plugins = new PluginPackageService({
+      apps: appStore,
       stillGranted: packageStillGranted({
         store,
         installed: (owner) => integrationPlatformStore.plugins.current(owner),
@@ -4024,12 +4056,21 @@ export async function createHostRuntime(
         (await personalSettings(database)).ownerId,
         { temporaryExpiry: { connectionGeneration } },
       );
+    const pluginRegistry = new PluginRegistryStore(database, runnerActivity);
     const pluginPages = new PluginPages({
       service: pluginService,
       assertOwner: (userId) => requirePersonalOwner(database, userId),
       access: async (userId, plugin) =>
         (await pluginAgentStore.settings(userId)).find((row) => row.pluginId === plugin)?.access ??
         "all",
+      staticPages: {
+        find: (user, plugin) => pluginRegistry.staticPage(user, plugin),
+        respond: (input, page) => apps.staticPageResponse(input, page),
+      },
+      serverPages: {
+        find: (user, plugin) => pluginRegistry.serverPage(user, plugin),
+        respond: (input, user, server) => apps.componentPageResponse(input, user, server),
+      },
     });
     const pluginTools = new PluginToolHandlers({
       service: pluginService,
@@ -4052,7 +4093,14 @@ export async function createHostRuntime(
     });
     const pluginOwnerApi = new PluginOwnerApi({
       service: pluginService,
-      registry: new PluginRegistryStore(database),
+      registry: pluginRegistry,
+      published: {
+        registry: pluginRegistry,
+        apps,
+        servers: localServers,
+        packages: localServerRegistry,
+        deviceRunner: (deviceId) => integrationPlatformStore.getDeviceSelfRunnerId(deviceId),
+      },
       folder: (directory) =>
         withFolderPluginPackage({ directory, files, install: pluginSourceFiles }),
       pages: pluginPages,
@@ -4065,6 +4113,8 @@ export async function createHostRuntime(
         pluginExecutions?.cancelPlugin(owner, plugin) ?? Promise.resolve(),
       changed: pluginsChanged,
     });
+    await pluginOwnerApi.recoverServerPublications();
+    settlePluginPublications = () => pluginOwnerApi.settleServerPublications();
     pluginOAuth = new PluginOAuthService({
       plugins: pluginService,
       store: new PluginOAuthStore(database, integrationVault),
@@ -4172,7 +4222,13 @@ export async function createHostRuntime(
         commands: new CommandTools({
           database,
           reads: () => personReadHandlers,
-          registry: agentCommandRegistry(administration.service, triggerTools, apps, ui),
+          registry: agentCommandRegistry(
+            administration.service,
+            triggerTools,
+            apps,
+            ui,
+            pluginOwnerApi,
+          ),
           requests: () => commandRequestsForTools,
           sessions: agentSessions,
           administration,
@@ -4302,6 +4358,13 @@ export async function createHostRuntime(
           }
           if (attempt.kind === "plugin") {
             return pluginExecutions?.stopConnectionExecution(attempt.id, cleanup.connectionId);
+          }
+          if (attempt.kind === "plugin-server") {
+            const server = await pluginServerAttempt(store.database, attempt.id);
+            if (!server || server.terminalEvidenceAt) return;
+            if (server.backend === "http" || server.backend === "http-mcp")
+              return (await apps?.stopConnectionServer(server)) ?? "contact-lost";
+            return localServers.stopConnectionServer(server);
           }
           // A shell its Run opened on another computer: cut here, and ended by that computer's
           // close receipt on the stream it was opened on, or by losing that stream (A4).
@@ -4727,7 +4790,6 @@ export async function createHostRuntime(
           () => store.requests.expirePasswordSignIns(now),
           async () => (await store.expireThreadInputLeases()).settled,
           () => devices.computerAppApprovals.expireComputerAppSetupRequests(),
-          () => localServers.requestLocalServerApprovals(),
         ]),
       onError: reportMutationFailure,
     });

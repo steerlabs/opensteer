@@ -39,8 +39,10 @@ import {
   agentAccessChangeWords,
   agentOperationEndingOf,
   agentOperationEndingWords,
+  agentOperationGrantTarget,
   agentWithheldNext,
   type AgentAccessChange,
+  type AgentOperationTarget,
   type Thread,
   type UserId,
   requestHoldLimitMs,
@@ -1504,9 +1506,9 @@ export class OpensteerMcpService {
   /** Whether a connection may still reach a stored operation's target, under its grant now. */
   async #reachable(
     caller: Extract<AgentCaller, { kind: "connection" }>,
-    row: { readonly target: { readonly grant: import("@opensteer/core").AgentGrantTarget } },
+    row: { readonly target: AgentOperationTarget },
   ): Promise<boolean> {
-    const grantTarget = row.target.grant;
+    const grantTarget = agentOperationGrantTarget(row.target);
     if (grantTarget.kind === "device") return true;
     const database = this.options.store.database;
     if (!database) return false;

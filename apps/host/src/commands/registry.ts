@@ -55,6 +55,7 @@ export interface ActorCommandHandler<K extends CommandType> {
     on: {
       readonly context: HostApiServerContext | null;
       readonly authority: CommandAuthority | null;
+      readonly replaying?: boolean;
     },
   ): Promise<HostApiCommandOutput>;
 }
@@ -102,11 +103,36 @@ export interface CommandFamilies {
 export function createCommandRegistry(families: CommandFamilies): CommandRegistry {
   const registry: Partial<Record<CommandType, CommandHandler<CommandType>>> = {};
   for (const type of Object.keys(commandTable) as CommandType[])
-    registry[type] = uiCommandHandler(type, families.ui) ?? {
-      accepts: "person",
-      run: familyHandler(type, families),
-    };
+    registry[type] = uiCommandHandler(type, families.ui) ??
+      pluginServerCommandHandler(type, families.plugins) ?? {
+        accepts: "person",
+        run: familyHandler(type, families),
+      };
   return registry as CommandRegistry;
+}
+
+export function pluginServerCommandHandler(
+  type: CommandType,
+  plugins: PluginOwnerApi | undefined,
+): ActorCommandHandler<CommandType> | undefined {
+  if (
+    type !== "plugins.publish" &&
+    type !== "plugins.server.start" &&
+    type !== "plugins.server.stop" &&
+    type !== "plugins.server.place"
+  )
+    return;
+  return {
+    accepts: "any",
+    run(_actor, command, { authority, context }) {
+      if (!plugins)
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      const lifecycle = command as Command<typeof type>;
+      return authority
+        ? plugins.serverCommand(lifecycle, authority)
+        : plugins.command(lifecycle, context!);
+    },
+  };
 }
 
 export function uiCommandHandler(
