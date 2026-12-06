@@ -2640,13 +2640,15 @@ export class AppService {
   /**
    * Reconciles the computer's complete desired set before app connects are allowed.
    * A fresh Runner holds no trusted state, so running intent restarts here.
+   * Reports whether the reconciled connection can still be used for publication cleanup.
    */
-  async onRunnerConnected(computerId: RunnerId): Promise<void> {
+  async onRunnerConnected(computerId: RunnerId): Promise<boolean> {
     const connection = this.#options.tunnels.connection(computerId);
-    if (!connection) return;
+    if (!connection) return false;
     const computer: Computer = { connection, synced: this.#reconcile(computerId, connection) };
     this.#computers.set(computerId, computer);
     await computer.synced;
+    return !connection.signal.aborted && this.#computers.get(computerId) === computer;
   }
 
   /** Servers on a lost connection are offline; the Runner's own cleanup stops them. */

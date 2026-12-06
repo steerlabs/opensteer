@@ -3186,7 +3186,7 @@ export async function createHostRuntime(
             tabs?.changed();
             void apps
               ?.onRunnerConnected(identity.runnerId)
-              .then(() => settlePluginPublications?.())
+              .then((appConnected) => (appConnected ? settlePluginPublications?.() : undefined))
               .catch((error) => app.log.warn({ err: error }, "App reconciliation failed"));
             notices.notify({ runnerId: identity.runnerId });
             // macOS applies a Full Disk Access grant only once the app has quit

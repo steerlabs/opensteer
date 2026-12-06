@@ -91,6 +91,22 @@ async function text(body: Readable) {
   return result;
 }
 
+it("only retries publication recovery for a connection that survived app reconciliation", async () => {
+  const app = serverApp();
+  const f = fixture(app);
+  const disconnected = new AbortController();
+  f.tunnels.connection.mockReturnValueOnce({
+    connectionId: f.connectionId,
+    signal: disconnected.signal,
+  });
+  f.sync.mockImplementationOnce(async () => {
+    disconnected.abort();
+    return { ok: false };
+  });
+  await expect(f.service.onRunnerConnected(app.computerId)).resolves.toBe(false);
+  await expect(f.service.onRunnerConnected(app.computerId)).resolves.toBe(true);
+});
+
 it("connects a viewer only to a reconciled running server, never starting a stopped, failed or offline one", async () => {
   const html =
     "<!DOCTYPE HTML>\n<html><head><title>Exact</title></head><body>original</body></html>";
