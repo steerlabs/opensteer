@@ -1660,17 +1660,25 @@ export function directOperationsAllowed(connection: AgentConnectionAuthority): b
 }
 
 /** A plugin binding can only carry authority the publishing execution already holds. */
+function canDelegatePlugin(
+  execution: ExecutionAuthority,
+  grant: AgentGrant,
+  mode: ThreadAccessMode,
+): boolean {
+  const connection = execution.agentConnection;
+  return (
+    (!connection ||
+      (connection.principalKind === "mcp" && !agentGrantNarrowed(grant, connection.grant))) &&
+    threadAccessModeAtMost(mode, execution.mode)
+  );
+}
+
 export function assertPluginDelegation(
   execution: ExecutionAuthority,
   grant: AgentGrant,
   mode: ThreadAccessMode,
 ): void {
-  const connection = execution.agentConnection;
-  if (
-    (connection &&
-      (connection.principalKind !== "mcp" || agentGrantNarrowed(grant, connection.grant))) ||
-    !threadAccessModeAtMost(mode, execution.mode)
-  )
+  if (!canDelegatePlugin(execution, grant, mode))
     throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
 }
 
@@ -2041,14 +2049,14 @@ export async function admitCommand(
     if (
       (input.command.type === "plugins.publish" ||
         input.command.type === "plugins.connection.set") &&
-      input.command.connection
-    ) {
-      assertPluginDelegation(
+      input.command.connection &&
+      !canDelegatePlugin(
         execution,
         input.command.connection.grant,
         input.command.connection.accessMode,
-      );
-    }
+      )
+    )
+      return { execution, reach: outOfReach, unavailable: true };
     const reach = await commandReach(
       transaction,
       execution,
