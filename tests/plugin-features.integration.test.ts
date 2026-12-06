@@ -15,7 +15,7 @@ import {
   PluginAgentStore,
   PluginRegistryStore,
   requirePersonalOwner,
-  scheduleRequestDecided,
+  scheduleRequestsDecided,
   settlePluginSchedule,
 } from "../packages/database/src/index.js";
 import { RunPluginsPlanSchema, type HostApiServerContext } from "../packages/protocol/src/index.js";
@@ -297,9 +297,9 @@ beforeEach(async (testContext) => {
     authorize: (input, signal) => authority.authorize(input, signal),
     schedules: {
       admit: (input, process) => admitPluginSchedule(database, personal.userId, input, process),
-      decided: (id) => scheduleRequestDecided(database, id),
-      settled: ({ runId, outcome, answered }) =>
-        settlePluginSchedule(database, runId, outcome, answered),
+      decided: (runs) => scheduleRequestsDecided(database, runs),
+      settled: ({ runId, outcome, answered, reason }) =>
+        settlePluginSchedule(database, runId, outcome, answered, reason),
     },
     idleMs: 0,
     onState: (state) => states.emit(state.status, state),

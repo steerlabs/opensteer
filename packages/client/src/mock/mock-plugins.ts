@@ -710,6 +710,7 @@ const seedLocalTools: Omit<PluginLocalToolView, "access" | "toolCount" | "readOn
   },
   {
     id: `app_server_${mockNotesServer.serverId}`,
+    pluginId: mockNotesServer.pluginId,
     kind: "local-server",
     name: "local-notes-search-d93b0f6a",
     title: "Notes search",

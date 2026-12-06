@@ -234,6 +234,8 @@ export interface PluginOption {
   readonly name: string;
   readonly detail: string | null;
   readonly target: AgentGrantPluginTarget;
+  /** Whether the catalogue listed the option on a device, even if the device is unknown. */
+  readonly local: boolean;
   readonly writable: boolean;
   /** The device a data account or local server is on; null for an installed plugin. */
   readonly deviceId: string | null;
@@ -263,6 +265,7 @@ export function agentPluginOptions(view: PluginsInstalledView): PluginOptions {
             name: plugin.name,
             detail: null,
             target: { kind: "installed", pluginId: plugin.id },
+            local: false,
             writable: plugin.access === "all",
             deviceId: null,
             mark: { id: plugin.slug, iconRef: plugin.iconRef ?? null },
@@ -291,6 +294,7 @@ export function agentPluginOptions(view: PluginsInstalledView): PluginOptions {
         name: tool.title,
         detail: tool.computer?.name ?? null,
         target: target.data.target,
+        local: true,
         writable: tool.access === "all" && tool.readOnlyToolCount < tool.toolCount,
         deviceId: tool.computer?.id ?? null,
         mark: null,

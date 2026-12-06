@@ -254,6 +254,13 @@ function classify(sql: string): {
     for (let j = 0; j < i; j++) {
       const token = ts[j]!;
       if (token.depth !== depth) continue;
+      // IS [NOT] DISTINCT FROM compares values without introducing a relation.
+      if (
+        token.text === "from" &&
+        ts[j - 1]?.text === "distinct" &&
+        (ts[j - 2]?.text === "is" || (ts[j - 2]?.text === "not" && ts[j - 3]?.text === "is"))
+      )
+        continue;
       if (["from", "join"].includes(token.text)) {
         inFrom = true;
         const target = relation(ts, j + 1);

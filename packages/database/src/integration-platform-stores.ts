@@ -1190,42 +1190,33 @@ async function uninstallRunnerIntegration(
   tx: Transaction<DatabaseSchema>,
   input: UninstallIntegrationInput,
 ): Promise<UninstallIntegrationMutation> {
-  const row = await runnerInstallationQuery(tx)
+  const plugins = await runnerInstallationQuery(tx)
+    .select("plugin.id")
     .where(sql<boolean>`plugin.source->'installation'->>'id' = ${input.installationId}`)
     .where("plugin.ownerId", "=", input.actorUserId)
-    .executeTakeFirst();
-  if (!row)
+    .orderBy("plugin.id")
+    // FOR UPDATE: Package removal may delete these plugins in the same transaction.
+    .forUpdate("plugin")
+    .execute();
+  if (!plugins[0])
     throw new OpensteerError({ code: "not_found", message: "Integration installation not found" });
-  const installation = IntegrationInstallationSchema.parse(row.installation);
+  const installation = IntegrationInstallationSchema.parse(plugins[0].installation);
+  const ids = plugins.map(({ id }) => id);
+  const placements = await tx
+    .selectFrom("pluginServers")
+    .select(["pluginId", "desiredState"])
+    .where("pluginId", "in", ids)
+    .orderBy("pluginId")
+    // FOR UPDATE: Uninstall deletes the locked placements and their secrets.
+    .forUpdate()
+    .execute();
+  if (placements.some(({ desiredState }) => desiredState === "running"))
+    throw new OpensteerError({ code: "conflict", message: "The server must stop before removal." });
   const servers = await tx
     .selectFrom(placedRunnerPlugins(tx).as("server"))
-    .select(["pluginId", "runnerId", "id", "toolGeneration"])
-    .where("installationId", "=", installation.id)
+    .select(["runnerId", "id", "toolGeneration"])
+    .where("pluginId", "in", ids)
     .orderBy("pluginId")
-    .execute();
-  const running = servers.length
-    ? await tx
-        .selectFrom("pluginServers")
-        .select("pluginId")
-        .where(
-          "pluginId",
-          "in",
-          servers.map(({ pluginId }) => pluginId),
-        )
-        .where("desiredState", "=", "running")
-        .executeTakeFirst()
-    : undefined;
-  if (running)
-    throw new OpensteerError({ code: "conflict", message: "The server must stop before removal." });
-  const installKey = sql<boolean>`source->'installation'->>'id' = ${installation.id}`;
-  await tx
-    .selectFrom("pluginRegistryPlugins")
-    .select("id")
-    .where(installKey)
-    .where("ownerId", "=", input.actorUserId)
-    .orderBy("id")
-    // FOR UPDATE: Package removal deletes these rows after clearing their server placements.
-    .forUpdate()
     .execute();
   if (installation.pluginId && servers.length)
     await tx
@@ -1243,14 +1234,19 @@ async function uninstallRunnerIntegration(
     .set(({ ref }) => ({
       source: sql`${ref("source")} - 'installation'`,
     }))
-    .where(installKey)
-    .where("ownerId", "=", input.actorUserId)
+    .where("id", "in", ids)
     .execute();
-  if (servers.length) {
-    const pluginIds = servers.map(({ pluginId }) => pluginId);
-    await tx.deleteFrom("pluginServers").where("pluginId", "in", pluginIds).execute();
-    await tx.deleteFrom("pluginServerSecrets").where("pluginId", "in", pluginIds).execute();
-  }
+  await tx.deleteFrom("pluginServers").where("pluginId", "in", ids).execute();
+  await tx
+    .selectFrom("pluginServerSecrets")
+    .select(["pluginId", "computerId"])
+    .where("pluginId", "in", ids)
+    .orderBy("pluginId")
+    .orderBy("computerId")
+    // FOR UPDATE: Uninstall deletes the secrets attached to these plugins.
+    .forUpdate()
+    .execute();
+  await tx.deleteFrom("pluginServerSecrets").where("pluginId", "in", ids).execute();
   await tx
     .insertInto("securityAudit")
     .values({

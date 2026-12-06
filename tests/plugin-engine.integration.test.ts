@@ -801,7 +801,6 @@ test.for(fixtureFlows)(
         const approval = await run(
           engine.tools.call({
             app,
-            owner,
             kind: "mutation",
             tool: ToolName.make("reviewed"),
             input: { amount: 7 },

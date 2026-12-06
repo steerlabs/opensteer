@@ -265,9 +265,7 @@ export function agentGrantDevicesView(input: AgentGrantDevicesInput): AgentGrant
     iconPng: option.iconPng,
     phone: option.phone,
   });
-  const localOptions = (input.plugins?.options ?? []).filter(
-    (option) => option.target.kind !== "installed",
-  );
+  const localOptions = (input.plugins?.options ?? []).filter((option) => option.local);
   const homes = input.browser.homes;
   const newProfileHome = draft.newProfile?.homeRunnerId ?? input.browser.defaultHome;
   const canCreate = offers("browser-profile") && (homes === null || homes.length > 0);
@@ -468,7 +466,7 @@ export function agentGrantDevicesView(input: AgentGrantDevicesInput): AgentGrant
       ? input.plugins === null || input.plugins.starting
         ? null
         : input.plugins.options
-            .filter((option) => option.target.kind === "installed")
+            .filter((option) => !option.local)
             .map((option) => levelRow(option, null))
       : null,
     accountsMore: input.plugins?.more ?? false,

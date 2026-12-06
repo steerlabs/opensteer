@@ -1509,11 +1509,34 @@ it("flattens a Stage 4 composite's Runner version, placement and catalogue onto 
       },
     ],
   });
-  await database
-    .updateTable("agentConnections")
-    .set({ grant: jsonValue(grant(backing)) })
-    .where("id", "=", connectionId)
-    .execute();
+  // A Stage 4 client could still save a legacy server grant after the earlier upgrade.
+  const held = grant(backing);
+  await sql`update agent_connections set "grant" = ${JSON.stringify({
+    ...held,
+    resources: [
+      ...held.resources,
+      { kind: "plugin", access: "read", target: { kind: "local-server", serverId: runner.id } },
+    ],
+  })}::jsonb where id = ${connectionId}`.execute(database);
+  const sessionId = createId("agentSession");
+  const operationId = createId("agentOperation");
+  const target = {
+    grant: { kind: "plugin", target: { kind: "installed", pluginId: backing } },
+    name: "Read",
+    device: null,
+  };
+  await sql`insert into agent_sessions (id, connection_id, user_id, thread_id, status)
+    values (${sessionId}, ${connectionId}, ${home.userId}, ${home.threadId}, 'active')`.execute(
+    database,
+  );
+  await sql`insert into agent_operations
+    (id, session_id, connection_id, user_id, operation_key, tool, argument_digest, target,
+     grant_revision, mode, effect, state, calls)
+    values (${operationId}, ${sessionId}, ${connectionId}, ${home.userId}, 'composite-read', 'plugin_call',
+      ${sha}, ${JSON.stringify(target)}::jsonb, 1, 'auto', 'read', 'admitted', 'Read')`.execute(
+    database,
+  );
+  const requestId = await operationRequestCopy(operationId, connectionId, sessionId, target);
   await migrateToLatest(database);
   const registry = new PluginRegistryStore(database);
   expect(await registry.get(home.userId, backing)).toBeUndefined();
@@ -1524,6 +1547,24 @@ it("flattens a Stage 4 composite's Runner version, placement and catalogue onto 
       .where("id", "=", connectionId)
       .executeTakeFirst(),
   ).toEqual({ grant: grant(engine) });
+  const canonicalTarget = {
+    ...target,
+    grant: { kind: "plugin", target: { kind: "installed", pluginId: engine } },
+  };
+  expect(
+    await database
+      .selectFrom("agentOperations")
+      .select("target")
+      .where("id", "=", operationId)
+      .executeTakeFirst(),
+  ).toEqual({ target: canonicalTarget });
+  expect(
+    await database
+      .selectFrom("requests")
+      .select("agentOperation")
+      .where("id", "=", requestId)
+      .executeTakeFirst(),
+  ).toMatchObject({ agentOperation: { operationId, target: canonicalTarget } });
   expect(await registry.activeVersion(home.userId, engine)).toMatchObject({
     sandbox: { deploymentId: "stage-five-deployment" },
     server: { kind: "stdio", installationId, backendServerId: runner.id },
@@ -2024,12 +2065,16 @@ it.each([
   ],
   [
     "grant or operation names a legacy plugin",
-    ({ connectionId, runner }) =>
+    ({ connectionId }) =>
       sql`update agent_connections set "grant" = ${JSON.stringify({
         scope: "selected",
         tasks: false,
         resources: [
-          { kind: "plugin", access: "read", target: { kind: "local-server", serverId: runner.id } },
+          {
+            kind: "plugin",
+            access: "read",
+            target: { kind: "local-server", serverId: createIntegrationId("server") },
+          },
         ],
       })}::jsonb where id = ${connectionId}`,
   ],

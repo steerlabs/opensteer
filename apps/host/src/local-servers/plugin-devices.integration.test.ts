@@ -1,4 +1,3 @@
-import { createIntegrationId } from "@opensteer/integration-core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createDeviceServices } from "../devices/device-services.test-support.js";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
@@ -156,6 +155,7 @@ describeStore("plugin devices", (test) => {
       ).toHaveLength(1);
       expect(await platform.plugins.pendingDataRemovals(pluginComputerId)).toEqual([]);
 
+      const [beforeReplacement] = await platform.localMcp.list(installed.installation.id);
       await service.installAgentPlugin({
         ...input,
         registration: {
@@ -165,25 +165,20 @@ describeStore("plugin devices", (test) => {
         runnerId: moved.runnerId,
         requestId: randomUUID(),
       });
-      // A retired row must not overwrite the current server's computer or failure.
-      const retained = await f.database
-        .selectFrom("integrationServers")
-        .selectAll()
-        .where("name", "=", "camera-fixture")
-        .executeTakeFirstOrThrow();
-      await f.database
-        .insertInto("integrationServers")
-        .values({
-          ...retained,
-          id: createIntegrationId("server"),
-          name: "retired",
-          updatedAt: new Date(0),
-          status: "disabled",
-          statusDetail: "Old failure",
-          transport: { ...retained.transport, runnerId: pluginComputerId },
-        })
-        .execute();
-      await platform.localMcp.requestState(moved.userId, retained.id, false);
+      // A late report from the replaced launch must not overwrite the current server.
+      expect(beforeReplacement).toBeDefined();
+      const servers = await platform.localMcp.list(installed.installation.id);
+      expect(servers).toHaveLength(1);
+      const [current] = servers;
+      expect(current?.launchDigest).not.toBe(beforeReplacement!.launchDigest);
+      await platform.localMcp.requestState(moved.userId, current!.id, true);
+      await platform.localMcp.recordFailure({
+        serverId: beforeReplacement!.id,
+        launchDigest: beforeReplacement!.launchDigest,
+        detail: "Old failure",
+      });
+      expect((await platform.localMcp.get(current!.id))?.statusDetail).not.toContain("Old failure");
+      await platform.localMcp.requestState(moved.userId, current!.id, false);
       const currentDevice = (
         await platform.settings.otherDevices(run.userId, [
           { id: pluginComputerId, name: "Old", status: "offline" },
@@ -231,18 +226,20 @@ describeStore("plugin devices", (test) => {
           (p) => p.pluginId === personId,
         )?.setupThreadId,
       ).toBe(run.thread.id);
-      const installationRow = await f.database
-        .selectFrom("integrationInstallations")
-        .selectAll()
-        .where("id", "=", installed.installation.id)
+      const registryRow = await f.database
+        .selectFrom("pluginRegistryPlugins")
+        .select(["id", "source"])
+        .where(({ eb }) => eb("source", "@>", { packageId: pluginId }))
         .executeTakeFirstOrThrow();
       await f.database
-        .insertInto("integrationInstallations")
-        .values({
-          ...installationRow,
-          id: pluginId as typeof installationRow.id,
-          name: "legacy-data-name",
+        .updateTable("pluginRegistryPlugins")
+        .set({
+          source: {
+            ...registryRow.source,
+            installation: { ...installed.installation, id: pluginId, name: "legacy-data-name" },
+          },
         })
+        .where("id", "=", registryRow.id)
         .execute();
       const legacy = join(directory, "plugins", "data", "legacy-data-name");
       await mkdir(legacy, { recursive: true });

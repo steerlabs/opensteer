@@ -534,10 +534,23 @@ export class PluginStore {
   async remove(pluginId: string, administration?: AdministrationCommandIdentity | undefined) {
     await commitPersonalMutation(this.database, async (tx) =>
       administrationCommand(tx, administration, async () => {
-        await tx
-          .deleteFrom("pluginRegistryPlugins")
+        const rows = await tx
+          .selectFrom("pluginRegistryPlugins")
+          .select("id")
           .where(sql<boolean>`source->>'packageId' = ${pluginId}`)
           .where(sql<boolean>`source->>'kind' is distinct from 'engine'`)
+          .orderBy("id")
+          // FOR UPDATE: The package's registry rows are about to be deleted.
+          .forUpdate()
+          .execute();
+        if (!rows.length) return;
+        await tx
+          .deleteFrom("pluginRegistryPlugins")
+          .where(
+            "id",
+            "in",
+            rows.map(({ id }) => id),
+          )
           .execute();
       }),
     );

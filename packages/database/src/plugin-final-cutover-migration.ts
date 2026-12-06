@@ -22,6 +22,10 @@ export async function applyPluginFinalCutover(database: Kysely<unknown>) {
 }
 
 const canonicalizeOperationTargets = `
+update agent_connections set "grant" = registry_canonical_grant("grant")
+where "grant"->>'scope' = 'selected'
+  and "grant"->'resources' @> '[{"kind":"plugin","target":{"kind":"local-server"}}]'::jsonb;
+
 with grants as (
   select connection.id, jsonb_set(connection."grant", '{resources}', (
     select jsonb_agg(entry order by ordinal) from (
@@ -57,16 +61,21 @@ with targets as (
   select original.id, original.request_copy,
     jsonb_set(original.target, '{grant,target}',
       jsonb_build_object('kind', 'installed', 'pluginId', canonical.id)) ||
-    jsonb_build_object('serverId', canonical.id) as target
+    case when original.target ? 'serverId' or original.target->'grant'->'target'->>'kind' = 'local-server'
+      then jsonb_build_object('serverId', canonical.id) else '{}'::jsonb end as target
   from targets original
   cross join lateral (
     select coalesce(component.parent_plugin_id, mapping.plugin_id) as id
     from plugin_registry_ids mapping
     left join plugin_server_components component on component.plugin_id = mapping.plugin_id
-    where mapping.kind in ('app', 'local-server') and
+    where (mapping.kind in ('app', 'local-server') or (
+      mapping.kind = 'package' and not original.target ? 'serverId'
+      and original.target->'grant'->'target'->>'kind' = 'installed')) and
       coalesce(original.target->>'serverId', case
         when original.target->'grant'->'target'->>'kind' = 'local-server'
-        then original.target->'grant'->'target'->>'serverId' end)
+        then original.target->'grant'->'target'->>'serverId'
+        when original.target->'grant'->'target'->>'kind' = 'installed'
+        then original.target->'grant'->'target'->>'pluginId' end)
       in (mapping.legacy_id, mapping.plugin_id)
     order by mapping.kind = 'app' desc, mapping.legacy_id, mapping.plugin_id
     limit 1
@@ -449,6 +458,10 @@ begin
         select 1 from plugin_registry_ids mapping where mapping.legacy_id <> mapping.plugin_id
           and mapping.legacy_id in (operation.target->'grant'->'target'->>'pluginId',
                                     operation.target->>'serverId'))
+      or exists (
+        select 1 from plugin_server_components component
+        where component.plugin_id in (operation.target->'grant'->'target'->>'pluginId',
+                                      operation.target->>'serverId'))
       or (operation.target ? 'serverId' and (
         operation.target->>'serverId' is distinct from operation.target->'grant'->'target'->>'pluginId'
         or not exists (

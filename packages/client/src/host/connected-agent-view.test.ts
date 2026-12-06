@@ -766,6 +766,7 @@ describe("consent option sources", () => {
       kind: "installed",
       pluginId: "app_00000000-0000-4000-8000-0000000000e1",
     });
+    expect(options.find(({ name }) => name === "DNS server")?.local).toBe(true);
   });
 });
 
