@@ -348,7 +348,7 @@ export function ComputerAppsSection({
       {owned ? (
         <ComputerSetupApprovals
           hostClient={hostClient}
-          requests={setupRequests.filter((request) => request.kind !== "app")}
+          requests={setupRequests.filter((request) => request.kind === "policy")}
           onChanged={onChanged}
         />
       ) : null}
