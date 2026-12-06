@@ -8,8 +8,6 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { Pool, type PoolClient } from "pg";
 import { z } from "zod";
-import { createDatabase } from "./connection.js";
-import { migrateToLatest } from "./migrations.js";
 
 export type TestDatabaseAuthority = "host" | "controlPlane";
 export const testDatabaseRunSchema = z
@@ -141,8 +139,11 @@ export async function createTestDatabaseRun(
     readonly recorded?: (run: TestDatabaseRun) => void;
     readonly cleaned?: (success: boolean) => void;
     readonly migrate?: (authority: TestDatabaseAuthority, url: string) => Promise<void>;
+    /** Another run's finished templates, copied instead of migrating again on the same server. */
+    readonly copyOf?: TestDatabaseRun;
   } = {},
 ) {
+  if (options.copyOf && options.migrate) throw new Error("A copied template is never migrated");
   const run = randomBytes(8).toString("hex");
   const directory = mkdtempSync(join(tmpdir(), `opensteer-databases-${run}-`));
   const templates: TestDatabaseRun = {
@@ -193,44 +194,11 @@ export async function createTestDatabaseRun(
   try {
     for (const authority of ["host", "controlPlane"] as const) {
       const name = new URL(templates[authority]).pathname.slice(1);
-      await create(authority, name, "template0");
-      if (options.migrate) {
-        await options.migrate(authority, templates[authority]);
-      } else if (authority === "host") {
-        const template = templateDatabasePool(templates.host);
-        const database = createDatabase({ connectionString: templates.host }, template.pool);
-        try {
-          await migrateToLatest(database);
-        } finally {
-          await template.close(() => database.destroy());
-        }
-      } else {
-        // The app owns its schema and migrator. Its production migration entry
-        // point closes the pool before exiting and seeds no Account identity.
-        await promisify(execFile)(
-          process.execPath,
-          [
-            "--import",
-            "tsx",
-            fileURLToPath(
-              new URL("../../../apps/control-plane/src/migrate-main.ts", import.meta.url),
-            ),
-          ],
-          {
-            env: { ...process.env, OPENSTEER_CONTROL_PLANE_DATABASE_URL: templates.controlPlane },
-            timeout: 30_000,
-            killSignal: "SIGKILL",
-          },
-        );
-      }
-      // Row-lock tests need this in every checker mode. Installing it once here
-      // gives worker databases and per-test clones the same observation support.
-      const template = templateDatabasePool(templates[authority]);
-      try {
-        await template.pool.query("create extension if not exists pgrowlocks with schema public");
-      } finally {
-        await template.close(() => template.pool.end());
-      }
+      const source = options.copyOf && new URL(options.copyOf[authority]);
+      // A template on this server is already migrated, identity-free and has pgrowlocks.
+      if (source?.host === new URL(urls[authority]).host)
+        await create(authority, name, source.pathname.slice(1));
+      else await migrateTemplate(authority, name);
       // No runtime has booted: templates contain schema, never an installation.
       await pools[authority].query(`alter database "${name}" allow_connections false`);
       // Autovacuum may still be analyzing the fresh schema; it is no leak, and
@@ -250,4 +218,51 @@ export async function createTestDatabaseRun(
     throw error;
   }
   return { templates, pools, create, cleanup };
+
+  async function migrateTemplate(authority: TestDatabaseAuthority, name: string) {
+    await create(authority, name, "template0");
+    if (options.migrate) {
+      await options.migrate(authority, templates[authority]);
+    } else if (authority === "host") {
+      // Loaded only here: every test worker imports this module for its clone helpers,
+      // and the migrations' import graph is most of the Host's schema code.
+      const [{ createDatabase }, { migrateToLatest }] = await Promise.all([
+        import("./connection.js"),
+        import("./migrations.js"),
+      ]);
+      const template = templateDatabasePool(templates.host);
+      const database = createDatabase({ connectionString: templates.host }, template.pool);
+      try {
+        await migrateToLatest(database);
+      } finally {
+        await template.close(() => database.destroy());
+      }
+    } else {
+      // The app owns its schema and migrator. Its production migration entry
+      // point closes the pool before exiting and seeds no Account identity.
+      await promisify(execFile)(
+        process.execPath,
+        [
+          "--import",
+          "tsx",
+          fileURLToPath(
+            new URL("../../../apps/control-plane/src/migrate-main.ts", import.meta.url),
+          ),
+        ],
+        {
+          env: { ...process.env, OPENSTEER_CONTROL_PLANE_DATABASE_URL: templates.controlPlane },
+          timeout: 30_000,
+          killSignal: "SIGKILL",
+        },
+      );
+    }
+    // Row-lock tests need this in every checker mode. Installing it once here
+    // gives worker databases and per-test clones the same observation support.
+    const template = templateDatabasePool(templates[authority]);
+    try {
+      await template.pool.query("create extension if not exists pgrowlocks with schema public");
+    } finally {
+      await template.close(() => template.pool.end());
+    }
+  }
 }

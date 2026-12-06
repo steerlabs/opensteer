@@ -58,3 +58,21 @@ it("guards tests whose file acquired its database in beforeAll", (context) => {
   expect(owned.finished).toHaveLength(1);
   expect(() => assertTestFileHealthy(owned.context)).toThrow("SUITE_DATABASE_TIMEOUT");
 });
+
+it("guards only the test that owns a database it drops when it finishes", () => {
+  const file = {} as TestContext["task"]["file"];
+  const owner = fixture(false, file);
+  ownTestDatabaseFile(owner.context);
+  for (const finish of owner.finished) finish();
+  // A later test that owns nothing times out: no fixture of its file is left to reach.
+  const later = fixture(false, file);
+  guardOwnedDatabaseTest(later.context);
+  later.abort.abort(new Error("LATER_TIMEOUT"));
+  expect(later.finished).toHaveLength(0);
+  expect(() => assertTestFileHealthy(fixture(false, file).context)).not.toThrow();
+  // An owner that times out still retires its file.
+  const timedOut = fixture(false, file);
+  ownTestDatabaseFile(timedOut.context);
+  timedOut.abort.abort(new Error("OWNER_TIMEOUT"));
+  expect(() => assertTestFileHealthy(fixture(false, file).context)).toThrow("OWNER_TIMEOUT");
+});

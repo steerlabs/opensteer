@@ -5,11 +5,7 @@ import { createServer } from "node:http";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { build } from "vite";
-import { chromium, type Browser } from "playwright-core";
-import { decodeDisplayViewerFrame } from "../packages/protocol/src/display-stream.js";
-import { MockPhoneDisplaySocket } from "../packages/client/src/mock/mock-phone-display.js";
-import { displayEditingHost } from "../apps/host/src/computer-use/display-editing-host.test-support.js";
+import type { Browser } from "playwright-core";
 import type { DisplayEditingSmokeApi } from "../apps/web/scripts/fixtures/display-editing-viewer.js";
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
@@ -18,6 +14,21 @@ if (process.argv.includes("--help") || process.argv.includes("-h")) {
   );
   process.exit(0);
 }
+
+// Imported after the help check, which then needs no browser, bundler or Host.
+const [
+  { build },
+  { chromium },
+  { decodeDisplayViewerFrame },
+  { MockPhoneDisplaySocket },
+  { displayEditingHost },
+] = await Promise.all([
+  import("vite"),
+  import("playwright-core"),
+  import("../packages/protocol/src/display-stream.js"),
+  import("../packages/client/src/mock/mock-phone-display.js"),
+  import("../apps/host/src/computer-use/display-editing-host.test-support.js"),
+]);
 
 if (
   !guestMarkerExists(path.join(process.env.HOME!, ".opensteer-test-guest")) &&

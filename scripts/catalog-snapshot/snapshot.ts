@@ -19,7 +19,6 @@
  * Everything downloaded is data: it is parsed as JSON or stored as bytes, never executed.
  */
 import { parseArgs } from "node:util";
-import { takeSnapshot } from "./take.ts";
 
 const usage = `Usage:
   pnpm catalog:snapshot --out <dir> (--feed <index.json URL> | --offline)
@@ -53,4 +52,6 @@ if (values.help) {
   process.exit(0);
 }
 if (!values.out) throw new Error("--out <directory> is required (pass --help for usage)");
+// Imported after the help check, which then needs none of the engine.
+const { takeSnapshot } = await import("./take.ts");
 await takeSnapshot({ ...values, out: values.out });
