@@ -261,54 +261,58 @@ export class PluginSettingsStore {
           .onRef("version.pluginId", "=", "plugin.id")
           .onRef("version.version", "=", "plugin.activeVersion"),
       )
-      .select("plugin.threadId as setupThreadId")
-      .select([
-        sql<string>`plugin.source->>'packageId'`.as("id"),
-        sql<Readonly<Record<string, unknown>>>`version.package_manifest`.as("manifest"),
-      ])
+      .select(["plugin.id", "plugin.threadId as setupThreadId"])
+      .select([sql<Readonly<Record<string, unknown>>>`version.package_manifest`.as("manifest")])
       .where("plugin.ownerId", "=", owner)
       .where("version.packageManifest", "is not", null)
       .execute();
-    const devices = [
-      ...new Map(
-        packages
-          .filter((plugin) => pluginDeviceFromManifest(plugin.manifest))
-          .map((plugin) => [plugin.id, plugin]),
-      ).values(),
-    ];
+    const devices = packages.flatMap(({ id, manifest, setupThreadId }) => {
+      const device = pluginDeviceFromManifest(manifest);
+      return device ? [{ pluginId: id, device, setupThreadId }] : [];
+    });
     if (!devices.length) return [];
     const servers = await this.database
       .selectFrom(placedRunnerPlugins(this.database).as("server"))
-      .selectAll()
+      .select(["pluginId", "runnerId", "status", "statusDetail", "source", "updatedAt"])
       .where("server.ownerId", "=", owner)
+      .where(
+        "server.pluginId",
+        "in",
+        devices.map(({ pluginId }) => pluginId),
+      )
       .execute();
+    const byPlugin = new Map(servers.map((server) => [server.pluginId, server]));
     return Promise.all(
-      devices.map(async (plugin) => {
-        const own = servers.filter(
-          (row) =>
-            row.source.packageId === plugin.id &&
-            (row.status !== "disabled" ||
-              (typeof row.source.installation === "object" &&
-                row.source.installation !== null &&
-                "updatedAt" in row.source.installation &&
-                typeof row.source.installation.updatedAt === "string" &&
-                row.updatedAt > new Date(row.source.installation.updatedAt))),
-        );
-        const runner = own[0]?.runnerId ?? null;
+      devices.map(async ({ pluginId, device, setupThreadId }) => {
+        let server = byPlugin.get(pluginId);
+        if (server?.status === "disabled") {
+          const installation = server.source.installation;
+          if (
+            typeof installation !== "object" ||
+            installation === null ||
+            !("updatedAt" in installation) ||
+            typeof installation.updatedAt !== "string" ||
+            !(server.updatedAt > new Date(installation.updatedAt))
+          )
+            server = undefined;
+        }
+        const runner = server?.runnerId ?? null;
         const selfDevice = runner ? await getSelfDeviceId(this.database, runner) : null;
         const machine = machines.find((row) => row.id === selfDevice);
         return {
-          pluginId: plugin.id,
-          ...pluginDeviceFromManifest(plugin.manifest)!,
-          computer: machine
-            ? {
-                id: runner!,
-                name: machine.name.slice(0, 120),
-                status: machine.status,
-              }
-            : null,
-          issue: own.find((row) => row.status !== "active")?.statusDetail?.slice(0, 1000) ?? null,
-          setupThreadId: plugin.setupThreadId,
+          pluginId,
+          ...device,
+          computer:
+            machine && runner
+              ? {
+                  id: runner,
+                  name: machine.name.slice(0, 120),
+                  status: machine.status,
+                }
+              : null,
+          issue:
+            server?.status !== "active" ? (server?.statusDetail?.slice(0, 1000) ?? null) : null,
+          setupThreadId,
         };
       }),
     );

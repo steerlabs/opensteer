@@ -4,7 +4,8 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createId } from "@opensteer/core";
-import { expect, vi } from "vitest";
+import { expect, it, vi } from "vitest";
+import { pluginReads } from "@opensteer/protocol";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import { IntegrationPlatformStore, personalComputerGrant } from "@opensteer/database";
 import {
@@ -14,6 +15,12 @@ import {
 } from "@opensteer/database/test-support/store";
 import { executeDeviceAdministration } from "../devices/device-administration.js";
 import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
+import {
+  connectCallerMachine,
+  startPrivateMachineHost,
+} from "../runtime/private-machine-host.test-support.js";
+import { cloneTestDatabase } from "@opensteer/database/test-support/database";
+import { testRpcData } from "../server/test-host-api-request.js";
 
 function offlineComputerApps() {
   return new ComputerAppHub({ knownDefinitionIds: () => new Set(), onChanged: () => undefined });
@@ -90,12 +97,13 @@ describeStore("plugin devices", (test) => {
       ]);
       const serverStatus = await f.database
         .selectFrom("pluginServers")
-        .select("lastError as statusDetail")
+        .select(["pluginId", "lastError as statusDetail"])
         .executeTakeFirstOrThrow();
+      expect(serverStatus.pluginId).not.toBe(pluginId);
       expect(serverStatus.statusDetail).not.toBeNull();
       expect(devices).toMatchObject([
         {
-          pluginId,
+          pluginId: serverStatus.pluginId,
           name: "Main Bedroom Apple TV",
           kind: "tv",
           computer: { id: pluginComputerId, status: "offline" },
@@ -221,9 +229,14 @@ describeStore("plugin devices", (test) => {
       expect((await platform.plugins.list()).find((p) => p.id === personId)?.setupThreadId).toBe(
         run.thread.id,
       );
+      const personRegistry = await f.database
+        .selectFrom("pluginRegistryPlugins")
+        .select(["id", "source"])
+        .where(({ eb }) => eb("source", "@>", { packageId: personId }))
+        .executeTakeFirstOrThrow();
       expect(
         (await platform.settings.otherDevices(personViewer, [])).find(
-          (p) => p.pluginId === personId,
+          (p) => p.pluginId === personRegistry.id,
         )?.setupThreadId,
       ).toBe(run.thread.id);
       const registryRow = await f.database
@@ -250,6 +263,34 @@ describeStore("plugin devices", (test) => {
       await service.localServers.recoverPluginData();
       expect(await readFile(join(legacy, "pairing"), "utf8")).toBe("retained");
       await expect(readFile(join(orphan, "pairing"))).rejects.toMatchObject({ code: "ENOENT" });
+
+      // The legacy registry migration could give devices with the same package distinct plugin IDs.
+      await f.database
+        .updateTable("pluginRegistryPlugins")
+        .set({ source: { ...personRegistry.source, packageId: pluginId } })
+        .where("id", "=", personRegistry.id)
+        .execute();
+      await f.database
+        .updateTable("pluginServers")
+        .set({ status: "needs-attention", lastError: "Person camera unavailable" })
+        .where("pluginId", "=", personRegistry.id)
+        .execute();
+      const sharedPackageDevices = await platform.settings.otherDevices(personViewer, []);
+      expect(sharedPackageDevices).toHaveLength(2);
+      expect(sharedPackageDevices).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            pluginId: serverStatus.pluginId,
+            name: "Main Bedroom Apple TV",
+            issue: currentDevice?.issue,
+          }),
+          expect.objectContaining({
+            pluginId: personRegistry.id,
+            name: "Person camera",
+            issue: "Person camera unavailable",
+          }),
+        ]),
+      );
     } finally {
       await service.close();
       await rm(directory, { recursive: true, force: true });
@@ -335,3 +376,43 @@ describeStore("plugin devices", (test) => {
     }
   });
 });
+
+// Runner detail is available once the unified plugin read contract lands.
+it.runIf("server" in pluginReads["plugins.get"].output.shape)(
+  "opens a device plugin from its Devices overview ID",
+  async ({ onTestFinished }) => {
+    const database = await cloneTestDatabase("host");
+    onTestFinished(() => database.drop());
+    const host = await startPrivateMachineHost(database.url, { logger: false });
+    onTestFinished(() => host.close());
+    const machine = await connectCallerMachine(host, {
+      token: host.hostingRunnerEnrollmentToken,
+      name: "Device plugin computer",
+    });
+    onTestFinished(() => machine.close());
+    const source = join(host.config.dataDirectory, "device-plugin-source");
+    await mkdir(source);
+    await host.runtime.localServers.installPackage({
+      actorUserId: host.ownerId,
+      directory: source,
+      registration: {
+        name: "device-plugin-rpc",
+        device: { name: "Entry camera", kind: "camera" },
+        launch: { command: "node", args: ["server.cjs"] },
+      },
+      runnerId: machine.runnerId,
+      requestId: randomUUID(),
+    });
+    const owner = { headers: host.ownerHeaders };
+    const overview = await testRpcData(host.origin, "devices.overview.get", {}, owner);
+    const device = overview.otherDevices?.find(({ name }) => name === "Entry camera");
+    if (!device) throw new Error("Entry camera was absent from the Devices overview");
+    const detail = await testRpcData(
+      host.origin,
+      "plugins.get",
+      { pluginId: device.pluginId },
+      owner,
+    );
+    expect(detail.plugin.id).toBe(device.pluginId);
+  },
+);
