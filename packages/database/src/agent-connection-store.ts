@@ -71,6 +71,7 @@ import {
 import { PluginRegistryStore } from "./plugin-registry-store.js";
 import { closeObsoleteAgentOperationRequests } from "./agent-session-store.js";
 import {
+  activePluginBinding,
   chatEndReason,
   chatEndedUnrevoked,
   connectionState,
@@ -152,6 +153,7 @@ export class AgentConnectionStore {
       .where("pluginId", "=", pluginId)
       .where("pluginVersion", "=", version)
       .where("revokedAt", "is", null)
+      .where(activePluginBinding())
       .executeTakeFirst();
   }
 
@@ -182,6 +184,7 @@ export class AgentConnectionStore {
             .select(["grant", "accessMode"])
             .where("pluginId", "=", plugin.id)
             .where("pluginVersion", "=", plugin.activeVersion)
+            .where("pluginActivationGeneration", "=", plugin.activationGeneration)
             .where("userId", "=", input.userId)
             .where(
               "parentConnectionId",
@@ -276,6 +279,7 @@ export class AgentConnectionStore {
       const current = existing.find(
         (row) =>
           row.pluginVersion === version &&
+          row.pluginActivationGeneration === plugin.activationGeneration &&
           row.parentConnectionId === parentConnectionId &&
           row.accessMode === accessMode &&
           isDeepStrictEqual(row.grant, grant),
@@ -303,6 +307,7 @@ export class AgentConnectionStore {
           consentVersion: 2,
           pluginId: plugin.id,
           pluginVersion: version,
+          pluginActivationGeneration: plugin.activationGeneration,
           parentConnectionId,
           accessMode,
         })

@@ -205,6 +205,23 @@ describeStore("plugin connections", (test) => {
       code: "forbidden",
     });
     expect(await connections.pluginBinding(f.userId, v1.appId, v1.version)).toBeUndefined();
+
+    // A version can become active twice before the cleanup worker sees that it was replaced.
+    await apps.rollback(f.userId, v2.appId, v2.version);
+    await expect(liveAgentConnection(database, f.userId, second!.id)).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    expect(await connections.pluginBinding(f.userId, v2.appId, v2.version)).toBeUndefined();
+    await connections.bindPlugin({
+      userId: f.userId,
+      pluginId: v2.appId,
+      version: v2.version,
+      subject: person,
+      connection: { grant: everything, accessMode: "approval-required" },
+    });
+    expect((await connections.pluginBinding(f.userId, v2.appId, v2.version))?.id).not.toBe(
+      second!.id,
+    );
   });
 
   for (const ending of ["before-send", "after-send", "child-stop"] as const) {

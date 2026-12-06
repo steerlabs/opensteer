@@ -1934,6 +1934,7 @@ export interface PluginRegistryPluginTable {
   latestVersion: Generated<number>;
   activeVersion: number | null;
   activeVersionBase: number | null;
+  activationGeneration: Generated<number>;
   deleting: Generated<boolean>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
@@ -2015,6 +2016,7 @@ export interface AgentConnectionTable {
   principalKind: ColumnType<"mcp" | "chat" | "plugin", never, never>;
   pluginId: Generated<string | null>;
   pluginVersion: Generated<number | null>;
+  pluginActivationGeneration: Generated<number | null>;
   parentConnectionId: Generated<string | null>;
   /** How this connected agent authenticates over MCP; internal principals have no credential. */
   credential: Generated<"oauth" | "token" | null>;

@@ -4,9 +4,27 @@ export const pluginConnectionsMigrationName = "0151_plugin_connections";
 
 export async function applyPluginConnections(database: Kysely<unknown>): Promise<void> {
   await sql`
+    -- The registry backfill may have queued its active-version checks in this transaction.
+    set constraints plugin_registry_plugins_id_active_version_fkey immediate;
+    alter table plugin_registry_plugins add column activation_generation integer not null default 1;
+    set constraints plugin_registry_plugins_id_active_version_fkey deferred;
+
+    create function advance_plugin_activation_generation() returns trigger language plpgsql as $$
+    begin
+      new.activation_generation := old.activation_generation + 1;
+      return new;
+    end $$;
+
+    create trigger plugin_activation_generation
+      before update of active_version, deleting on plugin_registry_plugins
+      for each row when (old.active_version is distinct from new.active_version
+        or old.deleting is distinct from new.deleting)
+      execute function advance_plugin_activation_generation();
+
     alter table agent_connections
       add column plugin_id text,
       add column plugin_version integer,
+      add column plugin_activation_generation integer,
       add column parent_connection_id text references agent_connections(id),
       add column principal_kind text generated always as (case
         when plugin_id is not null then 'plugin'
@@ -17,8 +35,10 @@ export async function applyPluginConnections(database: Kysely<unknown>): Promise
         (bridge_account_id is null and bridge_senders is null and plugin_id is null)
           = (credential is not null)),
       add constraint agent_connections_plugin_binding check (
-        (plugin_id is null and plugin_version is null and parent_connection_id is null) or
+        (plugin_id is null and plugin_version is null and plugin_activation_generation is null
+          and parent_connection_id is null) or
         (plugin_id is not null and plugin_version is not null and plugin_version > 0
+          and plugin_activation_generation is not null and plugin_activation_generation > 0
           and bridge_senders is null and bridge_account_id is null and credential is null
           and connected_at is not null and parent_connection_id is distinct from id));
 
@@ -51,12 +71,12 @@ export async function applyPluginConnections(database: Kysely<unknown>): Promise
 
     insert into agent_connections (
       id, user_id, label, client_name, access_mode, resource, created_at, connected_at,
-      expires_at, "grant", consent_version, plugin_id, plugin_version
+      expires_at, "grant", consent_version, plugin_id, plugin_version, plugin_activation_generation
     )
     select 'mcn_' || gen_random_uuid()::text, app.owner_id,
       coalesce(nullif(left(btrim(app.name), 120), ''), 'Plugin'), 'Plugin',
       'approval-required', 'opensteer:plugin', now(), now(), '9999-12-31 00:00:00+00',
-      '{"scope":"everything"}'::jsonb, 2, app.id, legacy.version
+      '{"scope":"everything"}'::jsonb, 2, app.id, legacy.version, plugin.activation_generation
     from apps app
     join app_versions legacy on (legacy.app_id, legacy.version) = (app.id,
       coalesce(case when app.active_version_base = app.latest_version then app.active_version end, app.latest_version))

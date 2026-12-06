@@ -103,6 +103,7 @@ export function activePluginBinding(): RawBuilder<boolean> {
     join plugin_registry_versions version on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
     where plugin.id = agent_connections.plugin_id and plugin.owner_id = agent_connections.user_id
       and plugin.active_version = agent_connections.plugin_version and not plugin.deleting
+      and plugin.activation_generation = agent_connections.plugin_activation_generation
       and version.pruned_at is null)`;
 }
 
