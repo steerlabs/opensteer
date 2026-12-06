@@ -1,13 +1,12 @@
 import { useState } from "react";
 import { StyleSheet, TextInput, View } from "react-native";
 import { useNavigation } from "@react-navigation/native";
-import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
+import { mutationIdempotencyKey, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
 import {
   MachineAccessPolicySchema,
   type MachineAccessPolicy,
   type MachineSummary,
 } from "@opensteer/protocol";
-import { readInstalledPlugins } from "@opensteer/client/plugins";
 import { usePluginRead } from "./use-plugin-read.js";
 import { ActionLine } from "../ui/action-line.js";
 import { notDone, useScreenAction } from "../ui/client-feedback.js";
@@ -33,7 +32,9 @@ export function SettingsDeviceCapabilities({
   const [folderWritable, setFolderWritable] = useState(false);
   const installed = usePluginRead(
     host,
-    machine.apps?.length ? () => readInstalledPlugins(host) : null,
+    machine.apps?.length
+      ? () => host.rpc["plugins.installed.list"]({}).then(unwrapRpcResult)
+      : null,
     `device-apps:${machine.id}`,
     "device apps",
   );
@@ -83,7 +84,9 @@ export function SettingsDeviceCapabilities({
         <SecondaryButton
           key={tool.id}
           label={tool.title}
-          onPress={() => navigation.navigate("PluginLocalTool", { deploymentId, id: tool.id })}
+          onPress={() =>
+            navigation.navigate("SettingsDeviceDataTools", { deploymentId, id: tool.id })
+          }
         />
       ))}
       {machine.access ? (

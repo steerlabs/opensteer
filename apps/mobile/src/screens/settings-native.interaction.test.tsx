@@ -55,7 +55,7 @@ vi.mock("../ui/mobile-client-context.js", () => {
   const mobile = { getSnapshot: () => ({ selection: { hostClient: state.host } }) };
   return { useMobileClient: () => mobile };
 });
-const { useLocalServerSections } = await import("./local-server-sections.js");
+const { usePluginServerSections } = await import("./plugin-server-sections.js");
 const { NativeSettingsPage } = await import("./native-settings-page.js");
 const { SettingsMessagingScreen } = await import("./settings-messaging.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -669,62 +669,50 @@ it.each(["ios", "android"])(
 );
 
 it.each(["ios", "android"])(
-  "keeps local-server values secure and submits only changed values on %s",
+  "keeps a plugin server's secrets secure and submits only changed values on %s",
   async (os) => {
     state.os = os;
     await open("messaging");
-    const serverId = "isv_00000000-0000-4000-8000-000000000009";
-    const installed = {
-      installation: { id: "install-camera", pluginId: "camera", title: "Camera" },
-      servers: [{ id: serverId, status: "active", statusDetail: null }],
-    };
+    const pluginId = "camera";
     const secrets = [
-      { name: "PASSWORD", title: "Camera password" },
-      { name: "TOKEN", title: "Token" },
+      { name: "PASSWORD", title: "Camera password", stored: true },
+      { name: "TOKEN", title: "Token", stored: false },
     ];
     Object.defineProperty(host, "rpc", {
       value: {
         ...host.rpc,
-        "integration.platform.get": async () => ({
-          ok: true,
-          data: { installations: [installed] },
-        }),
-        "integration.server.secrets.list": async () => ({
-          ok: true,
-          data: {
-            servers: [
-              {
-                id: serverId,
-                installationId: installed.installation.id,
-                plugin: "Camera",
-                computer: "Studio Mac",
-                name: "camera",
-                secrets,
-              },
-            ],
-          },
-        }),
+        "plugins.server.secrets.list": async (input: { pluginId: string }) => {
+          expect(input).toEqual({ pluginId });
+          return { ok: true, data: { secrets } };
+        },
       },
     });
     function ServerSettings() {
-      const local = useLocalServerSections({
+      const server = usePluginServerSections({
         host,
-        by: { serverId },
         deploymentId: "deployment",
+        pluginId,
         name: "Camera",
-        onRemoved: () => {},
+        server: {
+          computerId: null,
+          state: "running",
+          kind: "stdio",
+          desiredState: "running",
+          lastError: null,
+          secretCount: secrets.length,
+        },
       });
       return (
         <>
-          <NativeSettingsPage sections={local.sections} />
-          {local.sheet}
+          <NativeSettingsPage sections={server.sections} />
+          {server.sheet}
         </>
       );
     }
     await act(async () => root!.render(<ServerSettings />));
     const dispatch = vi
       .spyOn(host, "dispatch")
-      .mockResolvedValue({ type: "integration.server.secrets.set" } as never);
+      .mockResolvedValue({ type: "plugins.server.secrets.set" } as never);
     await press("Change secrets");
     const save = row("Save");
     if (save.kind !== "primary") throw new Error("Missing save action");
@@ -743,8 +731,8 @@ it.each(["ios", "android"])(
     await act(async () => changed.onPress());
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
-        type: "integration.server.secrets.set",
-        serverId,
+        type: "plugins.server.secrets.set",
+        pluginId,
         secrets: { PASSWORD: "new-secret" },
       }),
     );

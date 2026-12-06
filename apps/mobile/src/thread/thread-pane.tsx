@@ -104,7 +104,6 @@ import {
   type TaskOutcome,
 } from "./task-status.js";
 import { WaitingQuestions } from "./waiting-questions.js";
-import { ThreadServerApprovals } from "../computers/computer-app-approval.js";
 import {
   TranscriptAppTabsContext,
   TranscriptSurfacesContext,
@@ -1675,9 +1674,6 @@ function ThreadPaneForUser(
       )}
       {snapshot.user === null ? null : (
         <>
-          {(voiceThread && onCall) || editingInPlace ? null : (
-            <ThreadServerApprovals hostClient={hostClient} threadId={thread.id} />
-          )}
           {(voiceThread && onCall) || editingInPlace || composerAsks ? null : (
             <WaitingQuestions
               canRespond={canRespond}
