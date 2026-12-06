@@ -916,6 +916,7 @@ test("a page uses its isolated gateway authority, calls tools as owner and never
     identity: { isSessionCurrent: async () => true },
     signingKey: new Uint8Array(32).fill(8),
     canonicalOrigin: "http://localhost:8799",
+    deploymentId: createId("deployment"),
     realOrigins: true,
   });
   gateway.installHttp(app);

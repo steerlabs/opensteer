@@ -95,6 +95,7 @@ async function gatewayWith(live: Set<string>) {
     identity: { isSessionCurrent: async () => true },
     signingKey,
     canonicalOrigin: cloud.canonical,
+    deploymentId: createId("deployment"),
     realOrigins: true,
     appHostSuffix: cloud.suffix,
   });
@@ -207,6 +208,7 @@ it("serves a visitor exactly the page that was decided: never a server published
     identity: { isSessionCurrent: async () => false },
     signingKey,
     canonicalOrigin: cloud.canonical,
+    deploymentId: createId("deployment"),
     realOrigins: true,
     appHostSuffix: cloud.suffix,
   });

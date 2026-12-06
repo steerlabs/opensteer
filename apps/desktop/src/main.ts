@@ -43,7 +43,7 @@ import {
 } from "./app/external-browsers.js";
 import { DesktopPasskeyRequests } from "./passkeys/passkey-requests.js";
 import { createMacosNativePasskeys } from "./passkeys/macos-native-passkeys.js";
-import { DesktopDownloads } from "./downloads/desktop-downloads.js";
+import { DesktopDownloads, desktopWindowDownloadOwner } from "./downloads/desktop-downloads.js";
 
 import { DesktopBrowserPresentationManager } from "./browser/browser-presentation.js";
 import { configureElectronBrowserCommandLine } from "./browser/browser-session-policy.js";
@@ -91,8 +91,6 @@ import { AccountDirectoryRefreshService } from "@opensteer/client/connections";
 import { installPublishedAppProtocol } from "./app/published-app-protocol.js";
 import {
   admittedDesktopUi,
-  desktopHomeUiDeploymentId,
-  desktopUrlOrigin,
   installDesktopAppProtocol,
   registerDesktopAppScheme,
 } from "./app/app-protocol.js";
@@ -455,7 +453,6 @@ async function runDesktop(
   });
   // The attached Home's own UI, once its build is known (`app://home-ui-<Home>`).
   let homeUi: DesktopHomeUi | null = null;
-  let selectedDeploymentId: () => DeploymentId | null = () => null;
   const admitsHomeUi = (origin: string) => homeUi?.admits(origin) ?? false;
   const uninstallAppProtocol = installDesktopAppProtocol(
     protocol,
@@ -466,7 +463,7 @@ async function runDesktop(
       media: (request) =>
         forwardMedia(request, (id) => hostTransport.mediaTransport(id), admitsHomeUi),
       homeUi: (deploymentId) => homeUi?.files(deploymentId) ?? null,
-      onHomeUiBooted: (origin) => homeUi?.booted(origin),
+      onHomeUiBooted: (origin) => homeUi?.booted(origin, { documentId: homeUi.documentId() }),
     },
   );
   let onUpdateFailure: ((failure: DesktopUpdateFailureReport) => void) | undefined;
@@ -501,12 +498,7 @@ async function runDesktop(
     usbDevices,
     {
       accept: (windowSession) =>
-        downloads.accept(
-          windowSession,
-          (contents) =>
-            desktopHomeUiDeploymentId(desktopUrlOrigin(contents?.getURL())) ??
-            selectedDeploymentId(),
-        ),
+        downloads.accept(windowSession, (item) => desktopWindowDownloadOwner(item, admitsHomeUi)),
     },
     () => attachedHostOrigin(hostTransport),
     admitsHomeUi,
@@ -1718,7 +1710,11 @@ async function runDesktop(
     openStandardUi: (pathname) => desktopHomeUi.openStandard(pathname),
     homeUi: {
       admits: (origin) => desktopHomeUi.admits(origin),
-      booted: (origin) => desktopHomeUi.booted(origin),
+      booted: (origin, documentToken) =>
+        desktopHomeUi.booted(origin, {
+          documentId: desktopHomeUi.documentId(),
+          ...(documentToken ? { documentToken } : {}),
+        }),
     },
     passkeys,
     localVisibility,
@@ -1912,7 +1908,10 @@ async function runDesktop(
       // cancel; what that page asked for ends with it. The bundled app runs in this one window,
       // and `did-navigate` is a committed main-frame document, never a blocked navigation.
       const abandonHostRequests = () => hostTransport.cancelForwardedRequests();
-      window.webContents.on("did-navigate", abandonHostRequests);
+      window.webContents.on("did-navigate", (_event, url) => {
+        abandonHostRequests();
+        desktopHomeUi.committed(url);
+      });
       window.webContents.on(
         "did-fail-load",
         (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
@@ -2254,7 +2253,6 @@ async function runDesktop(
   const detachHomeUiMenu = desktopHomeUi.subscribe((state) =>
     showDesktopHomeUiMenu(Menu.getApplicationMenu(), state),
   );
-  selectedDeploymentId = () => access.snapshot().selectedDeploymentId;
   // The Home the window is attached to: asked for its own UI when it is selected and when
   // it connects, each a safe moment to switch the window.
   let homeUiAttachment: string | null = null;

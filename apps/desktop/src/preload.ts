@@ -235,9 +235,13 @@ ipcRenderer.on(
   },
 );
 
+// Fresh per-document token created once when this preload loads for a main-frame document.
+const documentToken = globalThis.crypto.randomUUID();
+
 async function invoke<T>(channel: string, input?: unknown): Promise<T> {
   return ipcRenderer.invoke(channel, {
     bridgeToken,
+    documentToken,
     ...(input === undefined ? {} : { input }),
   }) as Promise<T>;
 }
