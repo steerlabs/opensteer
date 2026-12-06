@@ -13,6 +13,15 @@
 # Each certificate's name is in its own config: LibreSSL takes the subject from the config and
 # ignores -subj (run 20261122T221025Z-d20c2ea7 made both certificates "CN=placeholder", and Node's
 # client then took the leaf for self-signed).
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      printf '%s\n' \
+        "Usage: bash scripts/test-vm/fixture-authority-files.sh [--verify] DIR AUTHORITY_NAME ACCOUNT_NAME" \
+        "Creates test authority and account certificates and keys in DIR. --verify checks existing files."
+      exit 0 ;;
+  esac
+done
 set -euo pipefail
 verify_only=0
 if [ "${1:-}" = "--verify" ]; then

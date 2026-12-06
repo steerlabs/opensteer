@@ -1,3 +1,9 @@
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: node scripts/stamp-release-package.cjs PACKAGE.json\nRewrites the package version and build metadata with the release identity.",
+  );
+  process.exit(0);
+}
 const { lstatSync, readFileSync, writeFileSync } = require("node:fs");
 const { resolve } = require("node:path");
 

@@ -26,7 +26,7 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
 
 Input files (keep mode 0600, delete temp files afterwards):
   egress password-file: plain password text (trailing whitespace trimmed); url is https://host:port
-  backup-add JSON:      {"endpoint":"https://...","bucket":"...","prefix":"...","accessKeyId":"...","secretAccessKey":"...","region?":"us-east-1"}
+  backup-add JSON (region optional): {"endpoint":"https://...","bucket":"...","prefix":"...","accessKeyId":"...","secretAccessKey":"...","region":"us-east-1"}
   backup-rotate JSON:   {"prefix":"...","accessKeyId":"...","secretAccessKey":"..."}
   restore-backup JSON:  {"targetId":"<uuid>","password":"<new-restic-password>"}
 

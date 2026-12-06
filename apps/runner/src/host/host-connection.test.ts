@@ -2668,6 +2668,25 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
+  it("probes the Host socket once it is in service when wake() arrived during setup", async () => {
+    const host = await fakeAgentsHost();
+    const runner = engineRecheckRunner(host.url, () => true, undefined, 80);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      // Before the first attach there is no connection for wake() to probe.
+      runner.connection.wake();
+      await host.until(() => host.attaches.length === 1, "first attach");
+      // The fake host never answers heartbeats, so the deferred probe replaces the socket.
+      await host.until(() => host.hellos.length === 2, "reconnect after the deferred probe");
+    } finally {
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
   it("keeps an open Host socket when any Host frame answers wake()", async () => {
     const host = await fakeAgentsHost();
     const runner = engineRecheckRunner(host.url, () => true, undefined, 200);
@@ -2699,37 +2718,64 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
-  it("cuts reconnect backoff short when wake() is called", async () => {
-    const host = await fakeAgentsHost();
-    const runner = engineRecheckRunner(host.url, () => true, undefined, 200);
-    const abort = new AbortController();
-    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.99);
-    let running: Promise<void> | undefined;
-    try {
-      running = runner.connection.run(abort.signal);
-      await host.until(() => host.attaches.length === 1, "first attach");
-
-      // Drop the socket multiple times so backoff grows well above a couple seconds.
-      for (let generation = 1; generation <= 4; generation += 1) {
+  it.each(["in backoff", "during disconnect"])(
+    "cuts reconnect backoff short when wake() is called %s",
+    async (phase) => {
+      const host = await fakeAgentsHost();
+      const runner = engineRecheckRunner(host.url, () => true);
+      const abort = new AbortController();
+      const readyToWake = Promise.withResolvers<void>();
+      const finishDisconnect = Promise.withResolvers<void>();
+      const random = vi.spyOn(Math, "random").mockReturnValue(0);
+      const connectionLost = runner.runtime.connectionLost.bind(runner.runtime);
+      const drop = (generation: number) =>
         host.send(generation, {
           error: { code: "internal", message: "transient drop" },
           type: "host.error",
         });
-        await host.until(() => runner.errors.length >= generation, `error ${generation}`);
+      const running = runner.connection.run(abort.signal);
+      try {
+        await host.until(() => host.attaches.length === 1, "first attach");
+        // Accumulate two failures without waiting for their jittered backoff.
+        for (const generation of [1, 2]) {
+          drop(generation);
+          await host.until(
+            () => host.attaches.length === generation + 1,
+            `attach ${generation + 1}`,
+          );
+        }
+
+        // The third failure would sleep for 3.96 seconds, longer than the attach wait.
+        random.mockReturnValue(0.99);
+        if (phase === "during disconnect") {
+          vi.spyOn(runner.runtime, "connectionLost").mockImplementationOnce(async (sink) => {
+            readyToWake.resolve();
+            await finishDisconnect.promise;
+            await connectionLost(sink);
+          });
+        } else {
+          random.mockImplementationOnce(() => {
+            readyToWake.resolve();
+            return 0.99;
+          });
+        }
+        drop(3);
+        await withTimeout(readyToWake.promise, 2_000, {
+          timeoutError: () => new Error(`Runner never reached ${phase}`),
+        });
         runner.connection.wake();
-        await host.until(
-          () => host.hellos.length === generation + 1,
-          `reconnect ${generation + 1}`,
-        );
+        finishDisconnect.resolve();
+        await host.until(() => host.attaches.length === 4, "attach after wake");
+      } finally {
+        random.mockRestore();
+        abort.abort();
+        finishDisconnect.resolve();
+        await running;
+        await runner.runtime.close();
+        await host.close();
       }
-    } finally {
-      randomSpy.mockRestore();
-      abort.abort();
-      await running;
-      await runner.runtime.close();
-      await host.close();
-    }
-  });
+    },
+  );
 
   function engineRecheckRunner(
     hostUrl: URL,

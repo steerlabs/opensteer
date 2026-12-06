@@ -439,7 +439,7 @@ export class ReconnectingHostConnection {
   #work: { readonly socket: WebSocket; readonly work: RunnerWorkSession } | undefined;
   /** This Runner hung up itself to say hello again, which is not a failure. */
   #reconnectForEngines = false;
-  /** Wake cut backoff or replaced a silent socket, so the next connect runs at once. */
+  /** A wake calls for an immediate reconnect if this connection attempt ends. */
   #wakeReconnect = false;
   #reconnectSleep: AbortController | undefined;
   #wakeActiveConnection: (() => void) | undefined;
@@ -665,12 +665,13 @@ export class ReconnectingHostConnection {
    * short, or probes a seemingly-open socket and replaces it quickly if silent.
    */
   wake(): void {
-    if (this.#reconnectSleep) {
-      this.#wakeReconnect = true;
-      this.#reconnectSleep.abort();
+    if (this.#wakeActiveConnection && this.#socket?.readyState === WebSocket.OPEN) {
+      this.#wakeActiveConnection();
       return;
     }
-    this.#wakeActiveConnection?.();
+    // Teardown can still be running when wake arrives, before backoff has a timer.
+    this.#wakeReconnect = true;
+    this.#reconnectSleep?.abort();
   }
 
   /**
@@ -1659,6 +1660,11 @@ export class ReconnectingHostConnection {
       wakeProbeTimer.unref();
     };
     this.#wakeActiveConnection = wakeActive;
+    // A wake during setup could not probe this socket yet, so probe it now.
+    if (this.#wakeReconnect && socket.readyState === WebSocket.OPEN && !signal.aborted) {
+      this.#wakeReconnect = false;
+      wakeActive();
+    }
     const acceptsDeviceFacts = welcome.acceptsDeviceFacts === true;
     const stopGrantsWatch =
       acceptsDeviceFacts && this.#computerUse

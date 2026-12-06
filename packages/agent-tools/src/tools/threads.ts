@@ -90,7 +90,7 @@ export const opensteer_task_list = defineAgentTool({
   name: "opensteer_task_list",
   title: "List tasks",
   description:
-    "List reachable tasks, newest updated first, up to 50 per page. query searches titles and messages. parentTaskId lists the tasks that task delegated, with delegationId and taskStatus. changedSince lists tasks with new messages, settled questions or non-quiet Done changes after that time.",
+    "List reachable tasks, newest updated first, up to 50 per page. query searches titles and messages. parentTaskId lists tasks nested under or delegated by that task. delegationId and taskStatus can be null. changedSince lists tasks with new messages, settled questions or non-quiet Done changes after that time.",
   input: z.strictObject({
     changedSince: IsoDateTimeSchema.optional(),
     cursor: CursorSchema.optional(),

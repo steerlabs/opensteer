@@ -3,6 +3,14 @@ import { spawnSync } from "node:child_process";
 import { writeFileSync, existsSync, statSync, renameSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { shutdownEvidence } from "./evidence.js";
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/public-download/shutdown-observer.ts APP VERSION OUTPUT.json\nRecords whether Desktop and its Home processes shut down in the release proof VM.",
+  );
+  process.exit(0);
+}
+
 const [app, , out] = process.argv.slice(2) as [string, string, string];
 if (!existsSync("/Volumes/My Shared Files/inputs")) throw new Error("Guest only");
 const rows = spawnSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" })

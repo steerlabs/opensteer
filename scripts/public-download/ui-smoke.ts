@@ -3,6 +3,14 @@ import { spawnSync } from "node:child_process";
 import { writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/public-download/ui-smoke.ts OUTPUT_DIR\nExercises the Desktop UI inside the qualification VM and writes screenshots and other evidence.",
+  );
+  process.exit(0);
+}
+
 const out = process.argv[2]!;
 assert(existsSync("/Volumes/My Shared Files/inputs"), "Guest only");
 const driver = path.join(out, "ax-driver");

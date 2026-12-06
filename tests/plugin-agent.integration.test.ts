@@ -583,8 +583,9 @@ test.each(["trigger", "watch"] as const)(
 
 async function connect(
   mode: ThreadAccessMode,
-  access?: "read" | "read-write" | "everything",
+  access: "read" | "read-write" | "everything",
   pluginId = plugin,
+  tasks = false,
 ) {
   const connections = new AgentConnectionStore(database);
   const grant: AgentGrant =
@@ -592,16 +593,8 @@ async function connect(
       ? { scope: "everything" }
       : {
           scope: "selected",
-          tasks: false,
-          resources: access
-            ? [{ kind: "plugin", target: { kind: "installed", pluginId }, access }]
-            : [
-                {
-                  kind: "plugin",
-                  target: { kind: "installed", pluginId: "app_uninstalled" },
-                  access: "read",
-                },
-              ],
+          tasks,
+          resources: [{ kind: "plugin", target: { kind: "installed", pluginId }, access }],
         };
   const connection = await connections.create({
     userId: personal.userId,
@@ -618,6 +611,45 @@ async function connect(
 
 const readCall = { calls: { path: "tools.fixture.read", input: { amount: 1 } } };
 const writeCall = { calls: { path: "tools.fixture.reviewed", input: { amount: 7 } } };
+
+test("a Run reads hidden and missing plugins alike", async () => {
+  const uninstalled = "app_uninstalled";
+  const connection = await connect("full-access", "read", uninstalled, true);
+  const started = await run("full-access");
+  await database
+    .updateTable("runs")
+    .set({ connectionId: connection.connectionId })
+    .where("id", "=", started.claims.runId)
+    .execute();
+  const live = await store.admitExecution({
+    ownerUserId: started.userId,
+    subject: { kind: "binding", bindingId: started.key },
+  });
+  const caller = { ...started, agentConnection: live.agentConnection! };
+  const read = (pluginId: string) =>
+    mcp.callToolResult(
+      "token",
+      "plugin_resources",
+      { pluginId, resource: "workflows" },
+      {
+        caller,
+        operationKey: randomUUID(),
+      },
+    );
+  const missing = await read(uninstalled);
+  expect(await read(plugin)).toEqual(missing);
+  expect(await read("app_never_granted")).toEqual(missing);
+  const error = { code: "not_found", message: "That item is unavailable.", next: null };
+  expect(missing).toEqual({
+    isError: true,
+    structuredContent: { error },
+    content: [{ type: "text", text: JSON.stringify({ error }) }],
+  });
+  for (const app of ["fixture", "missing"]) {
+    const skills = await call(caller, "plugin_skills", { app }, true);
+    expect(skills).toEqual({ error });
+  }
+});
 
 test("connected discovery reads published data without running a plugin's linked-account loaders", async () => {
   const source = pluginFixtureFiles(1, ["api.fixture.invalid"]).map((file) =>
@@ -724,7 +756,7 @@ test("connected discovery reads published data without running a plugin's linked
 
 test("connected plugin discovery and calls enforce the selected installation and read/write access", async () => {
   const reader = await connect("full-access", "read");
-  const unshared = await connect("full-access");
+  const unshared = await connect("full-access", "read-write", "app_uninstalled");
   const hidden = await call(unshared, "discover", { id: "tools.fixture" }, true);
   expect(hidden).toMatchObject({ error: { code: "not_found", next: null } });
   expect(JSON.stringify(hidden)).toBe(
@@ -734,6 +766,22 @@ test("connected plugin discovery and calls enforce the selected installation and
   await expect(call(unshared, "plugin_call", readCall)).rejects.toMatchObject({
     message: "Plugin tool is unavailable to this caller.",
   });
+  const absent = { error: { code: "not_found", message: "That item is unavailable.", next: null } };
+  for (const namespace of ["tools.fixture", "tools.missing"]) {
+    expect(
+      await call(
+        unshared,
+        "plugin_call",
+        {
+          calls: { path: `${namespace}.read`, input: readCall.calls.input },
+        },
+        true,
+      ),
+    ).toEqual(absent);
+    expect(await call(unshared, "plugin_execute", { namespace, code: "return 1;" }, true)).toEqual(
+      absent,
+    );
+  }
   const found = await call(reader, "discover", { id: "tools.fixture" });
   const items = found.items as { id: string; input?: string }[];
   expect(items.find(({ id }) => id === "tools.fixture.read")).toHaveProperty("input");

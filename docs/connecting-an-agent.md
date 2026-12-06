@@ -28,16 +28,17 @@ Scopes are `opensteer` and `offline_access`; every connection gets both.
 
 ## Tokens
 
-- An access token lasts one hour. Refresh at `/token` with `grant_type=refresh_token`.
-- Each refresh returns a new refresh token, and the old one stops working. If the answer was lost,
-  the same refresh token returns the same pair for 30 seconds. Any other reuse disconnects the
-  agent, so store only the latest refresh token and keep it secret.
+- An OAuth access token lasts one hour. Refresh at `/token` with `grant_type=refresh_token`.
+- Each refresh rotates the refresh token. A retry by the same client for the same resource can
+  recover the pair within 30 seconds while the successor is unused. Reuse of a retained retired token
+  outside that retry window or after rotation of its successor disconnects the agent. Keep only the
+  latest refresh token and keep it secret.
 - A connection ends after 90 days unused, or when the person disconnects it.
 
 ## Without OAuth
 
 For a client that cannot do OAuth, the person creates an access token in **Settings → Connected
-agents** and gives it to the client. It is sent the same way and ends the same way.
+agents** and gives it to the client. Send it the same way. It lasts until the connection ends.
 
 ## After connecting
 

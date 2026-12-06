@@ -77,6 +77,12 @@ export function checkAccessTrace(file, task) {
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node .github/scripts/ci-native-access.mjs TRACE.jsonl TASK\nChecks that a native CI task reads only its declared repository inputs.",
+    );
+    process.exit(0);
+  }
   const [file, task] = process.argv.slice(2);
   if (!file || !task) throw new Error("Usage: ci-native-access.mjs <trace.jsonl> <task>");
   const uncovered = checkAccessTrace(file, task);

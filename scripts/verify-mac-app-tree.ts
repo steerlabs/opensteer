@@ -5,6 +5,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runBounded } from "./command-runner.js";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/verify-mac-app-tree.ts [SCENARIO]\nVerifies app-tree handling using temporary macOS fixtures and writes a report.",
+  );
+  process.exit(0);
+}
+
 const directory = await mkdtemp(
   path.join(process.env.OPENSTEER_PHASE_F_EVIDENCE_DIRECTORY ?? tmpdir(), "opensteer-tree-review-"),
 );

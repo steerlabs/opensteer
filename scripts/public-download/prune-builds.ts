@@ -3,6 +3,14 @@ import { z } from "zod";
 import { acquireReleaseLock } from "../command-runner.js";
 import { journeyWorkDirectory } from "./work-directory.js";
 import { pruneCompletedBuild } from "./build-cleanup.js";
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/public-download/prune-builds.ts REVISION_SHA...\nRemoves completed release build intermediates for the given revisions.",
+  );
+  process.exit(0);
+}
+
 const revisions = z
   .array(z.string().regex(/^[a-f0-9]{40}$/u))
   .nonempty()

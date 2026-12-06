@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+  printf '%s\n' 'Usage: bash deploy/home/install-managed-unit.sh HOME_DIR UNIT_PREFIX' \
+    'Installs and starts the systemd unit that completes managed Home setup.'
+  exit 0
+fi
 set -euo pipefail
 umask 077
 home_dir=$1

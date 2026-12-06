@@ -51,6 +51,12 @@ function requireCanonicalReleaseIdentity(repositoryRoot, environment = process.e
 module.exports = { requireCanonicalReleaseIdentity };
 
 if (require.main === module) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node scripts/release-identity.cjs [--github-output]\nVerifies the release source and version. --github-output appends the verified identity to GITHUB_OUTPUT.",
+    );
+    process.exit(0);
+  }
   try {
     const repositoryRoot = resolve(__dirname, "..");
     const identity = requireCanonicalReleaseIdentity(repositoryRoot);

@@ -145,6 +145,12 @@ export async function inventoryClaudeDistribution(
 
 const entry = process.argv[1];
 if (entry && import.meta.url === pathToFileURL(resolve(entry)).href) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: pnpm exec tsx scripts/check-no-claude-executable.ts ARTIFACT_OR_IMAGE_DIR\nChecks an extracted distribution for bundled Claude executables.",
+    );
+    process.exit(0);
+  }
   const directory = process.argv[2];
   if (!directory)
     throw new Error(

@@ -414,6 +414,18 @@ export function decide(
   // Packages whose own files changed, including test-only edits that select no dependents.
   const touched = new Set();
   const direct = new Set();
+  // The help test discovers entry points on disk, so it has no import edge to them.
+  const helpTest = "tests/scripts-help.test.ts";
+  if (
+    repo.tracked.includes(helpTest) &&
+    files.some(
+      (file) =>
+        /^(?:scripts|\.github\/scripts)\//u.test(file) ||
+        (file.startsWith("deploy/") &&
+          /^(?:install(?:-.+)?|package-installer)\.sh$/u.test(basename(file))),
+    )
+  )
+    direct.add(helpTest);
   const whole = { tests: full, integration: full, "browser-journeys": full };
   let everything = full;
   let typecheckAll = full;
@@ -729,6 +741,12 @@ export async function lastFullRunSha({
     .sort((left, right) => right.run_number - left.run_number)[0]?.head_sha;
 }
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node .github/scripts/ci-changes.mjs\nSelects CI lanes and test shards using the workflow environment and the Git diff.",
+    );
+    process.exit(0);
+  }
   let unchangedSince;
   if (process.env.EVENT_NAME === "schedule") {
     // A failed lookup runs the full plan rather than skip it.

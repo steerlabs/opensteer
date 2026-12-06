@@ -57,5 +57,5 @@ transport, and probe results (no identifiers).
 9. **Removal**: remove while Mac is offline, remove then replug, restart desktop — no self-reattach
    and no carried approvals.
 
-Typing, clearing, element-index targets, wake, person input, and live video remain unavailable until
-each passes hardware qualification.
+Also qualify typing, clearing, element-index targets, wake, and live video with person input on
+hardware where supported.

@@ -165,6 +165,12 @@ module.exports = {
 };
 
 if (require.main === module) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node scripts/release-agent-phone.cjs RELEASE_DIR TRUSTED_RECEIPT\nVerifies the Agent Phone APK and its trusted signing receipt.",
+    );
+    process.exit(0);
+  }
   const [directory, receiptPath] = process.argv.slice(2);
   if (!directory || !receiptPath)
     throw new Error("Usage: node scripts/release-agent-phone.cjs <directory> <trusted-receipt>");

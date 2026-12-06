@@ -280,6 +280,12 @@ export const protocolProblems = () => [
 ];
 
 if (process.argv[1]?.endsWith("protocol-snapshot.ts")) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: pnpm exec tsx scripts/plugin-engine/protocol-snapshot.ts [--check]\nRegenerates the plugin protocol snapshot. --check verifies it without writing.",
+    );
+    process.exit(0);
+  }
   if (process.argv.includes("--check")) {
     const problems = protocolProblems();
     for (const problem of problems) console.error(problem);

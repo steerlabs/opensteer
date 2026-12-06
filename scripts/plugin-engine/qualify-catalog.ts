@@ -29,6 +29,13 @@ import {
 import { rewriteUpstreamSource } from "@opensteer/plugin-engine-catalog";
 import { startRuntimeCheck } from "./runtime-check.ts";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm qualify:plugin-catalog CATALOG_DIR REPORT_DIR [--concurrency N] [--timeout SECONDS] [--rewrite]\nBuilds each catalog document in the engine sandbox and appends results to REPORT_DIR.",
+  );
+  process.exit(0);
+}
+
 const repository = resolve(import.meta.dirname, "../..");
 const [catalogArgument, reportArgument, ...flags] = process.argv.slice(2);
 if (catalogArgument === undefined || reportArgument === undefined)

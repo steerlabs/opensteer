@@ -31,7 +31,7 @@ export const opensteer_request_answer = defineAgentTool({
   name: "opensteer_request_answer",
   title: "Answer a Request",
   description:
-    "Answer an ordinary question with its response shape and the expectedRevision you read; this needs write access to the asking task. Permission Requests are the person's to approve.",
+    "Answer a question a task's engine asked, with its response shape and the expectedRevision you read. This needs write access to the asking task. Questions from ask_person and permission Requests go to the person.",
   input: z.strictObject({
     requestId: RequestIdSchema,
     response: RequestResponseSchema,

@@ -12,6 +12,13 @@ import {
 } from "./release-agent-phone.cjs";
 import { runBounded } from "./command-runner.js";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/verify-release-agent-phone.ts --artifact DIR --debug-apk APK --evidence-dir DIR --receipt-sha256 DIGEST\nVerifies the signed release APK and checks that packaging rejects invalid artifacts.",
+  );
+  process.exit(0);
+}
+
 // Real APK qualification: the failures above are exercised without provider,
 // registry, notarization or Git writes. Keep all mutation under evidence-dir.
 const { values } = parseArgs({

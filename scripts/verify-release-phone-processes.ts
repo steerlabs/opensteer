@@ -7,6 +7,13 @@ import { fileURLToPath } from "node:url";
 import { runBounded } from "./command-runner.js";
 import { runMacPreparations } from "./mac-preparation.js";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/verify-release-phone-processes.ts\nChecks Agent Phone release process ownership and cleanup with temporary fixtures.",
+  );
+  process.exit(0);
+}
+
 const directory = await mkdtemp(
   path.join(
     process.env.OPENSTEER_PHASE_F_EVIDENCE_DIRECTORY ?? tmpdir(),

@@ -7,6 +7,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: node scripts/verify-runner-container.mjs IMAGE\nRuns a smoke test in the supplied Docker Runner image and removes its temporary files.",
+  );
+  process.exit(0);
+}
+
 const execute = promisify(execFile);
 const image = process.argv[2];
 const appArmorProfile = process.env.OPENSTEER_RUNNER_SMOKE_APPARMOR_PROFILE ?? "unconfined";

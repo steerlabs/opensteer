@@ -5,6 +5,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/generate-test-tls-fixtures.ts\nRegenerates the repository's TLS certificate and key fixtures for tests.",
+  );
+  process.exit(0);
+}
+
 const root = fileURLToPath(new URL("..", import.meta.url));
 const temporary = mkdtempSync(path.join(tmpdir(), "opensteer-test-tls-"));
 function openssl(...args: string[]): void {

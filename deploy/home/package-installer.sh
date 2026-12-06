@@ -26,7 +26,8 @@ package=$(mktemp -d)
 trap 'rm -rf -- "$package"' EXIT
 base64 -d <<'OPENSTEER_HOME_FILES' | tar -xzf - -C "$package"
 HEADER
-  tar -C "$package" -czf - . | base64 | fold -w 76
+  # macOS tar would add AppleDouble entries and xattr headers, which an update refuses.
+  COPYFILE_DISABLE=1 tar --no-xattrs -C "$package" -czf - . | base64 | fold -w 76
   cat <<'FOOTER'
 OPENSTEER_HOME_FILES
 bash "$package/install.sh" "$@"

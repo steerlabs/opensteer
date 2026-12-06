@@ -50,6 +50,12 @@ export function probeObserverPython(python: string, roots = new Set<number>()) {
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: pnpm exec tsx scripts/smoke-desktop-release-python.ts\nResolves the Python executable and dependencies used by the Desktop release smoke.",
+    );
+    process.exit(0);
+  }
   const python = await resolveObserverPython(process.env);
   console.log(await probeObserverPython(python));
   if (process.env.GITHUB_ENV)

@@ -22,9 +22,9 @@ description: External Slack/iMessage channel setup, external OAuth provider cons
   then add chats under Connected agents. Slack does not retain messages sent while paused.
 - **iMessage**: configure on the Mac signed in to the bot's Apple account (Settings → Messaging →
   iMessage) with Messages connected at read and send; link "me" by texting the code from your phone.
-  iMessage delivers messages sent while paused once resumed. Real Messages runs only in a VM; real
-  Apple account behavior needs manual qualification. Web mock states: `?mock-agents=chats` and
-  `chats-empty`.
+  iMessage delivers messages sent while paused once resumed. The Mac's desktop helper reads and
+  sends through Messages. Real Apple account behavior needs manual qualification. Web mock states:
+  `?mock-agents=chats` and `chats-empty`.
 - Owners enter provider secrets and bot tokens through the product, never in commits or logs.
 
 ## External OAuth provider registration
@@ -44,9 +44,9 @@ Provider endpoints and validation live in
   - **GitHub App**: enable expiring user tokens, disable OAuth during installation, register the
     exact installation URL (`https://github.com/apps/<app-slug>/installations/new`); user
     authorization and repository selection stay separate.
-- Changing `allowedScopes` or `placement.hosts` in `deploy/account/oauth-providers.json` makes
-  existing grants reconnect; omitting `placement` disables one-click sign-in (`header` is lowercase,
-  `scheme: null` means no scheme prefix).
+- Refresh refuses grants that exceed `allowedScopes` in `deploy/account/oauth-providers.json`.
+  `placement.hosts` limits where managed tokens can be sent. Omitting `placement` disables one-click
+  sign-in (`header` is lowercase, `scheme: null` means no scheme prefix).
 
 ## Production GCP OAuth registry rollout
 
@@ -63,7 +63,7 @@ Credentials live only in GCP Secret Manager (`opensteer-account-runtime`);
    `account-runtime-v<N>` in the GitHub `account` environment (or private `opensteer-infra` overlay
    `account.yaml`) and deploy the Account image and manifest together. Roll back by restoring the
    previous image with its secret pin and class.
-4. Verify `/v1/oauth-broker/metadata?version=4` lists every provider with its placement, then qualify
-   consent, renewal, and revocation with an updated Host. Account deploys before Beta/Stable desktop
-   releases (in-flight attempts and uncommitted refresh recovery across cutover must restart or
-   reconnect).
+4. Verify `/v1/oauth-broker/metadata?version=5` lists every provider and any configured placement,
+   then qualify consent, renewal, and revocation with an updated Host. Account deploys before
+   Beta/Stable desktop releases (in-flight attempts and uncommitted refresh recovery across cutover
+   must restart or reconnect).

@@ -18,6 +18,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { tryKernelLock } from "@opensteer/shared/kernelLock";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/test-vm/contract-journey.ts [CASE...]\nRuns selected Mac VM job qualification cases and writes a JSON report.",
+  );
+  process.exit(0);
+}
+
 const out = realpathSync(mkdtempSync(path.join(tmpdir(), "opensteer-vm-contract-")));
 const runner = path.resolve("scripts/test-vm.ts");
 const sha = "c57dd74a1c6fbd35cd1a07bf5a3f22c89b26f014";

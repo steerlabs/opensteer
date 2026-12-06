@@ -31,8 +31,9 @@ import {
   managedHomeClaimPath,
   managedHomeClaimReceiptSigningBytes,
 } from "../packages/control-plane-protocol/src/cloud-computers.ts";
+import { MediaLinkClient } from "../packages/client/src/media/media-link-client.ts";
 import { officialOpensteerAccountProviderId } from "../packages/control-plane-protocol/src/index.ts";
-import { decodeBrowserFrameEnvelope } from "../packages/protocol/src/browser.ts";
+import { MediaCodec, isKeyFrame } from "../packages/media/src/wire.ts";
 import { scopedPersonalApiVersion } from "../packages/protocol/src/personal-sync.ts";
 
 import {
@@ -47,6 +48,13 @@ import {
   redact,
   verifierTarget,
 } from "./verify-home-deployment-support.mjs";
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/verify-home-deployment.mjs\nBuilds and verifies a Linux Home deployment end to end (default target: colima).\nSet OPENSTEER_HOME_VERIFIER_TARGET=local on a Linux host to verify locally.",
+  );
+  process.exit(0);
+}
 
 const root = resolve(import.meta.dirname, "..");
 const requireHost = createRequire(resolve(root, "apps/host/package.json"));
@@ -915,6 +923,127 @@ async function waitForHarnessCatalog(api, cookie, ca, environmentId, harnessInst
   }
 }
 
+async function receiveBrowserPicture(mediaUrl, socketOptions, sessionId, surfaceId, url) {
+  let mediaSocket;
+  let handle;
+  let lastState;
+  let settled = false;
+  let resolvePicture;
+  let rejectPicture;
+  const picture = new Promise((resolve, reject) => {
+    resolvePicture = resolve;
+    rejectPicture = reject;
+  });
+  const timer = setTimeout(() => {
+    done(
+      new Error(
+        `No browser picture over /v1/media for ${url}. Last state: ${JSON.stringify(lastState)}`,
+      ),
+    );
+  }, 30_000);
+  const done = (error) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    if (error) rejectPicture(error);
+    else resolvePicture();
+  };
+  const media = new MediaLinkClient(
+    (callbacks) => {
+      const ws = new WebSocket(mediaUrl, socketOptions);
+      mediaSocket = ws;
+      ws.on("open", () => callbacks.onOpen());
+      ws.on("message", (data, binary) => {
+        if (!binary) return;
+        const raw = Array.isArray(data)
+          ? Buffer.concat(data)
+          : Buffer.isBuffer(data)
+            ? data
+            : new Uint8Array(data);
+        callbacks.onMessage(raw);
+      });
+      ws.on("error", (error) => done(error));
+      ws.on("close", (code, reason) => {
+        const text = reason.toString();
+        callbacks.onClose(code, text);
+        done(new Error(`Browser media link closed before a picture arrived (${code} ${text})`));
+      });
+      return {
+        get readyState() {
+          return ws.readyState === WebSocket.OPEN
+            ? "open"
+            : ws.readyState === WebSocket.CONNECTING
+              ? "connecting"
+              : "closed";
+        },
+        send: (record) => ws.send(record),
+        close: (code, reason) => {
+          if (ws.readyState === WebSocket.OPEN) ws.close(code, reason);
+          else if (ws.readyState === WebSocket.CONNECTING) ws.terminate();
+        },
+      };
+    },
+    { maxLongSide: 1920, autoReconnect: false },
+  );
+  try {
+    handle = media.subscribe({
+      target: { kind: "browser", sessionId, surfaceId },
+      mode: "watch",
+      viewLongSide: 1280,
+      callbacks: {
+        onState(state) {
+          lastState = state;
+          if (state.phase === "failed" && state.reason !== "no-picture") {
+            done(
+              new Error(
+                `Browser media stream failed for ${url}: ${state.reason ?? "unknown reason"}`,
+              ),
+            );
+          }
+        },
+        onFrame(header, payload) {
+          try {
+            assert.ok(isKeyFrame(header), "First browser media frame must be a keyframe");
+            assert.ok(header.width > 0 && header.height > 0, "Media frame has invalid dimensions");
+            assert.ok(payload.byteLength > 0, "Media frame has an empty payload");
+            if (header.codec === MediaCodec.JPEG) {
+              assert.ok(
+                payload.byteLength >= 2 && payload[0] === 0xff && payload[1] === 0xd8,
+                "JPEG media frame payload is missing SOI marker",
+              );
+            } else if (header.codec === MediaCodec.H264_ANNEX_B) {
+              assert.ok(
+                (payload.byteLength >= 4 &&
+                  payload[0] === 0 &&
+                  payload[1] === 0 &&
+                  payload[2] === 1) ||
+                  (payload.byteLength >= 5 &&
+                    payload[0] === 0 &&
+                    payload[1] === 0 &&
+                    payload[2] === 0 &&
+                    payload[3] === 1),
+                "H.264 media frame payload is missing Annex B start code",
+              );
+            } else {
+              assert.fail(`Unexpected media frame codec: ${header.codec}`);
+            }
+            handle.decoded(header);
+            done();
+          } catch (error) {
+            done(error);
+          }
+        },
+      },
+    });
+    await picture;
+  } finally {
+    clearTimeout(timer);
+    handle?.unsubscribe();
+    media.dispose();
+    if (mediaSocket && mediaSocket.readyState !== WebSocket.CLOSED) mediaSocket.terminate();
+  }
+}
+
 async function browserJourney(
   api,
   cookie,
@@ -934,17 +1063,19 @@ async function browserJourney(
   const { viewer } = await dispatch(api, cookie, { type: "tab.activate", tabId: tab.tabId });
   const { sessionId, surfaceId } = viewer;
   assert.ok(sessionId && surfaceId);
-  const socket = new WebSocket(
-    `wss://${managed ? managedHostname : hostname}:${bind + (managed ? 3 : 1)}/v1/browser-sessions/${sessionId}/connect?mode=watch`,
-    {
-      ca,
-      headers: {
-        ...apiVersionHeaders(),
-        origin: managed ? `https://${managedHostname}` : origin,
-        cookie,
-      },
-      lookup: lookupLoopback,
+  const baseUrl = `wss://${managed ? managedHostname : hostname}:${bind + (managed ? 3 : 1)}`;
+  const socketOptions = {
+    ca,
+    headers: {
+      ...apiVersionHeaders(),
+      origin: managed ? `https://${managedHostname}` : origin,
+      cookie,
     },
+    lookup: lookupLoopback,
+  };
+  const socket = new WebSocket(
+    `${baseUrl}/v1/browser-sessions/${sessionId}/connect?mode=watch`,
+    socketOptions,
   );
   try {
     await new Promise((resolve, reject) => {
@@ -958,14 +1089,13 @@ async function browserJourney(
           ),
         30_000,
       );
+      const finish = (fn, value) => {
+        clearTimeout(timer);
+        fn(value);
+      };
       socket.on("message", (data, binary) => {
         try {
-          if (binary) {
-            const { header } = decodeBrowserFrameEnvelope(new Uint8Array(data));
-            if (header.watchToken)
-              socket.send(JSON.stringify({ type: "stream.ack", token: header.watchToken }));
-            return;
-          }
+          if (binary) throw new Error("Unexpected binary frame on browser control socket");
           const frame = JSON.parse(data.toString());
           if (frame.type === "browser.error") throw new Error(frame.error.message);
           if (frame.type === "browser.snapshot")
@@ -980,27 +1110,35 @@ async function browserJourney(
             if (surface.id !== surfaceId) continue;
             lastSurface = { url: surface.url, title: surface.title, loading: surface.loading };
             if (surface.url === url && surface.navigationFailed) {
-              if (expectedFailure) resolve();
-              else reject(new Error(`Browser failed to load ${url}`));
+              if (expectedFailure) finish(resolve);
+              else finish(reject, new Error(`Browser failed to load ${url}`));
             }
             if (surface.url === url && surface.title === title && !surface.loading) {
               if (expectedFailure)
-                reject(new Error("The browser reached the public page through a bogus upstream"));
-              else resolve();
+                finish(
+                  reject,
+                  new Error("The browser reached the public page through a bogus upstream"),
+                );
+              else finish(resolve);
             }
             if (surface.url === url && surface.title === "Home profile missing" && !surface.loading)
-              reject(new Error("Chromium did not send the persisted profile cookie"));
+              finish(reject, new Error("Chromium did not send the persisted profile cookie"));
           }
         } catch (error) {
-          reject(error);
+          finish(reject, error);
         }
       });
-      socket.once("error", reject);
-      socket.once("close", (code, reason) => {
-        clearTimeout(timer);
-        reject(new Error(`Browser stream closed before a navigation result (${code} ${reason})`));
-      });
+      socket.once("error", (error) => finish(reject, error));
+      socket.once("close", (code, reason) =>
+        finish(
+          reject,
+          new Error(`Browser stream closed before a navigation result (${code} ${reason})`),
+        ),
+      );
     });
+    if (!expectedFailure) {
+      await receiveBrowserPicture(`${baseUrl}/v1/media`, socketOptions, sessionId, surfaceId, url);
+    }
     const listing = docker(["top", container("browser-runtime", managed), "-eo", "pid,args"]);
     assert.match(listing, /\/ms-playwright\/.*(chrome|chromium)/u);
     assert.doesNotMatch(listing, /(?:^|\s)--no-sandbox(?:\s|$)/u);

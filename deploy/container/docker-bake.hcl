@@ -95,7 +95,7 @@ target "_common" {
   attest     = ["type=provenance,disabled=true"]
   args = {
     NODE_IMAGE  = "${DOCKERHUB_MIRROR}/library/node:24.22.2-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c"
-    GO_IMAGE    = "${DOCKERHUB_MIRROR}/library/golang:1.26.2-bookworm@sha256:47ce5636e9936b2c5cbf708925578ef386b4f8872aec74a67bd13a627d242b19"
+    GO_IMAGE    = "${DOCKERHUB_MIRROR}/library/golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52"
     CADDY_IMAGE = "${DOCKERHUB_MIRROR}/library/caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d"
     OPENSTEER_IMAGE_REGISTRY = REGISTRY
     OPENSTEER_RUNNER_ARTIFACT_BASE_URL = RUNNER_ARTIFACT_BASE_URL

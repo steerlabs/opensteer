@@ -14,5 +14,12 @@ export async function registryCacheScope(root = process.cwd()) {
     hash.update(await readFile(resolve(root, file)));
   return "linux-amd64-" + hash.digest("hex").slice(0, 24);
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node scripts/container-cache-scope.mjs\nPrints the Docker build cache scope for the current checkout.",
+    );
+    process.exit(0);
+  }
   console.log(await registryCacheScope());
+}

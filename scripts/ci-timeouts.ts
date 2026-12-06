@@ -37,6 +37,12 @@ export function p95(minutes: readonly number[]) {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: pnpm exec tsx scripts/ci-timeouts.ts\nFetches successful CI runs with gh and rewrites .github/scripts/ci-job-durations.json with measured p95 times.",
+    );
+    process.exit(0);
+  }
   const recorded = z
     .record(z.string(), z.object({ p95: z.number(), runs: z.number() }))
     .parse(JSON.parse(readFileSync(path, "utf8")));

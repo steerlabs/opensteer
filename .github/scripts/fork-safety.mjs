@@ -91,5 +91,12 @@ export function checkWorkflows(files, { root = process.cwd() } = {}) {
   files.forEach((file) => scan(resolve(checkout, file)));
   return [...visited].map((file) => relative(checkout, file)).sort();
 }
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url)
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node .github/scripts/fork-safety.mjs [WORKFLOW.yml ...]\nChecks that workflows keep fork runs within their permitted trust boundary.",
+    );
+    process.exit(0);
+  }
   console.log(`Fork safety checked: ${checkWorkflows(process.argv.slice(2)).join(", ")}`);
+}

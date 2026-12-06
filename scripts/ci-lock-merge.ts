@@ -75,5 +75,12 @@ export function writeLockGraph(path: string, merged: ReturnType<typeof mergeLock
     closeSync(fd);
   }
 }
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url)
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: pnpm exec tsx scripts/ci-lock-merge.ts LOCK_GRAPH.json...\nCombines lock graphs and rewrites combined-lock-graph.json.",
+    );
+    process.exit(0);
+  }
   writeLockGraph("combined-lock-graph.json", mergeLockGraphs(process.argv.slice(2)));
+}

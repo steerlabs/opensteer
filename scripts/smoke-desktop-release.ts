@@ -27,6 +27,13 @@ import {
   personalSetupIntent,
 } from "./smoke-desktop-release-profile.js";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/smoke-desktop-release.ts --executable PATH [--artifacts-dir DIR] [--install-in-applications]\nLaunches packaged Desktop with isolated data. Only disposable CI runners may install the test copy in /Applications.",
+  );
+  process.exit(0);
+}
+
 const { values } = parseArgs({
   options: {
     executable: { type: "string" },
