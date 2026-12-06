@@ -1444,6 +1444,29 @@ class AcpHarnessSession implements HarnessSession {
     for (const key of active.nodes.liveKeys()) this.#flushChild(active, key);
     this.#flushAssistant(active);
     this.#flushReasoning(active);
+    this.#flushPendingTools(active);
+  }
+
+  #flushPendingTools(active: ActiveTurn): void {
+    for (const [toolKey, merged] of active.tools) {
+      if (active.startedTools.has(toolKey)) continue;
+      active.startedTools.add(toolKey);
+      const [nodeKey] = JSON.parse(toolKey) as [string | null, string];
+      const nodeId = nodeKey ? active.nodes.nodeId(nodeKey) : undefined;
+      if (nodeKey && !nodeId) continue;
+      const tool =
+        this.#options.hooks.toolIdentity?.(merged, this.#context) ?? acpToolIdentity(merged);
+      if (nodeKey) active.nodes.progress(nodeKey, merged.title ?? "Running tool");
+      this.#publish({
+        data: {
+          ...(nodeId ? { nodeId } : {}),
+          arguments: acpToolArguments(merged, tool),
+          callId: merged.id,
+          tool,
+        },
+        type: "tool.started",
+      });
+    }
   }
 
   #flushHeldAssistant(active: ActiveTurn): void {

@@ -1,4 +1,4 @@
-import { runHasBrowserPages } from "./browser-capability.js";
+import { runToolCapabilitiesFor } from "./browser-capability.js";
 import { promptCacheExpiresAt } from "@opensteer/core";
 import {
   connectionIsWaiting,
@@ -16,7 +16,6 @@ import {
   CommandIdSchema,
   OpensteerError,
   agentGrantAccess,
-  agentGrantToolFamilies,
   type ContentPart,
   placeInputFailure,
   runnerAgentToolsFailure,
@@ -546,7 +545,6 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     });
     const lineageGrant = authority.agentConnection?.grant;
     const selectedGrant = lineageGrant?.scope === "selected" ? lineageGrant : undefined;
-    const grantFamilies = selectedGrant ? agentGrantToolFamilies(selectedGrant) : null;
     const runAccessMode = authority.agentConnection ? authority.mode : context.run.accessMode;
     // A selected lineage reads only the places its grant reaches, in every message it is sent.
     const scrub = async <Message extends { readonly content: readonly ContentPart[] }>(
@@ -606,19 +604,13 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         throw error;
       });
     if (!binding) return;
-    const browserGranted = !grantFamilies || grantFamilies.has("browser");
-    const runCapabilities = {
-      tabs: context.personalContext && (browserGranted || grantFamilies!.has("tasks")),
-      pages:
-        context.personalContext &&
-        browserGranted &&
-        runHasBrowserPages(harness.driverKind, runAccessMode),
-      computerUse:
-        context.personalContext &&
-        identity.modules.agents?.computerTool === 1 &&
-        (!grantFamilies || grantFamilies.has("computer")),
-      apps: context.personalContext && !selectedGrant,
-    };
+    const runCapabilities = runToolCapabilitiesFor({
+      driverKind: harness.driverKind,
+      accessMode: runAccessMode,
+      personalContext: context.personalContext,
+      computerTool: identity.modules.agents?.computerTool === 1,
+      ...(selectedGrant ? { selectedGrant } : {}),
+    });
     const toolExposure = toolExposureForDriver(harness.driverKind);
     const toolsToken = this.#runToolTokens.issue({
       bindingGeneration: binding.bindingGeneration,

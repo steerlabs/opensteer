@@ -1377,6 +1377,32 @@ it("holds tool.started for an Opensteer tool_call proxy until rawInput arrives a
   await f.adapter.close();
 });
 
+it("flushes a held Opensteer tool_call proxy start before ending a turn when no rawInput arrives", async () => {
+  const f = await setup("replay");
+  const session = await f.adapter.startSession(f.context);
+  const observed = observe(session.events);
+  f.duringPrompt = () => {
+    f.update("new-session", {
+      sessionUpdate: "tool_call",
+      toolCallId: "proxy:interrupted",
+      kind: "other",
+      title: "opensteer_tool_call",
+      _meta: { mcp: { server: "opensteer", tool: "tool_call" }, is_mcp_tool_call: true },
+      status: "in_progress",
+    });
+  };
+  await session.execute(f.turn("interrupted proxy"));
+  await session.stop();
+  await observed.done;
+  const started = observed.events.filter((event) => event.type === "tool.started");
+  expect(started).toHaveLength(1);
+  expect(started[0]?.data).toMatchObject({
+    callId: "proxy:interrupted",
+    tool: { namespace: "opensteer", name: "tool_call" },
+  });
+  await f.adapter.close();
+});
+
 describe("ACP prompt steering, outcome inspection, and permission disposition", () => {
   it("steers a running turn with a follow-up session/prompt and ignores the superseded prompt response", async () => {
     const f = await setup("replay");

@@ -1950,6 +1950,11 @@ export class OpensteerStore {
     return executionStore.runCapabilityScope(this.#database, runId);
   }
 
+  /** Capability scope plus Run facts needed to re-issue identical Run MCP tool claims on refresh. */
+  async runToolRefreshScope(runId: RunId) {
+    return executionStore.runToolRefreshScope(this.#database, runId);
+  }
+
   /** Tool authority: the live binding and its grant. */
   async assertActiveGrant(
     input: Parameters<OpensteerStore["assertActiveExecutionBinding"]>[0] & {

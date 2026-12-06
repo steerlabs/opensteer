@@ -9,6 +9,7 @@ import {
 } from "@opensteer/core";
 import type { RunToolCapabilities } from "@opensteer/agent-tools";
 import { describe, expect, it, vi } from "vitest";
+import { runToolCapabilitiesFor } from "../agents/browser-capability.js";
 import type { AgentCaller } from "./agent-caller.js";
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
 import {
@@ -172,6 +173,41 @@ describe("tool-exposure helpers", () => {
     const clean = { limit: 5 };
     expect(stripAntigravityToolSummary(clean)).toBe(clean);
     expect(stripAntigravityToolSummary(null)).toBeNull();
+  });
+
+  it("recomputes identical Run tool capabilities on dispatch and refresh", () => {
+    expect(
+      runToolCapabilitiesFor({
+        driverKind: "antigravity",
+        accessMode: "full-access",
+        personalContext: true,
+        computerTool: false,
+      }),
+    ).toEqual({ tabs: true, pages: true, computerUse: false, apps: true });
+    expect(
+      runToolCapabilitiesFor({
+        driverKind: "codex",
+        accessMode: "auto-accept-edits",
+        personalContext: true,
+        computerTool: true,
+      }),
+    ).toEqual({ tabs: true, pages: false, computerUse: true, apps: true });
+    expect(
+      runToolCapabilitiesFor({
+        driverKind: "antigravity",
+        accessMode: "full-access",
+        personalContext: false,
+        computerTool: true,
+      }),
+    ).toEqual({ tabs: false, pages: false, computerUse: false, apps: false });
+    expect(
+      runToolCapabilitiesFor({
+        driverKind: undefined,
+        accessMode: "full-access",
+        personalContext: true,
+        computerTool: true,
+      }),
+    ).toEqual({ tabs: true, pages: false, computerUse: true, apps: true });
   });
 });
 
