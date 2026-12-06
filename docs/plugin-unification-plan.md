@@ -630,11 +630,17 @@ Stage 4 builds its hosted pieces before stage 2's command door lands. Each piece
 - **The hosted service knows each attempt by the Home's operation ID.**
   - Deploy metadata carries `operationId`. Replaying the same ID with the same archive returns the
     same attempt. Replaying it with a different archive is refused.
-  - A cancel that names an operation stops only that attempt. If the attempt has not arrived yet,
-    the cancel fences its ID, and a later deploy under that ID is refused.
+  - A cancel that names an operation stops only that attempt and releases only that operation's
+    upload. If the attempt has not arrived yet, even before the plugin's cloud record exists, the
+    cancel fences its ID for the plugin, and a later upload or deploy under that ID is refused.
+  - An upload names its operation, so a publisher that crashed after reserving retries at once.
+    A replay is recognised only for exactly the same request: archive, start command, data choice
+    and a keyed digest of env. A cancelled operation is refused alike before or after arrival.
+  - Each cloud record names the attempt whose release is live; only that attempt reads as live.
   - `GET /v1/apps/:appId/operations/:operationId` reports the attempt's exact state and whether it
     is the live copy.
-  - The deploy route and the build worker both check the archive digest the metadata names.
+  - The deploy route checks the archive digest the metadata names before anything ships or is
+    queued, and the build worker checks it again before building.
 - **The Home records each attempt on `plugin_hosted_deployments`**, in
   `packages/database/src/plugin-hosted-operations.ts`.
   - `recordHostedHandoff` writes the attempt under the connection row lock. It runs before any

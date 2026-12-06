@@ -104,4 +104,22 @@ describe("appArchive", () => {
     expect(appArchiveSha256(other.archive)).not.toBe(created.sha256);
     expect(() => appArchiveSha256(Buffer.from("not gzip"))).toThrow(AppArchiveError);
   });
+
+  it("extracts against an expected digest from the one inflate, refusing any other archive", () => {
+    const created = createAppArchive([{ path: "index.html", content: Buffer.from("One") }]);
+    expect(
+      extractAppArchive(created.archive, { expectedSha256: created.sha256 }).map(
+        (entry) => entry.path,
+      ),
+    ).toEqual(["index.html"]);
+    const other = createAppArchive([{ path: "index.html", content: Buffer.from("Two") }]);
+    let refusal: unknown;
+    try {
+      extractAppArchive(other.archive, { expectedSha256: created.sha256 });
+    } catch (error) {
+      refusal = error;
+    }
+    expect(refusal).toBeInstanceOf(AppArchiveError);
+    expect((refusal as AppArchiveError).code).toBe("digest_mismatch");
+  });
 });

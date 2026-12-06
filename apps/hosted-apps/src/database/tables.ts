@@ -40,8 +40,16 @@ export interface PublishedAppTable {
   liveStaticPrefix: string | null;
   liveImageRef: string | null;
   liveStartCommand: string | null;
+  /** The attempt whose release links serve; null while nothing is live. */
+  liveDeployId: ColumnType<
+    HostedAppDeployId | null,
+    HostedAppDeployId | null | undefined,
+    HostedAppDeployId | null
+  >;
   sourceArchiveKey: string | null;
   uploadId: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The Home operation the open upload reservation was made for, when it named one. */
+  uploadOperationId: ColumnType<string | null, string | null | undefined, string | null>;
   uploadExpiresAt: NullableTimestamp;
   persistentData: boolean;
   envKeys: ColumnType<string[], string | string[] | undefined, string | string[]>;
@@ -68,6 +76,11 @@ export interface PublishedAppDeployTable {
   sourceSha256: string;
   /** The Home's ID for this attempt; null for attempts from a Home that names none. */
   operationId: ColumnType<string | null, string | null | undefined, string | null>;
+  /**
+   * What the request asked for (contents, start command, data and env choices), so a replay of
+   * the same operation is recognised only when it asks for exactly the same thing.
+   */
+  requestDigest: ColumnType<string | null, string | null | undefined, string | null>;
   archiveKey: string | null;
   staticPrefix: ColumnType<string | null, string | null | undefined, string | null>;
   startCommand: string | null;
@@ -100,7 +113,9 @@ export interface PublishedAppAccessTable {
 
 /** An attempt cancelled before it reached the service: it can never start afterwards. */
 export interface PublishedAppOperationFenceTable {
-  publishedAppId: HostedAppId;
+  ownerAccountId: ControlPlaneAccountId;
+  deploymentId: DeploymentId;
+  appId: AppId;
   operationId: string;
   createdAt: Timestamp;
 }

@@ -211,6 +211,11 @@ export type DeployHostedAppMetadata = z.infer<typeof DeployHostedAppMetadataSche
 export const HostedAppUploadRequestSchema = z.strictObject({
   hostedAppId: HostedAppIdSchema,
   sizeBytes: z.number().int().positive().max(hostedAppMaxArchiveBytes),
+  /**
+   * The Home operation this upload is for. Its reservation may be made again for the same
+   * operation until the operation reaches the service, and is never released by another's cancel.
+   */
+  operationId: HostedAppOperationIdSchema.optional(),
 });
 export const HostedAppUploadResponseSchema = z.strictObject({
   uploadId: z.uuid(),

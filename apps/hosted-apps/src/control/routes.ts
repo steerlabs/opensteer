@@ -14,7 +14,7 @@ import {
   RegisterHostedAppRequestSchema,
   RevokeHostedAppAccessRequestSchema,
 } from "@opensteer/control-plane-protocol";
-import { appArchiveSha256, extractAppArchive } from "@opensteer/shared/appArchive";
+import { AppArchiveError, appArchiveSha256, extractAppArchive } from "@opensteer/shared/appArchive";
 import { timingSafeEqual } from "node:crypto";
 import { extname } from "node:path";
 import type { FastifyInstance } from "fastify";
@@ -92,12 +92,13 @@ export function registerHostedAppsControlRoutes(
     const appId = parseAppIdParam(request.params.appId);
     const input = HostedAppUploadRequestSchema.safeParse(request.body);
     if (!input.success) throw new HostedAppsError("bad_request", "Invalid app upload request");
-    const { hostedAppId, sizeBytes } = input.data;
+    const { hostedAppId, sizeBytes, operationId } = input.data;
     const uploadId = await deps.store.reserveUpload({
       accountId: auth.accountId,
       deploymentId: auth.deploymentId,
       appId,
       hostedAppId,
+      ...(operationId ? { operationId } : {}),
     });
     return reply.header("cache-control", "no-store").send({
       uploadId,
@@ -121,15 +122,16 @@ export function registerHostedAppsControlRoutes(
       }
       const { metadata, uploadId } = parsed.data;
       const timeout = AbortSignal.timeout(hostedAppUploadLifetimeSeconds * 1_000);
-      const { preparation, replayed } = await deps.store.prepareDeploy({
+      const { preparation, replayed, released } = await deps.store.prepareDeploy({
         ...auth,
         metadata,
         uploadId,
       });
       const stagedArchive = "uploads/" + preparation.publishedAppId + "/" + uploadId + ".tar.gz";
       if (replayed) {
-        // The attempt is already recorded with its own files; this request's upload is unused.
-        await deps.storage.delete(stagedArchive).catch(() => undefined);
+        // The attempt is already recorded with its own files. Only an upload this request reserved
+        // and released is unused; the recorded attempt's own upload may still be in preparation.
+        if (released) await deps.storage.delete(stagedArchive).catch(() => undefined);
         const hostedApp = await deps.store.getSummaryById(preparation.publishedAppId);
         if (!hostedApp) throw new HostedAppsError("not_found", "Hosted app was not found");
         return reply.header("cache-control", "no-store").send({ hostedApp });
@@ -155,16 +157,12 @@ export function registerHostedAppsControlRoutes(
           if (!source) throw new HostedAppsError("bad_request", "App upload was not found");
           let entries: ReturnType<typeof extractAppArchive>;
           try {
-            entries = extractAppArchive(source.body);
-          } catch {
-            throw new HostedAppsError("bad_request", "Static app archive is invalid");
-          }
-          // A publish ships exactly the archive it names, never other bytes put in its place.
-          if (appArchiveSha256(source.body) !== preparation.sourceSha256) {
-            throw new HostedAppsError(
-              "bad_request",
-              "The uploaded archive does not match the version this publish names",
-            );
+            // A publish ships exactly the archive it names, never other bytes put in its place.
+            entries = extractAppArchive(source.body, {
+              expectedSha256: preparation.sourceSha256,
+            });
+          } catch (error) {
+            throw archiveRefusal(error, "Static app archive is invalid");
           }
           if (!entries.some((entry) => entry.path === "index.html")) {
             throw new HostedAppsError(
@@ -188,7 +186,23 @@ export function registerHostedAppsControlRoutes(
             if (failed) throw failed.reason;
           }
         } else if (preparation.archiveKey) {
-          await deps.storage.copy(stagedArchive, preparation.archiveKey, signal);
+          const source = await deps.storage.get(stagedArchive, {
+            maxBytes: hostedAppMaxArchiveBytes,
+            signal,
+          });
+          if (!source) throw new HostedAppsError("bad_request", "App upload was not found");
+          let digest: string;
+          try {
+            digest = appArchiveSha256(source.body);
+          } catch (error) {
+            throw archiveRefusal(error, "Server app archive is invalid");
+          }
+          if (digest !== preparation.sourceSha256) throw archiveRefusal(null, "");
+          // Queue exactly the verified bytes: the upload URL may still accept another write.
+          await deps.storage.put(preparation.archiveKey, source.body, {
+            contentType: "application/gzip",
+            signal,
+          });
         }
 
         signal.throwIfAborted();
@@ -424,4 +438,13 @@ const mimeTypes: Readonly<Record<string, string>> = {
 
 function contentTypeForPath(filePath: string): string {
   return mimeTypes[extname(filePath).toLowerCase()] ?? "application/octet-stream";
+}
+
+function archiveRefusal(error: unknown, invalid: string): HostedAppsError {
+  return error === null || (error instanceof AppArchiveError && error.code === "digest_mismatch")
+    ? new HostedAppsError(
+        "bad_request",
+        "The uploaded archive does not match the version this publish names",
+      )
+    : new HostedAppsError("bad_request", invalid);
 }

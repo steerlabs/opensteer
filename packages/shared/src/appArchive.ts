@@ -51,6 +51,8 @@ export interface ExtractAppArchiveOptions {
   readonly maxArchiveBytes?: number;
   readonly maxUnpackedBytes?: number;
   readonly maxFileCount?: number;
+  /** Refuses an archive whose `appArchiveSha256` is not this, from the same single inflate. */
+  readonly expectedSha256?: string;
 }
 
 export class AppArchiveError extends Error {
@@ -61,7 +63,8 @@ export class AppArchiveError extends Error {
     | "invalid_path"
     | "unsupported_entry"
     | "corrupt_archive"
-    | "secret_file_rejected";
+    | "secret_file_rejected"
+    | "digest_mismatch";
 
   constructor(code: AppArchiveError["code"], message: string) {
     super(message);
@@ -362,6 +365,12 @@ export function extractAppArchive(
   const maxUnpackedBytes = options.maxUnpackedBytes ?? hostedAppMaxUnpackedBytes;
   const maxFileCount = options.maxFileCount ?? hostedAppMaxFileCount;
   const tarBuffer = inflateAppArchive(archive, options);
+  if (
+    options.expectedSha256 !== undefined &&
+    createHash("sha256").update(tarBuffer).digest("hex") !== options.expectedSha256
+  ) {
+    throw new AppArchiveError("digest_mismatch", "App archive does not match its expected digest");
+  }
   if (tarBuffer.byteLength < tarBlockBytes || tarBuffer.byteLength % tarBlockBytes !== 0) {
     throw new AppArchiveError("corrupt_archive", "App archive tar stream is truncated");
   }

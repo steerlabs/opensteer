@@ -160,22 +160,37 @@ const deployPreparationMigration: Migration = {
 
 /**
  * Names each attempt by the Home's operation ID, so a repeated deploy request returns its first
- * attempt, and fences attempts cancelled before they arrived.
+ * attempt, and fences attempts cancelled before they arrived. A fence names the Home's app, not
+ * its cloud record, so it holds before the record exists and after it is removed. Each app names
+ * the attempt whose release is live.
  */
 const deployOperationsMigration: Migration = {
   async up(database) {
-    await sql`alter table public.published_app_deploys add column operation_id uuid`.execute(
-      database,
-    );
+    await sql`alter table public.published_app_deploys
+      add column operation_id uuid,
+      add column request_digest text`.execute(database);
     await sql`create unique index published_app_deploys_operation_idx
       on public.published_app_deploys (published_app_id, operation_id)
       where operation_id is not null`.execute(database);
     await sql`create table public.published_app_operation_fences (
-        published_app_id text not null references public.published_apps(id) on delete cascade,
+        owner_account_id text not null,
+        deployment_id text not null,
+        app_id text not null,
         operation_id uuid not null,
         created_at timestamptz not null default now(),
-        primary key (published_app_id, operation_id)
+        primary key (owner_account_id, deployment_id, app_id, operation_id)
       )`.execute(database);
+    await sql`alter table public.published_apps
+      add column live_deploy_id text,
+      add column upload_operation_id uuid`.execute(database);
+    // The newest succeeded attempt that published exactly what is live.
+    await sql`update public.published_apps app set live_deploy_id = (
+        select deploy.id from public.published_app_deploys deploy
+        where deploy.published_app_id = app.id and deploy.status = 'succeeded'
+          and deploy.source_version = app.live_version and deploy.source_sha256 = app.live_sha256
+        order by deploy.finished_at desc nulls last, deploy.created_at desc, deploy.id desc
+        limit 1)
+      where app.live_version is not null`.execute(database);
   },
 };
 
