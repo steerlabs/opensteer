@@ -298,21 +298,40 @@ describe("personal connection admission", () => {
   });
 
   it.each([
-    { opened: false, mobile: false, deadline: 15_000 },
-    { opened: false, mobile: true, deadline: 5_000 },
-    { opened: true, mobile: true, deadline: 15_000 },
+    {
+      opened: false,
+      label: "default",
+      liveness: undefined,
+      deadline: 15_000,
+    },
+    {
+      opened: false,
+      label: "mobile",
+      liveness: { idleMs: 12_000, deadlineMs: 4_000, openDeadlineMs: 5_000 },
+      deadline: 5_000,
+    },
+    {
+      opened: true,
+      label: "mobile",
+      liveness: { idleMs: 12_000, deadlineMs: 4_000, openDeadlineMs: 5_000 },
+      deadline: 15_000,
+    },
+    {
+      opened: true,
+      label: "short liveness",
+      liveness: { idleMs: 400, deadlineMs: 400 },
+      deadline: 800,
+    },
   ])(
-    "uses a $deadline ms socket deadline (opened: $opened, mobile: $mobile)",
-    async ({ opened, mobile, deadline }) => {
+    "uses a $deadline ms socket deadline (opened: $opened, $label)",
+    async ({ opened, liveness, deadline }) => {
       vi.useFakeTimers();
       const close = vi.fn();
       const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 503 }));
       const client = new HttpHostClient({
         baseUrl: "http://scoped-host",
         fetch,
-        ...(mobile
-          ? { realtimeLiveness: { idleMs: 12_000, deadlineMs: 4_000, openDeadlineMs: 5_000 } }
-          : {}),
+        ...(liveness ? { realtimeLiveness: liveness } : {}),
         webSocketFactory: () => {
           if (opened) return new MockPersonalSocket(() => undefined);
           return {

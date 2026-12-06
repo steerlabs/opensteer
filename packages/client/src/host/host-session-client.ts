@@ -5214,10 +5214,14 @@ export class HttpHostClient {
     }
     this.#socket = socket;
     this.#lastRealtimeFrameAt = Date.now();
+    const liveness = this.#realtimeLiveness;
+    const attachDeadlineMs = liveness
+      ? Math.min(realtimeAttachDeadlineMs, liveness.idleMs + liveness.deadlineMs)
+      : realtimeAttachDeadlineMs;
     this.#openDeadline = setTimeout(() => {
       if (this.#socket === socket)
         failed(new HostTransportError("timed-out"), "Realtime socket did not open");
-    }, this.#realtimeLiveness?.openDeadlineMs ?? realtimeAttachDeadlineMs);
+    }, liveness?.openDeadlineMs ?? attachDeadlineMs);
     unrefTimer(this.#openDeadline);
     socket.addEventListener("open", () => {
       if (this.#socket !== socket || handshakeFailed) return;
@@ -5226,7 +5230,7 @@ export class HttpHostClient {
       this.#attachDeadline = setTimeout(() => {
         if (this.#socket === socket)
           failed(new HostTransportError("timed-out"), "Realtime channel silent");
-      }, realtimeAttachDeadlineMs);
+      }, attachDeadlineMs);
       unrefTimer(this.#attachDeadline);
       let waited: ReturnType<typeof setTimeout> | undefined;
       const ready = new Promise<void>((resolve) => {
