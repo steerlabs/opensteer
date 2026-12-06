@@ -3027,12 +3027,7 @@ export class RunnerRegistry {
           connection.sleepAnnouncedAtMs = this.#now();
           if (firstAnnouncement) {
             this.#hooks.onSleepAnnounced?.(connection.identity);
-            if (this.#hooks.onSleepRecorded) {
-              const asleepDate = new Date(connection.sleepAnnouncedAtMs);
-              void this.#runHook(() =>
-                this.#hooks.onSleepRecorded?.(connection.identity, asleepDate),
-              );
-            }
+            await this.#recordSleep(connection, new Date(connection.sleepAnnouncedAtMs));
           }
         }
         break;
@@ -3061,9 +3056,9 @@ export class RunnerRegistry {
           this.#now() - connection.sleepAnnouncedAtMs > sleepAnnouncementHeartbeatClearMs
         ) {
           connection.sleepAnnouncedAtMs = undefined;
-          if (this.#hooks.onSleepRecorded) {
-            void this.#runHook(() => this.#hooks.onSleepRecorded?.(connection.identity, null));
-          }
+          // Before the renewal answers this heartbeat: once the Runner has it, the awake it
+          // proved is what is recorded, and a connection lost after it reads as offline.
+          await this.#recordSleep(connection, null);
         }
         // A heartbeat is a bounded point-in-time observation, not execution
         // authority. Retaining every identifier a faulty Runner ever reported
@@ -3914,6 +3909,17 @@ export class RunnerRegistry {
         retryMs = Math.min(retryMs * 2, 1_000);
       }
     }
+  }
+  /**
+   * Records a sleep announcement, or its clearing, on the connection's message lane: the next
+   * message is handled only after it, so two records of one connection land in the order they
+   * were decided. Best effort, as the in-memory state stays the live answer.
+   */
+  async #recordSleep(connection: RunnerConnection, asleepSince: Date | null): Promise<void> {
+    if (!this.#hooks.onSleepRecorded) return;
+    await this.#runHook(() =>
+      this.#hooks.onSleepRecorded?.(connection.identity, asleepSince),
+    ).catch(() => undefined);
   }
   #runHook<T>(invoke: () => Promise<T> | T): Promise<T> {
     const operation = Promise.resolve().then(invoke);
