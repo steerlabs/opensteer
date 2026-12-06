@@ -1987,7 +1987,11 @@ export class ComputerAppHub {
           ? [this.#closeMcpSession(entry, sessionId, session)]
           : [],
       ),
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof OpensteerError && error.reason === "outcome_unknown")
+        throw new ComputerMcpSessionError("outcome-unknown", error.message);
+      throw error;
+    });
   }
 
   async #closeMcpSession(entry: AttachedIntegrations, sessionId: string, session: McpSessionEntry) {

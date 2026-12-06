@@ -230,7 +230,9 @@ describe("ComputerAppHub", () => {
       });
       const session = await opening;
       const closing = raced ? undefined : session.close();
+      const concurrentClose = raced ? undefined : session.close();
       const outcome = closing?.catch((error: unknown) => error);
+      const concurrentOutcome = concurrentClose?.catch((error: unknown) => error);
       await hub.handleMessage(peer, stream, {
         ...stream.fence,
         module: "integrations",
@@ -239,9 +241,16 @@ describe("ComputerAppHub", () => {
         confirmed,
         error: { code: "failed", message: "Runner exit report" },
       });
-      if (confirmed) await expect(outcome).resolves.toBeUndefined();
-      else {
+      if (confirmed) {
+        await expect(outcome).resolves.toBeUndefined();
+        await expect(concurrentOutcome).resolves.toBeUndefined();
+      } else {
         if (outcome) expect(await outcome).toMatchObject({ reason: "outcome_unknown" });
+        if (concurrentOutcome)
+          expect(await concurrentOutcome).toMatchObject({
+            name: "OpensteerError",
+            reason: "outcome_unknown",
+          });
         await expect(hub.stopMcpServer(runnerId, serverId)).rejects.toMatchObject({
           code: "outcome-unknown",
         });
