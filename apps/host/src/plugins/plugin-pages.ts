@@ -30,7 +30,7 @@ export class PluginPages {
     assertOwner: (user: UserId) => Promise<void>;
     access: (user: UserId, plugin: string) => Promise<"all" | "read-only" | "off">;
     staticPages?: {
-      readonly find: PluginRegistryStore["engineStaticPage"];
+      readonly find: PluginRegistryStore["staticPage"];
       readonly respond: AppService["staticPageResponse"];
     };
   }) {

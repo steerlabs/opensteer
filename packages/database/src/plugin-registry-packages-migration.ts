@@ -12,6 +12,7 @@ declare
   selected_version integer;
   pinned_version integer;
   pinned_server jsonb;
+  pinned_pages jsonb;
   refresh_tools boolean;
 begin
   select s.*, i.plugin_id as package_key, i.title, i.description, i.provenance,
@@ -79,7 +80,8 @@ begin
   ${
     projectOrigin
       ? `
-  select version.version, version.server into pinned_version, pinned_server from plugin_registry_versions version
+  select version.version, version.server, version.pages into pinned_version, pinned_server, pinned_pages
+  from plugin_registry_versions version
   where version.plugin_id = registered_id and version.version = legacy.runtime_version
     and version.pruned_at is null
     and version.server->'launch' = descriptor->'launch';
@@ -87,12 +89,13 @@ begin
     descriptor := jsonb_set(pinned_server, '{computerId}', to_jsonb(runner_key));
     select version into selected_version from plugin_registry_versions
       where plugin_id = registered_id and server = descriptor and pruned_at is null
+        and pages is not distinct from pinned_pages
       order by version desc limit 1;
     if selected_version is null then
       insert into plugin_registry_versions
-        (plugin_id, version, server, package_digest, package_format, package_manifest, created_at)
+        (plugin_id, version, server, package_digest, package_format, package_manifest, created_at, pages, page_source)
       select registered_id, plugin.latest_version + 1, descriptor, retained.package_digest,
-        retained.package_format, retained.package_manifest, legacy.updated_at
+        retained.package_format, retained.package_manifest, legacy.updated_at, retained.pages, retained.page_source
       from plugin_registry_plugins plugin join plugin_registry_versions retained
         on retained.plugin_id = plugin.id and retained.version = pinned_version
       where plugin.id = registered_id
@@ -128,9 +131,9 @@ begin
   ) then
     -- A new placement of the same retained package gets a version of its own.
     insert into plugin_registry_versions
-      (plugin_id, version, server, package_digest, package_format, package_manifest, created_at)
+      (plugin_id, version, server, package_digest, package_format, package_manifest, created_at, pages, page_source)
     select registered_id, plugin.latest_version + 1, descriptor, previous.package_digest,
-      previous.package_format, previous.package_manifest, legacy.updated_at
+      previous.package_format, previous.package_manifest, legacy.updated_at, previous.pages, previous.page_source
     from plugin_registry_plugins plugin join plugin_registry_versions previous
       on previous.plugin_id = plugin.id and previous.version = selected_version
     where plugin.id = registered_id
@@ -238,7 +241,10 @@ $$;
 
 `;
 
-export const registryPackageVersionsSql = `
+export const registryPackageVersionsSql = registryPackageVersionProjection(false);
+
+export function registryPackageVersionProjection(withPages: boolean) {
+  return `
 create or replace function registry_package_versions(registered_id text, package_key text, descriptor jsonb)
   returns void language sql as $$
   with pending as materialized (
@@ -251,9 +257,11 @@ create or replace function registry_package_versions(registered_id text, package
       where existing.plugin_id = registered_id and existing.legacy_version_id = legacy.id)
   ), inserted as (
     insert into plugin_registry_versions
-      (plugin_id, version, server, package_digest, package_format, package_manifest, created_at)
+      (plugin_id, version, server, package_digest, package_format, package_manifest, created_at
+        ${withPages ? ", pages, page_source" : ""})
     select registered_id, pending.version, case when pending.digest = descriptor->'launch'->>'packageDigest'
         then descriptor end, pending.digest, pending.package_format, pending.manifest, pending.created_at
+        ${withPages ? ", pending.pages, case when pending.pages is not null then 'pages' end" : ""}
     from pending order by pending.version
     returning version
   )
@@ -279,6 +287,7 @@ create or replace function registry_package_versions(registered_id text, package
     where plugin.id = registered_id
       and (plugin.latest_version, plugin.active_version) is distinct from (next.latest, next.active);
 $$;`;
+}
 
 export const registryLocalPackageSql = `
 create or replace function registry_local_package(package_key text) returns void language plpgsql as $$

@@ -1146,10 +1146,6 @@ export class PluginOwnerApi {
       ...(server?.kind === "start" && server.page ? ["server" as const] : []),
     ]);
     if (server?.kind === "launch" || server?.kind === "attach") {
-      if (pages)
-        throw invalidPublication(
-          "This publication cannot yet combine static pages with a standalone MCP server.",
-        );
       const existing = command.pluginId
         ? await runtime.registry.backend(userId, command.pluginId)
         : undefined;
@@ -1160,7 +1156,18 @@ export class PluginOwnerApi {
             message: "That item is unavailable.",
           }),
         );
-      const publication = authority ? { authority, command } : undefined;
+      const page =
+        pages &&
+        (await (async () => {
+          await runtime.registry.admitPublication(
+            userId,
+            authority?.subject ?? { kind: "person" },
+            command,
+          );
+          return this.#prepareStaticPages(runtime.apps, pages);
+        })().catch((error: unknown) => {
+          throw error instanceof Error ? raisedBeforeEffect(error) : error;
+        }));
       const registration = await runtime.packages.add(
         { userId },
         {
@@ -1174,8 +1181,7 @@ export class PluginOwnerApi {
           ? JSON.stringify([authority.caller.key, command.idempotencyKey])
           : command.idempotencyKey,
         undefined,
-        publication,
-        existing?.packageId ?? undefined,
+        { authority, command, pages: page, expectedPackageId: existing?.packageId ?? undefined },
       );
       const plugin = await runtime.registry.packageServer(userId, registration.server.pluginId);
       if (!plugin?.activeVersion)
@@ -1241,17 +1247,8 @@ export class PluginOwnerApi {
       ...(sandboxPage ? ["sandbox" as const] : []),
       ...(command.parts.pages ? ["pages" as const] : []),
     ]);
-    const sourcePages = command.parts.pages
-      ? await apps.preparePages(command.parts.pages, {})
-      : undefined;
     const pages =
-      sourcePages &&
-      ("html" in sourcePages
-        ? sourcePages.html
-        : {
-            bundle: sourcePages.bundle.manifest,
-            sizeBytes: sourcePages.bundle.totalBytes,
-          });
+      command.parts.pages && (await this.#prepareStaticPages(apps, command.parts.pages));
     const lineage = authority && callerLineage(authority.caller);
     const key = JSON.stringify([
       authority?.caller.key ?? userId,
@@ -1300,6 +1297,19 @@ export class PluginOwnerApi {
       });
     this.#options.changed(userId);
     return { type: command.type, pluginId: result.plugin.id, version: version.version };
+  }
+
+  async #prepareStaticPages(
+    apps: NonNullable<PluginOwnerApiOptions["published"]>["apps"],
+    input: NonNullable<PublishCommand["parts"]["pages"]>,
+  ) {
+    const page = await apps.preparePages(input, {});
+    return "html" in page
+      ? page.html
+      : {
+          bundle: page.bundle.manifest,
+          sizeBytes: page.bundle.totalBytes,
+        };
   }
 
   async #place(command: PlaceCommand, userId: UserId, authority?: CommandAuthority) {

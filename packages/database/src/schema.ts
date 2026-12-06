@@ -1938,6 +1938,12 @@ export interface PluginRegistryPluginTable {
   updatedAt: Timestamp;
 }
 
+export interface PluginStaticPages {
+  readonly sha256?: string;
+  readonly bundle?: import("@opensteer/core").AppBundleManifest;
+  readonly sizeBytes: number;
+}
+
 export interface PluginRegistryVersionTable {
   pluginId: string;
   version: number;
@@ -1948,11 +1954,7 @@ export interface PluginRegistryVersionTable {
     readonly sourceCommit: string | null;
     readonly hasPage: boolean | null;
   } | null>;
-  pages: JsonColumn<{
-    readonly sha256?: string;
-    readonly bundle?: import("@opensteer/core").AppBundleManifest;
-    readonly sizeBytes: number;
-  } | null>;
+  pages: JsonColumn<PluginStaticPages | null>;
   server: JsonColumn<
     | {
         readonly kind: "http";
@@ -2655,6 +2657,7 @@ export interface DatabaseSchema {
     pluginId: string;
     digest: string;
     manifest: JsonColumn<Readonly<Record<string, unknown>>>;
+    pages: Generated<PluginStaticPages | null>;
     /** The definition `digest` follows; null for a version stored before it was recorded. */
     packageFormat: string | null;
     createdAt: Timestamp;

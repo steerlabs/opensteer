@@ -440,6 +440,7 @@ it("preserves app, engine and runner estates and their backend identities across
     { migrationName: "0150_managed_plugin_mcp", direction: "Up", status: "Success" },
     { migrationName: "0151_plugin_page_selection", direction: "Up", status: "Success" },
     { migrationName: "0152_plugin_server_lifecycle", direction: "Up", status: "Success" },
+    { migrationName: "0153_plugin_packaged_pages", direction: "Up", status: "Success" },
   ]);
   const registry = new PluginRegistryStore(database);
   const all = database.selectFrom("pluginRegistryPlugins").selectAll().orderBy("id");
@@ -888,6 +889,15 @@ it("moves a retained server and retires several placements in registry key order
     tokenSuffix: runnerId,
   });
   const firstId = (await registry.localServerId(first.id))!;
+  const pages = { sha256: otherSha, sizeBytes: 12 };
+  await new PluginStore(database).update({
+    pluginId: source.id,
+    digest: sha,
+    packageFormat: "opensteer.plugin-package/2",
+    manifest: source.manifest,
+    pages,
+  });
+  expect(await registry.staticPage(home.userId, firstId)).toEqual(pages);
   const base = (await registry.get(home.userId, firstId))!.activeVersion!;
   await local.requestState(home.userId, first.id, false);
   await local.place(home.userId, first.id, base, runnerId);
@@ -895,6 +905,7 @@ it("moves a retained server and retires several placements in registry key order
   expect(await local.get(first.id)).toMatchObject({ runnerId, running: true });
   const [moved] = await registryVersions(firstId);
   expect(moved?.server).toMatchObject({ computerId: runnerId, launch: first.launch });
+  expect(await registry.staticPage(home.userId, firstId)).toEqual(pages);
   const connectionId = `mcn_${randomUUID()}`;
   await new AgentConnectionStore(database).createToken({
     userId: home.userId,

@@ -3955,7 +3955,7 @@ export async function createHostRuntime(
         (await pluginAgentStore.settings(userId)).find((row) => row.pluginId === plugin)?.access ??
         "all",
       staticPages: {
-        find: (user, plugin) => pluginRegistry.engineStaticPage(user, plugin),
+        find: (user, plugin) => pluginRegistry.staticPage(user, plugin),
         respond: (input, page) => apps.staticPageResponse(input, page),
       },
     });

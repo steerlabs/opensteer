@@ -119,7 +119,7 @@ export class PluginRegistryStore {
     return row?.pageSource === "pages" ? true : (row?.sandbox?.hasPage ?? undefined);
   }
 
-  async engineStaticPage(owner: UserId, id: string) {
+  async staticPage(owner: UserId, id: string) {
     const row = await this.database
       .selectFrom("pluginRegistryPlugins as plugin")
       .innerJoin("pluginRegistryVersions as version", (join) =>
@@ -132,7 +132,12 @@ export class PluginRegistryStore {
       .where("plugin.id", "=", id)
       .where("plugin.deleting", "=", false)
       .where("version.pageSource", "=", "pages")
-      .where("version.sandbox", "is not", null)
+      .where((eb) =>
+        eb.or([
+          eb("version.sandbox", "is not", null),
+          sql<boolean>`version.server->>'kind' in ('stdio', 'attach')`,
+        ]),
+      )
       .executeTakeFirst();
     return row?.pages;
   }

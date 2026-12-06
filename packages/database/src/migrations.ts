@@ -52,6 +52,10 @@ export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 export { pluginServerCutoverMigrationName } from "./plugin-server-cutover-migration.js";
 import { applyPluginPageSelection } from "./plugin-page-selection-migration.js";
 import { applyPluginServerLifecycle } from "./plugin-server-lifecycle-migration.js";
+import {
+  registryLocalServerSql,
+  registryPackageVersionProjection,
+} from "./plugin-registry-packages-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1342,6 +1346,15 @@ export function migrationProvider(options?: {
               },
               "0151_plugin_page_selection": { up: applyPluginPageSelection },
               "0152_plugin_server_lifecycle": { up: applyPluginServerLifecycle },
+              "0153_plugin_packaged_pages": {
+                up: async (db) => {
+                  await sql`alter table plugin_versions add column pages jsonb`.execute(db);
+                  await sql.raw(registryPackageVersionProjection(true)).execute(db);
+                  await sql
+                    .raw(registryLocalServerSql("and legacy.runtime_requested", true))
+                    .execute(db);
+                },
+              },
             }
           : {}),
       };

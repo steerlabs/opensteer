@@ -22,6 +22,7 @@ import {
   type AuthoritySubject,
   type DatabaseSchema,
   type IntegrationPlatformStore,
+  type PluginStaticPages,
 } from "@opensteer/database";
 import type { CommandAuthority } from "../commands/dispatch.js";
 import type { Command } from "@opensteer/protocol/command-table";
@@ -43,6 +44,13 @@ import {
 } from "./local-server-service.js";
 
 const registrationResult = local_server_add.output.required({ server: true });
+
+interface ServerPublication {
+  readonly command: Command;
+  readonly authority?: CommandAuthority | undefined;
+  readonly pages?: PluginStaticPages | undefined;
+  readonly expectedPackageId?: string | undefined;
+}
 
 export interface LocalServerRegistration {
   readonly name: string;
@@ -107,8 +115,7 @@ export class LocalServerRegistry {
     input: LocalServerRegistration,
     requestId: string,
     authorize?: () => Promise<void>,
-    publication?: { readonly authority: CommandAuthority; readonly command: Command },
-    expectedPackageId?: string,
+    publication?: ServerPublication,
   ) {
     const store = this.#options.store;
     const administration = {
@@ -135,7 +142,6 @@ export class LocalServerRegistry {
         threadId: actor.threadId,
         subject: actor.subject,
         publication,
-        expectedPackageId,
         requestId,
         runnerId,
       });
@@ -143,7 +149,7 @@ export class LocalServerRegistry {
     if (input.folder) {
       const source = await store.admitPluginSource(
         actor.userId,
-        publication?.authority.subject ?? actor.subject ?? { kind: "person" },
+        publication?.authority?.subject ?? actor.subject ?? { kind: "person" },
       );
       if (source.answer === "not_found")
         throw raisedBeforeEffect(refused("not_found", commandNotFoundMessage));
@@ -311,9 +317,7 @@ export class LocalServerRegistry {
     readonly registration: LocalServerRegistration;
     readonly threadId?: ThreadId | undefined;
     readonly subject?: AuthoritySubject | undefined;
-    readonly publication?:
-      { readonly authority: CommandAuthority; readonly command: Command } | undefined;
-    readonly expectedPackageId?: string | undefined;
+    readonly publication?: ServerPublication | undefined;
     readonly requestId: string;
     readonly runnerId: RunnerId | undefined;
   }): Promise<{
@@ -326,7 +330,8 @@ export class LocalServerRegistry {
     const currentPlugin = (await store.plugins.list()).find(
       (p) => p.name === name && p.installedBy === input.actorUserId,
     );
-    if (input.expectedPackageId !== undefined && currentPlugin?.id !== input.expectedPackageId)
+    const expectedPackageId = input.publication?.expectedPackageId;
+    if (expectedPackageId !== undefined && currentPlugin?.id !== expectedPackageId)
       throw raisedBeforeEffect(refused("not_found", commandNotFoundMessage));
     const setupThreadId = input.threadId
       ? await store.plugins.setupThread(input.threadId)
@@ -351,7 +356,7 @@ export class LocalServerRegistry {
     const previousServers = previous
       ? (await store.localMcp.list()).filter((s) => s.installationId === previous.id)
       : [];
-    if (input.expectedPackageId && previousServers.length !== 1)
+    if (expectedPackageId && previousServers.length !== 1)
       throw raisedBeforeEffect(refused("not_found", commandNotFoundMessage));
     const runnerId =
       plugin.servers.length > 0
@@ -360,13 +365,16 @@ export class LocalServerRegistry {
           )
         : null;
     const runnerStart =
-      input.publication && runnerId
-        ? localServers.prepareServerStart(input.actorUserId, runnerId, input.publication)
+      input.publication?.authority && runnerId
+        ? localServers.prepareServerStart(input.actorUserId, runnerId, {
+            authority: input.publication.authority,
+            command: input.publication.command,
+          })
         : undefined;
     let originConnectionId: string | undefined;
     const admitPlacement = async (transaction: Kysely<DatabaseSchema>) => {
       if (runnerId === null) return;
-      if (input.publication) {
+      if (runnerStart) {
         const execution = await runnerStart?.readmit(transaction);
         originConnectionId = execution?.agentConnection?.agentConnectionId;
         return;
@@ -404,6 +412,7 @@ export class LocalServerRegistry {
       ...(setupThreadId !== undefined ? { setupThreadId } : {}),
       digest: basename(plugin.root),
       packageFormat: pluginPackageFormat,
+      ...(input.publication?.pages ? { pages: input.publication.pages } : {}),
       manifest: {
         ...plugin.manifest,
         skills: plugin.skills.map(({ name, description, digest }) => ({

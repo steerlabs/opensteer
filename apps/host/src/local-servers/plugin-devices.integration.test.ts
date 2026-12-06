@@ -47,7 +47,7 @@ describeStore("plugin devices", (test) => {
         withRunnerAdmission: async <A>(_runner: RunnerId, work: () => Promise<A> | A): Promise<A> =>
           work(),
         stopMcpServer: async () => undefined,
-      } as DeviceServicesTestOptions["computerApps"],
+      } as unknown as DeviceServicesTestOptions["computerApps"],
       isRunnerConnected: () => false,
       secretVault: new AesGcmSecretVault(
         new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),

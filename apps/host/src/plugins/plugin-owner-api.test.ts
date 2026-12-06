@@ -412,6 +412,78 @@ it("publishes and manages a server through its registry identity", async () => {
   expect(apps.delete).toHaveBeenCalledWith(actor, pluginId);
 });
 
+it("publishes an attached MCP server with static pages in the same registration", async () => {
+  const pluginId = AppIdSchema.parse(`app_${crypto.randomUUID()}`);
+  const deviceId = createId("device");
+  const runnerId = createId("runner");
+  const packageId = "package";
+  const html = { sha256: "a".repeat(64), sizeBytes: 15 };
+  const register = vi.fn(async () => ({
+    server: {
+      name: "Tool and page",
+      pluginId: packageId,
+      path: "tools.local",
+      computer: "Computer",
+      computerId: deviceId,
+      kind: "loopback" as const,
+      state: "approved" as const,
+    },
+    issues: [],
+    next: "Ready",
+  }));
+  const preparePages = vi.fn(async () => ({ html }));
+  const admitPublication = vi.fn();
+  const { api } = setup({
+    published: {
+      apps: {
+        preparePages,
+        publish: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        delete: vi.fn(),
+        rollback: vi.fn(),
+        place: vi.fn(),
+      },
+      registry: {
+        backend: vi.fn(),
+        engineVersion: vi.fn(),
+        enginePublishedVersion: vi.fn(),
+        admitPublication,
+        packageServer: vi.fn(async () => ({ id: pluginId, activeVersion: 1 })),
+      },
+      servers: { requestState: vi.fn(), place: vi.fn(), activateVersion: vi.fn() },
+      packages: { add: register, removePlugin: vi.fn(), removePublishedServer: vi.fn() },
+      deviceRunner: async () => runnerId,
+    },
+  });
+  const pages = { path: "ui/index.html" };
+  const server = {
+    kind: "attach" as const,
+    targetDeviceId: deviceId,
+    url: "http://127.0.0.1:4100/mcp",
+  };
+  await expect(
+    run(
+      api,
+      {
+        type: "plugins.publish",
+        name: "Tool and page",
+        parts: { pages, server },
+      },
+      "composite",
+    ),
+  ).resolves.toEqual({ type: "plugins.publish", pluginId, version: 1 });
+  expect(admitPublication).toHaveBeenCalledWith(ownerId, { kind: "person" }, expect.any(Object));
+  expect(preparePages).toHaveBeenCalledWith(pages, {});
+  expect(register).toHaveBeenCalledWith(
+    { userId: ownerId },
+    { name: "Tool and page", computerId: deviceId, url: server.url },
+    "composite",
+    undefined,
+    expect.objectContaining({ pages: html }),
+  );
+});
+
 /** The owner API behind the Host's RPC routes, as a signed-in owner's client reaches it. */
 function hostWire(api: PluginOwnerApi) {
   const authenticator = new HostAuthenticator({
