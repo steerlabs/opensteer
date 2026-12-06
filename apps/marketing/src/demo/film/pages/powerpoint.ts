@@ -196,7 +196,7 @@ const slide = `<div class="pp-slide">
 const otherSlides = [
   ["Q4 Business Review", "Quarterly operating results"],
   ["Quarter at a glance", "Q4 highlights"],
-  ["", ""],
+  ["Revenue by region", "Financial performance"],
   ["Product mix", "Share of net sales"],
   ["Operating margin", "Quarterly trend"],
   ["Q1 priorities", "Commercial outlook"],
@@ -204,7 +204,7 @@ const otherSlides = [
 const miniFigures = [
   "",
   "<strong>$11.6M</strong><strong>+12%</strong><strong>24%</strong>",
-  "",
+  '<svg viewBox="0 0 70 22"><rect x="34" y="4" width="6" height="16" fill="#dc6428"/><rect x="43" y="8" width="6" height="12" fill="#52767b"/><rect x="52" y="11" width="6" height="9" fill="#52767b"/><rect x="61" y="13" width="6" height="7" fill="#52767b"/><path d="M2 7h22M2 12h18M2 17h20" stroke="#90a4a8" stroke-width="1.6"/></svg>',
   '<i class="pp-donut"></i>',
   '<svg viewBox="0 0 70 20"><path d="M1 18 15 14 28 15 42 9 54 10 69 3" fill="none" stroke="#52767b" stroke-width="2.5"/></svg>',
   '<i class="pp-mini-list"></i>',
@@ -212,11 +212,7 @@ const miniFigures = [
 const thumbs = otherSlides
   .map(
     ([name, sub], i) =>
-      `<div class="pp-thumb pp-thumb-${i + 1}"><span class="pp-index">${i + 1}</span><div class="pp-paper">${
-        i === 2
-          ? `<div class="pp-replica">${slide}</div>`
-          : `<b>${name}</b><small>${sub}</small><div class="pp-mini-figure">${miniFigures[i]}</div>`
-      }</div></div>`,
+      `<div class="pp-thumb pp-thumb-${i + 1}"><span class="pp-index">${i + 1}</span><div class="pp-paper"><b>${name}</b><small>${sub}</small><div class="pp-mini-figure">${miniFigures[i]}</div></div></div>`,
   )
   .join("");
 

@@ -138,6 +138,11 @@ function oakBoards() {
   return boards.join("");
 }
 
+function oakFloorDataUri(): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 150"><defs><linearGradient id="l" x2=".12" y2="1"><stop stop-color="#2b1810" stop-opacity=".18"/><stop offset=".44" stop-color="#ffdfb2" stop-opacity=".1"/><stop offset=".86" stop-color="#f1bc85" stop-opacity=".03"/><stop offset="1" stop-color="#452b19" stop-opacity=".14"/></linearGradient></defs>${oakBoards().replaceAll("url(#vac-board-lacquer)", "url(#l)")}</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
 function spilledCrumbs() {
   const random = textureRandom(622);
   const spills = [
@@ -150,11 +155,22 @@ function spilledCrumbs() {
     { x: 117, y: 110, width: 24, depth: 12, count: 27, coffee: false },
     { x: 159, y: 111, width: 14, depth: 12, count: 23, coffee: true },
   ];
-  const dust = new Map<number, string[]>();
+  // Group crumb polygons into a few merged <path> strings per pickup bucket so ~180 crumbs
+  // take ~40 SVG nodes instead of 740+.
+  const dust = new Map<number, Map<string, string[]>>();
   const sampleStep = 3;
   const centers = Array.from({ length: Math.ceil(route.sweepLength / sampleStep) + 1 }, (_, i) =>
     route.pose(i * sampleStep),
   );
+  const pts: readonly (readonly [number, number])[] = [
+    [-0.72, 0.03],
+    [-0.42, -0.47],
+    [0.14, -0.52],
+    [0.61, -0.17],
+    [0.64, 0.18],
+    [0.28, 0.43],
+    [-0.32, 0.34],
+  ];
 
   for (const spill of spills) {
     for (let i = 0; i < spill.count; i++) {
@@ -174,19 +190,36 @@ function spilledCrumbs() {
         : random() < 0.7
           ? "#ecc28b"
           : "#d29754";
-      const pile = dust.get(bucket) ?? [];
-      pile.push(`<g transform="translate(${round(x)} ${round(y)}) rotate(${round(random() * 360)}) scale(${round(size)})">
-        <ellipse cx=".16" cy=".2" rx=".73" ry=".49" fill="#24140e" opacity=".48"/>
-        <path d="M-.72 .03-.42-.47.14-.52.61-.17.64 .18.28 .43-.32 .34Z" fill="${color}"/>
-        <path d="M-.63 .01-.4-.4.14-.45.39-.26" stroke="#fce2b7" stroke-width=".11" fill="none" opacity="${spill.coffee ? ".24" : ".73"}"/>
-      </g>`);
-      dust.set(bucket, pile);
+      const rot = random() * Math.PI * 2;
+      const cos = Math.cos(rot) * size;
+      const sin = Math.sin(rot) * size;
+      let d = "";
+      for (let j = 0; j < pts.length; j++) {
+        const [px, py] = pts[j]!;
+        const rx = x + px * cos - py * sin;
+        const ry = y + px * sin + py * cos;
+        d += `${j === 0 ? "M" : "L"}${rx.toFixed(1)} ${ry.toFixed(1)}`;
+      }
+      d += "Z";
+      let byColor = dust.get(bucket);
+      if (!byColor) {
+        byColor = new Map();
+        dust.set(bucket, byColor);
+      }
+      const list = byColor.get(color) ?? [];
+      list.push(d);
+      byColor.set(color, list);
     }
   }
 
   return [...dust.entries()]
     .sort(([a], [b]) => a - b)
-    .map(([distance, pile]) => `<g data-vac-pickup="${distance}">${pile.join("")}</g>`)
+    .map(([distance, byColor]) => {
+      const paths = [...byColor.entries()]
+        .map(([fill, ds]) => `<path fill="${fill}" d="${ds.join("")}"/>`)
+        .join("");
+      return `<g data-vac-pickup="${distance}">${paths}</g>`;
+    })
     .join("");
 }
 
@@ -226,15 +259,7 @@ const wordmark = `<path d="M0 4V1.7Q0 .2 1.7 .2H3.5
 
 export const VACUUM: string = `<div class="vac-set" aria-hidden="true">
   <div class="vac-floor fl-coarse fl-shade">
-    <svg viewBox="0 0 220 150" width="100%" height="100%">
-      <defs><linearGradient id="vac-board-lacquer" x2=".12" y2="1">
-        <stop stop-color="#2b1810" stop-opacity=".18"/>
-        <stop offset=".44" stop-color="#ffdfb2" stop-opacity=".1"/>
-        <stop offset=".86" stop-color="#f1bc85" stop-opacity=".03"/>
-        <stop offset="1" stop-color="#452b19" stop-opacity=".14"/>
-      </linearGradient></defs>
-      ${oakBoards()}
-    </svg>
+    <img src="${oakFloorDataUri()}" alt="" decoding="async" style="display:block;width:100%;height:100%;pointer-events:none"/>
   </div>
   <div class="vac-floor-details fl-coarse">
     <svg class="vac-cleaning fl-shade" viewBox="0 0 220 150" width="100%" height="100%">
@@ -245,10 +270,10 @@ export const VACUUM: string = `<div class="vac-set" aria-hidden="true">
           <stop offset="1" stop-color="#eac39b" stop-opacity=".09"/>
         </linearGradient>
       </defs>
-      ${[39, 35, 31]
+      ${[38, 32]
         .map(
           (width) =>
-            `<path class="vac-swath" d="${route.sweepPath}" pathLength="1" fill="none" stroke="url(#vac-clean-oak)" stroke-width="${width}" stroke-linecap="round" stroke-dasharray="1 2" stroke-dashoffset="1" opacity=".42"/>`,
+            `<path class="vac-swath" d="${route.sweepPath}" pathLength="1" fill="none" stroke="url(#vac-clean-oak)" stroke-width="${width}" stroke-linecap="round" stroke-dasharray="1 2" stroke-dashoffset="1" opacity=".5"/>`,
         )
         .join("")}
       ${spilledCrumbs()}

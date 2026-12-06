@@ -1,6 +1,5 @@
 import "./iphone.css";
 import { AGENT_MARK, LOGOS } from "../logos.js";
-import { PACER } from "./pages/pacer.js";
 import { DECK_SPOT, DECK_START, POWERPOINT } from "./pages/powerpoint.js";
 
 /**
@@ -86,36 +85,6 @@ const PHO_CHECK = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.4 12.
 /** One task on the app's list: the agent's mark, its title, and where it stands. */
 const task = (mark: string, tone: string, title: string, note: string): string =>
   `<div class="pho-task"><span class="pho-task-mark pho-task-mark--${tone}">${mark}</span><div class="pho-task-name"><b>${title}</b><small>${note}</small></div></div>`;
-
-/** A task's header: back to the list, its title, and the agent working on it. */
-const head = (
-  title: string,
-  agent: string,
-  mark: string,
-  byline: string,
-): string => `<div class="pho-thread-head">
-  <span class="pho-back">${PHO_BACK}</span>
-  <div class="pho-head-text">
-    <b>${title}</b>
-    <span class="pho-byline"><i class="pho-agent pho-agent--${agent}">${mark}</i>${byline}</span>
-  </div>
-</div>`;
-
-/** The Mac's browser, live and scaled down: the page module itself, in a clipped rounded frame. */
-const watch = (
-  address: string,
-  page: string,
-  over = "",
-  controllable = false,
-): string => `<div class="pho-watch">
-  <div class="pho-address">
-    <span>${PHO_LOCK}${address}</span>
-    <b class="pho-live-mark"><i></i>Live</b>
-  </div>
-  <div class="pho-picture"><div class="pho-page">${page}</div>${over}${
-    controllable ? `<span class="pho-ctrl-pill"><i></i>Controlling Mac live</span>` : ""
-  }</div>
-</div>`;
 
 /**
  * The phone chapter's screen: the Q4 Board Deck task in the Opensteer app, drawn at an iPhone's
@@ -262,40 +231,7 @@ const OPENSTEER_PHONE = `<div class="pho-app" aria-hidden="true" inert>
     ${task(AGENT_MARK, "invoice", "SAP Invoice", "Needs approval")}
     ${task(AGENT_MARK, "door", "Front door", `${PHO_EYE}Watching`)}
   </div>
-  <div class="pho-thread">
-    ${head("Kessler v. Dunmore docket", "claude", LOGOS.claude, "Claude · Opus 5.5")}
-    <div class="pho-thread-body">
-      ${watch("ecf.cand.uscourts.gov", PACER)}
-      <div class="pho-ask">
-        <div class="pho-ask-body">
-          <p class="pho-found">New filing: Motion to Compel. Response due Dec 22.</p>
-          <p class="pho-question">Add the Dec 22 deadline to the calendar and tell Dana?</p>
-          <div class="pho-answer">
-            <div class="pho-btns">
-              <span class="pho-btn">Not now</span>
-              <span class="pho-btn pho-btn--yes">Add it<i class="pho-touch pho-touch--yes"></i></span>
-            </div>
-            <div class="pho-adding"><i class="pho-spinner"></i>Adding the deadline…</div>
-          </div>
-        </div>
-        <div class="pho-finished">
-          <span class="pho-check">${PHO_CHECK}</span>
-          <b>Done.</b>
-          <span>The Dec 22 deadline is on the calendar.</span>
-        </div>
-      </div>
-    </div>
-  </div>
   ${DECK}
-  <div class="pho-banner">
-    <span class="pho-banner-icon"><i class="orb"></i></span>
-    <div class="pho-banner-text">
-      <span class="pho-banner-app"><span>Opensteer</span><time>now</time></span>
-      <b>Needs you</b>
-      <span class="pho-banner-body">New filing in Kessler v. Dunmore. Add the Dec 22 deadline?</span>
-    </div>
-  </div>
-  <i class="pho-touch pho-touch--banner"></i>
 </div>`;
 
 /** Wrap a continuous metal band around the two rounded faces, including the four bends. */
@@ -308,12 +244,12 @@ function rails(): string {
     [radius, radius, 180, "top"],
   ] as const;
   const points = corners.flatMap(([cx, cy, start, side]) =>
-    Array.from({ length: 9 }, (_, i) => {
-      const angle = ((start + (90 * i) / 8) * Math.PI) / 180;
+    Array.from({ length: 5 }, (_, i) => {
+      const angle = ((start + (90 * i) / 4) * Math.PI) / 180;
       return {
         x: cx + radius * Math.cos(angle),
         y: cy + radius * Math.sin(angle),
-        side: i === 8 ? side : "bend",
+        side: i === 4 ? side : "bend",
       };
     }),
   );
@@ -345,7 +281,7 @@ export const PHONE: string = `<div class="ph">
     <div class="ph__back" aria-hidden="true"></div>
     <div class="ph__camera" aria-hidden="true"><i></i><i></i><i></i></div>
     ${rails()}
-    <div class="ph__body fl-shade"><div class="ph__glass"><div class="ph__scr">
+    <div class="ph__body"><div class="ph__glass"><div class="ph__scr">
     <div class="ph__st">
       <span class="ph__time">9:41</span>
       <span class="ph__sys">${SIGNAL}${WIFI}${BATTERY}</span>
@@ -430,6 +366,6 @@ export const PHONE: string = `<div class="ph">
     ${OPENSTEER_PHONE}
     <i class="ph__home"></i>
     <i class="ph__sheen"></i>
-  </div></div></div>
+  </div></div><i class="fl-veil" aria-hidden="true"></i></div>
   </div>
 </div>`;

@@ -867,9 +867,9 @@ const leg = (x: number, z: number): string =>
   });
 
 const STAGE = [
-  plane("bokeh", { x: -120, y: -90, z: -900, w: 3600, h: 1500 }, 16),
-  plane("floor", { x: -80, y: FLOOR, z: 60, w: 1900, h: 1500, rx: 90 }, 10),
-  plane("rug", { x: 30, y: FLOOR - 0.3, z: 40, w: 340, h: 230, rx: 90 }, 8),
+  plane("bokeh", { x: -120, y: -90, z: -900, w: 3600, h: 1500 }, 36),
+  plane("floor", { x: -80, y: FLOOR, z: 60, w: 1900, h: 1500, rx: 90 }, 24),
+  plane("rug", { x: 30, y: FLOOR - 0.3, z: 40, w: 340, h: 230, rx: 90 }, 12),
   plane("desk", { x: DESK.x, y: DESK.top, z: DESK.z, w: DESK.w, h: DESK.d, rx: 90 }),
   plane("lip", {
     x: DESK.x,
@@ -1016,6 +1016,27 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
   const hit = find(root, ".fl-hit");
   const part = (name: string): HTMLElement => find(ask, `[data-part="${name}"]`);
   const things = [...root.querySelectorAll<HTMLElement>(".fl-obj")];
+  const cullSets = (keep: ReadonlySet<Thing>): void => {
+    for (const el of things) {
+      el.classList.toggle("is-culled", !keep.has(el.dataset["thing"] as Thing));
+    }
+  };
+  const setsFor = (story: Story): Set<Thing> => {
+    const keep = new Set<Thing>([story.thing]);
+    if (story.also) keep.add(story.also);
+    // Keep neighbouring desk hardware mounted when in frame or transitioning seamlessly (e.g.
+    // os-deck -> os-phone lifts the iPhone off the desk, so phone stays mounted in os-deck).
+    if (story.device === "os-wake" || story.device === "browser") {
+      keep.add("mac");
+      keep.add("pc");
+      keep.add("phone");
+    } else if (story.device === "os-deck") {
+      keep.add("phone");
+    } else if (story.device === "phone" || story.device === "terminal") {
+      keep.add("mac");
+    }
+    return keep;
+  };
   const phone = find(root, ".fl-obj--phone");
   /** Lifts the iPhone off the desk to where it is watched, or lays it back down (see fleet.css). */
   const lift = (up: boolean): void => {
@@ -1043,6 +1064,7 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
   let activeDevice: Story["device"] | null = null;
   let introTimer = 0;
   let paused = false;
+  let running = false;
   let flight: Animation | null = null;
   let aim: Shot = shotOf("mac", ROOM_FAR, upright.matches);
   /** Whether the camera is in a take that a chapter started and the next may ride. */
@@ -1055,6 +1077,16 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
     b: Element;
     startElapsed: number;
     ms: number;
+    cached?: readonly [
+      ax: number,
+      ay: number,
+      aw: number,
+      ah: number,
+      bx: number,
+      by: number,
+      bw: number,
+      bh: number,
+    ];
   } | null = null;
   let path: ((t: number) => Shot) | null = null;
 
@@ -1097,11 +1129,11 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
           oy: mix(here.oy, to.oy),
         };
       };
-      const steps = 40;
+      const steps = 28;
       const frames: Keyframe[] = [];
       for (let i = 0; i <= steps; i++) frames.push({ transform: camera(route(i / steps)) });
       flight = world.animate(frames, { duration: ms, easing });
-      if (paused) flight.pause();
+      if (paused || !running) flight.pause();
       path = route;
     }
     aim = to;
@@ -1137,11 +1169,11 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
         ox: quad(here.ox, via.ox, to.ox, t),
         oy: quad(here.oy, via.oy, to.oy, t),
       });
-      const steps = 60;
+      const steps = 36;
       const frames: Keyframe[] = [];
       for (let i = 0; i <= steps; i++) frames.push({ transform: camera(route(i / steps)) });
       flight = world.animate(frames, { duration: ms, easing });
-      if (paused) flight.pause();
+      if (paused || !running) flight.pause();
       path = route;
     }
     aim = to;
@@ -1189,11 +1221,11 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
       }
       return shot;
     };
-    const steps = Math.max(2, Math.round(total / 30));
+    const steps = Math.max(16, Math.min(110, Math.round(total / 90)));
     const frames: Keyframe[] = [];
     for (let i = 0; i <= steps; i++) frames.push({ transform: camera(route(i / steps)) });
     flight = world.animate(frames, { duration: total, easing: "linear" });
-    if (paused) flight.pause();
+    if (paused || !running) flight.pause();
     path = route;
     inTake = true;
     const mine = flight;
@@ -1281,9 +1313,16 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
       return;
     }
     const p = clamp(age / activeGuide.ms, 0, 1);
-    const frameBox = lens.getBoundingClientRect();
-    const [ax, ay, aw, ah] = boxOf(activeGuide.a, frameBox);
-    const [bx, by, bw, bh] = boxOf(activeGuide.b, frameBox);
+    const cameraMoving = flight?.playState === "running";
+    let coords = activeGuide.cached;
+    if (!coords || cameraMoving) {
+      const frameBox = lens.getBoundingClientRect();
+      const [ax, ay, aw, ah] = boxOf(activeGuide.a, frameBox);
+      const [bx, by, bw, bh] = boxOf(activeGuide.b, frameBox);
+      coords = [ax, ay, aw, ah, bx, by, bw, bh];
+      if (!cameraMoving) activeGuide.cached = coords;
+    }
+    const [ax, ay, aw, ah, bx, by, bw, bh] = coords;
     const [cx, cy] = [ax + aw / 2, ay + ah / 2];
     const [ex, ey] = [bx + bw / 2, by + bh / 2];
     const span = Math.hypot(ex - cx, ey - cy) || 1;
@@ -1339,8 +1378,6 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
 
     const px = (1 - head) ** 2 * sx + 2 * (1 - head) * head * mx + head ** 2 * ex;
     const py = (1 - head) ** 2 * sy + 2 * (1 - head) * head * my + head ** 2 * ey;
-    token.style.left = `${px.toFixed(1)}px`;
-    token.style.top = `${py.toFixed(1)}px`;
     let tokOp = 0;
     let tokSc = 1;
     if (p < 0.12) {
@@ -1356,10 +1393,9 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
       tokSc = 1 - 0.18 * v;
     }
     token.style.opacity = tokOp.toFixed(3);
-    token.style.transform = `translate(-50%, -50%) scale(${tokSc.toFixed(3)})`;
+    token.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, -50%) scale(${tokSc.toFixed(3)})`;
 
-    wireOrigin.style.left = `${sx.toFixed(1)}px`;
-    wireOrigin.style.top = `${sy.toFixed(1)}px`;
+    wireOrigin.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0)`;
     const o = clamp(p / 0.32, 0, 1);
     if (o > 0 && o < 1) {
       originDot.style.opacity = (Math.sin(Math.PI * o) * 0.9).toFixed(3);
@@ -1370,8 +1406,7 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
       originRing.style.opacity = "0";
     }
 
-    wireEnd.style.left = `${ex.toFixed(1)}px`;
-    wireEnd.style.top = `${ey.toFixed(1)}px`;
+    wireEnd.style.transform = `translate3d(${ex.toFixed(1)}px, ${ey.toFixed(1)}px, 0)`;
     const r = clamp((p - 0.56) / 0.42, 0, 1);
     if (r > 0 && r < 1) {
       const bloom = Math.sin(Math.PI * r);
@@ -1445,27 +1480,31 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
 
   const syncBar = (activeIndex: number, progress: number): void => {
     if (!showBar) return;
+    const clamped = Math.min(1, Math.max(0, progress));
+    if (activeIndex === shownChapter) {
+      chapBtns[activeIndex]?.style.setProperty("--p", clamped.toFixed(4));
+      return;
+    }
+    shownChapter = activeIndex;
     chapBtns.forEach((btn, idx) => {
       const isCur = idx === activeIndex;
       btn.classList.toggle("is-active", isCur);
       btn.classList.toggle("is-past", idx < activeIndex);
-      btn.style.setProperty(
-        "--p",
-        isCur ? `${Math.min(1, Math.max(0, progress))}` : idx < activeIndex ? "1" : "0",
-      );
-    });
-    if (activeIndex === shownChapter) return;
-    shownChapter = activeIndex;
-    // One stop for the Tab key in the strip, on the chapter that is playing.
-    chapBtns.forEach((btn, idx) => {
-      btn.tabIndex = idx === activeIndex ? 0 : -1;
-      if (idx === activeIndex) btn.setAttribute("aria-current", "step");
+      btn.style.setProperty("--p", isCur ? clamped.toFixed(4) : idx < activeIndex ? "1" : "0");
+      btn.tabIndex = isCur ? 0 : -1;
+      if (isCur) btn.setAttribute("aria-current", "step");
       else btn.removeAttribute("aria-current");
     });
     if (nowName && nowCount) {
       nowName.textContent = STORIES[activeIndex]?.chapter ?? "";
       nowCount.textContent = `${activeIndex + 1} / ${STORIES.length}`;
-      restartClass(nowName, "is-new");
+      nowName.animate(
+        [
+          { opacity: 0, translate: "0 4px" },
+          { opacity: 1, translate: "0 0" },
+        ],
+        { duration: 380, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
     }
   };
 
@@ -1474,7 +1513,9 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
     const last = STORIES.length - 1;
     const to = index > last ? 0 : Math.max(0, index);
     window.clearTimeout(introTimer);
+    seen = true;
     if (paused) setPaused(false);
+    else syncPlayback();
     // To the opening from anywhere later in the film: through black, never by undoing it on screen.
     if (to === 0 && staged && staged.device !== "os-wake") rewind();
     else play(to);
@@ -1488,7 +1529,7 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
   };
 
   const tick = (now: number): void => {
-    if (paused) {
+    if (!running) {
       rafId = 0;
       return;
     }
@@ -1507,9 +1548,10 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
     updateGuide();
     syncBar(at, elapsed / totalMs);
     if (
-      cues.some((c) => !c.fired) ||
-      activeGuide ||
-      (activeDevice === "vacuum" && elapsed < workStartMs + workDurationMs)
+      running &&
+      (cues.some((c) => !c.fired) ||
+        activeGuide ||
+        (activeDevice === "vacuum" && elapsed < workStartMs + workDurationMs))
     ) {
       rafId = window.requestAnimationFrame(tick);
     } else {
@@ -1518,8 +1560,33 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
   };
 
   const startClock = (): void => {
+    if (!running) return;
     lastNow = performance.now();
     if (!rafId) rafId = window.requestAnimationFrame(tick);
+  };
+
+  const syncPlayback = (): void => {
+    const shouldRun = options.story !== undefined ? !paused : seen && !paused && !document.hidden;
+    root.classList.toggle(
+      "is-offscreen",
+      options.story === undefined && (!seen || document.hidden),
+    );
+    if (shouldRun === running) return;
+    running = shouldRun;
+    if (!started) {
+      if (!running) window.clearTimeout(introTimer);
+      return;
+    }
+    for (const anim of root.getAnimations({ subtree: true })) {
+      if (!running) anim.pause();
+      else if (anim.playState === "paused") anim.play();
+    }
+    if (!running) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    } else {
+      startClock();
+    }
   };
 
   const setPaused = (next: boolean): void => {
@@ -1530,16 +1597,7 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
       toggleBtn.innerHTML = icon(paused ? "i-play" : "i-pause");
       toggleBtn.setAttribute("aria-label", paused ? "Play film" : "Pause film");
     }
-    for (const anim of root.getAnimations({ subtree: true })) {
-      if (paused) anim.pause();
-      else if (anim.playState === "paused") anim.play();
-    }
-    if (paused) {
-      window.cancelAnimationFrame(rafId);
-      rafId = 0;
-    } else if (started) {
-      startClock();
-    }
+    syncPlayback();
   };
 
   /**
@@ -1625,6 +1683,16 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
         ? { ...shotOf(story.thing, story.reveal, upright.matches), ...options.shot }
         : null;
     const into = things.find((el) => el.dataset["thing"] === story.thing);
+    const keepNow = setsFor(story);
+    const keepDuringFlight = new Set<Thing>(keepNow);
+    if (leaving && !isWake) {
+      keepDuringFlight.add(leaving.thing);
+      if (leaving.also) keepDuringFlight.add(leaving.also);
+    }
+    cullSets(still || options.hold ? keepNow : keepDuringFlight);
+    if (!still && !options.hold && keepDuringFlight.size > keepNow.size) {
+      later(Math.max(flightMs, stageAt) + 120, () => cullSets(keepNow));
+    }
 
     const stage = (): void => {
       root.classList.remove(
@@ -1720,8 +1788,11 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
       root.classList.remove("is-launching");
       stage();
       fly(shot, 0);
-      void root.offsetWidth;
-      root.classList.remove("is-instant", "is-dark");
+      requestAnimationFrame(() => {
+        if (at === 0 && activeDevice === "os-wake") {
+          root.classList.remove("is-instant", "is-dark");
+        }
+      });
       later(LID_AT, () => root.classList.remove("is-lid-closed"));
       later(WAKE_AT, () => root.classList.remove("is-asleep"));
       later(BOOT_AT, () => {
@@ -1870,7 +1941,10 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
     root.dataset["device"] = "os-wake";
     root.dataset["part"] = "own";
     const first = STORIES[0];
-    if (first) root.dataset["agent"] = first.agent;
+    if (first) {
+      root.dataset["agent"] = first.agent;
+      cullSets(setsFor(first));
+    }
     for (const el of things) el.classList.toggle("is-focus", el.dataset["thing"] === "mac");
     aim = shotOf("mac", ROOM_FAR, upright.matches);
     world.style.transform = camera(aim);
@@ -1881,6 +1955,8 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
     toggleBtn.addEventListener("click", () => {
       if (!started) {
         window.clearTimeout(introTimer);
+        seen = true;
+        syncPlayback();
         play(0);
         return;
       }
@@ -1914,10 +1990,28 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
 
   new ResizeObserver(() => {
     const story = STORIES[at];
-    if (started && story) frameUp(story);
+    if (started && story) {
+      frameUp(story);
+      if (activeGuide) delete activeGuide.cached;
+    }
   }).observe(lens);
 
+  upright.addEventListener("change", () => {
+    const story = STORIES[at];
+    if (!story) return;
+    const look =
+      root.classList.contains("is-roaming") &&
+      story.reveal &&
+      (upright.matches || !story.revealUpright)
+        ? story.reveal
+        : story.look;
+    aim = { ...shotOf(story.thing, look, upright.matches), ...options.shot };
+    if (flight?.playState !== "running") world.style.transform = camera(aim);
+    if (started) frameUp(story);
+  });
+
   if (options.story !== undefined) {
+    running = true;
     play(options.story, options.hold === "done");
     return;
   }
@@ -1926,31 +2020,19 @@ export function mountFleet(root: HTMLElement, options: FilmOptions = {}): void {
     return;
   }
   establish();
+  document.addEventListener("visibilitychange", syncPlayback);
   new IntersectionObserver(
     ([entry]) => {
       const now = entry?.isIntersecting === true;
       if (now === seen) return;
       seen = now;
-      if (!seen) {
-        window.clearTimeout(introTimer);
-        if (started && !paused) {
-          for (const anim of root.getAnimations({ subtree: true })) anim.pause();
-          window.cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
-        return;
-      }
-      if (started) {
-        if (!paused) {
-          for (const anim of root.getAnimations({ subtree: true })) {
-            if (anim.playState === "paused") anim.play();
-          }
-          startClock();
-        }
-      } else {
-        introTimer = window.setTimeout(() => play(0), OPENING);
+      syncPlayback();
+      if (seen && !started && !paused && !document.hidden) {
+        introTimer = window.setTimeout(() => {
+          if (seen && !paused && !document.hidden) play(0);
+        }, OPENING);
       }
     },
-    { threshold: 0.2 },
+    { threshold: 0.12 },
   ).observe(lens);
 }
