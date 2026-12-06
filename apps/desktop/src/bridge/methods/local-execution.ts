@@ -9,6 +9,7 @@ import { DevicePreparedIdentitySchema } from "@opensteer/protocol";
 import { z } from "zod";
 import {
   assertAuthorizedRenderer,
+  bindHomeDeployment,
   trackLocalExecutionRenderer,
   type DesktopBridgeContext,
   type DesktopBridgeHandler,
@@ -27,8 +28,9 @@ function localExecution(
 export const handleGetLocalExecutionStatus =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    const { deploymentId } = DesktopLocalExecutionInputSchema.parse(envelope.input);
+    const caller = assertAuthorizedRenderer(context, event, envelope);
+    const parsed = DesktopLocalExecutionInputSchema.parse(envelope.input);
+    const deploymentId = bindHomeDeployment(caller, parsed.deploymentId);
     trackLocalExecutionRenderer(context.localExecutionSenders, event.sender, deploymentId);
     return DesktopLocalExecutionStatusSchema.parse(
       await context.options.runner.status(deploymentId),

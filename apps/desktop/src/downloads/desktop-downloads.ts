@@ -1,4 +1,5 @@
-import { app, shell, type DownloadItem, type Session } from "electron";
+import { app, shell, type DownloadItem, type Session, type WebContents } from "electron";
+import type { DeploymentId } from "@opensteer/core";
 import { randomUUID } from "node:crypto";
 import { constants, existsSync, mkdirSync, rmSync } from "node:fs";
 import { copyFile, link, mkdir, rm } from "node:fs/promises";
@@ -17,6 +18,7 @@ import {
 const execute = promisify(execFile);
 type Entry = {
   source: number | undefined;
+  deploymentId: DeploymentId | null;
   view: DesktopDownload;
   item: DownloadItem | null;
   /** Chromium's file while it downloads, alone in its own folder under the staging root. */
@@ -62,9 +64,13 @@ export class DesktopDownloads {
     mkdirSync(this.#staging, { recursive: true });
   }
 
-  accept(session: Session): void {
+  accept(
+    session: Session,
+    owner?: DeploymentId | ((contents: WebContents | undefined) => DeploymentId | null),
+  ): void {
     if (this.#sessions.has(session)) return;
     this.#sessions.add(session);
+    const resolveOwner = typeof owner === "function" ? owner : () => owner ?? null;
     // Bytes Chromium writes before a download's path is chosen stay private too.
     session.setDownloadPath(this.#staging);
     session.on("will-download", (event, item, contents) => {
@@ -86,6 +92,7 @@ export class DesktopDownloads {
       });
       const entry: Entry = {
         source: contents?.id,
+        deploymentId: resolveOwner(contents),
         view,
         item,
         staged: null,
@@ -138,9 +145,13 @@ export class DesktopDownloads {
     });
   }
 
-  snapshot(): DesktopDownloadsSnapshot {
+  snapshot(deploymentId?: DeploymentId): DesktopDownloadsSnapshot {
+    const entries =
+      deploymentId === undefined
+        ? this.#entries
+        : this.#entries.filter((entry) => entry.deploymentId === deploymentId);
     return DesktopDownloadsSnapshotSchema.parse({
-      downloads: this.#entries.map((entry) => entry.view),
+      downloads: entries.map((entry) => entry.view),
     });
   }
 
@@ -153,8 +164,8 @@ export class DesktopDownloads {
     return () => this.#listeners.delete(listener);
   }
 
-  async open(id: string): Promise<DesktopDownloadActionResult> {
-    const entry = this.#completed(id);
+  async open(id: string, deploymentId?: DeploymentId): Promise<DesktopDownloadActionResult> {
+    const entry = this.#completed(id, deploymentId);
     if (!entry?.destination) return { status: "missing" };
     try {
       const error = await shell.openPath(entry.destination);
@@ -164,15 +175,18 @@ export class DesktopDownloads {
     }
   }
 
-  show(id: string): DesktopDownloadActionResult {
-    const entry = this.#completed(id);
+  show(id: string, deploymentId?: DeploymentId): DesktopDownloadActionResult {
+    const entry = this.#completed(id, deploymentId);
     if (!entry?.destination) return { status: "missing" };
     shell.showItemInFolder(entry.destination);
     return { status: "done" };
   }
 
-  cancel(id: string): DesktopDownloadActionResult {
-    const entry = this.#entries.find((entry) => entry.view.id === id);
+  cancel(id: string, deploymentId?: DeploymentId): DesktopDownloadActionResult {
+    const entry = this.#entries.find(
+      (entry) =>
+        entry.view.id === id && (deploymentId === undefined || entry.deploymentId === deploymentId),
+    );
     if (!entry) return { status: "missing" };
     if (entry.view.state === "progressing" && !entry.ending) {
       entry.view.state = "cancelled";
@@ -218,10 +232,11 @@ export class DesktopDownloads {
     rmSync(this.#staging, { recursive: true, force: true });
   }
 
-  #completed(id: string): Entry | undefined {
+  #completed(id: string, deploymentId?: DeploymentId): Entry | undefined {
     return this.#entries.find(
       (entry) =>
         entry.view.id === id &&
+        (deploymentId === undefined || entry.deploymentId === deploymentId) &&
         entry.view.state === "completed" &&
         entry.destination !== null &&
         existsSync(entry.destination),

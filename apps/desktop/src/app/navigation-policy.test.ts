@@ -192,3 +192,49 @@ it("lets a Home's own UI load and ask for the microphone, but not for USB device
   expect(policy.isAppOrigin("app://opensteer/")).toBe(true);
   expect(policy.isAppOrigin(`${home}/`)).toBe(false);
 });
+
+it("blocks embedded plugin frames and cross-origin pages from app:// /host/ and /media/ routes", () => {
+  const policy = new DesktopAppOriginPolicy();
+  const key = "a".repeat(26);
+  const pluginOrigin = `http://${key}.localhost:4310`;
+  const homeA = "app://home-ui-00000000-0000-4000-8000-00000000000a";
+  const homeB = "app://home-ui-00000000-0000-4000-8000-00000000000b";
+  policy.setAttachedHost({ origin: "http://127.0.0.1:4310" });
+
+  for (const target of [
+    "app://opensteer/media/dep_00000000-0000-4000-8000-00000000000b/tok/img.png",
+    "app://opensteer/host/dep_00000000-0000-4000-8000-00000000000b/v1/rpc/x",
+    `${homeA}/media/dep_00000000-0000-4000-8000-00000000000a/tok/img.png`,
+    `${homeA}/host/dep_00000000-0000-4000-8000-00000000000a/v1/rpc/x`,
+  ]) {
+    for (const initiatorOrigin of [pluginOrigin, "opensteer-app://view", "null", homeB]) {
+      expect(
+        policy.allowsNetworkRequest(target, {
+          url: `${initiatorOrigin}/`,
+          resourceType: "image",
+          initiatorOrigin,
+        }),
+        `${initiatorOrigin} -> ${target}`,
+      ).toBe(false);
+    }
+  }
+  expect(
+    policy.allowsNetworkRequest(
+      "app://opensteer/media/dep_00000000-0000-4000-8000-00000000000b/tok/img.png",
+      { url: "app://opensteer/", resourceType: "image", initiatorOrigin: "app://opensteer" },
+    ),
+  ).toBe(true);
+  expect(
+    policy.allowsNetworkRequest(`${homeA}/host/dep_00000000-0000-4000-8000-00000000000a/v1/rpc/x`, {
+      url: `${homeA}/`,
+      resourceType: "xhr",
+      initiatorOrigin: homeA,
+    }),
+  ).toBe(true);
+  expect(
+    policy.allowsNetworkRequest(
+      "app://opensteer/media/dep_00000000-0000-4000-8000-00000000000b/tok/img.png",
+      { url: `${homeA}/`, resourceType: "image", initiatorOrigin: homeA },
+    ),
+  ).toBe(false);
+});

@@ -89,7 +89,13 @@ import { DeploymentIdSchema } from "@opensteer/core";
 import { AccountDeploymentDirectoryService } from "@opensteer/client/connections";
 import { AccountDirectoryRefreshService } from "@opensteer/client/connections";
 import { installPublishedAppProtocol } from "./app/published-app-protocol.js";
-import { installDesktopAppProtocol, registerDesktopAppScheme } from "./app/app-protocol.js";
+import {
+  admittedDesktopUi,
+  desktopHomeUiDeploymentId,
+  desktopUrlOrigin,
+  installDesktopAppProtocol,
+  registerDesktopAppScheme,
+} from "./app/app-protocol.js";
 import {
   desktopApplicationName,
   desktopNativeHelperPlatform,
@@ -447,16 +453,20 @@ async function runDesktop(
     scheme: new URL(loaded.config.release.oauth.accountCallback).protocol.slice(0, -1),
     trial: loaded.config.trial !== null,
   });
-  // The attached Home's own UI, once its build is known (`app://home-ui`).
+  // The attached Home's own UI, once its build is known (`app://home-ui-<Home>`).
   let homeUi: DesktopHomeUi | null = null;
+  let selectedDeploymentId: () => DeploymentId | null = () => null;
+  const admitsHomeUi = (origin: string) => homeUi?.admits(origin) ?? false;
   const uninstallAppProtocol = installDesktopAppProtocol(
     protocol,
     path.join(import.meta.dirname, "web"),
     (request) => reportEvent("desktop.app-protocol.slow", request),
     {
-      host: (request) => forwardHostRoute(request, hostTransport),
-      media: (request) => forwardMedia(request, (id) => hostTransport.mediaTransport(id)),
+      host: (request) => forwardHostRoute(request, hostTransport, admitsHomeUi),
+      media: (request) =>
+        forwardMedia(request, (id) => hostTransport.mediaTransport(id), admitsHomeUi),
       homeUi: (deploymentId) => homeUi?.files(deploymentId) ?? null,
+      onHomeUiBooted: (origin) => homeUi?.booted(origin),
     },
   );
   let onUpdateFailure: ((failure: DesktopUpdateFailureReport) => void) | undefined;
@@ -485,8 +495,21 @@ async function runDesktop(
   const phoneAdb = new AgentPhoneAdbServer({ isGranted: (device) => usbDevices.isGranted(device) });
   const detachPhoneAdb = usbDevices.onRevoked((device) => phoneAdb.revoke(device));
   const appOriginPolicy = new DesktopAppOriginPolicy();
-  configureDesktopSession(session.defaultSession, appOriginPolicy, usbDevices, downloads, () =>
-    attachedHostOrigin(hostTransport),
+  configureDesktopSession(
+    session.defaultSession,
+    appOriginPolicy,
+    usbDevices,
+    {
+      accept: (windowSession) =>
+        downloads.accept(
+          windowSession,
+          (contents) =>
+            desktopHomeUiDeploymentId(desktopUrlOrigin(contents?.getURL())) ??
+            selectedDeploymentId(),
+        ),
+    },
+    () => attachedHostOrigin(hostTransport),
+    admitsHomeUi,
   );
   const detachUsbDevices = usbDevices.attach(session.defaultSession);
 
@@ -789,7 +812,10 @@ async function runDesktop(
   const personalLocalRuntimes: PersonalLocalRuntimePort = {
     startBrowser: (input) =>
       startLocalBrowserRuntime({
-        downloads,
+        downloads: {
+          accept: (browserSession) => downloads.accept(browserSession, input.deploymentId),
+          active: (webContentsId) => downloads.active(webContentsId),
+        },
         logPath: path.join(loaded.config.dataDirectory, "logs", "personal-browser.log"),
         pagePolicyPreloadPath: browserPagePolicyPreloadPath,
         registerPresentationSource: (source) => browserPresentation.registerSource(source),
@@ -1081,7 +1107,10 @@ async function runDesktop(
     log: reportEvent,
     browser: (input) =>
       startLocalBrowserRuntime({
-        downloads,
+        downloads: {
+          accept: (browserSession) => downloads.accept(browserSession, input.deploymentId),
+          active: (webContentsId) => downloads.active(webContentsId),
+        },
         logPath: input.logPath,
         pagePolicyPreloadPath: browserPagePolicyPreloadPath,
         registerPresentationSource: (source) => browserPresentation.registerSource(source),
@@ -1871,7 +1900,8 @@ async function runDesktop(
               .catch((error: unknown) => reportNonFatal("desktop.home-ui.consent-failed", error));
             return;
           }
-          contents.send(desktopBridgeChannels.mcpAuthorization, target);
+          if (admittedDesktopUi(contents.getURL(), admitsHomeUi)?.kind === "stock")
+            contents.send(desktopBridgeChannels.mcpAuthorization, target);
         });
       });
       contents.once("destroyed", () => {
@@ -1883,6 +1913,27 @@ async function runDesktop(
       // and `did-navigate` is a committed main-frame document, never a blocked navigation.
       const abandonHostRequests = () => hostTransport.cancelForwardedRequests();
       window.webContents.on("did-navigate", abandonHostRequests);
+      window.webContents.on(
+        "did-fail-load",
+        (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+          // ERR_ABORTED (-3) is an expected cancellation on switch or reload.
+          if (!isMainFrame || errorCode === -3 || shutdown.requested) return;
+          void desktopHomeUi
+            .rendererFailed(
+              validatedURL || contents.getURL(),
+              new Error(`did-fail-load (${errorCode}): ${errorDescription}`),
+            )
+            .catch((error: unknown) => reportNonFatal("desktop.home-ui.fallback-failed", error));
+        },
+      );
+      window.webContents.on("preload-error", (_event, _preloadPath, error) => {
+        if (shutdown.requested) return;
+        void desktopHomeUi
+          .rendererFailed(contents.getURL(), error)
+          .catch((fallback: unknown) =>
+            reportNonFatal("desktop.home-ui.fallback-failed", fallback),
+          );
+      });
       window.webContents.on("render-process-gone", (_event, details) => {
         abandonHostRequests();
         if (!shutdown.requested && details.reason !== "clean-exit") {
@@ -1890,6 +1941,11 @@ async function runDesktop(
             name: "runtime_error",
             properties: { component: "renderer", code: "render_process_gone" },
           });
+          void desktopHomeUi
+            .rendererFailed(contents.getURL(), new Error(`render-process-gone: ${details.reason}`))
+            .catch((fallback: unknown) =>
+              reportNonFatal("desktop.home-ui.fallback-failed", fallback),
+            );
         }
       });
       window.webContents.once("destroyed", abandonHostRequests);
@@ -2198,6 +2254,7 @@ async function runDesktop(
   const detachHomeUiMenu = desktopHomeUi.subscribe((state) =>
     showDesktopHomeUiMenu(Menu.getApplicationMenu(), state),
   );
+  selectedDeploymentId = () => access.snapshot().selectedDeploymentId;
   // The Home the window is attached to: asked for its own UI when it is selected and when
   // it connects, each a safe moment to switch the window.
   let homeUiAttachment: string | null = null;
@@ -2242,8 +2299,13 @@ async function runDesktop(
     }
     app.focus({ steal: true });
     await mainProcess.activate();
+    await desktopHomeUi.settled();
     const contents = workspaceContents;
-    if (contents && !contents.isDestroyed()) {
+    if (
+      contents &&
+      !contents.isDestroyed() &&
+      admittedDesktopUi(contents.getURL(), admitsHomeUi, target.deploymentId) !== null
+    ) {
       contents.send(desktopBridgeChannels.notificationActivated, target);
     }
   };

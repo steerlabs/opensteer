@@ -1219,7 +1219,8 @@ const DesktopHostPathSchema = z
       value.startsWith("//") ||
       rawPath.includes("%") ||
       value.includes("\\") ||
-      hasAsciiControl(value)
+      hasAsciiControl(value) ||
+      rawPath.split("/").some((segment) => segment === "." || segment === "..")
     )
       return false;
     let url: URL;
@@ -1380,6 +1381,12 @@ export function parseDesktopHostRoute(
     url.hash
   )
     return null;
+  // Reject dot segments before URL normalization collapses them.
+  const afterScheme = value.slice("app://".length);
+  const pathStart = afterScheme.indexOf("/");
+  if (pathStart < 0) return null;
+  const rawPath = afterScheme.slice(pathStart).split(/[?#]/u, 1)[0] ?? "";
+  if (rawPath.split("/").some((segment) => segment === "." || segment === "..")) return null;
   const match = /^\/host\/([^/]+)(\/.*)$/u.exec(url.pathname);
   if (!match) return null;
   const deploymentId = DeploymentIdSchema.safeParse(match[1]);

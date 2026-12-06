@@ -1,3 +1,4 @@
+import type { DeploymentId } from "@opensteer/core";
 import type { PersonalDeploymentPreparedPaths } from "../secrets/personal-deployment-store.js";
 
 /**
@@ -22,6 +23,7 @@ export interface PersonalLocalBrowserHandle {
 
 export interface PersonalLocalRuntimePort {
   startBrowser(input: {
+    readonly deploymentId: DeploymentId;
     readonly paths: PersonalDeploymentPreparedPaths;
     readonly runtimeId: string;
   }): Promise<PersonalLocalBrowserHandle>;

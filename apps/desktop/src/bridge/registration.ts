@@ -19,8 +19,10 @@ import { telemetryHandlers } from "./methods/telemetry.js";
 import { updatesHandlers } from "./methods/updates.js";
 import { browserPresentationHandlers } from "./methods/browser-presentation.js";
 import { z } from "zod";
+import type { DeploymentId } from "@opensteer/core";
 import { isRealtimeFrameMetadata } from "@opensteer/protocol";
-import { assertAuthorizedRenderer, homeUiOriginOf, trackRenderer } from "./context.js";
+import { admittedDesktopUi, desktopUrlOrigin } from "../app/app-protocol.js";
+import { assertAuthorizedRenderer, bindHomeDeployment, trackRenderer } from "./context.js";
 import { accessSnapshotFor } from "./methods/connections.js";
 import type { WebContents } from "electron";
 import {
@@ -43,18 +45,7 @@ import { DesktopSystemUiRequiredError, desktopBridgeTier } from "./desktop-bridg
 import {
   desktopHomeUiDeploymentId,
   DesktopOpenStandardUiInputSchema,
-  isDesktopUiOrigin,
 } from "@opensteer/protocol/desktop";
-
-/** Node reads `app:` as a non-special scheme, whose `origin` is "null". */
-function originOf(url: string): string | null {
-  try {
-    const parsed = new URL(url);
-    return `${parsed.protocol}//${parsed.host}`;
-  } catch {
-    return null;
-  }
-}
 import type { DesktopBridgeContext, DesktopBridgeOptions } from "./context.js";
 import {
   handleAgentPhoneAdbOpen,
@@ -144,17 +135,6 @@ import {
   handlePickFolder,
 } from "./methods/window.js";
 
-/** Every Deployment `value` names, under the keys the bridge's inputs name one by, is `home`. */
-function namesOnly(value: unknown, home: string, depth = 0): boolean {
-  if (typeof value !== "object" || value === null || depth > 4) return true;
-  for (const [key, field] of Object.entries(value)) {
-    const names = key === "deploymentId" || key === "expectedDeploymentId";
-    if (names && field !== undefined && field !== null && field !== home) return false;
-    if (!namesOnly(field, home, depth + 1)) return false;
-  }
-  return true;
-}
-
 /** Admits 120 records per ten seconds, answering how many it held back since the last. */
 function diagnosticBudget(): () => number | null {
   let windowAt = 0;
@@ -189,18 +169,27 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     trackedHostSenders: new Set(),
     homeTierCalls: new WeakSet(),
   };
+  const senderAuthority = (sender: WebContents, forHome?: DeploymentId) =>
+    sender.isDestroyed()
+      ? null
+      : admittedDesktopUi(sender.mainFrame.url, options.homeUi?.admits, forHome);
   const unsubscribeDownloads = options.downloads.subscribe((snapshot) => {
     const parsed = DesktopDownloadsSnapshotSchema.parse(snapshot);
     for (const sender of context.downloadsSenders) {
-      if (!sender.isDestroyed() && isDesktopUiOrigin(originOf(sender.mainFrame.url))) {
-        sender.send(desktopBridgeChannels.downloadsChanged, parsed);
-      }
+      const caller = senderAuthority(sender);
+      if (!caller) continue;
+      sender.send(
+        desktopBridgeChannels.downloadsChanged,
+        caller.kind === "home"
+          ? DesktopDownloadsSnapshotSchema.parse(options.downloads.snapshot(caller.deploymentId))
+          : parsed,
+      );
     }
   });
   const unsubscribeUpdates = options.updates?.subscribe((state) => {
     const parsed = DesktopUpdateStateSchema.parse(state);
     for (const sender of context.updatesSenders) {
-      if (!sender.isDestroyed() && sender.mainFrame.url.startsWith("app://opensteer/")) {
+      if (senderAuthority(sender)?.kind === "stock") {
         sender.send(desktopBridgeChannels.updateChanged, parsed);
       }
     }
@@ -208,7 +197,7 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   const unsubscribeTelemetry = options.telemetry?.subscribe((state) => {
     const parsed = DesktopTelemetryStateSchema.parse(state);
     for (const sender of context.telemetrySenders) {
-      if (!sender.isDestroyed() && isDesktopUiOrigin(originOf(sender.mainFrame.url))) {
+      if (senderAuthority(sender) !== null) {
         sender.send(desktopBridgeChannels.telemetryChanged, parsed);
       }
     }
@@ -216,12 +205,13 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   const localExecutionPushGeneration = new WeakMap<WebContents, number>();
   const unsubscribeLocalExecution = options.runner.subscribe(() => {
     for (const [sender, deploymentId] of context.localExecutionSenders) {
+      if (senderAuthority(sender, deploymentId) === null) continue;
       const generation = (localExecutionPushGeneration.get(sender) ?? 0) + 1;
       localExecutionPushGeneration.set(sender, generation);
       void options.runner.status(deploymentId).then(
         (status) => {
           if (
-            sender.isDestroyed() ||
+            senderAuthority(sender, deploymentId) === null ||
             context.localExecutionSenders.get(sender) !== deploymentId ||
             localExecutionPushGeneration.get(sender) !== generation
           ) {
@@ -239,15 +229,18 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   const unsubscribeAccess = options.access.subscribe((snapshot) => {
     const parsed = DeploymentAccessSnapshotSchema.parse(snapshot);
     for (const sender of context.accessSenders) {
-      if (sender.isDestroyed()) continue;
-      const shown = accessSnapshotFor(context, originOf(sender.mainFrame.url), parsed);
-      if (shown) sender.send(desktopBridgeChannels.deploymentAccessSnapshotChanged, shown);
+      const caller = senderAuthority(sender);
+      if (!caller) continue;
+      sender.send(
+        desktopBridgeChannels.deploymentAccessSnapshotChanged,
+        accessSnapshotFor(caller, parsed),
+      );
     }
   });
   const unsubscribePasswords = options.passwords.subscribe((status) => {
     const parsed = DesktopPasswordsStatusSchema.parse(status);
     for (const sender of context.passwordsSenders) {
-      if (!sender.isDestroyed()) {
+      if (senderAuthority(sender)?.kind === "stock") {
         sender.send(desktopBridgeChannels.passwordsStatusChanged, parsed);
       }
     }
@@ -255,14 +248,16 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   const visibilitySenders = new Set<WebContents>();
   const unsubscribeVisibility = options.localVisibility.subscribe((visible) => {
     for (const sender of visibilitySenders) {
-      if (!sender.isDestroyed()) sender.send(desktopBridgeChannels.localVisibilityChanged, visible);
+      if (senderAuthority(sender) !== null)
+        sender.send(desktopBridgeChannels.localVisibilityChanged, visible);
     }
   });
   const deviceAskSenders = new Set<WebContents>();
   const unsubscribeDeviceAsks = options.deviceAsks?.subscribe((asks) => {
     const parsed = DesktopDeviceAsksResultSchema.parse({ asks });
     for (const sender of deviceAskSenders) {
-      if (!sender.isDestroyed()) sender.send(desktopBridgeChannels.deviceAsksChanged, parsed);
+      if (senderAuthority(sender)?.kind === "stock")
+        sender.send(desktopBridgeChannels.deviceAsksChanged, parsed);
     }
   });
   // Every handler is registered here, behind its channel's tier: a call on a
@@ -270,14 +265,9 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   const register = (channel: string, handler: Parameters<typeof options.ipcMain.handle>[1]) => {
     const home = desktopBridgeTier(channel) === "home";
     options.ipcMain.handle(channel, (event, ...args) => {
-      const homeUi = homeUiOriginOf(event);
-      if (homeUi !== null) {
-        // Refused here, before any handler can turn the refusal into an answer of its own.
-        if (!home) throw new DesktopSystemUiRequiredError();
-        // A Home's own UI speaks for its own Home alone.
-        if (!namesOnly(args[0], desktopHomeUiDeploymentId(homeUi)!))
-          throw new Error("A Home's own UI may name only its own Home.");
-      }
+      // Refused here, before any handler can turn the refusal into an answer of its own.
+      if (!home && desktopHomeUiDeploymentId(desktopUrlOrigin(event.senderFrame?.url)) !== null)
+        throw new DesktopSystemUiRequiredError();
       if (home) context.homeTierCalls.add(event);
       return handler(event, ...args);
     });
@@ -467,10 +457,10 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   register(desktopBridgeChannels.cloudComputerRead, handleCloudComputerRead(context));
   register(desktopBridgeChannels.cloudComputerAct, handleCloudComputerAct(context));
   register(desktopBridgeChannels.webLinkDelivery, (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    return (
-      webLinkOwner?.handle(event.sender, DesktopWebLinkDeliverySchema.parse(envelope.input)) ?? null
-    );
+    const caller = assertAuthorizedRenderer(context, event, envelope);
+    const parsed = DesktopWebLinkDeliverySchema.parse(envelope.input);
+    const deploymentId = bindHomeDeployment(caller, parsed.deploymentId);
+    return webLinkOwner?.handle(event.sender, { ...parsed, deploymentId }) ?? null;
   });
   register(desktopBridgeChannels.openExternalUrl, handleOpenExternalUrl(context));
   register(

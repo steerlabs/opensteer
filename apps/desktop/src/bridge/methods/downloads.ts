@@ -19,11 +19,12 @@ export function downloadsHandlers(
     [
       desktopBridgeChannels.getDownloads,
       (event, envelope) => {
-        assertAuthorizedRenderer(context, event, envelope);
+        const caller = assertAuthorizedRenderer(context, event, envelope);
         z.undefined().parse(envelope.input);
         // Changes reach a window from its first read on, so a read never trails one.
         trackRenderer(context.downloadsSenders, event.sender);
-        return DesktopDownloadsSnapshotSchema.parse(context.options.downloads.snapshot());
+        const home = caller.kind === "home" ? caller.deploymentId : undefined;
+        return DesktopDownloadsSnapshotSchema.parse(context.options.downloads.snapshot(home));
       },
     ],
     ...(["open", "show", "cancel"] as const).map(
@@ -31,10 +32,11 @@ export function downloadsHandlers(
         [
           desktopBridgeChannels[`${action}Download`],
           async (event, envelope) => {
-            assertAuthorizedRenderer(context, event, envelope);
+            const caller = assertAuthorizedRenderer(context, event, envelope);
             const { id } = DesktopDownloadTargetSchema.parse(envelope.input);
+            const home = caller.kind === "home" ? caller.deploymentId : undefined;
             return DesktopDownloadActionResultSchema.parse(
-              await context.options.downloads[action](id),
+              await context.options.downloads[action](id, home),
             );
           },
         ] as const satisfies readonly [string, DesktopBridgeHandler],

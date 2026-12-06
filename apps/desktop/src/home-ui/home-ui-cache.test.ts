@@ -142,4 +142,33 @@ describe("Home UI build cache", () => {
     expect(await readFile(restored.file("index.html")!.filePath, "utf8")).toBe("good");
     expect((await cache.load(buildId(1)))?.buildId).toBe(buildId(1));
   });
+
+  it("deletes every same-size corrupted blob on load and verifies existing blobs during store", async () => {
+    const directory = await cacheDirectory();
+    const cache = new HomeUiBuildCache({ directory });
+    const first = build(1, { "index.html": "good", "assets/app.js": "export {};" });
+    await cache.store(first.manifest, first.fetch, { signal: signal() });
+    const htmlBlob = path.join(directory, "blobs", first.manifest.files[0]!.sha256);
+    const jsBlob = path.join(directory, "blobs", first.manifest.files[1]!.sha256);
+    // Corrupt BOTH blobs at their exact original byte lengths.
+    await writeFile(htmlBlob, "evil");
+    await writeFile(jsBlob, "evil();   ");
+
+    expect(await cache.load(buildId(1))).toBeNull();
+    // Both corrupted blobs were deleted in one load pass.
+    expect(await readdir(path.join(directory, "blobs"))).toEqual([]);
+
+    // Now corrupt a shared blob and store a second build referencing it WITHOUT calling load() first.
+    first.fetch.mockClear();
+    await cache.store(first.manifest, first.fetch, { signal: signal() });
+    await writeFile(jsBlob, "evil();   ");
+    const second = build(2, { "index.html": "two!", "assets/app.js": "export {};" });
+    const stored = await cache.store(second.manifest, second.fetch, { signal: signal() });
+    // store() detected the same-size corruption on assets/app.js and re-fetched both files.
+    expect(second.fetch.mock.calls.map(([file]) => file.path).sort()).toEqual([
+      "assets/app.js",
+      "index.html",
+    ]);
+    expect(await readFile(stored.file("assets/app.js")!.filePath, "utf8")).toBe("export {};");
+  });
 });
