@@ -1,4 +1,5 @@
-import { markColors, type App } from "@opensteer/core";
+import { markColors, type AppAccessView, type AppHostedView, type RunnerId } from "@opensteer/core";
+import type { PluginServerView, PluginSummaryView } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import {
   appCloudStatus,
@@ -15,32 +16,66 @@ import { formatTimeAgo } from "./thread-list-model.js";
 
 const at = "2026-12-04T12:00:00.000Z";
 const now = new Date(at);
-function app(change: Partial<App> = {}): App {
+const sharedAccess: AppAccessView = {
+  available: true,
+  entries: [
+    {
+      accessId: "acc_1",
+      kind: "link",
+      link: "https://share.example.test/acc_1",
+      createdAt: at,
+      grantedBy: { kind: "person" },
+      lastUsedAt: null,
+      expiresAt: null,
+    },
+  ],
+};
+const unsharedAccess: AppAccessView = { available: true, entries: [] };
+
+interface PluginFixture extends Omit<PluginSummaryView, "server"> {
+  readonly server: PluginServerView | null;
+  readonly share: AppAccessView | null;
+  readonly hosted: AppHostedView | null;
+}
+
+function plugin(change: Partial<PluginFixture> = {}): PluginFixture {
   return {
-    appId: "app_10000000-0000-4000-8000-000000000001" as App["appId"],
+    id: "app_10000000-0000-4000-8000-000000000001",
     name: "Trip budget",
-    kind: "html",
-    state: "running",
-    computerId: "runner_1" as App["computerId"],
-    taskId: null,
+    slug: "trip-budget",
+    icon: null,
+    author: "agent",
+    access: "all",
+    activeVersion: "1",
+    status: "ready",
+    accounts: { required: 0, linked: 0 },
     version: 1,
+    hasPage: true,
+    taskId: null,
     server: null,
-    createdAt: at,
+    share: unsharedAccess,
+    hosted: null,
     updatedAt: at,
     ...change,
   };
 }
-function server(state: App["state"], desiredState: "running" | "stopped"): App {
-  return app({
-    kind: "server",
-    state,
-    server: { desiredState, state, port: 51034, generation: 1, lastError: null },
+function server(
+  state: PluginServerView["state"],
+  desiredState: PluginServerView["desiredState"],
+): PluginFixture {
+  return plugin({
+    server: {
+      computerId: "runner_1" as RunnerId,
+      kind: "http",
+      desiredState,
+      state,
+      lastError: null,
+      secretCount: 0,
+    },
   });
 }
-const hosted = (change: Partial<NonNullable<App["hosted"]>>): NonNullable<App["hosted"]> => ({
-  deploymentId: "had_11111111-1111-4111-8111-111111111111" as NonNullable<
-    App["hosted"]
-  >["deploymentId"],
+const hosted = (change: Partial<AppHostedView>): AppHostedView => ({
+  deploymentId: "had_11111111-1111-4111-8111-111111111111" as AppHostedView["deploymentId"],
   url: "https://k3x9q2.apps.example.test",
   live: null,
   operation: null,
@@ -54,16 +89,16 @@ const live = { sourceVersion: 1, deployedAt: at };
 
 describe("app presentation", () => {
   it("says a server's state, an action under way before it, and nothing for an idle page", () => {
-    expect(appStatus(app(), null)).toBeNull();
-    expect(appStatus(app(), "rename")).toEqual({ label: "Renaming…", tone: "busy" });
+    expect(appStatus(plugin(), null)).toBeNull();
+    expect(appStatus(plugin(), "rename")).toEqual({ label: "Renaming…", tone: "busy" });
     expect(appStatus(server("running", "running"), null)).toEqual({ label: "Running", tone: "ok" });
     expect(appStatus(server("offline", "running"), null)?.tone).toBe("warn");
     expect(appStatus(server("running", "running"), "stop")?.label).toBe("Stopping…");
   });
 
   it("offers Stop while a server is wanted running, and Start when it is not or it failed", () => {
-    const controls = (value: App) => appServerControls(value);
-    expect(controls(app())).toEqual({ start: false, stop: false });
+    const controls = (value: PluginFixture) => appServerControls(value);
+    expect(controls(plugin())).toEqual({ start: false, stop: false });
     expect(controls(server("running", "running"))).toEqual({ start: false, stop: true });
     // Offline but wanted running: Stop still records the wish.
     expect(controls(server("offline", "running"))).toEqual({ start: false, stop: true });
@@ -74,20 +109,28 @@ describe("app presentation", () => {
   });
 
   it("calls a server shared only through a cloud copy", () => {
-    expect(appIsShared(app({ shared: true }))).toBe(true);
-    expect(appIsShared(app({ shared: false }))).toBe(false);
-    expect(appIsShared({ ...server("running", "running"), shared: true })).toBe(false);
-    expect(appIsShared({ ...server("running", "running"), shared: true, hosted: hosted({}) })).toBe(
-      true,
-    );
+    expect(appIsShared(plugin({ share: sharedAccess }))).toBe(true);
+    expect(appIsShared(plugin({ share: unsharedAccess }))).toBe(false);
+    expect(appIsShared({ ...server("running", "running"), share: sharedAccess })).toBe(false);
+    expect(
+      appIsShared({
+        ...server("running", "running"),
+        share: sharedAccess,
+        hosted: hosted({}),
+      }),
+    ).toBe(true);
   });
 
   it("speaks of a cloud copy while a deploy runs, after one failed, or while only the person can open it", () => {
     const operation = { stage: "building" as const, sourceVersion: 2, startedAt: at };
     const failure = { stage: "starting" as const, sourceVersion: 2, message: "x", at };
-    const cloud = (change: Partial<NonNullable<App["hosted"]>>, shared = false) =>
-      appCloudStatus({ ...server("stopped", "stopped"), shared, hosted: hosted(change) });
-    expect(appCloudStatus(app())).toBeNull();
+    const cloud = (change: Partial<AppHostedView>, shared = false) =>
+      appCloudStatus({
+        ...server("stopped", "stopped"),
+        share: shared ? sharedAccess : unsharedAccess,
+        hosted: hosted(change),
+      });
+    expect(appCloudStatus(plugin())).toBeNull();
     expect(cloud({})).toBeNull();
     expect(cloud({ live })).toEqual({ label: "Live in cloud", tone: "ok" });
     // Shared already says it is live.
@@ -100,52 +143,50 @@ describe("app presentation", () => {
 
   it("lists the facts after the status: shared, its computer, when it changed", () => {
     expect(
-      appFacts(app({ shared: true, updatedAt: "2026-12-04T10:00:00.000Z" }), {
+      appFacts(plugin({ share: sharedAccess, updatedAt: "2026-12-04T10:00:00.000Z" }), {
         computer: "Mac mini",
         now,
       }),
     ).toEqual(["Shared", "Mac mini", "Updated 2h ago"]);
-    expect(appFacts(app(), { computer: null, now })).toEqual(["Updated just now"]);
-    expect(appFacts(app({ updatedAt: "not a time" }), { computer: null, now })).toEqual([]);
+    expect(appFacts(plugin(), { computer: null, now })).toEqual(["Updated just now"]);
+    expect(appFacts(plugin({ updatedAt: "not a time" }), { computer: null, now })).toEqual([]);
   });
 
-  it("filters by what runs or is shared and by name, keeping the list's order", () => {
-    const apps = [
-      app({ name: "Trip budget", shared: true }),
+  it("filters by what runs and by name, keeping the list's order", () => {
+    const plugins = [
+      plugin({ name: "Trip budget", share: sharedAccess }),
       { ...server("running", "running"), name: "Ferry tracker" },
       { ...server("stopped", "stopped"), name: "Inventory sync" },
     ];
-    const names = (list: readonly App[]) => list.map(({ name }) => name);
-    expect(names(filterApps(apps, "all", ""))).toEqual([
+    const names = (list: readonly PluginFixture[]) => list.map(({ name }) => name);
+    expect(names(filterApps(plugins, "all", ""))).toEqual([
       "Trip budget",
       "Ferry tracker",
       "Inventory sync",
     ]);
-    // An HTML page's state reads "running", but it has no server to run.
-    expect(names(filterApps(apps, "running", ""))).toEqual(["Ferry tracker"]);
-    expect(names(filterApps(apps, "shared", ""))).toEqual(["Trip budget"]);
-    expect(names(filterApps(apps, "all", "  SYNC "))).toEqual(["Inventory sync"]);
-    expect(appsSummary(apps)).toEqual({ total: 3, running: 1 });
+    // A static page has no server to run.
+    expect(names(filterApps(plugins, "running", ""))).toEqual(["Ferry tracker"]);
+    expect(names(filterApps(plugins, "all", "  SYNC "))).toEqual(["Inventory sync"]);
+    expect(appsSummary(plugins)).toEqual({ total: 3, running: 1 });
   });
 
   it("takes its chat's mark for a face, else a colour its id fixes for good", () => {
-    expect(appCover(app(), { icon: "plane", color: "sky" })).toEqual({
+    expect(appCover(plugin(), { icon: "plane", color: "sky" })).toEqual({
       icon: "plane",
       color: "sky",
     });
     expect(appCover(server("running", "running"), null).icon).toBe("server");
-    const first = appCover(app(), { icon: null, color: null });
+    const first = appCover(plugin(), { icon: null, color: null });
     expect(first.icon).toBe("document");
     expect(markColors).toContain(first.color);
-    expect(appCover(app(), null)).toEqual(first);
+    expect(appCover(plugin(), null)).toEqual(first);
     const colors = new Set(
       Array.from(
         { length: 32 },
         (_, index) =>
           appCover(
-            app({
-              appId:
-                `app_10000000-0000-4000-8000-${String(index).padStart(12, "0")}` as App["appId"],
+            plugin({
+              id: `app_10000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
             }),
             null,
           ).color,
@@ -174,7 +215,7 @@ describe("appOrigin", () => {
       icon: "server",
       color: "sky",
     });
-    expect(appCover(app(), appOrigin(thread("plane", null), "thr_1")!.mark).icon).toBe("plane");
+    expect(appCover(plugin(), appOrigin(thread("plane", null), "thr_1")!.mark).icon).toBe("plane");
   });
 
   it("says nothing of a deleted chat, and an empty title for one not yet known", () => {

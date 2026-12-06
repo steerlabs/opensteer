@@ -26,10 +26,12 @@ import {
   completePluginWebhookSetup,
   pluginAccountRemoval,
   readPluginAccounts,
+  pluginChangeAffects,
   pluginConsentLines,
   pluginEngineNotice,
   pluginEmptyToolsText,
   pluginLocalToolStatus,
+  pluginServerSecretsToSend,
   pluginWebhookSetupCompletion,
   pluginWebhookSetupForm,
   PluginWorkflowRuns,
@@ -444,7 +446,7 @@ describe("plugin page and webhook clients", () => {
       host.rpc["plugins.page.view"]({ pluginId: "plg_linear", theme: "dark" }).then(
         unwrapRpcResult,
       );
-    expect(await view()).toEqual({ path: mockPluginPagePath });
+    expect(await view()).toEqual({ path: mockPluginPagePath, title: "Linear" });
     expect(mock.pageUrl("plg_linear", "dark")).toMatch(/^data:text\/html,/);
     await setPluginAccess(host, "plg_linear", "off");
     await expect(view()).rejects.toThrow("Plugin page is unavailable");
@@ -736,26 +738,47 @@ it("explains that tools are off even when accounts and tools are absent", () => 
   expect(pluginEmptyToolsText({ plugin, tools: null })).toBe("Tools are off for agents.");
 });
 
-it("shows the Host's unavailable detail, with waiting and off taking precedence", () => {
-  const server = {
-    id: "app_server_pending",
-    kind: "local-server",
-    name: "pending",
-    title: "Pending",
+it("shows the Host's unavailable detail, with off taking precedence", () => {
+  const tool = {
+    id: "app_device_messages",
+    kind: "device-app",
+    name: "messages",
+    title: "Messages",
     computer: { id: "fixture", name: "Test Mac" },
     unavailable: "Test Mac is offline. Open Opensteer on Test Mac.",
     toolCount: 0,
     readOnlyToolCount: 0,
     access: "all",
   } as const;
-  expect(pluginLocalToolStatus(server)).toEqual({ label: server.unavailable, tone: "attention" });
-  expect(pluginLocalToolStatus({ ...server, waitingForLaunchApproval: true })).toEqual({
-    label: "Waiting for approval",
-    tone: "attention",
-  });
-  expect(pluginLocalToolStatus({ ...server, access: "off" })).toEqual({
+  expect(pluginLocalToolStatus(tool)).toEqual({ label: tool.unavailable, tone: "attention" });
+  expect(pluginLocalToolStatus({ ...tool, access: "off" })).toEqual({
     label: "Off for agents",
     tone: "muted",
+  });
+});
+
+it("matches pluginChangeAffects using pluginIds and validates server secret forms", () => {
+  expect(pluginChangeAffects({ pluginIds: ["plg_a", "plg_b"] }, [], "plg_b")).toBe(true);
+  expect(pluginChangeAffects({ pluginIds: ["plg_a"] }, [], "plg_b")).toBe(false);
+  expect(pluginChangeAffects({}, [], "plg_b")).toBe(true);
+  expect(pluginChangeAffects({ categories: ["schedules"] }, ["schedules"], "plg_b")).toBe(true);
+  expect(pluginChangeAffects({ categories: ["webhooks"] }, ["schedules"], "plg_b")).toBe(false);
+
+  const fields = [
+    { name: "API_TOKEN", title: "API token", stored: false },
+    { name: "EXISTING_TOKEN", title: "Existing token", stored: true },
+  ] as const;
+  expect(pluginServerSecretsToSend(fields, { API_TOKEN: "" })).toEqual({
+    ok: false,
+    message: "Enter API token.",
+  });
+  expect(pluginServerSecretsToSend(fields, { API_TOKEN: "${PLUGIN_ROOT}/bad" })).toEqual({
+    ok: false,
+    message: "API token: Invalid value",
+  });
+  expect(pluginServerSecretsToSend(fields, { API_TOKEN: "secret-value" })).toEqual({
+    ok: true,
+    secrets: { API_TOKEN: "secret-value" },
   });
 });
 

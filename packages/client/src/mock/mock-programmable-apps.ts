@@ -1,16 +1,7 @@
-import { type App, type AppId, type AppVersionSummary } from "@opensteer/core";
 import { prepareAppHtml, type AppTheme } from "@opensteer/shared/appFrame";
 import { HostClientRequestError } from "../host/client.js";
 
-export const mockLinkedInRoomAppId = "app_10000000-0000-4000-8000-000000000005" as AppId;
-
-interface StoredVersion {
-  readonly version: number;
-  readonly kind: "html" | "server";
-  readonly fileCount: number | null;
-  readonly sizeBytes: number | null;
-  readonly createdAt: string;
-}
+export const mockLinkedInRoomAppId = "app_10000000-0000-4000-8000-000000000005";
 
 interface KvRow {
   readonly key: string;
@@ -18,8 +9,16 @@ interface KvRow {
   readonly updatedAt: string;
 }
 
-function mockHtmlForApp(app: App, version: number): string {
-  if (app.appId === mockLinkedInRoomAppId) {
+export interface MockPagePluginRef {
+  readonly id: string;
+  readonly name: string;
+  readonly version: number;
+  readonly latestVersion?: number;
+}
+
+function mockHtmlForPlugin(plugin: MockPagePluginRef): string {
+  const version = plugin.version;
+  if (plugin.id === mockLinkedInRoomAppId) {
     return `<!doctype html>
 <html lang="en">
 <head>
@@ -144,97 +143,25 @@ function mockHtmlForApp(app: App, version: number): string {
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>${app.name}</title>
+  <title>${plugin.name}</title>
   <style>body{margin:0;padding:20px;background:var(--os-bg);color:var(--os-text);font:14px/1.5 var(--os-font-sans)}h1{margin:0 0 8px;font-size:16px}p{margin:0;color:var(--os-text-muted)}</style>
 </head>
 <body>
-  <h1>${app.name} (v${version})</h1>
-  <p>Static Opensteer app preview.</p>
+  <h1>${plugin.name} (v${version})</h1>
+  <p>Static Opensteer plugin page preview.</p>
 </body>
 </html>`;
 }
 
 export class MockProgrammableApps {
-  readonly #versions = new Map<AppId, StoredVersion[]>();
-  readonly #kv = new Map<AppId, Map<string, KvRow>>();
+  readonly #kv = new Map<string, Map<string, KvRow>>();
 
-  seed(apps: readonly App[], nowIso: string): App[] {
-    this.#versions.clear();
-    this.#kv.clear();
-    return apps.map((app) => {
-      const count = Math.max(1, app.version);
-      const history: StoredVersion[] = [];
-      for (let v = 1; v <= count; v++) {
-        history.push({
-          version: v,
-          kind: app.kind,
-          fileCount: app.bundleFileCount ?? (app.kind === "html" ? 1 : null),
-          sizeBytes: app.kind === "html" ? 2048 + v * 512 : null,
-          createdAt: nowIso,
-        });
-      }
-      this.#versions.set(app.appId, history);
-      return this.decorate(app);
-    });
+  onPluginRemoved(pluginId: string): void {
+    this.#kv.delete(pluginId);
   }
 
-  decorate(app: App): App {
-    const history = this.#versions.get(app.appId) ?? [];
-    const latestVersion = history.length ? Math.max(...history.map((v) => v.version)) : app.version;
-    return {
-      ...app,
-      latestVersion,
-    };
-  }
-
-  onAppDeleted(appId: AppId): void {
-    this.#versions.delete(appId);
-    this.#kv.delete(appId);
-  }
-
-  listVersions(app: App): AppVersionSummary[] {
-    const history = this.#versions.get(app.appId) ?? [];
-    return [...history]
-      .sort((a, b) => b.version - a.version)
-      .map((entry) => ({
-        version: entry.version,
-        kind: entry.kind,
-        ...(entry.fileCount !== null ? { fileCount: entry.fileCount } : {}),
-        sizeBytes: entry.sizeBytes,
-        active: entry.version === app.version,
-        createdAt: entry.createdAt,
-      }));
-  }
-
-  rollback(app: App, version: number, nowIso: string): App {
-    const history = this.#versions.get(app.appId) ?? [];
-    const target = history.find((entry) => entry.version === version);
-    if (!target) {
-      throw new HostClientRequestError({
-        code: "not_found",
-        status: 404,
-        message: `Version ${version} was not found for this app.`,
-      });
-    }
-    if (target.kind !== "html") {
-      throw new HostClientRequestError({
-        code: "conflict",
-        status: 409,
-        message: "Only static HTML versions support rollback.",
-      });
-    }
-    return this.decorate({
-      ...app,
-      kind: "html",
-      version: target.version,
-      server: null,
-      state: "running",
-      updatedAt: nowIso,
-    });
-  }
-
-  viewUrl(app: App, theme: AppTheme): string {
-    const html = prepareAppHtml(mockHtmlForApp(app, app.version), theme, false, {
+  viewUrl(plugin: MockPagePluginRef, theme: AppTheme): string {
+    const html = prepareAppHtml(mockHtmlForPlugin(plugin), theme, false, {
       bridgeAvailable: false,
       mockBridge: true,
     });
@@ -242,21 +169,20 @@ export class MockProgrammableApps {
   }
 
   handleBridge(
-    app: App,
+    plugin: MockPagePluginRef,
     kind: "info" | "rpc",
     payload: Record<string, unknown>,
     context: {
       readonly nowIso: string;
     },
   ): unknown {
-    const decorated = this.decorate(app);
     if (kind === "info") {
       return {
         available: true,
-        appId: decorated.appId,
-        name: decorated.name,
-        version: decorated.version,
-        latestVersion: decorated.latestVersion ?? decorated.version,
+        appId: plugin.id,
+        name: plugin.name,
+        version: plugin.version,
+        latestVersion: plugin.latestVersion ?? plugin.version,
         connectionAvailable: false,
         theme: "dark",
       };
@@ -264,28 +190,28 @@ export class MockProgrammableApps {
 
     const method = String(payload.method ?? "");
     const params = (payload.params ?? {}) as Record<string, unknown>;
-    const appKv = this.#kv.get(app.appId) ?? new Map<string, KvRow>();
-    this.#kv.set(app.appId, appKv);
+    const pluginKv = this.#kv.get(plugin.id) ?? new Map<string, KvRow>();
+    this.#kv.set(plugin.id, pluginKv);
 
     if (method === "kv.get") {
       const key = String(params.key ?? "");
-      return { entry: appKv.get(key) ?? null };
+      return { entry: pluginKv.get(key) ?? null };
     }
     if (method === "kv.list") {
       const prefix = typeof params.prefix === "string" ? params.prefix : "";
       return {
-        entries: [...appKv.values()].filter((row) => !prefix || row.key.startsWith(prefix)),
+        entries: [...pluginKv.values()].filter((row) => !prefix || row.key.startsWith(prefix)),
       };
     }
     if (method === "kv.set") {
       const key = String(params.key ?? "");
       const row: KvRow = { key, value: params.value, updatedAt: context.nowIso };
-      appKv.set(key, row);
+      pluginKv.set(key, row);
       return { entry: row };
     }
     if (method === "kv.delete") {
       const key = String(params.key ?? "");
-      return { deleted: appKv.delete(key) };
+      return { deleted: pluginKv.delete(key) };
     }
 
     if (method === "tools.list") return { tools: [] };

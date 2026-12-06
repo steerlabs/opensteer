@@ -95,9 +95,9 @@ function fallbackTitle(tab: Tab): string {
       return tab.appName ?? "Window";
     case "phone":
       return tab.computer.name || "Phone";
-    case "app":
     case "plugin":
-      return "App";
+    default:
+      return "Plugin";
   }
 }
 function iconOf(tab: Tab): PlaceIcon {
@@ -113,8 +113,8 @@ function iconOf(tab: Tab): PlaceIcon {
       };
     case "phone":
       return { kind: "phone" };
-    case "app":
     case "plugin":
+    default:
       return { kind: "opensteer-app" };
   }
 }

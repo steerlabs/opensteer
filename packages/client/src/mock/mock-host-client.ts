@@ -98,17 +98,14 @@ import type {
 } from "./mock-browser-source.js";
 import { BrowserSessionIdSchema } from "@opensteer/core";
 import type { PersonalTabLineage } from "../host/client.js";
-import { MockTabCatalog, seedMockApps } from "./mock-tabs.js";
-import { MockProgrammableApps } from "./mock-programmable-apps.js";
+import { MockTabCatalog } from "./mock-tabs.js";
 import { placeList as tabPlaceList } from "../host/places.js";
 import type { WindowId } from "@opensteer/core";
 import { createTabsClient, type TabsClientPort } from "../host/tabs-client.js";
 import { TabViewers } from "../host/tab-viewers.js";
 import type { TabsClient } from "../host/tabs-contract.js";
-import { TabIdSchema, type App, type TabId, type TabTarget } from "@opensteer/core";
+import { TabIdSchema, type RunnerId, type TabId, type TabTarget } from "@opensteer/core";
 import type {
-  AppCommand,
-  AppCommandResult,
   PluginCommand,
   PluginEngineStateView,
   PluginRequirementTarget,
@@ -410,7 +407,6 @@ import {
   mockIntegrationDefinitions,
   mockIphoneAppDefinitions,
   mockMessagesRunnerId,
-  mockNotesServer,
   mockLocalServerInstallation,
 } from "./mock-integration-fixtures.js";
 import type { MediaSubscribeTarget } from "@opensteer/media";
@@ -2277,7 +2273,6 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         authorityEnvelope: client.remoteAdministration.authorityEnvelope,
         managed: false,
       }),
-    "apps.view": unsupportedMockRpc,
     "attachment.get": async ({ attachmentId }) => rpcSuccess(client.getAttachment(attachmentId)),
     "attachment.upload": async ({ attachmentId }, context) =>
       rpcSuccess(await client.uploadAttachment(attachmentId, context.binaryBody)),
@@ -2635,59 +2630,6 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
       const tabs = client.tabCatalog.store;
       return rpcSuccess({ tabs: [...tabs.rows.values()], layout: tabs.layout, complete: true });
     },
-    "apps.list": async ({ query }) =>
-      rpcSuccess({
-        apps: client.apps
-          .filter(
-            (app) =>
-              !query ||
-              app.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()) ||
-              app.folder?.includes(query) === true,
-          )
-          .map((app) => client.programmableApps.decorate(app)),
-      }),
-    "apps.get": async ({ appId }) => {
-      const app = client.apps.find((value) => value.appId === appId);
-      return app
-        ? rpcSuccess(client.programmableApps.decorate(app))
-        : mockRefusal(
-            new HostClientRequestError({
-              code: "not_found",
-              status: 404,
-              message: "This app is no longer published.",
-            }),
-          );
-    },
-    "apps.versions": async ({ appId }) => {
-      const app = client.apps.find((value) => value.appId === appId);
-      if (!app)
-        return mockRefusal(
-          new HostClientRequestError({
-            code: "not_found",
-            status: 404,
-            message: "This app is no longer published.",
-          }),
-        );
-      return rpcSuccess({ versions: client.programmableApps.listVersions(app) });
-    },
-    "apps.hosted.logs": async ({ appId }) => {
-      const app = client.apps.find((value) => value.appId === appId);
-      if (!app?.hosted) {
-        return mockRefusal(
-          new HostClientRequestError({
-            code: "not_found",
-            status: 404,
-            message: "This app is not hosted in the cloud.",
-          }),
-        );
-      }
-      return rpcSuccess({
-        appId: app.appId,
-        deploymentId: app.hosted.deploymentId,
-        logs: `[hosted] ${app.name} listening on :8080\n`,
-        truncated: false,
-      });
-    },
     "channel.connection.check": async (input) =>
       client
         .checkChannelConnection(input.connectionId)
@@ -2772,9 +2714,6 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
       rpcSuccess({ appApproval: client.computerUseAppApproval(input.runnerId) }),
     "integration.computer.setup.review": async ({ setupRequestId }) =>
       rpcSuccess(client.reviewComputerAppSetup(setupRequestId)),
-    // This mock runs no MCP server on a computer, so none takes secrets.
-    "integration.server.secrets.list": async () =>
-      rpcSuccess({ servers: client.localServerSecrets() }),
     "integration.computer.setup.list": async () =>
       rpcSuccess(
         hostApi["integration.computer.setup.list"].success.parse({
@@ -3176,12 +3115,12 @@ async function executeMockCommand(
         message: "Request changed; read it again before answering",
       });
   }
-  if (command.type === "plugins.version.activate" && command.version !== undefined) {
-    const app = client.apps.find(({ appId }) => appId === command.pluginId);
-    if (app) {
-      client.rollbackAppMock(app.appId, command.version);
-      return rpcSuccess({ type: command.type });
-    }
+  if (
+    command.type === "plugins.remove" &&
+    !client.enginePlugins.find(command.pluginId) &&
+    client.removeDevicePlugin(command.pluginId)
+  ) {
+    return rpcSuccess({ type: command.type });
   }
   if (isMockPluginCommand(command)) return rpcSuccess(await client.enginePlugins.command(command));
   if (isMockSignInCommand(command))
@@ -3666,16 +3605,11 @@ async function executeMockCommand(
     case "integration.computer.setup.respond":
       await client.respondComputerAppSetup(command.setupRequestId, command.decision);
       return rpcSuccess({ type: command.type });
-    case "integration.server.secrets.set":
-      throw new Error("This mock has no local MCP executor.");
     case "integration.computer.policy.set":
       await client.setComputerUsePolicy(command.input.runnerId);
       return rpcSuccess({ appApproval: "ask", type: command.type });
     case "integration.computer.app.block":
       await client.blockComputerApp(command.connectionId);
-      return rpcSuccess({ type: command.type });
-    case "plugin.remove":
-      await client.removePlugin(command.pluginId);
       return rpcSuccess({ type: command.type });
     case "integration.grant.revoke":
       await client.revokeIntegrationGrant(client.getSnapshot().deploymentId!, command.grantId);
@@ -3832,16 +3766,6 @@ async function executeMockCommand(
     case "tab.group.delete":
     case "tab.group.close":
       return rpcSuccess(await client.tabCommand(command));
-    case "app.rename":
-    case "app.start":
-    case "app.stop":
-    case "app.delete":
-    case "app.access.grant":
-    case "app.access.revoke":
-    case "app.host.deploy":
-    case "app.host.cancel":
-    case "app.host.remove":
-      return rpcSuccess(client.appCommand(command));
     case "browser.session.close":
       await client.closeBrowser(command.sessionId);
       return unsupportedMockRpc();
@@ -4297,20 +4221,6 @@ export class MockHostClient implements HostClient {
   readonly updateTabGroup: TabsClient["updateTabGroup"];
   readonly deleteTabGroup: TabsClient["deleteTabGroup"];
   readonly closeTabGroup: TabsClient["closeTabGroup"];
-  readonly listApps: TabsClient["listApps"];
-  readonly getApp: TabsClient["getApp"];
-  readonly renameApp: TabsClient["renameApp"];
-  readonly startApp: TabsClient["startApp"];
-  readonly stopApp: TabsClient["stopApp"];
-  readonly deleteApp: TabsClient["deleteApp"];
-  readonly shareApp: TabsClient["shareApp"];
-  readonly unshareApp: TabsClient["unshareApp"];
-  readonly listAppVersions: NonNullable<TabsClient["listAppVersions"]>;
-  readonly rollbackApp: NonNullable<TabsClient["rollbackApp"]>;
-  readonly deployHostedApp: TabsClient["deployHostedApp"];
-  readonly cancelHostedApp: TabsClient["cancelHostedApp"];
-  readonly removeHostedApp: TabsClient["removeHostedApp"];
-  readonly getHostedAppLogs: TabsClient["getHostedAppLogs"];
 
   readonly renewComputerView: HostClient["renewComputerView"];
   readonly listComputerAppWindows: HostClient["listComputerAppWindows"];
@@ -4510,24 +4420,6 @@ export class MockHostClient implements HostClient {
         const result = unwrapRpcResult(await this.rpc["commands.dispatch"](command));
         return result as Awaited<ReturnType<TabsClientPort["dispatch"]>>;
       },
-      listApps: async (query) =>
-        unwrapRpcResult(await this.rpc["apps.list"](query ? { query } : {})).apps as App[],
-      getApp: async (appId) => unwrapRpcResult(await this.rpc["apps.get"]({ appId })) as App,
-      listAppVersions: async (appId) =>
-        unwrapRpcResult(await this.rpc["apps.versions"]({ appId })).versions,
-      rollbackApp: async (appId, version) => {
-        unwrapRpcResult(
-          await this.rpc["commands.dispatch"]({
-            type: "plugins.version.activate",
-            pluginId: appId,
-            version,
-            idempotencyKey: crypto.randomUUID(),
-          }),
-        );
-        return unwrapRpcResult(await this.rpc["apps.get"]({ appId })) as App;
-      },
-      getHostedAppLogs: async (appId) =>
-        unwrapRpcResult(await this.rpc["apps.hosted.logs"]({ appId })),
       activated: (tab, viewer, wake) => {
         this.#viewers.set(tab.tabId, viewer, this.#state.getSnapshot().machines);
         // Only the person's explicit Open may wake a phone, and only once.
@@ -4548,20 +4440,6 @@ export class MockHostClient implements HostClient {
     this.updateTabGroup = tabs.updateTabGroup;
     this.deleteTabGroup = tabs.deleteTabGroup;
     this.closeTabGroup = tabs.closeTabGroup;
-    this.listApps = tabs.listApps;
-    this.getApp = tabs.getApp;
-    this.renameApp = tabs.renameApp;
-    this.startApp = tabs.startApp;
-    this.stopApp = tabs.stopApp;
-    this.deleteApp = tabs.deleteApp;
-    this.shareApp = tabs.shareApp;
-    this.unshareApp = tabs.unshareApp;
-    this.listAppVersions = tabs.listAppVersions!;
-    this.rollbackApp = tabs.rollbackApp!;
-    this.deployHostedApp = tabs.deployHostedApp;
-    this.cancelHostedApp = tabs.cancelHostedApp;
-    this.removeHostedApp = tabs.removeHostedApp;
-    this.getHostedAppLogs = tabs.getHostedAppLogs;
     this.renewComputerView = views.renewComputerView;
     this.listApprovedComputerApps = views.listApprovedComputerApps;
     this.listComputerAppWindows = views.listComputerAppWindows;
@@ -4858,8 +4736,8 @@ export class MockHostClient implements HostClient {
   }
   /** For journeys: cursors move only for the notices applied through the returned script. */
   readonly scriptPlaces = (): MockPlaceScript => this.#places.script();
-  /** The Host's `host.apps.changed` notice, as an app changing elsewhere sends it. */
-  readonly appsChanged = (): void => this.#state.appsChanged();
+  /** The Host's `host.plugins-changed` notice, as a plugin changing elsewhere sends it. */
+  readonly pluginsChanged = (change?: PluginChange): void => this.#state.pluginsChanged(change);
   readonly subscribeRunPlace = (runId: string, listener: () => void) => {
     this.#places.start();
     return this.#state.runPlaces.subscribe(runId, listener);
@@ -5067,46 +4945,14 @@ export class MockHostClient implements HostClient {
       view.path === mockPluginPagePath
         ? this.enginePlugins.pageUrl(pluginId, theme)
         : (view.entryUrl ?? view.path);
-    return { title: pluginId, url };
-  }
-  async viewApp(
-    appId: string,
-    theme: "light" | "dark",
-    signal?: AbortSignal,
-  ): Promise<{ title: string; url: string }> {
-    signal?.throwIfAborted();
-    const app = this.#state.apps.find((entry) => entry.appId === appId);
-    if (!app) {
-      throw new HostClientRequestError({
-        code: "not_found",
-        status: 404,
-        message: "This app is no longer published.",
-      });
-    }
-    if (app.kind !== "html") {
-      throw new Error("Published server apps are unavailable in this preview.");
-    }
-    return {
-      title: app.name,
-      url: this.#state.programmableApps.viewUrl(app, theme),
-    };
+    return { title: view.title ?? pluginId, url };
   }
   async handleAppBridgeMock(
-    appId: App["appId"],
+    pluginId: string,
     kind: "info" | "rpc",
     payload: Record<string, unknown>,
   ): Promise<unknown> {
-    const app = this.#state.apps.find((entry) => entry.appId === appId);
-    if (!app) {
-      throw new HostClientRequestError({
-        code: "not_found",
-        status: 404,
-        message: "This app is no longer published.",
-      });
-    }
-    return this.#state.programmableApps.handleBridge(app, kind, payload, {
-      nowIso: new Date().toISOString(),
-    });
+    return this.enginePlugins.handleBridge(pluginId, kind, payload, new Date().toISOString());
   }
 
   async getAttachment(attachmentId: string): Promise<Attachment> {
@@ -6377,34 +6223,34 @@ class MockHostState {
       catalog.revealPage(opened.tabId);
       return opened.tabId;
     }
-    if (target.kind === "plugin")
-      throw new HostClientRequestError({
-        code: "not_found",
-        status: 404,
-        message: "That item is unavailable.",
-      });
     const held = catalog.singleton(target);
     if (held) return held.tabId;
-    if (target.kind === "app") {
-      const app = this.apps.find((value) => value.appId === target.appId);
-      if (!app)
+    if (target.kind === "plugin") {
+      const plugin = this.enginePlugins.find(target.pluginId);
+      if (!plugin || !plugin.hasPage)
         throw new HostClientRequestError({
           code: "not_found",
           status: 404,
-          message: "This app is no longer published.",
+          message: "This plugin is no longer available.",
         });
       const tabId = TabIdSchema.parse(createId("tab"));
       catalog.addNative({
         tabId,
-        kind: "app",
-        computerId: app.computerId,
-        title: app.name,
-        appId: app.appId,
+        kind: "plugin",
+        computerId: plugin.server?.computerId ?? mockMessagesRunnerId,
+        title: plugin.name,
+        pluginId: plugin.id,
         openedBy: "person",
         createdAt: this.now().toISOString(),
       });
       return tabId;
     }
+    if (target.kind !== "phone" && target.kind !== "window")
+      throw new HostClientRequestError({
+        code: "not_found",
+        status: 404,
+        message: "That item is unavailable.",
+      });
     const machine = this.snapshot.machines.find((value) => value.id === target.computerId);
     if (!machine || machine.status !== "online")
       throw new HostClientRequestError({
@@ -6462,7 +6308,7 @@ class MockHostState {
       this.emit();
       return { type: "tab.activate" as const, tab: this.tabCatalog.tab(tabId), viewer };
     };
-    if (tab.kind === "app") return done({ kind: "app", appId: tab.appId! });
+    if (tab.kind === "plugin") return done({ kind: "plugin", pluginId: tab.pluginId! });
     if (tab.kind === "page") {
       const lineage = this.snapshot.browserGroups?.find((group) =>
         group.tabs?.some((held) => held.id === tabId),
@@ -6489,237 +6335,32 @@ class MockHostState {
           });
     return done({ kind: tab.kind === "phone" ? "phone" : "window", view });
   }
-  /** As the real client does on `host.apps.changed`: refreshes records, and reloads views only for `viewAppIds`. */
-  appsChanged(options?: {
-    readonly appIds?: readonly App["appId"][];
-    readonly viewAppIds?: readonly App["appId"][];
-  }): void {
-    const appIds = options?.appIds;
-    const viewIds = options?.viewAppIds ?? [];
-    const appRecordVersions = { ...this.snapshot.appRecordVersions };
-    if (appIds) {
-      for (const appId of appIds) {
-        appRecordVersions[appId] = (appRecordVersions[appId] ?? 0) + 1;
+  /** As the real client does on `host.plugins-changed`: refreshes records, and reloads views only for `viewPluginIds`. */
+  pluginsChanged(change?: PluginChange): void {
+    const pluginIds = change?.pluginIds;
+    const viewIds = change?.viewPluginIds ?? [];
+    const pluginRecordVersions = { ...this.snapshot.pluginRecordVersions };
+    if (pluginIds) {
+      for (const pluginId of pluginIds) {
+        pluginRecordVersions[pluginId] = (pluginRecordVersions[pluginId] ?? 0) + 1;
       }
     }
-    let appVersions = this.snapshot.appVersions;
+    let pluginViewVersions = this.snapshot.pluginViewVersions;
     if (viewIds.length > 0) {
-      const next = { ...this.snapshot.appVersions };
-      for (const appId of viewIds) next[appId] = (next[appId] ?? 0) + 1;
-      appVersions = next;
+      const next = { ...this.snapshot.pluginViewVersions };
+      for (const pluginId of viewIds) next[pluginId] = (next[pluginId] ?? 0) + 1;
+      pluginViewVersions = next;
     }
     this.snapshot = {
       ...this.snapshot,
-      appsRevision: this.snapshot.appsRevision + 1,
-      appsResyncRevision: (this.snapshot.appsResyncRevision ?? 0) + (appIds ? 0 : 1),
-      appRecordVersions,
-      ...(appVersions ? { appVersions } : {}),
+      pluginsRevision: this.snapshot.pluginsRevision + 1,
+      pluginsResyncRevision: (this.snapshot.pluginsResyncRevision ?? 0) + (pluginIds ? 0 : 1),
+      pluginRecordVersions,
+      ...(pluginViewVersions ? { pluginViewVersions } : {}),
     };
     this.emit();
-  }
-  /** The mock Host's person-side app lifecycle; servers start and stop at once. */
-  appCommand(command: AppCommand): AppCommandResult {
-    this.#requireOwner();
-    const index = this.apps.findIndex((app) => app.appId === command.appId);
-    const app = this.apps[index];
-    if (!app)
-      throw new HostClientRequestError({
-        code: "not_found",
-        status: 404,
-        message: "This app is no longer published.",
-      });
-    const at = this.now().toISOString();
-    const put = (next: App, effect: { readonly view?: boolean } = {}) => {
-      this.apps = this.apps.map((held) => (held.appId === next.appId ? next : held));
-      this.appsChanged({
-        appIds: [next.appId],
-        viewAppIds: effect.view ? [next.appId] : [],
-      });
-      return next;
-    };
-    switch (command.type) {
-      case "app.rename":
-        return {
-          type: command.type,
-          app: put(
-            { ...app, name: outsideName(command.name, 160) || "App", updatedAt: at },
-            { view: false },
-          ),
-        };
-      case "app.start":
-      case "app.stop": {
-        if (!app.server)
-          throw new HostClientRequestError({
-            code: "invalid_input",
-            status: 400,
-            message: "An HTML app has no server to start or stop.",
-          });
-        const state = command.type === "app.start" ? "running" : "stopped";
-        return {
-          type: command.type,
-          app: put(
-            {
-              ...app,
-              state,
-              updatedAt: at,
-              server: {
-                ...app.server,
-                desiredState: state,
-                state,
-                generation: app.server.generation + 1,
-                lastError: null,
-              },
-            },
-            { view: true },
-          ),
-        };
-      }
-      case "app.delete":
-        this.apps = this.apps.filter((held) => held.appId !== app.appId);
-        this.programmableApps.onAppDeleted(app.appId);
-        this.tabCatalog.removeApp(app.appId);
-        this.appsChanged({ appIds: [app.appId], viewAppIds: [app.appId] });
-        return { type: command.type, appId: app.appId, deleted: true };
-      case "app.access.grant": {
-        if (app.server && !app.hosted)
-          throw new HostClientRequestError({
-            code: "conflict",
-            status: 409,
-            message:
-              "Only page apps can be shared for now: this app runs a server on your computer.",
-          });
-        const accessId = `00000000-0000-4000-8000-${String(++this.#appAccessCount).padStart(12, "0")}`;
-        const baseOrigin = app.hosted
-          ? app.hosted.url
-          : `https://${app.appId.slice(4, 12)}.apps.example.test`;
-        const access = {
-          accessId,
-          kind: "link" as const,
-          link: `${baseOrigin}/?opensteer-share=${accessId}.mock`,
-          createdAt: at,
-          grantedBy: { kind: "person" as const },
-          lastUsedAt: null,
-          expiresAt: command.expiresAt ?? null,
-        };
-        const entries = [...(app.access?.entries ?? []), access];
-        put({
-          ...app,
-          shared: true,
-          access: {
-            available: true,
-            ...(app.access?.hostedAvailable !== undefined
-              ? { hostedAvailable: app.access.hostedAvailable }
-              : {}),
-            entries,
-          },
-        });
-        return {
-          type: command.type,
-          appId: app.appId,
-          shared: true,
-          accessId,
-          createdAt: at,
-          expiresAt: access.expiresAt,
-          next: "The person copies the link from this app's Share control in Opensteer.",
-        };
-      }
-      case "app.access.revoke": {
-        const before = app.access?.entries ?? [];
-        const entries = before.filter(
-          (entry) => command.accessId !== undefined && entry.accessId !== command.accessId,
-        );
-        if (entries.length !== before.length)
-          put({
-            ...app,
-            shared: entries.length > 0,
-            access: {
-              available: app.access?.available ?? true,
-              ...(app.access?.hostedAvailable !== undefined
-                ? { hostedAvailable: app.access.hostedAvailable }
-                : {}),
-              entries,
-            },
-          });
-        return { type: command.type, appId: app.appId, revoked: before.length - entries.length };
-      }
-      case "app.host.deploy": {
-        const deploymentId = app.hosted?.deploymentId ?? `had_${app.appId.slice(4)}`;
-        const kind = app.server ? ("server" as const) : ("static" as const);
-        const envKeys = new Set(app.hosted?.envKeys ?? []);
-        for (const [key, value] of Object.entries(command.env ?? {})) {
-          if (value === null) envKeys.delete(key);
-          else envKeys.add(key);
-        }
-        // The mock's cloud publishes at once: its copy is live as soon as it is asked for.
-        const hosted = {
-          deploymentId,
-          kind,
-          status: "live" as const,
-          url: `https://${app.appId.slice(4, 20).replaceAll("-", "")}abcd.apps.example.test`,
-          live: { sourceVersion: app.version, deployedAt: at },
-          operation: null,
-          failure: null,
-          persistentData:
-            kind === "server"
-              ? (command.persistentData ?? app.hosted?.persistentData ?? false)
-              : false,
-          envKeys: kind === "server" ? [...envKeys].sort() : [],
-          unsharedAt: null,
-          cleanupAt: null,
-          archivedAt: null,
-          updatedAt: at,
-        };
-        return {
-          type: command.type,
-          app: put({
-            ...app,
-            hosted,
-            access: {
-              available: true,
-              hostedAvailable: true,
-              entries: app.access?.entries ?? [],
-            },
-          }),
-        };
-      }
-      case "app.host.cancel": {
-        const remove = Boolean(command.removeIfNeverLive && !app.hosted?.live);
-        return {
-          type: command.type,
-          app: put({
-            ...app,
-            hosted: remove
-              ? null
-              : app.hosted
-                ? { ...app.hosted, operation: null, updatedAt: at }
-                : null,
-            shared: remove ? false : app.shared,
-            access: remove
-              ? {
-                  available: app.access?.available ?? true,
-                  hostedAvailable: app.access?.hostedAvailable ?? true,
-                  entries: [],
-                }
-              : app.access,
-          }),
-        };
-      }
-      case "app.host.remove": {
-        return {
-          type: command.type,
-          app: put({
-            ...app,
-            hosted: null,
-            shared: false,
-            access: {
-              available: app.access?.available ?? true,
-              hostedAvailable: app.access?.hostedAvailable ?? true,
-              entries: [],
-            },
-          }),
-        };
-      }
-    }
+    for (const listener of this.settings.listeners)
+      listener({ type: "host.plugins-changed", ...change });
   }
 
   agentHomeSettings: AgentHomeSettings = {};
@@ -7265,35 +6906,19 @@ class MockHostState {
   async listPlugins(_deploymentId?: string): Promise<Record<string, unknown>[]> {
     return this.plugins.map((plugin) => ({ ...plugin, servers: [] }));
   }
-  async removePlugin(pluginId: string) {
+  removeDevicePlugin(pluginId: string): boolean {
     const removed = this.integrations.installations.filter(
       ({ installation }) => installation.pluginId === pluginId,
     );
     const index = this.plugins.findIndex((plugin) => plugin.id === pluginId);
-    if (index < 0 && removed.length === 0) throw new Error("Plugin not found");
+    if (index < 0 && removed.length === 0) return false;
     if (index >= 0) this.plugins.splice(index, 1);
     this.integrations.installations = this.integrations.installations.filter(
       (entry) => !removed.includes(entry),
     );
-    for (const entry of removed)
-      for (const server of entry.servers) this.enginePlugins.removeLocal(`app_server_${server.id}`);
-  }
-  /** The local servers whose secrets their computer's owner entered. */
-  localServerSecrets() {
-    return this.integrations.installations.some(
-      ({ installation }) => installation.id === mockNotesServer.installationId,
-    )
-      ? [
-          {
-            computer: mockNotesServer.computer,
-            id: mockNotesServer.serverId,
-            installationId: mockNotesServer.installationId,
-            name: "notes-search",
-            plugin: mockNotesServer.title,
-            secrets: [...mockNotesServer.secrets],
-          },
-        ]
-      : [];
+    this.tabCatalog.removePlugin(pluginId);
+    this.pluginsChanged({ pluginIds: [pluginId], viewPluginIds: [pluginId] });
+    return true;
   }
   readonly remoteAdministrationListeners = new Set<() => void>();
   readonly connectionsListeners = new Set<() => void>();
@@ -7948,25 +7573,6 @@ class MockHostState {
   readonly #deviceViews = new WeakMap<MachineSummary[], MachineSummary[]>();
   #pendingBrowserNotification: ReturnType<typeof setTimeout> | null = null;
   readonly tabCatalog = new MockTabCatalog();
-  /** The person's published apps, as the mock Host keeps them. */
-  apps: App[] = [];
-  readonly programmableApps = new MockProgrammableApps();
-  #appAccessCount = 0;
-
-  rollbackAppMock(appId: App["appId"], version: number): App {
-    this.#requireOwner();
-    const app = this.apps.find((entry) => entry.appId === appId);
-    if (!app)
-      throw new HostClientRequestError({
-        code: "not_found",
-        status: 404,
-        message: "This app is no longer published.",
-      });
-    const next = this.programmableApps.rollback(app, version, this.now().toISOString());
-    this.apps = this.apps.map((held) => (held.appId === next.appId ? next : held));
-    this.appsChanged({ appIds: [appId], viewAppIds: [appId] });
-    return next;
-  }
 
   publishedSnapshot(): PublicHostSnapshot {
     if (!this.#published) this.publishBrowser();
@@ -7999,15 +7605,22 @@ class MockHostState {
   constructor(options: MockHostClientOptions = {}) {
     this.enginePlugins = new MockPlugins({
       changed: (change) => {
-        for (const listener of this.settings.listeners)
-          listener({ type: "host.plugins-changed", ...change });
+        this.pluginsChanged(change);
       },
       accountLinked: (target) => this.settlePluginAccount(target),
+      onPluginRemoved: (pluginId) => {
+        this.tabCatalog.removePlugin(pluginId);
+        const index = this.plugins.findIndex((plugin) => plugin.id === pluginId);
+        if (index >= 0) this.plugins.splice(index, 1);
+        this.integrations.installations = this.integrations.installations.filter(
+          ({ installation }) => installation.pluginId !== pluginId,
+        );
+      },
       ...(options.plugins ? { scenario: options.plugins } : {}),
     });
     this.tabCatalog.bind(
       () => this.snapshot,
-      () => this.apps,
+      () => this.enginePlugins.allSummaries(),
     );
     this.automaticModels = options.automaticModels ?? "seeded";
     if (this.automaticModels === "edited") {
@@ -8572,10 +8185,11 @@ class MockHostState {
   #seedTabs(world: MockPlacesWorld): void {
     const home = this.snapshot.machines.find((machine) => machine.id === mockMessagesRunnerId);
     const thread = this.snapshot.threads[0]?.id ?? null;
-    this.apps = this.programmableApps.seed(
-      seedMockApps({ computerId: mockMessagesRunnerId, taskId: thread, now: this.now() }),
-      this.now().toISOString(),
-    );
+    const seededPages = this.enginePlugins.seedPagePlugins({
+      computerId: mockMessagesRunnerId as RunnerId,
+      taskId: thread ? ThreadIdSchema.parse(thread) : null,
+      now: this.now(),
+    });
     this.emit();
     if (!home) return;
     const at = this.now().toISOString();
@@ -8598,12 +8212,14 @@ class MockHostState {
     const phone = this.snapshot.machines.some((machine) => machine.id === mockAgentPhoneRunnerId)
       ? native("02", { kind: "phone", computerId: mockAgentPhoneRunnerId, title: "Pixel 7" })
       : null;
-    const ferry = native("03", {
-      kind: "app",
-      computerId: home.id,
-      title: this.apps[1]!.name,
-      appId: this.apps[1]!.appId,
-    });
+    const ferry = seededPages[1]
+      ? native("03", {
+          kind: "plugin",
+          computerId: home.id,
+          title: seededPages[1].name,
+          pluginId: seededPages[1].id,
+        })
+      : null;
     native("04", {
       kind: "window",
       computerId: home.id,
@@ -8612,12 +8228,14 @@ class MockHostState {
       bundleId: "com.apple.iWork.Pages",
       closedWindow: true,
     });
-    native("05", {
-      kind: "app",
-      computerId: home.id,
-      title: this.apps[2]!.name,
-      appId: this.apps[2]!.appId,
-    });
+    if (seededPages[2]) {
+      native("05", {
+        kind: "plugin",
+        computerId: home.id,
+        title: seededPages[2].name,
+        pluginId: seededPages[2].id,
+      });
+    }
     this.emit();
     const firstPage = tabPlaceList(this.publishedSnapshot()).find((place) => place.kind === "page");
     this.tabCatalog.group(
@@ -16023,10 +15641,10 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
 
   return {
     tabs,
-    appsRevision: 0,
-    appsResyncRevision: 0,
-    appRecordVersions: {},
-    appVersions: {},
+    pluginsRevision: 0,
+    pluginsResyncRevision: 0,
+    pluginRecordVersions: {},
+    pluginViewVersions: {},
     assignments: {},
     threadAutomations: {},
     inputQueues: {},

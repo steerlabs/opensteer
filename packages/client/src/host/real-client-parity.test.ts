@@ -222,67 +222,72 @@ it("reads watched resources beside the socket's attach on a cold start, and once
   expect(reads.sort()).toEqual([...kinds]);
 });
 
-it("moves only the published app's version, so an open app view rereads", async () => {
+it("moves only the published plugin's view version, so an open plugin page rereads", async () => {
   const { client, host } = await connect();
   const published = "app_00000000-0000-4000-8000-000000000001";
   const other = "app_00000000-0000-4000-8000-000000000002";
-  const before = client.getSnapshot().appVersions ?? {};
+  const before = client.getSnapshot().pluginViewVersions ?? {};
   const [socket] = host.sockets;
-  // Older Hosts omit viewAppIds: clients still reload the named app's view.
-  socket!.deliver({ type: "host.apps.changed", appIds: [published] } as never);
+  socket!.deliver({
+    type: "host.plugins-changed",
+    pluginIds: [published],
+    viewPluginIds: [published],
+  } as never);
   await vi.waitFor(() =>
-    expect(client.getSnapshot().appVersions?.[published]).toBe((before[published] ?? 0) + 1),
+    expect(client.getSnapshot().pluginViewVersions?.[published]).toBe((before[published] ?? 0) + 1),
   );
-  expect(client.getSnapshot().appVersions?.[other]).toBeUndefined();
+  expect(client.getSnapshot().pluginViewVersions?.[other]).toBeUndefined();
 });
 
-it("keeps open app views and UI surfaces untouched on metadata-only host.apps.changed notices", async () => {
+it("keeps open plugin views untouched on metadata-only host.plugins-changed notices", async () => {
   const { client, host } = await connect();
-  const appId = "app_00000000-0000-4000-8000-000000000001";
+  const pluginId = "app_00000000-0000-4000-8000-000000000001";
   const otherId = "app_00000000-0000-4000-8000-000000000002";
   const [socket] = host.sockets;
   const before = client.getSnapshot();
 
-  // Hosted deploy progress / share-link updates carry viewAppIds: [].
+  // Hosted deploy progress / share-link updates carry viewPluginIds: [].
   socket!.deliver({
-    type: "host.apps.changed",
-    appIds: [appId],
-    viewAppIds: [],
+    type: "host.plugins-changed",
+    pluginIds: [pluginId],
+    viewPluginIds: [],
   } as never);
   await vi.waitFor(() =>
-    expect(client.getSnapshot().appRecordVersions?.[appId]).toBe(
-      (before.appRecordVersions?.[appId] ?? 0) + 1,
+    expect(client.getSnapshot().pluginRecordVersions?.[pluginId]).toBe(
+      (before.pluginRecordVersions?.[pluginId] ?? 0) + 1,
     ),
   );
   const afterMetadata = client.getSnapshot();
-  expect(afterMetadata.appsRevision).toBe(before.appsRevision + 1);
-  expect(afterMetadata.appRecordVersions?.[otherId]).toBeUndefined();
-  expect(afterMetadata.appVersions?.[appId]).toBe(before.appVersions?.[appId]);
+  expect(afterMetadata.pluginsRevision).toBe(before.pluginsRevision + 1);
+  expect(afterMetadata.pluginRecordVersions?.[otherId]).toBeUndefined();
+  expect(afterMetadata.pluginViewVersions?.[pluginId]).toBe(before.pluginViewVersions?.[pluginId]);
 
-  // Content/runtime updates name the app in viewAppIds and bump its view version.
+  // Content/runtime updates name the plugin in viewPluginIds and bump its view version.
   socket!.deliver({
-    type: "host.apps.changed",
-    appIds: [appId],
-    viewAppIds: [appId],
+    type: "host.plugins-changed",
+    pluginIds: [pluginId],
+    viewPluginIds: [pluginId],
   } as never);
   await vi.waitFor(() =>
-    expect(client.getSnapshot().appVersions?.[appId]).toBe((before.appVersions?.[appId] ?? 0) + 1),
+    expect(client.getSnapshot().pluginViewVersions?.[pluginId]).toBe(
+      (before.pluginViewVersions?.[pluginId] ?? 0) + 1,
+    ),
   );
   const afterView = client.getSnapshot();
-  expect(afterView.appRecordVersions?.[appId]).toBe(
-    (afterMetadata.appRecordVersions?.[appId] ?? 0) + 1,
+  expect(afterView.pluginRecordVersions?.[pluginId]).toBe(
+    (afterMetadata.pluginRecordVersions?.[pluginId] ?? 0) + 1,
   );
 
-  // Reconnect after a notice gap resyncs the app list and open reads.
+  // Reconnect after a notice gap resyncs the plugin list and open reads.
   const beforeReconnect = client.getSnapshot();
   socket!.close();
   await vi.waitFor(() =>
-    expect(client.getSnapshot().appsResyncRevision).toBe(
-      (beforeReconnect.appsResyncRevision ?? 0) + 1,
+    expect(client.getSnapshot().pluginsResyncRevision).toBe(
+      (beforeReconnect.pluginsResyncRevision ?? 0) + 1,
     ),
   );
   const afterReconnect = client.getSnapshot();
-  expect(afterReconnect.appsRevision).toBeGreaterThan(beforeReconnect.appsRevision);
+  expect(afterReconnect.pluginsRevision).toBeGreaterThan(beforeReconnect.pluginsRevision);
 });
 
 it("a warm start from cache claims no resource it does not hold, reads each once beside the attach", async () => {

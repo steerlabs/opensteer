@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { MockPersonalHost } from "../mock/mock-personal-host.js";
-import { appsList } from "../react/use-tabs.js";
+import { pluginsList } from "../react/use-tabs.js";
 import { connectedAgentsClient } from "./connected-agents.js";
 import { HttpHostClient } from "./host-session-client.js";
 import { schedulesClient } from "./schedules.js";
@@ -16,7 +16,7 @@ afterEach(() => {
   for (const dispose of disposals.splice(0)) dispose();
 });
 
-const lists = ["apps.list", "triggers.list", "connections.list"] as const;
+const lists = ["plugins.installed.list", "triggers.list", "connections.list"] as const;
 
 async function harness() {
   const host = new MockPersonalHost(new MockHostClient({ latencyMs: 0 }));
@@ -60,21 +60,37 @@ it("reads nothing again on a reattach when no list is shown", async () => {
   const { counts, reattach, settle } = await harness();
   await reattach();
   await settle();
-  expect(counts()).toEqual({ "apps.list": 0, "triggers.list": 0, "connections.list": 0 });
+  expect(counts()).toEqual({
+    "plugins.installed.list": 0,
+    "triggers.list": 0,
+    "connections.list": 0,
+  });
 });
 
-it("reads each shown list once per reattach: the apps directory, schedules and connected agents", async () => {
+it("reads each shown list once per reattach: plugins, schedules and connected agents", async () => {
   const { client, counts, reattach, settle } = await harness();
-  disposals.push(appsList(client).subscribe(() => undefined));
+  disposals.push(pluginsList(client, { hasPage: true }).subscribe(() => undefined));
   disposals.push(schedulesClient(client).list.subscribe(() => undefined));
   disposals.push(connectedAgentsClient(client).read.subscribe(() => undefined));
   await vi.waitFor(() =>
-    expect(counts()).toEqual({ "apps.list": 1, "triggers.list": 1, "connections.list": 1 }),
+    expect(counts()).toEqual({
+      "plugins.installed.list": 1,
+      "triggers.list": 1,
+      "connections.list": 1,
+    }),
   );
   await reattach();
   await vi.waitFor(() =>
-    expect(counts()).toEqual({ "apps.list": 2, "triggers.list": 2, "connections.list": 2 }),
+    expect(counts()).toEqual({
+      "plugins.installed.list": 2,
+      "triggers.list": 2,
+      "connections.list": 2,
+    }),
   );
   await settle();
-  expect(counts()).toEqual({ "apps.list": 2, "triggers.list": 2, "connections.list": 2 });
+  expect(counts()).toEqual({
+    "plugins.installed.list": 2,
+    "triggers.list": 2,
+    "connections.list": 2,
+  });
 });
