@@ -6,7 +6,8 @@ import {
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
 import { fixDeviceDraftText } from "@opensteer/client/settings";
-import type { PluginServerSecretView, PluginServerView } from "@opensteer/protocol";
+import { pluginServerSecretsToSend } from "@opensteer/client/plugins";
+import type { PluginServerView } from "@opensteer/protocol";
 import { useCallback, useState, type ReactNode } from "react";
 import { useOpenTask } from "./open-task.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
@@ -27,32 +28,6 @@ const stateWords: Record<
   failed: { label: "Stopped after an error", tone: "bad" },
   offline: { label: "Its computer is offline", tone: "attention" },
 };
-
-/** The most a secret's value may be, as the Host takes it. */
-const secretValueMax = 4_096;
-
-/**
- * The values to send for a server's secrets: only the fields typed in, each checked the way the
- * Host checks it. A field left empty keeps its stored value.
- */
-export function pluginServerSecretsToSend(
-  secrets: readonly Pick<PluginServerSecretView, "name" | "title">[],
-  entered: Readonly<Record<string, string>>,
-):
-  | { readonly ok: true; readonly secrets: Readonly<Record<string, string>> }
-  | { readonly ok: false; readonly message: string } {
-  const values: Record<string, string> = {};
-  for (const secret of secrets) {
-    const value = entered[secret.name] ?? "";
-    if (value === "") continue;
-    if (value.length > secretValueMax || value.includes("\0"))
-      return { ok: false, message: `${secret.title}: Invalid value` };
-    values[secret.name] = value;
-  }
-  return Object.keys(values).length
-    ? { ok: true, secrets: values }
-    : { ok: false, message: "Enter a new value to change." };
-}
 
 /**
  * A plugin's server part on a phone: where it runs and its state, Start and Stop, the secrets its
@@ -220,8 +195,8 @@ function ServerSecrets(props: {
                   disabled: save.pending !== null,
                   onPress: () => {
                     const entered = pluginServerSecretsToSend(secrets, values);
-                    if (!entered.ok) {
-                      save.setError(entered.message);
+                    if (!entered.ok || Object.keys(entered.secrets).length === 0) {
+                      save.setError(entered.ok ? "Enter a new value to change." : entered.message);
                       return;
                     }
                     save.run("save", async () => {

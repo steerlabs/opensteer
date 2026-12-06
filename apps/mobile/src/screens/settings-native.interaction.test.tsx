@@ -676,7 +676,7 @@ it.each(["ios", "android"])(
     const pluginId = "camera";
     const secrets = [
       { name: "PASSWORD", title: "Camera password", stored: true },
-      { name: "TOKEN", title: "Token", stored: false },
+      { name: "TOKEN", title: "Token", stored: true },
     ];
     Object.defineProperty(host, "rpc", {
       value: {

@@ -620,7 +620,7 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
             hostClient={host}
             onOpen={closePage}
           >
-            <AppFrame client={host} appId={data.page.reference.pluginId} kind="plugin" />
+            <AppFrame client={host} pluginId={data.page.reference.pluginId} />
           </ConversationLinksProvider>
         </Sheet>
       ) : null}

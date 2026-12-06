@@ -151,11 +151,7 @@ function ApprovalMark(props: {
     );
   return (
     <View style={styles.glyph}>
-      <Symbol
-        name={props.view.mark === "plugin" ? "puzzlepiece.extension" : "square.grid.2x2"}
-        size={20}
-        tint={color.textSoft}
-      />
+      <Symbol name="square.grid.2x2" size={20} tint={color.textSoft} />
     </View>
   );
 }

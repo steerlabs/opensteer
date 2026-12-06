@@ -14,8 +14,8 @@ export function surfaceGlyph(item: Pick<SurfaceItem, "kind">): SurfaceGlyph {
       return "laptopcomputer";
     case "phone":
       return "smartphone";
-    case "app":
-    case "plugin":
+    default:
+      // A plugin's page.
       return opensteerAppGlyph;
   }
 }

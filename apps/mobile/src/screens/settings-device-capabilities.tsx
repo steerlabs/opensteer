@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { StyleSheet, TextInput, View } from "react-native";
 import { useNavigation } from "@react-navigation/native";
-import { mutationIdempotencyKey, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
+import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
 import {
   MachineAccessPolicySchema,
   type MachineAccessPolicy,
   type MachineSummary,
 } from "@opensteer/protocol";
-import { usePluginRead } from "./use-plugin-read.js";
+import { usePluginsList } from "@opensteer/client/react";
 import { ActionLine } from "../ui/action-line.js";
 import { notDone, useScreenAction } from "../ui/client-feedback.js";
 import { space, touchTarget } from "../theme.js";
@@ -30,18 +30,11 @@ export function SettingsDeviceCapabilities({
   const [invalid, setInvalid] = useState<string | null>(null);
   const [folder, setFolder] = useState("");
   const [folderWritable, setFolderWritable] = useState(false);
-  const installed = usePluginRead(
-    host,
-    machine.apps?.length
-      ? () => host.rpc["plugins.installed.list"]({}).then(unwrapRpcResult)
-      : null,
-    `device-apps:${machine.id}`,
-    "device apps",
+  // The device data apps beside the installed plugins, read only when this device has apps.
+  const installed = usePluginsList(host, { enabled: Boolean(machine.apps?.length) }).state;
+  const apps = installed.local.filter(
+    (tool) => tool.kind === "device-app" && tool.computer?.id === machine.id,
   );
-  const apps =
-    installed.data?.local.filter(
-      (tool) => tool.kind === "device-app" && tool.computer?.id === machine.id,
-    ) ?? [];
   const machineNow = () => host.getSnapshot().machines.find((row) => row.id === machine.id);
   const access = useScreenAction(host, `machine-access:${machine.id}`, {
     label: "change access",

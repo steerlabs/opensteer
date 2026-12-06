@@ -47,8 +47,7 @@ export interface AppTabFrame {
  * filling a tab's page, where the page gives it its size.
  */
 export function AppFrame(props: {
-  readonly appId: string;
-  readonly kind?: "app" | "plugin";
+  readonly pluginId: string;
   readonly client: HostClient | null;
   readonly nonIsolatedFallback?: ReactNode;
   readonly onTitle?: (title: string) => void;
@@ -58,13 +57,7 @@ export function AppFrame(props: {
   readonly uiActionsEnabled?: boolean;
 }): ReactNode {
   const { nonIsolatedFallback, onTitle, onUiAction, tab, uiActionsEnabled = true } = props;
-  const { view, failed, retry } = useAppView(
-    props.client,
-    props.appId,
-    "dark",
-    true,
-    props.kind ?? "app",
-  );
+  const { view, failed, retry } = useAppView(props.client, props.pluginId, "dark");
   useEffect(() => {
     if (view) onTitle?.(view.title);
   }, [view, onTitle]);

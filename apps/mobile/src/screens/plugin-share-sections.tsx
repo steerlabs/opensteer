@@ -7,6 +7,7 @@ import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 import { usePluginAction } from "./plugins.js";
 import { usePluginRead } from "./use-plugin-read.js";
+import { addressDetail } from "../ui/sentence-parts.js";
 
 const when = (value: string) =>
   new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -152,7 +153,7 @@ export function usePluginShareSections(input: {
                 key: "url",
                 kind: "button" as const,
                 label: copied === "hosted" ? "Address copied" : "Copy its address",
-                detail: hosted.url,
+                ...addressDetail(hosted.url),
                 onPress: () => copy("hosted", hosted.url),
               },
             ]

@@ -5,14 +5,17 @@ import {
   pluginCatalogReader,
   pluginEngineNotice,
   pluginInstalledGroups,
-  pluginInstalledReader,
   agentHomeSkills,
   pluginStatusView,
-  readInstalledPlugins,
   type PluginCatalogEntryView,
   type PluginTone,
 } from "@opensteer/client/plugins";
-import { useDebouncedValue, usePagedList, usePluginEngine } from "@opensteer/client/react";
+import {
+  useDebouncedValue,
+  usePagedList,
+  usePluginEngine,
+  usePluginsList,
+} from "@opensteer/client/react";
 import {
   isHostRefusal,
   mutationIdempotencyKey,
@@ -38,6 +41,7 @@ import type {
   NativeSettingsSection,
   NativeSettingsTone,
 } from "./native-settings-page.types.js";
+import { useInstalledPlugins } from "./use-installed-plugins.js";
 import { usePluginRead } from "./use-plugin-read.js";
 
 type Params = StaticScreenProps<{ readonly deploymentId: string }>;
@@ -125,35 +129,31 @@ export function PluginsScreen({ route }: Params): ReactNode {
 
 function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClient }) {
   const navigation = useNavigation();
-  const installed = usePluginRead(
-    host,
-    () => readInstalledPlugins(host),
-    "plugins-installed",
-    "plugins",
-  );
-  const engine = usePluginEngine(host, installed.data?.engine ?? null);
+  // Every plugin, whether it has a page, a server or neither.
+  const installed = useInstalledPlugins(host);
+  const read = installed.state;
+  const loaded = read.engine !== null;
+  const engine = usePluginEngine(host, read.engine);
   const [adding, setAdding] = useState(false);
-  const cursor = installed.data?.cursor ?? null;
-  // Plugins past the first page load only when asked for, from where it ended.
-  const [showingMore, setShowingMore] = useState<string | null>(null);
-  const more = usePagedList(
-    cursor && showingMore === cursor ? pluginInstalledReader(host, cursor) : null,
-    `installed-more:${cursor}`,
-    host,
-  );
-  const moreCursor = showingMore === cursor ? more.nextCursor : cursor;
   const sections: NativeSettingsSection[] = [];
   const notice = engineSection(engine);
   if (notice) sections.push(notice);
-  if (installed.error && !installed.data)
+  if (read.error && !loaded)
     sections.push({
       key: "error",
       title: "Plugins",
-      rows: [{ key: "error", kind: "status", tone: "bad", label: installed.error }],
+      rows: [
+        { key: "error", kind: "status", tone: "bad", label: read.error },
+        {
+          key: "retry",
+          kind: "button",
+          label: "Try again",
+          onPress: () => void installed.list.reload(),
+        },
+      ],
     });
-  const first = installed.data?.plugins;
-  const plugins = first && showingMore === cursor ? [...first, ...more.items] : first;
-  if ((!installed.data && !installed.error) || (first === null && engine?.status !== "unavailable"))
+  const plugins = installed.plugins;
+  if ((!loaded && !read.error) || (loaded && plugins === null && engine?.status !== "unavailable"))
     sections.push({
       key: "loading",
       title: "Plugins",
@@ -182,8 +182,14 @@ function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClien
           key: plugin.id,
           kind: "button",
           label: plugin.name,
-          detail:
-            plugin.author === "agent" ? `${status.label} · Written by an agent` : status.label,
+          detail: [
+            status.label,
+            plugin.hasPage ? "Page" : null,
+            plugin.server ? "Server" : null,
+            plugin.author === "agent" ? "Written by an agent" : null,
+          ]
+            .filter(Boolean)
+            .join(" · "),
           opens: true,
           mark: {
             definitionId: plugin.slug,
@@ -194,7 +200,7 @@ function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClien
         } satisfies NativeSettingsRow;
       }),
     });
-  if (plugins?.length && (moreCursor || more.loading))
+  if (installed.hasMore)
     sections.push({
       key: "more",
       title: "",
@@ -202,15 +208,15 @@ function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClien
         {
           key: "more",
           kind: "button",
-          label: more.loading || more.loadingMore ? "Loading…" : "Show more plugins",
-          disabled: more.loading || more.loadingMore,
-          onPress: () => (showingMore === cursor ? more.more() : setShowingMore(cursor)),
+          label: installed.loadingMore ? "Loading…" : "Show more plugins",
+          disabled: installed.loadingMore,
+          onPress: installed.showMore,
         },
       ],
-      ...(more.error
+      ...(installed.moreError
         ? {
             footer: {
-              text: presentClientIssue({ ...more.error, resource: "more plugins" }).title,
+              text: presentClientIssue({ ...installed.moreError, resource: "more plugins" }).title,
               tone: "danger" as const,
             },
           }
@@ -368,13 +374,8 @@ function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClien
   const [query, setQuery] = useState("");
   // Each pause in typing is one read of the Host, not each keystroke.
   const search = useDebouncedValue(query.trim());
-  const installed = usePluginRead(
-    host,
-    () => readInstalledPlugins(host),
-    "plugins-installed",
-    "plugins",
-  );
-  const engine = usePluginEngine(host, installed.data?.engine ?? null);
+  const installed = usePluginsList(host).state;
+  const engine = usePluginEngine(host, installed.engine);
   const list = usePagedList(pluginCatalogReader(host, search), `catalog:${search}`, host);
   const action = usePluginAction(host, "catalog", "install this plugin", "installed");
   const apps = usePluginRead(
@@ -452,7 +453,7 @@ function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClien
               : []
             : [
                 ...list.items.map((entry): NativeSettingsRow => {
-                  const already = pluginCatalogInstalled(entry, installed.data?.plugins ?? []);
+                  const already = pluginCatalogInstalled(entry, installed.plugins ?? []);
                   return {
                     key: entry.id,
                     kind: "button",

@@ -1,10 +1,18 @@
 import {
-  formatTimeAgo,
+  appCover,
+  appFacts,
+  appNoticeTitle,
+  appOrigin,
+  appServerControls,
+  appStatus,
+  markColorPaint,
   mutationIdempotencyKey,
-  threadInDirectory,
-  unwrapRpcResult,
+  sameAppOrigin,
+  type AppAction,
+  type AppStatus,
   type HostClient,
   type HostSnapshot,
+  type PluginsList,
 } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { useHostSelector, useMinuteClock } from "@opensteer/client/react";
@@ -15,18 +23,18 @@ import {
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { memo, useCallback, useState, type ReactNode } from "react";
+import { memo, useCallback, type ReactNode } from "react";
 import { FlatList, Pressable, StyleSheet, View } from "react-native";
 import { tabRoute } from "../browser/surface-route.js";
 import { color, radius, space, touchTarget } from "../theme.js";
 import { useAppForeground } from "../ui/foreground.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
-import { PluginIcon } from "../ui/integration-icon.js";
+import { IconGlyph } from "../ui/icon-glyph.js";
 import { AppText, SecondaryButton, StatusDot } from "../ui/primitives.js";
 import { Screen, useListContentInsets, useReadingColumn } from "../ui/screen.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
-import { usePluginRead } from "./use-plugin-read.js";
+import { useInstalledPlugins } from "./use-installed-plugins.js";
 
 export type AppsScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
 
@@ -72,14 +80,8 @@ function AppsForReader(props: {
   const insets = useListContentInsets(space[32]);
   const visible = focused && foreground;
   // Read while in view only: a change elsewhere rereads nothing until the screen is back.
-  const read = usePluginRead(
-    hostClient,
-    visible
-      ? () => hostClient.rpc["plugins.installed.list"]({ hasPage: true }).then(unwrapRpcResult)
-      : null,
-    "apps",
-    "apps",
-  );
+  const installed = useInstalledPlugins(hostClient, { hasPage: true, enabled: visible });
+  const { list, state } = installed;
   // "Updated 5m ago" stays true while the screen is in front.
   const now = useMinuteClock(visible);
   const navigation = useNavigation();
@@ -98,7 +100,7 @@ function AppsForReader(props: {
       navigation.dispatch(StackActions.push("PluginDetail", { deploymentId, pluginId })),
     [deploymentId, navigation],
   );
-  const apps = read.data?.plugins ?? null;
+  const apps = installed.plugins;
   return (
     <Screen edgeToEdge>
       <FlatList
@@ -108,7 +110,7 @@ function AppsForReader(props: {
         keyExtractor={(app) => app.id}
         ListEmptyComponent={
           apps === null ? (
-            read.error === null ? (
+            state.error === null ? (
               <PlaceholderRows />
             ) : (
               <ActionLine
@@ -116,7 +118,7 @@ function AppsForReader(props: {
                   key: "apps-failed",
                   text: presentClientIssue({ code: "read-failed", resource: "apps" }).title,
                   tone: "muted",
-                  link: { label: "Try again", onPress: () => void read.reload() },
+                  link: { label: "Try again", onPress: () => void list.reload() },
                 }}
               />
             )
@@ -129,14 +131,55 @@ function AppsForReader(props: {
             </View>
           )
         }
+        ListHeaderComponent={
+          state.notices.length === 0 ? undefined : (
+            <View style={styles.notices}>
+              {/* A plugin the Host stopped listing still says how its last action went. */}
+              {state.notices.map((notice) =>
+                notice.message === null ? (
+                  <AppText key={notice.pluginId} role="caption" tone="muted">
+                    {appNoticeTitle(notice)}
+                  </AppText>
+                ) : (
+                  <ActionLine
+                    key={notice.pluginId}
+                    line={failedLine(notice.name, notice.action, () => {
+                      void list.reload();
+                      list.dismissFailure(notice.pluginId);
+                    })}
+                  />
+                ),
+              )}
+            </View>
+          )
+        }
+        ListFooterComponent={
+          installed.hasMore ? (
+            <View style={styles.more}>
+              <SecondaryButton
+                disabled={installed.loadingMore}
+                label={installed.loadingMore ? "Loading…" : "Show more apps"}
+                onPress={installed.showMore}
+              />
+              {installed.moreError ? (
+                <AppText role="caption" tone="danger">
+                  {presentClientIssue({ ...installed.moreError, resource: "more apps" }).title}
+                </AppText>
+              ) : null}
+            </View>
+          ) : undefined
+        }
         renderItem={({ item }) => (
           <AppCard
             app={item}
+            failed={state.failures.get(item.id)?.action ?? null}
             hostClient={hostClient}
+            list={list}
             now={now}
             onOpenSettings={openSettings}
             onOpenTab={openTab}
             onOpenThread={openThread}
+            pending={state.pending.get(item.id) ?? null}
           />
         )}
       />
@@ -144,82 +187,96 @@ function AppsForReader(props: {
   );
 }
 
-const serverWords: Record<
-  NonNullable<PluginSummaryView["server"]>["state"],
-  { readonly label: string; readonly tone: "green" | "amber" | "red" | "muted" }
-> = {
-  running: { label: "Running", tone: "green" },
-  stopped: { label: "Stopped", tone: "muted" },
-  failed: { label: "Failed", tone: "red" },
-  offline: { label: "Computer offline", tone: "amber" },
+const doneWords: Record<AppAction, string> = {
+  rename: "renamed",
+  start: "started",
+  stop: "stopped",
+  delete: "deleted",
+  open: "opened",
 };
 
-/** What a card says under an app's name: its server's state, and when it last changed. */
-export function appCardFacts(
-  app: Pick<PluginSummaryView, "server" | "updatedAt">,
-  now: Date,
-): {
-  readonly status: (typeof serverWords)[keyof typeof serverWords] | null;
-  readonly line: string;
-} {
-  const updated = formatTimeAgo(app.updatedAt, now);
+/**
+ * An action that didn't come back as done. The list keeps no reason that is safe to show, so it
+ * says only that it couldn't confirm; Check reads the list again, which shows the app as it is.
+ */
+function failedLine(name: string, action: AppAction, check: () => void): ActionLineValue {
   return {
-    status: app.server ? serverWords[app.server.state] : null,
-    line: updated ? `Updated ${updated}` : "",
+    key: `${action}:${name}`,
+    text: presentClientIssue({
+      code: "unconfirmed",
+      happened: `“${name}” was ${doneWords[action]}`,
+    }).title,
+    tone: "muted",
+    link: { label: "Check", onPress: check },
+    haptic: "warning",
   };
 }
 
-type Pending = "open" | "start";
+const dotTone: Record<AppStatus["tone"], "green" | "amber" | "red" | "muted" | "ember"> = {
+  ok: "green",
+  muted: "muted",
+  bad: "red",
+  warn: "amber",
+  busy: "ember",
+};
 
 /**
  * One app: its face and name open its page; one line says what its server is doing and when it
  * last changed, and a stopped server offers Start beside it. Under it, the chat that published it
- * when there is one, and the plugin in Settings, where it is managed.
+ * when there is one, and the plugin in Settings, where it is managed. A plugin published without
+ * a chat, as a connected agent publishes, shows no chat line.
  */
 const AppCard = memo(function AppCard(props: {
   readonly app: PluginSummaryView;
+  /** The last action whose answer never came, kept until the next action or Check. */
+  readonly failed: AppAction | null;
   readonly hostClient: HostClient;
+  readonly list: PluginsList;
   /** The minute clock, so "Updated 5m ago" stays true. */
   readonly now: number;
   readonly onOpenSettings: (pluginId: string) => void;
   readonly onOpenTab: (tabId: Parameters<typeof tabRoute>[1]) => void;
   readonly onOpenThread: (threadId: string) => void;
+  readonly pending: AppAction | null;
 }): ReactNode {
-  const { app, hostClient } = props;
-  const [pending, setPending] = useState<Pending | null>(null);
-  const [failed, setFailed] = useState<Pending | null>(null);
+  const { app, hostClient, list } = props;
+  const busy = props.pending !== null;
+  const computerId = app.server?.computerId ?? null;
+  // Which computer runs it is worth saying only once there is more than one.
+  const selectComputer = useCallback(
+    (snapshot: HostSnapshot) =>
+      computerId !== null && snapshot.machines.length > 1
+        ? (snapshot.machines.find((machine) => machine.id === computerId)?.name ??
+          "Removed computer")
+        : null,
+    [computerId],
+  );
+  const computer = useHostSelector(hostClient, selectComputer);
   const taskId = app.taskId;
   const selectOrigin = useCallback(
-    (snapshot: HostSnapshot) =>
-      taskId === null ? null : (threadInDirectory(taskId, snapshot)?.title.trim() ?? ""),
+    (snapshot: HostSnapshot) => appOrigin(snapshot, taskId),
     [taskId],
   );
-  // The chat that published it, by its title. A plugin published without one shows none.
-  const origin = useHostSelector(hostClient, selectOrigin);
-  const facts = appCardFacts(app, new Date(props.now));
-  const busy = pending !== null;
-  const act = (kind: Pending, work: () => Promise<void>) => {
-    if (busy) return;
-    setPending(kind);
-    setFailed(null);
-    void work()
-      .catch(() => setFailed(kind))
-      .finally(() => setPending(null));
-  };
+  // The chat that published it, by its title; it lends the app its mark.
+  const origin = useHostSelector(hostClient, selectOrigin, sameAppOrigin);
+  const status = appStatus(app, props.pending);
+  const run = appServerControls(app);
+  const cover = appCover(app, origin?.mark ?? null);
+  const paint = markColorPaint[cover.color];
+  const line = appFacts(app, { computer, now: new Date(props.now) });
   const open = () =>
-    act("open", async () => {
+    void list.track(app.id, "open", async () => {
       const tab = await hostClient.openTab({ kind: "plugin", pluginId: app.id });
       props.onOpenTab(tab.tabId);
     });
   const start = () =>
-    act("start", async () => {
-      await hostClient.dispatch({
+    void list.track(app.id, "start", () =>
+      hostClient.dispatch({
         type: "plugins.server.start",
         pluginId: app.id,
         idempotencyKey: mutationIdempotencyKey("plugins.server.start"),
-      });
-    });
-  const stopped = app.server?.state === "stopped" || app.server?.state === "failed";
+      }),
+    );
   return (
     <View style={styles.row}>
       <View style={styles.head}>
@@ -231,37 +288,36 @@ const AppCard = memo(function AppCard(props: {
           onPress={open}
           style={({ pressed }) => [styles.opener, pressed ? styles.pressed : null]}
         >
-          <PluginIcon
-            definitionId={app.slug}
-            hostClient={hostClient}
-            iconRef={app.iconRef}
-            name={app.name}
-            size={coverSize}
-          />
+          <View
+            style={[styles.cover, { backgroundColor: paint.tile[1], borderColor: paint.tile[0] }]}
+          >
+            <IconGlyph color={color.text} icon={cover.icon} size={20} strokeWidth={1.8} />
+          </View>
           <View style={styles.words}>
             <AppText numberOfLines={1} role="bodyMedium">
               {app.name}
             </AppText>
             <View style={styles.line}>
-              {facts.status ? (
+              {status ? (
                 <View style={styles.status}>
                   <StatusDot
-                    ring={facts.status.tone === "muted"}
+                    live={status.tone === "busy"}
+                    ring={status.tone === "muted"}
                     size={6}
-                    tone={facts.status.tone}
+                    tone={dotTone[status.tone]}
                   />
-                  <AppText role="caption" tone={facts.status.tone === "red" ? "danger" : "soft"}>
-                    {pending === "start" ? "Starting…" : facts.status.label}
+                  <AppText role="caption" tone={status.tone === "bad" ? "danger" : "soft"}>
+                    {status.label}
                   </AppText>
                 </View>
               ) : null}
               <AppText numberOfLines={1} role="caption" style={styles.rest} tone="muted">
-                {`${facts.status && facts.line ? "· " : ""}${facts.line}`}
+                {`${status && line.length ? "· " : ""}${line.join(" · ")}`}
               </AppText>
             </View>
           </View>
         </Pressable>
-        {stopped && !busy ? (
+        {run.start && !busy ? (
           <SecondaryButton
             accessibilityLabel={`Start ${app.name}`}
             compact
@@ -279,7 +335,7 @@ const AppCard = memo(function AppCard(props: {
             style={styles.link}
           >
             <AppText numberOfLines={1} role="caption" tone="ember">
-              {origin ? `From “${origin}”` : "Open its chat"}
+              {origin?.title ? `From “${origin.title}”` : "Open its chat"}
             </AppText>
           </Pressable>
         )}
@@ -295,29 +351,31 @@ const AppCard = memo(function AppCard(props: {
           </AppText>
         </Pressable>
       </View>
-      {failed === null ? null : <ActionLine line={failedLine(app.name, failed)} />}
+      {props.failed === null ? null : (
+        <ActionLine
+          line={failedLine(app.name, props.failed, () => {
+            void list.reload();
+            list.dismissFailure(app.id);
+          })}
+        />
+      )}
     </View>
   );
 });
-
-/** An action whose answer never came: it says only that it couldn't confirm. */
-function failedLine(name: string, action: Pending): ActionLineValue {
-  return {
-    key: `${action}:${name}`,
-    text: presentClientIssue({
-      code: "unconfirmed",
-      happened: `“${name}” was ${action === "open" ? "opened" : "started"}`,
-    }).title,
-    tone: "muted",
-    haptic: "warning",
-  };
-}
 
 const coverSize = 44;
 
 const styles = StyleSheet.create({
   centred: { textAlign: "center" },
   content: { gap: space[8], paddingTop: space[8] },
+  cover: {
+    alignItems: "center",
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    height: coverSize,
+    justifyContent: "center",
+    width: coverSize,
+  },
   empty: {
     alignItems: "center",
     gap: space[8],
@@ -328,6 +386,8 @@ const styles = StyleSheet.create({
   line: { alignItems: "center", flexDirection: "row", gap: space[4], minWidth: 0 },
   link: { justifyContent: "center", minHeight: touchTarget },
   links: { columnGap: space[16], flexDirection: "row", flexWrap: "wrap" },
+  more: { gap: space[8], paddingTop: space[8] },
+  notices: { gap: space[8], paddingBottom: space[8] },
   opener: {
     alignItems: "center",
     flex: 1,
