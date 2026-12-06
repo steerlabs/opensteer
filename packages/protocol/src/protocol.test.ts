@@ -431,6 +431,9 @@ describe("wire protocol", () => {
     }));
     const sync = {
       ...wireFence,
+      manifestId: randomUUID(),
+      chunkIndex: 0,
+      chunkCount: 1,
       token: "plugin-sync-token",
       tokenExpiresAt: "2026-12-06T12:00:00Z",
       type: "host.plugins.sync",
@@ -442,6 +445,9 @@ describe("wire protocol", () => {
     );
     for (const invalid of [
       { connectionId: undefined },
+      { manifestId: undefined },
+      { chunkIndex: 1 },
+      { chunkCount: 0 },
       { runId: createId("run") },
       { token: "" },
       { token: "x".repeat(4_097) },

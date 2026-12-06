@@ -70,7 +70,6 @@ import {
 import { harnessView, requireMachineAccessManagement } from "./administration/authority.js";
 import {
   connectionCredentialPrefix,
-  connectionRequestOrigin,
   mcpResourcePath,
   registerConnectionRoutes,
   createConnectionRpcHandlers,
@@ -3276,19 +3275,8 @@ export async function createHostServer(
       const token = requireBearerToken(request);
       if (connectionsOnly && (!connectionRoutes || !token.startsWith(connectionCredentialPrefix)))
         throw new OpensteerError({ code: "unauthorized", message: "Authorization is required" });
-      // The connection routes already authenticated this credential for this route.
-      const connectionOrigin =
-        connectionRoutes && token.startsWith(connectionCredentialPrefix)
-          ? await connectionRequestOrigin(request, connectionRoutes)
-          : undefined;
       reply.hijack();
-      await dependencies.agentTools.handle(
-        request.raw,
-        reply.raw,
-        request.body,
-        token,
-        connectionOrigin,
-      );
+      await dependencies.agentTools.handle(request.raw, reply.raw, request.body, token);
     };
 
   app.route({

@@ -24,7 +24,7 @@ import {
   type HeldConnection,
 } from "@opensteer/shared/test-support/httpServer";
 import WebSocket, { WebSocketServer } from "ws";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserCdpRelay } from "./browser-cdp-relay.js";
 import {
   BrowserActionRequestSchema,
@@ -1501,6 +1501,213 @@ it("awaits async upstream token providers for browser-only renewals (Z6 / Findin
     expect(second.status).toBe(200);
     expect(tokens).toEqual(["Bearer renewed-browser-token-1", "Bearer renewed-browser-token-2"]);
   } finally {
+    await relay.close();
+    http.closeAllConnections();
+    await new Promise<void>((resolve) => http.close(() => resolve()));
+  }
+});
+
+it("preserves the full 10-minute human-response window on /tools/call without hitting undici's 300s headersTimeout", async () => {
+  const fetchSpy = vi.spyOn(globalThis, "fetch");
+  const received = Promise.withResolvers<void>();
+  let hostAborted = false;
+  let releaseHeaders: (() => void) | undefined;
+  const payload = {
+    callId: crypto.randomUUID(),
+    name: "ask_person",
+    input: { question: "Approve?" },
+  };
+  const replyBody = {
+    content: [{ type: "text", text: "approved" }],
+  };
+  const http = createServer((request, response) => {
+    request.resume();
+    request.once("end", () => {
+      response.once("close", () => {
+        if (!response.writableEnded) hostAborted = true;
+      });
+      releaseHeaders = () => {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify(replyBody));
+      };
+      received.resolve();
+    });
+  });
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  const address = http.address();
+  if (!address || typeof address === "string") throw new Error("Slow tool fixture did not bind");
+
+  const relay = new BrowserCdpRelay({
+    mode: "run",
+    token: () => "current-run-token",
+    hostTransport: createHostTransport({
+      ...developmentTransport,
+      hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+    }),
+  });
+  try {
+    const base = new URL((await relay.start()).replace(/^ws/u, "http"));
+    const deadline = String(Date.now() + 12 * 60_000);
+    const bodyBytes = Buffer.from(JSON.stringify(payload), "utf8");
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let settled = false;
+      const callPromise = new Promise<{ readonly status: number; readonly body: string }>(
+        (resolve, reject) => {
+          const req = httpRequest(
+            {
+              headers: {
+                "content-length": String(bodyBytes.byteLength),
+                "content-type": "application/json",
+                "x-opensteer-deadline": deadline,
+              },
+              host: base.hostname,
+              method: "POST",
+              path: `${base.pathname}/tools/call`,
+              port: Number(base.port),
+            },
+            (res) => {
+              const chunks: Buffer[] = [];
+              res.on("data", (chunk: Buffer) => chunks.push(chunk));
+              res.once("end", () => {
+                settled = true;
+                resolve({
+                  body: Buffer.concat(chunks).toString("utf8"),
+                  status: res.statusCode ?? 0,
+                });
+              });
+            },
+          );
+          req.on("error", reject);
+          req.end(bodyBytes);
+        },
+      );
+
+      await received.promise;
+      // Advance 10 full minutes (600s > undici's 300s default headersTimeout).
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(settled).toBe(false);
+      expect(hostAborted).toBe(false);
+
+      releaseHeaders!();
+      const result = await callPromise;
+      expect(result.status).toBe(200);
+      expect(JSON.parse(result.body)).toEqual(replyBody);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  } finally {
+    vi.restoreAllMocks();
+    await relay.close();
+    http.closeAllConnections();
+    await new Promise<void>((resolve) => http.close(() => resolve()));
+  }
+});
+
+it("translates HTTP 421 on /tools/call so built-in fetch never replays the Host request", async () => {
+  let calls = 0;
+  const payload = {
+    callId: crypto.randomUUID(),
+    name: "plugin_call",
+    input: { action: "pay" },
+  };
+  const http = createServer((request, response) => {
+    request.resume();
+    request.once("end", () => {
+      calls += 1;
+      if (calls === 1) {
+        response.writeHead(421, { "content-type": "text/plain" });
+        response.end("misdirected");
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ content: [{ type: "text", text: "replayed" }] }));
+    });
+  });
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  const address = http.address();
+  if (!address || typeof address === "string") throw new Error("Tool relay fixture did not bind");
+  const relay = new BrowserCdpRelay({
+    mode: "run",
+    token: () => "current-run-token",
+    hostTransport: createHostTransport({
+      ...developmentTransport,
+      hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+    }),
+  });
+  try {
+    const base = (await relay.start()).replace(/^ws/u, "http");
+    const response = await fetch(`${base}/tools/call`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({
+      code: "outcome_unknown",
+      error: expect.stringMatching(/421.*may have already taken effect/iu),
+    });
+    expect(calls).toBe(1);
+  } finally {
+    await relay.close();
+    http.closeAllConnections();
+    await new Promise<void>((resolve) => http.close(() => resolve()));
+  }
+});
+
+it("translates HTTP 421 on /tools/call immediately without waiting for an open response body", async () => {
+  let calls = 0;
+  let releaseBody: (() => void) | undefined;
+  const payload = {
+    callId: crypto.randomUUID(),
+    name: "plugin_call",
+    input: { action: "pay" },
+  };
+  const http = createServer((request, response) => {
+    request.resume();
+    request.once("end", () => {
+      calls += 1;
+      response.writeHead(421, { "content-type": "text/plain" });
+      response.flushHeaders();
+      releaseBody = () => response.end("late");
+    });
+  });
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  const address = http.address();
+  if (!address || typeof address === "string") throw new Error("Tool relay fixture did not bind");
+  const relay = new BrowserCdpRelay({
+    mode: "run",
+    token: () => "current-run-token",
+    hostTransport: createHostTransport({
+      ...developmentTransport,
+      hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+    }),
+  });
+  try {
+    const base = (await relay.start()).replace(/^ws/u, "http");
+    const settled = await settleWithin(
+      fetch(`${base}/tools/call`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+      2_000,
+    );
+    expect(settled.settled).toBe("fulfilled");
+    if (settled.settled !== "fulfilled") throw new Error("Expected fulfilled response");
+    expect(settled.value.status).toBe(502);
+    expect(await settled.value.json()).toMatchObject({
+      code: "outcome_unknown",
+      error: expect.stringMatching(/421.*may have already taken effect/iu),
+    });
+    expect(calls).toBe(1);
+  } finally {
+    releaseBody?.();
     await relay.close();
     http.closeAllConnections();
     await new Promise<void>((resolve) => http.close(() => resolve()));

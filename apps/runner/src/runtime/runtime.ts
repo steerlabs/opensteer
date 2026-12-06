@@ -662,6 +662,7 @@ export class RunnerRuntime {
   readonly #earlierBootsContained: boolean;
   /** Engines kept running between a Thread's Runs. */
   readonly #warm: WarmEnginePool;
+  readonly #pluginPackageLeases = new Map<string, () => Promise<void>>();
   /**
    * Threads whose last execution left processes or a shared engine session the
    * Runner could not prove ended. Nothing new starts on one until every pending
@@ -729,12 +730,16 @@ export class RunnerRuntime {
   ): void {
     this.#skillObserver = observer;
   }
-  async #scanAgentHomeSkills(path: string, bindingGeneration: number): Promise<AgentHomeSkills> {
+  async #scanAgentHomeSkills(
+    path: string,
+    bindingGeneration: number,
+    signal?: AbortSignal,
+  ): Promise<AgentHomeSkills> {
     let scan: AgentHomeSkills;
     try {
-      scan = await discoverAgentHomeSkills(path);
+      scan = await discoverAgentHomeSkills(path, signal);
     } catch (error) {
-      this.#notifySkillObserver(bindingGeneration, undefined);
+      if (!signal?.aborted) this.#notifySkillObserver(bindingGeneration, undefined);
       throw error;
     }
     this.#notifySkillObserver(bindingGeneration, scan);
@@ -2825,7 +2830,10 @@ export class RunnerRuntime {
           const termination = await this.#containment
             .terminate(scope)
             .catch(() => "unknown" as const);
-          if (termination === "proven" && deleteProven) scopes.delete(scope);
+          if (termination === "proven" && deleteProven) {
+            scopes.delete(scope);
+            await this.#releaseScopedPluginPackages(scope);
+          }
         }),
       );
     };
@@ -3850,7 +3858,15 @@ export class RunnerRuntime {
     this.#uncontainedThreads.clear();
     if (this.#messagingWorkRoot)
       await rm(await this.#messagingWorkRoot, { recursive: true, force: true });
-    return proveTermination ? this.#containment.shutdownProof() : undefined;
+    if (!proveTermination) return undefined;
+    const proof = await this.#containment.shutdownProof();
+    if (proof.termination === "proven")
+      await Promise.all(
+        [...this.#pluginPackageLeases.keys()].map((scope) =>
+          this.#releaseScopedPluginPackages(scope),
+        ),
+      );
+    return proof;
   }
 
   activeWatchActivationIds(): readonly TriggerWatchActivationId[] {
@@ -4197,6 +4213,9 @@ export class RunnerRuntime {
     let internalBinding: ReturnType<LiveSessionDirectory["acquire"]> | undefined;
     // An engine this Run took from the warm pool, or one it may leave there.
     let warmEngine: WarmEngine | undefined;
+    let releaseRunPlugins: (() => Promise<void>) | undefined;
+    const prepAbort = new AbortController();
+    const abortPreparation = () => prepAbort.abort(active.abort.signal.reason);
     let unlinkEngineLifetime: (() => void) | undefined;
     // A session still opening when the Run is stopped holds its conversation
     // until it settles; the end waits for it, within a bound.
@@ -4205,12 +4224,16 @@ export class RunnerRuntime {
     // Settles once a stopped Run's grace has passed and its processes have
     // been ended for it, so no wait on the engine outlasts that.
     const halted = this.#haltAfterGrace(active);
-    const step = async <T>(name: string, work: () => T | Promise<T>): Promise<T> => {
+    const step = async <T>(
+      name: string,
+      work: () => T | Promise<T>,
+      signal: AbortSignal = active.abort.signal,
+    ): Promise<T> => {
       try {
         return await work();
       } catch (error) {
         const message = this.#safeRunError(active, error);
-        if (!active.abort.signal.aborted) {
+        if (!signal.aborted) {
           this.#logger?.error("Run preparation failed", {
             runId: context.runId,
             threadId: context.threadId,
@@ -4319,54 +4342,74 @@ export class RunnerRuntime {
       active.folders = folders;
       const { workingDirectory, writableRoots } = folders;
       const machineAccess = this.#machineAccess;
-      const [{ attachments, attachmentDirectory }, runSkills, homeSkills, machineAccessPlan] =
-        await Promise.all([
-          step("Preparing attachments", async () => {
-            const inputs = [...command.inputs, ...command.reports.messages];
-            const attachments = await this.#prepareAttachments(
-              active,
-              context.attachments,
-              context.threadId,
-              inputs,
-            );
-            const attachmentDirectory = this.#canDeliverMessageAttachments(
-              context.harness.driverKind,
+      if (signal.aborted) abortPreparation();
+      else signal.addEventListener("abort", abortPreparation, { once: true });
+      const prepStep = <T>(name: string, work: (signal: AbortSignal) => Promise<T>) =>
+        step(
+          name,
+          async () => {
+            prepAbort.signal.throwIfAborted();
+            const result = await work(prepAbort.signal);
+            prepAbort.signal.throwIfAborted();
+            return result;
+          },
+          prepAbort.signal,
+        );
+      const preparation = [
+        prepStep("Preparing attachments", async (signal) => {
+          const inputs = [...command.inputs, ...command.reports.messages];
+          const attachments = await this.#prepareAttachments(
+            active,
+            context.attachments,
+            context.threadId,
+            inputs,
+            signal,
+          );
+          const attachmentDirectory = this.#canDeliverMessageAttachments(context.harness.driverKind)
+            ? await this.#attachmentCache?.directory(context.threadId)
+            : undefined;
+          return { attachments, attachmentDirectory };
+        }),
+        prepStep("Preparing plugins", async (signal) => {
+          const plugins = await resolveCachedRunPlugins({
+            plan: context.plugins,
+            stateDirectory: this.#privateStateDirectory,
+            onMissing: ({ digest }) => this.#pluginSync?.ensure(digest),
+            signal,
+          });
+          if (plugins.directories.length) releaseRunPlugins = plugins.release;
+          return plugins;
+        }),
+        folders.agentHome
+          ? prepStep("Preparing Agent home skills", (signal) =>
+              this.#scanAgentHomeSkills(folders.agentHome!, context.bindingGeneration, signal),
             )
-              ? await this.#attachmentCache?.directory(context.threadId)
-              : undefined;
-            return { attachments, attachmentDirectory };
-          }),
-          step("Preparing plugins", () =>
-            resolveCachedRunPlugins({
-              plan: context.plugins,
-              stateDirectory: this.#privateStateDirectory,
-              onMissing: ({ digest }) => this.#pluginSync?.ensure(digest),
+          : // No Agent home for this Run here: without personal context, or away from the Home.
+            Promise.resolve({
+              skills: [],
+              warnings: [],
+              digest: "no-agent-home-on-this-run",
             }),
-          ),
-          folders.agentHome
-            ? step("Preparing Agent home skills", () =>
-                this.#scanAgentHomeSkills(folders.agentHome!, context.bindingGeneration),
-              )
-            : // No Agent home for this Run here: without personal context, or away from the Home.
-              Promise.resolve({
-                skills: [],
-                warnings: [],
-                digest: "no-agent-home-on-this-run",
+        machineAccess
+          ? prepStep("Preparing machine access", () =>
+              planMachineAccess({
+                accessMode: context.accessMode,
+                environment: baseEnvironment,
+                helperBinary: machineAccess.helperBinary,
+                machineAccess: context.machineAccess,
+                requiresFullAccess: this.#harnesses.machineAccessRequiresFullAccess(
+                  context.harness.driverKind,
+                ),
               }),
-          machineAccess
-            ? step("Preparing machine access", () =>
-                planMachineAccess({
-                  accessMode: context.accessMode,
-                  environment: baseEnvironment,
-                  helperBinary: machineAccess.helperBinary,
-                  machineAccess: context.machineAccess,
-                  requiresFullAccess: this.#harnesses.machineAccessRequiresFullAccess(
-                    context.harness.driverKind,
-                  ),
-                }),
-              )
-            : Promise.resolve(undefined),
-        ]);
+            )
+          : Promise.resolve(undefined),
+      ] as const;
+      const [{ attachments, attachmentDirectory }, runSkills, homeSkills, machineAccessPlan] =
+        await Promise.all(preparation).catch(async (firstError: unknown) => {
+          prepAbort.abort(firstError);
+          await Promise.allSettled(preparation);
+          throw firstError;
+        });
       const attachmentContext = attachmentDirectory ? { attachmentDirectory } : {};
       // Once taken, the idle engine remains this Run’s to reuse or retire.
       warmEngine = await this.#warm.take(context.threadId);
@@ -4722,6 +4765,10 @@ export class RunnerRuntime {
             session: active.session,
             threadId: context.threadId,
           };
+          if (releaseRunPlugins) {
+            this.#pluginPackageLeases.set(warmScope, releaseRunPlugins);
+            releaseRunPlugins = undefined;
+          }
         }
       }
       if (
@@ -4869,6 +4916,8 @@ export class RunnerRuntime {
                   cause instanceof OpensteerError ? cause.retryable : false,
                 );
     } finally {
+      active.abort.signal.removeEventListener("abort", abortPreparation);
+      prepAbort.abort();
       // A Run without personal context had no Agent home: nothing of it is scanned after.
       if (workspace && this.#skillObserver && active.folders?.agentHome) {
         await this.#scanAgentHomeSkills(workspace.path, context.bindingGeneration).catch(
@@ -4925,7 +4974,12 @@ export class RunnerRuntime {
         await browserCdpRelay?.close().catch(() => undefined);
         await credentialProxy?.close().catch(() => undefined);
         await machineAccessSetup?.close().catch(() => undefined);
+        if (!ended.proven && releaseRunPlugins) {
+          this.#pluginPackageLeases.set(active.containmentScope, releaseRunPlugins);
+          releaseRunPlugins = undefined;
+        }
       }
+      if (releaseRunPlugins) await this.#releasePluginPackages(releaseRunPlugins);
       await this.#attachmentCache?.clear(context.threadId).catch(() => undefined);
       if (internalBinding) {
         this.#sessions.release({
@@ -5109,6 +5163,7 @@ export class RunnerRuntime {
     await engine.browserCdpRelay.close().catch(() => undefined);
     await engine.credentialProxy.close().catch(() => undefined);
     await engine.machineAccess?.close().catch(() => undefined);
+    if (ended.proven) await this.#releaseScopedPluginPackages(engine.scope);
     if (!ended.proven && options?.holdThread !== false) {
       this.#holdUncontainedThread(
         engine.threadId,
@@ -5119,6 +5174,17 @@ export class RunnerRuntime {
       );
     }
     return ended;
+  }
+
+  async #releaseScopedPluginPackages(scope: string): Promise<void> {
+    const release = this.#pluginPackageLeases.get(scope);
+    if (!release) return;
+    this.#pluginPackageLeases.delete(scope);
+    await this.#releasePluginPackages(release);
+  }
+
+  async #releasePluginPackages(release: () => Promise<void>): Promise<void> {
+    await release().catch(() => this.#logger?.error("Run plugin cache lease release failed"));
   }
 
   async #consumeHarnessEvents(
@@ -5700,6 +5766,7 @@ export class RunnerRuntime {
     inputs: readonly {
       readonly content: readonly { readonly type: string; readonly artifactId?: string }[];
     }[],
+    signal: AbortSignal = active.abort.signal,
   ): Promise<ReadonlyMap<string, ResolvedAttachment>> {
     const required = new Set<string>();
     for (const input of inputs) {
@@ -5719,7 +5786,7 @@ export class RunnerRuntime {
       attachments = await this.#attachmentCache.prepare({
         inventory,
         required,
-        signal: active.abort.signal,
+        signal,
         threadId,
         token: () => active.credentials?.run ?? context.runToken,
       });

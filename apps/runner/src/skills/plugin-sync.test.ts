@@ -20,6 +20,9 @@ const version = (digest: string) => ({ digest, pluginId: digest, name: "Test" })
 const sync = (digests: readonly string[], token = "sync-token", expiration = Date.now() + 60_000) =>
   ({
     type: "host.plugins.sync",
+    manifestId: token,
+    chunkIndex: 0,
+    chunkCount: 1,
     token,
     tokenExpiresAt: new Date(expiration).toISOString(),
     versions: digests.map(version),
@@ -79,6 +82,7 @@ it("downloads two at a time, coalesces ensures, prunes after sync, and releases 
         plan: { versions: desired.map(version) },
         stateDirectory: cached.stateDirectory,
       });
+      await result.release();
       expect(result.missing).toEqual([]);
       await expect(stat(obsoleteRoot)).rejects.toMatchObject({ code: "ENOENT" });
     });
@@ -93,6 +97,74 @@ it("downloads two at a time, coalesces ensures, prunes after sync, and releases 
   expect(
     await readdir(join(cached.stateDirectory, "plugin-cache-references", cached.digest)),
   ).toEqual([]);
+});
+
+it("applies a manifest of 131 versions only after all of its chunks arrive", async () => {
+  const { stateDirectory } = await fixture();
+  const digests = Array.from({ length: 131 }, (_, i) => i.toString(16).padStart(64, "0"));
+  const manifest = { ...sync(digests), chunkCount: 2 };
+  const fetch = vi.fn<HostTransport["fetch"]>(async () => {
+    throw new Error("unavailable test package");
+  });
+  const manager = new PluginSyncManager({
+    hostTransport: { ...host, fetch },
+    stateDirectory,
+    requestSync: vi.fn(),
+  });
+  try {
+    manager.apply({ ...manifest, manifestId: "superseded", versions: [version("f".repeat(64))] });
+    manager.apply({ ...manifest, chunkIndex: 1, versions: manifest.versions.slice(128) });
+    manager.apply({ ...manifest, chunkIndex: 1, versions: [version("e".repeat(64))] });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(fetch).not.toHaveBeenCalled();
+
+    manager.apply({ ...manifest, versions: manifest.versions.slice(0, 128) });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(digests.length), { timeout: 4_000 });
+    expect(fetch.mock.calls.map(([route]) => route.split("/").at(-1)).sort()).toEqual(digests);
+  } finally {
+    await manager.close();
+  }
+});
+
+it.each([false, true])("refreshes once after a 404 (digest missing: %s)", async (missing) => {
+  const { stateDirectory, digest, snapshot } = await fixture();
+  const logger = { error: vi.fn(), info: vi.fn() };
+  const fetch = vi.fn<HostTransport["fetch"]>(async (route, init) => {
+    if (!missing && new Headers(init?.headers).get("authorization") === "Bearer refreshed")
+      return Response.json(snapshot);
+    throw new HostTransportError({
+      kind: "refused",
+      origin: host.origin.origin,
+      method: "GET",
+      route,
+      status: 404,
+    });
+  });
+  const requestSync = vi.fn(() => {
+    manager.apply(sync([digest], "refreshed"));
+  });
+  const manager = new PluginSyncManager({
+    hostTransport: { ...host, fetch },
+    stateDirectory,
+    requestSync,
+    logger,
+  });
+  try {
+    manager.apply(sync([digest]));
+    const path = join(stateDirectory, "plugins", digest);
+    if (missing) {
+      await vi.waitFor(() => expect(logger.error).toHaveBeenCalledTimes(2));
+      await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      await vi.waitFor(async () => expect((await stat(path)).isDirectory()).toBe(true));
+    }
+    expect(requestSync).toHaveBeenCalledTimes(1);
+    expect(
+      fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get("authorization")),
+    ).toEqual(["Bearer sync-token", "Bearer refreshed"]);
+  } finally {
+    await manager.close();
+  }
 });
 
 it("requests a new sync once for a burst of 401s and aborts downloads on close", async () => {

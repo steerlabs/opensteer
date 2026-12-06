@@ -298,6 +298,31 @@ export class BrowserCdpRelay {
         redirect: "error",
         signal,
       });
+      if (upstream.status === 421) {
+        await upstream.body?.cancel();
+        if (fenced()) {
+          response.writeHead(403).end();
+          return;
+        }
+        response.writeHead(502, {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        });
+        response.end(
+          JSON.stringify(
+            tools
+              ? {
+                  code: "outcome_unknown",
+                  error:
+                    "The Host returned HTTP 421 Misdirected Request; the action may have already taken effect.",
+                }
+              : {
+                  error: { message: "The Host returned HTTP 421 Misdirected Request." },
+                },
+          ),
+        );
+        return;
+      }
       const result = await readBoundedJson(upstream, {
         maximumBytes: tools ? maximumBufferedBytes : browserAgentResponseMaxBytes,
         signal,

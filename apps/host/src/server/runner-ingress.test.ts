@@ -3,6 +3,7 @@ import { request as httpRequest } from "node:http";
 import { Readable } from "node:stream";
 import { createId, type Thread } from "@opensteer/core";
 import { runFileTransferPath } from "@opensteer/protocol";
+import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { signHostDiscovery } from "../identity/host-keys.js";
@@ -12,7 +13,7 @@ import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { createHostServer, type HostServerDependencies } from "../server.js";
 import { hostServerTestDependencies } from "./host-server-test-harness.js";
 import { hostInternalRoutePaths } from "./internal-routes.js";
-import { checkRunnerIngressOrigin } from "./runner-ingress.js";
+import { checkRunnerIngressOrigin, installRunnerIngressRule } from "./runner-ingress.js";
 
 const canonicalOrigin = "http://opensteer.example";
 const nonCanonicalHosts = [
@@ -66,6 +67,10 @@ function rawHttpRequest(options: {
       },
     );
     req.once("error", reject);
+    req.once("upgrade", (_response, socket) => {
+      socket.destroy();
+      reject(new Error("Unexpected WebSocket upgrade"));
+    });
     if (bodyBuffer !== undefined) req.write(bodyBuffer);
     req.end();
   });
@@ -268,6 +273,26 @@ describe("checkRunnerIngressOrigin", () => {
       );
     }
   });
+
+  it("uses Fastify's matched route when the request path has a different spelling", async () => {
+    const app = Fastify({ routerOptions: { caseSensitive: false } });
+    try {
+      installRunnerIngressRule(app);
+      app.get(hostInternalRoutePaths.plugins, async () => ({ ok: true }));
+      app.get("/v1/runner/file-transfers/:id", async () => ({ ok: true }));
+      for (const url of [
+        `/INTERNAL/v1/plugin-cache/${digest}`,
+        runFileTransferPath(randomUUID()).toUpperCase(),
+      ]) {
+        expect((await app.inject({ url })).statusCode).toBe(200);
+        expect((await app.inject({ url, headers: { origin: refusedOrigins[0] } })).statusCode).toBe(
+          403,
+        );
+      }
+    } finally {
+      await app.close();
+    }
+  });
 });
 
 describe("Host runner ingress integration", () => {
@@ -339,6 +364,9 @@ describe("Host runner ingress integration", () => {
           close: () => undefined,
         } as unknown as NonNullable<HostServerDependencies["connections"]>,
         discovery: testDiscovery(),
+        displayStreams: { close: () => undefined } as NonNullable<
+          HostServerDependencies["displayStreams"]
+        >,
         integrations: {
           ...hostServerTestDependencies().integrations,
           skills: {
@@ -439,6 +467,54 @@ describe("Host runner ingress integration", () => {
         expect(refused.statusCode).toBe(403);
         expect(refused.headers["cache-control"]).toBe("no-store");
       }
+    }
+  });
+
+  it("rejects browser requests to alternate spellings of internal HTTP routes", async () => {
+    const { port } = await startServer();
+    for (const path of [
+      "//internal/v1/mcp",
+      "/internal/v1/mcp/",
+      "/internal/v1/%6dcp",
+      "/internal/v1/x/../mcp",
+      "/internal%2fv1%2fmcp",
+    ]) {
+      const refused = await rawHttpRequest({
+        port,
+        method: "POST",
+        path,
+        headers: { origin: refusedOrigins[0] },
+      });
+      expect(refused.statusCode, path).toBe(403);
+      expect(refused.headers["cache-control"]).toBe("no-store");
+    }
+  });
+
+  it("applies the same path normalization to raw upgrade admission and routing", async () => {
+    const { port } = await startServer();
+    const headers = {
+      connection: "Upgrade",
+      upgrade: "websocket",
+      "sec-websocket-version": "13",
+      "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+    };
+    for (const [path, refusedByHandler] of [
+      ["//internal/v1/media", 401],
+      ["/internal/v1/x/../media", 401],
+      ["//internal/v1/shell/connect", 404],
+      ["/internal%2fv1%2fcomputer-use%2fdisplay", 401],
+    ] as const) {
+      const refused = await rawHttpRequest({
+        port,
+        method: "GET",
+        path,
+        headers: { ...headers, origin: refusedOrigins[0] },
+      });
+      expect(refused.statusCode, path).toBe(403);
+      expect(refused.headers["cache-control"]).toBe("no-store");
+
+      const untrustedSocket = await rawHttpRequest({ port, method: "GET", path, headers });
+      expect(untrustedSocket.statusCode, path).toBe(refusedByHandler);
     }
   });
 
@@ -672,7 +748,6 @@ describe("Host runner ingress integration", () => {
       response as never,
       {},
       connectionToken,
-      undefined,
     );
     expect(response.statusCode).toBe(403);
     expect(JSON.parse(response.end.mock.calls[0]?.[0] as string)).toMatchObject({

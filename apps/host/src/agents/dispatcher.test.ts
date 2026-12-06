@@ -5,7 +5,9 @@ import { CommandDispatchError } from "@opensteer/orchestration";
 import {
   HarnessModelDescriptorSchema,
   RunExecutionContextSchema,
+  RunnerCommandSchema,
   runExecuteRequiredCapabilities,
+  type RunPluginsPlan,
   type RunnerCommand,
 } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
@@ -626,23 +628,32 @@ describe("HostCommandDispatcher model selection", () => {
     ]);
     expect(listForRun).toHaveBeenCalledTimes(2);
   });
-  it("refuses a Run that references more attachments than its inventory can hold", async () => {
-    const rows = Array.from({ length: 101 }, (_, index) => readyAttachmentRow(index));
-    const listForRun = vi.fn(async () => []);
-    const { acquireExecutionBinding, run, dispatch } = dispatchRun({
+  it("dispatches a Run with more referenced attachments than its inline inventory holds", async () => {
+    const rows = Array.from({ length: 112 }, (_, index) => readyAttachmentRow(index));
+    const references = rows.slice(2);
+    const inputs = Array.from({ length: 11 }, (_, index) =>
+      attachmentMessage(references.slice(index * 10, (index + 1) * 10)),
+    );
+    const listForRun = vi.fn<import("@opensteer/database").AttachmentStore["listForRun"]>(
+      async ({ after, limit }) =>
+        rows.filter(({ id }) => after === null || id > after).slice(0, limit),
+    );
+    const { run, dispatch } = dispatchRun({
       models: [gpt5],
       modelSelection: { modelId: "gpt-5", options: {}, providerId: "openai" },
       supportsAttachments: true,
-      reports: [attachmentMessage(rows)],
+      inputs,
       listForRun,
     });
-    await expect(run()).rejects.toMatchObject({
-      disposition: "failed",
-      message: "This Run references more than 100 attachments in its inputs and reports.",
-    });
-    expect(listForRun).not.toHaveBeenCalled();
-    expect(acquireExecutionBinding).not.toHaveBeenCalled();
-    expect(dispatch).not.toHaveBeenCalled();
+    await run();
+    const command = dispatch.mock.calls[0]?.[0];
+    if (command?.type !== "run.execute") throw new Error("Expected run.execute");
+    expect(command.context.attachments?.complete).toBe(false);
+    expect(command.context.attachments?.inventory).toHaveLength(100);
+    expect(command.context.attachments?.inventory.map(({ id }) => id)).toEqual(
+      references.slice(0, 100).map(({ id }) => id),
+    );
+    expect(listForRun).toHaveBeenCalledTimes(2);
   });
   it("keeps text-only commands compatible with Runners without attachment support", async () => {
     const { dispatch, run } = dispatchRun({
@@ -952,10 +963,36 @@ describe("HostCommandDispatcher model selection", () => {
         expect(dispatch).not.toHaveBeenCalled();
       }
     });
+    it("dispatches a Run selecting more than 128 pinned plugins without failing validation", async () => {
+      const largeInventory = Array.from({ length: 131 }, (_, index) => ({
+        pluginId: `plugin-${index}`,
+        name: `plugin-${index}`,
+        digest: index.toString(16).padStart(64, "a"),
+      }));
+      const { dispatch, run } = dispatchRun({
+        ...plan,
+        inputs: [
+          {
+            author: { kind: "human", displayName: "Alex", principalId: "principal-alex" },
+            content: [{ text: "Use the installed plugins", type: "text" }],
+            createdAt: "2026-04-01T00:00:00.000Z",
+            id: createId("message"),
+            kind: "input",
+          },
+        ],
+        pluginVersions: largeInventory,
+      });
+      await run();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      const command = RunnerCommandSchema.parse(dispatch.mock.calls[0]?.[0]);
+      if (command.type !== "run.execute") throw new Error("Expected run.execute");
+      expect(command.context.plugins.versions).toEqual(largeInventory);
+    });
   });
   function dispatchRun(input: {
     readonly capabilities?: readonly string[];
-    readonly skillPolicy?: import("@opensteer/protocol").RunPluginsPlan["skillPolicy"];
+    readonly skillPolicy?: RunPluginsPlan["skillPolicy"];
+    readonly pluginVersions?: RunPluginsPlan["versions"];
     readonly maintenance?: boolean;
     readonly voiceCall?: boolean;
     readonly supportsAttachments?: boolean;
@@ -1031,7 +1068,7 @@ describe("HostCommandDispatcher model selection", () => {
       } as never,
       browser: {} as never,
       skillPolicy: async () => input.skillPolicy,
-      pluginVersions: async () => [],
+      pluginVersions: async () => input.pluginVersions ?? [],
       runners: {
         supportsMessageAttachments: () => input.supportsAttachments ?? false,
         attachmentInputFailure: () => null,

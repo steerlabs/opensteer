@@ -1,12 +1,12 @@
 import { pluginSnapshotDigest } from "@opensteer/agent-plugins";
-import { fetchPluginPackage } from "../skills/plugin-cache.js";
+import * as pluginCache from "../skills/plugin-cache.js";
+import { fetchPluginPackage, prunePluginCache } from "../skills/plugin-cache.js";
 import { createHostTransport, HostTransportError } from "@opensteer/runner-client";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { BrowserCdpRelay } from "../browser/browser-cdp-relay.js";
-import { CredentialProxy } from "../credentials/credential-proxy.js";
 import { harnessLaunchValidationHook } from "../shell/machine-access-setup.js";
 import { AttachmentCache } from "../attachments/attachment-cache.js";
 import { RunFileError, RunFiles } from "../attachments/run-files.js";
@@ -10096,11 +10096,10 @@ function journalHostSession(
 ): AgentsWorkSession {
   return new AgentsWorkSession({
     agents: { runtime },
-    appTransport: {
-      controlCaPath: undefined,
-      hostUrl: new URL("http://localhost"),
+    hostTransport: createHostTransport({
+      hostOrigin: new URL("http://localhost"),
       mode: "development",
-    },
+    }),
     environmentId: () => environmentId,
     fail: (reason) => {
       throw new Error(reason);
@@ -10240,14 +10239,88 @@ it("starts a Run with a missing plugin and names it in the engine's notice", asy
   }
 });
 
+it("retains a plugin through the Run and its idle warm engine until disposal", async () => {
+  const stateDirectory = await mkdtemp(join(tmpdir(), "runtime-warm-plugin-"));
+  const file = { path: "data.txt", mode: 0o600, bytes: Buffer.from("plugin") };
+  const digest = pluginSnapshotDigest([file]);
+  const directory = await fetchPluginPackage({
+    stateDirectory,
+    digest,
+    fetchSnapshot: async () => [
+      { path: file.path, mode: file.mode, content: file.bytes.toString("base64") },
+    ],
+  });
+  const entered = deferred<void>();
+  const finish = deferred<void>();
+  class WarmSession extends FakeHarnessSession {
+    readonly engineProcess = "shared";
+    async releaseForReuse() {
+      return true;
+    }
+    override async execute(turn: HarnessRunInput) {
+      entered.resolve();
+      await finish.promise;
+      await super.execute(turn);
+    }
+  }
+  const session = new WarmSession();
+  const stop = vi.spyOn(session, "stop");
+  const driver = new FakeHarnessDriver("test-driver", () => session);
+  const create = driver.create.bind(driver);
+  driver.create = async (input) => {
+    const adapter = await create(input);
+    return { ...adapter, capabilities: { ...adapter.capabilities, warmReuse: true } };
+  };
+  const registry = new HarnessRegistry();
+  registry.registerDriver(driver);
+  const environmentId = createId("environment");
+  const command = executeCommand(environmentId);
+  command.context.plugins.versions = [{ pluginId: "p", name: "plugin", digest }];
+  const runtime = configuredRuntime({
+    containment: new ExecutionContainment({
+      bootId: "boot-plugin-test",
+      dataDirectory: stateDirectory,
+      listProcesses: async () => [],
+    }),
+    environmentId,
+    privateStateDirectory: stateDirectory,
+    registry,
+  });
+  const afterRetention = Date.now() + 31 * 24 * 60 * 60 * 1000;
+  try {
+    try {
+      await reconcile(registry, command);
+      await runtime.handleCommand(command, { send: async () => undefined });
+      await withTimeout(entered.promise, 2_000, {
+        timeoutError: () => new Error("The engine did not start"),
+      });
+      await prunePluginCache(stateDirectory, afterRetention);
+      expect(await readFile(join(directory, file.path))).toEqual(file.bytes);
+      finish.resolve();
+      await waitUntil(() => runtime.activeRunIds().length === 0);
+      expect(stop).not.toHaveBeenCalled();
+      await prunePluginCache(stateDirectory, afterRetention);
+      expect(await readFile(join(directory, file.path))).toEqual(file.bytes);
+    } finally {
+      finish.resolve();
+      await runtime.close();
+    }
+    expect(stop).toHaveBeenCalledTimes(1);
+    await prunePluginCache(stateDirectory, afterRetention);
+    await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await rm(stateDirectory, { recursive: true, force: true });
+  }
+});
+
 it("reports the pre-start step and classified Host failure without exposing the Run token", async () => {
   const root = await mkdtemp(join(tmpdir(), "runtime-pre-start-"));
   const hostTransport = createHostTransport({
     mode: "development",
     hostOrigin: new URL("https://host.example"),
   });
-  const attachmentId = createId("attachment");
-  const route = `/v1/runner/attachments/${attachmentId}/content`;
+  const environmentId = createId("environment");
+  const { command, route } = commandWithRequiredAttachment(environmentId);
   const messages: RunnerOperationalReport[] = [];
   const errorLog = vi.fn();
   const request = vi.fn(async () => {
@@ -10269,36 +10342,6 @@ it("reports the pre-start step and classified Host failure without exposing the 
     value: { ...fakeHarnessCapabilities, messageAttachments: {} },
   });
   registry.registerDriver(driver);
-  const environmentId = createId("environment");
-  const command = executeCommand(environmentId);
-  const message = command.inputs[0]!;
-  message.content.push({
-    type: "artifact",
-    artifactId: attachmentId,
-    mediaType: "text/plain",
-    name: "report.txt",
-  });
-  command.context.attachments = {
-    complete: true,
-    inventory: [
-      {
-        id: attachmentId,
-        threadId: command.context.threadId,
-        messageId: message.messageId,
-        createdAt: new Date().toISOString(),
-        expiresAt: new Date().toISOString(),
-        width: null,
-        height: null,
-        uploaderId: command.context.requestedBy,
-        mediaType: "text/plain",
-        name: "report.txt",
-        state: "ready",
-        kind: "file",
-        sizeBytes: 1,
-        sha256: "a".repeat(64),
-      },
-    ],
-  };
   const runtime = configuredRuntime({
     environmentId,
     registry,
@@ -10346,6 +10389,110 @@ it("reports the pre-start step and classified Host failure without exposing the 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("aborts a stalled attachment when plugin preparation fails and reports the original step", async () => {
+  const root = await mkdtemp(join(tmpdir(), "runtime-preparation-abort-"));
+  const environmentId = createId("environment");
+  const { command, route } = commandWithRequiredAttachment(environmentId);
+  const downloading = deferred<AbortSignal>();
+  const draining = deferred<void>();
+  const finishDownload = deferred<void>();
+  const cache = new AttachmentCache({
+    root: join(root, "cache"),
+    hostTransport: {
+      ...createHostTransport({ mode: "development", hostOrigin: new URL("https://host.example") }),
+      request: async (path, options) => {
+        expect(path).toBe(route);
+        const signal = options!.signal!;
+        downloading.resolve(signal);
+        await new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+        draining.resolve();
+        await finishDownload.promise;
+        signal.throwIfAborted();
+        throw new Error("Expected attachment download to be canceled");
+      },
+    },
+  });
+  vi.spyOn(pluginCache, "resolveCachedRunPlugins").mockImplementationOnce(async () => {
+    await downloading.promise;
+    throw new Error("Plugin preparation could not read the cache");
+  });
+  const registry = new HarnessRegistry();
+  const driver = new FakeHarnessDriver("test-driver");
+  Object.defineProperty(driver, "capabilities", {
+    value: { ...fakeHarnessCapabilities, messageAttachments: {} },
+  });
+  registry.registerDriver(driver);
+  const runtime = configuredRuntime({
+    environmentId,
+    registry,
+    attachmentCache: cache,
+    privateStateDirectory: join(root, "state"),
+  });
+  const messages: RunnerOperationalReport[] = [];
+  const failure = "Preparing plugins: Plugin preparation could not read the cache";
+  try {
+    await reconcile(registry, command);
+    await runtime.handleCommand(command, { send: async (message) => void messages.push(message) });
+    await withTimeout(draining.promise, 2_000, {
+      timeoutError: () => new Error("The stalled attachment was not canceled"),
+    });
+    expect((await downloading.promise).reason).toMatchObject({ message: failure });
+    expect(hasEvent(messages, "run.failed")).toBe(false);
+    finishDownload.resolve();
+    await waitUntil(() => runtime.activeRunIds().length === 0);
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        event: expect.objectContaining({
+          type: "run.failed",
+          data: expect.objectContaining({ message: failure }),
+        }),
+      }),
+    );
+    expect(await readdir(await cache.directory(command.context.threadId))).toEqual([]);
+    expect(driver.context).toBeUndefined();
+  } finally {
+    finishDownload.resolve();
+    await runtime.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+function commandWithRequiredAttachment(environmentId: ReturnType<typeof createId<"environment">>) {
+  const attachmentId = createId("attachment");
+  const command = executeCommand(environmentId);
+  const message = command.inputs[0]!;
+  message.content.push({
+    type: "artifact",
+    artifactId: attachmentId,
+    mediaType: "text/plain",
+    name: "report.txt",
+  });
+  command.context.attachments = {
+    complete: true,
+    inventory: [
+      {
+        id: attachmentId,
+        threadId: command.context.threadId,
+        messageId: message.messageId,
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date().toISOString(),
+        width: null,
+        height: null,
+        uploaderId: command.context.requestedBy,
+        mediaType: "text/plain",
+        name: "report.txt",
+        state: "ready",
+        kind: "file",
+        sizeBytes: 1,
+        sha256: "a".repeat(64),
+      },
+    ],
+  };
+  return { command, route: `/v1/runner/attachments/${attachmentId}/content` };
+}
 
 it("creates the attachment directory before launch and drains file work before Run cleanup", async () => {
   const root = await mkdtemp(join(tmpdir(), "runtime-files-"));

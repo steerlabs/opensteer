@@ -26,7 +26,8 @@ import {
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
 import WebSocket from "ws";
 import type { LocalBrowserRuntimeBridge } from "./browser-bridge.js";
-import { runnerWebSocketTransport, type RunnerTransportPolicy } from "./transport.js";
+import { createHostTransport, type HostTransport } from "./host-transport.js";
+import type { RunnerTransportPolicy } from "./transport.js";
 
 const maxUplinkBufferedBytes = 8 * 1_024 * 1_024;
 const reconnectBaseMs = 250;
@@ -52,6 +53,7 @@ export interface MediaMessagePort {
 
 export interface MediaUplinkOptions {
   readonly transport: RunnerTransportPolicy;
+  readonly hostTransport?: HostTransport | undefined;
   readonly requestTicket: () => Promise<void>;
   readonly path?: string;
   readonly onLog?: (event: string, fields?: Readonly<Record<string, unknown>>) => void;
@@ -64,7 +66,7 @@ interface AttachedStream {
 }
 
 export class MediaUplink {
-  readonly #transport: RunnerTransportPolicy;
+  readonly #hostTransport: HostTransport;
   readonly #requestTicket: () => Promise<void>;
   readonly #path: string;
   readonly #onLog: MediaUplinkOptions["onLog"];
@@ -81,7 +83,7 @@ export class MediaUplink {
   readonly #disconnectListeners = new Set<() => void>();
 
   constructor(options: MediaUplinkOptions) {
-    this.#transport = options.transport;
+    this.#hostTransport = options.hostTransport ?? createHostTransport(options.transport);
     this.#requestTicket = options.requestTicket;
     this.#path = options.path ?? "/internal/v1/media";
     this.#onLog = options.onLog;
@@ -156,14 +158,10 @@ export class MediaUplink {
     this.#closeSocket(1000, "Replacing media uplink");
     this.#connecting = true;
     try {
-      const target = await runnerWebSocketTransport(this.#transport, this.#path);
       if (!this.#active || gen !== this.#generation) return;
 
-      const ws = new WebSocket(target.url, {
+      const ws = this.#hostTransport.webSocket(this.#path, {
         headers: { authorization: `Bearer ${ticket}` },
-        rejectUnauthorized: true,
-        perMessageDeflate: false,
-        followRedirects: false,
         maxPayload: MEDIA_MAX_MESSAGE_BYTES,
       });
       this.#socket = ws;

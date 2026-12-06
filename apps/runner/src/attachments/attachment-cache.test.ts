@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import * as crypto from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
@@ -10,6 +10,8 @@ import { createHostTransport, type HostTransport } from "@opensteer/runner-clien
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AttachmentCache } from "./attachment-cache.js";
 
+vi.mock("node:crypto", { spy: true });
+
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -20,7 +22,7 @@ const host = createHostTransport({
   hostOrigin: new URL("https://host.example"),
   mode: "development",
 });
-const digest = createHash("sha256").update(bytes).digest("hex");
+const digest = crypto.createHash("sha256").update(bytes).digest("hex");
 const attachment = {
   createdAt: "2026-09-24T18:00:00.000Z",
   expiresAt: "2026-09-25T18:00:00.000Z",
@@ -169,23 +171,69 @@ describe("Runner attachment delivery", () => {
     await cache.clear(attachment.threadId);
   });
 
-  it("accepts same-size read-only cache hits and downloads again when the mode or size changes", async () => {
+  it("hashes a first cache hit, skips an unchanged file, and replaces same-size tampering", async () => {
     const request = vi.fn<HostTransport["request"]>(async () => response(bytes));
     const cache = await fixture(request);
     const plan = prepare({ complete: true, inventory: [attachment] });
-    const first = await cache.prepare(plan);
-    const path = first.get(attachment.id)!.path;
+    const directory = join(await cache.directory(attachment.threadId), attachment.id);
+    await mkdir(directory);
+    const path = join(directory, attachment.name);
+    await writeFile(path, bytes, { mode: 0o444 });
+    const hash = vi.mocked(crypto.createHash).mockClear();
+    await cache.prepare(plan);
+    expect(hash).toHaveBeenCalledExactlyOnceWith("sha256");
+    expect(request).not.toHaveBeenCalled();
+    hash.mockClear();
+    await cache.prepare(plan);
+    expect(hash).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+
     const changed = Buffer.alloc(bytes.length, 0x61);
     await chmod(path, 0o600);
     await writeFile(path, changed);
     await chmod(path, 0o444);
     await cache.prepare(plan);
-    expect(await readFile(path)).toEqual(changed);
+    expect(await readFile(path)).toEqual(bytes);
     expect(request).toHaveBeenCalledTimes(1);
+    hash.mockClear();
+    await cache.prepare(plan);
+    expect(hash).not.toHaveBeenCalled();
     await chmod(path, 0o600);
     await cache.prepare(plan);
     expect(await readFile(path)).toEqual(bytes);
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("pages the authorized inventory before returning a referenced file omitted from the envelope", async () => {
+    const firstPage = Array.from({ length: 100 }, () => ({
+      ...attachment,
+      id: createId("attachment"),
+    }));
+    const cursor = firstPage.at(-1)!.id;
+    const nextPage = Promise.withResolvers<IncomingMessage>();
+    const request = vi.fn<HostTransport["request"]>(async (path) => {
+      if (path === "/v1/runner/attachments")
+        return response({ attachments: firstPage, nextCursor: cursor });
+      if (path.endsWith(`?after=${cursor}`)) return nextPage.promise;
+      return response(bytes);
+    });
+    const cache = await fixture(request);
+    const directory = await cache.directory(attachment.threadId);
+    const removed = createId("attachment");
+    await mkdir(join(directory, removed));
+    const preparation = cache.prepare(prepare({ complete: false, inventory: firstPage }));
+    try {
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+      expect(await readdir(directory)).toContain(removed);
+      nextPage.resolve(response({ attachments: [attachment], nextCursor: null }));
+      const resolved = await preparation;
+      expect([...resolved.keys()]).toEqual([attachment.id]);
+      expect(await readFile(resolved.get(attachment.id)!.path)).toEqual(bytes);
+      expect(await readdir(directory)).not.toContain(removed);
+    } finally {
+      nextPage.resolve(response({ attachments: [attachment], nextCursor: null }));
+      await cache.clear(attachment.threadId);
+    }
   });
 
   it("pages without an inline plan and rejects corrupt downloads", async () => {

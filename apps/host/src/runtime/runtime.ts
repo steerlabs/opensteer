@@ -125,7 +125,7 @@ import { ThreadService } from "../threads/thread-service.js";
 import { ConnectionOAuth, connectionCommandEffects } from "../mcp/connections/index.js";
 import { AgentDirectoryCache } from "../mcp/connections/agent-directory.js";
 import { AgentConnectionStore, recoverAssignmentResultWaits } from "@opensteer/database";
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { personalHomeKind, personalHomeKindOption } from "./home-kind.js";
 import { HomeProblems, problemReportDestination } from "../problems/home-problems.js";
 import { withFolderPluginPackage } from "../local-servers/folder-plugin-package.js";
@@ -4047,11 +4047,13 @@ export async function createHostRuntime(
           const targets = identity ? [identity] : runners.pluginSyncRunners();
           if (!targets.some((runner) => runners.isCurrentConnection(runner))) return;
           const versions = await currentPluginVersions();
+          const manifestId = randomUUID();
           for (const runner of targets) {
             if (!runners.isCurrentConnection(runner)) continue;
             // Enqueue in snapshot order without waiting for a slow peer to write.
             void runners
               .sendPluginsSync(runner.runnerId, {
+                manifestId,
                 versions,
                 ...plugins.issueRunnerSyncToken(runner.runnerId, runner.bootId),
               })

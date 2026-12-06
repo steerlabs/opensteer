@@ -208,8 +208,6 @@ export async function runRunnerDaemon(
     hostOrigin: config.hostUrl,
     mode: config.mode,
   });
-  let started: StartedRunner | undefined;
-  let connection: ReconnectingHostConnection | undefined;
   const pluginSync = new PluginSyncManager({
     hostTransport,
     logger,
@@ -248,6 +246,7 @@ export async function runRunnerDaemon(
     cgroups,
     dataDirectory: config.dataDirectory,
   });
+  const failures: unknown[] = [];
   try {
     await cleanupPriorRunJournals(resolve(config.dataDirectory, "private", "harness-state")).catch(
       (error: unknown) => {
@@ -365,19 +364,39 @@ export async function runRunnerDaemon(
       await options.onStarted(desktopControl.ready);
     }
     await connection.run(shutdown.signal);
+  } catch (error) {
+    failures.push(error);
   } finally {
     shuttingDown = true;
     signal?.removeEventListener("abort", externalAbort);
-    stopActivity?.();
-    desktopControl?.close();
-    connection?.close();
-    await pluginSync.close();
-    await readiness?.disconnected();
-    const proof = await started?.close();
-    if (options.onShutdown) await options.onShutdown(proof ?? (await containment.shutdownProof()));
-    await readiness?.settle();
-    await lock.release();
+    const cleanup = async <T>(work: () => T | Promise<T>): Promise<T | undefined> => {
+      try {
+        return await work();
+      } catch (error) {
+        failures.push(error);
+        return undefined;
+      }
+    };
+    try {
+      await cleanup(() => stopActivity?.());
+      await cleanup(() => desktopControl?.close());
+      await cleanup(() => connection?.close());
+      await cleanup(() => pluginSync.close());
+      await cleanup(() => readiness?.disconnected());
+    } finally {
+      try {
+        const proof = await cleanup(() => started?.close());
+        const onShutdown = options.onShutdown;
+        if (onShutdown)
+          await cleanup(async () => onShutdown(proof ?? (await containment.shutdownProof())));
+        await cleanup(() => readiness?.settle());
+      } finally {
+        await cleanup(() => lock.release());
+      }
+    }
   }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, "Runner encountered multiple errors");
 }
 
 /**
@@ -470,6 +489,7 @@ async function startAgentsRunner(input: {
   const attachmentCache = new AttachmentCache({
     root: cacheRoot,
     hostTransport,
+    logger,
   });
   await attachmentCache.reset();
   const agentSkills = await loadAgentSkillBundle(execution.agentSkillsDirectory);
@@ -538,9 +558,17 @@ async function startAgentsRunner(input: {
     },
     close: async () => {
       clearInterval(pluginPruner);
-      await messagingModule?.module.close();
-      await integrationsModule?.close?.();
-      return await runtime.close(input.proveShutdown);
+      let proof: RunnerShutdownProof | undefined;
+      try {
+        await messagingModule?.module.close();
+      } finally {
+        try {
+          await integrationsModule?.close?.();
+        } finally {
+          proof = await runtime.close(input.proveShutdown);
+        }
+      }
+      return proof;
     },
     ...(integrationsModule ? { integrationsModule } : {}),
     ...(messagingModule ? { messagingModule } : {}),

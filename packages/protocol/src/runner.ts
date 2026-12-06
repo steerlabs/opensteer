@@ -1364,13 +1364,28 @@ export const runExecuteRequiredCapabilities = [
   pluginSyncCapability,
 ] as const satisfies readonly z.infer<typeof RunnerCapabilitySchema>[];
 
-export const HostPluginsSyncSchema = z.strictObject({
-  ...fencedMessageBase,
-  type: z.literal("host.plugins.sync"),
-  versions: z.array(PinnedPluginSchema).max(128),
-  token: capabilityTokenSchema,
-  tokenExpiresAt: IsoDateTimeSchema,
-});
+export const hostPluginsSyncMaxVersionsPerChunk = 128;
+
+export const HostPluginsSyncSchema = z
+  .strictObject({
+    ...fencedMessageBase,
+    type: z.literal("host.plugins.sync"),
+    manifestId: z.string().min(1).max(128),
+    chunkIndex: z.number().int().nonnegative().max(1023),
+    chunkCount: z.number().int().positive().max(1024),
+    versions: z.array(PinnedPluginSchema).max(hostPluginsSyncMaxVersionsPerChunk),
+    token: capabilityTokenSchema,
+    tokenExpiresAt: IsoDateTimeSchema,
+  })
+  .superRefine((value, context) => {
+    if (value.chunkIndex >= value.chunkCount) {
+      context.addIssue({
+        code: "custom",
+        message: "chunkIndex must be less than chunkCount",
+        path: ["chunkIndex"],
+      });
+    }
+  });
 export type HostPluginsSync = z.infer<typeof HostPluginsSyncSchema>;
 
 export const RunnerPluginsSyncRequestSchema = z.strictObject({

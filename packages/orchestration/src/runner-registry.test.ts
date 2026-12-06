@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   HarnessIdSchema,
   ModelSelectionSchema,
@@ -7,6 +8,7 @@ import {
 } from "@opensteer/core";
 import {
   HostAppRequestSchema,
+  HostPluginsSyncSchema,
   CorrelationIdSchema,
   HarnessInstanceCatalogSchema,
   RunnerCommandSchema,
@@ -87,6 +89,7 @@ describe("Runner connection registry", () => {
     const other = new MemoryRunnerPeer("without-plugin-sync");
     const otherIdentity = hello(createId("runner"), createId("environment"), "boot-2");
     const payload = {
+      manifestId: randomUUID(),
       versions: [{ pluginId: "plugin", name: "Plugin", digest: "a".repeat(64) }],
       token: "plugin-sync-token",
       tokenExpiresAt: new Date(Date.now() + 900_000).toISOString(),
@@ -101,6 +104,8 @@ describe("Runner connection registry", () => {
         ...fenceOf(peer),
         ...payload,
         type: "host.plugins.sync",
+        chunkIndex: 0,
+        chunkCount: 1,
       });
       expect(other.messages.some((message) => message.type === "host.plugins.sync")).toBe(false);
       await registry.handle(other, { ...fenceOf(other), type: "runner.plugins.sync-request" });
@@ -116,6 +121,61 @@ describe("Runner connection registry", () => {
       expect(onPluginsSyncRequest).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ runnerId }),
       );
+    } finally {
+      await registry.close();
+    }
+  });
+
+  it("streams large plugin manifests in valid chunks and keeps later snapshots in order", async () => {
+    const registry = new RunnerRegistry({
+      hooks: { authorize: async () => undefined, onEvent: commitThrough },
+    });
+    const runnerId = createId("runner");
+    const peer = new MemoryRunnerPeer("large-plugin-sync");
+    const token = "plugin-sync-token";
+    const tokenExpiresAt = new Date(Date.now() + 900_000).toISOString();
+    const manifestId = randomUUID();
+    const emptyManifestId = randomUUID();
+    const versions = Array.from({ length: 130 }, (_, index) => ({
+      pluginId: `plugin-${index}`,
+      name: `Plugin ${index}`,
+      digest: "a".repeat(64),
+    }));
+    try {
+      await registerAttached(
+        registry,
+        {
+          ...hello(runnerId, createId("environment"), `rbt_${randomUUID()}`),
+          capabilities: [pluginSyncCapability],
+        },
+        peer,
+      );
+      await Promise.all([
+        registry.sendPluginsSync(runnerId, { manifestId, token, tokenExpiresAt, versions }),
+        registry.sendPluginsSync(runnerId, {
+          manifestId: emptyManifestId,
+          token,
+          tokenExpiresAt,
+          versions: [],
+        }),
+      ]);
+      const chunks = peer.messages
+        .filter((message) => message.type === "host.plugins.sync")
+        .map((message) => HostPluginsSyncSchema.parse(message));
+      expect(chunks).toEqual(
+        [versions.slice(0, 128), versions.slice(128), []].map((chunk, index) => ({
+          ...fenceOf(peer),
+          type: "host.plugins.sync",
+          manifestId: index < 2 ? manifestId : emptyManifestId,
+          chunkIndex: index < 2 ? index : 0,
+          chunkCount: index < 2 ? 2 : 1,
+          token,
+          tokenExpiresAt,
+          versions: chunk,
+        })),
+      );
+      expect(registry.isRunnerConnected(runnerId)).toBe(true);
+      expect(peer.closed).toBeUndefined();
     } finally {
       await registry.close();
     }

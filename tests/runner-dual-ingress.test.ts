@@ -19,6 +19,7 @@ import {
   type Thread,
 } from "../packages/core/src/index.js";
 import {
+  hostInternalRoutePatterns,
   hostInternalRoutePaths,
   HostPluginsSyncSchema,
   type HostToRunnerMessage,
@@ -43,6 +44,21 @@ const refusedOrigins = ["https://evil.example", "null", ""] as const;
 const validExtensionOrigin = `chrome-extension://${"a".repeat(32)}`;
 const runToken = "run-dual-ingress-token-0123456789";
 const connectionToken = `${connectionCredentialPrefix}dual-ingress-connected-agent-0123456789`;
+
+it("proxies internal Runner callbacks and scoped run files through the private gateway", async () => {
+  const caddyfile = await readFile(new URL("../deploy/gateway/Caddyfile", import.meta.url), "utf8");
+  const privateSite = /^https:\/\/gateway:8443 \{\n([^]*?)^\}/mu.exec(caddyfile)?.[1] ?? "";
+  expect(privateSite).toMatch(/^\s*import runtime_callbacks$/mu);
+  const callbacks = /^\s*@runtime_callbacks path ([^\n]+)$/mu.exec(caddyfile)?.[1]?.split(/\s+/u);
+  expect(callbacks).toEqual(expect.arrayContaining([...hostInternalRoutePatterns]));
+  const runnerFiles = /^\s*@runner_files path ([^\n]+)$/mu.exec(privateSite)?.[1]?.split(/\s+/u);
+  expect(runnerFiles).toEqual([
+    "/v1/runner/attachments",
+    "/v1/runner/attachments/*",
+    "/v1/runner/file-transfers/*",
+  ]);
+  expect(privateSite).toMatch(/handle @runner_files \{\s+reverse_proxy host:4310\s+\}/u);
+});
 
 interface RawHttpResponse {
   readonly statusCode: number;
@@ -653,6 +669,9 @@ describe("Dual-ingress Runner <-> Host integration", () => {
     );
     const syncFrame = HostPluginsSyncSchema.parse({
       type: "host.plugins.sync",
+      manifestId: randomUUID(),
+      chunkIndex: 0,
+      chunkCount: 1,
       bootId: stack.runnerBootId,
       connectionGeneration: 1,
       connectionId: `rcn_${randomUUID()}`,

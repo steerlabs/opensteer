@@ -1,10 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, open, readdir, rename, rm } from "node:fs/promises";
-import { extname, join, resolve } from "node:path";
+import { constants, type Stats } from "node:fs";
+import { open, readdir, rename, rm } from "node:fs/promises";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { AttachmentPageSchema, ThreadIdSchema, type ReadyAttachment } from "@opensteer/core";
 import { hostRoute, runnerFileRoutePaths, type RunAttachmentPlan } from "@opensteer/protocol";
 import { HostTransportError, type HostTransport } from "@opensteer/runner-client";
-import { ensurePrivateDirectory, setPrivateHandleMode } from "@opensteer/shared/privateFiles";
+import {
+  ensurePrivateDirectory,
+  noFollowFlag,
+  setPrivateHandleMode,
+} from "@opensteer/shared/privateFiles";
 import type { RunnerLogger } from "../host/host-connection.js";
 
 export type ReadyRunnerAttachment = ReadyAttachment;
@@ -26,6 +31,37 @@ interface Reconcile {
   readonly done: Promise<void>;
 }
 
+interface VerifiedFile {
+  readonly sha256: string;
+  readonly dev: number;
+  readonly ino: number;
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly ctimeMs: number;
+}
+
+function verifiedFile(sha256: string, stat: Stats): VerifiedFile {
+  return {
+    sha256,
+    dev: stat.dev,
+    ino: stat.ino,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+  };
+}
+
+function matchesVerifiedFile(file: VerifiedFile, sha256: string, stat: Stats): boolean {
+  return (
+    file.sha256 === sha256 &&
+    file.dev === stat.dev &&
+    file.ino === stat.ino &&
+    file.size === stat.size &&
+    file.mtimeMs === stat.mtimeMs &&
+    file.ctimeMs === stat.ctimeMs
+  );
+}
+
 /**
  * Model-visible files live at `<Thread>/<attachment ID>/<name>`. IDs are immutable
  * and the leaf preserves the user's name for consumers that infer a file's type.
@@ -36,6 +72,7 @@ export class AttachmentCache {
   readonly #logger: RunnerLogger | undefined;
   readonly #preparations = new Map<string, Promise<void>>();
   readonly #reconciles = new Map<string, Reconcile>();
+  readonly #verifiedFiles = new Map<string, VerifiedFile>();
 
   constructor(options: {
     readonly root: string;
@@ -55,6 +92,7 @@ export class AttachmentCache {
   async reset(): Promise<void> {
     await Promise.all(this.#preparations.values());
     await Promise.all([...this.#reconciles.keys()].map((id) => this.#cancelReconcile(id)));
+    this.#verifiedFiles.clear();
     await rm(this.#root, { force: true, recursive: true });
     await ensurePrivateDirectory(this.#root);
   }
@@ -63,6 +101,7 @@ export class AttachmentCache {
     ThreadIdSchema.parse(threadId);
     await this.#serialize(threadId, async () => {
       const directory = await this.directory(threadId);
+      this.#forgetFiles(directory);
       for (const entry of await readdir(directory))
         await rm(join(directory, entry), { force: true, recursive: true });
     });
@@ -86,9 +125,8 @@ export class AttachmentCache {
       let complete = input.inventory?.complete ?? false;
       for (const attachment of input.inventory?.inventory ?? [])
         this.#addAttachment(inventory, input.threadId, attachment);
-      // Initial envelopes include every required file. A steer has no envelope
-      // and reads the current list before handing any file to the engine.
-      if (!input.inventory) {
+      // A partial envelope may omit referenced files. A steer has no envelope.
+      if (!input.inventory || (!complete && [...input.required].some((id) => !inventory.has(id)))) {
         inventory = await this.#list(input);
         complete = true;
       }
@@ -213,10 +251,19 @@ export class AttachmentCache {
     inventory: ReadonlyMap<string, ReadyRunnerAttachment>,
     signal: AbortSignal,
   ): Promise<void> {
+    this.#forgetFiles(directory, inventory);
     for (const entry of await readdir(directory)) {
       signal.throwIfAborted();
       if (entry !== "exports" && !inventory.has(entry))
         await rm(join(directory, entry), { force: true, recursive: true });
+    }
+  }
+
+  #forgetFiles(directory: string, inventory?: ReadonlyMap<string, ReadyRunnerAttachment>): void {
+    for (const path of this.#verifiedFiles.keys()) {
+      const folder = dirname(path);
+      if (dirname(folder) === directory && !inventory?.has(basename(folder)))
+        this.#verifiedFiles.delete(path);
     }
   }
 
@@ -255,13 +302,9 @@ export class AttachmentCache {
     attachment: ReadyRunnerAttachment,
     input: AttachmentPreparation,
   ): Promise<void> {
-    const existing = await lstat(path).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return undefined;
-      throw error;
-    });
-    if (existing && !existing.isFile())
-      throw new Error("Attachment cache path is not a regular file");
-    if (existing?.size === attachment.sizeBytes && (existing.mode & 0o777) === 0o444) return;
+    if (await this.#verifyCachedFile(path, attachment, input.signal)) return;
+    this.#verifiedFiles.delete(path);
+    await rm(path, { force: true });
 
     const temporary = `${path}.${randomUUID()}.partial`;
     const route = hostRoute(runnerFileRoutePaths.attachmentContent, {
@@ -290,13 +333,65 @@ export class AttachmentCache {
       if (length !== attachment.sizeBytes) throw new Error("Attachment download size mismatch");
       if (hash.digest("hex") !== attachment.sha256) throw new Error("Attachment checksum mismatch");
       await setPrivateHandleMode(output, 0o444);
-      await output.close();
+      const beforeRename = await output.stat();
       input.signal.throwIfAborted();
       await rename(temporary, path);
       installed = true;
+      // Rename can change ctime. Record the installed identity through our descriptor.
+      const stat = await output.stat();
+      if (
+        (stat.mode & 0o777) === 0o444 &&
+        stat.size === attachment.sizeBytes &&
+        stat.mtimeMs === beforeRename.mtimeMs
+      )
+        this.#verifiedFiles.set(path, verifiedFile(attachment.sha256, stat));
     } finally {
       await output.close().catch(() => undefined);
       if (!installed) await rm(temporary, { force: true });
+    }
+  }
+
+  async #verifyCachedFile(
+    path: string,
+    attachment: ReadyRunnerAttachment,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const handle = await open(
+      path,
+      constants.O_RDONLY | constants.O_NONBLOCK | noFollowFlag(),
+    ).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ELOOP") return undefined;
+      throw error;
+    });
+    if (!handle) return false;
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || (stat.mode & 0o777) !== 0o444 || stat.size !== attachment.sizeBytes)
+        return false;
+      const sha256 = attachment.sha256;
+      const previous = this.#verifiedFiles.get(path);
+      if (previous && matchesVerifiedFile(previous, sha256, stat)) return true;
+
+      const hash = createHash("sha256");
+      const buffer = Buffer.alloc(64 * 1024);
+      let remaining = stat.size;
+      while (remaining > 0) {
+        signal.throwIfAborted();
+        const { bytesRead } = await handle.read(buffer, 0, Math.min(remaining, buffer.length));
+        if (bytesRead === 0) return false;
+        hash.update(buffer.subarray(0, bytesRead));
+        remaining -= bytesRead;
+      }
+      const verified = verifiedFile(sha256, stat);
+      if (
+        hash.digest("hex") !== sha256 ||
+        !matchesVerifiedFile(verified, sha256, await handle.stat())
+      )
+        return false;
+      this.#verifiedFiles.set(path, verified);
+      return true;
+    } finally {
+      await handle.close();
     }
   }
 

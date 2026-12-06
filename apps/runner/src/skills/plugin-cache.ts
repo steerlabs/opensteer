@@ -154,10 +154,19 @@ export async function retainPluginPackages(
   stateDirectory: string,
   digests: readonly string[],
 ): Promise<() => Promise<void>> {
+  return retainSelectedPluginPackages(stateDirectory, () => digests);
+}
+
+async function retainSelectedPluginPackages(
+  stateDirectory: string,
+  select: () => readonly string[] | Promise<readonly string[]>,
+): Promise<() => Promise<void>> {
   const unlock = await cacheLock(stateDirectory);
+  let digests: readonly string[];
   const leases: string[] = [];
   try {
-    for (const digest of new Set(digests)) {
+    digests = [...new Set(await select())];
+    for (const digest of digests) {
       if (!/^[a-f0-9]{64}$/u.test(digest)) throw new Error("Invalid plugin digest");
       const directory = join(stateDirectory, "plugin-cache-references", digest);
       await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -171,6 +180,7 @@ export async function retainPluginPackages(
   } finally {
     await unlock();
   }
+  if (leases.length === 0) return async () => {};
   let released = false;
   return async () => {
     if (released) return;
@@ -257,54 +267,76 @@ export async function resolveCachedRunPlugins(input: {
   readonly plan: RunPluginsPlan;
   readonly stateDirectory: string;
   readonly onMissing?: (version: PinnedPlugin) => void;
+  readonly signal?: AbortSignal;
 }): Promise<{
   skills: HarnessSkill[];
   directories: string[];
   missing: readonly PinnedPlugin[];
   digest: string;
+  release: () => Promise<void>;
 }> {
+  const { plan, stateDirectory, signal } = input;
+  signal?.throwIfAborted();
+  if (!plan.versions.length)
+    return { digest: "[]", directories: [], missing: [], skills: [], release: async () => {} };
+
   const skills: HarnessSkill[] = [];
   const directories = new Set<string>();
   const missing: PinnedPlugin[] = [];
   const available: PinnedPlugin[] = [];
-  for (const version of input.plan.versions) {
-    if (!/^[a-f0-9]{64}$/u.test(version.digest)) throw new Error("Invalid plugin digest");
-    const root = join(input.stateDirectory, "plugins", version.digest);
-    if (!(await isCachedPackage(root, version.digest))) {
-      missing.push(version);
-      input.onMissing?.(version);
-      continue;
+  // Selection and lease creation share the pruner's lock.
+  const release = await retainSelectedPluginPackages(stateDirectory, async () => {
+    for (const version of plan.versions) {
+      signal?.throwIfAborted();
+      if (!/^[a-f0-9]{64}$/u.test(version.digest)) throw new Error("Invalid plugin digest");
+      const root = join(stateDirectory, "plugins", version.digest);
+      if (await isCachedPackage(root, version.digest)) available.push(version);
+      else missing.push(version);
     }
-    available.push(version);
-    directories.add(root);
-    for (const entry of (
-      await readdir(join(root, "skills"), { withFileTypes: true }).catch(
-        (error: NodeJS.ErrnoException) => {
-          if (error.code === "ENOENT") return [];
-          throw error;
-        },
-      )
-    ).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (
-        entry.isDirectory() &&
-        (await lstat(join(root, "skills", entry.name, "SKILL.md")).then(
-          (stat) => stat.isFile(),
-          () => false,
-        ))
-      ) {
-        skills.push({
-          plugin: version.name,
-          localName: entry.name,
-          fullName: `${version.name}:${entry.name}`,
-          path: join(root, "skills", entry.name),
-        });
+    return available.map(({ digest }) => digest);
+  });
+  try {
+    signal?.throwIfAborted();
+    for (const version of missing) input.onMissing?.(version);
+    for (const version of available) {
+      signal?.throwIfAborted();
+      const root = join(stateDirectory, "plugins", version.digest);
+      directories.add(root);
+      for (const entry of (
+        await readdir(join(root, "skills"), { withFileTypes: true }).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT") return [];
+            throw error;
+          },
+        )
+      ).sort((a, b) => a.name.localeCompare(b.name))) {
+        signal?.throwIfAborted();
+        if (
+          entry.isDirectory() &&
+          (await lstat(join(root, "skills", entry.name, "SKILL.md")).then(
+            (stat) => stat.isFile(),
+            () => false,
+          ))
+        ) {
+          skills.push({
+            plugin: version.name,
+            localName: entry.name,
+            fullName: `${version.name}:${entry.name}`,
+            path: join(root, "skills", entry.name),
+          });
+        }
       }
     }
+    signal?.throwIfAborted();
+    return {
+      digest: JSON.stringify(available.sort((a, b) => a.pluginId.localeCompare(b.pluginId))),
+      directories: [...directories],
+      missing,
+      skills,
+      release,
+    };
+  } catch (error) {
+    await release().catch(() => undefined);
+    throw error;
   }
-  return {
-    digest: JSON.stringify(available.sort((a, b) => a.pluginId.localeCompare(b.pluginId))),
-    directories: [...directories],
-    missing,
-    skills,
-  };
 }

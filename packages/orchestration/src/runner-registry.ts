@@ -27,6 +27,7 @@ import type {
 import { createId, OpensteerError, placeInputFailure } from "@opensteer/core";
 import {
   agentHomeFilesCapability,
+  hostPluginsSyncMaxVersionsPerChunk,
   pluginSyncCapability,
   type HostPluginsSync,
   attemptStopStateCapability,
@@ -505,6 +506,7 @@ interface RunnerConnection {
   };
   identity: RunnerIdentity;
   readonly peer: RunnerPeer;
+  pluginSyncTail: Promise<void>;
   readonly pendingAcks: Map<string, PendingAck>;
   readonly pendingCatalogs: Map<string, PendingCatalog>;
   readonly pendingHarnessAuthentications: Map<string, PendingHarnessAuthentication>;
@@ -854,6 +856,7 @@ export class RunnerRegistry {
       reconciliationTail: Promise.resolve(),
       revokedRunIds: new Set(),
       peer,
+      pluginSyncTail: Promise.resolve(),
       pendingAcks: new Map(),
       pendingCatalogs: new Map(),
       pendingHarnessAuthentications: new Map(),
@@ -999,12 +1002,31 @@ export class RunnerRegistry {
 
   async sendPluginsSync(
     runnerId: RunnerId,
-    payload: Pick<HostPluginsSync, "versions" | "token" | "tokenExpiresAt">,
+    payload: Pick<HostPluginsSync, "manifestId" | "versions" | "token" | "tokenExpiresAt">,
   ): Promise<void> {
     const identity = this.pluginSyncIdentity(runnerId);
     const connection = this.#byRunner.get(runnerId);
     if (!identity || !connection) return;
-    await connection.peer.send({ ...payload, ...identity.fence, type: "host.plugins.sync" });
+    const { versions, ...manifest } = payload;
+    const chunkSize = hostPluginsSyncMaxVersionsPerChunk;
+    const chunkCount = Math.max(1, Math.ceil(versions.length / chunkSize));
+    // Wait for each write and keep manifests in snapshot order on this connection.
+    const writing = connection.pluginSyncTail.then(async () => {
+      for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex++) {
+        if (this.pluginSyncIdentity(runnerId)?.connectionId !== identity.connectionId) return;
+        const start = chunkIndex * chunkSize;
+        await connection.peer.send({
+          ...manifest,
+          ...identity.fence,
+          type: "host.plugins.sync",
+          chunkIndex,
+          chunkCount,
+          versions: versions.slice(start, start + chunkSize),
+        });
+      }
+    });
+    connection.pluginSyncTail = writing.catch(() => undefined);
+    await writing;
   }
 
   isAvailable(environmentId: EnvironmentId): boolean {

@@ -6,6 +6,7 @@ import type { FastifyInstance } from "fastify";
 import { WebSocketServer, type WebSocket } from "ws";
 import { normalizeHostError } from "../server/http-errors.js";
 import { hostInternalRoutePaths } from "../server/internal-routes.js";
+import { canonicalRequestPathname } from "../server/runner-ingress.js";
 import { ShellConnectRejection } from "./shell-connect-error.js";
 import type { ShellControlStreamHandler } from "./shell-control-stream.js";
 
@@ -142,16 +143,10 @@ function refusalFromError(error: unknown): { readonly body: unknown; readonly st
 
 function shellRoute(request: IncomingMessage): "connect" | "data" | null {
   if (request.method !== "GET") return null;
-  const path = requestPath(request);
+  const path = canonicalRequestPathname(request.url);
   if (path === hostInternalRoutePaths.shellConnect) return "connect";
   if (path === hostInternalRoutePaths.shellData) return "data";
   return null;
-}
-
-function requestPath(request: IncomingMessage): string {
-  const url = request.url ?? "";
-  const query = url.indexOf("?");
-  return query === -1 ? url : url.slice(0, query);
 }
 
 function connectToken(request: IncomingMessage): string {

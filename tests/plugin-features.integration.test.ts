@@ -1272,6 +1272,9 @@ test("active plugin skills are pinned by digest without waking the engine and fe
   syncManager.apply(
     HostPluginsSyncSchema.parse({
       type: "host.plugins.sync",
+      manifestId: randomUUID(),
+      chunkIndex: 0,
+      chunkCount: 1,
       runnerId: scope.runnerId,
       bootId,
       connectionId: `rcn_${randomUUID()}`,

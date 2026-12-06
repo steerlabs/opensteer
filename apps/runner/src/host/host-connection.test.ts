@@ -3,7 +3,7 @@ import { harnessMinimumVersion } from "@opensteer/core";
 import type { RunnerHarnessDriver } from "@opensteer/protocol";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -2507,6 +2507,68 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")(
+    "reports an established Agent home as unusable on reconnect and observes it after recovery",
+    async () => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-instructions-retry-")));
+      const homeDir = join(root, "home");
+      const moved = join(root, "moved");
+      await mkdir(homeDir);
+      await writeFile(join(homeDir, "AGENTS.md"), "# Prior rules\n");
+      const host = await fakeAgentsHost({ agentHome: homeDir });
+      let installed = false;
+      const runner = engineRecheckRunner(host.url, () => installed, root);
+      const abort = new AbortController();
+      const running = runner.connection.run(abort.signal);
+      try {
+        await host.firstAttach;
+        expect(host.instructionsReports[0]?.result).toEqual({
+          status: "present",
+          text: "# Prior rules\n",
+        });
+        await rename(homeDir, moved);
+        await symlink(moved, homeDir, "dir");
+        installed = true;
+        runner.connection.recheckEngines();
+        await host.until(() => host.attaches.length === 2, "the reconnected Runner's attach");
+        const failure = host.instructionsReports.find(
+          (report) => report.connectionGeneration === 2,
+        );
+        expect(failure).toMatchObject({
+          bootId: host.instructionsReports[0]?.bootId,
+          connectionId: expect.any(String),
+          connectionLeaseId: expect.any(String),
+          environmentId: runner.environmentId,
+          readSequence: 1,
+          result: {
+            status: "unusable",
+            message: "Agent home could not be prepared on this computer.",
+          },
+        });
+
+        await rm(homeDir);
+        await rename(moved, homeDir);
+        await writeFile(join(homeDir, "AGENTS.md"), "# Recovered rules\n");
+        await host.until(
+          () => host.instructionsReports.at(-1)?.result.status === "present",
+          "the recovered instructions report",
+        );
+        expect(host.instructionsReports.at(-1)).toMatchObject({
+          connectionGeneration: 2,
+          connectionId: failure?.connectionId,
+          readSequence: 2,
+          result: { status: "present", text: "# Recovered rules\n" },
+        });
+      } finally {
+        abort.abort();
+        await running;
+        await runner.runtime.close();
+        await host.close();
+        await rm(root, { force: true, recursive: true });
+      }
+    },
+  );
+
   it("never reconnects while its engines are unchanged, and re-advertises one installed since its hello with its Runs held", async () => {
     // Only the heartbeat's interval is faked, so each heartbeat is one the test sends.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -3301,6 +3363,9 @@ it("routes host.plugins.sync to pluginSync and sends fenced runner.plugins.sync-
         socket.send(
           JSON.stringify({
             ...fence,
+            chunkCount: 1,
+            chunkIndex: 0,
+            manifestId: "manifest-1",
             token: "sync-token-1",
             tokenExpiresAt: new Date(Date.now() + 60_000).toISOString(),
             type: "host.plugins.sync",
@@ -3377,6 +3442,9 @@ it("routes host.plugins.sync to pluginSync and sends fenced runner.plugins.sync-
     });
     expect(appliedSyncs).toHaveLength(1);
     expect(appliedSyncs[0]).toMatchObject({
+      chunkCount: 1,
+      chunkIndex: 0,
+      manifestId: "manifest-1",
       token: "sync-token-1",
       type: "host.plugins.sync",
     });

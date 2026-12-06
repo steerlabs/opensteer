@@ -81,6 +81,11 @@ https://gateway:8443 {
 
 	import runtime_callbacks
 
+	@runner_files path /v1/runner/attachments /v1/runner/attachments/* /v1/runner/file-transfers/*
+	handle @runner_files {
+		reverse_proxy host:4310
+	}
+
 	handle {
 		respond 404
 	}

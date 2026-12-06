@@ -31,7 +31,11 @@ import {
   connectionCredentialPrefix,
   credentialHash,
 } from "./connections/connection-authenticator.js";
-import { mcpResourcePath, type ConnectionOAuth } from "./connections/connection-oauth.js";
+import {
+  mcpResourceMetadataPath,
+  mcpResourcePath,
+  type ConnectionOAuth,
+} from "./connections/connection-oauth.js";
 import {
   connectionCommandEffects,
   handleConnectionCommand,
@@ -181,14 +185,31 @@ export async function serveMcp(
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
       const text = Buffer.concat(chunks).toString();
       const token = request.headers.authorization?.slice(7) ?? "";
-      // As the Host route does once the connection routes accepted the credential.
-      await service.handle(
-        request,
-        response,
-        text ? JSON.parse(text) : undefined,
-        token,
-        token.startsWith(connectionCredentialPrefix) ? url.origin : undefined,
-      );
+      if (token.startsWith(connectionCredentialPrefix)) {
+        const caller = await service.options.callers.authenticate(token).catch(() => null);
+        if (caller?.kind !== "connection") {
+          response
+            .writeHead(401, {
+              "content-type": "application/json",
+              "www-authenticate": `Bearer resource_metadata="${url.origin}${mcpResourceMetadataPath}"`,
+            })
+            .end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: null,
+                error: {
+                  code: -32_000,
+                  message: "Agent tools authorization is invalid or expired",
+                },
+              }),
+            );
+          return;
+        }
+        Object.assign(request, {
+          auth: { token, extra: { caller, connectionOrigin: url.origin } },
+        });
+      }
+      await service.handle(request, response, text ? JSON.parse(text) : undefined, token);
     })().catch((error: unknown) =>
       response.destroy(error instanceof Error ? error : new Error("MCP test failed")),
     );
@@ -226,6 +247,7 @@ export async function serveMcp(
     } as unknown as ConstructorParameters<typeof DeviceToolHandlers>[0]["devices"],
     access: {} as never,
   });
+  const connections = new ConnectionAuthenticator(new AgentConnectionStore(store.database));
   service = lastService = new OpensteerMcpService({
     ...(options.onToolError ? { onToolError: options.onToolError } : {}),
     realtime,
@@ -239,7 +261,7 @@ export async function serveMcp(
           throw new Error("Not a Run");
         },
       },
-      connections: new ConnectionAuthenticator(new AgentConnectionStore(store.database)),
+      connections: { authenticate: (token) => connections.authenticate(token, "local") },
     }),
     handlers: agentToolHandlers({
       discoverSources: {

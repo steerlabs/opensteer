@@ -80,7 +80,7 @@ import type { PluginExecutions } from "../plugins/plugin-executions.js";
 import { mcpToolCallId } from "./call-id.js";
 import { agentToolFailure, internalToolFailureCode } from "./agent-tool-failure.js";
 import { lentDevice, lentNow } from "./lent-now.js";
-import { mcpResourceMetadataPath } from "./connections/connection-oauth.js";
+import { connectionCredentialPrefix } from "./connections/connection-authenticator.js";
 import {
   AgentCallerResolver,
   callerLineage,
@@ -358,20 +358,26 @@ export class OpensteerMcpService {
   }
   readonly #sweepTimer: ReturnType<typeof setInterval>;
   /**
-   * `connectionOrigin` is the approved connection route this request arrived
-   * on, which the connection routes validated; only connected agents use it,
-   * while Runs and programs are accepted on any Host as long as no browser
-   * `Origin` header is present.
+   * Connected agents must carry the caller and origin authenticated by the
+   * connection route. Runs and programs can arrive on any Host without Origin.
    */
   async handle(
     request: IncomingMessage,
     response: ServerResponse,
     body: unknown,
     token: string,
-    connectionOrigin?: string,
   ): Promise<void> {
-    const parsedConnectionOrigin =
-      connectionOrigin !== undefined ? new URL(connectionOrigin) : undefined;
+    const authenticatedRequest = request as IncomingMessage & { auth?: AuthInfo };
+    const routeAuth = authenticatedRequest.auth;
+    const routeCaller = routeAuth?.extra?.caller as AgentCaller | undefined;
+    const connectionOrigin = routeAuth?.extra?.connectionOrigin;
+    const connectionBinding =
+      routeAuth?.token === token &&
+      routeCaller?.kind === "connection" &&
+      typeof connectionOrigin === "string"
+        ? { caller: routeCaller, origin: new URL(connectionOrigin) }
+        : undefined;
+    const parsedConnectionOrigin = connectionBinding?.origin;
     const sessionOrigin = parsedConnectionOrigin
       ? parsedConnectionOrigin.origin
       : internalRunSessionOrigin;
@@ -385,6 +391,11 @@ export class OpensteerMcpService {
       sendJsonRpcError(response, 403, safeMessage(error, safeMessageOptions));
       return;
     }
+    const wrongCredentialKind = "MCP credential kind is not allowed on this route";
+    if (!connectionBinding && token.startsWith(connectionCredentialPrefix)) {
+      sendJsonRpcError(response, 403, wrongCredentialKind);
+      return;
+    }
     // Before anything waits: a close missed here would leave this response open forever.
     const disconnected = new AbortController();
     response.once("close", () => disconnected.abort(new Error("MCP client disconnected")));
@@ -393,27 +404,20 @@ export class OpensteerMcpService {
     const ended = responseEnded(response);
     let authorization: AgentCaller;
     try {
-      authorization =
-        ((request as IncomingMessage & { auth?: AuthInfo }).auth?.extra?.caller as
-          AgentCaller | undefined) ?? (await this.options.callers.authenticate(token));
+      authorization = connectionBinding?.caller ?? (await this.options.callers.authenticate(token));
     } catch {
-      response.setHeader(
-        "www-authenticate",
-        parsedConnectionOrigin
-          ? `Bearer resource_metadata="${parsedConnectionOrigin.origin}${mcpResourceMetadataPath}"`
-          : 'Bearer realm="opensteer-agent-tools"',
-      );
+      response.setHeader("www-authenticate", 'Bearer realm="opensteer-agent-tools"');
       sendJsonRpcError(response, 401, "Agent tools authorization is invalid or expired");
       return;
     }
-    if ((authorization.kind === "connection") !== (parsedConnectionOrigin !== undefined)) {
-      sendJsonRpcError(response, 403, "MCP credential kind is not allowed on this route");
+    if (authorization.kind === "connection" && !connectionBinding) {
+      sendJsonRpcError(response, 403, wrongCredentialKind);
       return;
     }
     await this.#sweep();
     if (disconnected.signal.aborted) return;
     // The SDK hands this to each tool call as its `authInfo`.
-    (request as IncomingMessage & { auth?: AuthInfo }).auth = {
+    authenticatedRequest.auth = {
       clientId: authorization.key,
       scopes: [],
       token,
@@ -1890,8 +1894,10 @@ function assertRequestOrigin(request: IncomingMessage, allowed: URL): void {
   if (singleHeader(request.headers.host) !== allowed.host) {
     throw new Error("MCP request Host is not allowed");
   }
-  const origin = singleHeader(request.headers.origin);
-  if (origin && origin !== allowed.origin) {
+  if (
+    request.headers.origin !== undefined &&
+    singleHeader(request.headers.origin) !== allowed.origin
+  ) {
     throw new Error("MCP request Origin is not allowed");
   }
 }

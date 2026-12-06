@@ -26,6 +26,8 @@ export const PinnedPluginSchema = z.strictObject({
   name: z.string().min(1).max(64),
   digest: z.string().regex(/^[a-f0-9]{64}$/u),
 });
+export const runPluginsPlanMaxVersions = 4_096;
+
 export const RunPluginsPlanSchema = z.strictObject({
   // Send only to settings-plugin-policy-v1 Runners; required once overrides exist.
   skillPolicy: z
@@ -34,6 +36,6 @@ export const RunPluginsPlanSchema = z.strictObject({
       disabledFullNames: z.array(z.string().min(1).max(120)).max(64),
     })
     .optional(),
-  versions: z.array(PinnedPluginSchema).max(128),
+  versions: z.array(PinnedPluginSchema).max(runPluginsPlanMaxVersions),
 });
 export type RunPluginsPlan = z.infer<typeof RunPluginsPlanSchema>;

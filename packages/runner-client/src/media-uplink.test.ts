@@ -1,7 +1,9 @@
+import { apiVersionHeaders } from "@opensteer/deployment-authority";
 import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
+import { createHostTransport } from "./host-transport.js";
 import {
   MediaCodec,
   MediaFrameFlags,
@@ -44,6 +46,11 @@ describe("MediaUplink", () => {
     const wss = new WebSocketServer({ server, path: "/internal/v1/media" });
     wss.on("connection", (ws, req) => {
       expect(req.headers.authorization).toBe("Bearer test-ticket-1");
+      expect(req.headers.origin).toBeUndefined();
+      expect(req.headers["sec-websocket-extensions"]).toBeUndefined();
+      for (const [key, value] of Object.entries(apiVersionHeaders())) {
+        expect(req.headers[key.toLowerCase()]).toBe(value);
+      }
       hostSocket = ws;
       ws.on("message", (raw) => {
         const buf =
@@ -221,6 +228,42 @@ describe("MediaUplink", () => {
       expect(arrived.at(-1)).toBe("Bearer browser-ticket-2");
     });
     expect(browser.connected).toBe(true);
+  });
+
+  it("uses an explicitly shared HostTransport when provided", async () => {
+    const server = createServer();
+    const wss = new WebSocketServer({ server, path: "/internal/v1/media" });
+    const seenHeaders = Promise.withResolvers<import("node:http").IncomingHttpHeaders>();
+    wss.on("connection", (_ws, req) => {
+      seenHeaders.resolve(req.headers);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as { port: number };
+    cleanups.push(async () => {
+      wss.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    const policy = {
+      hostOrigin: new URL(`http://127.0.0.1:${addr.port}`),
+      mode: "development" as const,
+    };
+    const hostTransport = createHostTransport(policy);
+    const webSocketSpy = vi.spyOn(hostTransport, "webSocket");
+    const uplink = new MediaUplink({
+      hostTransport,
+      requestTicket: async () => undefined,
+      transport: policy,
+    });
+    cleanups.push(() => uplink.deactivate());
+    uplink.activate();
+    await uplink.connectWithTicket("shared-ticket");
+    const headers = await seenHeaders.promise;
+    expect(webSocketSpy).toHaveBeenCalledTimes(1);
+    expect(headers.authorization).toBe("Bearer shared-ticket");
+    for (const [key, value] of Object.entries(apiVersionHeaders())) {
+      expect(headers[key.toLowerCase()]).toBe(value);
+    }
   });
 });
 

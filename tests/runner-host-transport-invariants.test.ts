@@ -321,4 +321,25 @@ describe("Runner <-> Host transport structural invariants", () => {
     );
     expect(matches).toEqual([]);
   });
+
+  it("routes every Host-bound WebSocket client in packages/runner-client through HostTransport", () => {
+    // Only HostTransport itself and the loopback local browser-runtime client may construct raw WebSockets.
+    const allowedRawWebSocketFiles = new Set([
+      "packages/runner-client/src/host-transport.ts",
+      "packages/runner-client/src/browser-bridge.ts",
+    ]);
+
+    const allMatches = scanMatches(["packages/runner-client/src"], /\bnew WebSocket\(/u);
+    const unexpected = allMatches.filter((entry) => {
+      const file = entry.slice(0, entry.indexOf(":"));
+      return !allowedRawWebSocketFiles.has(file);
+    });
+    expect(unexpected).toEqual([]);
+
+    // Ensure no stale entries linger in the allowlist.
+    const matchedFiles = new Set(allMatches.map((entry) => entry.slice(0, entry.indexOf(":"))));
+    for (const allowedFile of allowedRawWebSocketFiles) {
+      expect(matchedFiles.has(allowedFile)).toBe(true);
+    }
+  });
 });

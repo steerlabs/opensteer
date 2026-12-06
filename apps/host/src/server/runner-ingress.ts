@@ -1,7 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { STATUS_CODES, type IncomingHttpHeaders, type IncomingMessage } from "node:http";
+import { posix } from "node:path";
 import type { Duplex } from "node:stream";
-import { connectionCredentialPrefix } from "../mcp/connections/index.js";
+import { connectionCredentialPrefix } from "../mcp/connections/connection-authenticator.js";
 import { hostInternalRoutePaths } from "./internal-routes.js";
 
 const browserSourceRoutes: ReadonlySet<string> = new Set([
@@ -20,14 +21,22 @@ export type RunnerIngressOriginDecision =
 
 type UpgradeListener = (request: IncomingMessage, socket: Duplex, head: Buffer) => void;
 
-function extractPathname(rawUrl: string | undefined): string {
-  const url = rawUrl ?? "";
-  const queryIndex = url.indexOf("?");
-  return queryIndex === -1 ? url : url.slice(0, queryIndex);
+export function canonicalRequestPathname(rawUrl: string | undefined): string | undefined {
+  if (rawUrl === undefined) return undefined;
+  const origin = "http://host.invalid";
+  try {
+    // Origin-form targets starting with // still describe a path on this Host.
+    const target = rawUrl.startsWith("/") ? origin + rawUrl : rawUrl;
+    const pathname = decodeURIComponent(new URL(target, origin).pathname);
+    return posix.normalize(pathname.replaceAll("\\", "/")).replace(/\/+$/u, "") || "/";
+  } catch {
+    return undefined;
+  }
 }
 
 function isRunnerIngressPath(pathname: string): boolean {
   return (
+    pathname === "/internal/v1" ||
     pathname.startsWith("/internal/v1/") ||
     pathname === "/v1/runner/attachments" ||
     pathname.startsWith("/v1/runner/attachments/") ||
@@ -62,17 +71,21 @@ function hasConnectedAgentBearer(headers: IncomingHttpHeaders): boolean {
  *     `connectionRequestOrigin`).
  */
 export function checkRunnerIngressOrigin(
-  pathname: string,
+  pathname: string | undefined,
   _method: string,
   headers: IncomingHttpHeaders,
+  matchedRoute?: string,
 ): RunnerIngressOriginDecision {
-  if (!isRunnerIngressPath(pathname)) return { allowed: true };
   const origin = headers.origin;
   if (origin === undefined) return { allowed: true };
-  if (browserSourceRoutes.has(pathname) && isChromeExtensionOrigin(origin)) {
+  if (!isRunnerIngressPath(pathname ?? "") && !isRunnerIngressPath(matchedRoute ?? "")) {
     return { allowed: true };
   }
-  if (pathname === hostInternalRoutePaths.mcp && hasConnectedAgentBearer(headers)) {
+  const route = matchedRoute ?? pathname;
+  if (route && browserSourceRoutes.has(route) && isChromeExtensionOrigin(origin)) {
+    return { allowed: true };
+  }
+  if (route === hostInternalRoutePaths.mcp && hasConnectedAgentBearer(headers)) {
     return { allowed: true };
   }
   return {
@@ -85,8 +98,12 @@ export function checkRunnerIngressOrigin(
 /** Enforces the Origin-only ingress rule on Fastify HTTP and `@fastify/websocket` routes. */
 export function installRunnerIngressRule(app: FastifyInstance): void {
   app.addHook("onRequest", async (request, reply) => {
-    const pathname = extractPathname(request.url);
-    const decision = checkRunnerIngressOrigin(pathname, request.method, request.headers);
+    const decision = checkRunnerIngressOrigin(
+      canonicalRequestPathname(request.raw.url),
+      request.method,
+      request.headers,
+      request.routeOptions.url,
+    );
     if (decision.allowed) return;
     return reply
       .code(decision.status)
@@ -105,7 +122,7 @@ export function installRunnerIngressUpgradeGuard(app: FastifyInstance): void {
   const inherited = server.listeners("upgrade") as UpgradeListener[];
   server.removeAllListeners("upgrade");
   server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
-    const pathname = extractPathname(request.url);
+    const pathname = canonicalRequestPathname(request.url);
     const decision = checkRunnerIngressOrigin(pathname, request.method ?? "GET", request.headers);
     if (!decision.allowed) {
       socket.on("error", () => undefined);

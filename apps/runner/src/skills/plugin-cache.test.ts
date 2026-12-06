@@ -1,12 +1,7 @@
 import { readdir, readFile, rm, utimes, lstat, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  fetchPluginPackage,
-  prunePluginCache,
-  resolveCachedRunPlugins,
-  retainPluginPackages,
-} from "./plugin-cache.js";
+import { fetchPluginPackage, prunePluginCache, resolveCachedRunPlugins } from "./plugin-cache.js";
 import { fixture, fixtureDirectories, launchFixture } from "./plugin-cache.test-support.js";
 afterEach(async () => {
   vi.unstubAllGlobals();
@@ -60,22 +55,25 @@ describe("plugin package cache", () => {
       plan: { versions: [{ pluginId: "p", name: "test", digest: f.digest }, missing] },
     });
     const root = join(f.stateDirectory, "plugins", f.digest);
-    expect(run.directories).toEqual([root]);
-    expect(run.missing).toEqual([missing]);
-    expect(onMissing).toHaveBeenCalledExactlyOnceWith(missing);
-    expect(run.skills[0]?.path).toBe(join(root, "skills/test"));
-    expect(await readFile(join(run.skills[0]!.path, "../../scripts/test.sh"), "utf8")).toBe(
-      "echo test",
-    );
-    expect(fetchSnapshot).toHaveBeenCalledTimes(1);
-    const release = await retainPluginPackages(f.stateDirectory, [f.digest]);
-    const old = new Date(0);
-    await utimes(root, old, old);
+    try {
+      expect(run.directories).toEqual([root]);
+      expect(run.missing).toEqual([missing]);
+      expect(onMissing).toHaveBeenCalledExactlyOnceWith(missing);
+      expect(run.skills[0]?.path).toBe(join(root, "skills/test"));
+      expect(await readFile(join(run.skills[0]!.path, "../../scripts/test.sh"), "utf8")).toBe(
+        "echo test",
+      );
+      expect(fetchSnapshot).toHaveBeenCalledTimes(1);
+      const old = new Date(0);
+      await utimes(root, old, old);
+      await prunePluginCache(f.stateDirectory);
+      expect((await lstat(root)).isDirectory()).toBe(true);
+    } finally {
+      await run.release();
+    }
     await prunePluginCache(f.stateDirectory);
     expect((await lstat(root)).isDirectory()).toBe(true);
-    await release();
-    await utimes(root, old, old);
-    await prunePluginCache(f.stateDirectory);
+    await prunePluginCache(f.stateDirectory, Date.now() + 31 * 24 * 60 * 60 * 1000);
     await expect(lstat(root)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

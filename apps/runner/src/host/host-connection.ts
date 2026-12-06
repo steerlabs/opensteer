@@ -5,6 +5,7 @@ import { meetsMinimumVersion } from "@opensteer/harness";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { setTimeout as waitForAgentHome } from "node:timers/promises";
 import { noFollowFlag } from "@opensteer/shared/privateFiles";
 import { watchAgentHomeInstructions } from "../folders/agent-instructions-report.js";
 import { RunFiles, RunFileError, type RunFilePort } from "../attachments/run-files.js";
@@ -18,6 +19,7 @@ import type {
   HostHomeFileRequest,
   HostOutputImageUpload,
   HostRunFileRequest,
+  RunnerAgentInstructionsReport,
 } from "@opensteer/protocol";
 import {
   CorrelationIdSchema,
@@ -2458,7 +2460,10 @@ export class AgentsWorkSession implements RunnerWorkSession {
     }
   }
 
-  async #initializeAgentHome(agentHome: ComputerFolder | undefined): Promise<void> {
+  async #initializeAgentHome(
+    agentHome: ComputerFolder | undefined,
+    retrying = false,
+  ): Promise<void> {
     let resolvedHome = agentHome;
     if (agentHome && typeof this.#options.agents.runtime.ensureAgentHome === "function") {
       try {
@@ -2481,8 +2486,8 @@ export class AgentsWorkSession implements RunnerWorkSession {
           });
         }
       } catch (error) {
-        // Without this report a fresh Home stays not ready; say why where the desktop reads it.
-        if (!this.#signal.aborted)
+        if (this.#signal.aborted) return;
+        if (!retrying) {
           this.#options.logger?.error("Agent home could not be prepared on this computer", {
             code:
               error instanceof Error && "code" in error && typeof error.code === "string"
@@ -2491,6 +2496,18 @@ export class AgentsWorkSession implements RunnerWorkSession {
                   ? error.name
                   : "unknown",
           });
+        }
+        if (!this.#options.agentHomeIsProvisional) {
+          // An established Home may still have a previous instructions snapshot.
+          if (!retrying)
+            await this.#reportAgentInstructions({
+              status: "unusable",
+              message: "Agent home could not be prepared on this computer.",
+            }).catch(() => undefined);
+          void waitForAgentHome(1_000, undefined, { signal: this.#signal, ref: false })
+            .then(() => this.#initializeAgentHome(agentHome, true))
+            .catch(() => undefined);
+        }
         return;
       }
     }
@@ -2506,14 +2523,19 @@ export class AgentsWorkSession implements RunnerWorkSession {
 
   #instructionsSequence = 0;
   #observeAgentInstructions(path: string): Promise<void> {
-    return watchAgentHomeInstructions(path, this.#signal, async (result) => {
-      await this.#options.sink.send({
-        environmentId: this.#options.environmentId(),
-        type: "runner.agent-instructions.report",
-        readSequence: ++this.#instructionsSequence,
-        readAt: new Date().toISOString(),
-        result,
-      });
+    return watchAgentHomeInstructions(path, this.#signal, (result) =>
+      this.#reportAgentInstructions(result),
+    );
+  }
+
+  async #reportAgentInstructions(result: RunnerAgentInstructionsReport["result"]): Promise<void> {
+    if (this.#signal.aborted) return;
+    await this.#options.sink.send({
+      environmentId: this.#options.environmentId(),
+      type: "runner.agent-instructions.report",
+      readSequence: ++this.#instructionsSequence,
+      readAt: new Date().toISOString(),
+      result,
     });
   }
 

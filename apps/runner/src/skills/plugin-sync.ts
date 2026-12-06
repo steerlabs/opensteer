@@ -12,6 +12,10 @@ export interface PluginSyncPort {
 
 const requestSyncIntervalMs = 5_000;
 
+type PluginManifest = Pick<HostPluginsSync, "manifestId" | "token" | "tokenExpiresAt"> & {
+  readonly digests: ReadonlySet<string>;
+};
+
 interface PluginSyncOptions {
   readonly hostTransport: HostTransport;
   readonly stateDirectory: string;
@@ -24,7 +28,15 @@ export class PluginSyncManager implements PluginSyncPort {
   readonly #lifetime = new AbortController();
   readonly #queued = new Set<string>();
   readonly #downloading = new Set<string>();
-  #desired: HostPluginsSync | undefined;
+  #incoming:
+    | {
+        readonly first: HostPluginsSync;
+        readonly chunks: Map<number, HostPluginsSync["versions"]>;
+      }
+    | undefined;
+  #desired: PluginManifest | undefined;
+  #refreshedManifest: PluginManifest | undefined;
+  readonly #refreshCovered = new Set<string>();
   #retainedDigests: string[] = [];
   #release: (() => Promise<void>) | undefined;
   #work: Promise<void> | undefined;
@@ -38,10 +50,40 @@ export class PluginSyncManager implements PluginSyncPort {
 
   apply(sync: HostPluginsSync): void {
     if (this.#lifetime.signal.aborted) return;
-    this.#desired = sync;
+    if (this.#desired?.manifestId === sync.manifestId && this.#desired.token === sync.token) return;
+    let versions = sync.versions;
+    if (sync.chunkCount > 1) {
+      if (
+        this.#incoming?.first.manifestId !== sync.manifestId ||
+        this.#incoming.first.connectionId !== sync.connectionId
+      ) {
+        this.#incoming = { first: sync, chunks: new Map() };
+      }
+      const { first, chunks } = this.#incoming;
+      if (
+        first.chunkCount !== sync.chunkCount ||
+        first.token !== sync.token ||
+        first.tokenExpiresAt !== sync.tokenExpiresAt ||
+        chunks.has(sync.chunkIndex)
+      )
+        return;
+      chunks.set(sync.chunkIndex, sync.versions);
+      if (chunks.size !== sync.chunkCount) return;
+      versions = Array.from({ length: sync.chunkCount }, (_, index) => chunks.get(index)!).flat();
+    }
+    this.#incoming = undefined;
+    const digests = new Set(versions.map(({ digest }) => digest));
+    this.#desired = {
+      manifestId: sync.manifestId,
+      token: sync.token,
+      tokenExpiresAt: sync.tokenExpiresAt,
+      digests,
+    };
+    for (const digest of this.#refreshCovered)
+      if (!digests.has(digest)) this.#refreshCovered.delete(digest);
     this.#syncPending = true;
     this.#queued.clear();
-    for (const version of sync.versions) this.#queued.add(version.digest);
+    for (const digest of digests) this.#queued.add(digest);
     this.#start();
   }
 
@@ -58,11 +100,17 @@ export class PluginSyncManager implements PluginSyncPort {
   close(): Promise<void> {
     this.#lifetime.abort();
     this.#queued.clear();
+    this.#incoming = undefined;
     this.#desired = undefined;
+    this.#refreshedManifest = undefined;
+    this.#refreshCovered.clear();
     this.#closing ??= (async () => {
-      await this.#work;
-      await this.#release?.();
-      this.#release = undefined;
+      try {
+        await this.#work;
+      } finally {
+        await this.#release?.();
+        this.#release = undefined;
+      }
     })();
     return this.#closing;
   }
@@ -84,7 +132,7 @@ export class PluginSyncManager implements PluginSyncPort {
       const sync = this.#syncPending ? this.#desired : undefined;
       this.#syncPending = false;
       if (sync) {
-        const digests = [...new Set(sync.versions.map(({ digest }) => digest))].sort();
+        const digests = [...sync.digests].sort();
         if (JSON.stringify(digests) !== JSON.stringify(this.#retainedDigests)) {
           const release = await retainPluginPackages(stateDirectory, digests).catch(
             (error: unknown) => {
@@ -119,6 +167,7 @@ export class PluginSyncManager implements PluginSyncPort {
 
   async #download(digest: string): Promise<void> {
     this.#downloading.add(digest);
+    let attempted: PluginManifest | undefined;
     try {
       await fetchPluginPackage({
         digest,
@@ -130,6 +179,7 @@ export class PluginSyncManager implements PluginSyncPort {
             this.#requestSync();
             throw new Error("Plugin sync token unavailable");
           }
+          attempted = this.#desired;
           const signal = AbortSignal.any([this.#lifetime.signal, AbortSignal.timeout(30_000)]);
           const path = hostRoute(hostInternalRoutePaths.plugins, { digest });
           const response = await this.#options.hostTransport.fetch(path, {
@@ -147,10 +197,12 @@ export class PluginSyncManager implements PluginSyncPort {
           ) as unknown;
         },
       });
+      this.#refreshCovered.delete(digest);
     } catch (error) {
       if (this.#lifetime.signal.aborted) return;
       if (error instanceof HostTransportError) {
-        if (error.kind === "refused" && error.status === 401) this.#requestSync();
+        if (error.kind === "refused" && (error.status === 401 || error.status === 404))
+          this.#refreshRefusedManifest(attempted, digest);
         this.#options.logger?.error("Plugin package sync failed", {
           digest,
           kind: error.kind,
@@ -165,14 +217,31 @@ export class PluginSyncManager implements PluginSyncPort {
     }
   }
 
+  #refreshRefusedManifest(manifest: PluginManifest | undefined, digest: string): void {
+    if (
+      !manifest ||
+      manifest !== this.#desired ||
+      manifest === this.#refreshedManifest ||
+      !manifest.digests.has(digest) ||
+      this.#refreshCovered.has(digest)
+    )
+      return;
+    this.#refreshedManifest = manifest;
+    // One refresh retries every desired digest. A still-missing digest on the
+    // replacement token cannot request another refresh until it succeeds or is dropped.
+    for (const desired of manifest.digests) this.#refreshCovered.add(desired);
+    this.#requestSync(true);
+  }
+
   #usableToken(): string | undefined {
     return this.#desired && Date.parse(this.#desired.tokenExpiresAt) > Date.now()
       ? this.#desired.token
       : undefined;
   }
 
-  #requestSync(): void {
-    if (this.#lifetime.signal.aborted || Date.now() < this.#nextSyncRequestAt) return;
+  #requestSync(refusedManifest = false): void {
+    if (this.#lifetime.signal.aborted || (!refusedManifest && Date.now() < this.#nextSyncRequestAt))
+      return;
     this.#nextSyncRequestAt = Date.now() + requestSyncIntervalMs;
     try {
       this.#options.requestSync();

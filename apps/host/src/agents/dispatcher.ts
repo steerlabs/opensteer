@@ -269,17 +269,10 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       ),
     );
     const maximum = runAttachmentInventoryMaxEntries;
-    if (referencedIds.size > maximum) {
-      throw new CommandDispatchError(
-        `This Run references more than ${maximum} attachments in its inputs and reports.`,
-        "failed",
-      );
-    }
-
     const referenced = new Map<string, RunAttachmentPlan["inventory"][number]>();
     const other: RunAttachmentPlan["inventory"] = [];
-    const remaining = maximum - referencedIds.size;
-    let complete = true;
+    const remaining = Math.max(0, maximum - referencedIds.size);
+    let complete = referencedIds.size <= maximum;
     let after: string | null = null;
     for (;;) {
       const page = await this.#attachments.listForRun({ after, limit: maximum, runId, threadId });
@@ -298,7 +291,10 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       );
     }
     return {
-      inventory: [...[...referencedIds].map((id) => referenced.get(id)!), ...other],
+      inventory: [
+        ...[...referencedIds].slice(0, maximum).map((id) => referenced.get(id)!),
+        ...other,
+      ],
       complete,
     };
   }
