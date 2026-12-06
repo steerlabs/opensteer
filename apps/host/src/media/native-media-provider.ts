@@ -21,7 +21,7 @@ import {
   type HostIntegrationsMediaDemand,
 } from "@opensteer/protocol";
 import { DeviceAccessRefusal } from "../administration/device-access.js";
-import type { TabStills } from "../browser/tab-stills.js";
+import type { TabStills, TabStillsClearOptions } from "../browser/tab-stills.js";
 import {
   routeTarget,
   type ComputerAppHub,
@@ -925,8 +925,15 @@ export class NativeMediaProvider
   onProducerState(stream: MediaStreamIdentity, state: MediaStateBody): void {
     const capture = this.#groups.get(stream.stream)?.capture;
     if (!capture || !this.#current(capture.group.window)) return;
-    if (state.state === "protected" || state.state === "failed" || state.state === "asleep")
+    if (state.state === "protected") {
+      this.#purge(capture, { persist: true, protect: true });
+    } else if (state.state === "failed" || state.state === "asleep") {
       this.#purge(capture);
+    } else if (state.state === "live") {
+      for (const tab of capture.stillTabs.values()) {
+        this.#options.stills.unsuppress(tab.id, tab.ownerId);
+      }
+    }
     const generation = state.state === "live" ? state.epoch : null;
     if (capture.generation === generation) return;
     capture.generation = generation;
@@ -972,20 +979,21 @@ export class NativeMediaProvider
     if (tab) capture.stillTabs.set(tab.id, tab);
   }
 
-  #purge(capture: Capture): void {
+  #purge(capture: Capture, options?: TabStillsClearOptions): void {
     for (const tab of capture.stillTabs.values())
-      this.#forgetStill(tab.id, capture.group.window.targetKey);
+      this.#forgetStill(tab.id, capture.group.window.targetKey, options);
   }
 
-  #forgetStill(tabId: TabId, targetKey?: string): void {
+  #forgetStill(tabId: TabId, targetKey?: string, options?: TabStillsClearOptions): void {
     const entry = this.#stills.get(tabId);
     if (!entry || (targetKey && entry.window.targetKey !== targetKey)) return;
     this.#stills.delete(tabId);
-    this.#options.stills.settle(tabId, null, entry.tab.ownerId);
+    this.#options.stills.settle(tabId, null, entry.tab.ownerId, options);
   }
 
   tabClosed(ownerId: UserId, tabId: TabId): void {
-    if (this.#stills.get(tabId)?.tab.ownerId === ownerId) this.#forgetStill(tabId);
+    if (this.#stills.get(tabId)?.tab.ownerId === ownerId)
+      this.#forgetStill(tabId, undefined, { persist: true });
     for (const group of this.#groups.values()) {
       if (group.capture?.stillTabs.get(tabId)?.ownerId === ownerId)
         group.capture.stillTabs.delete(tabId);

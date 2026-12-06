@@ -32,6 +32,14 @@ export function useTabPreview(
   const previewRef = tab?.preview?.ref ?? null;
   const previewWidth = tab?.preview?.width ?? null;
   const previewHeight = tab?.preview?.height ?? null;
+  const currentOrigin = useMemo(() => {
+    if (tab?.kind !== "page" || !tab.url) return null;
+    try {
+      return new URL(tab.url).origin;
+    } catch {
+      return null;
+    }
+  }, [tab?.kind, tab?.url]);
 
   const subscribeLocal = useCallback(
     (listener: () => void) =>
@@ -39,8 +47,9 @@ export function useTabPreview(
     [hostClient, tabId],
   );
   const readLocal = useCallback(
-    () => (tabId === null ? null : getLocalTabPreview(hostClient, tabId, previewRef)),
-    [hostClient, previewRef, tabId],
+    () =>
+      tabId === null ? null : getLocalTabPreview(hostClient, tabId, previewRef, currentOrigin),
+    [currentOrigin, hostClient, previewRef, tabId],
   );
   const local = useSyncExternalStore(subscribeLocal, readLocal, readLocal);
 

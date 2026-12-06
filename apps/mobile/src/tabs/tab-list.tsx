@@ -67,6 +67,7 @@ import { NativeMenu, type NativeMenuOption } from "../thread/composer-menu.js";
 import { PlaceMark } from "../thread/shelf/place-mark.js";
 import { NeedsYouTag } from "../threads/task-row.js";
 import { ActionLine, RowSubtitle } from "../ui/action-line.js";
+import { HostLine } from "../ui/address-text.js";
 import { screenAction, useScreenAction } from "../ui/client-feedback.js";
 import { GlassSurface } from "../ui/glass.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
@@ -300,11 +301,17 @@ export function TabList(props: TabListProps): ReactNode {
       }),
     [act, client],
   );
+  const reopen = useScreenAction(
+    hostClient,
+    tabActionKey("reopenLast", "list"),
+    tabActionSpecs.reopenLast,
+  );
   const undo = useCallback(() => {
     if (closed === null) return;
+    const target = closed;
     setClosed(null);
-    act("reopen", closed.tabId, () => client.reopenTab(closed.tabId));
-  }, [act, client, closed]);
+    void reopen.run(() => client.reopenTab(target.tabId));
+  }, [client, closed, reopen]);
   useEffect(() => {
     if (closed === null) return;
     const timer = setTimeout(() => setClosed(null), undoMs);
@@ -442,11 +449,6 @@ export function TabList(props: TabListProps): ReactNode {
     [moving, placeBefore],
   );
 
-  const reopen = useScreenAction(
-    hostClient,
-    tabActionKey("reopenLast", "list"),
-    tabActionSpecs.reopenLast,
-  );
   const { onNewGuestTab, onOpen } = props;
   const reopenLast = useCallback(() => {
     setPlusMenu(false);
@@ -1368,17 +1370,35 @@ const TabCard = memo(function TabCard(
                 <View style={styles.fallbackTile}>
                   <PlaceMark hostClient={hostClient} icon={place.icon} size={28} />
                 </View>
-                <AppText
-                  maxFontSizeMultiplier={controlFontScaleLimit}
-                  numberOfLines={2}
-                  role="caption"
-                  style={styles.fallbackWords}
-                  tone="muted"
-                >
-                  {unavailable
-                    ? (tab.unavailableReason ?? "Unavailable")
-                    : (site ?? detail[0] ?? "")}
-                </AppText>
+                {unavailable ? (
+                  <AppText
+                    maxFontSizeMultiplier={controlFontScaleLimit}
+                    numberOfLines={2}
+                    role="caption"
+                    style={styles.fallbackWords}
+                    tone="muted"
+                  >
+                    {tab.unavailableReason ?? "Unavailable"}
+                  </AppText>
+                ) : site !== null ? (
+                  <HostLine
+                    host={site}
+                    maxFontSizeMultiplier={controlFontScaleLimit}
+                    oneLine
+                    role="caption"
+                    tone="muted"
+                  />
+                ) : (
+                  <AppText
+                    maxFontSizeMultiplier={controlFontScaleLimit}
+                    numberOfLines={2}
+                    role="caption"
+                    style={styles.fallbackWords}
+                    tone="muted"
+                  >
+                    {detail[0] ?? ""}
+                  </AppText>
+                )}
               </View>
             )}
           </View>

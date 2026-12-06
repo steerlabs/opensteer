@@ -126,6 +126,8 @@ export class TabPreviewService {
   readonly #now: () => number;
   readonly #throttleMs: number;
   readonly #suppressed = new Set<string>();
+  readonly #clearEpoch = new Map<string, number>();
+  readonly #tabQueue = new Map<string, Promise<void>>();
   readonly #lastCapturedAt = new Map<string, number>();
   readonly #inFlight = new Set<string>();
   #activeTranscodes = 0;
@@ -152,6 +154,29 @@ export class TabPreviewService {
 
   #scopeKey(ownerId: UserId, tabId: TabId): string {
     return `${ownerId}\0${tabId}`;
+  }
+
+  #bumpClearEpoch(key: string): number {
+    const next = (this.#clearEpoch.get(key) ?? 0) + 1;
+    this.#clearEpoch.set(key, next);
+    return next;
+  }
+
+  async #serializeTab<T>(key: string, run: () => Promise<T>): Promise<T> {
+    const prev = this.#tabQueue.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const tail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prev.then(() => tail);
+    this.#tabQueue.set(key, chained);
+    await prev;
+    try {
+      return await run();
+    } finally {
+      release();
+      if (this.#tabQueue.get(key) === chained) this.#tabQueue.delete(key);
+    }
   }
 
   async #transcodeSlot<T>(run: () => Promise<T>): Promise<T> {
@@ -220,6 +245,7 @@ export class TabPreviewService {
   async put(ownerId: UserId, tabId: TabId, input: TabPreviewPutInput): Promise<TabPreview | null> {
     const key = this.#scopeKey(ownerId, tabId);
     if (this.#suppressed.has(key)) return null;
+    const epoch = this.#clearEpoch.get(key) ?? 0;
     const now = this.#now();
     if (!input.force) {
       if (this.#inFlight.has(key)) return null;
@@ -230,39 +256,47 @@ export class TabPreviewService {
     this.#inFlight.add(key);
     try {
       const normalized = await this.#normalize(input.bytes);
-      if (!normalized || this.#suppressed.has(key)) return null;
+      if (!normalized || this.#suppressed.has(key) || (this.#clearEpoch.get(key) ?? 0) !== epoch) {
+        return null;
+      }
       const ref = previewRefOf(ownerId, tabId, normalized.bytes);
 
-      // Write blob atomically before committing the DB pointer so readers never see a dangling ref.
-      await this.#blobs.put(ownerId, tabId, ref, normalized.bytes);
-      if (this.#suppressed.has(key)) {
-        await this.#blobs.delete(ownerId, tabId, ref);
-        return null;
-      }
+      // Serialize blob write, DB pointer commit, and previous-blob cleanup per tab so concurrent
+      // uploads never delete a blob that another commit just pointed back to, and a clear/suppress
+      // fences any capture that started before it.
+      return await this.#serializeTab(key, async () => {
+        if (this.#suppressed.has(key) || (this.#clearEpoch.get(key) ?? 0) !== epoch) return null;
 
-      const result = await this.#repository.setPreview(ownerId, tabId, {
-        generation: input.generation,
-        ref,
-        width: normalized.width,
-        height: normalized.height,
-      });
-
-      if (!result.updated) {
-        // If another capture or unchanged ref owns this exact ref, keep it; otherwise clean up.
-        const stillReferenced = await this.#repository.hasPreview(ownerId, tabId, ref);
-        if (!stillReferenced) await this.#blobs.delete(ownerId, tabId, ref);
-        if (stillReferenced) {
-          this.#lastCapturedAt.set(key, this.#now());
-          return { ref, width: normalized.width, height: normalized.height };
+        await this.#blobs.put(ownerId, tabId, ref, normalized.bytes);
+        if (this.#suppressed.has(key) || (this.#clearEpoch.get(key) ?? 0) !== epoch) {
+          const stillReferenced = await this.#repository.hasPreview(ownerId, tabId, ref);
+          if (!stillReferenced) await this.#blobs.delete(ownerId, tabId, ref);
+          return null;
         }
-        return null;
-      }
 
-      this.#lastCapturedAt.set(key, this.#now());
-      if (result.previousRef && result.previousRef !== ref) {
-        await this.#blobs.delete(ownerId, tabId, result.previousRef);
-      }
-      return { ref, width: normalized.width, height: normalized.height };
+        const result = await this.#repository.setPreview(ownerId, tabId, {
+          generation: input.generation,
+          ref,
+          width: normalized.width,
+          height: normalized.height,
+        });
+
+        if (!result.updated) {
+          const stillReferenced = await this.#repository.hasPreview(ownerId, tabId, ref);
+          if (!stillReferenced) await this.#blobs.delete(ownerId, tabId, ref);
+          if (stillReferenced) {
+            this.#lastCapturedAt.set(key, this.#now());
+            return { ref, width: normalized.width, height: normalized.height };
+          }
+          return null;
+        }
+
+        this.#lastCapturedAt.set(key, this.#now());
+        if (result.previousRef && result.previousRef !== ref) {
+          await this.#blobs.delete(ownerId, tabId, result.previousRef);
+        }
+        return { ref, width: normalized.width, height: normalized.height };
+      });
     } finally {
       this.#inFlight.delete(key);
     }
@@ -276,13 +310,22 @@ export class TabPreviewService {
   }
 
   async clear(ownerId: UserId, tabId: TabId): Promise<void> {
-    const previous = await this.#repository.clearPreview(ownerId, tabId);
-    if (previous) await this.#blobs.delete(ownerId, tabId, previous);
+    const key = this.#scopeKey(ownerId, tabId);
+    this.#bumpClearEpoch(key);
+    await this.#serializeTab(key, async () => {
+      const previous = await this.#repository.clearPreview(ownerId, tabId);
+      if (previous) await this.#blobs.delete(ownerId, tabId, previous);
+    });
   }
 
   async suppress(ownerId: UserId, tabId: TabId): Promise<void> {
-    this.#suppressed.add(this.#scopeKey(ownerId, tabId));
-    await this.clear(ownerId, tabId);
+    const key = this.#scopeKey(ownerId, tabId);
+    this.#suppressed.add(key);
+    this.#bumpClearEpoch(key);
+    await this.#serializeTab(key, async () => {
+      const previous = await this.#repository.clearPreview(ownerId, tabId);
+      if (previous) await this.#blobs.delete(ownerId, tabId, previous);
+    });
   }
 
   unsuppress(ownerId: UserId, tabId: TabId): void {
@@ -293,6 +336,8 @@ export class TabPreviewService {
     await this.#blobs.deleteOwner(ownerId);
     const prefix = `${ownerId}\0`;
     for (const key of this.#suppressed) if (key.startsWith(prefix)) this.#suppressed.delete(key);
+    for (const key of this.#clearEpoch.keys())
+      if (key.startsWith(prefix)) this.#clearEpoch.delete(key);
     for (const key of this.#lastCapturedAt.keys())
       if (key.startsWith(prefix)) this.#lastCapturedAt.delete(key);
   }

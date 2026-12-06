@@ -64,17 +64,27 @@ export function LocalPhoneTab(props: {
   useEffect(() => {
     if (!ready || !props.presence.interactive) return;
     return () => {
+      if (!manager.captureLocalPreview || typeof hostClient.getSnapshot !== "function") return;
       const parsedTabId = TabIdSchema.safeParse(admission.surfaceId);
       if (!parsedTabId.success) return;
       const tab = hostClient.getSnapshot().tabs.get(parsedTabId.data);
       // Never capture or persist Guest tabs.
       if (tab?.kind === "page" && tab.profile === null) return;
-      void manager.captureLocalPreview?.(admission.surfaceId).then((shot) => {
+      let origin: string | null = null;
+      if (tab?.kind === "page" && tab.url) {
+        try {
+          origin = new URL(tab.url).origin;
+        } catch {
+          origin = null;
+        }
+      }
+      void manager.captureLocalPreview(admission.surfaceId).then((shot) => {
         if (!shot) return;
         rememberLocalTabPreview(hostClient, admission.surfaceId, {
           uri: shot.uri,
           width: shot.width,
           height: shot.height,
+          origin,
         });
         void hostClient
           .uploadTabPreview?.(admission.surfaceId, shot.bytes, "image/jpeg")

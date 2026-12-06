@@ -61,6 +61,7 @@ import {
 import { NativeMenu } from "../thread/composer-menu.js";
 import { PlaceMark } from "../thread/shelf/place-mark.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
+import { AddressText } from "../ui/address-text.js";
 import { readLine, useScreenAction, useScreenRead } from "../ui/client-feedback.js";
 import { GlassSurface } from "../ui/glass.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
@@ -252,28 +253,54 @@ function OpenApp(props: {
     [choice, history, index, profileId, query, revision, typing],
   );
 
-  // Each ready Mac app's windows, asked once per listing, all at once.
+  // Each ready Mac app's windows, asked only when approved apps or computer readiness change
+  // (never repeated on unrelated tab updates while searching).
+  const readyAppTargets = useMemo(() => {
+    const list: {
+      readonly connectionId: string;
+      readonly machineId: string;
+      readonly app: Extract<ApprovedComputerApp["target"], { kind: "app" }>["app"];
+    }[] = [];
+    for (const group of groups) {
+      if (group.kind !== "apps" || group.readiness !== null) continue;
+      for (const app of group.items) {
+        if (app.target.kind === "app") {
+          list.push({
+            app: app.target.app,
+            connectionId: app.connectionId,
+            machineId: app.machineId,
+          });
+        }
+      }
+    }
+    return list;
+  }, [groups]);
+  const readyAppsKey = useMemo(
+    () =>
+      readyAppTargets
+        .map((item) => `${item.machineId}:${item.connectionId}:${item.app.bundleId}`)
+        .join("\n"),
+    [readyAppTargets],
+  );
+  const readyAppsRef = useRef(readyAppTargets);
+  readyAppsRef.current = readyAppTargets;
   useEffect(() => {
     let current = true;
-    const apps = groups.flatMap((group) =>
-      group.kind === "apps" && group.readiness === null ? group.items : [],
-    );
-    for (const app of apps) {
-      if (app.target.kind !== "app") continue;
+    for (const item of readyAppsRef.current) {
       // Each window by its opaque handle, so a pick opens exactly that window.
-      void hostClient.listComputerAppWindows(app.machineId, app.target.app).then(
+      void hostClient.listComputerAppWindows(item.machineId, item.app).then(
         (list) => {
-          if (current) setWindows((held) => new Map(held).set(app.connectionId, list));
+          if (current) setWindows((held) => new Map(held).set(item.connectionId, list));
         },
         () => {
-          if (current) setWindows((held) => new Map(held).set(app.connectionId, null));
+          if (current) setWindows((held) => new Map(held).set(item.connectionId, null));
         },
       );
     }
     return () => {
       current = false;
     };
-  }, [groups, hostClient]);
+  }, [hostClient, readyAppsKey]);
 
   const stillHere = useCallback(
     () =>
@@ -647,7 +674,16 @@ function RecentSites(props: {
               columns={columns}
               disabled={props.disabled}
               key={origin}
-              label={host}
+              label={
+                <AddressText
+                  maxFontSizeMultiplier={controlFontScaleLimit}
+                  numberOfLines={1}
+                  role="caption"
+                  style={styles.tileLabel}
+                  tone="soft"
+                  value={host}
+                />
+              }
               onPress={() => props.onOpen(origin)}
             >
               <SiteTile
@@ -875,7 +911,7 @@ function Tile(props: {
   readonly children: ReactNode;
   readonly columns: number;
   readonly disabled?: boolean;
-  readonly label: string;
+  readonly label: ReactNode;
   readonly onPress: () => void;
 }): ReactNode {
   return (
@@ -902,7 +938,7 @@ function Tile(props: {
 function TileBody(props: {
   readonly busy: boolean;
   readonly children: ReactNode;
-  readonly label: string;
+  readonly label: ReactNode;
 }): ReactNode {
   return (
     <>
@@ -914,15 +950,19 @@ function TileBody(props: {
           </View>
         ) : null}
       </View>
-      <AppText
-        maxFontSizeMultiplier={controlFontScaleLimit}
-        numberOfLines={1}
-        role="caption"
-        style={styles.tileLabel}
-        tone="soft"
-      >
-        {props.label}
-      </AppText>
+      {typeof props.label === "string" ? (
+        <AppText
+          maxFontSizeMultiplier={controlFontScaleLimit}
+          numberOfLines={1}
+          role="caption"
+          style={styles.tileLabel}
+          tone="soft"
+        >
+          {props.label}
+        </AppText>
+      ) : (
+        props.label
+      )}
     </>
   );
 }

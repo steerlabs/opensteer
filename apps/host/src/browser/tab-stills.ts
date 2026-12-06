@@ -42,13 +42,25 @@ const keptBytes = 24 * 1024 * 1024;
  * that navigates loses its still until it is seen again; a closed tab's is dropped. Keeping a
  * picture is a Map write on the poster path and no more.
  */
+export interface TabStillsClearOptions {
+  /** Also clear any persisted preview on disk/DB (e.g. tab closed or screen became protected). */
+  readonly persist?: boolean;
+  /** Mark the tab suppressed until the producer leaves the protected state. */
+  readonly protect?: boolean;
+}
+
 export interface TabStillsHooks {
   readonly onKeep?: (
     tabId: string,
     source: TabPictureSource,
     meta?: { readonly ownerId?: UserId; readonly generation?: number },
   ) => void;
-  readonly onClear?: (tabId: string, ownerId?: UserId) => void;
+  readonly onClear?: (
+    tabId: string,
+    ownerId?: UserId,
+    options?: { readonly protect?: boolean },
+  ) => void;
+  readonly onUnsuppress?: (tabId: string, ownerId?: UserId) => void;
 }
 
 export class TabStills {
@@ -88,10 +100,22 @@ export class TabStills {
   }
 
   /** The tab now shows `documentId`, or is gone (null): a picture of another document is dropped. */
-  settle(tabId: string, documentId: string | null, ownerId?: UserId): void {
+  settle(
+    tabId: string,
+    documentId: string | null,
+    ownerId?: UserId,
+    options?: TabStillsClearOptions,
+  ): void {
     const entry = this.#entries.get(tabId);
     if (entry && entry.documentId !== documentId) this.#forget(tabId);
-    if (documentId === null) this.#hooks?.onClear?.(tabId, ownerId);
+    if (documentId === null && options?.persist === true) {
+      this.#hooks?.onClear?.(tabId, ownerId, { protect: options.protect === true });
+    }
+  }
+
+  /** Re-enable persisted preview capture after a tab leaves a protected state. */
+  unsuppress(tabId: string, ownerId?: UserId): void {
+    this.#hooks?.onUnsuppress?.(tabId, ownerId);
   }
 
   /**

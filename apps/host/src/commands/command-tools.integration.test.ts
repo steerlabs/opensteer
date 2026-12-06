@@ -1543,6 +1543,13 @@ const doorRoutes = new Map<string, DoorRoute>([
     "PUT /v1/runner/file-transfers/:id",
     { kind: "not a Home command", why: "the bytes of a file a Run moves between computers" },
   ],
+  [
+    "PUT /v1/tabs/:tabId/preview",
+    {
+      kind: "not a Home command",
+      why: "a binary thumbnail image uploaded directly for an existing owned tab",
+    },
+  ],
 ]);
 
 it("reports a failed plugin build to the person and the connected agent that asked", async () => {

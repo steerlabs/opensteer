@@ -1486,7 +1486,7 @@ export async function createHostRuntime(
           await service.put(ownerId, tabId, { bytes, generation: meta?.generation });
         })().catch(() => undefined);
       },
-      onClear: (rawTabId, explicitOwnerId) => {
+      onClear: (rawTabId, explicitOwnerId, clearOptions) => {
         const service = tabPreviews;
         if (!service) return;
         const parsed = TabIdSchema.safeParse(rawTabId);
@@ -1495,7 +1495,23 @@ export async function createHostRuntime(
         void (async () => {
           const ownerId = explicitOwnerId ?? (await tabStore.ownerOf(tabId));
           if (!ownerId) return;
-          await service.clear(ownerId, tabId);
+          if (clearOptions?.protect) {
+            await service.suppress(ownerId, tabId);
+          } else {
+            await service.clear(ownerId, tabId);
+          }
+        })().catch(() => undefined);
+      },
+      onUnsuppress: (rawTabId, explicitOwnerId) => {
+        const service = tabPreviews;
+        if (!service) return;
+        const parsed = TabIdSchema.safeParse(rawTabId);
+        if (!parsed.success) return;
+        const tabId = parsed.data;
+        void (async () => {
+          const ownerId = explicitOwnerId ?? (await tabStore.ownerOf(tabId));
+          if (!ownerId) return;
+          service.unsuppress(ownerId, tabId);
         })().catch(() => undefined);
       },
     });
