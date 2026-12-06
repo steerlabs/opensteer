@@ -97,6 +97,50 @@ describe("RunnerModuleConnection", () => {
     expect(streams[1]?.fence.auxiliaryStreamId).not.toBe(streams[0]?.fence.auxiliaryStreamId);
     expect(errors).toContain("Runner module connection closed");
   }, 20_000);
+  it("buffers post-welcome frames sent while onStream is still attaching", async () => {
+    const events: string[] = [];
+    const tickets: string[] = [];
+    const attachStarted = Promise.withResolvers<void>();
+    const afterWelcomeSent = Promise.withResolvers<void>();
+    const releaseAttach = Promise.withResolvers<void>();
+    const host = await startHostStub({
+      streamLeaseMs: () => 120_000,
+      onAuxiliaryClose: () => undefined,
+      afterWelcome: (auxiliaryFence) => ({
+        ...auxiliaryFence,
+        type: "browser.media.uplink",
+        ticket: "module-initial-ticket",
+      }),
+      onAfterWelcomeSent: () => afterWelcomeSent.resolve(),
+    });
+    const connection = moduleConnection(host.url, {
+      logger: { error: () => undefined, info: () => undefined },
+      onStream: async () => {
+        events.push("onStream:start");
+        attachStarted.resolve();
+        await releaseAttach.promise;
+        events.push("onStream:done");
+      },
+      onStreamFrame: async (frame) => {
+        const parsed = JSON.parse(frame.toString("utf8")) as { type: string; ticket?: string };
+        events.push(`frame:${parsed.type}`);
+        if (parsed.ticket) tickets.push(parsed.ticket);
+      },
+      onStreamClosed: () => undefined,
+    });
+    const stop = new AbortController();
+    const run = connection.run(stop.signal);
+    stopping.push(async () => {
+      stop.abort();
+      await run;
+    });
+    await Promise.all([attachStarted.promise, afterWelcomeSent.promise]);
+    expect(tickets).toEqual([]);
+    releaseAttach.resolve();
+    await waitFor(() => tickets.length === 1);
+    expect(tickets).toEqual(["module-initial-ticket"]);
+    expect(events).toEqual(["onStream:start", "onStream:done", "frame:browser.media.uplink"]);
+  });
 });
 
 function moduleConnection(
@@ -104,7 +148,8 @@ function moduleConnection(
   overrides: Pick<
     ConstructorParameters<typeof RunnerModuleConnection>[0],
     "logger" | "onStream" | "onStreamClosed"
-  >,
+  > &
+    Partial<Pick<ConstructorParameters<typeof RunnerModuleConnection>[0], "onStreamFrame">>,
   module: "browser" | "integrations" = "browser",
 ): RunnerModuleConnection {
   const pair = generateKeyPairSync("ed25519");
@@ -160,6 +205,13 @@ function moduleConnection(
 async function startHostStub(options: {
   readonly module?: "browser" | "integrations";
   readonly screenDrivers?: boolean;
+  readonly afterWelcome?: (
+    fence: RunnerConnectionFence & {
+      readonly auxiliaryStreamId: string;
+      readonly module: "browser" | "integrations";
+    },
+  ) => unknown;
+  readonly onAfterWelcomeSent?: () => void;
   readonly onAuxiliaryClose: (code: number) => void;
   readonly streamLeaseMs: (attempt: number) => number;
 }): Promise<{ readonly url: URL }> {
@@ -190,19 +242,29 @@ async function startHostStub(options: {
       }, 5);
       socket.once("message", () => {
         setTimeout(() => {
+          const auxiliaryFence = {
+            ...fence!,
+            auxiliaryStreamId: RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`),
+            module,
+          };
           socket.send(
             JSON.stringify({
-              ...fence,
-              auxiliaryStreamId: RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`),
+              ...auxiliaryFence,
               ...(options.screenDrivers ? { screenDrivers: 1 } : {}),
               heartbeatIntervalMs: 60_000,
-              module,
               serverTime: new Date().toISOString(),
               streamLeaseExpiresAt: new Date(
                 Date.now() + options.streamLeaseMs(attempt),
               ).toISOString(),
               type: "host.auxiliary.welcome",
             }),
+            () => {
+              if (options.afterWelcome) {
+                socket.send(JSON.stringify(options.afterWelcome(auxiliaryFence)), () => {
+                  options.onAfterWelcomeSent?.();
+                });
+              }
+            },
           );
         }, 5);
       });

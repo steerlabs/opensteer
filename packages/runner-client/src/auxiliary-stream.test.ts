@@ -169,6 +169,44 @@ describe("openRunnerAuxiliaryStream", () => {
 
     stream.close();
   });
+  it("delivers frames sent immediately after welcome strictly after async onAttach completes", async () => {
+    const events: string[] = [];
+    const tickets: string[] = [];
+    const attachStarted = Promise.withResolvers<void>();
+    const releaseAttach = Promise.withResolvers<void>();
+    const opening = openTestStream({
+      leaseMs: 60_000,
+      browser: true,
+      afterWelcome: (fence) => ({
+        ...fence,
+        type: "browser.media.uplink",
+        ticket: "initial-media-ticket",
+      }),
+      onAttach: async () => {
+        events.push("attach:start");
+        attachStarted.resolve();
+        await releaseAttach.promise;
+        events.push("attach:done");
+      },
+      onFrame: async (frame) => {
+        const parsed = JSON.parse(frame.toString("utf8")) as { type: string; ticket?: string };
+        events.push(`frame:${parsed.type}`);
+        if (parsed.ticket) tickets.push(parsed.ticket);
+      },
+    });
+    await attachStarted.promise;
+    // The trailing frame arrived in the same TCP chunk as welcome and must wait for onAttach.
+    expect(tickets).toEqual([]);
+    releaseAttach.resolve();
+    const opened = await opening;
+    try {
+      await waitFor(() => tickets.length === 1);
+      expect(tickets).toEqual(["initial-media-ticket"]);
+      expect(events).toEqual(["attach:start", "attach:done", "frame:browser.media.uplink"]);
+    } finally {
+      opened.close();
+    }
+  });
 });
 
 /**
@@ -183,6 +221,17 @@ async function openTestStream(options: {
   readonly passwords?: boolean;
   readonly screenDrivers?: boolean;
   readonly browser?: boolean;
+  readonly afterWelcome?: (fence: {
+    readonly auxiliaryStreamId: string;
+    readonly bootId: string;
+    readonly connectionGeneration: number;
+    readonly connectionId: string;
+    readonly connectionLeaseId: string;
+    readonly module: string;
+    readonly runnerId: string;
+  }) => unknown;
+  readonly onAttach?: (stream: OpenedAuxiliaryStream["stream"]) => Promise<void> | void;
+  readonly onFrame?: (frame: Buffer, isBinary: boolean) => Promise<void>;
   readonly onInvalidated?: () => void;
 }): Promise<OpenedAuxiliaryStream> {
   const module = options.browser
@@ -225,23 +274,29 @@ async function openTestStream(options: {
     // Welcome acknowledges the Runner's proof. Two expired timers can send
     // challenge and welcome in one read, before a welcome listener exists.
     socket.once("data", () => {
-      socket.write(
-        webSocketTextFrame({
-          auxiliaryStreamId,
-          bootId,
-          connectionGeneration: 1,
-          connectionId,
-          connectionLeaseId,
-          heartbeatIntervalMs: 1_000,
-          ...(options.passwords ? { loginText: 1, passwordSignIn: 2 } : {}),
-          ...(options.screenDrivers ? { screenDrivers: 1 } : {}),
-          module,
-          runnerId,
-          serverTime: new Date().toISOString(),
-          streamLeaseExpiresAt: new Date(Date.now() + options.leaseMs).toISOString(),
-          type: "host.auxiliary.welcome",
-        }),
-      );
+      const fence = {
+        auxiliaryStreamId,
+        bootId,
+        connectionGeneration: 1,
+        connectionId,
+        connectionLeaseId,
+        module,
+        runnerId,
+      };
+      const welcomeFrame = webSocketTextFrame({
+        ...fence,
+        heartbeatIntervalMs: 1_000,
+        ...(options.passwords ? { loginText: 1, passwordSignIn: 2 } : {}),
+        ...(options.screenDrivers ? { screenDrivers: 1 } : {}),
+        serverTime: new Date().toISOString(),
+        streamLeaseExpiresAt: new Date(Date.now() + options.leaseMs).toISOString(),
+        type: "host.auxiliary.welcome",
+      });
+      const trailing = options.afterWelcome
+        ? webSocketTextFrame(options.afterWelcome(fence))
+        : null;
+      // Write welcome and any post-welcome frame in one TCP chunk, matching loopback coalescing.
+      socket.write(trailing ? Buffer.concat([welcomeFrame, trailing]) : welcomeFrame);
     });
     socket.write(
       webSocketTextFrame({
@@ -264,7 +319,8 @@ async function openTestStream(options: {
     hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
     mode: "development",
     module,
-    onFrame: async () => undefined,
+    ...(options.onAttach ? { onAttach: options.onAttach } : {}),
+    onFrame: options.onFrame ?? (async () => undefined),
     ...(options.onInvalidated ? { onInvalidated: options.onInvalidated } : {}),
     privateKey: generateKeyPairSync("ed25519").privateKey,
     runnerId,

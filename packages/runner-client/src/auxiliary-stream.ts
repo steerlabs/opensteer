@@ -6,7 +6,7 @@ import {
   type RunnerBootId,
 } from "@opensteer/protocol";
 import type { KeyObject } from "node:crypto";
-import WebSocket, { type RawData } from "ws";
+import WebSocket from "ws";
 import { answerAuxiliaryChallenge, RunnerAuxiliaryFenceLedger } from "./auxiliary-connection.js";
 import {
   FencedInboundDispatcher,
@@ -14,6 +14,7 @@ import {
   type InboundAuxiliaryFrame,
 } from "./fenced-dispatch.js";
 import type { RunnerModuleStream } from "./module-connection.js";
+import { SocketFrameQueue } from "./socket-frame-queue.js";
 import { runnerWebSocketTransport } from "./transport.js";
 
 const handshakeTimeoutMs = 15_000;
@@ -41,6 +42,7 @@ export async function openRunnerAuxiliaryStream(options: {
   readonly maxPayloadBytes?: number;
   readonly module: RunnerAuxiliaryModule;
   readonly mode: RuntimeMode;
+  readonly onAttach?: (stream: RunnerModuleStream) => Promise<void> | void;
   readonly onFrame: (frame: Buffer, isBinary: boolean) => Promise<void>;
   readonly onInvalidated?: (reason: Error) => Promise<void> | void;
   readonly privateKey: KeyObject;
@@ -68,36 +70,51 @@ export async function openRunnerAuxiliaryStream(options: {
   // removed the temporary handshake listeners. Keep an owner for that event;
   // operation listeners still reject their promises on transport failures.
   socket.on("error", () => undefined);
-  // The Host speaks first, and its challenge can arrive in the same read as the
-  // upgrade response: ws emits it before an `await` on "open" resumes, so the
-  // listener is in place before the socket opens.
-  const challengeFrame = nextFrame(socket, options.signal, "Host did not challenge the stream");
-  challengeFrame.catch(() => undefined);
-  await waitForOpen(socket, options.signal);
+  // Own `"message"` from the moment the socket exists so frames sent right after
+  // the challenge or welcome (even in the same TCP read or during `onAttach`) are
+  // buffered rather than dropped before steady-state dispatch begins.
+  const frames = new SocketFrameQueue(socket, "The module stream closed during its handshake");
   const fence = new RunnerAuxiliaryFenceLedger();
-  const challenge = await challengeFrame;
-  const proof = answerAuxiliaryChallenge(
-    {
-      bootId: options.bootId,
-      module: options.module,
-      privateKey: options.privateKey,
-      runnerId: options.runnerId,
-      ticket: options.ticket,
-    },
-    parseJson(challenge),
-  );
-  await send(socket, JSON.stringify(proof), false);
-  const welcomeFrame = await nextFrame(socket, options.signal, "Host did not welcome the stream");
-  const parsed = parseJson(welcomeFrame);
-  const rejection = parsed as { readonly type?: unknown; readonly error?: { message?: string } };
-  if (rejection.type === "host.auxiliary.rejected") {
-    socket.close(4003, "module stream refused");
-    throw new Error(
-      `Host refused the ${options.module} stream: ${rejection.error?.message ?? "unknown"}`,
+  let welcome: ReturnType<typeof RunnerAuxiliaryWelcomeSchema.parse>;
+  try {
+    await waitForOpen(socket, options.signal);
+    const challenge = await frames.next(
+      options.signal,
+      handshakeTimeoutMs,
+      "Host did not challenge the stream",
+      "The module stream was aborted",
     );
+    const proof = answerAuxiliaryChallenge(
+      {
+        bootId: options.bootId,
+        module: options.module,
+        privateKey: options.privateKey,
+        runnerId: options.runnerId,
+        ticket: options.ticket,
+      },
+      parseJson(challenge.data),
+    );
+    await send(socket, JSON.stringify(proof), false);
+    const welcomeFrame = await frames.next(
+      options.signal,
+      handshakeTimeoutMs,
+      "Host did not welcome the stream",
+      "The module stream was aborted",
+    );
+    const parsed = parseJson(welcomeFrame.data);
+    const rejection = parsed as { readonly type?: unknown; readonly error?: { message?: string } };
+    if (rejection.type === "host.auxiliary.rejected") {
+      socket.close(4003, "module stream refused");
+      throw new Error(
+        `Host refused the ${options.module} stream: ${rejection.error?.message ?? "unknown"}`,
+      );
+    }
+    welcome = RunnerAuxiliaryWelcomeSchema.parse(parsed);
+    fence.adopt(welcome);
+  } catch (error) {
+    frames.dispose();
+    throw error;
   }
-  const welcome = RunnerAuxiliaryWelcomeSchema.parse(parsed);
-  fence.adopt(welcome);
   let terminateTimer: NodeJS.Timeout | undefined;
   const dispatcher = new FencedInboundDispatcher({
     accepts: (frameFence: RunnerAuxiliaryFrameFence) => fence.accepts(frameFence),
@@ -113,6 +130,7 @@ export async function openRunnerAuxiliaryStream(options: {
   let invalidation: Promise<void> | undefined;
   const invalidate = (reason: Error): Promise<void> => {
     if (invalidation) return invalidation;
+    frames.dispose();
     let moduleCleanup: Promise<void>;
     try {
       moduleCleanup = Promise.resolve(options.onInvalidated?.(reason));
@@ -147,20 +165,6 @@ export async function openRunnerAuxiliaryStream(options: {
       void invalidate(new Error("Runner auxiliary stream closed")).then(() => resolve());
     });
   });
-  socket.on("message", (raw, isBinary) => {
-    try {
-      const frame = parseInboundAuxiliaryFrame(rawBuffer(raw), isBinary);
-      void dispatcher.dispatch(frame).catch(() => {
-        const reason = new Error("Runner auxiliary module frame failed");
-        void invalidate(reason);
-        closeTransport(1011, "module frame failed");
-      });
-    } catch {
-      const reason = new Error("Runner auxiliary module frame was invalid");
-      void invalidate(reason);
-      closeTransport(1008, "invalid module frame");
-    }
-  });
   const stream: RunnerModuleStream = {
     ...(welcome.screenDrivers === 1 ? { screenDrivers: 1 } : {}),
     ...(welcome.screenDriverStandby === 1 ? { screenDriverStandby: 1 } : {}),
@@ -172,6 +176,40 @@ export async function openRunnerAuxiliaryStream(options: {
     fence: fence.fence,
     send: (frame, binary) => send(socket, frame, binary),
   };
+  if (frames.ended || socket.readyState !== WebSocket.OPEN) {
+    const reason = frames.ended ?? new Error("Runner auxiliary stream closed");
+    fence.release();
+    await invalidate(reason);
+    throw reason;
+  }
+  if (options.onAttach) {
+    try {
+      await options.onAttach(stream);
+    } catch (error) {
+      const reason = error instanceof Error ? error : new Error("Module attach failed");
+      closeTransport(1011, "module attach failed");
+      await invalidate(reason);
+      throw error;
+    }
+    if (invalidation) {
+      await invalidation;
+      throw new Error("Runner auxiliary stream closed");
+    }
+  }
+  frames.drainTo(({ data, isBinary }) => {
+    try {
+      const frame = parseInboundAuxiliaryFrame(data, isBinary);
+      void dispatcher.dispatch(frame).catch(() => {
+        const reason = new Error("Runner auxiliary module frame failed");
+        void invalidate(reason);
+        closeTransport(1011, "module frame failed");
+      });
+    } catch {
+      const reason = new Error("Runner auxiliary module frame was invalid");
+      void invalidate(reason);
+      closeTransport(1008, "invalid module frame");
+    }
+  });
   return {
     close: (code = 1000, reason = "module stream closed") => {
       void invalidate(new Error(reason));
@@ -194,12 +232,6 @@ export async function openRunnerAuxiliaryStream(options: {
     },
     stream,
   };
-}
-
-function rawBuffer(raw: RawData): Buffer {
-  if (Buffer.isBuffer(raw)) return raw;
-  if (Array.isArray(raw)) return Buffer.concat(raw);
-  return Buffer.from(raw as ArrayBuffer);
 }
 
 function parseJson(frame: Buffer): unknown {
@@ -237,35 +269,6 @@ async function waitForOpen(socket: WebSocket, signal: AbortSignal): Promise<void
     const onError = (error: Error) => finish(error);
     signal.addEventListener("abort", abort, { once: true });
     socket.once("open", onOpen);
-    socket.once("error", onError);
-  });
-}
-
-async function nextFrame(
-  socket: WebSocket,
-  signal: AbortSignal,
-  timeoutMessage: string,
-): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => finish(new Error(timeoutMessage)), handshakeTimeoutMs);
-    timer.unref();
-    const abort = () => finish(new Error("The module stream was aborted"));
-    const onMessage = (raw: RawData) => finish(undefined, rawBuffer(raw));
-    const onClose = () => finish(new Error("The module stream closed during its handshake"));
-    const onError = (error: unknown) =>
-      finish(error instanceof Error ? error : new Error("The module stream failed"));
-    function finish(error?: Error, frame?: Buffer): void {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", abort);
-      socket.off("message", onMessage);
-      socket.off("close", onClose);
-      socket.off("error", onError);
-      if (error || !frame) reject(error ?? new Error(timeoutMessage));
-      else resolve(frame);
-    }
-    signal.addEventListener("abort", abort, { once: true });
-    socket.on("message", onMessage);
-    socket.once("close", onClose);
     socket.once("error", onError);
   });
 }

@@ -1249,6 +1249,9 @@ export class ReconnectingHostConnection {
       maxPayloadBytes: handler.maxPayloadBytes,
       module,
       mode: this.#config.mode,
+      // Attach before inbound frames drain so frames sent right after `welcome`
+      // (such as `browser.media.uplink`) never hit an unattached handler.
+      onAttach: (stream) => handler.attach(stream),
       onFrame: async (frame, isBinary) => {
         if (this.#updateHeld()) throw new Error("Opensteer is preparing to update");
         this.#moduleWork += 1;
@@ -1265,7 +1268,6 @@ export class ReconnectingHostConnection {
       ticket,
     });
     try {
-      await handler.attach(opened.stream);
       await sendWireMessage(socket, {
         ...this.#fence.fence,
         modules: [moduleReadiness(module, "ready")],
