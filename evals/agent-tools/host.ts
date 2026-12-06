@@ -181,45 +181,44 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
     opensteer_automation_control: (call) => triggers.write(call),
     app_access_request: async () => unavailable(),
   };
+  const authenticateEvalCaller = async (token: string) => {
+    if (token !== agentToken) throw refused("unauthorized", "Invalid eval credential");
+    const common = {
+      userId: scope.requestedBy,
+      accessMode: thread.accessMode,
+    };
+    if (testCase.caller === "connection") {
+      const grant = { scope: "everything" } as const;
+      const grantRevision = 1;
+      return {
+        ...common,
+        kind: "connection" as const,
+        key: `connection:${connectionId}`,
+        connectionId,
+        grant,
+        grantRevision,
+        agentConnection: {
+          agentConnectionId: connectionId,
+          grant,
+          grantRevision,
+          // A connection as it consents today: direct work included (B5).
+          consentVersion: 2,
+          accessMode: common.accessMode,
+          bridgeSenders: null,
+        },
+      };
+    }
+    return {
+      ...common,
+      kind: "run" as const,
+      key: `run:${scope.runId}`,
+      thread,
+      claims: scope,
+    };
+  };
   const agent = new OpensteerMcpService({
     handlers,
-    callers: {
-      authenticate: async (token: string) => {
-        if (token !== agentToken) throw refused("unauthorized", "Invalid eval credential");
-        const common = {
-          userId: scope.requestedBy,
-          accessMode: thread.accessMode,
-        };
-        if (testCase.caller === "connection") {
-          const grant = { scope: "everything" } as const;
-          const grantRevision = 1;
-          return {
-            ...common,
-            kind: "connection" as const,
-            key: `connection:${connectionId}`,
-            connectionId,
-            grant,
-            grantRevision,
-            agentConnection: {
-              agentConnectionId: connectionId,
-              grant,
-              grantRevision,
-              // A connection as it consents today: direct work included (B5).
-              consentVersion: 2,
-              accessMode: common.accessMode,
-              bridgeSenders: null,
-            },
-          };
-        }
-        return {
-          ...common,
-          kind: "run" as const,
-          key: `run:${scope.runId}`,
-          thread,
-          claims: scope,
-        };
-      },
-    },
+    callers: { authenticate: authenticateEvalCaller },
     store: {
       requests: { get: async () => null },
       readTask: async (_reader, id) => ({ ...thread, id }),
@@ -246,15 +245,18 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
     string,
     (req: IncomingMessage, res: ServerResponse, body: unknown) => Promise<void>
   >();
-  routes.set("/production/agent", (req, res, body) =>
-    agent.handle(
-      req,
-      res,
-      body,
-      agentToken,
-      testCase.caller === "connection" ? url.origin : undefined,
-    ),
-  );
+  routes.set("/production/agent", async (req, res, body) => {
+    if (testCase.caller === "connection") {
+      const caller = await authenticateEvalCaller(agentToken);
+      (req as IncomingMessage & { auth?: unknown }).auth = {
+        clientId: `connection:${connectionId}`,
+        extra: { caller, connectionOrigin: url.origin },
+        scopes: [],
+        token: agentToken,
+      };
+    }
+    await agent.handle(req, res, body, agentToken);
+  });
   http.on("request", (req, res) => {
     void (async () => {
       const route = routes.get(new URL(req.url ?? "/", url).pathname);
