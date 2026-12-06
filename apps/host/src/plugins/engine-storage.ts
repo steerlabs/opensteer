@@ -106,27 +106,35 @@ export async function hasUnfinishedPluginWorkflows(
   return result.rows[0]?.unfinished !== false;
 }
 
-/** The database, rather than a cache commit, decides which skill version a Run may pin. */
+/**
+ * The database, rather than a cache commit, decides which skill version a Run may pin. The
+ * registry projects the Home's own engine owner; another owner, and an embedded engine without a
+ * Host schema, read the engine's catalogue.
+ */
 export async function engineActiveVersions(
   databaseUrl: string,
+  owner: string,
 ): Promise<ReadonlyMap<string, string>> {
   return readEngineState(databaseUrl, async (client) => {
     const schema = (
       await client.query<{ present: boolean; registry: boolean }>(`${present}, ${registryPresent}`)
     ).rows[0];
     if (!schema?.present) return new Map();
-    // The embedded engine also has isolated fixtures without a Host schema.
-    const registered = schema.registry;
-    const rows = await client.query<{ id: string; active_deployment: string | null }>(
-      registered
-        ? `select plugin.id, version.sandbox->>'deploymentId' as active_deployment
-           from public.plugin_registry_ids mapping
-           join public.plugin_registry_plugins plugin on plugin.id = mapping.plugin_id
-           join public.plugin_registry_versions version
-             on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
-           where mapping.kind = 'engine' and version.sandbox is not null and not plugin.deleting`
-        : "SELECT id, active_deployment FROM plugin_engine.plugin_engine_apps WHERE active_deployment IS NOT NULL",
-    );
+    const rows =
+      schema.registry && owner === pluginOwnerId
+        ? await client.query<{ id: string; active_deployment: string | null }>(
+            `select plugin.id, version.sandbox->>'deploymentId' as active_deployment
+             from public.plugin_registry_ids mapping
+             join public.plugin_registry_plugins plugin on plugin.id = mapping.plugin_id
+             join public.plugin_registry_versions version
+               on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
+             where mapping.kind = 'engine' and version.sandbox is not null and not plugin.deleting`,
+          )
+        : await client.query<{ id: string; active_deployment: string | null }>(
+            `SELECT id, active_deployment FROM plugin_engine.plugin_engine_apps
+             WHERE owner = $1 AND active_deployment IS NOT NULL`,
+            [owner],
+          );
     return new Map(
       rows.rows.flatMap((row) => (row.active_deployment ? [[row.id, row.active_deployment]] : [])),
     );
