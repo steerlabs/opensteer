@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { sql } from "kysely";
 import { expect } from "vitest";
 import {
   AgentConnectionStore,
   AppStore,
+  PluginRegistryStore,
   admitCommand,
   admitExecution,
   directOperationsAllowed,
@@ -223,6 +225,134 @@ describeStore("plugin connections", (test) => {
     expect(replacedSecond?.id).toEqual(expect.any(String));
     expect(new Set([first!.id, second!.id, replacedFirst!.id, replacedSecond!.id]).size).toBe(4);
   });
+
+  for (const racing of ["activation", "Disconnect"] as const) {
+    test(`includes the replacement binding when ${racing} races a handover`, async ({
+      storeFixture,
+    }) => {
+      const { database, store, startRunFixture } = storeFixture;
+      const { userId } = await startRunFixture("plugin-handover-race");
+      const connections = new AgentConnectionStore(database);
+      const apps = new AppStore(database);
+      const parent = await connections.create({
+        userId,
+        label: "Publisher",
+        clientName: "Publisher",
+        accessMode: "auto",
+        resource: "local",
+        grant: everything,
+      });
+      await connections.connect(parent.id, { accessHash: randomUUID() });
+      const scope = {
+        userId,
+        threadId: null,
+        runId: null,
+        callerKey: `connection:${parent.id}`,
+        originConnectionId: parent.id,
+      };
+      const first = await apps.commit({
+        scope,
+        name: "Page",
+        publishKey: randomUUID(),
+        html: { sha256: "a".repeat(64), sizeBytes: 20 },
+        pluginBinding: {
+          userId,
+          subject: { kind: "connection", agentConnectionId: parent.id },
+          originConnectionId: parent.id,
+          connection: { grant: tasksOnly, accessMode: "approval-required" },
+        },
+      });
+      const second = await apps.commit({
+        scope,
+        appId: first.appId,
+        name: "Page v2",
+        publishKey: randomUUID(),
+        html: { sha256: "b".repeat(64), sizeBytes: 20 },
+      });
+      const initial = (await connections.pluginBinding(userId, second.appId, second.version))!;
+      const staged = Promise.withResolvers<{ childId: string; pid: number }>();
+      const release = Promise.withResolvers<void>();
+      // Drive the real handover and registry mirror inside a backend transaction. Holding
+      // it here exercises the row locks independently of the global sync fence.
+      const handover = database.transaction().execute(async (tx) => {
+        const binding = new AgentConnectionStore(tx);
+        const commit = await binding.preparePluginBindingCommit(tx, {
+          userId,
+          pluginId: first.appId,
+          originConnectionId: null,
+          subject: person,
+        });
+        await tx
+          .updateTable("apps")
+          .set({ activeVersion: first.version, activeVersionBase: second.version })
+          .where("id", "=", first.appId)
+          .executeTakeFirstOrThrow();
+        await sql`set constraints mirror_registry_app_update immediate`.execute(tx);
+        await commit!(first.appId, first.version);
+        const child = (await binding.pluginBinding(userId, first.appId, first.version))!;
+        const { rows } = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(tx);
+        staged.resolve({ childId: child.id, pid: rows[0]!.pid });
+        await release.promise;
+      });
+      void handover.catch(staged.reject);
+      const { childId, pid } = await staged.promise;
+      const contender =
+        racing === "activation"
+          ? apps.rollback(userId, first.appId, second.version)
+          : connections.revoke(userId, parent.id);
+      void contender.catch(() => {});
+      try {
+        await expect
+          .poll(async () => {
+            const { rows } = await sql<{ waiting: boolean }>`
+              select exists(select 1 from pg_stat_activity
+                where ${pid} = any(pg_blocking_pids(pid)) and query like '%from "agent_connections"%'
+              ) as waiting
+            `.execute(database);
+            return rows[0]!.waiting;
+          })
+          .toBe(true);
+      } finally {
+        release.resolve();
+        await Promise.all([handover, contender]);
+      }
+
+      const bindings = await database
+        .selectFrom("agentConnections")
+        .selectAll()
+        .where("pluginId", "=", first.appId)
+        .execute();
+      expect(bindings.find(({ id }) => id === initial.id)?.revokedAt).toBeInstanceOf(Date);
+      const replacement = bindings.find(({ id }) => id === childId);
+      expect(replacement?.revokedAt).toBeInstanceOf(Date);
+      if (racing === "activation") {
+        const registry = await new PluginRegistryStore(database).get(userId, first.appId);
+        const live = bindings.filter(({ revokedAt }) => revokedAt === null);
+        expect(live).toEqual([
+          expect.objectContaining({
+            pluginVersion: second.version,
+            pluginActivationGeneration: registry!.activationGeneration,
+            parentConnectionId: parent.id,
+            accessMode: "approval-required",
+            grant: tasksOnly,
+          }),
+        ]);
+        expect(await connections.pluginBinding(userId, first.appId, second.version)).toEqual({
+          id: live[0]!.id,
+        });
+      } else {
+        expect(replacement).toMatchObject({
+          parentConnectionId: parent.id,
+          cleanupRequestedAt: expect.any(Date),
+          cleanupCompletedAt: null,
+        });
+        expect(await store.driveConnectionCleanups()).toMatchObject({
+          failures: [],
+          settled: expect.arrayContaining([childId, parent.id]),
+        });
+      }
+    });
+  }
 
   test("narrows an inherited binding to the publishing connection's current grant and mode", async ({
     storeFixture,

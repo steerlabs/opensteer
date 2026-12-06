@@ -220,37 +220,39 @@ export class AgentConnectionStore {
   /** Lock the publisher and previous binding before the backend mutates its version. */
   async preparePluginBindingCommit(tx: PersonalMutationTransaction, input: PluginBindingRequest) {
     const registry = new PluginRegistryStore(tx);
-    const before = input.pluginId ? await registry.get(input.userId, input.pluginId) : undefined;
-    if (input.connection === undefined && !before?.activeVersion) return;
+    const discovered = input.pluginId
+      ? await registry.get(input.userId, input.pluginId)
+      : undefined;
+    if (input.connection === undefined && !discovered?.activeVersion) return;
     const bindings = tx
       .selectFrom("agentConnections")
       .where("userId", "=", input.userId)
       .where("pluginId", "=", input.pluginId ?? "")
       .where("revokedAt", "is", null);
-    const family = await tx
+    const parents = await tx
       .selectFrom("agentConnections")
       .selectAll()
+      .where("pluginId", "is", null)
       .where((eb) =>
         eb.or([
-          ...(input.pluginId
-            ? [
-                eb.and([
-                  eb("userId", "=", input.userId),
-                  eb("pluginId", "=", input.pluginId!),
-                  eb("revokedAt", "is", null),
-                ]),
-                eb("id", "in", bindings.select("parentConnectionId")),
-              ]
-            : []),
+          ...(input.pluginId ? [eb("id", "in", bindings.select("parentConnectionId"))] : []),
           ...(input.originConnectionId ? [eb("id", "=", input.originConnectionId)] : []),
+          ...(discovered?.originConnectionId &&
+          discovered.originConnectionId !== input.originConnectionId
+            ? [eb("id", "=", discovered.originConnectionId)]
+            : []),
         ]),
       )
       .orderBy("id")
       .forNoKeyUpdate()
       .execute();
-    const existing = family.filter(
-      (row) => row.pluginId !== null && row.pluginId === input.pluginId,
-    );
+    // Use fresh snapshots after a parent lock wait. Locking the old child in that
+    // same statement can retain its row lock even when the recheck drops the row.
+    // The personal mutation fence serializes handovers without a parent.
+    const before = input.pluginId ? await registry.get(input.userId, input.pluginId) : undefined;
+    const existing = input.pluginId
+      ? await bindings.selectAll().orderBy("id").forNoKeyUpdate().execute()
+      : [];
     const previous = existing.find(
       (row) =>
         row.pluginVersion === before?.activeVersion &&
@@ -268,7 +270,7 @@ export class AgentConnectionStore {
         : input.originConnectionId;
       const chosen = inherit ? previous : input.connection;
       if (inherit && previous?.pluginActivationGeneration === plugin.activationGeneration) return;
-      const parent = family.find(({ id }) => id === parentConnectionId);
+      const parent = parents.find(({ id }) => id === parentConnectionId);
       const publisher = inherit
         ? undefined
         : await admitExecution(tx, { ownerUserId: input.userId, subject: input.subject });

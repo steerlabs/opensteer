@@ -456,14 +456,19 @@ export function outstandingAttempts(attempts: readonly LineageAttempt[]) {
 }
 
 /** Acquire the parent and its existing children before updating any of their work. */
-export function lockConnectionFamily(database: Kysely<DatabaseSchema>, id: string) {
-  return database
+export async function lockConnectionFamily(database: Transaction<DatabaseSchema>, id: string) {
+  const connections = database
     .selectFrom("agentConnections")
-    .select(["id", "userId", "revokedAt", "grantRevision", "accessMode"])
-    .where((eb) => eb.or([eb("id", "=", id), eb("parentConnectionId", "=", id)]))
+    .select(["id", "userId", "revokedAt", "grantRevision", "accessMode"]);
+  const root = await connections.where("id", "=", id).forNoKeyUpdate().executeTakeFirst();
+  if (!root) return [];
+  // A handover holding the parent can insert a child while the first statement waits.
+  const children = await connections
+    .where("parentConnectionId", "=", id)
     .orderBy("id")
     .forNoKeyUpdate()
     .execute();
+  return [root, ...children];
 }
 
 /** Mark an internal binding permanently ended. The normal connection worker stops its work. */

@@ -542,10 +542,14 @@ async function relationCatalog(
     ]),
   );
 }
-function keyExpression(alias: string, keys: readonly string[]): string {
-  return keys.length
-    ? `jsonb_build_array(${keys.map((k) => `${quote(alias)}.${quote(k)}`).join(",")})::text`
-    : `${quote(alias)}.ctid::text`;
+function keyExpression(table: string, alias: string, keys: readonly string[]): string {
+  if (!keys.length) return `${quote(alias)}.ctid::text`;
+  const parts = keys.map((key) => `${quote(alias)}.${quote(key)}`);
+  // Connection publishers order before plugin principals. Read the persisted role for
+  // every lock, including an UPDATE of a row that another statement has already held.
+  if (table === "agent_connections")
+    parts.unshift(`to_jsonb(${quote(alias)})->>'plugin_id' is not null`);
+  return `jsonb_build_array(${parts.join(",")})::text`;
 }
 /**
  * Installed function bodies (including this session's temporary functions),
@@ -1025,7 +1029,7 @@ async function checked(
     tables
       .map(
         (table, index) =>
-          `select ${index} as t, ${keyExpression("r", keys[index]!)} as key, r.xmin::text as xmin from ${quote(table)} r union all `,
+          `select ${index} as t, ${keyExpression(table, "r", keys[index]!)} as key, r.xmin::text as xmin from ${quote(table)} r union all `,
       )
       .join("") + "select -1, pg_current_xact_id()::text, null",
   );
@@ -1043,7 +1047,7 @@ async function checked(
     statement =
       clean +
       (classification.returning ? ", " : " returning ") +
-      keyExpression(mutation.alias, keys[tables.indexOf(mutation.table)]!) +
+      keyExpression(mutation.table, mutation.alias, keys[tables.indexOf(mutation.table)]!) +
       " as __opensteer_lock_key";
   }
   const result = await raw(client, {
@@ -1053,7 +1057,7 @@ async function checked(
   const observed = await raw(client, {
     text: tables
       .map((table, index) => {
-        const key = keyExpression("r", keys[index]!);
+        const key = keyExpression(table, "r", keys[index]!);
         return `select ${index} as t, true as locked, ${key} as key, held.mode as value from public.pgrowlocks($${index + 3}) p join ${quote(table)} r on r.ctid=p.locked_row cross join lateral unnest(p.pids,p.modes) as held(pid,mode) where held.pid=pg_backend_pid() and (held.mode <> 'For Key Share' or $1) union all select ${index}, false, ${key}, r.xmin::text from ${quote(table)} r where r.xmin::text = $2`;
       })
       .join(" union all "),
