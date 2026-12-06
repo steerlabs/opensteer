@@ -7,6 +7,7 @@ import {
   ThreadAccessModeSchema,
   agentGrantAccess,
   type AgentOperationId,
+  agentOperationGrantTarget,
   type AgentOperationTarget,
   type AgentSessionId,
   type BrowserSessionId,
@@ -83,6 +84,7 @@ export type LineageAttempt =
       readonly standardCdpRecovery?: StandardCdpAttemptReconciliation;
     })
   | ConnectionAttempt<"plugin" | "shared-chrome">
+  | ConnectionAttempt<"plugin-server">
   /** A message to a bridge's chat: written before it is sent, its status is its evidence. */
   | ConnectionAttempt<"chat">
   /** A command acting outside the database (G4): written before it acts, settled after. */
@@ -147,8 +149,7 @@ export async function connectionAttempts(
       readonly recovery: StandardCdpAttemptReconciliation | null;
       readonly grant: unknown;
       readonly coverage: unknown;
-      readonly sessionTargets:
-        readonly { grant: AgentOperationTarget["grant"]; effect: string }[] | null;
+      readonly sessionTargets: readonly { target: AgentOperationTarget; effect: string }[] | null;
       readonly shellFence: RunnerAuxiliaryFrameFence | null;
     }
   >`
@@ -341,6 +342,12 @@ export async function connectionAttempts(
       where (m.terminal_evidence_at is null or m.contact_lost_at is not null)
         and ${belowFloor("m.admitted_grant_revision", "m.admitted_access_mode")}
       union all
+      select 'plugin-server', a.id, a.generation, a.thread_id, null, a.runner_id,
+        a.runner_boot_id, true, a.terminal_evidence_at, a.contact_lost_at, null
+      from plugin_server_attempts a join floor f on f.id = a.connection_id
+      where (a.terminal_evidence_at is null or a.contact_lost_at is not null)
+        and ${belowFloor("a.admitted_grant_revision", "a.admitted_access_mode")}
+      union all
       -- A device hold can survive both its last operation and a Stop on the task.
       select 'session', s.id, null, s.thread_id, null, null, null, exists (
         select 1 from agent_operations o
@@ -373,7 +380,7 @@ export async function connectionAttempts(
       case when kind = 'session' and not floor.disconnected
         then ${grantCoverage(sql`floor."grant"`, sql`floor.user_id`)} end as coverage,
       case when kind = 'session' and not floor.disconnected then (
-        select jsonb_agg(distinct jsonb_build_object('grant', o.target->'grant', 'effect', o.effect))
+        select jsonb_agg(distinct jsonb_build_object('target', o.target, 'effect', o.effect))
         from agent_operations o where o.session_id = attempts.id and o.state <> 'refused'
       ) end as session_targets,
       case when kind = 'shell' then (
@@ -399,7 +406,8 @@ export async function connectionAttempts(
       if (attempt.kind !== "session" || disconnected) return [attempt];
       // As the Home holds it now: a profile a device still covers was not withdrawn.
       const currentGrant = grantAsHeld(AgentGrantSchema.parse(grant), coverage);
-      const withdrawn = sessionTargets?.some(({ grant: target, effect }) => {
+      const withdrawn = sessionTargets?.some(({ target: operationTarget, effect }) => {
+        const target = agentOperationGrantTarget(operationTarget);
         if (target.kind === "device") return false;
         const access = agentGrantAccess(currentGrant, target);
         return !access || (effect === "write" && access !== "read-write");
@@ -618,6 +626,13 @@ export async function recordConnectionStop(
           ${attempt.standardCdpRecovery.runtimeBootId} and
           not (standard_cdp_attempts -> ${attempt.id}::text ? 'terminalEvidenceAt')`,
         )
+        .execute();
+    } else if (attempt.kind === "plugin-server") {
+      await tx
+        .updateTable("pluginServerAttempts")
+        .set(evidence)
+        .where("id", "=", attempt.id)
+        .where("terminalEvidenceAt", "is", null)
         .execute();
     } else if (attempt.kind === "plugin") {
       await tx

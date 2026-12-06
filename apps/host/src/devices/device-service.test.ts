@@ -549,6 +549,7 @@ describe("DeviceService computer invocation", () => {
             removedConnectionIds: [connection.id],
             removedApps: [],
             removedServerIds: [callable.server.id],
+            retiredSessions: [],
           };
         }),
       };

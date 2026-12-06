@@ -130,7 +130,7 @@ export const opensteer_plugin_list = defineAgentTool({
   access: "read",
   callers: ["run", "program", "connection"],
   description:
-    "List installed plugins, newest versions, connected account links, agent access and status, and local tools (device data apps and local servers) sharing the tools.<slug> namespace, with tool counts; a server awaiting launch approval appears only here. One list: pass cursor to continue; null ends it. Pass pluginId for that plugin with every kept version. Use plugin_search for callable tools.",
+    "List installed plugins, versions, connected accounts, agent access and status. Includes device data apps and local servers with tool counts. Pass cursor to continue until it is null. Pass pluginId for a single plugin with every kept version. Use plugin_search for callable tools.",
   input: z.strictObject({
     pluginId: id.optional(),
     cursor: z.string().min(1).max(2048).optional(),

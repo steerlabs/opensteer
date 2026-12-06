@@ -142,6 +142,7 @@ integration.sequential("Host computer-use approval transactions", () => {
         requireDeviceAgentAccess: async () => {},
         requireAgentAccess: async () => {},
         removePluginData: async () => {},
+        stopMcpServer: async () => {},
         compatibilityReason: () => null,
         reportsApp: () => "reported",
         appStatus: () => ({
@@ -154,6 +155,7 @@ integration.sequential("Host computer-use approval transactions", () => {
         attached: () => true,
         machinesFor: () => [],
         openMcpSession: vi.fn(),
+        mcpServerFence: () => undefined,
         withRunnerAdmission: async (_runner, action) => action(),
         send: vi.fn(),
       },

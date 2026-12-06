@@ -6,6 +6,7 @@ import {
   migrateToLatest,
   migrationProvider,
   pluginRegistryMigrationName,
+  pluginServerCutoverMigrationName,
   PluginRegistryStore,
   type DatabaseSchema,
 } from "@opensteer/database";
@@ -30,6 +31,14 @@ let database: Kysely<DatabaseSchema>;
  */
 let engine: Kysely<unknown>;
 let registry: PluginRegistryStore;
+
+const versions = (pluginId: string) =>
+  database
+    .selectFrom("pluginRegistryVersions")
+    .selectAll()
+    .where("pluginId", "=", pluginId)
+    .orderBy("version")
+    .execute();
 
 beforeEach(async (context) => {
   const clone = await cloneTestDatabase("host");
@@ -165,7 +174,7 @@ it("installs on an engine created after the Home migration and frees a renamed p
       'plugin', jsonb_build_object('id', ${second}::text), 'version', jsonb_build_object('id','dpl_second')))`.execute(
     engine,
   );
-  expect(await registry.versions(ownerId, second)).toMatchObject([
+  expect(await versions(second)).toMatchObject([
     { version: 1, publishKey: "install-key", sandbox: { deploymentId: "dpl_second" } },
   ]);
   expect(await registry.get(ownerId, second)).toMatchObject({ source: { kind: "catalog" } });
@@ -225,6 +234,7 @@ it("migrates engine tables that predate the product tables, then installs the re
 
   expect((await migrateToLatest(database)).results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
   ]);
   const ownerId = await owner();
   expect(await registry.get(ownerId, id)).toMatchObject({ namespace: "notes", activeVersion: 1 });
@@ -235,8 +245,6 @@ it("migrates engine tables that predate the product tables, then installs the re
       'plugin', jsonb_build_object('id', ${id}::text), 'version', jsonb_build_object('id','dpl_first')))`.execute(
     engine,
   );
-  expect(await registry.versions(ownerId, id)).toMatchObject([
-    { version: 1, publishKey: "install-key" },
-  ]);
+  expect(await versions(id)).toMatchObject([{ version: 1, publishKey: "install-key" }]);
   expect(await registry.get(ownerId, id)).toMatchObject({ source: { kind: "files" } });
 });

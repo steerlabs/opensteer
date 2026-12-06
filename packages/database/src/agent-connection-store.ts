@@ -57,6 +57,7 @@ import {
 } from "./connection-disconnect.js";
 import { jsonValue } from "./store-primitives.js";
 import { connectionGrantsAsHeld, grantAsHeld, grantCoverage } from "./resource-access.js";
+import { PluginRegistryStore } from "./plugin-registry-store.js";
 import { closeObsoleteAgentOperationRequests } from "./agent-session-store.js";
 import {
   chatEndReason,
@@ -151,7 +152,9 @@ export class AgentConnectionStore {
           });
         }
       }
-      const grant = input.grant ? AgentGrantSchema.parse(input.grant) : everythingAgentGrant;
+      const grant = input.grant
+        ? await new PluginRegistryStore(tx).canonicalGrant(AgentGrantSchema.parse(input.grant))
+        : everythingAgentGrant;
       const { accessMode } = input;
       assertConnectionMode("agent", accessMode);
       if (input.grant) await assertGrantable(tx, input.userId, grant);
@@ -205,7 +208,9 @@ export class AgentConnectionStore {
     return commitPersonalMutation(this.database, async (tx) => {
       await requirePersonalOwner(tx, input.userId);
       assertConnectionMode("agent", input.accessMode);
-      const grant = AgentGrantSchema.parse(input.grant);
+      const grant = await new PluginRegistryStore(tx).canonicalGrant(
+        AgentGrantSchema.parse(input.grant),
+      );
       await assertGrantable(tx, input.userId, grant);
       const now = this.now();
       const cleanLabel = outsideName(input.label, 120) || "Agent";
@@ -275,10 +280,12 @@ export class AgentConnectionStore {
    * credential and no expiry, and holds `tasks` always.
    */
   async createBridge(input: BridgeConsent): Promise<AgentConnection> {
-    const grant = AgentGrantSchema.parse(input.grant);
-    assertBridgeGrant(input.senders, input.conversation !== undefined, grant);
     return commitPersonalMutation(this.database, async (tx) => {
       await requirePersonalOwner(tx, input.userId);
+      const grant = await new PluginRegistryStore(tx).canonicalGrant(
+        AgentGrantSchema.parse(input.grant),
+      );
+      assertBridgeGrant(input.senders, input.conversation !== undefined, grant);
       const account = await tx
         .selectFrom("channelAccounts")
         .innerJoin(
@@ -773,7 +780,9 @@ export class AgentConnectionStore {
         reason: "revision-changed",
         message: "This connected agent changed since you opened it. Review it and try again.",
       });
-    const grant = input.grant ? AgentGrantSchema.parse(input.grant) : current.grant;
+    const grant = input.grant
+      ? await new PluginRegistryStore(tx).canonicalGrant(AgentGrantSchema.parse(input.grant))
+      : current.grant;
     if (input.grant) await assertGrantable(tx, userId, grant, current.grant);
     // The person chooses only what a bridge may hold.
     if (current.bridgeAccountId !== null && current.bridgeSenders !== null)

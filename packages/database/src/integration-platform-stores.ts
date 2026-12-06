@@ -330,6 +330,15 @@ export abstract class IntegrationPlatformStoreBase {
 
 export interface InstallIntegrationInput {
   readonly administration?: AdministrationCommandIdentity | undefined;
+  readonly startRunnerServers?: true;
+  readonly runnerStart?: {
+    readonly attemptId: () => string | null;
+    readonly record: (
+      transaction: Transaction<DatabaseSchema>,
+      serverId: IntegrationServerId,
+      generation: number,
+    ) => Promise<unknown>;
+  };
   /**
    * For each server an install keeps on a computer: the secrets it keeps for
    * the new launch. Approval never carries: it names one launch, by digest.
@@ -358,6 +367,34 @@ export interface InstallIntegrationInput {
 
 export interface InstallIntegrationMutation {
   readonly installation: IntegrationInstallation;
+  readonly retiredSessions: readonly RetiredRunnerSession[];
+}
+
+interface RetiredRunnerSession {
+  readonly id: IntegrationServerId;
+  readonly runnerId: RunnerId;
+  readonly runtimeOwnerAttemptId: string | null;
+}
+
+function retiredRunnerSessions(
+  servers: readonly {
+    id: IntegrationServerId;
+    transport: unknown;
+    runtimeOwnerAttemptId: string | null;
+  }[],
+): RetiredRunnerSession[] {
+  return servers.flatMap((server) => {
+    const runnerId = runnerOf(server.transport);
+    return runnerId
+      ? [
+          {
+            id: server.id,
+            runnerId: runnerId as RunnerId,
+            runtimeOwnerAttemptId: server.runtimeOwnerAttemptId,
+          },
+        ]
+      : [];
+  });
 }
 
 export interface UninstallIntegrationInput {
@@ -373,6 +410,7 @@ export interface UninstallIntegrationMutation {
   readonly removedConnectionIds: readonly IntegrationConnectionId[];
   readonly removedApps: readonly RemovedComputerApp[];
   readonly removedServerIds: readonly IntegrationServerId[];
+  readonly retiredSessions: readonly RetiredRunnerSession[];
 }
 
 export type RevokeComputerConnectionSelector =
@@ -668,26 +706,20 @@ export async function uninstallIntegrationInTransaction(
   }
   const installation = installationFromRow(row);
   const now = new Date();
-  const serverIds = (
-    await transaction
-      .selectFrom("integrationServers")
-      .select("id")
-      .where("installationId", "=", installation.id)
-      .orderBy("id", "asc")
-      // FOR UPDATE: Uninstall deletes these integration servers.
-      .forUpdate()
-      .execute()
-  ).map(({ id }) => id);
+  const removedServers = await transaction
+    .selectFrom("integrationServers")
+    .select(["id", "transport", "runtimeOwnerAttemptId"])
+    .where("installationId", "=", installation.id)
+    .orderBy("id", "asc")
+    // FOR UPDATE: Uninstall deletes these integration servers.
+    .forUpdate()
+    .execute();
+  const serverIds = removedServers.map(({ id }) => id);
   const pluginId = installation.pluginId;
   if (pluginId && serverIds.length > 0) {
-    const servers = await transaction
-      .selectFrom("integrationServers")
-      .select("transport")
-      .where("id", "in", serverIds)
-      .execute();
     const runnerIds = [
       ...new Set(
-        servers.flatMap(({ transport }) =>
+        removedServers.flatMap(({ transport }) =>
           typeof transport.runnerId === "string" ? [transport.runnerId as RunnerId] : [],
         ),
       ),
@@ -857,6 +889,7 @@ export async function uninstallIntegrationInTransaction(
     removedConnectionIds,
     removedApps: revokedComputerConnections.removedApps,
     removedServerIds: serverIds,
+    retiredSessions: retiredRunnerSessions(removedServers),
   };
 }
 
@@ -1061,6 +1094,12 @@ export async function installIntegrationInTransaction(
   const retainedServerIds: IntegrationServerId[] = [];
   for (const discovered of input.servers) {
     const existing = serverByName.get(discovered.name);
+    const runtimeRequested =
+      discovered.transport.type === "runner" && input.startRunnerServers === true;
+    const generation = (existing?.toolGeneration ?? 0) + 1;
+    const runtimeOwnerAttemptId = runtimeRequested
+      ? (input.runnerStart?.attemptId() ?? null)
+      : null;
     const previousRunner = existing ? runnerOf(existing.transport) : null;
     if (
       installation.pluginId &&
@@ -1079,7 +1118,12 @@ export async function installIntegrationInTransaction(
             connectionRequirement: jsonValue(discovered.connectionRequirement),
             status: discovered.status,
             statusDetail: discovered.statusDetail,
-            toolGeneration: existing.toolGeneration + 1,
+            toolGeneration: generation,
+            runtimeRequested,
+            runtimeFailed: false,
+            runtimeStartKey: null,
+            runtimeOwnerAttemptId,
+            runtimeVersion: null,
             transport: jsonValue(discovered.transport),
             updatedAt: now,
             // Consent belongs to the computer that gave it; another one is asked.
@@ -1102,7 +1146,10 @@ export async function installIntegrationInTransaction(
             name: discovered.name,
             status: discovered.status,
             statusDetail: discovered.statusDetail,
-            toolGeneration: 1,
+            toolGeneration: generation,
+            runtimeRequested,
+            runtimeFailed: false,
+            runtimeOwnerAttemptId,
             transport: jsonValue(discovered.transport),
             updatedAt: now,
           })
@@ -1115,17 +1162,34 @@ export async function installIntegrationInTransaction(
         serverId: server.id,
         catalog: discovered.catalog,
       });
+    if (runtimeRequested) await input.runnerStart?.record(transaction, server.id, generation);
   }
   if (retainedServerIds.length === 0) {
     await transaction
       .updateTable("integrationServers")
-      .set({ status: "disabled", statusDetail: null, updatedAt: now })
+      .set({
+        status: "disabled",
+        statusDetail: null,
+        updatedAt: now,
+        runtimeRequested: false,
+        runtimeFailed: false,
+        runtimeStartKey: null,
+        runtimeOwnerAttemptId: null,
+      })
       .where("installationId", "=", installation.id)
       .execute();
   } else {
     await transaction
       .updateTable("integrationServers")
-      .set({ status: "disabled", statusDetail: null, updatedAt: now })
+      .set({
+        status: "disabled",
+        statusDetail: null,
+        updatedAt: now,
+        runtimeRequested: false,
+        runtimeFailed: false,
+        runtimeStartKey: null,
+        runtimeOwnerAttemptId: null,
+      })
       .where("installationId", "=", installation.id)
       .where("id", "not in", retainedServerIds)
       .execute();
@@ -1159,7 +1223,10 @@ export async function installIntegrationInTransaction(
       targetType: "integration-installation",
     })
     .executeTakeFirstOrThrow();
-  return { installation: installationFromRow(installation) };
+  return {
+    installation: installationFromRow(installation),
+    retiredSessions: retiredRunnerSessions(existingServers),
+  };
 }
 
 function exactCatalogDefinitionId(

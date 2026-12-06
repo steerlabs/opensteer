@@ -3,7 +3,12 @@ import { DeviceAccessRefusal } from "../administration/device-access.js";
 import type { Blocked } from "@opensteer/core";
 import type { IntegrationReadiness } from "@opensteer/integration-core";
 
-const deviceCapabilityLabel = { apps: "Apps", browser: "Browser", files: "Files" } as const;
+const deviceCapabilityLabel = {
+  agents: "Agents",
+  apps: "Apps",
+  browser: "Browser",
+  files: "Files",
+} as const;
 
 /**
  * The sentence a connected agent reads for a device's refusal, or null where it reads the same as
@@ -16,7 +21,7 @@ export function deviceRefusalSentence(
 ): string | null {
   if (!connection) return null;
   if (error.reason === "device-access-off")
-    return `${deviceCapabilityLabel[error.capability]} access is off on ${error.machineName ?? "this device"}. The person can turn it on in Opensteer.`;
+    return `${deviceCapabilityLabel[error.capability ?? "agents"]} access is off on ${error.machineName ?? "this device"}. The person can turn it on in Opensteer.`;
   if (error.reason === "device-offline") return `${error.machineName ?? "This device"} is offline.`;
   if (error.reason === "device-asleep") return `${error.machineName ?? "This device"} is asleep.`;
   if (error.reason === "device-stopped")
@@ -27,7 +32,7 @@ export function deviceRefusalSentence(
 /** What a device's refusal blocks, worded for a connected agent when `connection` is set. */
 export function deviceAccessBlocked(error: unknown, connection = false): Blocked | undefined {
   if (!(error instanceof DeviceAccessRefusal)) return undefined;
-  const sentence = deviceRefusalSentence(error, connection);
+  const sentence = deviceRefusalSentence(error, connection || error.capability === undefined);
   const { code, message, next } = normalizeToolError({
     code: error.code,
     message: error.message,

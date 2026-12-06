@@ -1,5 +1,12 @@
 import { z } from "zod";
-import { IsoDateTimeSchema } from "@opensteer/core";
+import {
+  AppMcpPathSchema,
+  AppNameSchema,
+  AppServerPrepareSchema,
+  DeviceIdSchema,
+  IsoDateTimeSchema,
+} from "@opensteer/core";
+import { LocalMcpLaunchSchema } from "@opensteer/integration-core/local-mcp";
 
 /**
  * The person's side of plugins on a personal Host. Every read and command here
@@ -122,8 +129,8 @@ export type PluginSummaryView = z.infer<typeof PluginSummaryViewSchema>;
 export const pluginLocalToolsMax = 100;
 /**
  * A device data app or local server agents reach as `tools.<name>` beside plugins, as the
- * installed list shows it: its tools counted, not listed. Its approvals, launch review and
- * secrets stay on the device screens; only agent access is set here.
+ * installed list shows it, with tool counts. Device permissions and secrets stay on the
+ * device screens.
  */
 export const PluginLocalToolSummaryViewSchema = z.object({
   /** `app_device_…` or `app_server_…`; the key `plugins.access.set` takes. */
@@ -562,20 +569,87 @@ const pluginInstallSourceSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 const accountFieldValue = z.union([z.string().max(16_384), z.number(), z.boolean()]);
+const pluginSourcePath = z.string().min(1).max(4096);
+const serverPlacement = { targetDeviceId: DeviceIdSchema };
+const pluginPublishParts = z
+  .strictObject({
+    sandbox: z.strictObject({ path: pluginSourcePath }).optional(),
+    pages: z.strictObject({ path: pluginSourcePath, bundle: z.boolean().optional() }).optional(),
+    server: z
+      .discriminatedUnion("kind", [
+        z.strictObject({
+          ...serverPlacement,
+          kind: z.literal("start"),
+          source: pluginSourcePath,
+          sourceOnTarget: z.literal(true).optional(),
+          start: z.string().min(1).max(16_384),
+          prepare: AppServerPrepareSchema.optional(),
+          mcpPath: AppMcpPathSchema.optional(),
+          page: z.boolean(),
+        }),
+        z.strictObject({
+          ...serverPlacement,
+          kind: z.literal("launch"),
+          source: pluginSourcePath.optional(),
+          launch: LocalMcpLaunchSchema.options[0]
+            .omit({ pluginId: true, packageDigest: true, type: true })
+            .partial({ args: true, cwd: true, env: true }),
+        }),
+        z.strictObject({
+          ...serverPlacement,
+          kind: z.literal("attach"),
+          url: LocalMcpLaunchSchema.options[1].shape.url,
+        }),
+      ])
+      .optional(),
+  })
+  .refine(({ sandbox, pages, server }) => Boolean(sandbox || pages || server), {
+    message: "Choose at least one part to publish.",
+  });
 
 export const PluginCommandSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("plugins.publish"),
+    idempotencyKey,
+    pluginId: PluginIdSchema.optional(),
+    name: AppNameSchema,
+    parts: pluginPublishParts,
+    pageSource: z.enum(["sandbox", "pages", "server"]).optional(),
+  }),
   z.strictObject({
     type: z.literal("plugins.install"),
     idempotencyKey,
     source: pluginInstallSourceSchema,
   }),
+  z
+    .strictObject({
+      type: z.literal("plugins.version.activate"),
+      idempotencyKey,
+      pluginId: PluginIdSchema,
+      versionId: name.optional(),
+      version: z.number().int().positive().optional(),
+    })
+    .refine(({ versionId, version }) => (versionId === undefined) !== (version === undefined), {
+      message: "Choose one plugin version.",
+    }),
+  z.strictObject({ type: z.literal("plugins.remove"), idempotencyKey, pluginId: PluginIdSchema }),
   z.strictObject({
-    type: z.literal("plugins.version.activate"),
+    type: z.literal("plugins.server.start"),
     idempotencyKey,
     pluginId: PluginIdSchema,
-    versionId: name,
   }),
-  z.strictObject({ type: z.literal("plugins.remove"), idempotencyKey, pluginId: PluginIdSchema }),
+  z.strictObject({
+    type: z.literal("plugins.server.stop"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+  }),
+  z.strictObject({
+    type: z.literal("plugins.server.place"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+    version: z.number().int().positive(),
+    targetDeviceId: DeviceIdSchema,
+  }),
   z.strictObject({
     type: z.literal("plugins.access.set"),
     idempotencyKey,
@@ -660,6 +734,11 @@ export type PluginCommand = z.infer<typeof PluginCommandSchema>;
 
 export const PluginCommandResultSchema = z.discriminatedUnion("type", [
   z.object({
+    type: z.literal("plugins.publish"),
+    pluginId: PluginIdSchema,
+    version: z.number().int().positive(),
+  }),
+  z.object({
     type: z.literal("plugins.install"),
     result: z.discriminatedUnion("status", [
       z.object({
@@ -674,6 +753,9 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("plugins.version.activate") }),
   z.object({ type: z.literal("plugins.remove") }),
+  z.object({ type: z.literal("plugins.server.start") }),
+  z.object({ type: z.literal("plugins.server.stop") }),
+  z.object({ type: z.literal("plugins.server.place"), version: z.number().int().positive() }),
   z.object({ type: z.literal("plugins.access.set"), access: PluginAccessSchema }),
   z.object({ type: z.literal("plugins.account.create"), account: ConnectedAccountViewSchema }),
   z.object({ type: z.literal("plugins.account.remove") }),

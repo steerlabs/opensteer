@@ -42,6 +42,7 @@ export {
 export * from "./resource-access.js";
 export * from "./run-personal-context.js";
 export * from "./command-attempts.js";
+export * from "./plugin-server-attempts.js";
 export * from "./connection-liveness.js";
 export * from "./agent-grant-targets.js";
 

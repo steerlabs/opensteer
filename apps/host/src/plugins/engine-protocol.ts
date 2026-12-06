@@ -1,5 +1,9 @@
 import { plugin_resources, opensteer_plugin_resource_update } from "@opensteer/agent-tools/tools";
-import { BlockedSchema, PluginAccountConsentSchema } from "@opensteer/core";
+import {
+  AppBundleManifestSchema,
+  BlockedSchema,
+  PluginAccountConsentSchema,
+} from "@opensteer/core";
 import {
   OAuthBrokerDrivePickerSchema,
   OAuthBrokerPickedFileIdsSchema,
@@ -259,6 +263,31 @@ const unavailableApp = z.object({
   blocked: BlockedSchema.optional(),
 });
 
+export const SandboxPublicationSchema = z.strictObject({
+  sandboxPage: z.boolean(),
+  pageSource: z.enum(["sandbox", "pages", "server"]).nullable(),
+  pages: z
+    .strictObject({
+      sha256: z
+        .string()
+        .regex(/^[0-9a-f]{64}$/u)
+        .optional(),
+      bundle: AppBundleManifestSchema.optional(),
+      sizeBytes: z.number().int().positive(),
+    })
+    .optional(),
+  originConnectionId: z.string().optional(),
+  server: z
+    .strictObject({
+      componentId: id,
+      version: z.number().int().positive(),
+      pendingKey: z.string(),
+      toolNames: z.array(z.string()),
+    })
+    .optional(),
+});
+export type SandboxPublication = z.infer<typeof SandboxPublicationSchema>;
+
 export const operations = {
   health: {
     input: z.strictObject({}),
@@ -325,6 +354,7 @@ export const operations = {
         plugin: id.optional(),
         name: id.optional(),
         key: id.optional(),
+        publication: SandboxPublicationSchema.optional(),
       }),
       z.strictObject({ kind: z.literal("catalog"), id, key: id.optional() }),
       z.strictObject({
@@ -551,6 +581,7 @@ export const AuthorizationResultSchema = z.strictObject({
   /** Apps a connection's grant holds for reading only: their writes read as absent. */
   readOnlyGrant: z.array(z.string()).optional(),
   pinnedVersion: id.optional(),
+  serverComponent: z.strictObject({ id, deployment: id }).optional(),
   connected: z.literal(true).optional(),
 });
 export type PluginAuthorizationResult = z.infer<typeof AuthorizationResultSchema>;
@@ -566,6 +597,7 @@ export const HostProviderSchema = z.strictObject({
   name: id,
   slug: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u),
   version: id,
+  componentOf: id.optional(),
   /** Always listed, whatever keeps an agent from calling them now. */
   tools: z.array(HostToolSchema),
   /** Why none of its tools can be called now, said once for all of them. */

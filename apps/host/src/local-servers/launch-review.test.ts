@@ -11,7 +11,7 @@ import {
 import { createId } from "@opensteer/core";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
-import { launchReview } from "./launch-review.js";
+import { launchReview } from "./launch-review.test-support.js";
 import { pendingLocalServer } from "./local-server-service.js";
 
 /**

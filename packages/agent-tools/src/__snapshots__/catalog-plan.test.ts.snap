@@ -740,7 +740,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Publish a UTF-8 HTML file, a static bundle folder (static: true, with index.html), or a server folder from Agent home. Use appId from app_list to update an app. With start, a full-access Run starts and verifies the server on 127.0.0.1 at its fixed PORT. Set persistentData to keep the server's ./data in the cloud. Publishing HTML or a static bundle stops its server. Publishing adds a chat card. Use tab_open with kind app to open a tab.",
+    "description": "Publish UTF-8 HTML, a static bundle with static: true and index.html, or a server folder from Agent home. Use appId from app_list to update an app. With Full access, start runs and verifies a server listening on 127.0.0.1 at PORT before publishing. Its port stays fixed. Set persistentData to keep the hosted server's ./data in the cloud. Publishing HTML or a static bundle stops the local server. Publishing adds a chat card. Open its tab with tab_open using kind app.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -790,7 +790,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List the person's published apps, including ones whose origin chat was deleted. A server app's localUrl is on the Home computer (call it there with curl or fetch; its README documents the API). app_start and app_stop control a server; tab_close only removes a tab.",
+    "description": "List the person's published apps, including ones whose origin chat was deleted. Call a server app's localUrl from its computer. Its README documents the API. Use app_start and app_stop to control its server.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -811,7 +811,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Start a server app on its saved computer and fixed port (full-access Runs only). It keeps running after this Run and restarts when that computer reconnects. Opening or viewing a stopped app does not start it.",
+    "description": "Start an app server in Full access on its saved computer and fixed port. It keeps running after the task and restarts on reconnect when its running intent is confirmed. Use this to start an app before opening its page.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2066,7 +2066,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List installed plugins, newest versions, connected account links, agent access and status, and local tools (device data apps and local servers) sharing the tools.<slug> namespace, with tool counts; a server awaiting launch approval appears only here. One list: pass cursor to continue; null ends it. Pass pluginId for that plugin with every kept version. Use plugin_search for callable tools.",
+    "description": "List installed plugins, versions, connected accounts, agent access and status. Includes device data apps and local servers with tool counts. Pass cursor to continue until it is null. Pass pluginId for a single plugin with every kept version. Use plugin_search for callable tools.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2278,7 +2278,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Register, or update by name, an MCP server on one of the person's computers: a program to launch or a loopback URL it serves. The person reviews the exact launch and computer and enters declared secrets (declare names only); its tools then appear in plugin_search under its name. folder is a package in Agent home whose snapshot that computer runs (./path, \${PLUGIN_ROOT}, \${PLUGIN_DATA}). device marks a TV, speaker or light it controls. A changed launch on the same computer keeps approval unless it adds secrets.",
+    "description": "Register or update an MCP server by name on a computer you can run code on. Supply a program to launch or a loopback URL it serves. Declare secret names for the person to fill in. Its tools appear under its name in plugin_search. The computer runs a snapshot of folder from Agent home (./path, \${PLUGIN_ROOT}, \${PLUGIN_DATA}). device identifies a TV, speaker or other device the server controls.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2431,7 +2431,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List registered local servers with their computer, whether the person approved them there, and their tool path in plugin_search. Launch details and secrets are not shown.",
+    "description": "List registered local servers with their computer, availability and tool path in plugin_search.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

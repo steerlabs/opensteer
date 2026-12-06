@@ -49,6 +49,8 @@ const notForARun: Readonly<Record<string, string>> = {
     "The same watch script's working folder.",
   "apps/app-server-manager.ts: left.agentHome.path === right.agentHome.path":
     "Whether two app servers share a home, compared; nothing is opened.",
+  "runtime/runtime.ts: spec.agentHome.path === spec.folder.path,":
+    "Confirms a device-owned app's exact folder independently of any Run's workspace.",
   "agent/script-executor.ts: workspacePath: input.workspace.path,":
     "An automation's script, which the Host launches only for a lineage with personal context (`triggerLaunchStanding`).",
   "agent/script-executor.ts: cwd: input.workspace.path,": "The same script's working folder.",

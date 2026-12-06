@@ -23,12 +23,13 @@ export function createInProcessHomeFilesTransport(options: {
   readonly helperBinary?: string;
   readonly online?: () => boolean;
   readonly supported?: () => boolean;
+  readonly relay?: RunFileRelay;
 }): {
   readonly handler: HomeFilesHandler;
   readonly relay: RunFileRelay;
   readonly transport: HomeFilesTransport;
 } {
-  const relay = new RunFileRelay();
+  const relay = options.relay ?? new RunFileRelay();
   const fence = RunnerConnectionFenceSchema.parse({
     bootId: `rbt_${randomUUID()}`,
     connectionGeneration: 1,

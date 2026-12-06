@@ -3,6 +3,7 @@ import {
   AgentGrantAppIdentitySchema,
   AgentGrantPluginTargetSchema,
   AgentGrantPluginTargetViewSchema,
+  type AgentGrantTarget,
 } from "./agent-grants.js";
 import { DeviceIdSchema } from "./devices.js";
 import {
@@ -58,11 +59,25 @@ export const AgentGrantTargetSchema = z.discriminatedUnion("kind", [
 /** The target and the names the Home resolved to describe it to a person. */
 export const AgentOperationTargetSchema = z.strictObject({
   grant: AgentGrantTargetSchema,
+  /** Pins an installed plugin operation to its legacy server provider. */
+  serverId: z.string().min(1).max(255).optional(),
   name: z.string().min(1).max(255),
   untrustedTitle: z.string().max(1024).optional(),
   device: z.strictObject({ id: DeviceIdSchema, name: z.string().min(1).max(255) }).nullable(),
 });
 export type AgentOperationTarget = z.infer<typeof AgentOperationTargetSchema>;
+
+export function agentOperationGrantTarget(target: AgentOperationTarget): AgentGrantTarget;
+export function agentOperationGrantTarget(
+  target: AgentOperationTarget | null,
+): AgentGrantTarget | undefined;
+export function agentOperationGrantTarget(
+  target: AgentOperationTarget | null,
+): AgentGrantTarget | undefined {
+  return target?.serverId
+    ? { kind: "plugin", target: { kind: "local-server", serverId: target.serverId } }
+    : target?.grant;
+}
 
 const [profileTarget, chromeTarget, appTarget, pluginTarget, deviceTarget] =
   AgentGrantTargetSchema.options;

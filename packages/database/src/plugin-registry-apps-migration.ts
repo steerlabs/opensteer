@@ -110,7 +110,8 @@ create function registry_app_version(item app_versions) returns void language sq
       when item.bundle is not null then jsonb_build_object('bundle', item.bundle, 'sizeBytes', item.size_bytes)
       when item.sha256 is not null then jsonb_build_object('sha256', item.sha256, 'sizeBytes', item.size_bytes)
     end, case when item.server is not null then
-      jsonb_build_object('kind','http','source','in-place','page',true,'spec',item.server)
+      jsonb_build_object('kind','http','source',case when item.server ? 'snapshotDigest'
+        then 'package' else 'in-place' end,'page',true,'spec',item.server)
     end, case when item.server is not null then 'server'
       when item.bundle is not null or item.sha256 is not null then 'pages' end,
     item.created_by_run, case when item.created_by_run is not null

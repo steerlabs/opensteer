@@ -5,6 +5,7 @@ import {
   AgentOperationIdSchema,
   AgentSessionIdSchema,
   agentGrantAccess,
+  agentOperationGrantTarget,
   agentOperationHoldMs,
   OpensteerError,
   requestTextMaxLength,
@@ -715,11 +716,12 @@ export class PluginExecutions {
     signal?: AbortSignal,
   ) {
     const executionId = operation.resultSummary?.executionId;
+    const target = agentOperationGrantTarget(operation.target);
     if (
       typeof executionId !== "string" ||
       operation.sessionStatus === "ended" ||
       operation.grantRevision !== caller.grantRevision ||
-      operation.target.grant.kind !== "plugin"
+      target.kind !== "plugin"
     )
       return;
     const live = await this.options.store
@@ -734,7 +736,7 @@ export class PluginExecutions {
       !grant ||
       live.agentConnection?.grantRevision !== operation.grantRevision ||
       !threadAccessModeAtMost(operation.mode, live.mode) ||
-      !agentGrantAccess(grant, operation.target.grant)
+      !agentGrantAccess(grant, target)
     )
       return;
     const row = await this.sessionExecution(caller, executionId, operation.taskId);

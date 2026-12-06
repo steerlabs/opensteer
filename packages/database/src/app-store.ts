@@ -54,6 +54,15 @@ export const appPortCount = 16_384;
 export const appListLimit = 500;
 export const appVersionRetentionLimit = 20;
 
+export interface AppMcpTool {
+  readonly name: string;
+  readonly title: string;
+  readonly description: string;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly outputSchema: Readonly<Record<string, unknown>> | null;
+  readonly annotations: Readonly<Record<string, unknown>>;
+}
+
 export interface AppServerRecord {
   readonly port: number;
   readonly desiredState: "running" | "stopped";
@@ -239,12 +248,14 @@ export interface AppAccessGrant {
 }
 
 export interface AppRunScope {
-  readonly threadId: ThreadId;
+  readonly threadId: ThreadId | null;
   readonly runId: RunId | null;
   readonly userId: UserId;
+  readonly environmentId?: EnvironmentId;
   /** Present when publishing from an automation script (runId === null). */
   readonly accessMode?: import("@opensteer/core").ThreadAccessMode;
   readonly callerKey?: string;
+  readonly originConnectionId?: string | undefined;
 }
 
 const missing = () => new OpensteerError({ code: "not_found", message: "App not found" });
@@ -259,7 +270,17 @@ export class AppStore {
 
   async referencedDigests(): Promise<readonly string[]> {
     return (
-      await this.database.selectFrom("appVersions").select("sha256").distinct().execute()
+      await this.database
+        .selectFrom("appVersions")
+        .select("sha256")
+        .distinct()
+        .union(
+          this.database
+            .selectFrom("pluginRegistryVersions")
+            .select(sql<string | null>`pages->>'sha256'`.as("sha256"))
+            .where("pages", "is not", null),
+        )
+        .execute()
     ).flatMap((row) => (row.sha256 ? [row.sha256] : []));
   }
 
@@ -269,6 +290,12 @@ export class AppStore {
       .selectFrom("appVersions")
       .select("bundle")
       .where("bundle", "is not", null)
+      .unionAll(
+        this.database
+          .selectFrom("pluginRegistryVersions")
+          .select(sql<AppBundleManifest | null>`pages->'bundle'`.as("bundle"))
+          .where("pages", "is not", null),
+      )
       .execute();
     const digests = new Set<string>();
     for (const row of rows) {
@@ -321,7 +348,16 @@ export class AppStore {
           let filtered = select
             .where("apps.ownerId", "=", ownerId)
             .where("apps.deleting", "=", false)
-            .where("apps.latestVersion", ">", 0);
+            .where("apps.latestVersion", ">", 0)
+            .where(({ not, exists, selectFrom }) =>
+              not(
+                exists(
+                  selectFrom("pluginServerComponents as component")
+                    .select("component.pluginId")
+                    .whereRef("component.pluginId", "=", "apps.id"),
+                ),
+              ),
+            );
           if (pattern)
             filtered = filtered.where((eb) =>
               eb.or([
@@ -645,10 +681,9 @@ export class AppStore {
   /** The publishing Run must still be active and belong to the personal owner. */
   async authorizeRun(
     scope: AppRunScope,
-    fullAccess: boolean,
     database: Kysely<DatabaseSchema> = this.database,
   ): Promise<{ readonly agentHome: ComputerFolder }> {
-    return authorizeRun(database, scope, fullAccess);
+    return authorizeRun(database, scope);
   }
 
   /**
@@ -661,13 +696,14 @@ export class AppStore {
       readonly creationKey: string;
       readonly name: string;
       readonly computerId: RunnerId;
+      readonly componentId?: AppId;
     },
     authorize?: AppAuthorization,
   ): Promise<AppReservation> {
     const name = AppNameSchema.parse(input.name);
     return commitPersonalMutation(this.database, async (tx) => {
       await authorize?.(tx);
-      await authorizeRun(tx, input.scope, true);
+      await authorizeRun(tx, input.scope);
       const existing = await tx
         .selectFrom("apps")
         .leftJoin("appServers", "appServers.appId", "apps.id")
@@ -715,7 +751,7 @@ export class AppStore {
   ): Promise<AppReservation> {
     return commitPersonalMutation(this.database, async (tx) => {
       await authorize?.(tx);
-      await authorizeRun(tx, input.scope, true);
+      await authorizeRun(tx, input.scope);
       const app = await lockApp(tx, input.scope.userId, input.appId);
       if (app.computerId !== input.computerId)
         throw new OpensteerError({
@@ -739,7 +775,13 @@ export class AppStore {
       const generation = Number(server.generation) + 1;
       await tx
         .updateTable("appServers")
-        .set({ desiredState: "stopped", generation, lastError: null })
+        .set({
+          desiredState: "stopped",
+          generation,
+          launchPending: false,
+          launchDigest: null,
+          lastError: null,
+        })
         .where("appId", "=", app.id)
         .execute();
       return {
@@ -759,7 +801,7 @@ export class AppStore {
    */
   async commit(
     input: {
-      readonly scope: AppRunScope & { readonly environmentId: EnvironmentId };
+      readonly scope: AppRunScope;
       readonly appId?: AppId;
       readonly name: string;
       readonly publishKey: string;
@@ -768,6 +810,10 @@ export class AppStore {
       readonly bundle?: { readonly manifest: AppBundleManifest; readonly totalBytes: number };
       readonly server?: AppServerSpec;
       readonly serverGeneration?: number;
+      readonly serverTools?: readonly AppMcpTool[];
+      readonly stopAfterPublish?: boolean;
+      readonly moveToComputer?: RunnerId;
+      readonly resumeAfterMove?: true;
     },
     authorize?: AppAuthorization,
   ): Promise<{
@@ -779,12 +825,15 @@ export class AppStore {
     readonly revokedAccess: readonly string[];
   }> {
     const name = AppNameSchema.parse(input.name);
-    const kindCount =
-      Number(Boolean(input.html)) + Number(Boolean(input.bundle)) + Number(Boolean(input.server));
-    if (kindCount !== 1)
+    const pages = Boolean(input.html || input.bundle);
+    if (
+      (!pages && !input.server) ||
+      (input.html && input.bundle) ||
+      (input.server?.pageSource === "pages" && !pages)
+    )
       throw new OpensteerError({
         code: "bad_request",
-        message: "Publish exactly one of HTML, static bundle, or server",
+        message: "Publish a static page, a server, or both. Choose one static page format.",
       });
     if (input.html && (input.html.sizeBytes < 1 || input.html.sizeBytes > appMaxBytes))
       throw new OpensteerError({
@@ -809,7 +858,7 @@ export class AppStore {
     }
     return commitPersonalMutation(this.database, async (tx, mutation) => {
       await authorize?.(tx);
-      const { agentHome } = await authorizeRun(tx, input.scope, Boolean(input.server));
+      const { agentHome } = await authorizeRun(tx, input.scope);
       if (!input.appId && !input.html && !parsedBundle)
         throw new OpensteerError({
           code: "bad_request",
@@ -823,12 +872,14 @@ export class AppStore {
           creationKey: `${input.scope.runId ?? input.scope.callerKey ?? "program"}:${input.publishKey}`,
           computerId: agentHome.computerId,
         }));
-      await tx
-        .selectFrom("threads")
-        .select("id")
-        .where("id", "=", input.scope.threadId)
-        .forNoKeyUpdate()
-        .executeTakeFirstOrThrow();
+      const threadId = input.scope.threadId;
+      if (threadId)
+        await tx
+          .selectFrom("threads")
+          .select("id")
+          .where("id", "=", threadId)
+          .forNoKeyUpdate()
+          .executeTakeFirstOrThrow();
       const app = await lockApp(tx, input.scope.userId, appId, true);
       let replayQuery = tx
         .selectFrom("appVersions")
@@ -848,27 +899,33 @@ export class AppStore {
         return { ...replay, retiredServer: null, revokedAccess: [] };
       }
 
+      const computerId = input.moveToComputer ?? app.computerId;
       if (input.server) {
         const inside = relative(agentHome.path, input.server.folder.path);
-        if (
-          input.server.folder.computerId !== agentHome.computerId ||
-          input.server.folder.computerId !== app.computerId ||
-          inside === ".." ||
-          inside.startsWith(`..${sep}`) ||
-          inside.startsWith("../") ||
-          isAbsolute(inside)
-        )
+        const validSource = input.server.sourceOnTarget
+          ? input.server.folder.computerId === computerId && !input.server.snapshotDigest
+          : input.server.folder.computerId === agentHome.computerId &&
+            (input.server.folder.computerId === computerId || !!input.server.snapshotDigest) &&
+            inside !== ".." &&
+            !inside.startsWith(`..${sep}`) &&
+            !inside.startsWith("../") &&
+            !isAbsolute(inside);
+        if (!validSource)
           throw new OpensteerError({
             code: "bad_request",
-            message: "App servers run in a folder inside Agent home",
+            message: "The server source does not match its placement.",
           });
         const server = await tx
           .selectFrom("appServers")
-          .select("generation")
+          .select(["generation", "desiredState"])
           .where("appId", "=", app.id)
           .executeTakeFirst();
         // A newer Start, Stop or publication replaced the server this call verified.
-        if (!server || Number(server.generation) !== input.serverGeneration)
+        if (
+          !server ||
+          Number(server.generation) !== input.serverGeneration ||
+          (input.moveToComputer && server.desiredState !== "stopped")
+        )
           throw new OpensteerError({
             code: "conflict",
             message: "The app changed while its server was starting. Check app_list and retry.",
@@ -889,6 +946,7 @@ export class AppStore {
           latestVersion: version,
           activeVersion: null,
           activeVersionBase: null,
+          ...(input.moveToComputer ? { computerId } : {}),
           updatedAt: now,
         })
         .where("id", "=", app.id)
@@ -908,6 +966,47 @@ export class AppStore {
           createdAt: now,
         })
         .execute();
+      const serverTools =
+        input.serverTools ??
+        (input.moveToComputer && input.server?.mcpPath
+          ? await tx
+              .selectFrom("pluginServerTools")
+              .select([
+                "name",
+                "title",
+                "description",
+                "inputSchema",
+                "outputSchema",
+                "annotations",
+              ])
+              .where("pluginId", "=", app.id)
+              .where(
+                "version",
+                "=",
+                effectiveActiveVersion(app.latestVersion, app.activeVersion, app.activeVersionBase),
+              )
+              .where("status", "=", "active")
+              .execute()
+          : []);
+      if (serverTools.length) {
+        await tx
+          .insertInto("pluginServerTools")
+          .values(
+            serverTools.map((tool) => ({
+              ...tool,
+              id: randomUUID(),
+              pluginId: app.id,
+              version,
+              generation: input.serverGeneration!,
+              definitionNames: [],
+              schemaDigest: createHash("sha256").update(JSON.stringify(tool)).digest("hex"),
+              status: "active" as const,
+              createdAt: now,
+              updatedAt: now,
+            })),
+          )
+          .execute();
+      }
       // Prune unapproved, inactive version payloads older than the retention window so repeated
       // publishes do not grow disk usage unboundedly while keeping publish_key rows intact for
       // durable idempotency replays. Always retain the newest N, active_version, and granted versions.
@@ -945,7 +1044,15 @@ export class AppStore {
       if (input.server)
         await tx
           .updateTable("appServers")
-          .set({ desiredState: "running" })
+          .set(
+            input.moveToComputer
+              ? {
+                  computerId,
+                  port: await allocatePort(tx, app.id, computerId),
+                  desiredState: input.resumeAfterMove ? "running" : "stopped",
+                }
+              : { desiredState: input.stopAfterPublish ? "stopped" : "running" },
+          )
           .where("appId", "=", app.id)
           .execute();
       else {
@@ -961,33 +1068,32 @@ export class AppStore {
           .executeTakeFirst();
         if (retired) retiredServer = { generation: Number(retired.generation) };
       }
-      // Local drafts stay private on the person's computer; cloud-shared apps remain on their
-      // explicitly published version until updated. Clear any legacy local-only share rows.
+      // Hosting keeps the explicitly shared version. A local publish only clears legacy local links.
       const revokedAccess = await revokeAllAccess(tx, app.id, "local");
-      const existingCard = await tx
-        .selectFrom("transcriptItems")
-        .select("id")
-        .where("threadId", "=", input.scope.threadId)
-        .where("appId", "=", app.id)
-        .executeTakeFirst();
-      await publishThreadCard(
-        tx,
-        mutation,
-        {
-          id:
-            existingCard?.id ??
-            (app.threadId === input.scope.threadId
-              ? `app:${app.id}`
-              : `app:${input.scope.threadId}:${app.id}`),
-          threadId: input.scope.threadId,
-          runId: input.scope.runId,
-          kind: "app",
-          appId: app.id,
-          createdAt: mutation.state.now,
-          view: transcriptPreview({ title: cleanName, version }),
-        },
-        true,
-      );
+      if (threadId) {
+        const existingCard = await tx
+          .selectFrom("transcriptItems")
+          .select("id")
+          .where("threadId", "=", threadId)
+          .where("appId", "=", app.id)
+          .executeTakeFirst();
+        await publishThreadCard(
+          tx,
+          mutation,
+          {
+            id:
+              existingCard?.id ??
+              (app.threadId === threadId ? `app:${app.id}` : `app:${threadId}:${app.id}`),
+            threadId: threadId,
+            runId: input.scope.runId,
+            kind: "app",
+            appId: app.id,
+            createdAt: mutation.state.now,
+            view: transcriptPreview({ title: cleanName, version }),
+          },
+          true,
+        );
+      }
       mutation.bumpResource("tab");
       return { appId: app.id, version, retiredServer, revokedAccess };
     });
@@ -1038,6 +1144,11 @@ export class AppStore {
     appId: AppId,
     desiredState: "running" | "stopped",
     authorize?: AppAuthorization,
+    handoff?: {
+      readonly previousGeneration: number;
+      readonly snapshotDigest: string | undefined;
+      readonly record: (tx: Kysely<DatabaseSchema>, generation: number) => Promise<void>;
+    },
   ): Promise<PublishedApp & { readonly server: AppServerRecord }> {
     return commitPersonalMutation(this.database, async (tx) => {
       await authorize?.(tx);
@@ -1050,16 +1161,231 @@ export class AppStore {
           message: "This app is HTML and has no server to start or stop.",
         });
       const generation = record.server.generation + 1;
+      if (handoff && record.server.generation !== handoff.previousGeneration)
+        throw new OpensteerError({ code: "conflict", message: "The server placement changed." });
       await tx
         .updateTable("appServers")
-        .set({ desiredState, generation, lastError: null })
+        .set({
+          desiredState,
+          generation,
+          launchPending: !!handoff,
+          launchDigest: handoff?.snapshotDigest ?? null,
+          lastError: null,
+        })
         .where("appId", "=", app.id)
         .execute();
+      await handoff?.record(tx, generation);
       return {
         ...record,
         version: record.version,
         server: { ...record.server, desiredState, generation, lastError: null },
       };
+    });
+  }
+
+  /** Fence one generation without changing a newer start, stop, or placement. */
+  async fenceServerGeneration(appId: AppId, generation: number, error: string | null) {
+    await commitPersonalMutation(this.database, async (tx) => {
+      await tx
+        .updateTable("appServers")
+        .set({
+          desiredState: "stopped",
+          generation: generation + 1,
+          launchPending: false,
+          launchDigest: null,
+          lastError: error,
+        })
+        .where("appId", "=", appId)
+        .where("generation", "=", generation)
+        .execute();
+    });
+  }
+
+  async hasConnectionStart(appId: AppId, generation: number): Promise<boolean> {
+    return Boolean(
+      await this.database
+        .selectFrom("pluginServerAttempts")
+        .select("id")
+        .where("backend", "=", "http")
+        .where("resourceId", "=", appId)
+        .where("generation", "=", generation)
+        .where("terminalEvidenceAt", "is", null)
+        .executeTakeFirst(),
+    );
+  }
+
+  /** A new transport cannot restart work admitted on a previous transport. */
+  async abandonServerStream(computerId: RunnerId, connectionId: string, reconnect: boolean) {
+    const attempts = await this.database
+      .selectFrom("pluginServerAttempts")
+      .select(["id", "resourceId", "generation", "backend"])
+      .where("backend", "in", ["http", "http-mcp"])
+      .where("runnerId", "=", computerId)
+      .where("runnerConnectionId", reconnect ? "<>" : "=", connectionId)
+      .where("terminalEvidenceAt", "is", null)
+      .orderBy("resourceId")
+      .orderBy("id")
+      .execute();
+    const resources = Map.groupBy(attempts, ({ resourceId }) => resourceId);
+    // Each app's deferred mirror takes its registry locks at commit.
+    for (const [appId, pending] of resources) {
+      await commitPersonalMutation(this.database, async (tx) => {
+        for (const { generation, backend } of pending) {
+          if (backend !== "http") continue;
+          await tx
+            .updateTable("appServers")
+            .set({
+              desiredState: "stopped",
+              generation: generation + 1,
+              launchPending: false,
+              launchDigest: null,
+              lastError: "The previous server start is unconfirmed.",
+            })
+            .where("appId", "=", appId as AppId)
+            .where("generation", "=", generation)
+            .execute();
+        }
+        const now = new Date();
+        for (const { id } of pending)
+          await tx
+            .updateTable("pluginServerAttempts")
+            .set({ terminalEvidenceAt: now, contactLostAt: now })
+            .where("id", "=", id)
+            .where("terminalEvidenceAt", "is", null)
+            .execute();
+      });
+    }
+  }
+
+  managedMcpTools(owner: UserId, appId?: string) {
+    let query = this.database
+      .selectFrom("pluginRegistryPlugins as plugin")
+      .innerJoin("pluginServers as server", "server.pluginId", "plugin.id")
+      .innerJoin("pluginRegistryVersions as version", (join) =>
+        join
+          .onRef("version.pluginId", "=", "plugin.id")
+          .onRef("version.version", "=", "plugin.activeVersion"),
+      )
+      .innerJoin("pluginServerTools as tool", (join) =>
+        join.onRef("tool.pluginId", "=", "plugin.id").onRef("tool.version", "=", "version.version"),
+      )
+      .select([
+        "plugin.id as appId",
+        "plugin.name as appName",
+        "server.computerId",
+        "server.desiredState",
+        "server.lastError",
+        "version.version",
+        "tool.name",
+        "tool.description",
+        "tool.inputSchema",
+        "tool.outputSchema",
+        "tool.annotations",
+      ])
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.deleting", "=", false)
+      .where("tool.status", "=", "active")
+      .where(sql<boolean>`version.server->'spec'->>'mcpPath' is not null`);
+    if (appId) query = query.where("plugin.id", "=", appId);
+    return query.orderBy("plugin.id").orderBy("tool.name").execute();
+  }
+
+  /** Marks the exact generation before handing a start to the Runner. */
+  async beginServerLaunch(
+    appId: AppId,
+    generation: number,
+    snapshotDigest: string | undefined,
+  ): Promise<boolean> {
+    const outcome = await this.database
+      .updateTable("appServers")
+      .set({ launchPending: true, launchDigest: snapshotDigest ?? null })
+      .where("appId", "=", appId)
+      .where("generation", "=", generation)
+      .where("launchPending", "=", false)
+      .executeTakeFirst();
+    return outcome.numUpdatedRows !== 0n;
+  }
+
+  async confirmServerLaunch(appId: AppId, generation: number, error: string | null) {
+    const outcome = await this.database
+      .updateTable("appServers")
+      .set({ launchPending: false, launchDigest: null, lastError: error?.slice(0, 2_000) ?? null })
+      .where("appId", "=", appId)
+      .where("generation", "=", generation)
+      .where("launchPending", "=", true)
+      .executeTakeFirst();
+    return outcome.numUpdatedRows !== 0n;
+  }
+
+  async canFetchServerSnapshot(
+    appId: AppId,
+    runnerId: RunnerId,
+    generation: number,
+    digest: string,
+  ) {
+    const attempt = await this.database
+      .selectFrom("appServers as server")
+      .innerJoin("apps as app", "app.id", "server.appId")
+      .select("server.appId")
+      .where("server.appId", "=", appId)
+      .where("server.computerId", "=", runnerId)
+      .where("server.generation", "=", generation)
+      .where("app.deleting", "=", false)
+      .where((eb) =>
+        eb.or([
+          eb.and([eb("server.launchPending", "=", true), eb("server.launchDigest", "=", digest)]),
+          eb.and([
+            eb("server.desiredState", "=", "running"),
+            eb("server.lastError", "is", null),
+            eb.exists(
+              eb
+                .selectFrom("appVersions as version")
+                .select("version.version")
+                .whereRef("version.appId", "=", "app.id")
+                .where("version.prunedAt", "is", null)
+                .whereRef(
+                  "version.version",
+                  "=",
+                  sql<number>`case when app.active_version_base = app.latest_version
+              then coalesce(app.active_version, app.latest_version) else app.latest_version end`,
+                )
+                .where(sql<boolean>`version.server->>'snapshotDigest' = ${digest}`),
+            ),
+          ]),
+        ]),
+      )
+      .executeTakeFirst();
+    return !!attempt;
+  }
+
+  /** Fences in-flight starts before reconnect can reconcile running intent. */
+  async fenceUnconfirmedServerLaunches(computerId: RunnerId) {
+    await commitPersonalMutation(this.database, async (tx) => {
+      const pending = await tx
+        .selectFrom("appServers")
+        .select("appId")
+        .where("computerId", "=", computerId)
+        .where("launchPending", "=", true)
+        .orderBy("appId")
+        // FOR NO KEY UPDATE: fence unconfirmed launches in app ID order.
+        .forNoKeyUpdate()
+        .execute();
+      if (!pending.length) return;
+      await tx
+        .updateTable("appServers")
+        .set((eb) => ({
+          desiredState: "stopped",
+          generation: eb("generation", "+", 1),
+          launchPending: false,
+          launchDigest: null,
+          lastError: "The previous server start is unconfirmed.",
+        }))
+        .where(
+          "appId",
+          "in",
+          pending.map(({ appId }) => appId),
+        )
+        .execute();
     });
   }
 
@@ -1080,11 +1406,21 @@ export class AppStore {
   }
 
   /** Withdraws only the failed generation's intent; newer lifecycle work keeps its authority. */
-  async cancelStart(appId: AppId, generation: number): Promise<void> {
+  async cancelStart(
+    appId: AppId,
+    generation: number,
+    lastError: string | null = null,
+  ): Promise<void> {
     await commitPersonalMutation(this.database, async (tx) => {
       await tx
         .updateTable("appServers")
-        .set({ desiredState: "stopped", generation: generation + 1, lastError: null })
+        .set({
+          desiredState: "stopped",
+          generation: generation + 1,
+          launchPending: false,
+          launchDigest: null,
+          lastError,
+        })
         .where("appId", "=", appId)
         .where("generation", "=", generation)
         .execute();
@@ -1364,15 +1700,58 @@ export class AppStore {
     };
   }
 
+  async validateRollback(ownerId: UserId, appId: AppId, version: number, component: boolean) {
+    const app = await this.get(ownerId, appId);
+    await this.#rollbackTarget(this.database, app.id, app.computerId, version, component);
+    return app;
+  }
+
+  async #rollbackTarget(
+    db: Kysely<DatabaseSchema>,
+    appId: AppId,
+    computerId: RunnerId,
+    version: number,
+    component: boolean,
+  ) {
+    const target = await db
+      .selectFrom("appVersions")
+      .select(["server", "sha256", "bundle", "prunedAt"])
+      .where("appId", "=", appId)
+      .where("version", "=", version)
+      .executeTakeFirst();
+    if (!target || target.prunedAt !== null)
+      throw new OpensteerError({ code: "not_found", message: "App version not found" });
+    if (
+      target.server &&
+      !target.server.snapshotDigest &&
+      component &&
+      target.server.folder.computerId !== computerId
+    )
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "source-required",
+        message: "This version runs in place on its original computer.",
+      });
+    if (
+      target.server ? !target.server.snapshotDigest && !component : !target.sha256 && !target.bundle
+    )
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "app-rollback-server-unsupported",
+        message:
+          "Only static HTML and bundle versions can be rolled back without a server snapshot.",
+      });
+  }
+
   /**
-   * Switches an app's active version back to an earlier immutable static version.
-   * Server versions cannot be rolled back because their folders on disk are mutable.
-   * Rolling back from a server version to a static version stops and retires its server.
+   * Switches an app to an immutable version and stops the current server.
+   * A retained server snapshot can be started explicitly after rollback.
    */
   async rollback(
     ownerId: UserId,
     appId: string,
     targetVersion: number,
+    component = false,
   ): Promise<{
     readonly app: PublishedApp;
     readonly retiredServer: { readonly generation: number } | null;
@@ -1382,20 +1761,7 @@ export class AppStore {
     const id = parseAppId(appId);
     return commitPersonalMutation(this.database, async (tx, mutation) => {
       const app = await lockApp(tx, ownerId, id);
-      const target = await tx
-        .selectFrom("appVersions")
-        .select(["version", "server", "sha256", "bundle", "prunedAt"])
-        .where("appId", "=", app.id)
-        .where("version", "=", targetVersion)
-        .executeTakeFirst();
-      if (!target || target.prunedAt !== null)
-        throw new OpensteerError({ code: "not_found", message: "App version not found" });
-      if (target.server || (!target.sha256 && !target.bundle))
-        throw new OpensteerError({
-          code: "conflict",
-          reason: "app-rollback-server-unsupported",
-          message: "Only static HTML and bundle versions can be rolled back.",
-        });
+      await this.#rollbackTarget(tx, app.id, app.computerId, targetVersion, component);
       const pinned = targetVersion !== app.latestVersion;
       await tx
         .updateTable("apps")
@@ -1412,6 +1778,8 @@ export class AppStore {
         .set((eb) => ({
           desiredState: "stopped",
           generation: eb("generation", "+", 1),
+          launchPending: false,
+          launchDigest: null,
           lastError: null,
         }))
         .where("appId", "=", app.id)
@@ -1422,14 +1790,13 @@ export class AppStore {
       // Local version rollback never silently deletes or breaks the cloud-shared copy;
       // the owner explicitly updates or removes the cloud copy when ready.
       const revokedAccess = await revokeAllAccess(tx, app.id, "local");
-      const retiredHosted = false;
       mutation.bumpResource("tab");
       const [record] = await this.#records(tx, (query) => query.where("apps.id", "=", app.id));
       if (!record?.version) throw missing();
       return {
         app: { ...record, version: record.version },
         retiredServer,
-        retiredHosted,
+        retiredHosted: false,
         revokedAccess,
       };
     });
@@ -1841,6 +2208,7 @@ async function createApp(
     readonly name: string;
     readonly creationKey: string;
     readonly computerId: RunnerId;
+    readonly componentId?: AppId;
   },
 ): Promise<AppId> {
   const { count } = await tx
@@ -1853,7 +2221,7 @@ async function createApp(
       code: "resource_exhausted",
       message: `You can store at most ${appListLimit} apps, including pending deletions. Delete an app and confirm its server stopped before publishing another.`,
     });
-  const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+  const appId = input.componentId ?? AppIdSchema.parse(`app_${randomUUID()}`);
   const now = new Date();
   await tx
     .insertInto("apps")
@@ -1863,6 +2231,20 @@ async function createApp(
       computerId: input.computerId,
       threadId: input.scope.threadId,
       runId: input.scope.runId,
+      originConnectionId:
+        input.scope.originConnectionId ??
+        (input.scope.runId
+          ? (
+              await tx
+                .selectFrom("runs")
+                .innerJoin("agentConnections", "agentConnections.id", "runs.connectionId")
+                .select("agentConnections.id")
+                .where("runs.id", "=", input.scope.runId)
+                .where("agentConnections.userId", "=", input.scope.userId)
+                .executeTakeFirst()
+            )?.id
+          : null) ??
+        null,
       // An agent names its app: the name enters clean, as every name from outside.
       name: outsideName(input.name, 160) || "App",
       creationKey: input.creationKey,
@@ -1938,29 +2320,29 @@ async function requireOwner(database: Kysely<DatabaseSchema>, ownerId: UserId): 
 async function authorizeRun(
   database: Kysely<DatabaseSchema>,
   scope: AppRunScope,
-  fullAccess: boolean,
 ): Promise<{ readonly agentHome: ComputerFolder }> {
   await requireOwner(database, scope.userId);
+  if (scope.threadId === null && scope.runId === null) {
+    const settings = await database
+      .selectFrom("personalSettings")
+      .select(["agentHomeComputerId", "agentHomePath"])
+      .where("ownerId", "=", scope.userId)
+      .executeTakeFirstOrThrow();
+    return {
+      agentHome: { computerId: settings.agentHomeComputerId, path: settings.agentHomePath },
+    };
+  }
+  if (scope.threadId === null) throw runEnded();
   if (scope.runId === null) {
     const thread = await database
       .selectFrom("threads")
       .innerJoin("personalSettings", "personalSettings.ownerId", "threads.createdBy")
-      .select([
-        "personalSettings.agentHomeComputerId",
-        "personalSettings.agentHomePath",
-        "threads.accessMode",
-      ])
+      .select(["personalSettings.agentHomeComputerId", "personalSettings.agentHomePath"])
       .where("threads.id", "=", scope.threadId)
       .where("threads.createdBy", "=", scope.userId)
       .where("threads.removedAt", "is", null)
       .executeTakeFirst();
     if (!thread) throw missing();
-    if (fullAccess && (scope.accessMode ?? thread.accessMode) !== "full-access")
-      throw new OpensteerError({
-        code: "forbidden",
-        message: "App servers require a full-access Run",
-        next: "Publish HTML instead, or ask the person to run this task with full access.",
-      });
     return { agentHome: { computerId: thread.agentHomeComputerId, path: thread.agentHomePath } };
   }
   let query = database
@@ -1970,7 +2352,6 @@ async function authorizeRun(
     .select([
       "personalSettings.agentHomeComputerId",
       "personalSettings.agentHomePath",
-      "runs.accessMode",
       "runs.status",
     ])
     .where("runs.id", "=", scope.runId)
@@ -1983,12 +2364,6 @@ async function authorizeRun(
   if (database.isTransaction) query = query.forShare("runs");
   const run = await query.executeTakeFirst();
   if (!run || !nonTerminalRunStatuses.some((status) => status === run.status)) throw runEnded();
-  if (fullAccess && run.accessMode !== "full-access")
-    throw new OpensteerError({
-      code: "forbidden",
-      message: "App servers require a full-access Run",
-      next: "Publish HTML instead, or ask the person to run this task with full access.",
-    });
   return { agentHome: { computerId: run.agentHomeComputerId, path: run.agentHomePath } };
 }
 

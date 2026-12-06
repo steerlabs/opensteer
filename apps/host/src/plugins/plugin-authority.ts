@@ -6,6 +6,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { pluginOwnerId } from "./engine-protocol.js";
 import {
   OpensteerError,
+  AppIdSchema,
   agentGrantAccess,
   type AgentGrant,
   type AgentGrantPluginTarget,
@@ -17,6 +18,7 @@ import {
   executionDate,
   OpensteerStore,
   PluginAgentStore,
+  PluginRegistryStore,
   TriggerStore,
   type DatabaseSchema,
   liveConnection,
@@ -290,10 +292,32 @@ export class PluginAuthority {
     }
     if (input.execution && !handoff) await this.options.beforeAuthorize?.();
     signal?.throwIfAborted();
-    const settings = await settingsStore.settings(owner);
-    let grants: Record<string, "all" | "read-only" | "off"> = Object.fromEntries(
-      settings.map((s) => [s.pluginId, s.access]),
+    const [settings, components] = await Promise.all([
+      settingsStore.settings(owner),
+      new PluginRegistryStore(settingsStore.database).componentProviders(owner, input.plugin),
+    ]);
+    const aliases = components.flatMap((row) =>
+      row.id ? [{ ...row, id: row.id, alias: `app_server_${row.legacyId}` }] : [],
     );
+    let grants: Record<string, "all" | "read-only" | "off"> = Object.fromEntries(
+      settings.flatMap((s) =>
+        AppIdSchema.safeParse(s.pluginId).success
+          ? [
+              [s.pluginId, s.access],
+              [`app_server_${s.pluginId}`, s.access],
+            ]
+          : [[s.pluginId, s.access]],
+      ),
+    );
+    for (const { alias, id } of aliases) {
+      const access = grants[id];
+      if (access) grants[alias] = access;
+    }
+    const part = aliases.find((entry) => entry.id === input.plugin && entry.sandbox);
+    const serverComponent = part?.sandbox && {
+      id: part.alias,
+      deployment: part.sandbox.deploymentId,
+    };
     if (input.plugin && input.write && (grants[input.plugin] ?? "all") !== "all")
       return { allowed: false, grants };
     if (input.caller === pluginOwnerId) {
@@ -325,13 +349,21 @@ export class PluginAuthority {
     )
       return { allowed: false };
     const session = scope?.session;
+    const boundComponent =
+      session?.program &&
+      aliases.some(
+        (part) =>
+          part.alias === input.plugin &&
+          part.id === session.plugin &&
+          part.sandbox?.deploymentId === session.version,
+      );
     if (
       session &&
       (session.signal?.aborted ||
         management.has(input.operation) ||
-        (input.plugin && input.plugin !== session.plugin) ||
+        (input.plugin && input.plugin !== session.plugin && !boundComponent) ||
         (input.write && !session.write) ||
-        (input.version && input.version !== session.version))
+        (input.version && input.version !== session.version && !boundComponent))
     )
       return { allowed: false };
     if (input.operation === "resourcesUpdate" && callerLineage(caller)) return { allowed: false };
@@ -433,9 +465,13 @@ export class PluginAuthority {
       allowed: true,
       grants,
       ...(readOnlyGrant.length ? { readOnlyGrant } : {}),
+      ...(serverComponent ? { serverComponent } : {}),
       ...(caller.kind === "connection" ? { connected: true } : {}),
       ...(session
-        ? { visible: [session.plugin], pinnedVersion: session.version }
+        ? {
+            visible: [session.plugin],
+            ...(!boundComponent ? { pinnedVersion: session.version } : {}),
+          }
         : ceiling
           ? { visible: ceiling.visible }
           : {}),

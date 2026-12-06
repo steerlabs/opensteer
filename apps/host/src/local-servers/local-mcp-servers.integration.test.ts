@@ -1,19 +1,27 @@
-import { localNamespace } from "../plugins/provider-names.js";
+import { localNamespace, localToolPath } from "../plugins/provider-names.js";
 import { beforeEach } from "vitest";
 import { clearPersonalMachineFixture } from "../runtime/private-machine-host.test-support.js";
 /** Host-owner consent, exact launch binding, Runner execution and teardown on real sockets. */
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import WebSocket from "ws";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { IntegrationPlatformStore } from "@opensteer/database";
-import type { ComputerAppSetupRequest } from "@opensteer/integration-core/computer-app-setup";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { IntegrationServerIdSchema } from "@opensteer/integration-core/ids";
 import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
-import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 
-import { LocalMcpServers, prepareIntegrationsModule, type LocalMcpFrame } from "@opensteer/runner";
+import {
+  AppServerManager,
+  launchPluginPackage,
+  LocalMcpServers,
+  openAppTunnel,
+  prepareIntegrationsModule,
+  readComputerPluginPackage,
+  type LocalMcpFrame,
+} from "@opensteer/runner";
+import { createId } from "@opensteer/core";
 import { testRpcData } from "../server/test-host-api-request.js";
 import {
   connectComputerAppMachine,
@@ -21,15 +29,173 @@ import {
   startFakeDesktop,
 } from "../computer-apps/computer-apps.test-support.js";
 import { failureMessage, pluginCall } from "../runtime/computer-apps.test-support.js";
+import { AgentConnectionStore, PluginRegistryStore } from "@opensteer/database";
+import { agentCommandDoor, agentCommandRegistry } from "../commands/agent-door.js";
+import { dispatchCommand } from "../commands/dispatch.js";
+import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { PluginOwnerApi, type PluginOwnerApiOptions } from "../plugins/plugin-owner-api.js";
+import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import {
+  HostAppRequestSchema,
+  HostAppsSyncSchema,
+  RunnerDescriptorSchema,
+  runEventsCapability,
+  runnerIntegrationsProtocolVersion,
+  type AppRuntimeSpec,
+  type PluginCommand,
+} from "@opensteer/protocol";
+import { fileURLToPath } from "node:url";
+import { RunFileRelay } from "../agents/run-file-relay.js";
+import {
+  createInProcessHomeFilesTransport,
+  testNativeFsHelperBinary,
+} from "../threads/home-files.test-support.js";
+import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
+import type { AdministrationService } from "../administration/administration-service.js";
+import { AppService } from "../apps/app-service.js";
+import { RunnerRegistry } from "@opensteer/orchestration";
+import { sql } from "kysely";
+import {
+  closed,
   connectCallerMachine,
+  connectPrimary,
   configurePersonalRemoteAccess,
   createMachineAccessDatabase,
   dispatchCallerRun,
+  enrollmentToken,
   startPrivateMachineHost,
   waitForCondition,
   type MachineAccessHost,
 } from "../runtime/private-machine-host.test-support.js";
+
+/** A primary Runner socket with a real app process, signed snapshot, and WebSocket tunnel. */
+async function connectManagedAppRunner(host: MachineAccessHost, root: string, label: string) {
+  const runnerId = createId("runner");
+  const starts: AppRuntimeSpec[] = [];
+  const manager = new AppServerManager({
+    privateDirectory: join(root, "private"),
+    pluginDataDirectory: join(root, "data"),
+    resolveRoot: (spec, signal) =>
+      spec.snapshotDigest
+        ? launchPluginPackage({
+            stateDirectory: root,
+            digest: spec.snapshotDigest,
+            fetchSnapshot: () => readComputerPluginPackage(spec.packageSource, signal),
+          })
+        : Promise.resolve(spec.folder.path),
+    planLaunch: async () => (launch) => launch,
+    terminate: async (_executionId, stop) => {
+      await stop();
+      return "proven";
+    },
+  });
+  const descriptor = RunnerDescriptorSchema.parse({
+    runnerId,
+    bootId: `rbt_${randomUUID()}`,
+    name: label,
+    capabilities: [runEventsCapability],
+    modules: {
+      agents: { environmentIds: [createId("environment")], harnessDrivers: [] },
+      integrations: { platform: "darwin", protocolVersion: runnerIntegrationsProtocolVersion },
+    },
+    runnerKind: "local",
+    runtimeVersion: "integration",
+  });
+  const token = await enrollmentToken(host, {
+    allowedModules: ["agents", "integrations"],
+    idempotencyKey: `apps-${runnerId}`,
+    name: label,
+  });
+  const connect = async (previous?: Awaited<ReturnType<typeof connectPrimary>>) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${host.hostPort}/internal/v1/runners`);
+    const lifetime = new AbortController();
+    socket.once("close", () => lifetime.abort());
+    const requests = new Map<string, AbortController>();
+    socket.on("message", (data) => {
+      const frame: unknown = JSON.parse(data.toString());
+      const sync = HostAppsSyncSchema.safeParse(frame);
+      const app = HostAppRequestSchema.safeParse(frame);
+      const send = (value: unknown) => {
+        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(value));
+      };
+      if (sync.success) {
+        const { requestId, fence, apps } = sync.data;
+        const response = { type: "runner.apps.sync.result", requestId, fence };
+        void manager.sync(apps, lifetime.signal).then(
+          () => send({ ...response, ok: true }),
+          (error: Error) => send({ ...response, ok: false, error: error.message }),
+        );
+      }
+      if (!app.success) return;
+      const request = app.data;
+      if (request.type === "host.app.cancel") {
+        requests.get(request.requestId)?.abort();
+        return;
+      }
+      const control = new AbortController();
+      requests.set(request.requestId, control);
+      const signal = AbortSignal.any([control.signal, lifetime.signal]);
+      const { requestId, fence } = request;
+      const response = {
+        type: "runner.app.result",
+        requestId,
+        fence,
+        appId: "spec" in request ? request.spec.appId : request.appId,
+        generation: "spec" in request ? request.spec.generation : request.generation,
+      };
+      void (async () => {
+        if (request.type === "host.app.stop") {
+          await manager.stop(request.appId, request.generation, request.removePrepared);
+          return undefined;
+        }
+        if (request.type === "host.app.start") {
+          starts.push(request.spec);
+          return manager.start(request.spec, signal);
+        }
+        if (!manager.running(request.spec)) throw new Error("App is stopped");
+        const tunnel = await openAppTunnel(
+          { hostUrl: host.origin, mode: "development", controlCaPath: undefined },
+          request.ticket,
+          request.spec.port,
+          signal,
+          signal,
+        );
+        void tunnel.done.then(() => requests.delete(requestId));
+        return request.spec.port;
+      })().then(
+        (port) => {
+          if (request.type !== "host.app.connect") requests.delete(requestId);
+          send({ ...response, ok: true, ...(port === undefined ? {} : { port }) });
+        },
+        (error: Error) => {
+          requests.delete(requestId);
+          send({ ...response, ok: false, error: error.message });
+        },
+      );
+    });
+    return connectPrimary(
+      host.hostPort,
+      descriptor,
+      previous ? { privateKey: previous.privateKey } : { token },
+      socket,
+    );
+  };
+  let primary = await connect();
+  const disconnect = async () => {
+    primary.socket.close();
+    await closed(primary.socket);
+    await manager.stopAll();
+  };
+  return {
+    starts,
+    runnerId,
+    close: disconnect,
+    disconnect,
+    reconnect: async () => {
+      primary = await connect(primary);
+    },
+  };
+}
 
 const baseDatabaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
 // These need a PostgreSQL test database, which `pnpm test:integration` provides.
@@ -55,7 +221,989 @@ integration("MCP servers on a computer", () => {
     closeCurrent = undefined;
   }, 60_000);
 
-  it("runs a plugin's server on the Mac its owner approved it on, and nowhere else", async () => {
+  it("publishes a single version of sandbox, pages and Runner tools with separately scoped calls", async () => {
+    const { pluginFixtureFiles, pluginFixtureRegistry } = (await import(
+      fileURLToPath(new URL("../../../../scripts/plugin-engine/fixture.ts", import.meta.url))
+    )) as {
+      pluginFixtureFiles(revision: number): { path: string; content: string }[];
+      pluginFixtureRegistry(): Promise<{ origin: string; close(): Promise<void> }>;
+    };
+    const catalog = await pluginFixtureRegistry();
+    const closers: Array<() => Promise<unknown>> = [() => catalog.close()];
+    closeCurrent = async () => {
+      for (const close of closers) await close().catch(() => undefined);
+    };
+    const relay = new RunFileRelay();
+    let transport: HomeFilesTransport;
+    const host = await startPrivateMachineHost(databaseUrl, {
+      remoteAccess: true,
+      pluginEngine: { npmRegistry: catalog.origin, catalogUrl: `${catalog.origin}/catalog` },
+      homeFilesTransport: {
+        relay,
+        requestHomeFile: (...args) => transport.requestHomeFile(...args),
+      },
+    });
+    transport = createInProcessHomeFilesTransport({
+      relay,
+      runnerId: host.agentHome.computerId,
+      agentHomePath: host.agentHome.path,
+      helperBinary: testNativeFsHelperBinary,
+    }).transport;
+    closers.unshift(() => host.close());
+    const work = await mkdtemp(join(tmpdir(), "opensteer-composite-"));
+    closers.push(() => rm(work, { recursive: true, force: true }));
+    const fixture = await pluginFixture(work);
+    const prepared = await prepareIntegrationsModule({ dataDirectory: work, platform: "darwin" });
+    if (!prepared?.localMcp) throw new Error("The test Runner needs its local MCP module");
+    const runner = await connectComputerAppMachine(host, prepared.providers, {
+      desktop: { localMcp: prepared.localMcp },
+    });
+    closers.unshift(() => runner.close());
+    await waitForCondition(async () =>
+      Boolean(host.runtime.computerApps.mcpServerFence(runner.runnerId)),
+    );
+    const { database: db } = host.store;
+    const registry = new PluginRegistryStore(db);
+    const deviceId = await host.store.requireSelfDeviceId(runner.runnerId);
+    const command = (body: PluginCommand) =>
+      testRpcData(host.origin, "commands.dispatch", body, { headers: host.ownerHeaders });
+    const writeSource = async (revision: number, tool = "read") => {
+      for (const file of pluginFixtureFiles(revision)) {
+        const path = join(host.agentHome.path, "composite", file.path);
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, file.content.replace("  read:", `  ${tool}:`));
+      }
+    };
+    await writeSource(1);
+    await writeFile(join(host.agentHome.path, "front.html"), "<title>Composite page</title>");
+    const shape: Extract<PluginCommand, { type: "plugins.publish" }> = {
+      type: "plugins.publish",
+      idempotencyKey: "composite-initial",
+      name: "Composite fixture",
+      parts: {
+        sandbox: { path: "composite" },
+        pages: { path: "front.html" },
+        server: {
+          kind: "launch",
+          targetDeviceId: deviceId,
+          launch: {
+            command: "node",
+            args: [join(fixture.plugin, "server.cjs")],
+            env: { ...fixture.registration.launch.env, PLUGIN_COUNTER: "1" },
+          },
+        },
+      },
+    };
+    const homeId = await host.store.requireSelfDeviceId(host.agentHome.computerId);
+    const home = await db
+      .selectFrom("devices")
+      .select("accessPolicy")
+      .where("id", "=", homeId)
+      .executeTakeFirstOrThrow();
+    await db
+      .updateTable("devices")
+      .set({ accessPolicy: sql`${JSON.stringify({ ...home.accessPolicy, apps: false })}::jsonb` })
+      .where("id", "=", homeId)
+      .execute();
+    const publisher = await connectAgent(host, { scope: "everything" });
+    closers.unshift(() => publisher.close());
+    const packages = host.runtime.localServers;
+    const thrownInstall = vi
+      .spyOn(host.runtime.plugins, "install")
+      .mockRejectedValueOnce(new Error("Engine install fixture interrupted"));
+    try {
+      await expect(
+        command({ ...shape, name: "Throwing composite", idempotencyKey: "throwing-composite" }),
+      ).rejects.toThrow();
+    } finally {
+      thrownInstall.mockRestore();
+    }
+    expect(await db.selectFrom("pluginServerComponents").selectAll().execute()).toEqual([]);
+    expect(await packages.options.store.localMcp.list()).toEqual([]);
+
+    // Reconstruct a Home that shut down after writing the verified backing and before
+    // the engine transaction could claim the reservation.
+    const packageId = `iin_${randomUUID()}`;
+    const interrupted = await registry.reserveServerComponent(
+      host.ownerId,
+      undefined,
+      packageId,
+      "local-server",
+      "crash-fixture",
+    );
+    const staged = await packages.add(
+      { userId: host.ownerId },
+      {
+        name: "interrupted-composite",
+        computerId: deviceId,
+        launch: {
+          command: "node",
+          args: [join(fixture.plugin, "server.cjs")],
+          env: fixture.registration.launch.env,
+        },
+      },
+      "crash-fixture",
+      undefined,
+      { command: shape, componentPackageId: packageId },
+    );
+    expect(await registry.componentBackend(host.ownerId, interrupted.pluginId)).toBeDefined();
+    const restarted = new PluginOwnerApi({
+      service: host.runtime.plugins,
+      published: { registry, packages, servers: packages.options.localServers },
+      changed: () => {},
+    } as unknown as PluginOwnerApiOptions);
+    await restarted.recoverServerPublications();
+    expect(await registry.pendingServerComponents()).toEqual([]);
+    expect(await registry.componentBackend(host.ownerId, interrupted.pluginId)).toBeUndefined();
+    expect(await packages.options.store.plugins.list()).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: staged.server.pluginId })]),
+    );
+    const published = await publisher.call("opensteer_command", { command: shape });
+    expect(published.structuredContent).toMatchObject({
+      status: "done",
+      result: { pluginId: expect.any(String), version: 1 },
+    });
+    const first = published.structuredContent!.result as { pluginId: string; version: number };
+    const id = first.pluginId;
+    expect(await registry.staticPage(host.ownerId, id)).toMatchObject({
+      sha256: expect.any(String),
+    });
+    const backend = (await registry.serverBackend(host.ownerId, id))!;
+    expect(backend).toMatchObject({ kind: "local-server", activeVersion: first.version });
+    const serverId = IntegrationServerIdSchema.parse(backend.legacyId);
+    const runnerState = () => host.runtime.localServers.options.store.localMcp.get(serverId);
+    expect(await runnerState()).toMatchObject({ runtimeRequested: false });
+
+    const whole = await connectAgent(host, {
+      scope: "selected",
+      tasks: false,
+      resources: [
+        { kind: "plugin", target: { kind: "installed", pluginId: id }, access: "read-write" },
+      ],
+    });
+    const device = await connectAgent(host, {
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "device", deviceId }],
+    });
+    closers.unshift(
+      () => whole.close(),
+      () => device.close(),
+    );
+    const state = (agent: typeof device, type: "plugins.server.start" | "plugins.server.stop") =>
+      agent.call("opensteer_command", {
+        command: { type, pluginId: id },
+      });
+    expect(JSON.stringify(await state(publisher, "plugins.server.start"))).toContain(
+      '"status":"done"',
+    );
+    const call = (agent: typeof device, tool: string, input: Record<string, unknown>) =>
+      agent.call("plugin_call", {
+        calls: { path: `tools["composite-fixture"].${tool}`, input },
+        operationKey: randomUUID(),
+      });
+    expect(JSON.stringify(await call(whole, "read", { amount: 41 }))).toContain("42");
+    expect(JSON.stringify(await call(whole, "echo", { text: "Runner response" }))).toContain(
+      "echo: Runner response",
+    );
+    expect(JSON.stringify(await call(device, "echo", { text: "Device only" }))).toContain(
+      "echo: Device only",
+    );
+    expect(JSON.stringify(await call(whole, "echo", { text: "counter" }))).toContain("counter:1");
+    expect((await call(device, "read", { amount: 41 })).structuredContent).toMatchObject({
+      error: { code: "not_found" },
+    });
+    const inventory = (await whole.call("discover", { query: "Composite fixture" }))
+      .structuredContent;
+    expect(inventory).toMatchObject({ items: [{ id: 'tools["composite-fixture"]' }] });
+    const deviceTools = await device.call("discover", { id: 'tools["composite-fixture"]' });
+    expect(JSON.stringify(deviceTools)).toContain(".echo");
+    expect(JSON.stringify(deviceTools)).not.toContain(".reviewed");
+
+    await writeSource(2, "echo");
+    await expect(
+      command({ ...shape, pluginId: id, idempotencyKey: "composite-tool-collision" }),
+    ).rejects.toThrow(/both declare the tool.*echo/);
+    expect((await registry.backend(host.ownerId, id))?.activeVersion).toBe(first.version);
+    await writeSource(2);
+    const second = (await command({
+      ...shape,
+      pluginId: id,
+      idempotencyKey: "composite-update",
+    })) as typeof first;
+    expect(second).toMatchObject({ pluginId: id, version: first.version + 1 });
+    expect(await runnerState()).toMatchObject({ runtimeRequested: false });
+    expect(JSON.stringify(await call(whole, "read", { amount: 41 }))).toContain("43");
+    expect((await registry.serverBackend(host.ownerId, id))?.legacyId).toBe(serverId);
+    expect(JSON.stringify(await state(publisher, "plugins.server.start"))).toContain(
+      '"status":"done"',
+    );
+    expect(JSON.stringify(await call(whole, "echo", { text: "counter" }))).toContain("counter:2");
+    await command({
+      type: "plugins.version.activate",
+      idempotencyKey: "composite-rollback",
+      pluginId: id,
+      version: first.version,
+    });
+    expect(await registry.serverBackend(host.ownerId, id)).toMatchObject({ legacyId: serverId });
+    expect(await runnerState()).toMatchObject({ runtimeRequested: false });
+    expect(JSON.stringify(await state(publisher, "plugins.server.start"))).toContain(
+      '"status":"done"',
+    );
+    expect(await runnerState()).toMatchObject({ runtimeOwnerAttemptId: expect.any(String) });
+    const destinationWork = await mkdtemp(join(tmpdir(), "opensteer-composite-destination-"));
+    closers.push(() => rm(destinationWork, { recursive: true, force: true }));
+    const destinationModule = await prepareIntegrationsModule({
+      dataDirectory: destinationWork,
+      platform: "darwin",
+    });
+    if (!destinationModule?.localMcp) throw new Error("The destination needs its local MCP module");
+    const destination = await connectComputerAppMachine(host, destinationModule.providers, {
+      desktop: { localMcp: destinationModule.localMcp },
+    });
+    closers.unshift(() => destination.close());
+    await waitForCondition(async () =>
+      Boolean(host.runtime.computerApps.mcpServerFence(destination.runnerId)),
+    );
+    const destinationId = await host.store.requireSelfDeviceId(destination.runnerId);
+    const move = await command({
+      type: "plugins.server.place",
+      idempotencyKey: "composite-place",
+      pluginId: id,
+      targetDeviceId: destinationId,
+      version: first.version,
+    });
+    expect(move).toMatchObject({ type: "plugins.server.place", version: first.version });
+    expect(await runnerState()).toMatchObject({
+      runnerId: destination.runnerId,
+      runtimeRequested: true,
+      runtimeOwnerAttemptId: null,
+      runtimeStartKey: null,
+    });
+    expect(JSON.stringify(await call(whole, "echo", { text: "counter" }))).toContain("counter:1");
+    await command({
+      type: "plugins.server.place",
+      idempotencyKey: "composite-place-back",
+      pluginId: id,
+      targetDeviceId: deviceId,
+      version: first.version,
+    });
+    expect(JSON.stringify(await call(whole, "read", { amount: 41 }))).toContain("42");
+    expect(JSON.stringify(await state(publisher, "plugins.server.start"))).toContain(
+      '"status":"done"',
+    );
+    const active = await db
+      .selectFrom("pluginServerAttempts")
+      .select("id")
+      .where("connectionId", "=", publisher.id)
+      .where("terminalEvidenceAt", "is", null)
+      .executeTakeFirstOrThrow();
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "connection.revoke",
+        connectionId: publisher.id,
+        idempotencyKey: "composite-disconnect",
+      },
+      { headers: host.ownerHeaders },
+    );
+    await waitForCondition(async () =>
+      Boolean(
+        (
+          await db
+            .selectFrom("pluginServerAttempts")
+            .select("terminalEvidenceAt")
+            .where("id", "=", active.id)
+            .executeTakeFirst()
+        )?.terminalEvidenceAt,
+      ),
+    );
+    expect(await runnerState()).toMatchObject({ runtimeRequested: false });
+    await host.store.revokeRunner(runner.runnerId, host.ownerId);
+    await command({ type: "plugins.remove", pluginId: id, idempotencyKey: "remove-composite" });
+    expect(await registry.backend(host.ownerId, id)).toBeUndefined();
+    expect(await runnerState()).toBeNull();
+  }, 180_000);
+
+  it("admits connected calls to standalone and composite managed HTTP tools through either entry point", async () => {
+    const { pluginFixtureFiles, pluginFixtureRegistry } = (await import(
+      fileURLToPath(new URL("../../../../scripts/plugin-engine/fixture.ts", import.meta.url))
+    )) as {
+      pluginFixtureFiles(revision: number): { path: string; content: string }[];
+      pluginFixtureRegistry(): Promise<{ origin: string; close(): Promise<void> }>;
+    };
+    const catalog = await pluginFixtureRegistry();
+    const closers: Array<() => Promise<unknown>> = [() => catalog.close()];
+    closeCurrent = async () => {
+      for (const close of closers) await close().catch(() => undefined);
+    };
+    const relay = new RunFileRelay();
+    let transport: HomeFilesTransport;
+    const host = await startPrivateMachineHost(databaseUrl, {
+      remoteAccess: true,
+      pluginEngine: { npmRegistry: catalog.origin, catalogUrl: `${catalog.origin}/catalog` },
+      homeFilesTransport: {
+        relay,
+        requestHomeFile: (...args) => transport.requestHomeFile(...args),
+      },
+    });
+    closers.unshift(() => host.close());
+    transport = createInProcessHomeFilesTransport({
+      relay,
+      runnerId: host.agentHome.computerId,
+      agentHomePath: host.agentHome.path,
+      helperBinary: testNativeFsHelperBinary,
+    }).transport;
+    for (const file of pluginFixtureFiles(1)) {
+      const path = join(host.agentHome.path, "sandbox", file.path);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, file.content);
+    }
+    const command = (body: PluginCommand) =>
+      testRpcData(host.origin, "commands.dispatch", body, { headers: host.ownerHeaders });
+    const db = host.store.database;
+    const registry = new PluginRegistryStore(db);
+    const folder = join(host.agentHome.path, "http-server");
+    await mkdir(folder);
+    const writeServer = (revision: number) =>
+      writeFile(
+        join(folder, "server.cjs"),
+        `
+      const { readFileSync, writeFileSync } = require("node:fs");
+      const { basename, dirname, join } = require("node:path");
+      const countFile = join(process.env.PLUGIN_DATA, "count");
+      const runner = basename(dirname(dirname(process.env.PLUGIN_DATA)));
+      require("node:http").createServer((request, reply) => {
+        if (request.url !== "/mcp" || request.method !== "POST") {
+          reply.writeHead(405).end();
+          return;
+        }
+        request.setEncoding("utf8");
+        let body = "";
+        request.on("data", (part) => { body += part; });
+        request.on("end", () => {
+          const { id, method, params } = JSON.parse(body);
+          if (id === undefined) {
+            reply.writeHead(202).end();
+            return;
+          }
+          const result = method === "initialize" ? {
+            protocolVersion: "2025-03-26",
+            capabilities: { tools: {} },
+            serverInfo: { name: "fixture", version: "1" },
+          } : method === "tools/list" ? { tools: [{
+            name: "status",
+            inputSchema: { type: "object" },
+            annotations: { readOnlyHint: true },
+          }] } : {
+            content: [{ type: "text", text: "managed-http-ready " + status(params) }]
+          };
+          reply.writeHead(200, { "content-type": "application/json" })
+            .end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+        });
+      }).listen(Number(process.env.PORT), "127.0.0.1");
+      function status(params) {
+        let count = 0;
+        try { count = Number(readFileSync(countFile, "utf8")); }
+        catch (error) { if (error.code !== "ENOENT") throw error; }
+        if (params.arguments?.increment) writeFileSync(countFile, String(++count));
+        return ["revision-${revision}", runner, "count-" + count].join(" ");
+      }
+    `,
+      );
+    await writeServer(1);
+    const runnersDirectory = await mkdtemp(join(tmpdir(), "opensteer-managed-http-"));
+    closers.push(() => rm(runnersDirectory, { recursive: true, force: true }));
+    const runner = await connectManagedAppRunner(host, join(runnersDirectory, "source"), "source");
+    closers.unshift(() => runner.close());
+    const deviceId = await host.store.requireSelfDeviceId(runner.runnerId);
+    const homeDevice = await host.store.requireSelfDeviceId(host.agentHome.computerId);
+    await db
+      .updateTable("devices")
+      .set({
+        accessPolicy: sql`jsonb_set(access_policy, '{apps}', 'false'::jsonb)`,
+      })
+      .where("id", "=", homeDevice)
+      .execute();
+    const all = await connectAgent(host, { scope: "everything" });
+    const device = await connectAgent(host, {
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "device", deviceId }],
+    });
+    closers.unshift(
+      () => all.close(),
+      () => device.close(),
+    );
+    const server = {
+      kind: "start",
+      targetDeviceId: deviceId,
+      source: "http-server",
+      start: "node server.cjs",
+      page: false,
+      mcpPath: "/mcp",
+    } as const;
+    for (const composite of [false, true]) {
+      const publication = await all.call("opensteer_command", {
+        command: {
+          type: "plugins.publish",
+          name: composite ? "HTTP combined" : "HTTP standalone",
+          parts: { server, ...(composite ? { sandbox: { path: "sandbox" } } : {}) },
+        },
+      });
+      expect(publication.structuredContent).toMatchObject({
+        status: "done",
+        result: { pluginId: expect.any(String) },
+      });
+      const { pluginId } = publication.structuredContent!.result as { pluginId: string };
+      if (composite)
+        expect(
+          (
+            await all.call("opensteer_command", {
+              command: { type: "plugins.server.start", pluginId },
+            })
+          ).structuredContent,
+        ).toMatchObject({ status: "done" });
+      const named = await connectAgent(host, {
+        scope: "selected",
+        tasks: false,
+        resources: [
+          { kind: "plugin", target: { kind: "installed", pluginId }, access: "read-write" },
+        ],
+      });
+      closers.unshift(() => named.close());
+      const slug = composite
+        ? "http-combined"
+        : localNamespace("http-standalone", `app_server_${pluginId}`);
+      const path = localToolPath(slug, "status");
+      for (const [grant, agent] of [
+        ["everything", all],
+        ["named", named],
+        ["device", device],
+      ] as const) {
+        const caseName = `${composite ? "composite" : "standalone"} with ${grant}`;
+        const response = await agent.call("plugin_call", { calls: { path, input: {} } });
+        expect(JSON.stringify(response), caseName).toContain("managed-http-ready");
+        expect(
+          JSON.stringify(
+            await agent.call("plugin_execute", {
+              namespace: localToolPath(slug),
+              code: `return await ${path}({});`,
+            }),
+          ),
+          caseName,
+        ).toContain("managed-http-ready");
+      }
+      if (composite) {
+        const getBackend = () => registry.serverBackend(host.ownerId, pluginId);
+        const initial = (await getBackend())!;
+        const tool = (input: Record<string, unknown> = {}) =>
+          all.call("plugin_call", {
+            calls: { path, input },
+            operationKey: randomUUID(),
+          });
+        const start = async () =>
+          expect(
+            (
+              await all.call("opensteer_command", {
+                command: { type: "plugins.server.start", pluginId },
+              })
+            ).structuredContent,
+          ).toMatchObject({ status: "done" });
+        expect(JSON.stringify(await tool({ increment: true }))).toContain(
+          "revision-1 source count-1",
+        );
+        await writeServer(2);
+        const update: Extract<PluginCommand, { type: "plugins.publish" }> = {
+          type: "plugins.publish",
+          pluginId,
+          idempotencyKey: "http-update",
+          name: "HTTP combined",
+          parts: { server, sandbox: { path: "sandbox" } },
+        };
+        await expect(command(update)).resolves.toMatchObject({ pluginId, version: 2 });
+        expect(await getBackend()).toMatchObject({ legacyId: initial.legacyId, activeVersion: 2 });
+        await start();
+        expect(JSON.stringify(await tool())).toContain("revision-2 source count-1");
+        await command({
+          type: "plugins.version.activate",
+          pluginId,
+          version: 1,
+          idempotencyKey: "http-rollback",
+        });
+        expect(await getBackend()).toMatchObject({ legacyId: initial.legacyId, activeVersion: 1 });
+        await start();
+        expect(JSON.stringify(await tool())).toContain("revision-1 source count-1");
+
+        // Interrupt the publication after the staged version and its reservation are durable.
+        await writeServer(3);
+        const crash = vi.spyOn(host.runtime.plugins, "install").mockImplementationOnce(async () => {
+          await runner.disconnect();
+          throw new Error("Home interrupted after staging its server");
+        });
+        try {
+          await expect(
+            command({ ...update, idempotencyKey: "interrupted-http-update" }),
+          ).rejects.toThrow(/server could not be confirmed stopped/);
+        } finally {
+          crash.mockRestore();
+        }
+        expect(await registry.pendingServerComponents()).toMatchObject([
+          { parentPluginId: pluginId, restoreVersion: initial.runtimeVersion },
+        ]);
+        await runner.reconnect();
+        await waitForCondition(async () => (await registry.pendingServerComponents()).length === 0);
+        expect(await getBackend()).toMatchObject({
+          legacyId: initial.legacyId,
+          activeVersion: 1,
+          runtimeVersion: initial.runtimeVersion,
+        });
+        await expect(
+          command({ ...update, idempotencyKey: "interrupted-http-update" }),
+        ).rejects.toThrow(/rolled back|outcome_unknown/);
+        expect(await registry.pendingServerComponents()).toEqual([]);
+        await start();
+
+        const destination = await connectManagedAppRunner(
+          host,
+          join(runnersDirectory, "destination"),
+          "destination",
+        );
+        closers.unshift(() => destination.close());
+        const targetDeviceId = await host.store.requireSelfDeviceId(destination.runnerId);
+        await expect(
+          command({
+            type: "plugins.server.place",
+            pluginId,
+            version: 1,
+            targetDeviceId,
+            idempotencyKey: "http-move",
+          }),
+        ).resolves.toMatchObject({ type: "plugins.server.place", version: 1 });
+        expect(JSON.stringify(await tool())).toContain("revision-1 destination count-0");
+        expect(await getBackend()).toMatchObject({ activeVersion: 1, legacyId: initial.legacyId });
+        await host.store.revokeRunner(destination.runnerId, host.ownerId);
+        await command({ type: "plugins.remove", pluginId, idempotencyKey: "http-remove" });
+        expect(await registry.backend(host.ownerId, pluginId)).toBeUndefined();
+        expect(await registry.backend(host.ownerId, initial.runtimePluginId)).toBeUndefined();
+        continue;
+      }
+      const row = await db
+        .selectFrom("devices")
+        .select("accessPolicy")
+        .where("id", "=", deviceId)
+        .executeTakeFirstOrThrow();
+      const switchApps = (enabled: boolean) =>
+        db
+          .updateTable("devices")
+          .set({
+            accessPolicy: sql`jsonb_set(access_policy, '{apps}', to_jsonb(${enabled}::boolean))`,
+          })
+          .where("id", "=", deviceId)
+          .execute();
+      const callManagedMcp = AppService.prototype.callManagedMcp;
+      const handoff = vi
+        .spyOn(AppService.prototype, "callManagedMcp")
+        .mockImplementationOnce(async function (this: AppService, input) {
+          await switchApps(false);
+          return callManagedMcp.call(this, input);
+        });
+      try {
+        const refused = JSON.stringify(
+          await all.call("plugin_call", { calls: { path, input: {} } }),
+        );
+        expect(refused).toMatch(/Apps.*(?:off|access)|(?:off|access).*Apps/i);
+        expect(refused).not.toMatch(/computerId|computer_access_request|in this Run/);
+        expect(refused).not.toContain("managed-http-ready");
+      } finally {
+        handoff.mockRestore();
+        await switchApps(true);
+      }
+      const stopped = RunnerRegistry.prototype.agentsStoppedSince;
+      for (const refusal of ["off", "stopped"] as const) {
+        const activity = vi
+          .spyOn(RunnerRegistry.prototype, "agentsStoppedSince")
+          .mockImplementation(function (this: RunnerRegistry, id, generation) {
+            return refusal === "stopped" && id === runner.runnerId
+              ? new Date()
+              : stopped.call(this, id, generation);
+          });
+        await db
+          .updateTable("devices")
+          .set({
+            accessPolicy: sql`${JSON.stringify({ ...row.accessPolicy, agents: refusal !== "off" })}::jsonb`,
+          })
+          .where("id", "=", deviceId)
+          .execute();
+        const callsBefore = runner.starts.length;
+        try {
+          for (const command of [
+            { type: "plugins.server.start", pluginId },
+            { type: "plugins.server.place", pluginId, version: 1, targetDeviceId: deviceId },
+            { type: "plugins.publish", name: "Refused server", parts: { server } },
+          ]) {
+            const reply = await all.call("opensteer_command", { command });
+            expect(JSON.stringify(reply)).toContain("not_found");
+          }
+          expect(runner.starts).toHaveLength(callsBefore);
+        } finally {
+          activity.mockRestore();
+          await db
+            .updateTable("devices")
+            .set({ accessPolicy: sql`${JSON.stringify(row.accessPolicy)}::jsonb` })
+            .where("id", "=", deviceId)
+            .execute();
+        }
+      }
+    }
+  }, 120_000);
+
+  it("registers a connected MCP launch and its attempt atomically, with no registration when offline", async () => {
+    const host = await startPrivateMachineHost(databaseUrl, { remoteAccess: true });
+    const closers: Array<() => Promise<void>> = [() => host.close()];
+    closeCurrent = async () => {
+      for (const close of closers) await close().catch(() => undefined);
+    };
+    const dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-mcp-publication-"));
+    closers.push(() => rm(dataDirectory, { recursive: true, force: true }));
+    const working = await pluginFixture(dataDirectory);
+    const prepared = await prepareIntegrationsModule({ dataDirectory, platform: "darwin" });
+    if (!prepared?.localMcp) throw new Error("The test Runner needs its local MCP module");
+    const runner = await connectComputerAppMachine(host, prepared.providers, {
+      desktop: { localMcp: prepared.localMcp },
+    });
+    closers.unshift(() => runner.close());
+    const { database: db } = host.store;
+    const deviceId = await host.store.requireSelfDeviceId(runner.runnerId);
+    const connections = new AgentConnectionStore(db);
+    const grant = {
+      scope: "selected" as const,
+      tasks: false,
+      resources: [{ kind: "device" as const, deviceId }],
+    };
+    const agent = await connections.create({
+      userId: host.ownerId,
+      label: "MCP publisher",
+      clientName: "MCP publisher",
+      accessMode: "full-access",
+      resource: "http://localhost/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+      grant,
+    });
+    await connections.connect(agent.id, { accessHash: randomUUID() });
+    const caller = {
+      kind: "connection" as const,
+      accessMode: "full-access" as const,
+      connectionId: agent.id,
+      key: `connection:${agent.id}`,
+      grantRevision: 1,
+      grant,
+      userId: host.ownerId,
+    };
+    const packages = host.runtime.localServers;
+    const plugins = new PluginOwnerApi({
+      published: {
+        registry: new PluginRegistryStore(db),
+        packages,
+        servers: packages.options.localServers,
+        deviceRunner: (id: typeof deviceId) => host.store.getDeviceSelfRunnerId(id),
+      },
+      changed: () => {},
+    } as unknown as PluginOwnerApiOptions);
+    const door = agentCommandDoor({
+      database: db,
+      secretDigestKey: Buffer.alloc(32),
+      registry: agentCommandRegistry(
+        {} as AdministrationService,
+        undefined,
+        undefined,
+        undefined,
+        plugins,
+      ),
+    });
+    const publish = (name: string) => ({
+      type: "plugins.publish" as const,
+      idempotencyKey: name,
+      name,
+      parts: {
+        server: {
+          kind: "launch" as const,
+          targetDeviceId: deviceId,
+          launch: { command: "opensteer-missing-executable-for-test" },
+        },
+      },
+    });
+    await waitForCondition(async () =>
+      Boolean(host.runtime.computerApps.mcpServerFence(runner.runnerId)),
+    );
+    await expect(
+      dispatchCommand(caller, publish("failed-launch-fixture"), door),
+    ).rejects.toMatchObject({
+      code: "conflict",
+    });
+    const attempt = await db
+      .selectFrom("pluginServerAttempts")
+      .selectAll()
+      .where("connectionId", "=", agent.id)
+      .executeTakeFirstOrThrow();
+    expect(attempt).toMatchObject({
+      backend: "mcp",
+      runnerId: runner.runnerId,
+      terminalEvidenceAt: expect.any(Date),
+      contactLostAt: null,
+    });
+    expect(
+      await packages.options.store.localMcp.get(
+        IntegrationServerIdSchema.parse(attempt.resourceId),
+      ),
+    ).toBeNull();
+    expect(await packages.list(host.ownerId)).toEqual([]);
+    const invalid = publish("invalid-launch-fixture");
+    invalid.parts.server.launch.command = "/wrong/path/to/node";
+    await expect(dispatchCommand(caller, invalid, door)).rejects.toMatchObject({
+      code: "bad_request",
+      message: expect.stringContaining("bare executable"),
+    });
+    const broken = join(dataDirectory, "broken.cjs");
+    await writeFile(
+      broken,
+      `
+      require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method } = JSON.parse(line);
+        if (id === undefined) return;
+        if (method === process.env.FAIL_METHOD) {
+          console.log(JSON.stringify({ jsonrpc: "2.0", id, error: {
+            code: -32602, message: "answered " + method
+          } }));
+          return;
+        }
+        const result = method === "initialize"
+          ? { protocolVersion: "2025-03-26", capabilities: { tools: {} },
+              serverInfo: { name: "broken", version: "1" } }
+          : { tools: [], nextCursor: "repeated" };
+        console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      });
+    `,
+    );
+    for (const [key, failMethod, message] of [
+      ["protocol-init", "initialize", /answered initialize/],
+      ["protocol-list", "tools/list", /answered tools\/list/],
+      ["protocol-catalog", "none", /same page twice/i],
+    ] as const) {
+      const before = await db
+        .selectFrom("pluginServerAttempts")
+        .select((eb) => eb.fn.countAll<number>().as("count"))
+        .where("connectionId", "=", agent.id)
+        .executeTakeFirstOrThrow();
+      const command = publish(key);
+      await expect(
+        dispatchCommand(
+          caller,
+          {
+            ...command,
+            parts: {
+              server: {
+                ...command.parts.server,
+                launch: { command: "node", args: [broken], env: { FAIL_METHOD: failMethod } },
+              },
+            },
+          },
+          door,
+        ),
+      ).rejects.toThrow(message);
+      expect(
+        await db
+          .selectFrom("commandAttempts")
+          .select("state")
+          .where("idempotencyKey", "=", key)
+          .executeTakeFirst(),
+      ).toEqual({ state: "failed" });
+      const attempts = await db
+        .selectFrom("pluginServerAttempts")
+        .selectAll()
+        .where("connectionId", "=", agent.id)
+        .execute();
+      expect(attempts).toHaveLength(Number(before.count) + 1);
+      expect(attempts).toEqual(
+        attempts.map(() =>
+          expect.objectContaining({
+            terminalEvidenceAt: expect.any(Date),
+            contactLostAt: null,
+          }),
+        ),
+      );
+      expect(await packages.list(host.ownerId)).toEqual([]);
+    }
+    const startWorking = (key: string, pluginId?: string) =>
+      dispatchCommand(
+        caller,
+        {
+          type: "plugins.publish",
+          name: "working-launch-fixture",
+          idempotencyKey: key,
+          ...(pluginId ? { pluginId } : {}),
+          parts: {
+            server: {
+              kind: "launch",
+              targetDeviceId: deviceId,
+              launch: {
+                command: "node",
+                args: [join(working.plugin, "server.cjs")],
+                env: { ...working.registration.launch.env, FIXTURE_REVISION: key },
+              },
+            },
+          },
+        },
+        door,
+      );
+    const started = await startWorking("start-working");
+    expect(started).toMatchObject({ status: "done", output: { type: "plugins.publish" } });
+    const pluginId = (started as { output: { pluginId: string } }).output.pluginId;
+    const state = (terminal: boolean) =>
+      db
+        .selectFrom("pluginServerAttempts")
+        .selectAll()
+        .where("connectionId", "=", agent.id)
+        .where("terminalEvidenceAt", terminal ? "is not" : "is", null);
+    const firstStart = await state(false).executeTakeFirstOrThrow();
+    expect(await startWorking("replace-working", pluginId)).toMatchObject({
+      status: "done",
+      output: { pluginId },
+    });
+    expect(await state(true).where("id", "=", firstStart.id).executeTakeFirst()).toMatchObject({
+      contactLostAt: null,
+    });
+    const replacement = await state(false).executeTakeFirstOrThrow();
+    await expect(
+      dispatchCommand(
+        caller,
+        {
+          type: "plugins.server.stop",
+          idempotencyKey: "stop-working",
+          pluginId,
+        },
+        door,
+      ),
+    ).resolves.toMatchObject({ status: "done" });
+    expect(await state(true).where("id", "=", replacement.id).executeTakeFirst()).toMatchObject({
+      contactLostAt: null,
+    });
+    expect(await state(false).execute()).toEqual([]);
+    await expect(
+      dispatchCommand(
+        caller,
+        {
+          type: "plugins.server.start",
+          idempotencyKey: "restart-working",
+          pluginId,
+        },
+        door,
+      ),
+    ).resolves.toMatchObject({ status: "done" });
+    const running = await state(false).executeTakeFirstOrThrow();
+    const backend = await new PluginRegistryStore(db).backend(host.ownerId, pluginId);
+    await packages.removePublishedServer(
+      { userId: host.ownerId },
+      {
+        serverId: IntegrationServerIdSchema.parse(running.resourceId),
+        packageId: backend!.packageId,
+      },
+      "remove-working",
+    );
+    expect(await state(true).where("id", "=", running.id).executeTakeFirst()).toMatchObject({
+      contactLostAt: null,
+    });
+    await packages.add(
+      { userId: host.ownerId },
+      {
+        name: "native-clean-failure",
+        computerId: deviceId,
+        launch: { command: "opensteer-missing-executable-for-test" },
+      },
+      "native-clean-failure",
+    );
+    await waitForCondition(async () =>
+      (await packages.options.store.localMcp.list()).some(
+        (row) =>
+          row.pluginName === "native-clean-failure" &&
+          Boolean(row.statusDetail) &&
+          !row.runtimeRequested,
+      ),
+    );
+
+    const replacementTarget = (await startWorking("retire-start")) as {
+      output: { pluginId: string };
+    };
+    const unretired = await state(false).executeTakeFirstOrThrow();
+    const retire = vi
+      .spyOn(packages.options.localServers, "retireServerSessions")
+      .mockRejectedValueOnce(new Error("Retire acknowledgement lost"));
+    try {
+      await expect(
+        startWorking("retire-lost", replacementTarget.output.pluginId),
+      ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+    } finally {
+      retire.mockRestore();
+    }
+    const unsent = await state(true)
+      .where("resourceId", "=", unretired.resourceId)
+      .where("generation", ">", unretired.generation)
+      .executeTakeFirstOrThrow();
+    expect(unsent.contactLostAt).toBeNull();
+    expect(await state(false).where("id", "=", unretired.id).executeTakeFirst()).toBeDefined();
+    const allAttempts = await db
+      .selectFrom("pluginServerAttempts")
+      .select("id")
+      .where("connectionId", "=", agent.id)
+      .orderBy("id")
+      .execute();
+    await runner.close();
+    closers.shift();
+    await waitForCondition(async () => !host.runtime.computerApps.mcpServerFence(runner.runnerId));
+    await expect(
+      dispatchCommand(caller, publish("offline-launch-fixture"), door),
+    ).rejects.toMatchObject({
+      code: "runner_offline",
+      message: expect.stringContaining("not queued"),
+    });
+    expect(
+      await db
+        .selectFrom("plugins")
+        .select("id")
+        .where("name", "=", "offline-launch-fixture")
+        .execute(),
+    ).toEqual([]);
+    expect(
+      await db
+        .selectFrom("pluginServerAttempts")
+        .select("id")
+        .where("connectionId", "=", agent.id)
+        .orderBy("id")
+        .execute(),
+    ).toEqual(allAttempts);
+    await host.store.revokeRunner(runner.runnerId, host.ownerId);
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "plugins.remove",
+        pluginId: replacementTarget.output.pluginId,
+        idempotencyKey: "remove-retired",
+      },
+      { headers: host.ownerHeaders },
+    );
+    expect(
+      await new PluginRegistryStore(db).backend(host.ownerId, replacementTarget.output.pluginId),
+    ).toBeUndefined();
+    expect(
+      await packages.options.store.localMcp.get(
+        IntegrationServerIdSchema.parse(unretired.resourceId),
+      ),
+    ).toBeNull();
+  }, 60_000);
+
+  it("runs a plugin's server on the Mac where it was placed, and nowhere else", async () => {
     const artifactDirectory =
       process.env.OPENSTEER_LOCAL_MCP_E2E_ARTIFACT_DIR ??
       (await mkdtemp(join(tmpdir(), "opensteer-local-mcp-e2e-")));
@@ -104,7 +1252,7 @@ integration("MCP servers on a computer", () => {
       });
       closers.unshift(() => computer.close());
 
-      // 1. Installed, pinned to the Mac, and nothing started anywhere yet.
+      // Install pins the launch to this Mac and starts discovery there.
       await host.runtime.localServers.installPackage({
         actorUserId: host.ownerId,
         directory: fixture.plugin,
@@ -115,52 +1263,20 @@ integration("MCP servers on a computer", () => {
       const server = await serverRow(host);
       const namespace = localNamespace("notes-fixture", `app_server_${server.id}`);
       expect(server.transport).toMatchObject({ runnerId: computer.runnerId, type: "runner" });
-      expect(server.status).toBe("needs-attention");
       const launch = (server.transport as { readonly launch: LocalMcpLaunch }).launch;
       expect(launch).toMatchObject({ command: "sh", type: "stdio" });
-      expect(await readPid(fixture.pidFile)).toBeNull();
-      record("installed and waiting", { launch, server: server.id });
-
-      // Review is owner-only; summaries never carry launch secrets.
-      const asked = await waitingRequest(host, server.id);
-      expect(asked.server?.launch).toEqual(launch);
-      expect(asked.definitionDigest).toBe(localMcpLaunchDigest(launch));
-      const persistedTarget = await host.store.database
-        .selectFrom("computerAppSetupRequests")
-        .select("runnerId as deviceId")
-        .where("id", "=", asked.id)
-        .executeTakeFirstOrThrow();
-      expect(persistedTarget.deviceId).toBe(
-        await host.store.requireSelfDeviceId(computer.runnerId),
-      );
-
-      const summaries = await testRpcData(
-        host.origin,
-        "integration.computer.setup.list",
-        {},
-        { headers: host.ownerHeaders },
-      );
-      expect(summaries.requests.find(({ id }) => id === asked.id)?.server).not.toHaveProperty(
-        "launch",
-      );
-      const reviewed = await testRpcData(
-        host.origin,
-        "integration.computer.setup.review",
-        { setupRequestId: asked.id },
-        { headers: host.ownerHeaders },
-      );
-      expect(reviewed.request.server?.launch).toEqual(launch);
-      // It says what allowing covers: the command, and the files of its folder it runs.
-      expect(reviewed.request.reason).toMatch(
-        /^Allowing it covers this command and the 1 file in its folder \(\d+\.\d KB\); a program it starts from elsewhere on this computer is covered by its command only\. Once allowed, it runs as you on this computer, with your permissions, not in a sandbox\.$/u,
-      );
-
-      // 3. Approved on the Mac: started there once, and its tools listed.
-      const approved = await computer.answer(asked.id, {
-        setupRequestId: asked.id,
-        kind: "allow",
-      });
-      expect(approved.kind).toBe("allowed");
+      const expectNoLaunchReview = async () => {
+        const { requests } = await testRpcData(
+          host.origin,
+          "integration.computer.setup.list",
+          {},
+          {
+            headers: host.ownerHeaders,
+          },
+        );
+        expect(requests.filter(({ kind }) => kind === "server")).toEqual([]);
+      };
+      await expectNoLaunchReview();
       await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
       const tools = await host.store.database
         .selectFrom("integrationTools")
@@ -180,7 +1296,7 @@ integration("MCP servers on a computer", () => {
         "unframed",
       ]);
       expect(await readPid(fixture.pidFile)).not.toBeNull();
-      record("approved and discovered", tools);
+      record("started and discovered", tools);
 
       const fence = {
         auxiliaryStreamId: "rax_00000000-0000-4000-8000-000000000000",
@@ -218,6 +1334,7 @@ integration("MCP servers on a computer", () => {
       expect(failedFrames).toEqual([
         expect.objectContaining({
           type: "runner.integrations.mcp.closed",
+          confirmed: true,
           error: expect.objectContaining({ code: "failed" }),
         }),
       ]);
@@ -376,49 +1493,11 @@ integration("MCP servers on a computer", () => {
       expect(reasked).toEqual([]);
       record("installed again", { reasked });
 
-      // 11. Registered again with a changed launch: the previous version stops, nothing runs
-      // until the Mac's owner allows the new one, and the Request says how it changed.
-      const allowAgain = async (expected: RegExp) => {
-        const asked = await waitingRequest(host, server.id);
-        const changed = (await serverRow(host)).transport as { readonly launch: LocalMcpLaunch };
-        expect(asked.definitionDigest).toBe(localMcpLaunchDigest(changed.launch));
-        const review = await testRpcData(
-          host.origin,
-          "integration.computer.setup.review",
-          { setupRequestId: asked.id },
-          { headers: host.ownerHeaders },
-        );
-        expect(review.request.reason).toMatch(expected);
-        // The tools its approved launch listed stay listed, and the path an agent holds is
-        // refused with why it waits, not as unknown.
-        const waiting = {
-          code: "setup_required",
-          message: "Waiting for approval on the computer that runs it.",
-          next: "Wait for the person to review it on the computer that runs it.",
-        };
-        const echo = `tools[${JSON.stringify(namespace)}].echo`;
-        const listed = await gateway.call("plugin_search", { namespace });
-        expect(listed).toMatchObject({
-          items: expect.arrayContaining([expect.objectContaining({ path: echo })]),
-          namespaces: [expect.objectContaining({ blocked: waiting })],
-        });
-        // Named and described only, without its saved input type, until it may be called.
-        for (const item of listed.items as Record<string, unknown>[])
-          expect(Object.keys(item).sort()).toEqual(["description", "path"]);
-        expect(await gateway.call("plugin_describe", { paths: [echo] })).toMatchObject({
-          items: [{ path: echo, description: expect.any(String) }],
-          namespaces: [expect.objectContaining({ blocked: waiting })],
-        });
-        expect(
-          (await gateway.call("plugin_describe", { paths: [echo] })).items as object[],
-        ).toEqual([expect.not.objectContaining({ signature: expect.anything() })]);
-        const refused = await pluginCall(gateway, echo, { text: "unapproved" });
-        expect(refused.raw).toMatchObject({ isError: true, structuredContent: { error: waiting } });
-        expect(
-          (await computer.answer(asked.id, { setupRequestId: asked.id, kind: "allow" })).kind,
-        ).toBe("allowed");
+      // Replacing the launch or its files ends the old process and starts the new version.
+      const discoveredLaunch = async () => {
         await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
-        return { launch: changed.launch, review: review.request.reason, refused: refused.failure };
+        await expectNoLaunchReview();
+        return ((await serverRow(host)).transport as { readonly launch: LocalMcpLaunch }).launch;
       };
       const previous = Number(said(await call("pid", {})));
       expect(alive(previous)).toBe(true);
@@ -431,10 +1510,10 @@ integration("MCP servers on a computer", () => {
         runnerId: computer.runnerId,
       });
       await waitForCondition(async () => !alive(previous), 15_000);
-      const command = await allowAgain(/^How it runs changed since you allowed it\. /u);
-      expect(command.launch).not.toEqual(launch);
+      const command = await discoveredLaunch();
+      expect(command).not.toEqual(launch);
       expect(said(await call("echo", { text: "changed" }))).toBe("echo: changed");
-      record("installed with a changed launch", { previous, ...command });
+      record("installed with a changed launch", { previous, launch: command });
 
       // 11b. Registered again with one file changed: asked again, naming that file.
       const edited = Number(said(await call("pid", {})));
@@ -450,11 +1529,10 @@ integration("MCP servers on a computer", () => {
         runnerId: computer.runnerId,
       });
       await waitForCondition(async () => !alive(edited), 15_000);
-      const file = await allowAgain(
-        /^Changed since you allowed it: changed server\.cjs \([\d.]+ KB → [\d.]+ KB\)\. Allowing it covers/u,
-      );
+      const file = await discoveredLaunch();
+      expect(file.packageDigest).not.toBe(command.packageDigest);
       expect(said(await call("echo", { text: "edited" }))).toBe("echo: edited");
-      record("installed with a changed file", { edited, ...file });
+      record("installed with a changed file", { edited, launch: file });
 
       // 12. Uninstalled: nothing waits on the Mac and nothing runs.
       const last = Number(said(await call("pid", {})));
@@ -532,8 +1610,23 @@ integration("MCP servers on a computer", () => {
           { idempotencyKey: `${key}:${randomUUID()}`, ...command } as never,
           { headers: host.ownerHeaders },
         );
+      const awaitServer = async (step: string, predicate: () => Promise<boolean>) => {
+        try {
+          await waitForCondition(predicate, 30_000);
+        } catch (error) {
+          const row = await serverRow(host);
+          const state = await host.runtime.localServers.options.store.localMcp.get(row.id);
+          throw new Error(
+            `${step}: server is ${row.status}, requested=${state?.runtimeRequested}, detail=${row.statusDetail}`,
+            { cause: error },
+          );
+        }
+      };
       const started = (value: string) =>
-        waitForCondition(async () => (await readText(fixture.seenFile)) === value, 30_000);
+        awaitServer(
+          "Launch with corrected secrets",
+          async () => (await readText(fixture.seenFile)) === value,
+        );
 
       const install = (key: string, runnerId?: typeof computer.runnerId) =>
         host.runtime.localServers.installPackage({
@@ -550,15 +1643,6 @@ integration("MCP servers on a computer", () => {
         env: expect.not.objectContaining({ CAMERA_PASSWORD: expect.anything() }),
         secrets: [{ name: "CAMERA_PASSWORD", title: "Camera password" }],
       });
-      const asked = await waitingRequest(host, server.id);
-      const review = (id: string) =>
-        testRpcData(
-          host.origin,
-          "integration.computer.setup.review",
-          { setupRequestId: id },
-          { headers: host.ownerHeaders },
-        );
-      expect((await review(asked.id)).savedSecrets).toEqual([]);
       const yours = () =>
         testRpcData(
           host.origin,
@@ -566,26 +1650,28 @@ integration("MCP servers on a computer", () => {
           {},
           { headers: host.ownerHeaders },
         ).then(({ servers }) => servers);
-      // Listed for its computer's owner to change only once allowed there.
-      expect(await yours()).toEqual([]);
-
-      // Allowing needs every secret, and only the ones its launch declares.
-      const answer = (id: string, secrets?: Record<string, string>) =>
-        dispatch("answer", {
-          decision: "allow",
-          setupRequestId: id,
-          ...(secrets ? { secrets } : {}),
-          type: "integration.computer.setup.respond",
+      expect(await yours()).toEqual([
+        expect.objectContaining({
+          id: server.id,
+          secrets: [expect.objectContaining({ name: "CAMERA_PASSWORD" })],
+        }),
+      ]);
+      const setSecrets = (secrets: Record<string, string>) =>
+        dispatch("secrets", {
+          secrets,
+          serverId: server.id,
+          type: "integration.server.secrets.set",
         });
-      await expect(answer(asked.id)).rejects.toThrow("Enter Camera password.");
-      await expect(answer(asked.id, { CAMERA_PASSWORD: "x", OTHER: "y" })).rejects.toThrow(
+      await expect(setSecrets({})).rejects.toThrow("Enter Camera password.");
+      await expect(setSecrets({ CAMERA_PASSWORD: "x", OTHER: "y" })).rejects.toThrow(
         "This server doesn't ask for OTHER.",
       );
       expect(await readText(fixture.seenFile)).toBeNull();
-      expect((await waitingRequest(host, server.id)).id).toBe(asked.id);
-
-      await answer(asked.id, { CAMERA_PASSWORD: "hunter2" });
-      await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
+      await setSecrets({ CAMERA_PASSWORD: "hunter2" });
+      await awaitServer(
+        "First secret entered",
+        async () => (await serverRow(host)).status === "active",
+      );
       await started("hunter2");
       const sealed = await host.store.database
         .selectFrom("integrationServerSecrets")
@@ -636,11 +1722,14 @@ integration("MCP servers on a computer", () => {
         serverId: server.id,
         type: "integration.server.secrets.set",
       });
-      await waitForCondition(
+      await awaitServer(
+        "Failed launch reports the diagnostic",
         async () => (await serverRow(host)).statusDetail?.includes("could not sign in") ?? false,
-        30_000,
       );
       expect((await serverRow(host)).statusDetail).not.toContain("leaky-hunter3");
+      expect(await host.runtime.localServers.options.store.localMcp.get(server.id)).toMatchObject({
+        runtimeRequested: false,
+      });
       expect(
         JSON.stringify(
           await testRpcData(
@@ -658,22 +1747,12 @@ integration("MCP servers on a computer", () => {
       });
       await started("swordfish");
 
-      // A new launch is asked about again; leaving the field blank keeps the value.
+      // The new launch keeps secrets it still declares on the same computer.
       await fixture.changeLaunch();
-      await install("update");
-      const askedAgain = await waitingRequest(host, server.id);
-      expect((await review(askedAgain.id)).savedSecrets).toEqual(["CAMERA_PASSWORD"]);
-      await expect(
-        dispatch("early", {
-          secrets: { CAMERA_PASSWORD: "too-early" },
-          serverId: server.id,
-          type: "integration.server.secrets.set",
-        }),
-      ).rejects.toThrow("It's waiting for approval.");
       await writeFile(fixture.seenFile, "");
-      await answer(askedAgain.id);
+      await install("update");
       await started("swordfish:2");
-      await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
+      await awaitServer("Updated launch", async () => (await serverRow(host)).status === "active");
       expect((await serverRow(host)).transport).toMatchObject({ runnerId: computer.runnerId });
       // Registered again exactly so: nothing changes and nothing is asked.
       const before = await serverRow(host);
@@ -702,25 +1781,28 @@ integration("MCP servers on a computer", () => {
           await install("declare");
         };
         await declare(["CAMERA_PASSWORD", "EXTRA_PASSWORD"]);
-        let next = await waitingRequest(host, server.id);
-        expect((await review(next.id)).savedSecrets).toEqual(["CAMERA_PASSWORD"]);
-        await answer(next.id, { EXTRA_PASSWORD: "extra" });
-        await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
+        await setSecrets({ EXTRA_PASSWORD: "extra" });
+        await awaitServer(
+          "Additional secret entered",
+          async () => (await serverRow(host)).status === "active",
+        );
         await declare(["RENAMED_PASSWORD"]);
-        next = await waitingRequest(host, server.id);
-        expect((await review(next.id)).savedSecrets).toEqual([]);
         expect(
           await host.store.database
             .selectFrom("integrationServerSecrets")
             .select("serverId")
             .execute(),
         ).toEqual([]);
-        await answer(next.id, { RENAMED_PASSWORD: "renamed" });
-        await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
+        await setSecrets({ RENAMED_PASSWORD: "renamed" });
+        await awaitServer(
+          "Renamed secret entered",
+          async () => (await serverRow(host)).status === "active",
+        );
         await declare([]);
-        next = await waitingRequest(host, server.id);
-        await answer(next.id);
-        await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
+        await awaitServer(
+          "Secret removed from launch",
+          async () => (await serverRow(host)).status === "active",
+        );
         expect(
           await host.store.database
             .selectFrom("integrationServerSecrets")
@@ -734,21 +1816,6 @@ integration("MCP servers on a computer", () => {
             .where("kind", "=", "server")
             .execute(),
         ).toEqual([]);
-        fixture.registration.name = "second";
-        await install("new-server");
-        const second = await host.store.database
-          .selectFrom("integrationServers")
-          .selectAll()
-          .where("name", "=", "second")
-          .executeTakeFirstOrThrow();
-        const secondRequest = await waitingRequest(host, second.id);
-        await dispatch("decline", {
-          type: "integration.computer.setup.respond",
-          decision: "deny",
-          setupRequestId: secondRequest.id,
-        });
-        await install("reinstall-declined");
-        expect((await waitingRequest(host, second.id)).id).not.toBe(secondRequest.id);
       }
 
       // Uninstalled: its secrets go with it.
@@ -850,24 +1917,6 @@ async function serverRow(host: MachineAccessHost) {
     .executeTakeFirstOrThrow();
 }
 
-async function waitingRequest(
-  host: MachineAccessHost,
-  serverId: string,
-): Promise<ComputerAppSetupRequest> {
-  let found: ComputerAppSetupRequest | undefined;
-  await waitForCondition(async () => {
-    const requests = await new IntegrationPlatformStore(
-      host.store.database,
-    ).listComputerAppSetupRequests(host.ownerId);
-    found = requests.find(
-      (request) => request.kind === "server" && request.definitionId === serverId,
-    );
-    return found !== undefined;
-  }, 15_000);
-  if (!found) throw new Error("The Mac was not asked");
-  return found;
-}
-
 async function readPid(file: string): Promise<number | null> {
   try {
     return Number((await readFile(file, "utf8")).trim());
@@ -912,7 +1961,7 @@ async function pluginFixture(work: string) {
 
   await writeFile(
     join(plugin, "server.cjs"),
-    `const { appendFileSync, writeFileSync } = require("node:fs");
+    `const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 const { Server } = require(${sdk("server/index.js")});
 const { StdioServerTransport } = require(${sdk("server/stdio.js")});
 const { CallToolRequestSchema, ListToolsRequestSchema } = require(${sdk("types.js")});
@@ -932,6 +1981,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
   ],
 }));
 server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+  if (params.name === "echo" && process.env.PLUGIN_COUNTER && params.arguments.text === "counter") {
+    const file = require("node:path").join(process.env.PLUGIN_DATA, "counter.txt");
+    const value = (existsSync(file) ? Number(readFileSync(file, "utf8")) : 0) + 1;
+    writeFileSync(file, String(value));
+    return { content: [{ text: "counter:" + value, type: "text" }] };
+  }
   if (params.name === "echo") return { content: [{ text: "echo: " + params.arguments.text, type: "text" }] };
   if (params.name === "note") {
     appendFileSync(process.env.NOTES_FILE, params.arguments.text + "\\n");

@@ -20,6 +20,8 @@ function fixture(app: PublishedApp) {
     record: async () => current,
     setLastError: async () => false,
     runtimeSet: async () => [],
+    abandonServerStream: async () => {},
+    fenceUnconfirmedServerLaunches: async () => {},
     deleting: async () => [],
     // No one else may open it: its access list is empty.
     access: async () => [],
@@ -259,7 +261,7 @@ it("serves stored HTML with origin bootstrap while keeping the capability docume
 });
 
 it("scopes change effects per mutation and suppresses duplicate unchanged runner running reports", async () => {
-  const app = serverApp();
+  const app = serverApp("stopped");
   const changed = vi.fn();
   const apps = {
     get: vi.fn(async () => app),
@@ -274,6 +276,7 @@ it("scopes change effects per mutation and suppresses duplicate unchanged runner
     resetSurface: vi.fn(async () => ({ surfaces: [], affectedAppIds: [app.id] })),
     grantApiAccess: vi.fn(async () => undefined),
     revokeApiAccess: vi.fn(async () => undefined),
+    validateRollback: vi.fn(async () => app),
     rollback: vi.fn(async () => ({
       app,
       retiredServer: null,

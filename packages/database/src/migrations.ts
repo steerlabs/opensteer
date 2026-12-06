@@ -49,7 +49,12 @@ import {
 } from "./app-unified-hosted-migration.js";
 export { appUnifiedHostedPublishingMigrationName } from "./app-unified-hosted-migration.js";
 import { applyPluginRegistry, pluginRegistryMigrationName } from "./plugin-registry-migration.js";
+import {
+  applyPluginServerCutover,
+  pluginServerCutoverMigrationName,
+} from "./plugin-server-cutover-migration.js";
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
+export { pluginServerCutoverMigrationName } from "./plugin-server-cutover-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1334,6 +1339,7 @@ export function migrationProvider(options?: {
                 },
               },
               [pluginRegistryMigrationName]: { up: applyPluginRegistry },
+              [pluginServerCutoverMigrationName]: { up: applyPluginServerCutover },
             }
           : {}),
       };

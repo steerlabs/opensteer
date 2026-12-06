@@ -30,6 +30,8 @@ export {
   type SetComputerConnectionResult,
 } from "./computer-connection-writes.js";
 import { ComputerConnectionStore } from "./computer-connection-store.js";
+import type { UserId } from "@opensteer/core";
+import { admitExecution, admitPluginHomeSource, type AuthoritySubject } from "./resource-access.js";
 
 /** Stable facade over aggregate-specific integration persistence stores. */
 export class IntegrationPlatformStore {
@@ -102,6 +104,11 @@ export class IntegrationPlatformStore {
 
   replayAdministration(identity: AdministrationCommandIdentity) {
     return replayAdministrationCommand(this.#database, identity);
+  }
+
+  async admitPluginSource(ownerUserId: UserId, subject: AuthoritySubject) {
+    const execution = await admitExecution(this.#database, { ownerUserId, subject });
+    return admitPluginHomeSource(this.#database, execution);
   }
 
   /** Serializes a local tool's dispatch with changes to its committed authority. */

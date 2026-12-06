@@ -291,6 +291,7 @@ object IntegrationsWire {
 
     fun mcpUnapproved(fence: AuxiliaryFence, sessionId: String): JsonObject = jsonObject(
         *fence.fields(),
+        "confirmed" to jsonOf(true),
         "error" to jsonObject(
             "code" to jsonOf("unapproved"),
             "message" to jsonOf("An Android phone runs no MCP servers."),

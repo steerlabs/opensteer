@@ -9,7 +9,7 @@ import {
 import { randomUUID } from "node:crypto";
 import type { Kysely, Transaction } from "kysely";
 import { OpensteerError, type UserId, type RunnerId, type ThreadId } from "@opensteer/core";
-import type { DatabaseSchema } from "./schema.js";
+import type { DatabaseSchema, PluginStaticPages } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
 import { topLevelThread } from "./thread-lineage.js";
 
@@ -125,7 +125,9 @@ export class PluginStore {
       /** The definition `digest` follows. */
       packageFormat: string;
       manifest: Readonly<Record<string, unknown>>;
+      pages?: PluginStaticPages | undefined;
       setupThreadId?: ThreadId | null;
+      originConnectionId?: string | undefined;
     },
     transaction?: Transaction<DatabaseSchema>,
   ) {
@@ -148,6 +150,7 @@ export class PluginStore {
           scope: "deployment",
           source: jsonValue(input.source),
           installedBy: input.actorUserId,
+          ...(input.originConnectionId ? { originConnectionId: input.originConnectionId } : {}),
           setupThreadId: input.setupThreadId ?? null,
           currentVersionId: null,
           createdAt: now,
@@ -169,6 +172,7 @@ export class PluginStore {
           pluginId: input.id,
           digest: input.digest,
           manifest: jsonValue(cleanPluginDeviceName(input.manifest)),
+          ...(input.pages ? { pages: jsonValue(input.pages) } : {}),
           packageFormat: input.packageFormat,
           createdAt: now,
         })
@@ -191,6 +195,7 @@ export class PluginStore {
       /** The definition `digest` follows. */
       packageFormat: string;
       manifest: Readonly<Record<string, unknown>>;
+      pages?: PluginStaticPages | undefined;
       setupThreadId?: ThreadId | null;
     },
     transaction?: Transaction<DatabaseSchema>,
@@ -215,6 +220,7 @@ export class PluginStore {
           pluginId: plugin.id,
           digest: input.digest,
           manifest: jsonValue(cleanPluginDeviceName(input.manifest)),
+          ...(input.pages ? { pages: jsonValue(input.pages) } : {}),
           packageFormat: input.packageFormat,
           createdAt: new Date(),
         })
@@ -277,6 +283,7 @@ export class PluginStore {
           pluginId: plugin.id,
           digest: input.digest,
           manifest: jsonValue(from.manifest),
+          ...(from.pages ? { pages: jsonValue(from.pages) } : {}),
           packageFormat: input.packageFormat,
           createdAt: now,
         })

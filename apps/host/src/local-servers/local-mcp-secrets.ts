@@ -104,6 +104,7 @@ export class LocalMcpSecrets {
     if (missing.length > 0)
       throw new OpensteerError({
         code: "conflict",
+        reason: "server-secret-required",
         message: `${missing.map(({ title }) => title).join(", ")} isn't set. Its computer's owner can enter it in Settings, Plugins.`,
       });
     return Object.fromEntries(declared.map(({ name }) => [name, stored[name]!]));
