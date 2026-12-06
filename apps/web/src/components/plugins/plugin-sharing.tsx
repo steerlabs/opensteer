@@ -22,7 +22,7 @@ function useShareActions(data: InstalledPluginView, reload: () => void) {
   const { hosted, plugin, share } = data;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const kind = hosted?.kind ?? (data.server?.kind === "http" ? "server" : "static");
+  const hostedServer = hosted?.kind ? hosted.kind !== "static" : data.server?.kind === "http";
   const status = hosted ? hostedStatus(hosted) : null;
   const entry = share?.entries[0];
   const shared = appIsShared(data);
@@ -66,7 +66,7 @@ function useShareActions(data: InstalledPluginView, reload: () => void) {
     busy,
     error,
     hosted,
-    kind,
+    hostedServer,
     status,
     shared,
     entry,
@@ -137,7 +137,7 @@ export function PluginSharing({
     const timer = setTimeout(() => setCopiedLink(null), 2_000);
     return () => clearTimeout(timer);
   }, [copiedLink]);
-  const hasLogs = share.hosted && share.kind === "server" && share.status !== "archived";
+  const hasLogs = share.hosted && share.hostedServer && share.status !== "archived";
   return (
     <section className="settings-group" aria-label="Sharing">
       <h2 className="settings-group__title">Sharing</h2>
@@ -372,7 +372,7 @@ function CloudSettings({ share }: { readonly share: ShareActions }) {
   const [value, setValue] = useState("");
   const [confirming, setConfirming] = useState(false);
   const deploying = share.busy || hosted.operation !== null;
-  const server = share.kind === "server";
+  const server = share.hostedServer;
   // An archived copy publishes only when the person shares it again, never from a setting.
   const archived = share.status === "archived";
   const keyCheck = AppHostedEnvKeySchema.safeParse(key);
