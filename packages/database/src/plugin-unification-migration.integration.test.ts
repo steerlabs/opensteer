@@ -773,10 +773,23 @@ it("preserves app, engine and runner estates and their backend identities across
       )
     ).rows,
   ).toEqual(before);
-  await database.deleteFrom("integrationServers").where("id", "=", waiting.id).execute();
+  await new LocalMcpServerStore(database).removeStoppedServer(home.userId, waiting.id);
   expect(await registry.get(home.userId, waitingPlugin)).toBeUndefined();
   expect(await registry.get(home.userId, approvedPlugin)).toBeDefined();
   expect(await registry.localServerId(waiting.id)).toBe(waitingPlugin);
+  expect(
+    await registry.canonicalGrant({
+      scope: "selected",
+      tasks: false,
+      resources: [
+        { kind: "plugin", access: "read", target: { kind: "local-server", serverId: waiting.id } },
+      ],
+    }),
+  ).toMatchObject({
+    resources: [
+      { kind: "plugin", access: "read", target: { kind: "installed", pluginId: waitingPlugin } },
+    ],
+  });
 });
 
 it("reprojects direct servers on install, stop, rename and device removal", async () => {

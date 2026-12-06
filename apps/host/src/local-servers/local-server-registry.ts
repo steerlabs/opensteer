@@ -108,6 +108,7 @@ export class LocalServerRegistry {
     requestId: string,
     authorize?: () => Promise<void>,
     publication?: { readonly authority: CommandAuthority; readonly command: Command },
+    expectedPackageId?: string,
   ) {
     const store = this.#options.store;
     const administration = {
@@ -134,6 +135,7 @@ export class LocalServerRegistry {
         threadId: actor.threadId,
         subject: actor.subject,
         publication,
+        expectedPackageId,
         requestId,
         runnerId,
       });
@@ -311,6 +313,7 @@ export class LocalServerRegistry {
     readonly subject?: AuthoritySubject | undefined;
     readonly publication?:
       { readonly authority: CommandAuthority; readonly command: Command } | undefined;
+    readonly expectedPackageId?: string | undefined;
     readonly requestId: string;
     readonly runnerId: RunnerId | undefined;
   }): Promise<{
@@ -323,6 +326,8 @@ export class LocalServerRegistry {
     const currentPlugin = (await store.plugins.list()).find(
       (p) => p.name === name && p.installedBy === input.actorUserId,
     );
+    if (input.expectedPackageId !== undefined && currentPlugin?.id !== input.expectedPackageId)
+      throw raisedBeforeEffect(refused("not_found", commandNotFoundMessage));
     const setupThreadId = input.threadId
       ? await store.plugins.setupThread(input.threadId)
       : undefined;
@@ -346,6 +351,8 @@ export class LocalServerRegistry {
     const previousServers = previous
       ? (await store.localMcp.list()).filter((s) => s.installationId === previous.id)
       : [];
+    if (input.expectedPackageId && previousServers.length !== 1)
+      throw raisedBeforeEffect(refused("not_found", commandNotFoundMessage));
     const runnerId =
       plugin.servers.length > 0
         ? await localServers.pluginComputer(

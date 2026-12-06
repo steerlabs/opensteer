@@ -1799,12 +1799,8 @@ export class ComputerAppHub {
   }
 
   /**
-   * Opens a session with an MCP server that computer runs, resolving once
-   * the computer started it. The computer decides whether it may: it runs
-   * only a launch its owner approved there, and refuses anything else as
-   * `unapproved`. Messages go through unread both ways; `onclose` is called
-   * once, with why, whenever the session ends other than by `close`. Aborting
-   * `signal` while it opens ends it there, and on the computer.
+   * Opens the admitted launch on its fenced Runner and waits for the opened frame.
+   * Messages go through unread both ways. Aborting while it opens closes the session.
    */
   mcpServerFence(runnerId: RunnerId) {
     const stream = this.#byRunner.get(runnerId)?.stream;

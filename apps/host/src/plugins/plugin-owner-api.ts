@@ -1150,11 +1150,16 @@ export class PluginOwnerApi {
         throw invalidPublication(
           "This publication cannot yet combine static pages with a standalone MCP server.",
         );
-      if (command.pluginId)
-        throw new OpensteerError({
-          code: "bad_request",
-          message: "Publish this server by its registered name.",
-        });
+      const existing = command.pluginId
+        ? await runtime.registry.backend(userId, command.pluginId)
+        : undefined;
+      if (command.pluginId && (existing?.kind !== "local-server" || !existing.packageId))
+        throw raisedBeforeEffect(
+          new OpensteerError({
+            code: "not_found",
+            message: "That item is unavailable.",
+          }),
+        );
       const publication = authority ? { authority, command } : undefined;
       const registration = await runtime.packages.add(
         { userId },
@@ -1170,6 +1175,7 @@ export class PluginOwnerApi {
           : command.idempotencyKey,
         undefined,
         publication,
+        existing?.packageId ?? undefined,
       );
       const plugin = await runtime.registry.packageServer(userId, registration.server.pluginId);
       if (!plugin?.activeVersion)

@@ -958,8 +958,7 @@ export class LocalServerService {
 
   /**
    * What an update keeps of a server a computer runs: the secrets the new launch still declares.
-   * Its approval does not carry; a launch that changed in any way, its folder's files included,
-   * waits for its computer's owner again, and the previous launch stops meanwhile.
+   * The previous launch ends before discovery opens the new server.
    */
   retainedServer(
     ...[existing, discovered]: Parameters<NonNullable<InstallIntegrationInput["retainedServer"]>>

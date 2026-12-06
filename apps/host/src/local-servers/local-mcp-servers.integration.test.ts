@@ -167,13 +167,14 @@ integration("MCP servers on a computer", () => {
       code: "bad_request",
       message: expect.stringContaining("bare executable"),
     });
-    const startWorking = (key: string) =>
+    const startWorking = (key: string, pluginId?: string) =>
       dispatchCommand(
         caller,
         {
           type: "plugins.publish",
           name: "working-launch-fixture",
           idempotencyKey: key,
+          ...(pluginId ? { pluginId } : {}),
           parts: {
             server: {
               kind: "launch",
@@ -198,7 +199,7 @@ integration("MCP servers on a computer", () => {
         .where("connectionId", "=", agent.id)
         .where("terminalEvidenceAt", terminal ? "is not" : "is", null);
     const firstStart = await state(false).executeTakeFirstOrThrow();
-    expect(await startWorking("replace-working")).toMatchObject({
+    expect(await startWorking("replace-working", pluginId)).toMatchObject({
       status: "done",
       output: { pluginId },
     });

@@ -45,7 +45,7 @@ function changedServer() {
 
 /** An installed MCP server that one computer runs, as the Host tracks it. */
 export interface LocalMcpServerRecord {
-  /** The launch this server's computer approved, or null until it has. */
+  /** Historical approval retained for legacy views. */
   readonly approvedLaunchDigest: string | null;
   readonly id: IntegrationServerId;
   readonly installationId: IntegrationInstallationId;
@@ -686,7 +686,7 @@ export class LocalMcpServerStore {
     });
   }
 
-  /** Why the approved server could not be listed on its computer. */
+  /** Records why discovery could not list the requested launch. */
   async recordFailure(input: {
     readonly detail: string;
     readonly launchDigest: string;

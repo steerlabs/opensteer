@@ -264,7 +264,11 @@ export async function runCommandEffect<T>(input: {
     output = await input.act(begun?.kind === "prior");
   } catch (error) {
     if (error instanceof OpensteerError && terminalFailures.has(error)) {
-      const receipt = failed(error.message, { type: input.attempt.type }, error.code);
+      const receipt = failed(
+        error.message.slice(0, 2_000).toWellFormed(),
+        { type: input.attempt.type },
+        error.code,
+      );
       await settle("failed", receipt);
       return { status: "failed", error, receipt };
     }

@@ -46,6 +46,7 @@ describeStore("plugin devices", (test) => {
       computerApps: {
         withRunnerAdmission: async <A>(_runner: RunnerId, work: () => Promise<A> | A): Promise<A> =>
           work(),
+        stopMcpServer: async () => undefined,
       } as DeviceServicesTestOptions["computerApps"],
       isRunnerConnected: () => false,
       secretVault: new AesGcmSecretVault(
@@ -276,6 +277,7 @@ describeStore("plugin devices", (test) => {
       computerApps: {
         withRunnerAdmission: async <A>(_runner: RunnerId, work: () => Promise<A> | A): Promise<A> =>
           work(),
+        stopMcpServer: async () => undefined,
         withDeviceAdmissions: async <A>(
           _devices: readonly string[],
           work: () => Promise<A>,

@@ -1734,12 +1734,14 @@ export class AppStore {
       if (retired) retiredServer = { generation: Number(retired.generation) };
       // Rolling back to a static version retires any hosted cloud server and revokes its hosted
       // share links, matching static publication cleanup (and its lock order after appServers).
-      const revokedAccess = await revokeAllAccess(tx, app.id, "hosted");
-      const deletedHosted = await tx
-        .deleteFrom("appHostedDeployments")
-        .where("appId", "=", app.id)
-        .returning("appId")
-        .executeTakeFirst();
+      const revokedAccess = target.server ? [] : await revokeAllAccess(tx, app.id, "hosted");
+      const deletedHosted = target.server
+        ? undefined
+        : await tx
+            .deleteFrom("appHostedDeployments")
+            .where("appId", "=", app.id)
+            .returning("appId")
+            .executeTakeFirst();
       const retiredHosted = Boolean(deletedHosted);
       if (deletedHosted) {
         await tx
