@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { OpensteerError } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
-import { CodexHarnessConfigSchema } from "./config.js";
 import { CodexStdioClient } from "./process.js";
 
 const fakeServer = fileURLToPath(
@@ -160,7 +159,6 @@ describe("Codex stdio process", () => {
     let client: CodexStdioClient | undefined;
     try {
       client = await CodexStdioClient.start({
-        config: CodexHarnessConfigSchema.parse({}),
         cwd: directory,
         environment: stringEnvironment({
           ...process.env,
@@ -188,9 +186,9 @@ describe("Codex stdio process", () => {
     const failure = deferred<OpensteerError>();
     const lifetime = new AbortController();
     const client = await CodexStdioClient.start({
-      config: CodexHarnessConfigSchema.parse({
+      transport: {
         maxStderrBytes: 1_024,
-      }),
+      },
       cwd: directory,
       environment: stringEnvironment({ ...process.env, FAKE_CODEX_SCENARIO: "stderr-tail" }),
       launch: { arguments: [fakeServer], executable: process.execPath },
@@ -353,9 +351,9 @@ async function startLifecycleClient(
   const lifetime = new AbortController();
   const timedOut: string[] = [];
   const client = await CodexStdioClient.start({
-    config: CodexHarnessConfigSchema.parse({
+    transport: {
       maxStderrBytes: 1_024,
-    }),
+    },
     cwd: directory,
     environment: stringEnvironment({
       ...process.env,

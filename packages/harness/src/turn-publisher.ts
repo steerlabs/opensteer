@@ -1,5 +1,10 @@
 import type { OpensteerError, RunInterruptedCause } from "@opensteer/core";
-import { BoundedEventStream, type PublishOptions } from "./event-stream.js";
+import {
+  BoundedEventStream,
+  defaultLiveEventBufferBytes,
+  defaultLiveEventBufferItems,
+  type PublishOptions,
+} from "./event-stream.js";
 import { isHarnessLiveEvent, type HarnessEvent } from "./types.js";
 
 /** The part of a driver's own turn record the terminal-once rule owns. */
@@ -8,7 +13,7 @@ export interface PublishedTurn {
 }
 
 /**
- * The bounded stream one harness session publishes its Runs' events on, and
+ * The event stream one harness session publishes its Runs' events on, and
  * the two rules every driver owes that stream.
  *
  * A Run reaches exactly one terminal event. Providers report an end more than
@@ -26,10 +31,10 @@ export class TurnPublisher {
   #streamClosed = false;
   #unusable: OpensteerError | undefined;
 
-  constructor(options: { readonly maxBytes: number; readonly maxItems: number }) {
+  constructor(options?: { readonly maxBytes?: number; readonly maxItems?: number }) {
     this.#stream = new BoundedEventStream<HarnessEvent>({
-      maxBytes: options.maxBytes,
-      maxItems: options.maxItems,
+      maxBytes: options?.maxBytes ?? defaultLiveEventBufferBytes,
+      maxItems: options?.maxItems ?? defaultLiveEventBufferItems,
     });
     this.events = this.#stream;
   }
@@ -47,24 +52,11 @@ export class TurnPublisher {
     this.#unusable ??= error;
   }
 
-  /**
-   * Publishes one event. A stream that overflows or is already closed throws
-   * through to the caller, which is the only way a driver learns that events
-   * it must deliver are being lost.
-   */
   publish(event: HarnessEvent, delivery: PublishOptions["delivery"] = "must-deliver"): void {
-    try {
-      // Streaming text is progress whatever a driver asked for: the completing
-      // durable event carries it whole, so it must never displace that event.
-      this.#stream.publish(event, {
-        delivery: isHarnessLiveEvent(event) ? "disposable" : delivery,
-      });
-    } catch (error) {
-      // A bounded stream closes itself on a must-deliver overflow, so the
-      // session is past publishing whatever raised this.
-      this.#streamClosed = true;
-      throw error;
-    }
+    // The corresponding durable event carries the complete text.
+    this.#stream.publish(event, {
+      delivery: isHarnessLiveEvent(event) ? "disposable" : delivery,
+    });
   }
 
   closeStream(error?: unknown): void {
@@ -85,8 +77,7 @@ export class TurnPublisher {
  * The three events a Run may end on, and the one it starts on, in the exact
  * shapes the Host records. They are built here rather than at each terminal
  * site so two drivers cannot drift on what "this Run finished" looks like;
- * publishing them stays with the driver, which is the only thing that knows
- * what to do when the stream refuses one.
+ * publishing them stays with the driver.
  */
 export function runStartedEvent(): HarnessEvent {
   return { data: { status: "running" }, type: "run.started" };

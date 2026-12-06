@@ -1,4 +1,4 @@
-import type { HostClient } from "@opensteer/client/host";
+import type { HostClient, HostSnapshot } from "@opensteer/client/host";
 import type { TabId } from "@opensteer/core";
 import {
   CommonActions,
@@ -11,12 +11,12 @@ import { Pressable, StyleSheet, View } from "react-native";
 import type { PlaceChoice } from "../browser/surface-route.js";
 import { TabList } from "../tabs/tab-list.js";
 import { useListedTabCount, useTaskTabs } from "../tabs/use-tabs.js";
-import { useTabsSyncing } from "@opensteer/client/react";
+import { useHostSelector, useTabsSyncing } from "@opensteer/client/react";
+import { useHereDeviceId } from "../computers/here-device.js";
 import { color, space, touchTarget } from "../theme.js";
 import { useMobileState } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
 import { AppText } from "../ui/primitives.js";
-import { SheetBar } from "../ui/sheet-bar.js";
 
 export type BrowserTabsScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -30,7 +30,7 @@ export type BrowserTabsScreenProps = StaticScreenProps<{
  * Safari's tab button shows tabs. Choosing any tab — a page, a window, a
  * phone or an app — puts it in front in that tab's place; an agent's mark
  * opens that agent's task as the tab's own bar does; All tabs goes to the
- * Tabs screen. Opened from a tab a conversation opened, it starts with that
+ * Tabs screen, and `+` to the new-tab page, each once the sheet has closed. Opened from a tab a conversation opened, it starts with that
  * conversation's tabs, and can show every tab.
  */
 export function BrowserTabsScreen(props: BrowserTabsScreenProps): ReactNode {
@@ -60,6 +60,8 @@ function BrowserTabs(props: {
   const { deploymentId, hostClient, tabId, threadId } = props;
   const navigation = useNavigation();
   const insets = useContentInsets();
+  const hereId = useHereDeviceId(deploymentId);
+  const browsing = useHostSelector(hostClient, selectBrowsing);
   const syncing = useTabsSyncing(hostClient);
   const [taskOnly, setTaskOnly] = useState(threadId !== null);
   const scope = taskOnly ? threadId : null;
@@ -98,32 +100,50 @@ function BrowserTabs(props: {
     navigation.goBack();
     navigation.dispatch(StackActions.push("Tabs", { deploymentId }));
   }, [deploymentId, navigation]);
+  // The new-tab page opens over the tab, as the sheet closes, never over the sheet.
+  const newTab = useCallback(
+    (guest: boolean) => {
+      navigation.goBack();
+      navigation.dispatch(
+        StackActions.push("OpenApp", { deploymentId, ...(guest ? { guest: true } : {}) }),
+      );
+    },
+    [deploymentId, navigation],
+  );
 
-  // The list is the sheet's own child, as iOS sizes it to each detent. Its held first item is the
-  // bar and, under it, what the list shows and where else to look; the tabs scroll beneath both.
   return (
-    <TabList
-      bar={
-        <View style={styles.held}>
-          <SheetBar
-            onClose={() => navigation.goBack()}
-            title={syncing ? "Tabs" : tabCount(count)}
-          />
+    <View style={[styles.sheet, { paddingTop: insets.top }]}>
+      <TabList
+        empty={
+          syncing ? (
+            <AppText role="secondary" style={styles.finding} tone="muted">
+              Finding tabs…
+            </AppText>
+          ) : null
+        }
+        hereId={hereId}
+        hostClient={hostClient}
+        matches={matches}
+        onDone={() => navigation.goBack()}
+        onNewGuestTab={browsing ? () => newTab(true) : null}
+        onNewTab={() => newTab(false)}
+        onOpen={choose}
+        onOpenAgent={openAgent}
+        scope={
           <View style={styles.scopes}>
-            {threadId === null ? (
-              <View style={styles.scope} />
-            ) : (
+            {threadId === null ? null : (
               <Pressable
                 accessibilityHint={
                   taskOnly ? "Shows every tab" : "Shows only the tabs this task uses"
                 }
                 accessibilityLabel={taskOnly ? "This task's tabs" : "Every tab"}
                 accessibilityRole="button"
+                hitSlop={space[6]}
                 onPress={() => setTaskOnly((value) => !value)}
-                style={styles.scope}
+                style={({ pressed }) => [styles.link, pressed && styles.dim]}
               >
-                <AppText role="caption" tone="ember">
-                  {taskOnly ? "This task's tabs · Show all" : "Every tab · Only this task's"}
+                <AppText numberOfLines={1} role="caption" tone="ember">
+                  {taskOnly ? "This task · Show all" : "Only this task"}
                 </AppText>
               </Pressable>
             )}
@@ -133,48 +153,34 @@ function BrowserTabs(props: {
               accessibilityRole="button"
               hitSlop={space[6]}
               onPress={allTabs}
-              style={({ pressed }) => [styles.all, pressed && styles.dim]}
+              style={({ pressed }) => [styles.link, pressed && styles.dim]}
             >
               <AppText role="secondaryMedium" tone="ember">
                 All tabs
               </AppText>
             </Pressable>
           </View>
-        </View>
-      }
-      contentStyle={[styles.list, { paddingBottom: insets.bottom + space[16] }]}
-      empty={
-        syncing ? (
-          <AppText role="secondary" style={styles.finding} tone="muted">
-            Finding tabs…
-          </AppText>
-        ) : null
-      }
-      hostClient={hostClient}
-      matches={matches}
-      onOpen={choose}
-      onOpenAgent={openAgent}
-      selectedTabId={tabId}
-    />
+        }
+        selectedTabId={tabId}
+        title={syncing ? "Tabs" : tabCount(count)}
+      />
+    </View>
   );
 }
 
-/** The rows' gutter; the held bar reaches past it to the sheet's edges. */
-const gutter = space[16];
+const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
 
 const styles = StyleSheet.create({
-  all: { justifyContent: "center", minHeight: touchTarget },
   dim: { opacity: 0.6 },
-  finding: { paddingHorizontal: space[14], paddingTop: space[12] },
-  // Opaque, since the tabs scroll beneath it, and as wide as the sheet past the rows' gutter.
-  held: { backgroundColor: color.surfaceElevated, marginHorizontal: -gutter },
-  // The sheet's own colour behind every row, however few there are.
-  list: { backgroundColor: color.surfaceElevated, flexGrow: 1, paddingHorizontal: gutter },
-  scope: { flex: 1, justifyContent: "center", minHeight: touchTarget, minWidth: 0 },
+  finding: { paddingHorizontal: space[4], paddingTop: space[12] },
+  link: { justifyContent: "center", minHeight: touchTarget },
   scopes: {
     alignItems: "center",
+    flex: 1,
     flexDirection: "row",
     gap: space[12],
-    marginHorizontal: gutter + space[4],
+    justifyContent: "flex-end",
   },
+  // The sheet's own colour behind every card, however few there are.
+  sheet: { backgroundColor: color.surfaceElevated, flex: 1 },
 });

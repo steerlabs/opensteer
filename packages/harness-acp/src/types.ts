@@ -275,8 +275,6 @@ export interface AcpHarnessOptions {
   ) => Promise<HarnessProcessLaunch> | HarnessProcessLaunch;
   readonly policy: AcpSessionPolicy;
   readonly hooks: AcpNativeHooks;
-  readonly maxEventBytes: number;
-  readonly maxEventItems: number;
 }
 
 export interface AcpInspectionSnapshot {

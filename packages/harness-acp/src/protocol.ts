@@ -118,13 +118,6 @@ export interface AcpProtocolClient {
   closeSession(sessionId: string): Promise<void>;
 }
 
-/**
- * `spawnSupervised` caps what a stream yields over the whole process life. A
- * connection that runs ACP sessions must read every message for as long as it
- * lives, so it is uncapped here; the ACP SDK bounds each message instead.
- */
-export const acpProtocolOutputBytes = Number.MAX_SAFE_INTEGER;
-
 const closeSessionDeadlineMs = 3_000;
 
 /**

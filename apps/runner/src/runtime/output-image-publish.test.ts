@@ -239,6 +239,13 @@ describe("RunnerRuntime output image publishing", () => {
         send: async (message) => {
           reports.push(message);
           if (message.type === "runner.event") {
+            runtime.acknowledge([
+              {
+                runId: message.event.runId,
+                throughOrdinal: message.event.ordinal,
+                sessionBound: true,
+              },
+            ]);
             timeline.push(`event:${message.event.type}`);
             if (message.event.type === "run.completed" || message.event.type === "run.failed") {
               settled.resolve();

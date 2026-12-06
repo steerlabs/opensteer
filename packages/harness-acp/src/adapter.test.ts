@@ -689,8 +689,6 @@ async function setup(scenario: Scenario, real: { readonly agent?: string } = {})
       environment: context.environment,
       executable: process.execPath,
     }),
-    maxEventBytes: 1_000_000,
-    maxEventItems: 1_000,
     policy: {
       accessModeIds: {
         "approval-required": "auto",
@@ -705,7 +703,7 @@ async function setup(scenario: Scenario, real: { readonly agent?: string } = {})
       clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
       clientInfo: { name: "opensteer_test", version: "0.0.0" },
       eagerAuthentication: false,
-      initializeDeadlineMs: 100,
+      initializeDeadlineMs: real.agent ? 2_000 : 100,
       model: { type: "set-model" },
       protocolVersion: 1,
       resume: { method: "load", suppressReplay: true },
@@ -1437,8 +1435,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           environment: context.environment,
           executable: process.execPath,
         }),
-        maxEventBytes: 1_000_000,
-        maxEventItems: 1_000,
         policy: {
           accessModeIds: {
             "approval-required": "default",
@@ -1577,8 +1573,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           environment: context.environment,
           executable: process.execPath,
         }),
-        maxEventBytes: 1_000_000,
-        maxEventItems: 1_000,
         policy: {
           accessModeIds: {
             "approval-required": "default",
@@ -1710,8 +1704,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           environment: context.environment,
           executable: process.execPath,
         }),
-        maxEventBytes: 1_000_000,
-        maxEventItems: 1_000,
         policy: {
           accessModeIds: {
             "approval-required": "default",
@@ -1837,8 +1829,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           environment: context.environment,
           executable: process.execPath,
         }),
-        maxEventBytes: 1_000_000,
-        maxEventItems: 1_000,
         policy: {
           accessModeIds: {
             "approval-required": "default",
@@ -1939,8 +1929,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           environment: context.environment,
           executable: process.execPath,
         }),
-        maxEventBytes: 1_000_000,
-        maxEventItems: 1_000,
         policy: {
           accessModeIds: {
             "approval-required": "default",
@@ -2046,8 +2034,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             environment: context.environment,
             executable: process.execPath,
           }),
-          maxEventBytes: 1_000_000,
-          maxEventItems: 1_000,
           policy: {
             accessModeIds: {
               "approval-required": "default",
@@ -2148,8 +2134,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           environment: context.environment,
           executable: process.execPath,
         }),
-        maxEventBytes: 1_000_000,
-        maxEventItems: 1_000,
         policy: {
           accessModeIds: {
             "approval-required": "default",
@@ -2242,8 +2226,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             environment: { ...launchContext.environment, DRIVER_API_KEY: launchSecret },
             executable: process.execPath,
           }),
-          maxEventBytes: 1_000_000,
-          maxEventItems: 1_000,
           policy: {
             accessModeIds: {
               "approval-required": "default",
@@ -2535,8 +2517,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             environment: { ...launchContext.environment, DRIVER_API_KEY: launchSecret },
             executable: "unused",
           }),
-          maxEventBytes: 1_000_000,
-          maxEventItems: 1_000,
           policy: {
             accessModeIds: {
               "approval-required": "default",
@@ -2641,8 +2621,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             environment: { ...launchContext.environment, DRIVER_API_KEY: launchSecret },
             executable: process.execPath,
           }),
-          maxEventBytes: 1_000_000,
-          maxEventItems: 1_000,
           policy: {
             accessModeIds: {
               "approval-required": "default",
@@ -2774,8 +2752,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             environment: context.environment,
             executable: process.execPath,
           }),
-          maxEventBytes: 1_000_000,
-          maxEventItems: 1_000,
           policy: {
             accessModeIds: {
               "approval-required": "default",
@@ -2907,8 +2883,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             environment: context.environment,
             executable: "unused",
           }),
-          maxEventBytes: 1_000_000,
-          maxEventItems: 1_000,
           policy: {
             accessModeIds: {
               "approval-required": "default",
@@ -3033,8 +3007,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           environment: context.environment,
           executable: process.execPath,
         }),
-        maxEventBytes: 1_000_000,
-        maxEventItems: 1_000,
         policy: {
           accessModeIds: {
             "approval-required": "default",
@@ -3142,8 +3114,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           environment: launchContext.environment,
           executable: "unused",
         }),
-        maxEventBytes: 1_000_000,
-        maxEventItems: 1_000,
         policy: {
           accessModeIds: {
             "approval-required": "default",
@@ -3209,8 +3179,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             environment: launchContext.environment,
             executable: "unused",
           }),
-          maxEventBytes: 1_000_000,
-          maxEventItems: 1_000,
           policy: {
             accessModeIds: {
               "approval-required": "default",
@@ -3329,8 +3297,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             environment: launchContext.environment,
             executable: "unused",
           }),
-          maxEventBytes: 1_000_000,
-          maxEventItems: 1_000,
           policy: {
             accessModeIds: {
               "approval-required": "default",
@@ -3453,8 +3419,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             environment: launchContext.environment,
             executable: "unused",
           }),
-          maxEventBytes: 1_000_000,
-          maxEventItems: 1_000,
           policy: {
             accessModeIds: {
               "approval-required": "default",
@@ -3580,8 +3544,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           environment: launchContext.environment,
           executable: "unused",
         }),
-        maxEventBytes: 1_000_000,
-        maxEventItems: 1_000,
         policy: {
           accessModeIds: {
             "approval-required": "default",
@@ -3644,8 +3606,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           environment: context.environment,
           executable: process.execPath,
         }),
-        maxEventBytes: 1_000_000,
-        maxEventItems: 1_000,
         policy: {
           accessModeIds: {
             "approval-required": "default",
@@ -3952,8 +3912,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
             environment: context.environment,
             executable: "unused",
           }),
-          maxEventBytes: 1_000_000,
-          maxEventItems: 1_000,
           policy: {
             accessModeIds: {
               "approval-required": "default",
@@ -4071,8 +4029,6 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           environment: context.environment,
           executable: process.execPath,
         }),
-        maxEventBytes: 1_000_000,
-        maxEventItems: 1_000,
         policy: {
           accessModeIds: {
             "approval-required": "default",
@@ -4555,8 +4511,6 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         environment: context.environment,
         executable: process.execPath,
       }),
-      maxEventBytes: 1_000_000,
-      maxEventItems: 1_000,
       policy: {
         accessModeIds: {
           "approval-required": "auto",

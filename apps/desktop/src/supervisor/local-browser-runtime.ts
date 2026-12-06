@@ -16,7 +16,10 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import type { AgentBrowserGate } from "../browser/agent-browser-gate.js";
 import { BrowserAttachKeyRegistry } from "../browser/browser-attach-key-registry.js";
-import type { MediaPortAttachSink } from "../browser/capture/tab-capture-host.js";
+import type {
+  MediaPortAttachSink,
+  TabCaptureService,
+} from "../browser/capture/tab-capture-service.js";
 import { ElectronBrowserLauncher } from "../browser/electron-browser-launcher.js";
 import { profileFailureDiagnostic } from "../browser/profile-failure-diagnostic.js";
 import type { DesktopDownloads } from "../downloads/desktop-downloads.js";
@@ -40,6 +43,7 @@ export interface LocalBrowserRuntimeOptions {
   readonly loginAuthority?: BrowserLoginAuthority;
   /** Activity tracking for the menu bar. */
   readonly agentGate?: AgentBrowserGate;
+  readonly tabCapture?: TabCaptureService;
   /** Direct MessagePort sink piping Encoder Web Workers straight into the Runner utilityProcess. */
   readonly mediaPortSink?: MediaPortAttachSink;
 }
@@ -168,67 +172,81 @@ export async function startLocalBrowserRuntime(
       return true;
     },
   };
-  const launcher = new ElectronBrowserLauncher({
-    downloads: options.downloads,
-    localProfileRoot: profileRoot,
-    pagePolicyPreloadPath: options.pagePolicyPreloadPath,
-    mediaPortSink: effectiveMediaPortSink,
-    onPageCleanupFailure: () => diagnostics.append('{"event":"browser.page.cdp-cleanup.failed"}\n'),
-    // A reason code only: never the frame, the script or what the agent was told.
-    onProfileRefused: (reason) =>
-      diagnostics.append(`${JSON.stringify({ event: "browser.cdp.profile-refused", reason })}\n`),
-    onLocalProfileDiagnostic: (diagnostic) => diagnostics.append(`${JSON.stringify(diagnostic)}\n`),
-  });
-  const preparation = launcher.prepare();
   const log = options.logPath ? new RotatingPersonalLog(options.logPath) : null;
   const diagnostics = new BoundedPersonalLog(16 * 1_024, [], (line) => log?.append("stderr", line));
-  await preparation.catch((error: unknown) => {
-    launcher.close();
-    log?.close();
-    throw error;
-  });
-  const profileStorage = launcher.nativeProfilesAvailable
-    ? { localProfiles: { root: profileRoot } }
-    : {};
-  const runtimeOptions: ConstructorParameters<typeof BrowserRuntime>[0] = {
-    memoryBudgetBytes: browserMemoryBudgetBytes(process.env.OPENSTEER_BROWSER_MEMORY_BUDGET_MB),
-    onSleepPass: (counts) =>
-      diagnostics.append(`${JSON.stringify({ event: "browser.sleep.pass", ...counts })}\n`),
-    onPageDiagnostic: (diagnostic) => diagnostics.append(`${JSON.stringify(diagnostic)}\n`),
-    onOpenTiming: (timing) =>
-      diagnostics.append(
-        `${JSON.stringify({ event: "browser.session.open.timing", ...timing })}\n`,
-      ),
-    onHostCleanupFailure: ({ kind, stage, error }) =>
-      diagnostics.append(
-        `${JSON.stringify({ event: "browser.host.cleanup.failed", kind, stage, error: profileFailureDiagnostic(error) })}\n`,
-      ),
-    onStartFailure: ({ correlationId, stage, error }) =>
-      diagnostics.append(
-        `${JSON.stringify({ event: "browser.session.start.failed", correlationId, stage, error: profileFailureDiagnostic(error) })}\n`,
-      ),
-    launcher,
-    // Native data and its exclusive root ownership outlive enrollment slots.
-    ...profileStorage,
-    runtimeId: options.runtimeId,
-    sessionFilesRoot: sessionFilesRoot(profileRoot),
-    ...(options.loginAuthority ? { loginAuthority: options.loginAuthority } : {}),
-    ticketVerifier: options.agentGate ? options.agentGate.verifier(ticketVerifier) : ticketVerifier,
+  let closeLauncher: (() => void) | undefined;
+  let browserServer: BrowserRuntimeServer | undefined;
+  const closeResources = () => {
+    try {
+      closeLauncher?.();
+    } finally {
+      log?.close();
+    }
   };
-  const runtime = options.agentGate
-    ? new GatedBrowserRuntime(runtimeOptions, options.agentGate)
-    : new BrowserRuntime(runtimeOptions);
-  runtimeRef = runtime;
-  const server = new BrowserRuntimeServer({
-    host: "127.0.0.1",
-    port: 0,
-    relayBridge: {
-      token: bridgeToken,
-      updateAttachKeys: (keys) => attachKeys.replaceRelayKeys(keys),
-    },
-    runtime,
-  });
   try {
+    const mediaCapture = options.tabCapture?.lease({
+      owner: options.runtimeId,
+      portSink: effectiveMediaPortSink,
+      onDiagnostic: (diagnostic) => diagnostics.append(`${JSON.stringify(diagnostic)}\n`),
+    });
+    closeLauncher = () => mediaCapture?.release();
+    const launcher = new ElectronBrowserLauncher({
+      downloads: options.downloads,
+      localProfileRoot: profileRoot,
+      pagePolicyPreloadPath: options.pagePolicyPreloadPath,
+      ...(mediaCapture ? { mediaCapture } : {}),
+      onPageCleanupFailure: () =>
+        diagnostics.append('{"event":"browser.page.cdp-cleanup.failed"}\n'),
+      // A reason code only: never the frame, the script or what the agent was told.
+      onProfileRefused: (reason) =>
+        diagnostics.append(`${JSON.stringify({ event: "browser.cdp.profile-refused", reason })}\n`),
+      onLocalProfileDiagnostic: (diagnostic) =>
+        diagnostics.append(`${JSON.stringify(diagnostic)}\n`),
+    });
+    closeLauncher = () => launcher.close();
+    await launcher.prepare();
+    const runtimeOptions: ConstructorParameters<typeof BrowserRuntime>[0] = {
+      memoryBudgetBytes: browserMemoryBudgetBytes(process.env.OPENSTEER_BROWSER_MEMORY_BUDGET_MB),
+      onSleepPass: (counts) =>
+        diagnostics.append(`${JSON.stringify({ event: "browser.sleep.pass", ...counts })}\n`),
+      onPageDiagnostic: (diagnostic) => diagnostics.append(`${JSON.stringify(diagnostic)}\n`),
+      onStreamDiagnostic: (diagnostic) => diagnostics.append(`${JSON.stringify(diagnostic)}\n`),
+      onOpenTiming: (timing) =>
+        diagnostics.append(
+          `${JSON.stringify({ event: "browser.session.open.timing", ...timing })}\n`,
+        ),
+      onHostCleanupFailure: ({ kind, stage, error }) =>
+        diagnostics.append(
+          `${JSON.stringify({ event: "browser.host.cleanup.failed", kind, stage, error: profileFailureDiagnostic(error) })}\n`,
+        ),
+      onStartFailure: ({ correlationId, stage, error }) =>
+        diagnostics.append(
+          `${JSON.stringify({ event: "browser.session.start.failed", correlationId, stage, error: profileFailureDiagnostic(error) })}\n`,
+        ),
+      launcher,
+      // Native data and its exclusive root ownership outlive enrollment slots.
+      ...(launcher.nativeProfilesAvailable ? { localProfiles: { root: profileRoot } } : {}),
+      runtimeId: options.runtimeId,
+      sessionFilesRoot: sessionFilesRoot(profileRoot),
+      ...(options.loginAuthority ? { loginAuthority: options.loginAuthority } : {}),
+      ticketVerifier: options.agentGate
+        ? options.agentGate.verifier(ticketVerifier)
+        : ticketVerifier,
+    };
+    const runtime = options.agentGate
+      ? new GatedBrowserRuntime(runtimeOptions, options.agentGate)
+      : new BrowserRuntime(runtimeOptions);
+    runtimeRef = runtime;
+    const server = new BrowserRuntimeServer({
+      host: "127.0.0.1",
+      port: 0,
+      relayBridge: {
+        token: bridgeToken,
+        updateAttachKeys: (keys) => attachKeys.replaceRelayKeys(keys),
+      },
+      runtime,
+    });
+    browserServer = server;
     const address = await server.start();
     const unregisterPresentation = options.registerPresentationSource?.(runtime);
     return {
@@ -241,26 +259,27 @@ export async function startLocalBrowserRuntime(
         options.loginAuthority?.personFillAccounts && options.loginAuthority.personFill
       ),
       stop: async (signal) => {
-        unregisterPresentation?.();
-        closeAllMediaPorts();
         const cancel = () => launcher.close();
-        signal?.addEventListener("abort", cancel, { once: true });
-        if (signal?.aborted) cancel();
         try {
+          unregisterPresentation?.();
+          closeAllMediaPorts();
+          signal?.addEventListener("abort", cancel, { once: true });
+          if (signal?.aborted) cancel();
           await server.close();
-          launcher.close();
-          log?.close();
         } finally {
           signal?.removeEventListener("abort", cancel);
+          closeResources();
         }
       },
       url: new URL(`http://${address.host}:${address.port}/`),
     };
   } catch (error) {
-    closeAllMediaPorts();
-    await server.close().catch(() => undefined);
-    launcher.close();
-    log?.close();
+    try {
+      closeAllMediaPorts();
+      await (browserServer?.close() ?? runtimeRef?.shutdown())?.catch(() => undefined);
+    } finally {
+      closeResources();
+    }
     throw error;
   }
 }

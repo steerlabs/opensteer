@@ -57,7 +57,6 @@ import type {
   AcpProtocolClient,
 } from "./protocol.js";
 import {
-  acpProtocolOutputBytes,
   acpReadTextFileHandler,
   closeAcpSessionBestEffort,
   createAcpProtocolClient,
@@ -263,10 +262,7 @@ class AcpHarnessSession implements HarnessSession {
     this.#process = process;
     this.#sanitizer = sanitizer;
     this.#onClose = onClose;
-    this.#publisher = new TurnPublisher({
-      maxBytes: options.maxEventBytes,
-      maxItems: options.maxEventItems,
-    });
+    this.#publisher = new TurnPublisher();
     this.events = this.#publisher.events;
     if (options.policy.steering === "prompt" && options.policy.protocolVersion === 1) {
       this.steer = (input) => this.#steerWithPrompt(input);
@@ -316,7 +312,7 @@ class AcpHarnessSession implements HarnessSession {
       sanitizer.addEnvironment(launch.environment);
       process = dependencies.spawn({
         ...launch,
-        maxOutputBytes: acpProtocolOutputBytes,
+        output: "raw",
         signal: context.signal,
       });
     } catch (error) {

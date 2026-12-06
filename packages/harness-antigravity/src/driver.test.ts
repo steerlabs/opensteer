@@ -695,8 +695,6 @@ async function setupTurn(scenario: TurnScenario, deadlineMs = 500) {
         environment,
         executable: process.execPath,
       }),
-      maxEventBytes: 1_000_000,
-      maxEventItems: 1_000,
       policy: {
         accessModeIds: {
           "approval-required": "default",

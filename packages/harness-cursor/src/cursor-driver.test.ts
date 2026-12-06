@@ -721,7 +721,7 @@ describe("Cursor turns", () => {
   });
 
   it("refuses a turn whose prompt exceeds the configured input bound", async () => {
-    const fixture = await setup({ config: { maxTurnInputBytes: 1_024 } });
+    const fixture = await setup({ transport: { maxTurnInputBytes: 1_024 } });
     const session = await fixture.adapter.startSession(fixture.context);
     await expect(session.execute(fixture.turn("x".repeat(2_048)))).rejects.toThrow(
       /exceeding the configured 1024-byte limit/u,
@@ -841,7 +841,7 @@ describe("Cursor turns", () => {
 
   it("fails the Run rather than truncating an oversized stream line", async () => {
     const fixture = await setup({
-      config: { maxStreamLineBytes: 16 * 1_024 },
+      transport: { maxStreamLineBytes: 16 * 1_024 },
       scenario: "huge-line",
     });
     const session = await fixture.adapter.startSession(fixture.context);
@@ -991,7 +991,7 @@ describe("Cursor approvals", () => {
   it("denies fail-closed when nobody answers before the hook's timeout", async () => {
     const fixture = await setup({
       accessMode: "approval-required",
-      config: { hookTimeoutSeconds: 1 },
+      transport: { hookTimeoutSeconds: 1 },
       scenario: "hook-shell",
     });
     const session = await fixture.adapter.startSession(fixture.context);
@@ -1117,7 +1117,7 @@ describe("Cursor interruption and lifetime", () => {
   });
 
   it("forces the CLI's tree down when it ignores the graceful stop, without waiting forever", async () => {
-    const fixture = await setup({ config: { shutdownGraceMs: 100 }, scenario: "hang" });
+    const fixture = await setup({ transport: { shutdownGraceMs: 100 }, scenario: "hang" });
     const session = await fixture.adapter.startSession(fixture.context);
     const observer = observe(session.events);
     const turn = session.execute(fixture.turn("Work forever"));
@@ -1136,7 +1136,7 @@ describe("Cursor interruption and lifetime", () => {
 
   it("returns as soon as the CLI stops on the graceful stop", async () => {
     // A grace long enough that a timer left running would outlive the test.
-    const fixture = await setup({ config: { shutdownGraceMs: 60_000 }, scenario: "slow" });
+    const fixture = await setup({ transport: { shutdownGraceMs: 60_000 }, scenario: "slow" });
     const session = await fixture.adapter.startSession(fixture.context);
     const observer = observe(session.events);
     const turn = session.execute(fixture.turn("Sleep for a while"));
@@ -1151,7 +1151,7 @@ describe("Cursor interruption and lifetime", () => {
   });
 
   it("terminates a CLI that ignores SIGTERM when the session stops", async () => {
-    const fixture = await setup({ scenario: "hang", config: { shutdownGraceMs: 50 } });
+    const fixture = await setup({ scenario: "hang", transport: { shutdownGraceMs: 50 } });
     const session = await fixture.adapter.startSession(fixture.context);
     const observer = observe(session.events);
     const turn = session.execute(fixture.turn("Hang forever"));
@@ -1230,7 +1230,7 @@ interface SetupOptions {
   readonly accessMode?: HarnessSessionContext["accessMode"];
   readonly personalContext?: boolean;
   readonly personLineage?: boolean;
-  readonly config?: Record<string, unknown>;
+  readonly transport?: ConstructorParameters<typeof CursorHarnessDriver>[0]["transport"];
   readonly machineAccessNotice?: string;
   readonly modelSelection?: Record<string, unknown>;
   readonly scenario?: string;
@@ -1266,10 +1266,11 @@ async function setup(options: SetupOptions): Promise<Fixture> {
   const driver = new CursorHarnessDriver({
     executable: fakeAgent,
     nodeExecutable: process.execPath,
+    ...(options.transport ? { transport: options.transport } : {}),
   });
   const harnessInstanceId = createId("harnessInstance") as HarnessInstanceId;
   const adapter = await driver.create({
-    config: options.config ?? {},
+    config: {},
     instanceId: harnessInstanceId,
     sourceId: "cursor",
   });

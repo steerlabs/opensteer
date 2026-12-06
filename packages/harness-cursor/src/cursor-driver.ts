@@ -66,7 +66,7 @@ import {
   type SupervisedProcess,
   assertEngineMayRun,
 } from "@opensteer/harness";
-import { CursorHarnessConfigSchema, type CursorHarnessConfig } from "./config.js";
+import { CursorHarnessConfigSchema } from "./config.js";
 import {
   CursorHookBridge,
   createCursorHookEndpoint,
@@ -165,7 +165,20 @@ const cursorDenialNoteMaxBytes = 20_000;
 
 const cursorSignInDetail = "Sign in to use Cursor. Run `agent login` on this computer.";
 
+const maxStderrBytes = 256 * 1_024;
+const subcommandTimeoutMs = 30_000;
+const startupTimeoutMs = 60_000;
+
+const cursorTransportDefaults = {
+  // The hook runner converts seconds to a Node timer delay in milliseconds.
+  hookTimeoutSeconds: 2_147_483,
+  maxStreamLineBytes: 8 * 1_024 * 1_024,
+  maxTurnInputBytes: 4 * 1_024 * 1_024,
+  shutdownGraceMs: 5_000,
+};
+
 export interface CursorHarnessDependencies {
+  readonly transport?: Partial<typeof cursorTransportDefaults>;
   /** The installed `agent` CLI. */
   readonly executable: string;
   /**
@@ -209,7 +222,7 @@ export class CursorHarnessDriver implements HarnessDriver {
   }
 
   async inspect(context: HarnessInspectionContext): Promise<HarnessInspectionResult> {
-    const config = CursorHarnessConfigSchema.parse(context.config);
+    CursorHarnessConfigSchema.parse(context.config);
     const entry = harnessCatalogEntry("cursor");
     const runtime = entry?.runtime.shape === "installed" ? entry.runtime : undefined;
     if (!runtime) {
@@ -220,7 +233,7 @@ export class CursorHarnessDriver implements HarnessDriver {
     }
     let version: string;
     try {
-      version = (await this.#run(config, context, ["--version"])).stdout.trim();
+      version = (await this.#run(context, ["--version"])).stdout.trim();
     } catch (error) {
       if (nodeErrorCode(error) === "ENOENT" || (error as OpensteerError).code === "not_found") {
         return {
@@ -253,11 +266,11 @@ export class CursorHarnessDriver implements HarnessDriver {
     let about: Record<string, unknown> | undefined;
     let modelOutput: string;
     try {
-      const observed = await this.#readJson(config, context, ["status", "--format", "json"]);
+      const observed = await this.#readJson(context, ["status", "--format", "json"]);
       if (observed?.isAuthenticated !== true) return signInRequired;
       status = observed;
-      about = await this.#readJson(config, context, ["about", "--format", "json"]);
-      modelOutput = (await this.#run(config, context, ["models"])).stdout;
+      about = await this.#readJson(context, ["about", "--format", "json"]);
+      modelOutput = (await this.#run(context, ["models"])).stdout;
     } catch (error) {
       const stderr =
         error instanceof OpensteerError && typeof error.details?.stderr === "string"
@@ -305,15 +318,14 @@ export class CursorHarnessDriver implements HarnessDriver {
     return result;
   }
   async create(context: HarnessDriverCreateContext): Promise<HarnessAdapter> {
-    const config = CursorHarnessConfigSchema.parse(context.config);
+    CursorHarnessConfigSchema.parse(context.config);
     if (context.sourceId !== cursorSourceId) {
       throw new OpensteerError({ code: "bad_request", message: "Unknown Cursor source" });
     }
-    return new CursorHarnessAdapter(context.instanceId, config, this.#dependencies);
+    return new CursorHarnessAdapter(context.instanceId, this.#dependencies);
   }
 
   async #run(
-    config: CursorHarnessConfig,
     context: HarnessInspectionContext,
     args: readonly string[],
   ): Promise<{ readonly stdout: string; readonly stderr: string }> {
@@ -322,16 +334,15 @@ export class CursorHarnessDriver implements HarnessDriver {
       cwd: context.workingDirectory,
       environment: context.environment,
       signal: context.signal,
-      timeoutMs: config.subcommandTimeoutMs,
+      timeoutMs: subcommandTimeoutMs,
     });
   }
 
   async #readJson(
-    config: CursorHarnessConfig,
     context: HarnessInspectionContext,
     args: readonly string[],
   ): Promise<Record<string, unknown> | undefined> {
-    const { stdout } = await this.#run(config, context, args);
+    const { stdout } = await this.#run(context, args);
     try {
       const parsed: unknown = JSON.parse(stdout);
       return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
@@ -346,17 +357,11 @@ export class CursorHarnessDriver implements HarnessDriver {
 class CursorHarnessAdapter implements HarnessAdapter {
   readonly capabilities = cursorHarnessCapabilities;
   readonly instanceId: HarnessInstanceId;
-  readonly #config: CursorHarnessConfig;
   readonly #dependencies: CursorHarnessDependencies;
   readonly #sessions = new HarnessSessionRegistry<CursorHarnessSession>("Cursor");
 
-  constructor(
-    instanceId: HarnessInstanceId,
-    config: CursorHarnessConfig,
-    dependencies: CursorHarnessDependencies,
-  ) {
+  constructor(instanceId: HarnessInstanceId, dependencies: CursorHarnessDependencies) {
     this.instanceId = instanceId;
-    this.#config = config;
     this.#dependencies = dependencies;
   }
 
@@ -400,7 +405,9 @@ class CursorHarnessAdapter implements HarnessAdapter {
           agentTools: { token: "", url: "" },
           // The existing hook fails closed without a socket, denying every tool.
           hookSocketPath: "",
-          hookTimeoutSeconds: this.#config.hookTimeoutSeconds,
+          hookTimeoutSeconds:
+            this.#dependencies.transport?.hookTimeoutSeconds ??
+            cursorTransportDefaults.hookTimeoutSeconds,
           nodeExecutable: this.#dependencies.nodeExecutable,
           threadStateDirectory: directory,
         });
@@ -455,17 +462,12 @@ class CursorHarnessAdapter implements HarnessAdapter {
       cwd: context.workspacePath,
       environment: context.environment,
       signal: context.signal,
-      timeoutMs: this.#config.subcommandTimeoutMs,
+      timeoutMs: subcommandTimeoutMs,
     });
     const reference = validateProviderReference(stdout.trim());
     return this.#sessions.open(reference, () =>
-      CursorHarnessSession.open(
-        this.#config,
-        this.#dependencies,
-        context,
-        reference,
-        false,
-        (closed) => this.#sessions.release(closed),
+      CursorHarnessSession.open(this.#dependencies, context, reference, false, (closed) =>
+        this.#sessions.release(closed),
       ),
     );
   }
@@ -478,13 +480,8 @@ class CursorHarnessAdapter implements HarnessAdapter {
     assertCursorMayRun(context);
     const reference = validateProviderReference(providerSessionReference);
     return this.#sessions.open(reference, () =>
-      CursorHarnessSession.open(
-        this.#config,
-        this.#dependencies,
-        context,
-        reference,
-        true,
-        (closed) => this.#sessions.release(closed),
+      CursorHarnessSession.open(this.#dependencies, context, reference, true, (closed) =>
+        this.#sessions.release(closed),
       ),
     );
   }
@@ -523,8 +520,8 @@ interface PendingApproval {
 class CursorHarnessSession implements HarnessSession {
   readonly events: AsyncIterable<HarnessEvent>;
   readonly providerSessionReference: string;
-  readonly #config: CursorHarnessConfig;
   readonly #context: HarnessSessionContext;
+  readonly #transport: typeof cursorTransportDefaults;
   readonly #dependencies: CursorHarnessDependencies;
   readonly #onClose: (session: CursorHarnessSession) => void;
   readonly #pendingApprovals = new Map<RequestId, PendingApproval>();
@@ -546,28 +543,23 @@ class CursorHarnessSession implements HarnessSession {
   #stopPromise: Promise<void> | undefined;
 
   private constructor(
-    config: CursorHarnessConfig,
     dependencies: CursorHarnessDependencies,
     context: HarnessSessionContext,
     reference: string,
     onClose: (session: CursorHarnessSession) => void,
   ) {
-    this.#config = config;
     this.#context = context;
+    this.#transport = { ...cursorTransportDefaults, ...dependencies.transport };
     this.#dependencies = dependencies;
     this.#onClose = onClose;
     this.providerSessionReference = reference;
-    this.#publisher = new TurnPublisher({
-      maxBytes: config.maxEventBytes,
-      maxItems: config.maxEventItems,
-    });
+    this.#publisher = new TurnPublisher();
     this.events = this.#publisher.events;
     this.#abortListener = () => void this.stop();
     context.signal.addEventListener("abort", this.#abortListener, { once: true });
   }
 
   static async open(
-    config: CursorHarnessConfig,
     dependencies: CursorHarnessDependencies,
     context: HarnessSessionContext,
     reference: string,
@@ -581,7 +573,7 @@ class CursorHarnessSession implements HarnessSession {
         message: "Cursor session was cancelled before startup",
       });
     }
-    const session = new CursorHarnessSession(config, dependencies, context, reference, onClose);
+    const session = new CursorHarnessSession(dependencies, context, reference, onClose);
     try {
       if (resume) await assertCursorTranscriptExists(context, reference);
       await session.#materialize();
@@ -649,7 +641,7 @@ class CursorHarnessSession implements HarnessSession {
     // The supervisor stops the CLI's own tree, gracefully and then by force,
     // so a CLI that ignores the request still exits and `execute` observes a
     // real exit by the time `interrupt` resolves.
-    await this.#process?.terminate(this.#config.shutdownGraceMs).catch(() => undefined);
+    await this.#process?.terminate(this.#transport.shutdownGraceMs).catch(() => undefined);
   }
 
   async resolveRequest(requestId: RequestId, response: RequestResponse): Promise<void> {
@@ -702,7 +694,7 @@ class CursorHarnessSession implements HarnessSession {
       accessMode: this.#context.accessMode,
       agentTools: this.#context.agentTools,
       hookSocketPath: this.#hookEndpoint.path,
-      hookTimeoutSeconds: this.#config.hookTimeoutSeconds,
+      hookTimeoutSeconds: this.#transport.hookTimeoutSeconds,
       nodeExecutable: this.#dependencies.nodeExecutable,
       threadStateDirectory: this.#context.threadStateDirectory,
     });
@@ -710,7 +702,7 @@ class CursorHarnessSession implements HarnessSession {
     this.#bridge = await CursorHookBridge.listen({
       decide: (payload, abandoned) => this.#decideHook(payload, abandoned),
       endpoint: this.#hookEndpoint,
-      maximumPayloadBytes: this.#config.maxStreamLineBytes,
+      maximumPayloadBytes: this.#transport.maxStreamLineBytes,
     });
   }
 
@@ -725,7 +717,7 @@ class CursorHarnessSession implements HarnessSession {
         cwd: this.#context.workspacePath,
         environment: this.#context.environment,
         signal: AbortSignal.any([this.#context.signal, this.#listingLifetime.signal]),
-        timeoutMs: this.#config.subcommandTimeoutMs,
+        timeoutMs: subcommandTimeoutMs,
         wrapProcessLaunch: this.#context.wrapProcessLaunch,
       })
         // `--model` takes one of these flat ids and nothing else, so the
@@ -736,7 +728,7 @@ class CursorHarnessSession implements HarnessSession {
         if (this.#listing === listing) this.#listing = undefined;
       });
     }
-    return withTimeout(this.#listing, this.#config.subcommandTimeoutMs, {
+    return withTimeout(this.#listing, subcommandTimeoutMs, {
       signal,
       timeoutError: () =>
         new OpensteerError({ code: "timeout", message: "Cursor did not list its models" }),
@@ -790,17 +782,17 @@ class CursorHarnessSession implements HarnessSession {
       cwd: launch.cwd,
       environment: launch.environment,
       executable: launch.executable,
-      maxOutputBytes: this.#config.maxEventBytes,
+      output: "raw",
     });
     this.#process = supervised;
     // Print mode reads nothing from stdin; leaving it open would hold a pipe
     // the CLI never drains.
     supervised.child.stdin?.end();
-    const stderr = new BoundedStderr(this.#config.maxStderrBytes);
+    const stderr = new BoundedStderr(maxStderrBytes);
     const stderrDrain = (async () => {
       for await (const chunk of supervised.stderr) stderr.append(chunk.toString("utf8"));
     })();
-    const reader = new CursorStreamReader(this.#config.maxStreamLineBytes);
+    const reader = new CursorStreamReader(this.#transport.maxStreamLineBytes);
     let streamFailure: unknown;
     const stdoutDrain = (async () => {
       try {
@@ -817,7 +809,7 @@ class CursorHarnessSession implements HarnessSession {
       if (active.started) return;
       startupTimedOut = true;
       void supervised.terminate(0).catch(() => undefined);
-    }, this.#config.startupTimeoutMs);
+    }, startupTimeoutMs);
     startupTimer.unref?.();
     let exit: Awaited<SupervisedProcess["exited"]>;
     try {
@@ -840,7 +832,7 @@ class CursorHarnessSession implements HarnessSession {
         active,
         new OpensteerError({
           code: "timeout",
-          message: `Cursor printed nothing within ${this.#config.startupTimeoutMs}ms`,
+          message: `Cursor printed nothing within ${startupTimeoutMs}ms`,
           retryable: true,
         }),
       );
@@ -1201,10 +1193,10 @@ class CursorHarnessSession implements HarnessSession {
       .filter((part): part is string => Boolean(part))
       .join("\n\n");
     const bytes = Buffer.byteLength(prompt, "utf8");
-    if (bytes > this.#config.maxTurnInputBytes) {
+    if (bytes > this.#transport.maxTurnInputBytes) {
       throw new OpensteerError({
         code: "bad_request",
-        message: `Cursor turn input is ${bytes} bytes, exceeding the configured ${this.#config.maxTurnInputBytes}-byte limit`,
+        message: `Cursor turn input is ${bytes} bytes, exceeding the configured ${this.#transport.maxTurnInputBytes}-byte limit`,
       });
     }
     return prompt;
@@ -1291,7 +1283,7 @@ class CursorHarnessSession implements HarnessSession {
       // worker daemon because Cursor spawns it detached (cursor-facts §A.10),
       // leading a group of its own; a Windows Job holds every descendant, so
       // there the daemon ends with the Run that started it.
-      await this.#process?.terminate(this.#config.shutdownGraceMs).catch(() => undefined);
+      await this.#process?.terminate(this.#transport.shutdownGraceMs).catch(() => undefined);
       await this.#bridge?.close().catch(() => undefined);
       await this.#hookEndpoint?.remove().catch(() => undefined);
     } finally {

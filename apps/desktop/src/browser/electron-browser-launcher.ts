@@ -100,7 +100,7 @@ import {
 } from "./browser-session-policy.js";
 import { ElectronClipboardWrites } from "./electron-clipboard-writes.js";
 import { ElectronPageBridge } from "./electron-page-bridge.js";
-import { TabCaptureHost, type MediaPortAttachSink } from "./capture/tab-capture-host.js";
+import type { TabCaptureLease } from "./capture/tab-capture-service.js";
 import {
   acquireElectronLocalProfile,
   createEmptySessionCookieMirror,
@@ -174,8 +174,25 @@ interface ElectronBrowserLauncherOptions {
   readonly localProfileRoot?: string;
   /** Absolute path of the bundled `browser-page-preload.cjs`. */
   readonly pagePolicyPreloadPath: string;
-  /** Optional direct MessagePort sink into Runner utilityProcess for the binary media plane. */
-  readonly mediaPortSink?: MediaPortAttachSink;
+  readonly mediaCapture?: TabCaptureLease;
+}
+
+let browserProductToken: string | undefined;
+
+/** Configures the app fallback and default session once, after Electron is ready. */
+export function configureDesktopBrowserUserAgent(): string {
+  if (browserProductToken !== undefined) return browserProductToken;
+  // Popups' first documents and other pages without a session override use the app fallback.
+  // The default session keeps the branded agent so device lists label app traffic correctly.
+  const brandedFallback = app.userAgentFallback;
+  const productToken = opensteerProductToken(brandedFallback, {
+    ...(typeof app.getName === "function" ? { name: app.getName() } : {}),
+    ...(typeof app.getVersion === "function" ? { version: app.getVersion() } : {}),
+  });
+  electronSession.defaultSession.setUserAgent(brandedFallback);
+  app.userAgentFallback = chromeUserAgent(brandedFallback);
+  browserProductToken = productToken;
+  return productToken;
 }
 
 /**
@@ -193,7 +210,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
   readonly hostCost = "partition";
   readonly #wakeSeeds: WakeSeeds;
   readonly #pageBridge: ElectronPageBridge;
-  readonly #mediaCapture: TabCaptureHost | undefined;
+  readonly #mediaCapture: TabCaptureLease | undefined;
   readonly #methods = new Map<number, string>();
   readonly #uploads = new Map<number, number>();
   readonly #connectionWebContents = new Set<number>();
@@ -269,19 +286,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     if (!path.isAbsolute(options.pagePolicyPreloadPath)) {
       throw new TypeError("The browser page policy preload path must be absolute.");
     }
-    // Contents that never see a session user agent (popups' first documents,
-    // passkey pages, local-profile pages before their override lands) fall
-    // back to the app default, so the default itself must not name the app
-    // or Electron. The app's own service traffic is the opposite: device
-    // lists label it "Opensteer app" from the Electron token, so the default
-    // session keeps the branded agent explicitly.
-    const brandedFallback = app.userAgentFallback;
-    this.#browserProductToken = opensteerProductToken(brandedFallback, {
-      ...(typeof app.getName === "function" ? { name: app.getName() } : {}),
-      ...(typeof app.getVersion === "function" ? { version: app.getVersion() } : {}),
-    });
-    app.userAgentFallback = chromeUserAgent(brandedFallback);
-    electronSession.defaultSession.setUserAgent(brandedFallback);
+    this.#browserProductToken = configureDesktopBrowserUserAgent();
     this.#localProfileRoot = options.localProfileRoot;
     this.#onPageCleanupFailure = options.onPageCleanupFailure;
     this.#onProfileRefused = options.onProfileRefused;
@@ -312,16 +317,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
       onClipboardCopy: (webContentsId, payload) =>
         this.#clipboardWrites.notifyTrustedCopy(webContentsId, payload),
     });
-    this.#mediaCapture = options.mediaPortSink
-      ? new TabCaptureHost({
-          distDir: path.dirname(this.#pagePolicyPreloadPath),
-          preloadPath: path.join(
-            path.dirname(this.#pagePolicyPreloadPath),
-            "browser-media-encoder-preload.cjs",
-          ),
-          portSink: options.mediaPortSink,
-        })
-      : undefined;
+    this.#mediaCapture = options.mediaCapture;
   }
 
   prepare(): Promise<void> {
@@ -329,14 +325,13 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
       await app.whenReady();
       // Engine support is stable. Keychain availability is checked on each explicit acquisition.
       this.#nativeProfilesAvailable = true;
-      this.#mediaCapture?.warm();
     })();
     return this.#preparation;
   }
 
   /** Cancels native work when the owning shutdown deadline expires. */
   close(): void {
-    this.#mediaCapture?.close();
+    this.#mediaCapture?.release();
     this.#clipboardWrites.close();
     this.#wakeSeeds.close();
     this.#pageBridge.close();
@@ -891,7 +886,7 @@ interface ElectronBrowserContextOptions {
   readonly onProfileRefused?: ElectronBrowserLauncherOptions["onProfileRefused"];
   readonly wakeSeeds: WakeSeeds;
   readonly pageBridge: ElectronPageBridge;
-  readonly mediaCapture: TabCaptureHost | undefined;
+  readonly mediaCapture: TabCaptureLease | undefined;
   readonly protection: (contents: WebContents) => {
     method(): string;
     uploading(): boolean;
@@ -1576,7 +1571,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       readonly referrer?: string;
     }) => void,
     onConnectionWebContents?: (webContentsId: number, controlled: boolean) => void,
-    mediaCapture?: TabCaptureHost,
+    mediaCapture?: TabCaptureLease,
   ) {
     this.view = view;
     this.initialLoad = initialLoad;

@@ -180,7 +180,18 @@ it("records a successful Codex command with large inline arguments without faili
     expect(catalogs, JSON.stringify(catalogs)).toMatchObject([{ status: "ready" }]);
     expect(
       await runtime.handleCommand(command, {
-        send: async (message) => void messages.push(message),
+        send: async (message) => {
+          messages.push(message);
+          if (message.type === "runner.event") {
+            runtime.acknowledge([
+              {
+                runId: message.event.runId,
+                throughOrdinal: message.event.ordinal,
+                sessionBound: true,
+              },
+            ]);
+          }
+        },
       }),
     ).toEqual({ status: "accepted" });
     runtime.renewLeases({

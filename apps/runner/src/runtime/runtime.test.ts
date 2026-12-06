@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { AttachmentCache } from "../attachments/attachment-cache.js";
 import { RunFileError, RunFiles } from "../attachments/run-files.js";
 import { agentTools, appHostingGuide } from "@opensteer/agent-tools";
@@ -73,6 +74,7 @@ import {
 } from "@opensteer/protocol";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { z } from "zod";
+import WebSocket from "ws";
 import { delay } from "@opensteer/shared/delay";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getCurrentTest } from "vitest/suite";
@@ -85,6 +87,13 @@ import { prepareHarnessProviderState } from "../harness/harness-provider-state.j
 import { createHarnessRegistry } from "../harness/harness-registry.js";
 import { loadAgentSkillBundle } from "../skills/agent-skills.js";
 import {
+  AgentsWorkSession,
+  CausallyOrderedRunnerSink,
+  WebSocketMessageSink,
+} from "../host/host-connection.js";
+import { CredentialProxy } from "../credentials/credential-proxy.js";
+import { RunJournal, RunJournalError } from "./run-journal.js";
+import {
   ExecutionContainment,
   executionScopeVariable,
   startFirstToGoUnderMemoryPressure,
@@ -93,10 +102,14 @@ import {
   maxRunningRuns,
   RunnerRuntime,
   harnessProcessEnvironment,
+  type RunnerRuntimeOptions,
   type RunnerMessageSink,
 } from "./runtime.js";
 import { warmEngineKey, WarmEnginePool } from "./warm-engine-pool.js";
-import { providerContinuationIdentityProjector } from "@opensteer/runner-client";
+import {
+  providerContinuationIdentityProjector,
+  RunnerConnectionFenceLedger,
+} from "@opensteer/runner-client";
 
 const testNativeFsHelperBinary = fileURLToPath(
   new URL(
@@ -1736,21 +1749,17 @@ describe("RunnerRuntime", () => {
       };
     });
     const ended = 401;
-    const messages: RunnerOperationalReport[] = [];
-    // The Host never acknowledges: every ended Run is still owed on reconnect.
-    const sink: RunnerMessageSink = {
-      send: async (message) => {
-        messages.push(message);
-      },
-    };
+    // The Host never acknowledges. Even journals waiting for replay credit count.
+    const sink: RunnerMessageSink = { send: async () => undefined };
     try {
       await reconcile(registry, first);
       for (const command of commands.slice(0, ended)) {
         await expect(runtime.handleCommand(command, sink)).resolves.toEqual({ status: "accepted" });
       }
-      await waitUntil(() => eventCount(messages, "run.completed") === ended);
       await waitUntil(
-        () => runtime.attachInventory().filter((entry) => entry.terminal).length === ended,
+        () =>
+          runtime.activeRunIds().length === 0 &&
+          runtime.attachInventory().filter((entry) => entry.terminal).length === ended,
       );
       completing = false;
       for (const command of commands.slice(ended, maxRunningRuns)) {
@@ -2878,6 +2887,9 @@ describe("RunnerRuntime", () => {
         { send: async (message) => void reconnected.push(message) },
       );
       expect(invalidateDriver).toHaveBeenCalledWith(driverKind);
+      await waitUntil(() =>
+        reconnected.some((report) => report.type === "runner.harness-catalog-invalidated"),
+      );
       expect(reconnected).toContainEqual(
         expect.objectContaining({
           installation: expect.objectContaining({ update: "succeeded" }),
@@ -3919,6 +3931,85 @@ describe("RunnerRuntime", () => {
     }
   });
 
+  it.each([true, false])(
+    "checks warm reuse after a recoverable provider failure (released: %s)",
+    async (released) => {
+      const environmentId = createId("environment");
+      const registry = new HarnessRegistry();
+      const sessions: Pick<HarnessSession, "releaseForReuse" | "stop">[] = [];
+      let attempts = 0;
+      const driver = new FakeHarnessDriver("warm-failure-test", () => {
+        const events = new BoundedEventStream<HarnessEvent>({ maxBytes: 10_000, maxItems: 10 });
+        const session = {
+          engineProcess: "shared" as const,
+          providerSessionReference: "warm-failure-session",
+          events,
+          execute: async () => {
+            publish(events, { type: "run.started", data: { status: "running" } });
+            if (++attempts === 1) {
+              publish(events, {
+                type: "run.failed",
+                data: {
+                  status: "failed",
+                  message: "Provider is temporarily unavailable",
+                  code: "provider_unavailable",
+                  retryable: true,
+                },
+              });
+            } else {
+              publish(events, { type: "run.completed", data: { status: "completed" } });
+            }
+          },
+          releaseForReuse: vi.fn(async () => released),
+          interrupt: async () => undefined,
+          resolveRequest: async () => undefined,
+          stop: vi.fn(async () => events.close()),
+        } satisfies HarnessSession;
+        sessions.push(session);
+        return session;
+      });
+      registry.registerDriver({
+        ...catalogDriver(driver.kind),
+        create: async (context) => ({
+          ...(await driver.create(context)),
+          capabilities: { ...driver.capabilities, warmReuse: true },
+        }),
+      });
+      const runtime = configuredRuntime({ environmentId, registry });
+      const messages: RunnerOperationalReport[] = [];
+      const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
+      const first = executeCommand(environmentId, driver.kind);
+      const second = {
+        ...first,
+        commandId: createId("command"),
+        context: {
+          ...first.context,
+          runId: createId("run"),
+          providerSessionReference: "warm-failure-session",
+        },
+      };
+      try {
+        await reconcile(registry, first);
+        await expect(runtime.handleCommand(first, sink)).resolves.toEqual({ status: "accepted" });
+        await waitUntil(
+          () => runtime.activeRunIds().length === 0 && hasEvent(messages, "run.failed"),
+        );
+        expect(sessions[0]?.releaseForReuse).toHaveBeenCalledTimes(1);
+        expect(sessions[0]?.stop).toHaveBeenCalledTimes(released ? 0 : 1);
+        await expect(runtime.handleCommand(second, sink)).resolves.toEqual({ status: "accepted" });
+        await waitUntil(() => hasEvent(messages, "run.completed"));
+        expect(driver.contexts).toHaveLength(released ? 1 : 2);
+        expect(
+          messages.flatMap((message) =>
+            message.type === "runner.session-bound" ? [message.engineStart] : [],
+          ),
+        ).toEqual(["cold", released ? "warm" : "cold"]);
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
+
   it("cancels provider initialization before a sign-in challenge exists", async () => {
     const temporaryRoot = await mkdtemp(join(tmpdir(), "opensteer-authentication-startup-"));
     const registry = new HarnessRegistry();
@@ -4319,6 +4410,9 @@ describe("RunnerRuntime", () => {
       await runtime.attach(
         { ...testConnectionFence, leaseMs: 60_000, results: [], type: "host.executions.attached" },
         { send: async (report) => void replayed.push(report) },
+      );
+      await waitUntil(
+        () => replayed.filter((report) => report.type === "runner.trigger-result").length === 3,
       );
       expect(replayed.filter((message) => message.type === "runner.trigger-result")).toEqual(
         [0, 1, 2].map((index) =>
@@ -6408,72 +6502,749 @@ describe("RunnerRuntime", () => {
     }
   });
 
-  it("reserves a terminal event when a harness exceeds the per-Run event budget", async () => {
-    const driver = new FakeHarnessDriver("flood-driver", () => new FloodHarnessSession());
-    const registry = new HarnessRegistry();
-    registry.registerDriver(driver);
-    const environmentId = createId("environment");
-    const runtime = configuredRuntime({
-      environmentId,
-      maxRunEvents: 4,
-      registry,
-    });
-    const messages: RunnerOperationalReport[] = [];
-    try {
-      const execute = executeCommand(environmentId, "flood-driver");
-      await reconcile(registry, execute);
-      await runtime.handleCommand(execute, {
-        send: async (message) => {
-          messages.push(message);
-        },
-      });
-      await waitUntil(() => runtime.activeRunIds().length === 0);
-      const events = messages.flatMap((message) =>
-        message.type === "runner.event" ? [message.event] : [],
+  it.each([
+    { limit: "count", count: 10_100, text: "" },
+    { limit: "bytes", count: 270, text: "x".repeat(260_000) },
+  ])(
+    "delivers every durable event beyond the former Run event $limit limit",
+    async ({ count, text }) => {
+      const registry = new HarnessRegistry();
+      registry.registerDriver(
+        new FakeHarnessDriver("flood-driver", () => new FloodHarnessSession(count, text)),
       );
-      expect(events.map(({ ordinal, type }) => [ordinal, type])).toEqual([
-        [0, "run.started"],
-        [1, "run.status"],
-        [2, "run.failed"],
+      const environmentId = createId("environment");
+      const runtime = configuredRuntime({ environmentId, registry });
+      const execute = executeCommand(environmentId, "flood-driver");
+      const events: Pick<RunnerEvent, "ordinal" | "type">[] = [];
+      try {
+        await reconcile(registry, execute);
+        await runtime.handleCommand(execute, {
+          send: async (message) => {
+            if (message.type !== "runner.event") return;
+            const { ordinal, type } = message.event;
+            events.push({ ordinal, type });
+            runtime.acknowledge([
+              {
+                runId: execute.context.runId,
+                sessionBound: true,
+                throughOrdinal: ordinal,
+              },
+            ]);
+          },
+        });
+        await waitUntil(() => events.at(-1)?.type === "run.completed");
+        expect(events.map(({ ordinal }) => ordinal)).toEqual(
+          Array.from({ length: count + 3 }, (_, ordinal) => ordinal),
+        );
+        expect(events.slice(-2).map(({ type }) => type)).toEqual(["run.usage", "run.completed"]);
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
+
+  it.each(["runner.live", "run.phase"])(
+    "finishes consuming durable events while %s delivery is blocked",
+    async (blockedType) => {
+      const fixture = await journalRuntime();
+      const { runtime, execute, session, directory } = fixture;
+      const blocked = deferred<void>();
+      const sendStarted = deferred<void>();
+      const messages: RunnerOperationalReport[] = [];
+      try {
+        await runtime.handleCommand(execute, {
+          send: async (message) => {
+            const type = message.type === "runner.event" ? message.event.type : message.type;
+            if (type === blockedType) {
+              sendStarted.resolve();
+              await blocked.promise;
+            }
+            messages.push(message);
+          },
+        });
+        await waitUntil(() => hasEvent(messages, "run.started"));
+        session.publish({ type: "assistant.delta", data: { text: "Working" } });
+        session.publish({ type: "run.phase", data: { phase: "turn" } });
+        await sendStarted.promise;
+        session.publish({ type: "run.completed", data: { status: "completed" } });
+        await waitUntil(() => runtime.activeRunIds().length === 0);
+        expect(runtime.executionLeaseRunIds()).toEqual([execute.context.runId]);
+        expect(runtime.settledRunEvent(execute.context.runId)).toMatchObject({
+          type: "run.completed",
+          ordinal: 3,
+        });
+        expect(await readdir(directory)).toHaveLength(1);
+        expect(hasEvent(messages, "run.phase")).toBe(false);
+        blocked.resolve();
+        await waitUntil(() => hasEvent(messages, "run.completed"));
+        expect(
+          messages.map((message) =>
+            message.type === "runner.event" ? message.event.type : message.type,
+          ),
+        ).toEqual([
+          "runner.session-bound",
+          "run.started",
+          "runner.live",
+          "run.phase",
+          "assistant.message",
+          "run.completed",
+        ]);
+      } finally {
+        blocked.resolve();
+        await fixture.close();
+      }
+    },
+  );
+
+  it("reattaches a settled disk journal at the Host's partial ack while the old send is still pending", async () => {
+    const fixture = await journalRuntime();
+    const { runtime, execute, session, directory } = fixture;
+    const oldSend = deferred<void>();
+    const enteredOldSend = deferred<void>();
+    const first: RunnerMessageSink = {
+      send: async (message) => {
+        if (message.type === "runner.event" && message.event.ordinal === 1) {
+          enteredOldSend.resolve();
+          await oldSend.promise;
+        }
+      },
+    };
+    const events: RunnerEvent[] = [];
+    try {
+      await runtime.handleCommand(execute, first);
+      await waitUntil(() => runtime.attachInventory()[0]?.nextOrdinal === 1);
+      session.publish({ type: "run.phase", data: { phase: "turn" } });
+      await enteredOldSend.promise;
+      await runtime.connectionLost(first);
+      session.publish({ type: "run.status", data: { status: "running" } });
+      session.publish({ type: "run.usage", data: { inputTokens: 10, outputTokens: 2 } });
+      session.publish({ type: "run.completed", data: { status: "completed" } });
+      await waitUntil(() => runtime.activeRunIds().length === 0);
+      expect(runtime.attachInventory()).toEqual([
+        expect.objectContaining({ nextOrdinal: 5, terminal: true }),
       ]);
-      expect(events.at(-1)).toMatchObject({
-        data: { message: expect.stringContaining("per-Run event budget") },
-      });
+      const [file] = await readdir(directory);
+      const stored = (await readFile(join(directory, file!), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as RunnerEvent);
+      expect(stored.map(({ ordinal }) => ordinal)).toEqual([0, 1, 2, 3, 4]);
+
+      await runtime.attach(
+        {
+          ...testConnectionFence,
+          leaseMs: execute.context.executionLeaseMs,
+          results: [{ nextOrdinal: 1, runId: execute.context.runId, status: "attached" }],
+          type: "host.executions.attached",
+        },
+        {
+          send: async (message) => {
+            if (message.type === "runner.event") events.push(message.event);
+          },
+        },
+      );
+      await waitUntil(() => events.length === stored.length - 1);
+      expect(events).toEqual(stored.slice(1));
+      oldSend.resolve();
+      runtime.acknowledge([
+        {
+          runId: execute.context.runId,
+          sessionBound: true,
+          throughOrdinal: events.at(-1)!.ordinal,
+        },
+      ]);
+      await waitUntil(() => runtime.attachInventory().length === 0);
+      expect(await readdir(directory)).toEqual([]);
     } finally {
-      await runtime.close();
+      oldSend.resolve();
+      await fixture.close();
     }
   });
 
-  it("keeps room for a Run's usage statement beside its terminal event", async () => {
-    // The reserve is two events, not one: a driver that reports usage does so
-    // after its last ordinary event and before the terminal one, and the
-    // budget must never turn that pair into a failure at its own edge.
-    const driver = new FakeHarnessDriver("usage-edge-driver", () => new UsageEdgeHarnessSession());
-    const registry = new HarnessRegistry();
-    registry.registerDriver(driver);
-    const environmentId = createId("environment");
-    const runtime = configuredRuntime({ environmentId, maxRunEvents: 4, registry });
-    const messages: RunnerOperationalReport[] = [];
-    try {
-      const execute = executeCommand(environmentId, "usage-edge-driver");
-      await reconcile(registry, execute);
-      await runtime.handleCommand(execute, {
+  it.each([
+    { stop: "interrupt", blockedAt: "socket write" },
+    { stop: "revoke", blockedAt: "socket write" },
+    { stop: "interrupt", blockedAt: "attach ACK" },
+    { stop: "revoke", blockedAt: "attach ACK" },
+  ])(
+    "cuts off local Run access on $stop while the $blockedAt is blocked",
+    async ({ stop, blockedAt }) => {
+      const fixture = await journalRuntime();
+      const { runtime, execute, session } = fixture;
+      const { runId, environmentId, threadId, bindingGeneration } = execute.context;
+      const revokeProxy = vi.spyOn(CredentialProxy.prototype, "revoke");
+      const releaseEngineStop = deferred<void>();
+      const stopSession = session.stop.bind(session);
+      vi.spyOn(session, "stop").mockImplementation(async () => {
+        await releaseEngineStop.promise;
+        await stopSession();
+      });
+      const online: RunnerOperationalReport[] = [];
+      const first: RunnerMessageSink = { send: async (message) => void online.push(message) };
+      const blocked = deferred<void>();
+      const replayStarted = deferred<void>();
+      const blockReplay = async () => {
+        replayStarted.resolve();
+        await blocked.promise;
+      };
+      const sink = new CausallyOrderedRunnerSink({
         send: async (message) => {
-          messages.push(message);
+          if (blockedAt === "socket write" && message.type === "runner.event") await blockReplay();
         },
       });
-      await waitUntil(() => runtime.activeRunIds().length === 0);
-      const events = messages.flatMap((message) =>
-        message.type === "runner.event" ? [message.event] : [],
+      const work = journalHostSession(runtime, sink, environmentId);
+      try {
+        await runtime.handleCommand(execute, first);
+        await waitUntil(() => hasEvent(online, "run.started"));
+        await runtime.connectionLost(first);
+        if (blockedAt === "attach ACK") {
+          const acknowledge = RunJournal.prototype.acknowledge;
+          vi.spyOn(RunJournal.prototype, "acknowledge").mockImplementationOnce(async function (
+            this: RunJournal,
+            throughOrdinal,
+          ) {
+            await blockReplay();
+            return acknowledge.call(this, throughOrdinal);
+          });
+        }
+        await work.handle(fixture.attachAnswer(blockedAt === "attach ACK" ? 1 : 0));
+        await replayStarted.promise;
+        expect(runtime.localActivity()).toHaveLength(1);
+        await work.handle(
+          stop === "revoke"
+            ? {
+                ...testConnectionFence,
+                type: "host.runs.revoked",
+                revocations: [{ runId, reason: "Revoked" }],
+              }
+            : {
+                ...testConnectionFence,
+                type: "host.command",
+                command: {
+                  type: "run.interrupt",
+                  commandId: createId("command"),
+                  correlationId: CorrelationIdSchema.parse("interrupt-during-replay"),
+                  runId,
+                  environmentId,
+                  threadId,
+                  bindingGeneration,
+                },
+              },
+        );
+        await waitUntil(() => runtime.localActivity().length === 0);
+        expect(revokeProxy).toHaveBeenCalledTimes(1);
+        expect(runtime.activeRunIds()).toEqual([runId]);
+        if (blockedAt === "attach ACK") blocked.resolve();
+        releaseEngineStop.resolve();
+        await waitUntil(() => runtime.activeRunIds().length === 0);
+      } finally {
+        releaseEngineStop.resolve();
+        blocked.resolve();
+        await work.close();
+        sink.close();
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each([
+    { window: "event", options: { maxInFlightUnackedEvents: 2 }, sent: 2 },
+    { window: "byte", options: { maxInFlightUnackedBytes: 1_000 }, sent: 1 },
+    { window: "connection event", options: { maxConnectionInFlightEvents: 2 }, sent: 2 },
+    { window: "connection byte", options: { maxConnectionInFlightBytes: 1_000 }, sent: 1 },
+  ])("pauses replay at its $window window and resumes on an ACK", async ({ options, sent }) => {
+    const fixture = await journalRuntime(undefined, options);
+    const { runtime, execute, session } = fixture;
+    const { runId, environmentId } = execute.context;
+    const online: RunnerOperationalReport[] = [];
+    const first: RunnerMessageSink = { send: async (message) => void online.push(message) };
+    const messages: RunnerOperationalReport[] = [];
+    const sink = new CausallyOrderedRunnerSink({
+      send: async (message) => void messages.push(message),
+    });
+    const work = journalHostSession(runtime, sink, environmentId);
+    const ordinals = () =>
+      messages.flatMap((message) =>
+        message.type === "runner.event" ? [message.event.ordinal] : [],
       );
-      expect(events.map(({ ordinal, type }) => [ordinal, type])).toEqual([
-        [0, "run.started"],
-        [1, "run.status"],
-        [2, "run.usage"],
-        [3, "run.completed"],
-      ]);
+    try {
+      await runtime.handleCommand(execute, first);
+      await waitUntil(() => hasEvent(online, "run.started"));
+      await runtime.connectionLost(first);
+      for (let index = 0; index < 4; index += 1) {
+        session.publish({
+          type: "assistant.message",
+          data: {
+            content: [{ type: "text", text: "x".repeat(350) }],
+            messageId: createId("message"),
+          },
+        });
+      }
+      await waitUntil(() => runtime.attachInventory()[0]?.nextOrdinal === 5);
+      await work.handle(fixture.attachAnswer(1));
+      await waitUntil(() => ordinals().length >= sent);
+      const heartbeat = {
+        ...work.activity(),
+        type: "runner.heartbeat",
+        sentAt: new Date().toISOString(),
+      } as const;
+      await sink.send(heartbeat);
+      expect(messages).toContainEqual(
+        expect.objectContaining({ type: "runner.heartbeat", activeRunIds: [runId] }),
+      );
+      expect(ordinals()).toEqual(Array.from({ length: sent }, (_, index) => index + 1));
+      await work.handle({
+        ...testConnectionFence,
+        type: "host.executions.acked",
+        acks: [{ runId, sessionBound: true, throughOrdinal: 1 }],
+      });
+      await waitUntil(() => ordinals().length > sent);
+      expect(ordinals()).toEqual(Array.from({ length: sent + 1 }, (_, index) => index + 1));
     } finally {
+      await work.close();
+      sink.close();
+      await fixture.close();
+    }
+  });
+
+  it("bounds replay across 32 Runs while leaving room for heartbeats on the socket", async () => {
+    const root = await mkdtemp(join(testPrivateStateRoot, "replay-budget-"));
+    const environmentId = createId("environment");
+    const registry = new HarnessRegistry();
+    const commands = Array.from({ length: 32 }, () => executeCommand(environmentId));
+    const sessions = new Map(
+      commands.map(({ context }) => [context.threadId, new HeldHarnessSession()]),
+    );
+    registry.registerDriver(
+      new FakeHarnessDriver("test-driver", ({ threadId }) => sessions.get(threadId)!),
+    );
+    const runtime = configuredRuntime({
+      environmentId,
+      maxJournalMemoryBytes: 0,
+      privateStateDirectory: root,
+      registry,
+    });
+    const online: RunnerOperationalReport[] = [];
+    const first: RunnerMessageSink = { send: async (message) => void online.push(message) };
+    const received: RunnerOperationalReport[] = [];
+    const releaseFirstWrite = deferred<void>();
+    const socket = {
+      bufferedAmount: 0,
+      close: vi.fn(),
+      readyState: WebSocket.OPEN,
+      send: (frame: string, done: () => void) => {
+        const message = JSON.parse(frame) as RunnerOperationalReport;
+        received.push(message);
+        // Let the session-binding reports through before stalling socket writes.
+        if (message.type === "runner.event") void releaseFirstWrite.promise.then(done);
+        else done();
+      },
+    } as unknown as WebSocket;
+    const ledger = new RunnerConnectionFenceLedger();
+    ledger.adopt(testConnectionFence, new Date(Date.now() + 60_000).toISOString());
+    const wire = new WebSocketMessageSink(socket, ledger);
+    const sink = new CausallyOrderedRunnerSink(wire);
+    const work = journalHostSession(runtime, sink, environmentId);
+    const replayed = () =>
+      received.flatMap((message) => (message.type === "runner.event" ? [message.event] : []));
+    const read = RunJournal.prototype.getWithBytes;
+    let diskReads = 0;
+    vi.spyOn(RunJournal.prototype, "getWithBytes").mockImplementation(async function (
+      this: RunJournal,
+      ordinal,
+    ) {
+      const event = await read.call(this, ordinal);
+      if (ordinal === 1) diskReads += 1;
+      return event;
+    });
+    try {
+      await reconcile(registry, ...commands);
+      for (const command of commands)
+        expect(await runtime.handleCommand(command, first)).toMatchObject({ status: "accepted" });
+      await waitUntil(() => eventCount(online, "run.started") === commands.length);
+      await runtime.connectionLost(first);
+      for (const session of sessions.values()) {
+        session.publish({
+          type: "assistant.message",
+          data: {
+            content: [
+              { type: "text", text: "x".repeat(150 * 1_024) },
+              { type: "text", text: "y".repeat(150 * 1_024) },
+            ],
+            messageId: createId("message"),
+          },
+        });
+      }
+      await waitUntil(() =>
+        runtime.attachInventory().every(({ nextOrdinal }) => nextOrdinal === 2),
+      );
+      await work.handle({
+        ...testConnectionFence,
+        type: "host.executions.attached",
+        leaseMs: 60_000,
+        results: commands.map(({ context }) => ({
+          nextOrdinal: 1,
+          runId: context.runId,
+          status: "attached",
+        })),
+      });
+      await waitUntil(() => diskReads === commands.length);
+      expect(socket.close).not.toHaveBeenCalled();
+      const heartbeat = sink.send({
+        ...work.activity(),
+        type: "runner.heartbeat",
+        sentAt: new Date().toISOString(),
+      });
+      releaseFirstWrite.resolve();
+      await heartbeat;
+      expect(received).toContainEqual(
+        expect.objectContaining({
+          type: "runner.heartbeat",
+          activeRunIds: commands.map(({ context }) => context.runId),
+        }),
+      );
+      expect(replayed()).toHaveLength(13); // 13 frames of 300 KiB fit in 4 MiB.
+      let acknowledged = 0;
+      for (const count of [13, 26, commands.length]) {
+        await waitUntil(() => replayed().length >= count);
+        const events = replayed();
+        expect(events).toHaveLength(count);
+        await work.handle({
+          ...testConnectionFence,
+          type: "host.executions.acked",
+          acks: events.slice(acknowledged).map(({ runId, ordinal }) => ({
+            runId,
+            sessionBound: true,
+            throughOrdinal: ordinal,
+          })),
+        });
+        acknowledged = count;
+      }
+      expect(new Set(replayed().map(({ runId }) => runId))).toEqual(
+        new Set(commands.map(({ context }) => context.runId)),
+      );
+      expect(socket.close).not.toHaveBeenCalled();
+    } finally {
+      releaseFirstWrite.resolve();
+      sink.close();
+      await work.close();
       await runtime.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["node.progress", "tool.delta", "idle"] as const)(
+    "coalesces background activity checkpoints for %s",
+    async (progress) => {
+      const clock = new ManualClock(Date.now());
+      const fixture = await journalRuntime(clock, { backgroundActivityCheckpointMs: 1_000 });
+      const { runtime, execute, session } = fixture;
+      const nodeId = createId("executionNode");
+      const messages: RunnerOperationalReport[] = [];
+      const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
+      const tick = async (milliseconds: number, text: string) => {
+        clock.advanceBy(milliseconds);
+        if (progress === "idle") return;
+        session.publish(
+          progress === "node.progress"
+            ? { type: progress, data: { nodeId, text } }
+            : { type: progress, data: { callId: "child-tool", text } },
+        );
+        await waitUntil(() =>
+          messages.some(
+            (message) =>
+              message.type === "runner.live" &&
+              message.progress.items.some((item) => item.text === text),
+          ),
+        );
+      };
+      const phases = () =>
+        messages.flatMap((message) =>
+          message.type === "runner.event" && message.event.type === "run.phase"
+            ? [message.event.data.phase]
+            : [],
+        );
+      try {
+        await runtime.handleCommand(execute, sink);
+        await waitUntil(() => hasEvent(messages, "run.started"));
+        session.publish({ type: "run.phase", data: { phase: "background" } });
+        await waitUntil(() => phases().length === 1);
+        await tick(500, "Starting child work");
+        expect(phases()).toEqual(["background"]);
+        await tick(500, "Reading files");
+        await tick(0, "Checking results");
+        await tick(1_000, "Writing output");
+        expect(phases()).toEqual(
+          progress === "idle" ? ["background"] : ["background", "background", "background"],
+        );
+        session.publish({ type: "run.phase", data: { phase: "turn" } });
+        await waitUntil(() => phases().at(-1) === "turn");
+        await tick(1_000, "Finishing the turn");
+        expect(phases().at(-1)).toBe("turn");
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "retries a journal read error and hands off a Run with a permanently unreadable prefix (permanent: %s)",
+    async (permanent) => {
+      const fixture = await journalRuntime();
+      const { runtime, execute, session, directory } = fixture;
+      const { runId } = execute.context;
+      const messages: RunnerOperationalReport[] = [];
+      const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
+      const stopEntered = deferred<void>();
+      const releaseStop = deferred<void>();
+      if (permanent) {
+        const stop = session.stop.bind(session);
+        vi.spyOn(session, "stop").mockImplementation(async () => {
+          stopEntered.resolve();
+          await releaseStop.promise;
+          await stop();
+        });
+      }
+      const get = RunJournal.prototype.getWithBytes;
+      let failures = 0;
+      const read = vi.spyOn(RunJournal.prototype, "getWithBytes").mockImplementation(function (
+        this: RunJournal,
+        ordinal,
+      ) {
+        if (ordinal === 1 && (permanent || failures === 0)) {
+          failures += 1;
+          return Promise.reject(new RunJournalError("read", new Error("Unreadable record")));
+        }
+        return get.call(this, ordinal);
+      });
+      try {
+        await runtime.handleCommand(execute, sink);
+        await waitUntil(() => hasEvent(messages, "run.started"));
+        session.publish({ type: "run.phase", data: { phase: "background" } });
+        await waitUntil(() => failures === 1);
+        expect(runtime.executionLeaseRunIds()).toEqual([runId]);
+        if (permanent) {
+          await stopEntered.promise;
+          expect(failures).toBe(3);
+          expect(runtime.activeRunIds()).toEqual([runId]);
+          expect(runtime.executionLeaseRunIds()).toEqual([]);
+          expect(runtime.attachInventory()).toEqual([]);
+          releaseStop.resolve();
+          await waitUntil(() => runtime.activeRunIds().length === 0);
+          await vi.waitFor(async () => expect(await readdir(directory)).toEqual([]));
+          expect(hasEvent(messages, "run.phase")).toBe(false);
+        } else {
+          await waitUntil(() => hasEvent(messages, "run.phase"));
+          session.publish({ type: "run.completed", data: { status: "completed" } });
+          await waitUntil(() => hasEvent(messages, "run.completed"));
+          expect(failures).toBe(1);
+        }
+      } finally {
+        releaseStop.resolve();
+        read.mockRestore();
+        await fixture.close();
+      }
+    },
+  );
+
+  it("retains a settled Run past 24 hours while its lease is renewed", async () => {
+    const clock = new ManualClock(Date.now());
+    const fixture = await journalRuntime(clock);
+    const { runtime, execute, session, directory } = fixture;
+    const { runId } = execute.context;
+    const messages: RunnerOperationalReport[] = [];
+    const first: RunnerMessageSink = { send: async (message) => void messages.push(message) };
+    const blocked = deferred<void>();
+    const replayStarted = deferred<void>();
+    try {
+      await runtime.handleCommand(execute, first);
+      await waitUntil(() => hasEvent(messages, "run.started"));
+      await runtime.connectionLost(first);
+      session.publish({ type: "run.completed", data: { status: "completed" } });
+      await waitUntil(() => runtime.activeRunIds().length === 0);
+      await runtime.attach(fixture.attachAnswer(1), {
+        send: async (message) => {
+          if (message.type !== "runner.event") return;
+          replayStarted.resolve();
+          await blocked.promise;
+        },
+      });
+      await replayStarted.promise;
+      for (let minute = 0; minute <= 24 * 60; minute += 1) {
+        clock.advanceBy(60_000);
+        grantRuntimeLease(runtime, execute, new Date(clock.now()).toISOString());
+      }
+      expect(runtime.executionLeaseRunIds()).toEqual([runId]);
+      expect(runtime.settledRunEvent(runId)).toMatchObject({ type: "run.completed" });
+      expect(await readdir(directory)).toHaveLength(1);
+      blocked.resolve();
+      runtime.acknowledge([{ runId, sessionBound: true, throughOrdinal: 1 }]);
+      await waitUntil(() => runtime.executionLeaseRunIds().length === 0);
+      await vi.waitFor(async () => expect(await readdir(directory)).toEqual([]));
+    } finally {
+      blocked.resolve();
+      await fixture.close();
+    }
+  });
+
+  it("keeps terminal delivery open during shutdown until the Host acknowledges it", async () => {
+    const fixture = await journalRuntime(undefined, { journalShutdownDrainMs: 2_000 });
+    const { runtime, execute, session, directory } = fixture;
+    const { runId } = execute.context;
+    const outbound: RunnerOperationalReport[] = [];
+    const sink: RunnerMessageSink = { send: async (message) => void outbound.push(message) };
+    const drain = vi.spyOn(runtime, "drainTerminalJournals");
+    let disconnected = false;
+    let closing: Promise<void> | undefined;
+    try {
+      await runtime.handleCommand(execute, sink);
+      await waitUntil(() => hasEvent(outbound, "run.started"));
+      session.publish({ type: "run.completed", data: { status: "completed" } });
+      await waitUntil(
+        () => runtime.activeRunIds().length === 0 && hasEvent(outbound, "run.completed"),
+      );
+      closing = runtime.close().then(() => {
+        disconnected = true;
+        return runtime.connectionLost(sink);
+      });
+      await waitUntil(() => drain.mock.calls.length === 1);
+      expect(disconnected).toBe(false);
+      expect(runtime.executionLeaseRunIds()).toEqual([]);
+      expect(runtime.attachInventory().map((entry) => entry.runId)).toEqual([runId]);
+      expect(await readdir(directory)).toHaveLength(1);
+      runtime.acknowledge([{ runId, sessionBound: true, throughOrdinal: 1 }]);
+      await withTimeout(closing, 1_000, {
+        timeoutError: () => new Error("Shutdown did not finish after terminal ACK"),
+      });
+      expect(disconnected).toBe(true);
+      expect(await readdir(directory)).toEqual([]);
+    } finally {
+      await closing;
+      await fixture.close();
+    }
+  });
+
+  it("keeps the connection open through a pending terminal spill and its ACK", async () => {
+    const fixture = await journalRuntime(undefined, { journalShutdownDrainMs: 2_000 });
+    const { runtime, execute, session, directory } = fixture;
+    const messages: RunnerOperationalReport[] = [];
+    const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
+    const writing = deferred<void>();
+    const releaseWrite = deferred<void>();
+    let drain: Promise<void> | undefined;
+    let disconnected = false;
+    try {
+      await runtime.handleCommand(execute, sink);
+      await waitUntil(() => hasEvent(messages, "run.started"));
+      const append = RunJournal.prototype.append;
+      vi.spyOn(RunJournal.prototype, "append").mockImplementationOnce(async function (
+        this: RunJournal,
+        event,
+      ) {
+        expect(event.type).toBe("run.completed");
+        writing.resolve();
+        await releaseWrite.promise;
+        await append.call(this, event);
+      });
+      session.publish({ type: "run.completed", data: { status: "completed" } });
+      await writing.promise;
+      // Match the daemon's order: keep the socket open for the drain before disconnect.
+      drain = runtime.drainTerminalJournals().then(async () => {
+        disconnected = true;
+        await runtime.connectionLost(sink);
+      });
+      expect(await readdir(directory)).toHaveLength(1);
+      expect(disconnected).toBe(false);
+      expect(hasEvent(messages, "run.completed")).toBe(false);
+
+      releaseWrite.resolve();
+      await waitUntil(() => hasEvent(messages, "run.completed"));
+      expect(disconnected).toBe(false);
+      runtime.acknowledge([
+        { runId: execute.context.runId, sessionBound: true, throughOrdinal: 1 },
+      ]);
+      await withTimeout(drain, 1_000, {
+        timeoutError: () => new Error("Shutdown did not finish after the terminal ACK"),
+      });
+      expect(disconnected).toBe(true);
+      expect(await readdir(directory)).toEqual([]);
+    } finally {
+      releaseWrite.resolve();
+      await drain;
+      await fixture.close();
+    }
+  });
+
+  it("keeps a disconnected spilling Run until its lease expires, then stops it locally", async () => {
+    const clock = new ManualClock(Date.now());
+    const fixture = await journalRuntime(clock);
+    const { runtime, execute, session, directory } = fixture;
+    const messages: RunnerOperationalReport[] = [];
+    const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
+    try {
+      await runtime.handleCommand(execute, sink);
+      await waitUntil(() => hasEvent(messages, "run.started"));
+      await runtime.connectionLost(sink);
+      session.publish({ type: "run.phase", data: { phase: "turn" } });
+      await waitUntil(() => runtime.attachInventory()[0]?.nextOrdinal === 2);
+      expect(await readdir(directory)).toHaveLength(1);
+      clock.advanceBy(execute.context.executionLeaseMs - 6_000);
+      expect(runtime.localActivity()).toHaveLength(1);
+      clock.advanceBy(6_000);
+      await waitUntil(() => runtime.activeRunIds().length === 0);
+      expect(runtime.settledRunEvent(execute.context.runId)).toMatchObject({
+        ordinal: 2,
+        type: "run.interrupted",
+        data: { status: "interrupted", cause: "lease-lost" },
+      });
+      await runtime.close();
+      expect(await readdir(directory)).toEqual([]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("disposes the spill when a Run is revoked", async () => {
+    const fixture = await journalRuntime();
+    const { runtime, execute, directory } = fixture;
+    const messages: RunnerOperationalReport[] = [];
+    try {
+      await runtime.handleCommand(execute, {
+        send: async (message) => void messages.push(message),
+      });
+      await waitUntil(() => hasEvent(messages, "run.started"));
+      expect(await readdir(directory)).toHaveLength(1);
+      runtime.revokeRuns([{ reason: "The Host revoked this Run", runId: execute.context.runId }]);
+      await waitUntil(() => runtime.activeRunIds().length === 0);
+      await vi.waitFor(async () => expect(await readdir(directory)).toEqual([]));
+      expect(hasEvent(messages, "run.interrupted")).toBe(false);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("reports a journal write failure without taking down the Runner", async () => {
+    const fixture = await journalRuntime();
+    const { runtime, execute, directory } = fixture;
+    const messages: RunnerOperationalReport[] = [];
+    try {
+      await writeFile(directory, "A file where the spill directory should be");
+      await runtime.handleCommand(execute, {
+        send: async (message) => void messages.push(message),
+      });
+      await waitUntil(
+        () => runtime.activeRunIds().length === 0 && hasEvent(messages, "run.failed"),
+      );
+      expect(runtime.settledRunEvent(execute.context.runId)).toMatchObject({
+        ordinal: 0,
+        type: "run.failed",
+        data: {
+          code: "runner_journal_error",
+          message: expect.stringContaining("The Runner could not write its Run event journal"),
+        },
+      });
+    } finally {
+      await fixture.close();
     }
   });
 
@@ -7271,6 +8042,7 @@ describe("RunnerRuntime", () => {
     await reconcile(registry, execute);
     const messages: RunnerOperationalReport[] = [];
     let failInjectedReceipt = false;
+    const receiptFailed = deferred<void>();
     const sink: RunnerMessageSink = {
       send: async (message) => {
         if (
@@ -7278,6 +8050,7 @@ describe("RunnerRuntime", () => {
           message.type === "runner.event" &&
           message.event.type === "message.injected"
         ) {
+          receiptFailed.resolve();
           throw new Error("Receipt transport failed");
         }
         messages.push(message);
@@ -7374,10 +8147,10 @@ describe("RunnerRuntime", () => {
           sink,
         ),
       ).resolves.toEqual({ status: "accepted" });
+      await receiptFailed.promise;
       failInjectedReceipt = false;
       expect(session.steered).toHaveLength(2);
-      // A send that failed costs nothing durable: the receipt waits in the
-      // Run's journal and goes out with what the Run reports next.
+      // The receipt is still in the journal and will replay on the next connection.
       expect(eventCount(messages, "message.injected")).toBe(1);
 
       session.unknownNextSteer = true;
@@ -7395,8 +8168,18 @@ describe("RunnerRuntime", () => {
         status: "uncertain",
       });
       expect(eventCount(messages, "message.injected")).toBe(1);
-      await runtime.close();
-      expect(eventCount(messages, "message.injected")).toBe(2);
+      await runtime.connectionLost(sink);
+      runtime.attachInventory();
+      await runtime.attach(
+        {
+          ...testConnectionFence,
+          leaseMs: execute.context.executionLeaseMs,
+          results: [{ nextOrdinal: 2, runId: execute.context.runId, status: "attached" }],
+          type: "host.executions.attached",
+        },
+        { send: async (message) => void messages.push(message) },
+      );
+      await waitUntil(() => eventCount(messages, "message.injected") === 2);
       const ordinals = messages.flatMap((message) =>
         message.type === "runner.event" ? [message.event.ordinal] : [],
       );
@@ -8594,40 +9377,35 @@ class SteerableHarnessSession implements HarnessSession {
 
 class FloodHarnessSession implements HarnessSession {
   readonly providerSessionReference = "flood-provider-session";
-  readonly #stream = new BoundedEventStream<HarnessEvent>({ maxBytes: 100_000, maxItems: 100 });
-  readonly events: AsyncIterable<HarnessEvent> = this.#stream;
+  readonly #started = deferred<void>();
+  readonly #count: number;
+  readonly #text: string;
+  readonly events = this.#events();
+
+  constructor(count: number, text: string) {
+    this.#count = count;
+    this.#text = text;
+  }
+
+  async *#events(): AsyncGenerator<HarnessEvent> {
+    await this.#started.promise;
+    yield { data: { status: "running" }, type: "run.started" };
+    for (let index = 0; index < this.#count; index++) {
+      yield this.#text
+        ? { data: { blockId: `block-${index}`, text: this.#text }, type: "reasoning.completed" }
+        : { data: { status: "running" }, type: "run.status" };
+    }
+    yield { data: { inputTokens: 10, outputTokens: 2 }, type: "run.usage" };
+    yield { data: { status: "completed" }, type: "run.completed" };
+  }
 
   async execute(): Promise<void> {
-    publish(this.#stream, { data: { status: "running" }, type: "run.started" });
-    publish(this.#stream, { data: { status: "running" }, type: "run.status" });
-    publish(this.#stream, { data: { status: "running" }, type: "run.status" });
-    publish(this.#stream, { data: { status: "completed" }, type: "run.completed" });
+    this.#started.resolve();
   }
 
   async interrupt(): Promise<void> {}
   async resolveRequest(): Promise<void> {}
-  async stop(): Promise<void> {
-    this.#stream.close();
-  }
-}
-
-class UsageEdgeHarnessSession implements HarnessSession {
-  readonly providerSessionReference = "usage-edge-provider-session";
-  readonly #stream = new BoundedEventStream<HarnessEvent>({ maxBytes: 100_000, maxItems: 100 });
-  readonly events: AsyncIterable<HarnessEvent> = this.#stream;
-
-  async execute(): Promise<void> {
-    publish(this.#stream, { data: { status: "running" }, type: "run.started" });
-    publish(this.#stream, { data: { status: "running" }, type: "run.status" });
-    publish(this.#stream, { data: { inputTokens: 10, outputTokens: 2 }, type: "run.usage" });
-    publish(this.#stream, { data: { status: "completed" }, type: "run.completed" });
-  }
-
-  async interrupt(): Promise<void> {}
-  async resolveRequest(): Promise<void> {}
-  async stop(): Promise<void> {
-    this.#stream.close();
-  }
+  async stop(): Promise<void> {}
 }
 
 class LargeToolOutputHarnessSession implements HarnessSession {
@@ -9189,6 +9967,7 @@ function runtimeWithLeaseGrants(
   grantLeases = true,
 ): RunnerRuntime {
   const runtime = new RunnerRuntime({
+    journalShutdownDrainMs: 0,
     ...options,
     // These harness sessions and program executors run in memory; native inventory has its own tests.
     containment:
@@ -9210,26 +9989,39 @@ function runtimeWithLeaseGrants(
   return runtime;
 }
 
-function configuredRuntime(input: {
-  readonly attachmentCache?: AttachmentCache;
-  readonly containment?: ConstructorParameters<typeof RunnerRuntime>[0]["containment"];
-  readonly manualLeaseGrants?: boolean;
-  readonly deploymentShape?: ConstructorParameters<typeof RunnerRuntime>[0]["deploymentShape"];
-  readonly environmentId: ReturnType<typeof createId<"environment">>;
-  readonly logger?: ConstructorParameters<typeof RunnerRuntime>[0]["logger"];
-  readonly machineAccess?: ConstructorParameters<typeof RunnerRuntime>[0]["machineAccess"];
-  readonly maxRunEvents?: number;
-  readonly memoryKills?: ConstructorParameters<typeof RunnerRuntime>[0]["memoryKills"];
-  readonly engineKilled?: ConstructorParameters<typeof RunnerRuntime>[0]["engineKilled"];
-  readonly mode?: ConstructorParameters<typeof RunnerRuntime>[0]["mode"];
-  readonly networkSecrets?: readonly string[];
-  readonly privateStateDirectory?: string;
-  readonly registry: HarnessRegistry;
-  readonly workspacePrepare?: ConstructorParameters<
-    typeof RunnerRuntime
-  >[0]["agentHome"]["prepare"];
-  readonly watchSupervisor?: ConstructorParameters<typeof RunnerRuntime>[0]["watchSupervisor"];
-}): RunnerRuntime {
+type JournalRuntimeOptions = Pick<
+  RunnerRuntimeOptions,
+  | "backgroundActivityCheckpointMs"
+  | "journalShutdownDrainMs"
+  | "maxInFlightUnackedEvents"
+  | "maxInFlightUnackedBytes"
+  | "maxConnectionInFlightEvents"
+  | "maxConnectionInFlightBytes"
+>;
+
+function configuredRuntime(
+  input: JournalRuntimeOptions & {
+    readonly attachmentCache?: AttachmentCache;
+    readonly containment?: ConstructorParameters<typeof RunnerRuntime>[0]["containment"];
+    readonly manualLeaseGrants?: boolean;
+    readonly deploymentShape?: ConstructorParameters<typeof RunnerRuntime>[0]["deploymentShape"];
+    readonly environmentId: ReturnType<typeof createId<"environment">>;
+    readonly logger?: ConstructorParameters<typeof RunnerRuntime>[0]["logger"];
+    readonly machineAccess?: ConstructorParameters<typeof RunnerRuntime>[0]["machineAccess"];
+    readonly maxJournalMemoryBytes?: number;
+    readonly executionClock?: ManualClock;
+    readonly memoryKills?: ConstructorParameters<typeof RunnerRuntime>[0]["memoryKills"];
+    readonly engineKilled?: ConstructorParameters<typeof RunnerRuntime>[0]["engineKilled"];
+    readonly mode?: ConstructorParameters<typeof RunnerRuntime>[0]["mode"];
+    readonly networkSecrets?: readonly string[];
+    readonly privateStateDirectory?: string;
+    readonly registry: HarnessRegistry;
+    readonly workspacePrepare?: ConstructorParameters<
+      typeof RunnerRuntime
+    >[0]["agentHome"]["prepare"];
+    readonly watchSupervisor?: ConstructorParameters<typeof RunnerRuntime>[0]["watchSupervisor"];
+  },
+): RunnerRuntime {
   return runtimeWithLeaseGrants(
     {
       ...(input.attachmentCache ? { attachmentCache: input.attachmentCache } : {}),
@@ -9247,7 +10039,16 @@ function configuredRuntime(input: {
       ...(input.machineAccess ? { machineAccess: input.machineAccess } : {}),
       ...(input.memoryKills ? { memoryKills: input.memoryKills } : {}),
       ...(input.engineKilled ? { engineKilled: input.engineKilled } : {}),
-      ...(input.maxRunEvents === undefined ? {} : { maxRunEvents: input.maxRunEvents }),
+      ...(input.maxJournalMemoryBytes === undefined
+        ? {}
+        : { maxJournalMemoryBytes: input.maxJournalMemoryBytes }),
+      ...(input.executionClock ? { executionClock: input.executionClock } : {}),
+      backgroundActivityCheckpointMs: input.backgroundActivityCheckpointMs,
+      journalShutdownDrainMs: input.journalShutdownDrainMs ?? 0,
+      maxInFlightUnackedEvents: input.maxInFlightUnackedEvents,
+      maxInFlightUnackedBytes: input.maxInFlightUnackedBytes,
+      maxConnectionInFlightEvents: input.maxConnectionInFlightEvents,
+      maxConnectionInFlightBytes: input.maxConnectionInFlightBytes,
       ...(input.mode === undefined ? {} : { mode: input.mode }),
       ...(input.networkSecrets === undefined ? {} : { networkSecrets: input.networkSecrets }),
       dataDirectory: dirname(input.privateStateDirectory ?? testPrivateStateRoot),
@@ -9266,6 +10067,68 @@ function configuredRuntime(input: {
     },
     !input.manualLeaseGrants,
   );
+}
+
+type RunnerEvent = Extract<RunnerOperationalReport, { type: "runner.event" }>["event"];
+
+async function journalRuntime(executionClock?: ManualClock, options?: JournalRuntimeOptions) {
+  const root = await mkdtemp(join(testPrivateStateRoot, "journal-"));
+  const environmentId = createId("environment");
+  const registry = new HarnessRegistry();
+  const session = new HeldHarnessSession();
+  registry.registerDriver(new FakeHarnessDriver("test-driver", () => session));
+  const execute = executeCommand(environmentId);
+  const runtime = configuredRuntime({
+    ...options,
+    environmentId,
+    maxJournalMemoryBytes: 0,
+    privateStateDirectory: root,
+    registry,
+    ...(executionClock ? { executionClock } : {}),
+  });
+  await reconcile(registry, execute);
+  return {
+    attachAnswer(nextOrdinal: number): Parameters<RunnerRuntime["attach"]>[0] {
+      runtime.attachInventory();
+      return {
+        ...testConnectionFence,
+        leaseMs: execute.context.executionLeaseMs,
+        results: [{ nextOrdinal, runId: execute.context.runId, status: "attached" }],
+        type: "host.executions.attached",
+      };
+    },
+    directory: join(root, "run-journals"),
+    execute,
+    runtime,
+    session,
+    close: async () => {
+      await runtime.close();
+      await rm(root, { force: true, recursive: true });
+    },
+  };
+}
+
+function journalHostSession(
+  runtime: RunnerRuntime,
+  sink: CausallyOrderedRunnerSink,
+  environmentId: ReturnType<typeof createId<"environment">>,
+): AgentsWorkSession {
+  return new AgentsWorkSession({
+    agents: { runtime },
+    appTransport: {
+      controlCaPath: undefined,
+      hostUrl: new URL("http://localhost"),
+      mode: "development",
+    },
+    environmentId: () => environmentId,
+    fail: (reason) => {
+      throw new Error(reason);
+    },
+    fence: new RunnerConnectionFenceLedger(),
+    heartbeatNow: () => undefined,
+    signal: new AbortController().signal,
+    sink,
+  });
 }
 
 async function writeWorkspaceSkill(workspacePath: string, name: string): Promise<void> {
@@ -9589,6 +10452,7 @@ describe("this computer's own view and Stop of its Runs", () => {
         },
         { send: async (message) => void reconnected.push(message) },
       );
+      await waitUntil(() => terminals(reconnected).length > 0);
       expect(terminals(reconnected)).toEqual([{ status: "interrupted" }]);
     } finally {
       await runtime.close();
@@ -9604,7 +10468,7 @@ it("strips unacknowledged run.retry events and keeps ordinals contiguous on Host
   registry.registerDriver(driver);
   const environmentId = createId("environment");
   const command = executeCommand(environmentId);
-  const runtime = configuredRuntime({ environmentId, registry });
+  const runtime = configuredRuntime({ environmentId, maxJournalMemoryBytes: 0, registry });
   await reconcile(registry, command);
   const initialEvents: RunnerEventFrame[] = [];
   const initialSink: RunnerMessageSink = {
@@ -10182,6 +11046,9 @@ it("emits runner.run-working after session-bound, gates on Host support, and rep
         type: "host.executions.attached",
       },
       reconnectedSink,
+    );
+    await waitUntil(() =>
+      reconnectedMessages.some((message) => message.type === "runner.run-working"),
     );
     expect(reconnectedMessages.map((message) => message.type)).toEqual([
       "runner.session-bound",

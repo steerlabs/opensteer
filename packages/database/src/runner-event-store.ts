@@ -713,7 +713,7 @@ async function applyEventProjection(
       }
       break;
     case "run.phase":
-      await projectRunPhase(transaction, event, links);
+      await projectRunPhase(transaction, event, links, run);
       break;
     case "node.started":
       if (event.data.parentNodeId)
@@ -905,8 +905,10 @@ async function applyEventProjection(
 /**
  * A turn ended with background work still running, or another turn began in
  * the same Run. A channel hears each turn's reply when that turn ends, once,
- * rather than only when the Run does. The background deadline is set the
- * first time and never moved.
+ * rather than only when the Run does. Entering `background` — or receiving a
+ * coalesced `background` activity checkpoint while already in `background` —
+ * sets a fresh inactivity deadline (`runBackgroundMaxMs` from now); returning
+ * to an active foreground turn (`turn`) clears it.
  */
 async function projectRunPhase(
   transaction: Transaction<DatabaseSchema>,
@@ -917,13 +919,9 @@ async function projectRunPhase(
     }
   >,
   links: ChannelLinks,
+  run: Pick<RunRow, "phase" | "replyTarget" | "threadId" | "turnReplyMessageId">,
 ): Promise<void> {
   const background = event.data.phase === "background";
-  const run = await transaction
-    .selectFrom("runs")
-    .select(["backgroundDeadlineAt", "replyTarget", "threadId", "turnReplyMessageId"])
-    .where("id", "=", event.runId)
-    .executeTakeFirstOrThrow();
   const replyTarget = run.replyTarget ? ReplyTargetSchema.parse(run.replyTarget) : null;
   const reply =
     background && replyTarget?.kind === "channel"
@@ -936,14 +934,10 @@ async function projectRunPhase(
   await transaction
     .updateTable("runs")
     .set({
-      phase: event.data.phase,
-      ...(background && run.backgroundDeadlineAt === null
-        ? {
-            backgroundDeadlineAt: new Date(
-              executionDate(transaction).getTime() + runBackgroundMaxMs,
-            ),
-          }
-        : {}),
+      ...(event.data.phase !== run.phase ? { phase: event.data.phase } : {}),
+      backgroundDeadlineAt: background
+        ? new Date(executionDate(transaction).getTime() + runBackgroundMaxMs)
+        : null,
       ...(deliver
         ? {
             turnReplyMessageId: reply.id,
@@ -1254,13 +1248,37 @@ export async function commitRunnerEvent(
           );
           duplicateRunUsage = projection.duplicateRunUsage;
           revokedGrants = projection.revokedGrants;
+          // While a Run waits in the background phase, every non-terminal durable progress event
+          // pushes its inactivity deadline forward (reusing the already-held Run row lock).
+          // `run.phase` sets or clears the deadline in `projectRunPhase`; `run.started` on a
+          // recovery attempt does not extend silence until real work lands.
+          if (
+            run.phase === "background" &&
+            event.type !== "run.phase" &&
+            event.type !== "run.started"
+          ) {
+            const freshDeadline = new Date(executionDate(tx).getTime() + runBackgroundMaxMs);
+            await tx
+              .updateTable("runs")
+              .set({ backgroundDeadlineAt: freshDeadline })
+              .where("id", "=", run.id)
+              .where((eb) =>
+                eb.or([
+                  eb("backgroundDeadlineAt", "is", null),
+                  eb("backgroundDeadlineAt", "<", new Date(freshDeadline.getTime() - 60_000)),
+                ]),
+              )
+              .execute();
+          }
           const transition =
             event.type === "run.started"
               ? "started"
               : event.type === "run.phase"
-                ? event.data.phase === "background"
-                  ? "background"
-                  : "foreground"
+                ? event.data.phase === run.phase
+                  ? null
+                  : event.data.phase === "background"
+                    ? "background"
+                    : "foreground"
                 : event.type === "run.status" ||
                     event.type === "request.opened" ||
                     event.type === "request.cancelled"

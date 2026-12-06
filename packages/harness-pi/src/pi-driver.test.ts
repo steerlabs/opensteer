@@ -1901,16 +1901,13 @@ async function setup(options: SetupOptions = {}): Promise<Fixture> {
   };
   const driver = testDriver({
     connectMcpServer: (plan, connectOptions) => connectMcpServer.value(plan, connectOptions),
+    ...(options.shutdownGraceMs === undefined ? {} : { shutdownGraceMs: options.shutdownGraceMs }),
+    ...(options.startupTimeoutMs ? { startupTimeoutMs: options.startupTimeoutMs } : {}),
     ...(options.executable ? { executable: options.executable } : {}),
   });
   const harnessInstanceId = createId("harnessInstance") as HarnessInstanceId;
   const adapter = await driver.create({
-    config: {
-      ...(options.shutdownGraceMs === undefined
-        ? {}
-        : { shutdownGraceMs: options.shutdownGraceMs }),
-      ...(options.startupTimeoutMs ? { startupTimeoutMs: options.startupTimeoutMs } : {}),
-    },
+    config: {},
     instanceId: harnessInstanceId,
     sourceId: options.sourceId ?? "anthropic",
   });

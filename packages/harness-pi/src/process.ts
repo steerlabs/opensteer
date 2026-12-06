@@ -13,7 +13,6 @@ import {
   spawnSupervised,
   type HarnessProcessLaunchWrapper,
 } from "@opensteer/harness";
-import type { PiHarnessConfig } from "./config.js";
 import {
   PiLineFramer,
   isResponse,
@@ -38,9 +37,15 @@ export interface PiLaunch {
   readonly executable: string;
 }
 
+export const piProtocolLineBytes = 8 * 1_024 * 1_024;
+export const piWriteBufferBytes = 4 * 1_024 * 1_024;
+const maxStderrBytes = 256 * 1_024;
+const requestTimeoutMs = 30_000;
+const shutdownGraceMs = 5_000;
+
 export interface PiRpcClientOptions {
   readonly args: readonly string[];
-  readonly config: PiHarnessConfig;
+  readonly shutdownGraceMs?: number | undefined;
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
   readonly launch: PiLaunch;
@@ -66,7 +71,7 @@ export interface PiRpcClientOptions {
  * signature, and the driver turns it into a hard failure rather than a fork.
  */
 export class PiRpcClient {
-  readonly #config: PiHarnessConfig;
+  readonly #shutdownGraceMs: number;
   readonly #onEvent: PiRpcClientOptions["onEvent"];
   readonly #onFailure: PiRpcClientOptions["onFailure"];
   readonly #pending = new Map<string, PendingCommand>();
@@ -87,7 +92,7 @@ export class PiRpcClient {
   #writeTail: Promise<void> = Promise.resolve();
 
   private constructor(options: PiRpcClientOptions) {
-    this.#config = options.config;
+    this.#shutdownGraceMs = options.shutdownGraceMs ?? shutdownGraceMs;
     this.#onEvent = options.onEvent;
     this.#onFailure = options.onFailure;
     this.#abortSignal = options.signal;
@@ -111,7 +116,7 @@ export class PiRpcClient {
       // Bounds what stderr may retain. The protocol stream is read from the
       // child directly instead of through this budget: silently dropping
       // protocol bytes past a byte count would desynchronize the session.
-      maxOutputBytes: options.config.maxStderrBytes,
+      maxOutputBytes: maxStderrBytes,
     });
     this.#process.child.once("error", (error) => {
       this.#fail(toPiProcessError(error, "Pi process error"));
@@ -181,7 +186,7 @@ export class PiRpcClient {
   async command(
     type: string,
     params: JsonObject = {},
-    timeoutMs: number | null = this.#config.requestTimeoutMs,
+    timeoutMs: number | null = requestTimeoutMs,
   ): Promise<PiMessage> {
     this.#assertUsable();
     const id = `os-${this.#nextCommandId}`;
@@ -223,7 +228,7 @@ export class PiRpcClient {
   async requireOk(
     type: string,
     params: JsonObject = {},
-    timeoutMs: number | null = this.#config.requestTimeoutMs,
+    timeoutMs: number | null = requestTimeoutMs,
   ): Promise<PiMessage> {
     const response = await this.command(type, params, timeoutMs);
     if (response.success !== true) {
@@ -241,17 +246,13 @@ export class PiRpcClient {
   async send(message: JsonObject): Promise<void> {
     this.#assertUsable();
     const data = Buffer.from(`${JSON.stringify(message)}\n`, "utf8");
-    if (data.byteLength > this.#config.maxProtocolLineBytes) {
-      const error = protocolError(
-        `Outbound Pi message exceeded ${this.#config.maxProtocolLineBytes} bytes`,
-      );
+    if (data.byteLength > piProtocolLineBytes) {
+      const error = protocolError(`Outbound Pi message exceeded ${piProtocolLineBytes} bytes`);
       this.#fail(error);
       throw error;
     }
-    if (this.#queuedWriteBytes + data.byteLength > this.#config.maxWriteBufferBytes) {
-      const error = protocolError(
-        `Pi write buffer exceeded ${this.#config.maxWriteBufferBytes} bytes`,
-      );
+    if (this.#queuedWriteBytes + data.byteLength > piWriteBufferBytes) {
+      const error = protocolError(`Pi write buffer exceeded ${piWriteBufferBytes} bytes`);
       this.#fail(error);
       throw error;
     }
@@ -277,7 +278,7 @@ export class PiRpcClient {
    * and it exits 0; the supervisor's process-group termination is the fallback
    * for a process that ignores it (pi-facts §12).
    */
-  close(graceMs = this.#config.shutdownGraceMs): Promise<void> {
+  close(graceMs = this.#shutdownGraceMs): Promise<void> {
     this.#closePromise ??= this.#close(graceMs);
     return this.#closePromise;
   }
@@ -310,7 +311,7 @@ export class PiRpcClient {
     const stdout = this.#process.child.stdout;
     if (!stdout) return;
     try {
-      const framer = new PiLineFramer(this.#config.maxProtocolLineBytes, isRunEcho);
+      const framer = new PiLineFramer(piProtocolLineBytes, isRunEcho);
       for await (const chunk of stdout) {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
         for (const line of framer.push(buffer)) this.#processLine(line);

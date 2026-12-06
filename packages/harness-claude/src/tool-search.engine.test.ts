@@ -118,7 +118,6 @@ describe("Claude deferred Opensteer tools", () => {
           .map((name) => `mcp__opensteer__${name}`),
       ],
       permissionMode: "default",
-      maxTurns: 12,
       persistSession: true,
       managedSettings: {
         disableAllHooks: true,

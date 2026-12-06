@@ -291,7 +291,8 @@ const RootStack = createNativeStackNavigator({
     },
     // Every tab this person may see, from the sidebar. A tab opened from here
     // is shown alone.
-    Tabs: { screen: TabsScreen, options: { headerLargeTitle: true, title: "Tabs" } },
+    // The tab switcher opens at its foot, where the newest tabs are, so its title stays compact.
+    Tabs: { screen: TabsScreen, options: { title: "Tabs" } },
     // The person's published apps, a page of the Home's like the settings beside it,
     // with their compact title.
     Apps: { screen: AppsScreen, options: { title: "Apps" } },
@@ -326,8 +327,8 @@ const RootStack = createNativeStackNavigator({
     OpeningTab: { screen: OpeningTabScreen, options: { title: "Opening…" } },
     WorkspaceBrowser: { screen: WorkspaceBrowserScreen, options: { title: "Tabs" } },
     // The one tab grid, from the Tabs button in a tab's bar, with that tab
-    // marked. A grid needs the room, so it opens tall, as a phone browser's tab
-    // overview does; its bar is the grid's held first item.
+    // marked. A grid needs the room, so it opens full height, as a phone
+    // browser's tab overview does, its bar floating at its foot.
     BrowserTabs: {
       screen: BrowserTabsScreen,
       options: sheet("BrowserTabs", "Tabs", "full"),
@@ -339,11 +340,12 @@ const RootStack = createNativeStackNavigator({
       screen: PlaceAgentsScreen,
       options: sheet("PlaceAgents", "In this tab", "fit"),
     },
-    // The person's own Mac apps and Agent Phones to open, from Tabs. It lists
-    // by computer and opens over the screen it came from.
+    // New tab, from `+` in Tabs or the tab sheet: one field for sites, searches,
+    // open tabs and the person's own Mac apps and Agent Phones, at the foot of a
+    // full-height sheet so the keyboard has room. It opens over the screen it came from.
     OpenApp: {
       screen: OpenAppScreen,
-      options: sheet("OpenApp", "Open"),
+      options: sheet("OpenApp", "New tab", "full"),
     },
     // The model picker starts compact and can expand for a long catalog. On iOS
     // its bar is the sheet's own navigation bar (`withSheetChrome`), so on
@@ -559,7 +561,11 @@ type OpensteerRootParamList = {
     /** The first-message Send that opened this picker, if any. */
     readonly pickerAttemptId?: string;
   };
-  readonly OpenApp: { readonly deploymentId: string };
+  readonly OpenApp: {
+    readonly deploymentId: string;
+    /** Opened from holding `+` for a Guest tab: it browses as Guest, unremembered until used. */
+    readonly guest?: boolean;
+  };
   readonly Schedule: ScheduleDestination;
   readonly Schedules: {
     readonly deploymentId: string;

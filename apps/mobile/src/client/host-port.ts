@@ -165,6 +165,7 @@ export function createNetworkHostPort(options: {
         ...(connectionController ? { connectionController } : {}),
         ...(clientScope ? { clientScope } : {}),
         baseUrl: origin,
+        authorizationHeader: () => authorization.cached(),
         ...(options.browserPreferencesStorage
           ? { browserPreferencesStorage: options.browserPreferencesStorage }
           : {}),

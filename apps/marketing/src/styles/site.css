@@ -5,30 +5,34 @@
   padding-block: clamp(24px, 4.5vh, 48px) 0;
   text-align: center;
   isolation: isolate;
-  overflow-x: clip;
+  overflow: clip;
 }
 .hero__glow {
   position: absolute;
   z-index: -1;
   left: 50%;
-  top: 280px;
-  width: min(1100px, 140vw);
-  aspect-ratio: 1.6;
+  top: 40px;
+  width: min(1040px, 130vw);
+  height: 360px;
   max-width: none;
-  transform: translateX(-50%);
+  transform: translate3d(-50%, 0, 0);
   background: radial-gradient(
     closest-side,
-    color-mix(in srgb, var(--ember) 16%, transparent),
-    transparent
+    color-mix(in srgb, var(--ember) 14%, transparent) 0%,
+    color-mix(in srgb, var(--ember) 5%, transparent) 52%,
+    transparent 100%
   );
-  filter: blur(20px);
   animation: breathe 9s ease-in-out infinite;
+  will-change: transform, opacity;
   pointer-events: none;
+}
+.hero.is-offscreen .hero__glow {
+  animation-play-state: paused;
 }
 @keyframes breathe {
   50% {
     opacity: 0.6;
-    transform: translateX(-50%) scale(1.05);
+    transform: translate3d(-50%, 0, 0) scale(1.05);
   }
 }
 .hero h1 {
@@ -118,6 +122,7 @@
 
 .show {
   padding-block: clamp(24px, 4vh, 40px) clamp(40px, 6vh, 72px);
+  overflow-x: clip;
 }
 .sr-only {
   position: absolute;
@@ -135,8 +140,7 @@
 @keyframes rise {
   from {
     opacity: 0;
-    transform: translateY(14px);
-    filter: blur(6px);
+    transform: translate3d(0, 14px, 0);
   }
 }
 
@@ -166,6 +170,26 @@
   position: relative;
   padding-block: clamp(64px, 8.5vh, 96px);
   border-top: 1px solid var(--line);
+  contain: layout style;
+}
+#why-demo {
+  min-height: 390px;
+}
+#collab {
+  min-height: 510px;
+}
+#ais {
+  min-height: 158px;
+}
+@media (max-width: 780px) {
+  #why-demo {
+    min-height: calc(max(260px, (100vw - 40px) * 10.6 / 16) * 2 + 208px);
+  }
+}
+@media (max-width: 720px) {
+  #ais {
+    min-height: 260px;
+  }
 }
 .band h2,
 .closing h2 {
@@ -197,6 +221,7 @@
   border-top: 1px solid var(--line);
   padding-block: clamp(104px, 15vh, 156px) clamp(88px, 12vh, 128px);
   text-align: center;
+  contain: layout style;
 }
 .closing::before {
   content: "";

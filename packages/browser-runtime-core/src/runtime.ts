@@ -63,7 +63,7 @@ import type { TabRecord } from "./browser/surface-ledger.js";
 import { LocalProfileStore, sameLocalBinding } from "./local-profile-store.js";
 import { HostRelayAuthenticator } from "./passkeys/host-relay.js";
 import type { AttachTicketVerifier } from "./security/attach-ticket.js";
-import type { TabStreamSink } from "./stream/tab-stream.js";
+import type { TabStreamDiagnostic, TabStreamSink } from "./stream/tab-stream.js";
 export type BrowserRuntimeState = "closed" | "closing" | "idle" | "ready" | "starting";
 
 const acquisitionTimeoutMs = 18_000;
@@ -97,6 +97,8 @@ export interface BrowserRuntimeOptions {
   onSleepPass?: (pass: TabSleepPass) => void;
   /** Page endings, sleep refusals, stuck closes, renderer crashes and exits. */
   onPageDiagnostic?: (diagnostic: BrowserPageDiagnostic) => void;
+  /** Media stream retry scheduling and recovery events. */
+  onStreamDiagnostic?: (diagnostic: TabStreamDiagnostic) => void;
   onHostCleanupFailure?: (diagnostic: {
     readonly kind: "fresh" | "local";
     readonly stage: string;
@@ -294,6 +296,7 @@ export class BrowserRuntime implements NativePresentationSource {
   private preparation: Promise<void> | undefined;
   private readonly onHostCleanupFailure: NonNullable<BrowserRuntimeOptions["onHostCleanupFailure"]>;
   private readonly onStartFailure: NonNullable<BrowserRuntimeOptions["onStartFailure"]>;
+  private readonly onStreamDiagnostic: BrowserRuntimeOptions["onStreamDiagnostic"];
   private readonly sessions = new Map<string, ActiveSession>();
   /** Pooled only: sessions the Home asked to end. None of them is ever attached again. */
   private readonly poolEnded = new Set<string>();
@@ -415,6 +418,7 @@ export class BrowserRuntime implements NativePresentationSource {
         throw new TypeError("Local profiles and disposable session files must use separate roots.");
     }
     this.loginAuthority = options.loginAuthority;
+    this.onStreamDiagnostic = options.onStreamDiagnostic;
     this.ticketVerifier = options.ticketVerifier;
     this.onStartFailure =
       options.onStartFailure ??
@@ -1718,6 +1722,7 @@ export class BrowserRuntime implements NativePresentationSource {
     const controller = new BrowserController({
       sessionState: (state) => this.sleeper.setSessionState(claims.sessionId, state),
       loginAuthority: this.loginAuthority,
+      onStreamDiagnostic: this.onStreamDiagnostic,
       nativePresentation: (surfaceId, consumerToken) => {
         const live = [...this.nativePresentations].filter(
           (presentation) =>

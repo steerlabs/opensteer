@@ -33,12 +33,19 @@ function isCompatibleEndpointUrl(value: string): boolean {
   );
 }
 
-/**
- * `model` and `reasoningEffort` once named an account's defaults; the engine
- * reports those now (migration 0052 removes the stored keys).
- */
 export const CodexHarnessConfigSchema = z.preprocess(
-  withoutRetiredConfigKeys(["model", "reasoningEffort"]),
+  withoutRetiredConfigKeys([
+    "model",
+    "reasoningEffort",
+    "maxEventBytes",
+    "maxEventItems",
+    "maxProtocolLineBytes",
+    "maxStderrBytes",
+    "maxWriteBufferBytes",
+    "requestTimeoutMs",
+    "shutdownGraceMs",
+    "startupTimeoutMs",
+  ]),
   z.strictObject({
     /** The `baseUrl` field of the `openai-compatible` source; unset for OpenAI. */
     baseUrl: z
@@ -48,40 +55,6 @@ export const CodexHarnessConfigSchema = z.preprocess(
         message: "baseUrl must be an http(s) URL without embedded credentials or a fragment",
       })
       .optional(),
-    maxEventBytes: z
-      .int()
-      .min(64 * 1_024)
-      .max(256 * 1_024 * 1_024)
-      .default(16 * 1_024 * 1_024),
-    maxEventItems: z.int().min(16).max(65_536).default(4_096),
-    // One shared app-server carries every task of an account, so an oversized
-    // line ends all of them. The bound only guards memory.
-    maxProtocolLineBytes: z
-      .int()
-      .min(16 * 1_024)
-      .max(256 * 1_024 * 1_024)
-      .default(128 * 1_024 * 1_024),
-    maxStderrBytes: z
-      .int()
-      .min(1_024)
-      .max(16 * 1_024 * 1_024)
-      .default(1 * 1_024 * 1_024),
-    maxWriteBufferBytes: z
-      .int()
-      .min(16 * 1_024)
-      .max(16 * 1_024 * 1_024)
-      .default(4 * 1_024 * 1_024),
-    requestTimeoutMs: z
-      .int()
-      .min(100)
-      .max(5 * 60_000)
-      .default(30_000),
-    shutdownGraceMs: z.int().min(0).max(60_000).default(5_000),
-    startupTimeoutMs: z
-      .int()
-      .min(100)
-      .max(2 * 60_000)
-      .default(15_000),
   }),
 );
 

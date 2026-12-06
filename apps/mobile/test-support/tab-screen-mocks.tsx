@@ -11,8 +11,16 @@ type Pressing = Children & {
   readonly accessibilityLabel?: string;
   readonly accessibilityState?: { readonly disabled?: boolean; readonly selected?: boolean };
   readonly disabled?: boolean;
+  readonly onLongPress?: () => void;
   readonly onPress?: () => void;
   readonly testID?: string;
+};
+type Typing = {
+  readonly accessibilityLabel?: string;
+  readonly onChangeText?: (text: string) => void;
+  readonly onSubmitEditing?: () => void;
+  readonly placeholder?: string;
+  readonly value?: string;
 };
 type Listing<T> = {
   readonly data: readonly T[];
@@ -40,6 +48,21 @@ export const reactNative = {
   ),
   // A picture, as its presence alone: a journey reads whether a card drew one.
   Image: () => <i data-picture="" />,
+  Keyboard: { dismiss: () => undefined },
+  KeyboardAvoidingView: ({ children }: Children) => <div>{children}</div>,
+  ScrollView: ({ children }: Children) => <div>{children}</div>,
+  // A field by its label; Enter submits it, as the keyboard's return key does.
+  TextInput: (props: Typing) => (
+    <input
+      aria-label={props.accessibilityLabel}
+      onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") props.onSubmitEditing?.();
+      }}
+      placeholder={props.placeholder}
+      value={props.value}
+    />
+  ),
   Platform: { OS: "ios", Version: "18.0", select: (choices: { ios?: unknown }) => choices.ios },
   Pressable: (props: Pressing) => (
     <button
@@ -48,6 +71,8 @@ export const reactNative = {
       data-testid={props.testID}
       disabled={props.disabled}
       onClick={props.onPress}
+      // A hold, as a journey can send one.
+      onContextMenu={props.onLongPress}
     >
       {typeof props.children === "function" ? null : props.children}
     </button>
@@ -59,6 +84,9 @@ export const reactNative = {
 const anything = new Proxy({}, { get: () => "#000" });
 export const theme = {
   color: anything,
+  controlFontScaleLimit: 1.6,
+  material: new Proxy({}, { get: () => ({}) }),
+  type: new Proxy({}, { get: () => ({}) }),
   radius: new Proxy({}, { get: () => 4 }),
   space: new Proxy({}, { get: () => 8 }),
   touchTarget: 44,
@@ -151,3 +179,40 @@ export const routeGate = {
 export const placeholder = {
   PlaceholderRows: () => <p aria-label="Not loaded yet" />,
 };
+
+export const keyboardController = {
+  KeyboardAvoidingView: ({ children }: Children) => <div>{children}</div>,
+};
+export const keyboard = {
+  useKeyboardVisible: () => false,
+};
+/** Motion is the end state at once: entering and leaving views are plain views. */
+export const reanimated = {
+  default: { View: ({ children }: Children) => <div>{children}</div> },
+  useReducedMotion: () => false,
+};
+export const motion = { appear: {}, enter: {}, exit: {}, move: undefined };
+/** Glass as the plain view it floats in. */
+export const glass = {
+  GlassSurface: ({ children }: Children) => <div>{children}</div>,
+  useLiquidGlass: () => false,
+};
+/** A picture loaded by expo-image, as its presence alone. */
+export const expoImage = { Image: () => <i data-picture="" /> };
+/** A tab's mark: a Mac app's by its bundle, anything else by its kind. */
+export const placeMark = {
+  PlaceMark: (props: { readonly icon: { readonly kind: string; readonly bundleId?: string } }) =>
+    props.icon.kind === "app" ? (
+      <i data-app-icon={props.icon.bundleId} />
+    ) : (
+      <i data-mark={props.icon.kind} />
+    ),
+};
+
+/** Types `text` into the field labelled `label`, as a person does. */
+export function typeInto(container: HTMLElement, label: string, text: string): void {
+  const field = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+  if (!field) throw new Error(`No field ${label}`);
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+}

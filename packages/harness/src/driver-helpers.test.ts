@@ -379,14 +379,19 @@ describe("TurnPublisher", () => {
     expect(publisher.unusable).toBe(cause);
   });
 
-  it("marks the stream closed when an event it must deliver will not fit", () => {
-    const publisher = new TurnPublisher({ maxBytes: 8, maxItems: 4 });
-    expect(() => publisher.publish(runStartedEvent())).toThrow();
-    expect(publisher.streamClosed).toBe(true);
+  it("keeps publishing when durable events exceed the live byte limit", async () => {
+    const publisher = new TurnPublisher({ maxBytes: 8, maxItems: 1 });
+    publisher.publish(runStartedEvent());
+    publisher.publish(runEndedEvent("completed"));
+    expect(publisher.streamClosed).toBe(false);
+    publisher.closeStream();
+    const types: string[] = [];
+    for await (const event of publisher.events) types.push(event.type);
+    expect(types).toEqual(["run.started", "run.completed"]);
   });
 
   it("delivers the events it published, in order, and then closes", async () => {
-    const publisher = new TurnPublisher({ maxBytes: 4_096, maxItems: 16 });
+    const publisher = new TurnPublisher();
     publisher.publish(runStartedEvent());
     publisher.publish(runEndedEvent("completed"));
     publisher.closeStream();

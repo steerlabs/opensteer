@@ -48,7 +48,7 @@ describe("Runner harness registry", () => {
     const codexId = createId("harnessInstance");
     await harnesses.reconcileInstances([
       {
-        config: { requestTimeoutMs: 30_000 },
+        config: {},
         driverKind: HarnessIdSchema.parse("codex"),
         id: codexId,
         name: "Codex",
@@ -129,33 +129,33 @@ describe("Runner harness registry", () => {
     expect(harnesses.driverAccessModes(HarnessIdSchema.parse("native"))).toBeUndefined();
   });
 
-  it("reconciles reordered and changed runtime definitions", async () => {
+  it("reconciles unchanged and changed runtime definitions", async () => {
     const harnesses = createHarnessRegistry(harnessExecutables, harnessRuntime);
     const instanceId = createId("harnessInstance");
     const base = {
       driverKind: HarnessIdSchema.parse("codex"),
       id: instanceId,
       name: "Codex",
-      sourceId: "openai",
+      sourceId: "openai-compatible",
       stateKind: "isolated" as const,
     };
 
     await harnesses.upsertInstance({
       ...base,
-      config: { requestTimeoutMs: 30_000 },
+      config: { baseUrl: "https://first.example.com/v1" },
       runtimeRevision: 1,
     });
     await expect(
       harnesses.upsertInstance({
         ...base,
-        config: { requestTimeoutMs: 30_000 },
+        config: { baseUrl: "https://first.example.com/v1" },
         runtimeRevision: 1,
       }),
     ).resolves.toMatchObject({ status: "available" });
     await expect(
       harnesses.upsertInstance({
         ...base,
-        config: { requestTimeoutMs: 60_000 },
+        config: { baseUrl: "https://second.example.com/v1" },
         runtimeRevision: 2,
       }),
     ).resolves.toMatchObject({ status: "available" });
@@ -164,7 +164,7 @@ describe("Runner harness registry", () => {
   it("treats a changed source as a runtime change that must advance the revision", async () => {
     const harnesses = createHarnessRegistry(harnessExecutables, harnessRuntime);
     const base = {
-      config: { requestTimeoutMs: 30_000 },
+      config: {},
       driverKind: HarnessIdSchema.parse("codex"),
       id: createId("harnessInstance"),
       name: "Codex",

@@ -13,6 +13,7 @@ import { PendingAgentEventV2Schema } from "@opensteer/protocol";
 import {
   harnessMinimumVersion,
   ModelSelectionSchema,
+  runBackgroundMaxMs,
   type RunId,
   type ThreadId,
 } from "@opensteer/core";
@@ -325,7 +326,7 @@ integration("Background work", () => {
       expect(phaseReports(active, runId)).toEqual(["background", "turn"]);
       expect(await runRow(active, runId)).toMatchObject({
         status: "completed",
-        backgroundDeadlineAt: expect.any(Date),
+        backgroundDeadlineAt: null,
       });
     },
   );
@@ -429,7 +430,7 @@ integration("Background work", () => {
       const { active, runId, threadId } = await start();
       const run = await runRow(active, runId);
       expect(run.backgroundDeadlineAt).not.toBeNull();
-      // The deadline was set once, when the Run first went to the background.
+      // Pull the inactivity deadline into the past to simulate >4h of silence.
       await setBackgroundDeadline(active.host, [runId], new Date(Date.now() - 1_000));
       await settled(active, runId);
       const journey = await record("deadline", active, runId);
@@ -447,6 +448,68 @@ integration("Background work", () => {
         .where("id", "=", threadId)
         .executeTakeFirstOrThrow();
       expect(thread.inputQueuePaused).toBe(false);
+    },
+  );
+  it(
+    "keeps an active background Run alive past its original deadline when progress resets the liveness pin, then stops after silence",
+    {
+      timeout: 120_000,
+    },
+    async () => {
+      const { active, release, runId, threadId } = await start();
+      try {
+        const initialDeadline = (await runRow(active, runId)).backgroundDeadlineAt;
+        expect(initialDeadline).not.toBeNull();
+
+        // Pull the background deadline to 5s from now (simulating nearly 4h elapsed in background)
+        // so the Host's executionLeaseDrain arms a real timer for it.
+        const shortened = new Date(Date.now() + 5_000);
+        await setBackgroundDeadline(active.host, [runId], shortened);
+        await active.host.settleExecutionLeases();
+
+        // Before the shortened deadline fires, a follow-up message enters foreground (`turn`),
+        // answers, and re-enters `background`, pushing the inactivity pin out by a fresh 4h.
+        await active.queueMessage({
+          text: "Check progress before deadline",
+          threadId,
+        });
+        await waitFor(
+          async () =>
+            (await assistantTexts(active, runId)).some((text) =>
+              text.endsWith("Check progress before deadline"),
+            ),
+          "follow-up turn reply",
+        );
+        await waitFor(
+          async () => (await runRow(active, runId)).phase === "background",
+          "background",
+        );
+        const refreshedDeadline = (await runRow(active, runId)).backgroundDeadlineAt;
+        expect(refreshedDeadline).not.toBeNull();
+        expect(refreshedDeadline!.getTime()).toBeGreaterThan(
+          Date.now() + runBackgroundMaxMs - 60_000,
+        );
+
+        // Wait past the old shortened deadline: the real executionLeaseDrain timer fires,
+        // sees the pushed-out deadline, and the Run MUST still be live.
+        await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(shortened.getTime() + 250), {
+          timeout: 15_000,
+          interval: 100,
+        });
+        await active.host.settleExecutionLeases();
+        expect(await runRow(active, runId)).toMatchObject({
+          phase: "background",
+          status: "running",
+        });
+
+        // Now pull the refreshed deadline into the past to simulate >4h of silence:
+        // the Host stops the silent background Run cleanly.
+        await setBackgroundDeadline(active.host, [runId], new Date(Date.now() - 1_000));
+        await settled(active, runId);
+        expect((await runRow(active, runId)).status).toBe("interrupted");
+      } finally {
+        await release();
+      }
     },
   );
   it(
@@ -605,9 +668,13 @@ integration("Background work", () => {
           "background projection restored",
         );
         restartStage = "background projection restored";
+        // Durable progress from the background child before or after Host restart pushes
+        // the inactivity deadline forward rather than clearing or shortening it.
         expect(
-          (await within(runRow(active, runId), "restarted Run read")).backgroundDeadlineAt,
-        ).toEqual(deadline);
+          (
+            await within(runRow(active, runId), "restarted Run read")
+          ).backgroundDeadlineAt!.getTime(),
+        ).toBeGreaterThanOrEqual(deadline!.getTime());
         await within(release(), "background child release");
         await within(settled(active, runId), "released completion persisted");
         restartStage = "released completion persisted";

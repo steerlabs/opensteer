@@ -78,7 +78,7 @@ import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { copyFile, mkdir, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { MuseHarnessConfigSchema, type MuseHarnessConfig } from "./config.js";
+import { MuseHarnessConfigSchema } from "./config.js";
 import { museModelDescriptors, museSelectedEffort } from "./model-catalog.js";
 import {
   MuseHost,
@@ -172,6 +172,9 @@ export interface MuseHarnessDependencies {
   readonly arguments?: readonly string[];
 }
 
+const commandTimeoutMs = 30_000;
+const startupTimeoutMs = 20_000;
+
 export class MuseHarnessDriver implements HarnessDriver {
   readonly kind = HarnessIdSchema.parse("muse");
   readonly sources = museSources;
@@ -194,7 +197,7 @@ export class MuseHarnessDriver implements HarnessDriver {
   }
 
   async inspect(context: HarnessInspectionContext): Promise<HarnessInspectionResult> {
-    const config = MuseHarnessConfigSchema.parse(context.config);
+    MuseHarnessConfigSchema.parse(context.config);
     if (context.sourceId !== museSourceId) {
       return {
         detail: `Muse Code does not offer the source ${context.sourceId}`,
@@ -207,8 +210,7 @@ export class MuseHarnessDriver implements HarnessDriver {
     const environment = await museEnvironment(context.environment, context.providerState);
     let version: string;
     try {
-      version = (await this.#run(context, environment, ["--version"], config.commandTimeoutMs))
-        .stdout;
+      version = (await this.#run(context, environment, ["--version"], commandTimeoutMs)).stdout;
     } catch (error) {
       if (nodeErrorCode(error) === "ENOENT" || String(error).includes("not on the PATH")) {
         return {
@@ -236,7 +238,7 @@ export class MuseHarnessDriver implements HarnessDriver {
         context,
         environment,
         ["usage", "--json"],
-        config.commandTimeoutMs,
+        commandTimeoutMs,
         true,
       );
       if (checked.exitCode !== 0) {
@@ -269,7 +271,7 @@ export class MuseHarnessDriver implements HarnessDriver {
         onServerRequest: async () => ({}),
         requestedCapabilities: [],
         signal: context.signal,
-        startupTimeoutMs: config.startupTimeoutMs,
+        startupTimeoutMs,
         wrapProcessLaunch: identityLaunch,
       });
       const models = museModelDescriptors(parseMuseModelList(await host.request("model/list", {})));
@@ -360,11 +362,8 @@ export class MuseHarnessDriver implements HarnessDriver {
     if (context.sourceId !== museSourceId) {
       throw new OpensteerError({ code: "bad_request", message: "Unknown Muse Code source" });
     }
-    return new MuseHarnessAdapter(
-      context.instanceId,
-      MuseHarnessConfigSchema.parse(context.config),
-      this.#dependencies,
-    );
+    MuseHarnessConfigSchema.parse(context.config);
+    return new MuseHarnessAdapter(context.instanceId, this.#dependencies);
   }
 
   async #deviceAuthentication(
@@ -434,17 +433,11 @@ export class MuseHarnessDriver implements HarnessDriver {
 class MuseHarnessAdapter implements HarnessAdapter {
   readonly capabilities = museCapabilities;
   readonly instanceId: HarnessInstanceId;
-  readonly #config: MuseHarnessConfig;
   readonly #dependencies: MuseHarnessDependencies;
   readonly #sessions = new HarnessSessionRegistry<MuseHarnessSession>("Muse Code");
 
-  constructor(
-    instanceId: HarnessInstanceId,
-    config: MuseHarnessConfig,
-    dependencies: MuseHarnessDependencies,
-  ) {
+  constructor(instanceId: HarnessInstanceId, dependencies: MuseHarnessDependencies) {
     this.instanceId = instanceId;
-    this.#config = config;
     this.#dependencies = dependencies;
   }
 
@@ -524,7 +517,7 @@ class MuseHarnessAdapter implements HarnessAdapter {
             },
             requestedCapabilities: [],
             signal,
-            startupTimeoutMs: this.#config.startupTimeoutMs,
+            startupTimeoutMs,
             wrapProcessLaunch: context.wrapProcessLaunch,
           });
           parseMuseSessionStart(
@@ -606,13 +599,8 @@ class MuseHarnessAdapter implements HarnessAdapter {
     context: HarnessSessionContext,
     resume: boolean,
   ): Promise<MuseHarnessSession> {
-    return MuseHarnessSession.open(
-      this.#config,
-      this.#dependencies,
-      context,
-      reference,
-      resume,
-      (session) => this.#sessions.release(session),
+    return MuseHarnessSession.open(this.#dependencies, context, reference, resume, (session) =>
+      this.#sessions.release(session),
     );
   }
 }
@@ -652,7 +640,6 @@ type MusePending =
 class MuseHarnessSession implements HarnessSession {
   readonly providerSessionReference: string;
   readonly events: AsyncIterable<HarnessEvent>;
-  readonly #config: MuseHarnessConfig;
   readonly #dependencies: MuseHarnessDependencies;
   #context: HarnessSessionContext;
   readonly #onClose: (session: MuseHarnessSession) => void;
@@ -672,27 +659,21 @@ class MuseHarnessSession implements HarnessSession {
   #stopPromise: Promise<void> | undefined;
 
   private constructor(
-    config: MuseHarnessConfig,
     dependencies: MuseHarnessDependencies,
     context: HarnessSessionContext,
     reference: string,
     onClose: (session: MuseHarnessSession) => void,
   ) {
-    this.#config = config;
     this.#dependencies = dependencies;
     this.#context = context;
     this.providerSessionReference = reference;
     this.#onClose = onClose;
-    this.#publisher = new TurnPublisher({
-      maxBytes: config.maxEventBytes,
-      maxItems: config.maxEventItems,
-    });
+    this.#publisher = new TurnPublisher();
     this.events = this.#publisher.events;
     context.signal.addEventListener("abort", this.#abortListener, { once: true });
   }
 
   static async open(
-    config: MuseHarnessConfig,
     dependencies: MuseHarnessDependencies,
     context: HarnessSessionContext,
     reference: string,
@@ -700,7 +681,7 @@ class MuseHarnessSession implements HarnessSession {
     onClose: (session: MuseHarnessSession) => void,
   ): Promise<MuseHarnessSession> {
     assertNativeSession(context);
-    const session = new MuseHarnessSession(config, dependencies, context, reference, onClose);
+    const session = new MuseHarnessSession(dependencies, context, reference, onClose);
     try {
       session.#skillCatalog = await renderHarnessSkillCatalog(context.skills);
       await session.#launch(resume);
@@ -982,7 +963,7 @@ class MuseHarnessSession implements HarnessSession {
         this.#hostFailure(toHarnessError(error, "Muse Code protocol failed")),
       onServerRequest: (method, params) => this.#serverRequest(method, params),
       signal: this.#processLifetime.signal,
-      startupTimeoutMs: this.#config.startupTimeoutMs,
+      startupTimeoutMs,
       wrapProcessLaunch: (launch) => {
         const wrapped = this.#context.wrapProcessLaunch(launch);
         this.#diagnosticSecrets = engineDiagnosticSecrets(wrapped.environment);

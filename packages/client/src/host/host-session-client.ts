@@ -249,6 +249,8 @@ export interface HttpHostClientOptions {
    * no document to read one from, and a renderer may address another Host. */
   readonly baseUrl: string | URL;
   readonly fetch?: Fetch;
+  /** Synchronous read of the cached Authorization header for direct binary media (mobile). */
+  readonly authorizationHeader?: () => string | null;
   /** See `HttpHostApiClientOptions.pacedUploads`. */
   readonly pacedUploads?: boolean;
   /** Absent means the platform reports nothing, and the client never suspends. */
@@ -772,6 +774,51 @@ export class HttpHostClient {
       }),
     );
   }
+  tabPreviewSource(
+    tabId: string,
+    preview: import("@opensteer/core").TabPreview,
+  ): import("./tab-preview.js").TabPreviewSource | null {
+    const deploymentId = this.#snapshot.deploymentId;
+    if (!deploymentId) return null;
+    const uri = new URL(
+      `/v1/tabs/${encodeURIComponent(tabId)}/preview/${encodeURIComponent(preview.ref)}`,
+      this.#baseUrl,
+    ).toString();
+    const auth = this.#authorizationHeader?.() ?? null;
+    return {
+      uri,
+      ...(auth ? { headers: { Authorization: auth } } : {}),
+      cacheKey: `${deploymentId}:${tabId}:${preview.ref}`,
+      width: preview.width,
+      height: preview.height,
+    };
+  }
+  async uploadTabPreview(
+    tabId: string,
+    bytes: Uint8Array,
+    mediaType: "image/webp" | "image/jpeg" | "image/png",
+    options?: { readonly generation?: number },
+  ): Promise<import("@opensteer/core").TabPreview | null> {
+    if (this.#disposed || this.#snapshot.session !== "authenticated") return null;
+    const url = new URL(`/v1/tabs/${encodeURIComponent(tabId)}/preview`, this.#baseUrl).toString();
+    const headers: Record<string, string> = { "content-type": mediaType };
+    if (options?.generation !== undefined) headers["x-tab-generation"] = String(options.generation);
+    const body =
+      bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? (bytes.buffer as ArrayBuffer)
+        : (bytes.slice().buffer as ArrayBuffer);
+    const response = await this.#fetch(url, {
+      method: "PUT",
+      headers,
+      body,
+    });
+    if (response.status === 204) return null;
+    if (!response.ok) return null;
+    const json = (await response.json()) as {
+      preview?: import("@opensteer/core").TabPreview | null;
+    };
+    return json.preview ?? null;
+  }
   /** Holds on Threads observed beside the active one, counted per Thread. */
   readonly #observedThreads = new Map<string, number>();
   readonly #threadInputMutationKeys = new Map<string, string>();
@@ -822,8 +869,10 @@ export class HttpHostClient {
 
   readonly #viewerPlatform: "mac" | "pc" | null;
   readonly #origin: Omit<MessageOrigin, "timeZone"> | undefined;
+  readonly #authorizationHeader: (() => string | null) | undefined;
   constructor(options: HttpHostClientOptions) {
     this.#origin = options.origin;
+    this.#authorizationHeader = options.authorizationHeader;
     this.#prepareSocket = options.prepareSocket;
     this.#realtimeLiveness = options.realtimeLiveness;
     this.#reportRealtimeFrame = options.reportRealtimeFrame;

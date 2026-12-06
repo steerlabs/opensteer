@@ -121,7 +121,14 @@ import {
   type PiMcpConnect,
   type PiMcpConnection,
 } from "./mcp.js";
-import { PiRpcClient, runPiCommand, toPiProcessError, type PiLaunch } from "./process.js";
+import {
+  PiRpcClient,
+  piProtocolLineBytes,
+  piWriteBufferBytes,
+  runPiCommand,
+  toPiProcessError,
+  type PiLaunch,
+} from "./process.js";
 import {
   PiLineFramer,
   optionalNumber,
@@ -237,6 +244,8 @@ const piAuthFileName = "auth.json";
 const piModelsFileName = "models.json";
 const piInstructionsFileName = "opensteer-instructions.md";
 const piAuthFileMaxBytes = 256 * 1_024;
+const piStartupTimeoutMs = 20_000;
+const piInterruptTimeoutMs = 60_000;
 const piVersionTimeoutMs = 20_000;
 const piAuthCheckTimeoutMs = 30_000;
 const piCatalogTimeoutMs = 60_000;
@@ -247,6 +256,8 @@ const piLoginLineMaxBytes = 64 * 1_024;
 const primaryConnectionSlot = "primary";
 
 export interface PiHarnessDependencies {
+  readonly startupTimeoutMs?: number;
+  readonly shutdownGraceMs?: number;
   /** Pi's staged `dist/bundle/cli.js`, as the catalog's `script` runtime names it. */
   readonly executable: string;
   /**
@@ -698,10 +709,7 @@ class PiHarnessSession implements HarnessSession {
     this.#log = log;
     this.#context = context;
     this.#onClose = onClose;
-    this.#publisher = new TurnPublisher({
-      maxBytes: config.maxEventBytes,
-      maxItems: config.maxEventItems,
-    });
+    this.#publisher = new TurnPublisher();
     this.events = this.#publisher.events;
     this.#abortListener = () => void this.stop();
     context.signal.addEventListener("abort", this.#abortListener, { once: true });
@@ -757,7 +765,7 @@ class PiHarnessSession implements HarnessSession {
     ]
       .filter((part): part is string => Boolean(part))
       .join("\n\n");
-    const images = await piImages("prompt", run.inputs, message, this.#config, run.attachments);
+    const images = await piImages("prompt", run.inputs, message, run.attachments);
     const active: ActiveTurn = {
       answered: false,
       awaitingSteeredTurn: false,
@@ -773,14 +781,14 @@ class PiHarnessSession implements HarnessSession {
           const failure = new OpensteerError({
             code: "harness_error",
             message: formatRetryBudgetMessage(record, active.retry.budgetMs),
-            retryable: false,
+            retryable: true,
           });
           if (this.#client) {
             const client = this.#client;
             active.stalledCleanup = client
               .command("clear_queue")
               .catch(() => undefined)
-              .then(() => client.command("abort", {}, this.#config.interruptTimeoutMs))
+              .then(() => client.command("abort", {}, piInterruptTimeoutMs))
               .then(() => undefined)
               .catch(() => {
                 this.#closeEventStream(failure);
@@ -879,7 +887,7 @@ class PiHarnessSession implements HarnessSession {
     const client = this.#requireClient();
     const message = inputsToPiPrompt([input.input], null, input.attachments);
     // Preparing images sends nothing, so a failure here is a definite refusal.
-    const images = await piImages("steer", [input.input], message, this.#config, input.attachments);
+    const images = await piImages("steer", [input.input], message, input.attachments);
     // Pi's `steer` queues even when nothing is running, where nothing would
     // ever take it. A prompt that steers is queued between tool rounds while
     // Pi runs and opens a turn of its own once Pi has settled.
@@ -1047,7 +1055,7 @@ class PiHarnessSession implements HarnessSession {
         instructionsPath,
         ...(mode.type === "resume" ? { sessionPath: mode.reference } : {}),
       }),
-      config: this.#config,
+      shutdownGraceMs: this.#dependencies.shutdownGraceMs,
       cwd: context.workspacePath,
       environment,
       launch: piLaunch(this.#dependencies),
@@ -1129,7 +1137,7 @@ class PiHarnessSession implements HarnessSession {
     // otherwise hold the Run open with nothing to cancel it.
     const connectOptions = {
       signal: this.#processLifetime.signal,
-      timeoutMs: this.#config.startupTimeoutMs,
+      timeoutMs: this.#dependencies.startupTimeoutMs ?? piStartupTimeoutMs,
     };
     const plans = [
       {
@@ -1165,13 +1173,17 @@ class PiHarnessSession implements HarnessSession {
    * refuses to run without it.
    */
   async #awaitHandshake(): Promise<void> {
-    await withTimeout(this.#handshake.promise, this.#config.startupTimeoutMs, {
-      timeoutError: () =>
-        new OpensteerError({
-          code: "harness_error",
-          message: "The Opensteer extension did not load in Pi",
-        }),
-    });
+    await withTimeout(
+      this.#handshake.promise,
+      this.#dependencies.startupTimeoutMs ?? piStartupTimeoutMs,
+      {
+        timeoutError: () =>
+          new OpensteerError({
+            code: "harness_error",
+            message: "The Opensteer extension did not load in Pi",
+          }),
+      },
+    );
     if (this.#handshakeFailure) throw this.#handshakeFailure;
     this.#requireClient();
   }
@@ -1619,10 +1631,10 @@ class PiHarnessSession implements HarnessSession {
       // the only way `agent_settled` can arrive.
       await this.#cancelPendingRequests("run-ended");
 
-      await client.command("abort", {}, this.#config.interruptTimeoutMs);
+      await client.command("abort", {}, piInterruptTimeoutMs);
       const settled = this.#settled?.promise;
       if (settled) {
-        await withTimeout(settled, this.#config.interruptTimeoutMs, {
+        await withTimeout(settled, piInterruptTimeoutMs, {
           timeoutError: () =>
             new OpensteerError({
               code: "timeout",
@@ -2177,7 +2189,6 @@ async function piImages(
   command: "prompt" | "steer",
   inputs: readonly HarnessInput[],
   message: string,
-  config: Pick<PiHarnessConfig, "maxProtocolLineBytes" | "maxWriteBufferBytes">,
   attachments?: ReadonlyMap<string, ResolvedAttachment>,
 ): Promise<
   readonly { readonly type: "image"; readonly data: string; readonly mimeType: string }[]
@@ -2196,10 +2207,7 @@ async function piImages(
   const maxBytes = nativeImageBase64Budget({
     count: images.length,
     perImage: piImageMaxBase64,
-    total:
-      Math.min(config.maxProtocolLineBytes, config.maxWriteBufferBytes) -
-      envelope -
-      piEchoAllowance,
+    total: Math.min(piProtocolLineBytes, piWriteBufferBytes) - envelope - piEchoAllowance,
   });
   const prepared = [];
   for (const image of images) {

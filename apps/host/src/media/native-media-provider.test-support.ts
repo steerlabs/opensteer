@@ -161,6 +161,9 @@ export function fakeNativeMedia(input?: {
       pageBinding: null,
       favicon: null,
       iconRef: null,
+      previewRef: null,
+      previewWidth: null,
+      previewHeight: null,
       openerTabId: null,
     };
     rows.set(tab.id, tab);

@@ -61,6 +61,7 @@
   min-height: 260px;
   border-radius: var(--radius-lg);
   overflow: hidden;
+  contain: layout style paint;
   border: 1px solid rgb(255 255 255 / 11%);
   background: #0d0e12;
   box-shadow: 0 24px 60px -36px rgb(0 0 0 / 85%);
@@ -163,8 +164,7 @@
   transform: translate(-50%, -50%) translateY(14px) scale(0.88);
   transition:
     opacity 0.26s ease,
-    transform 0.32s cubic-bezier(0.22, 1.25, 0.36, 1),
-    filter 0.28s ease;
+    transform 0.32s cubic-bezier(0.22, 1.25, 0.36, 1);
   pointer-events: none;
 }
 .why-pop.is-in {
@@ -172,7 +172,7 @@
   transform: translate(-50%, -50%) translateY(0) scale(1);
 }
 .why-pop.is-dim {
-  filter: brightness(0.8);
+  opacity: 0.72;
 }
 
 .why-pop--signin {
@@ -600,9 +600,11 @@
 }
 .why-pp__bar {
   flex: 1;
+  height: 100%;
   border-radius: 4px 4px 0 0;
   background: #d6d3d1;
-  transition: height 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: bottom center;
+  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .why-pp__bar.is-hi {
   background: #ea580c;
@@ -626,14 +628,14 @@
   --s: 16px;
 }
 
-/* Authentic Opensteer cursors */
+/* Authentic Opensteer cursors — full-frame wrappers translated on the GPU compositor (zero layout). */
 .why-cur {
   position: absolute;
+  inset: 0;
   z-index: 20;
   pointer-events: none;
-  transition:
-    left 0.72s cubic-bezier(0.22, 1, 0.36, 1),
-    top 0.72s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.72s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
 }
 .why-cur svg {
   width: 14px;

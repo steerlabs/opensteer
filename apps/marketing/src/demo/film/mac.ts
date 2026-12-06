@@ -456,9 +456,10 @@ const shellMark = svg(
   "mac__shell-logo",
 );
 
+const VEIL = `<i class="fl-veil" aria-hidden="true"></i>`;
 export const MAC = `<div class="mac__hinge">
-  <div class="mac__shell fl-shade">${shellMark}</div>
-  <div class="mac__lid fl-shade"><div class="mac-lid__glass"></div><div class="mac__screen">
+  <div class="mac__shell">${shellMark}${VEIL}</div>
+  <div class="mac__lid"><div class="mac-lid__glass"></div><div class="mac__screen">
     ${wallpaper}
     ${menuBar}
     ${icons}
@@ -467,9 +468,9 @@ export const MAC = `<div class="mac__hinge">
     <div class="ws-dockwrap">${WORKSPACE}</div>
     <div class="mac-wake"></div>
     <span class="mac-notch"><span></span></span>
-  </div></div>
+  </div>${VEIL}</div>
 </div>
-<div class="mac__deck fl-shade">
+<div class="mac__deck">
   <span class="mac-deck__glow"></span>
   <span class="mac-deck__hinge"></span>
   <span class="mac-deck__grille mac-deck__grille--left"></span>
@@ -477,5 +478,6 @@ export const MAC = `<div class="mac__hinge">
   <div class="mac-kb">${keyboard}</div>
   <span class="mac-deck__pad"></span>
   <span class="mac-deck__lip"></span>
+  ${VEIL}
 </div>
-<div class="mac__wall mac__wall--front fl-shade"></div><div class="mac__wall mac__wall--left fl-shade"></div><div class="mac__wall mac__wall--right fl-shade"></div>`;
+<div class="mac__wall mac__wall--front">${VEIL}</div><div class="mac__wall mac__wall--left">${VEIL}</div><div class="mac__wall mac__wall--right">${VEIL}</div>`;

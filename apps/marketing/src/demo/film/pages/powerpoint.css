@@ -665,8 +665,9 @@
 }
 
 /* ---------- Chapter 3 (os-deck): Alex at work, the deck's agent joining, both on one slide ----------
-   What happens when is scored in powerpoint.ts, which files the keyframes named here. */
-.fleet.is-working[data-device="os-deck"] .pp {
+   What happens when is scored in powerpoint.ts, which files the keyframes named here.
+   Scoped away from .pho-page so the off-camera iPhone mirror never runs 100+ duplicate animations. */
+.fleet.is-working[data-device="os-deck"] :not(.pho-page) > .pp {
   .pp-reveal,
   .pp-tab-insert::after {
     animation: pp-show calc(var(--work) * 0.001) steps(1, start)

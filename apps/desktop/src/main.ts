@@ -13,6 +13,8 @@ import { forwardMedia } from "./app/media-protocol.js";
 import { forwardHostRoute } from "./app/host-route.js";
 import { PersonalDataReset } from "./supervisor/personal-data-reset.js";
 import { desktopPersonalDataReset } from "./app/personal-data-reset.js";
+import { TabCaptureService } from "./browser/capture/tab-capture-service.js";
+import { configureDesktopBrowserUserAgent } from "./browser/electron-browser-launcher.js";
 import { resetFileWrites } from "./secrets/reset-file-writes.js";
 import { desktopNativeAuthSecretsPath } from "./app/application-paths.js";
 import { DesktopBrowserProfileErasure } from "./supervisor/browser-profile-erasure.js";
@@ -426,6 +428,22 @@ async function runDesktop(
 ): Promise<void> {
   await app.whenReady();
   shutdown.signal.throwIfAborted();
+  configureDesktopBrowserUserAgent();
+  const tabCapture = new TabCaptureService({
+    distDir: import.meta.dirname,
+    preloadPath: path.join(import.meta.dirname, "browser-media-encoder-preload.cjs"),
+    onDiagnostic: ({ event, ...fields }) => reportEvent(event, fields),
+  });
+  shutdown.add({
+    component: "media-capture",
+    step: "stop",
+    order: 50,
+    timeoutMs: 3_000,
+    stop: () => tabCapture.close(),
+  });
+  void tabCapture
+    .start()
+    .catch((error: unknown) => reportNonFatal("desktop.media-capture.start-failed", error));
   const profileErasure = new DesktopBrowserProfileErasure(
     loaded.config.dataDirectory,
     electronProfileRootReleaseState,
@@ -785,6 +803,7 @@ async function runDesktop(
         profileRoot: input.paths.browserProfileRoot,
         runtimeId: input.runtimeId,
         agentGate: agentBrowserGate,
+        tabCapture,
         ...(passwordsLoginAuthority ? { loginAuthority: passwordsLoginAuthority } : {}),
       }),
   };
@@ -1073,6 +1092,7 @@ async function runDesktop(
         profileRoot: input.profileRoot,
         runtimeId: input.runtimeId,
         agentGate: agentBrowserGate,
+        tabCapture,
         mediaPortSink: {
           attachMediaStreamPort: (stream, port) =>
             attachRunnerMediaPort(input.runtimeId, stream, port),

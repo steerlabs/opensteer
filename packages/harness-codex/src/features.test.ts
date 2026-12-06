@@ -2,7 +2,6 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { CodexHarnessConfigSchema } from "./config.js";
 import { packagedCodexExecutable } from "./executable.js";
 import {
   assertCodexFeatureBoundary,
@@ -13,7 +12,7 @@ import {
   codexRequiredFeatures,
   codexTitleFeatureBoundary,
 } from "./features.js";
-import { CodexStdioClient } from "./process.js";
+import { CodexStdioClient, codexTransportDefaults } from "./process.js";
 
 /**
  * Drives the packaged Codex itself, because every way this boundary fails is a
@@ -29,7 +28,6 @@ import { CodexStdioClient } from "./process.js";
 describe("packaged Codex feature boundary", () => {
   const directories: string[] = [];
   const launch = { arguments: [], executable: packagedCodexExecutable() };
-  const config = CodexHarnessConfigSchema.parse({});
 
   afterEach(async () => {
     await Promise.all(
@@ -46,7 +44,7 @@ describe("packaged Codex feature boundary", () => {
     );
     const client = await CodexStdioClient.start({
       appServerArgs,
-      config,
+
       cwd: home,
       environment: { CODEX_HOME: home, HOME: home, PATH: process.env.PATH ?? "" },
       launch,
@@ -66,7 +64,7 @@ describe("packaged Codex feature boundary", () => {
     const boundary = await codexFeatureBoundary(launch);
     const client = await startCodex(["-c", codexFeatureBoundaryArgument(boundary)]);
     try {
-      await assertCodexFeatureBoundary(client, boundary, config.requestTimeoutMs);
+      await assertCodexFeatureBoundary(client, boundary, codexTransportDefaults.requestTimeoutMs);
       const listed = (await client.request("experimentalFeature/list", {})) as {
         data: { name: string; stage: string; enabled: boolean }[];
       };
@@ -92,7 +90,7 @@ describe("packaged Codex feature boundary", () => {
     const client = await startCodex([]);
     try {
       await expect(
-        assertCodexFeatureBoundary(client, boundary, config.requestTimeoutMs),
+        assertCodexFeatureBoundary(client, boundary, codexTransportDefaults.requestTimeoutMs),
       ).rejects.toMatchObject({ code: "forbidden", message: expect.stringContaining("plugins") });
     } finally {
       await client.close();
@@ -112,7 +110,12 @@ describe("packaged Codex feature boundary", () => {
     );
     const client = await startCodex(["-c", codexFeatureBoundaryArgument(boundary)]);
     try {
-      await assertCodexFeatureBoundary(client, boundary, config.requestTimeoutMs, "invariants");
+      await assertCodexFeatureBoundary(
+        client,
+        boundary,
+        codexTransportDefaults.requestTimeoutMs,
+        "invariants",
+      );
       const listed = (await client.request("experimentalFeature/list", {})) as {
         data: { name: string; stage: string; enabled: boolean }[];
       };
@@ -137,7 +140,12 @@ describe("packaged Codex feature boundary", () => {
     const client = await startCodex([]);
     try {
       await expect(
-        assertCodexFeatureBoundary(client, boundary, config.requestTimeoutMs, "invariants"),
+        assertCodexFeatureBoundary(
+          client,
+          boundary,
+          codexTransportDefaults.requestTimeoutMs,
+          "invariants",
+        ),
       ).rejects.toMatchObject({ code: "forbidden", message: expect.stringContaining("plugins") });
     } finally {
       await client.close();
@@ -148,7 +156,12 @@ describe("packaged Codex feature boundary", () => {
     const boundary = await codexTitleFeatureBoundary(launch, "invariants");
     const client = await startCodex(["-c", codexFeatureBoundaryArgument(boundary)]);
     try {
-      await assertCodexFeatureBoundary(client, boundary, config.requestTimeoutMs, "invariants");
+      await assertCodexFeatureBoundary(
+        client,
+        boundary,
+        codexTransportDefaults.requestTimeoutMs,
+        "invariants",
+      );
       expect(boundary.shell_tool).toBe(false);
       expect(boundary.plugins).toBe(false);
     } finally {

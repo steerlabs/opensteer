@@ -346,7 +346,7 @@ async function runOnce(input: {
   });
   const instanceId = createId("harnessInstance");
   const adapter = await driver.create({
-    config: { maxTurns: 6 },
+    config: {},
     instanceId,
     sourceId: "anthropic",
   });

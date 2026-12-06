@@ -3,17 +3,22 @@
 import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
 import type { TabId } from "@opensteer/core";
 import { act, type ReactNode } from "react";
+import { typeInto } from "../../test-support/tab-screen-mocks.js";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /*
- * The one tab list on a phone, driven the way a person drives it: rows, row
- * menus, group heads and the bar menu, over the mock Host's seeded tabs (a
- * group mixing a page, a Mac window, the Agent Phone and an app; pages; a
- * closed window; a stopped app).
+ * The one tab switcher on a phone, driven the way a person drives it: cards,
+ * card menus, a group's card and what it opens onto, the pills, the search and
+ * the floating bar, over the mock Host's seeded tabs (a group mixing a page, a
+ * Mac window, the Agent Phone and an app; pages; a closed window; a stopped app).
  *
  * What can go wrong:
  * - a kind is sorted into its own section, left out, or drawn outside its group;
+ * - a group is drawn as anything but one card in its place, or opens onto
+ *   other tabs than its own;
+ * - a search or pill keeps tabs it should not, or loses a grouped tab;
+ * - a close cannot be undone, or Undo brings back another tab;
  * - an agent is marked working because its task runs, not because the Host
  *   reports it acting in that very tab;
  * - an agent's mark looks like a control but opens nothing, or opens the row's
@@ -33,7 +38,7 @@ const harness = vi.hoisted(() => ({
   goBack: 0,
   /** What the screen did to the stack, in order, while a test reads it. */
   order: null as string[] | null,
-  options: {} as { headerRight?: () => ReactNode },
+  canGoBack: true,
   state: { index: 0, routes: [{ key: "page", name: "WorkspaceBrowser" }] } as {
     index: number;
     routes: { key: string; name: string }[];
@@ -69,6 +74,35 @@ vi.mock(
   async () => (await import("../../test-support/tab-screen-mocks.js")).placeholder,
 );
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock(
+  "react-native-keyboard-controller",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).keyboardController,
+);
+vi.mock(
+  "../ui/keyboard.js",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).keyboard,
+);
+vi.mock(
+  "react-native-reanimated",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).reanimated,
+);
+vi.mock(
+  "../ui/motion.js",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).motion,
+);
+vi.mock(
+  "../ui/glass.js",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).glass,
+);
+vi.mock(
+  "expo-image",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).expoImage,
+);
+vi.mock(
+  "../thread/shelf/place-mark.js",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).placeMark,
+);
+vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
 vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js"));
 vi.mock("../browser/acting-dot.js", () => ({
   ActingDot: () => null,
@@ -118,12 +152,12 @@ vi.mock("@react-navigation/native", () => ({
       harness.order?.push(`${action.type}${action.payload?.name ? ` ${action.payload.name}` : ""}`);
       harness.dispatch.push(action);
     },
+    canGoBack: () => harness.canGoBack,
     getState: () => harness.state,
     goBack: () => {
       harness.order?.push("goBack");
       harness.goBack += 1;
     },
-    setOptions: (options: typeof harness.options) => Object.assign(harness.options, options),
   }),
 }));
 
@@ -139,7 +173,7 @@ afterEach(() => {
   harness.dispatch = [];
   harness.goBack = 0;
   harness.order = null;
-  harness.options = {};
+  harness.canGoBack = true;
   harness.state = { index: 0, routes: [{ key: "page", name: "WorkspaceBrowser" }] };
   document.body.replaceChildren();
 });
@@ -260,16 +294,38 @@ async function waitFor(condition: () => boolean, what: string): Promise<void> {
 function pushes(): unknown[] {
   return harness.dispatch.filter(({ type }) => type === "PUSH").map(({ payload }) => payload);
 }
-async function barMenu(): Promise<HTMLElement> {
-  const bar = document.createElement("div");
-  document.body.append(bar);
-  const barRoot = createRoot(bar);
-  roots.push(barRoot);
-  await act(async () => barRoot.render(<>{harness.options.headerRight?.()}</>));
-  return bar;
+/** The cards in the order drawn: each tab by its title, each group as `[name]`. */
+function cardLabels(container: HTMLElement): string[] {
+  return [
+    ...container.querySelectorAll<HTMLButtonElement>(
+      'button[data-testid^="tab:"], button[data-testid="group-card"]',
+    ),
+  ].map((each) =>
+    each.dataset["testid"] === "group-card"
+      ? `[${each.getAttribute("aria-label")!.split(", ")[0]!}]`
+      : each.getAttribute("aria-label")!.split(", ")[0]!,
+  );
+}
+/** A pill, by its name whatever its count. */
+function pill(container: HTMLElement, name: string): HTMLButtonElement {
+  const found = [...container.querySelectorAll<HTMLButtonElement>("button")].find((each) =>
+    each.getAttribute("aria-label")?.startsWith(`${name}, `),
+  );
+  if (!found) throw new Error(`No pill ${name}`);
+  return found;
+}
+async function openGroup(container: HTMLElement, name: string): Promise<void> {
+  const found = [
+    ...container.querySelectorAll<HTMLButtonElement>('button[data-testid="group-card"]'),
+  ].find((each) => each.getAttribute("aria-label")?.startsWith(`${name}, `));
+  if (!found) throw new Error(`No group card ${name}`);
+  await press(found);
+}
+async function search(container: HTMLElement, text: string): Promise<void> {
+  await act(async () => typeInto(container, "Search tabs", text));
 }
 
-describe("one mixed list", () => {
+describe("one mixed grid", () => {
   it.each([390, 1440])(
     "names a shared Chrome tab and its connected agent at %d px",
     async (width) => {
@@ -277,9 +333,11 @@ describe("one mixed list", () => {
       try {
         const { host, container } = await mount("tabs", true);
         const tab = [...host.getSnapshot().tabs.rows.values()].find((tab) => tab.sharedByPerson)!;
-        const shown = card(container, `Chrome · ${tab.title}`);
-        expect(shown.textContent).toContain(`Shared from ${tab.computer.name}`);
-        expect(shown.textContent).toContain("Used by Grok");
+        // Found wherever it is grouped.
+        await search(container, tab.title);
+        const label = row(container, `Chrome · ${tab.title}`).getAttribute("aria-label")!;
+        expect(label).toContain(`Shared from ${tab.computer.name}`);
+        expect(label).toContain("Used by Grok");
       } finally {
         viewport.mockRestore();
       }
@@ -291,7 +349,7 @@ describe("one mixed list", () => {
   // screen took "syncing and not ready" for "never listed".
   it("keeps the tabs it holds in view while the connection comes back", async () => {
     const { container, host } = await mount();
-    expect(rowTitles(container)).toEqual([...launchPrep, ...outside]);
+    expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
     await act(async () => {
       host.goOffline();
       // What the Host's client does when its tab reads fall behind: rows stay, not complete.
@@ -300,18 +358,32 @@ describe("one mixed list", () => {
     expect(host.getSnapshot().tabs.syncing).toBe(true);
     expect(host.connection.getSnapshot().phase).not.toBe("ready");
     expect(container.querySelector('[data-gate="connection"]')).toBeNull();
-    expect(rowTitles(container)).toEqual([...launchPrep, ...outside]);
+    expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
   });
 
-  it("keeps every kind in the Host's one order, inside its group, and says why a tab can't open", async () => {
+  it("draws a group as one card in its place, which opens onto its own tabs in their order", async () => {
     const { container } = await mount();
-    expect(rowTitles(container)).toEqual([...launchPrep, ...outside]);
-    expect(button(container, "Launch prep, group of 4 tabs")).toBeDefined();
+    expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+    expect(container.textContent).not.toContain("Other tabs");
+    await openGroup(container, "Launch prep");
+    expect(cardLabels(container)).toEqual(launchPrep);
+    expect(container.querySelector('[aria-label="Launch prep actions"]')).not.toBeNull();
+    expect(container.textContent).toContain("4 tabs");
+    await press(button(container, "Tabs"));
+    expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+  });
+
+  it("says why a tab can't open, and draws a window's app icon where it has no picture", async () => {
+    const { container } = await mount();
     expect(row(container, "Inventory sync").getAttribute("aria-label")).toContain("App stopped");
     expect(row(container, "Old draft").getAttribute("aria-label")).toContain("Window closed");
     expect(row(container, "Old draft").querySelector("[data-app-icon]")).toMatchObject({
       dataset: { appIcon: "com.apple.iWork.Pages" },
     });
+    // Its head carries the same mark, beside its title and its close.
+    expect(
+      card(container, "Old draft").querySelector('[aria-label="Close Old draft"]'),
+    ).not.toBeNull();
   });
 
   it("marks an agent working only while the Host reports it acting in that very tab", async () => {
@@ -378,6 +450,7 @@ describe("one mixed list", () => {
 
   it("opens exactly the tab chosen, by its tabId, whatever its kind", async () => {
     const { container, host } = await mount();
+    await openGroup(container, "Launch prep");
     await press(row(container, "Pixel 7"));
     await press(row(container, "Launch plan"));
     await press(row(container, "Ferry tracker"));
@@ -389,22 +462,12 @@ describe("one mixed list", () => {
     );
   });
 
-  it("folds a collapsed group to its head, through the Host's shared layout", async () => {
-    const { container, host } = await mount();
-    const update = vi.spyOn(host, "updateTabGroup");
-    await press(button(container, "Launch prep, group of 4 tabs"));
-    await waitFor(() => !rowTitles(container).includes("Pixel 7"), "the group folded");
-    expect(update.mock.calls).toEqual([
-      [{ collapsed: true, groupId: groupOf(host, "Launch prep").groupId }],
-    ]);
-    expect(rowTitles(container)).toEqual(outside);
-  });
-
-  it("narrows to the tabs agents use, or to one computer, from the bar menu", async () => {
+  it("narrows to the tabs agents use, or to one computer, from the pills, with their counts", async () => {
     const { container } = await mount();
-    await press(menuChoice(await barMenu(), "More", "Tabs with agents"));
-    await waitFor(() => !rowTitles(container).includes("Ferry tracker"), "the list narrowed");
-    expect(rowTitles(container)).toEqual([
+    expect(pill(container, "All").getAttribute("aria-label")).toBe(
+      `All, ${launchPrep.length + outside.length}`,
+    );
+    const withAgents = [
       "Launch plan",
       "Pixel 7",
       "Le Petit Jardin",
@@ -413,19 +476,82 @@ describe("one mixed list", () => {
       "storage documentation",
       "Launch brief",
       "Flight award alerts",
-    ]);
-    await press(menuChoice(await barMenu(), "More: Tabs with agents", "All tabs"));
-    await press(menuChoice(await barMenu(), "More", "Alex's iPhone"));
-    await waitFor(() => rowTitles(container).length === 1, "the list narrowed to one computer");
+    ];
+    expect(pill(container, "Agents").getAttribute("aria-label")).toBe(
+      `Agents, ${withAgents.length}`,
+    );
+    await press(pill(container, "Agents"));
+    // Narrowed, a grouped tab is its own card, so what matches is never hidden in a group.
+    await waitFor(() => !rowTitles(container).includes("Ferry tracker"), "the grid narrowed");
+    expect(cardLabels(container)).toEqual(withAgents);
+    await press(pill(container, "All"));
+    await press(pill(container, "Alex's iPhone"));
+    await waitFor(() => rowTitles(container).length === 1, "the grid narrowed to one computer");
     expect(rowTitles(container)).toEqual(["Running shoes – Allbirds"]);
+    await press(pill(container, "Alex's iPhone"));
+    expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+  });
+});
+
+describe("searching", () => {
+  it("finds tabs by title, site and group, grouped or not, and Done clears it", async () => {
+    const { container } = await mount();
+    await search(container, "coffee");
+    expect(cardLabels(container)).toEqual(["Coffee shortlist"]);
+    await search(container, "launch prep");
+    expect(cardLabels(container)).toEqual(launchPrep);
+    await search(container, "zzzz nothing");
+    expect(container.textContent).toContain("No tabs match");
+    await press(button(container, "Show all tabs"));
+    expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+    await search(container, "coffee");
+    await press(button(container, "Done"));
+    expect(
+      container.querySelector<HTMLInputElement>('input[aria-label="Search tabs"]')!.value,
+    ).toBe("");
+    expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+    // Nothing searched, Done leaves Tabs.
+    expect(harness.goBack).toBe(0);
+    await press(button(container, "Done"));
+    expect(harness.goBack).toBe(1);
+  });
+
+  it("stays where it is at the stack's root", async () => {
+    harness.canGoBack = false;
+    const { container } = await mount();
+    await press(button(container, "Done"));
+    expect(harness.goBack).toBe(0);
+  });
+});
+
+describe("closing", () => {
+  it("closes a tab from its ×, and Undo reopens exactly that tab", async () => {
+    const { container, host } = await mount();
+    const close = vi.spyOn(host, "closeTabs");
+    const reopen = vi.spyOn(host, "reopenTab");
+    const coffee = idOf(host, "Coffee shortlist");
+    await press(button(container, "Close Coffee shortlist"));
+    expect(close.mock.calls).toEqual([[[coffee]]]);
+    await waitFor(() => !rowTitles(container).includes("Coffee shortlist"), "the tab closed");
+    await waitFor(
+      () => container.textContent?.includes("Closed “Coffee shortlist”") === true,
+      "the undo was offered",
+    );
+    await press(button(container, "Undo closing Coffee shortlist"));
+    expect(reopen.mock.calls).toEqual([[coffee]]);
+    await waitFor(() => rowTitles(container).includes("Coffee shortlist"), "the tab came back");
+    expect(container.textContent).not.toContain("Closed “Coffee shortlist”");
   });
 });
 
 describe("moving and grouping without dragging", () => {
-  it("moves a tab before another, into that tab's group, and opens nothing while placing it", async () => {
+  it("moves a tab before another inside a group, and opens nothing while placing it", async () => {
     const { container, host } = await mount();
     const organize = vi.spyOn(host, "organizeTabs");
     await press(menuChoice(container, "Le Petit Jardin actions", "Move…"));
+    expect(container.textContent).toContain("Tap the tab to put “Le Petit Jardin” before");
+    // A tab being moved steps into a group to be placed among its tabs.
+    await openGroup(container, "Launch prep");
     await press(row(container, "Pixel 7"));
     expect(pushes()).toEqual([]);
     expect(organize.mock.calls).toEqual([
@@ -438,13 +564,12 @@ describe("moving and grouping without dragging", () => {
       ],
     ]);
     await waitFor(() => rowTitles(container)[2] === "Le Petit Jardin", "the move applied");
-    expect(rowTitles(container).slice(0, 6)).toEqual([
+    expect(rowTitles(container)).toEqual([
       "Your reading list",
       "Launch plan",
       "Le Petit Jardin",
       "Pixel 7",
       "Ferry tracker",
-      "Confirm your reservation",
     ]);
   });
 
@@ -462,27 +587,21 @@ describe("moving and grouping without dragging", () => {
         },
       ],
     ]);
-    await waitFor(() => rowTitles(container)[0] === "Le Petit Jardin", "the group moved");
-    expect(rowTitles(container)).toEqual([
+    await waitFor(() => cardLabels(container)[0] === "Le Petit Jardin", "the group moved");
+    expect(cardLabels(container)).toEqual([
       ...outside.slice(0, 5),
-      ...launchPrep,
+      "[Launch prep]",
       ...outside.slice(5),
     ]);
   });
 
-  it("puts any kind in a new named group, takes it out again, and closes it", async () => {
+  it("puts any kind in a new named group, takes one out again, and renames a group", async () => {
     const { container, host } = await mount();
     const organize = vi.spyOn(host, "organizeTabs");
-    const close = vi.spyOn(host, "closeTabs");
+    const update = vi.spyOn(host, "updateTabGroup");
+    const launch = groupOf(host, "Launch prep").groupId;
     await press(menuChoice(container, "Inventory sync actions", "New group"));
-    const name = container.querySelector<HTMLInputElement>('input[aria-label="New group name"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-        name,
-        "Money",
-      );
-      name.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await act(async () => typeInto(container, "New group name", "Money"));
     await press(button(container, "Save"));
     // The first tint no group has yet: Launch prep is cyan.
     expect(organize.mock.calls.at(-1)).toEqual([
@@ -492,15 +611,27 @@ describe("moving and grouping without dragging", () => {
       () => container.querySelector('[aria-label="Money, group of 1 tab"]') !== null,
       "the new group was drawn",
     );
+    await openGroup(container, "Launch prep");
     await press(menuChoice(container, "Pixel 7 actions", "Remove from group"));
     expect(organize.mock.calls.at(-1)).toEqual([{ group: null, tabIds: [idOf(host, "Pixel 7")] }]);
-    const notes = idOf(host, "Launch plan");
-    await press(menuChoice(container, "Launch plan actions", "Close tab"));
-    expect(close.mock.calls).toEqual([[[notes]]]);
-    await waitFor(() => !rowTitles(container).includes("Launch plan"), "the closed tab left");
+    await waitFor(() => !rowTitles(container).includes("Pixel 7"), "the tab left the group");
+    await press(menuChoice(container, "Launch prep actions", "Rename"));
+    await act(async () => typeInto(container, "Group name", "Launch"));
+    await press(button(container, "Save"));
+    expect(update.mock.calls.at(-1)).toEqual([{ groupId: launch, name: "Launch" }]);
   });
 
-  it("says when a change fails, and leaves the list as the Host has it", async () => {
+  it("closes a group's tabs from its menu and steps back out of it", async () => {
+    const { container, host } = await mount();
+    const closeGroup = vi.spyOn(host, "closeTabGroup");
+    const group = groupOf(host, "Launch prep");
+    await openGroup(container, "Launch prep");
+    await press(menuChoice(container, "Launch prep actions", "Close tabs in group"));
+    expect(closeGroup.mock.calls).toEqual([[group.groupId]]);
+    await waitFor(() => cardLabels(container).join() === outside.join(), "the group closed");
+  });
+
+  it("says when a change fails, and leaves the grid as the Host has it", async () => {
     const { container, host } = await mount();
     vi.spyOn(host, "organizeTabs").mockRejectedValueOnce(
       new Error("That group was removed on another device."),
@@ -508,27 +639,47 @@ describe("moving and grouping without dragging", () => {
     await press(menuChoice(container, "Le Petit Jardin actions", "Move…"));
     await press(row(container, "Launch brief"));
     await waitFor(
-      // In the moved tab's own row, in place of its subtitle.
+      // On the moved tab's own card.
       () => container.textContent?.includes("Couldn't confirm this tab moved.") === true,
       "the failure was shown",
     );
-    expect(rowTitles(container)).toEqual([...launchPrep, ...outside]);
+    expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+  });
+});
+
+describe("the floating bar", () => {
+  it("opens the new-tab page from +", async () => {
+    const { container } = await mount();
+    await press(button(container, "New tab"));
+    expect(pushes()).toEqual([{ name: "OpenApp", params: { deploymentId } }]);
   });
 
-  it("reopens the last closed tab from the bar menu", async () => {
+  it("reopens the last closed tab from holding +", async () => {
     const { container, host } = await mount();
     const reopen = vi.spyOn(host, "reopenTab");
-    await press(menuChoice(container, "Coffee shortlist actions", "Close tab"));
+    await press(button(container, "Close Coffee shortlist"));
     await waitFor(() => !rowTitles(container).includes("Coffee shortlist"), "the tab closed");
-    await press(menuChoice(await barMenu(), "More", "Reopen closed tab"));
+    await act(async () =>
+      button(container, "New tab").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })),
+    );
+    await press(button(container, "Reopen closed tab"));
     await waitFor(() => rowTitles(container).includes("Coffee shortlist"), "the tab came back");
     expect(reopen.mock.calls).toEqual([[]]);
-    expect(rowTitles(container)).toEqual([...launchPrep, ...outside]);
+    expect(container.querySelector('[aria-label="Close menu"]')).toBeNull();
+  });
+
+  it("opens the new-tab page as Guest from holding +", async () => {
+    const { container } = await mount();
+    await act(async () =>
+      button(container, "New tab").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })),
+    );
+    await press(button(container, "New Guest tab"));
+    expect(pushes()).toEqual([{ name: "OpenApp", params: { deploymentId, guest: true } }]);
   });
 });
 
 describe("the tab sheet over a tab", () => {
-  it("marks the tab in front and puts any chosen kind in its place", async () => {
+  const overTab = () => {
     harness.state = {
       index: 1,
       routes: [
@@ -536,7 +687,12 @@ describe("the tab sheet over a tab", () => {
         { key: "sheet", name: "BrowserTabs" },
       ],
     };
+  };
+
+  it("opens inside the group of the tab in front, marks it, and puts any chosen kind in its place", async () => {
+    overTab();
     const { container, host } = await mount("sheet");
+    expect(cardLabels(container)).toEqual(launchPrep);
     expect(row(container, "Your reading list").getAttribute("aria-selected")).toBe("true");
     await press(row(container, "Pixel 7"));
     expect(harness.dispatch).toEqual([
@@ -550,14 +706,9 @@ describe("the tab sheet over a tab", () => {
   });
 
   it("hands an agent's mark back to the tab under it, which opens that task", async () => {
-    harness.state = {
-      index: 1,
-      routes: [
-        { key: "page", name: "WorkspaceBrowser" },
-        { key: "sheet", name: "BrowserTabs" },
-      ],
-    };
+    overTab();
     const { container } = await mount("sheet");
+    await press(button(container, "Tabs"));
     const line = row(container, "Le Petit Jardin").parentElement!;
     await press(
       [...line.querySelectorAll("button")].find(
@@ -591,101 +742,73 @@ describe("the tab sheet over a tab", () => {
     );
     expect(rowTitles(container).sort()).toEqual(used.map(({ title }) => title).sort());
     expect(container.textContent).toContain(`${used.length} tabs`);
-    expect(button(container, "This task's tabs")).toBeDefined();
     await press(button(container, "This task's tabs"));
-    expect(rowTitles(container)).toEqual([...launchPrep, ...outside]);
+    expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
   });
 
-  it("draws the sheets' one bar, titled with its count, and closes from it", async () => {
+  it("titles itself with its count, and Done closes it", async () => {
     const { container, host } = await mount("sheet");
-    const bar = container.querySelector('[data-testid="sheet-bar"]')!;
-    expect(bar.querySelector("h1")?.textContent).toBe(`${host.getSnapshot().tabs.rows.size} tabs`);
-    expect(
-      [...bar.querySelectorAll("button")].map((each) => each.getAttribute("aria-label")),
-    ).toEqual(["Close"]);
-    await press(bar.querySelector<HTMLElement>('[aria-label="Close"]')!);
+    expect(container.textContent).toContain(`${host.getSnapshot().tabs.rows.size} tabs`);
+    await press(button(container, "Done"));
     expect(harness.goBack).toBe(1);
     expect(harness.dispatch).toEqual([]);
   });
 
-  it("is one list the sheet can size, its bar and scopes the list's held first item", async () => {
-    // iOS sizes a form sheet's own child to each detent: a bar beside the list stays where the
-    // smaller detent left it while the list runs on underneath.
-    const { container } = await mount("sheet", false, "thr_00000000-0000-4000-8000-000000000001");
-    const list = container.firstElementChild!;
-    expect(list.hasAttribute("data-list")).toBe(true);
-    expect(list.getAttribute("data-sticky")).toBe("0");
-    const held = list.firstElementChild!;
-    expect(held.querySelector('[data-testid="sheet-bar"]')).not.toBeNull();
-    expect(held.querySelector('[aria-label="This task\'s tabs"]')).not.toBeNull();
-    expect(held.querySelector('[aria-label="All tabs"]')).not.toBeNull();
-    expect(held.querySelector('button[data-testid^="tab:"]')).toBeNull();
-    expect(container.querySelectorAll('[data-testid="sheet-bar"]')).toHaveLength(1);
-  });
-
-  it("keeps a move's notice under the held bar, scrolling with the rows", async () => {
-    const { container } = await mount("sheet");
-    await press(menuChoice(container, "Coffee shortlist actions", "Move…"));
-    const list = container.firstElementChild!;
-    // The held item is the bar alone; the move's notice is the list's first line under it.
-    expect(list.firstElementChild!.textContent).not.toContain("Tap the tab to put");
-    expect(list.children[1]!.textContent).toContain("Tap the tab to put");
-    await press(button(container, "Cancel"));
-    expect(container.textContent).not.toContain("Tap the tab to put");
-  });
-
-  it("keeps the Tabs page's own list unheld, with its notices at its head", async () => {
-    const { container } = await mount();
-    const list = container.querySelector("[data-list]")!;
-    expect(list.hasAttribute("data-sticky")).toBe(false);
-    expect(container.querySelector('[data-testid="sheet-bar"]')).toBeNull();
-  });
-
-  it("closes before it shows every tab, never presenting the Tabs screen over itself", async () => {
+  it("closes before it shows every tab or the new-tab page, never presenting over itself", async () => {
     const { container } = await mount("sheet");
     const order: string[] = [];
     harness.order = order;
     await press(button(container, "All tabs"));
-    expect(order).toEqual(["goBack", "PUSH Tabs"]);
+    await press(button(container, "New tab"));
+    expect(order).toEqual(["goBack", "PUSH Tabs", "goBack", "PUSH OpenApp"]);
   });
 
   it("offers no conversation's tabs when no conversation opened the tab", async () => {
     const { container } = await mount("sheet");
-    expect(rowTitles(container)).toEqual([...launchPrep, ...outside]);
     expect(container.querySelector('[aria-label="This task\'s tabs"]')).toBeNull();
     expect(container.querySelector('[aria-label="Every tab"]')).toBeNull();
   });
 });
 
 describe("the grid's pictures", () => {
-  it("draws stills for pages and windows and an icon for a tab with none", async () => {
+  it("draws pictures for pages and a calm mark for a tab with none, streaming nothing", async () => {
     const { container, host } = await mount();
     const watched = vi.spyOn(host, "retainBrowserWatch");
     const display = vi.spyOn(host, "connectComputerDisplay");
-    await vi.waitFor(() => {
-      for (const title of ["Le Petit Jardin", "Launch plan"])
-        expect(row(container, title).querySelector("[data-picture]")).not.toBeNull();
-    });
-    // A phone's screen is on the display socket, and the Home keeps no still of it.
-    expect(row(container, "Pixel 7").querySelector("[data-picture]")).toBeNull();
+    await vi.waitFor(() =>
+      expect(row(container, "Le Petit Jardin").querySelector("[data-picture]")).not.toBeNull(),
+    );
     expect(row(container, "Old draft").querySelector("[data-picture]")).toBeNull();
     expect(row(container, "Old draft").querySelector("[data-app-icon]")).not.toBeNull();
+    expect(row(container, "Old draft").textContent).toContain("Window closed");
+    await openGroup(container, "Launch prep");
+    await vi.waitFor(() =>
+      expect(row(container, "Launch plan").querySelector("[data-picture]")).not.toBeNull(),
+    );
+    // A phone's screen is on the display socket, and the Home keeps no still of it.
+    expect(row(container, "Pixel 7").querySelector("[data-picture]")).toBeNull();
     expect(watched).not.toHaveBeenCalled();
     expect(display).not.toHaveBeenCalled();
   });
 
   it("pictures each available tab that has a still", async () => {
     const { container, host } = await mount();
+    // Narrowed by a search every tab matches, each is its own card.
+    await search(container, "");
     const pictured = () =>
       [...container.querySelectorAll<HTMLButtonElement>('button[data-testid^="tab:"]')]
         .filter((button) => button.querySelector("[data-picture]") !== null)
-        .map((button) => button.getAttribute("data-testid"));
+        .map((button) => button.getAttribute("aria-label")!.split(", ")[0]!);
+    const grouped = new Set(launchPrep);
     // As the Home serves stills: a page's or a window's, never a phone's.
     const expected = [...host.getSnapshot().tabs.rows.values()]
       .filter(
-        (tab) => (tab.kind === "page" || tab.kind === "window") && tab.state !== "unavailable",
+        (tab) =>
+          (tab.kind === "page" || tab.kind === "window") &&
+          tab.state !== "unavailable" &&
+          !grouped.has(tab.title),
       )
-      .map((tab) => `tab:${tab.kind}:${tab.state}`)
+      .map((tab) => tab.title)
       .sort();
     await vi.waitFor(() => expect(pictured().sort()).toEqual(expected));
   });
