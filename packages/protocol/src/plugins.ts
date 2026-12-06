@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   AgentGrantSchema,
+  AppHostedEnvPatchSchema,
   AppMcpPathSchema,
   AppNameSchema,
   AppServerPrepareSchema,
@@ -678,6 +679,45 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     version: z.number().int().positive(),
     targetDeviceId: DeviceIdSchema,
   }),
+  /**
+   * Publishes one exact version to Opensteer's cloud. The command answers once the attempt is
+   * recorded and handed to the service; the cloud carries on, and the plugin's hosted state says
+   * how it ends. A replay of the same key is the same attempt and is never sent twice.
+   */
+  z.strictObject({
+    type: z.literal("plugins.hosted.deploy"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+    version: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe("The version to publish. Left out, the active version."),
+    persistentData: z
+      .boolean()
+      .optional()
+      .describe("Mount a persistent volume at ./data so files written there survive redeploys."),
+    env: AppHostedEnvPatchSchema.optional().describe(
+      "Changes to the hosted container's environment variables: a value sets a key, null removes it, and keys left out keep their saved values.",
+    ),
+  }),
+  /** Stops the publish in flight; links keep serving the live copy. */
+  z.strictObject({
+    type: z.literal("plugins.hosted.cancel"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+    removeIfNeverLive: z
+      .boolean()
+      .optional()
+      .describe("Remove the cloud record too when nothing has ever gone live."),
+  }),
+  /** Removes the cloud copy and ends its links. */
+  z.strictObject({
+    type: z.literal("plugins.hosted.remove"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+  }),
   z.strictObject({
     type: z.literal("plugins.access.set"),
     idempotencyKey,
@@ -785,6 +825,14 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("plugins.server.start") }),
   z.object({ type: z.literal("plugins.server.stop") }),
   z.object({ type: z.literal("plugins.server.place"), version: z.number().int().positive() }),
+  z.object({
+    type: z.literal("plugins.hosted.deploy"),
+    version: z.number().int().positive(),
+    /** The attempt's operation ID, as the cloud knows it. */
+    operationId: z.uuid(),
+  }),
+  z.object({ type: z.literal("plugins.hosted.cancel") }),
+  z.object({ type: z.literal("plugins.hosted.remove") }),
   z.object({ type: z.literal("plugins.access.set"), access: PluginAccessSchema }),
   z.object({ type: z.literal("plugins.account.create"), account: ConnectedAccountViewSchema }),
   z.object({ type: z.literal("plugins.account.remove") }),

@@ -64,9 +64,11 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
  *
  * 68 replaces configurable themes with published interface builds.
  * 69 projects server tool receipts by canonical plugin ID with their server selector.
+ * 73 binds plugin pages to their own connections and adds owner calls.
+ * 74 moves cloud publishing onto plugin commands with exact operation IDs and pinned versions.
  */
-export const hostApiVersion = 73;
-export const minimumHostApiVersion = 73;
+export const hostApiVersion = 74;
+export const minimumHostApiVersion = 74;
 /**
  * A personal caller states its minimum here: a Host from before the window
  * compares it for equality, which admits exactly the Hosts this tree still

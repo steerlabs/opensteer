@@ -2518,6 +2518,90 @@ async function commandReach(
     };
   }
   if (
+    command.type === "plugins.hosted.deploy" ||
+    command.type === "plugins.hosted.cancel" ||
+    command.type === "plugins.hosted.remove"
+  ) {
+    // A plugin's cloud copy: only an app-backed plugin of its own (never a server component of
+    // another) has one. Deploying or removing it writes the plugin, whatever its lineage; lineage
+    // only decides whether the `lineage` face asks. Cancelling narrows, as stopping a server does:
+    // its own lineage still in its grant may, or a grant that writes the plugin.
+    const plugin = await database
+      .selectFrom("pluginRegistryPlugins as plugin")
+      .innerJoin("pluginRegistryIds as mapping", "mapping.pluginId", "plugin.id")
+      .leftJoin("pluginActiveServerLinks as link", "link.pluginId", "plugin.id")
+      .leftJoin("pluginServers as placement", "placement.pluginId", "link.runtimePluginId")
+      .select([
+        "plugin.id",
+        "plugin.originConnectionId",
+        "plugin.activeVersion",
+        "placement.computerId",
+      ])
+      .where("plugin.id", "=", command.pluginId)
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.deleting", "=", false)
+      .where("mapping.kind", "=", "app")
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom("pluginServerComponents as component")
+              .select("component.pluginId")
+              .whereRef("component.pluginId", "=", "plugin.id"),
+          ),
+        ),
+      )
+      .executeTakeFirst();
+    if (!plugin) return outOfReach;
+    const ownLineage = plugin.originConnectionId === (connection?.agentConnectionId ?? null);
+    const writes = await reachesPluginForWrite(
+      database,
+      execution,
+      plugin.id,
+      plugin.computerId ?? null,
+    );
+    // Its own lineage counts only while the grant still reaches the plugin: a grant narrowed away
+    // from it leaves it outside, as not there.
+    const ownInGrant =
+      ownLineage &&
+      authorizeTarget(execution, {
+        kind: "plugin",
+        target: { kind: "installed", pluginId: plugin.id },
+      }) !== null;
+    if (command.type === "plugins.hosted.cancel" ? !ownInGrant && !writes : !writes)
+      return outOfReach;
+    if (command.type === "plugins.hosted.deploy") {
+      // The first cloud publish of a version that runs in place reads its folder in Agent home:
+      // the Files switch, standing and grant decide, exactly as for a publish.
+      const version = command.version ?? plugin.activeVersion;
+      const firstPin =
+        version !== null &&
+        !(await database
+          .selectFrom("pluginHostedSources")
+          .select("version")
+          .where("pluginId", "=", plugin.id)
+          .where("version", "=", version)
+          .executeTakeFirst());
+      const server = firstPin
+        ? (
+            await database
+              .selectFrom("pluginRegistryVersions")
+              .select("server")
+              .where("pluginId", "=", plugin.id)
+              .where("version", "=", version)
+              .executeTakeFirst()
+          )?.server
+        : null;
+      if (
+        server?.kind === "http" &&
+        !server.spec.sourceOnTarget &&
+        !server.spec.snapshotDigest &&
+        (await admitPluginHomeSource(database, execution)).answer === "not_found"
+      )
+        return outOfReach;
+    }
+    return { ...inReach, ownLineage };
+  }
+  if (
     command.type === "app.start" ||
     command.type === "app.stop" ||
     command.type === "plugins.server.start" ||

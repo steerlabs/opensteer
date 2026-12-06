@@ -213,6 +213,12 @@ const withoutTool: Readonly<Record<string, string>> = {
     "no legacy tool cancels cloud-hosted app deploys; added directly through opensteer_command",
   "app.host.remove":
     "no legacy tool removes cloud-hosted apps; added directly through opensteer_command",
+  "plugins.hosted.deploy":
+    "no legacy tool publishes a plugin to the cloud; the canonical command has no tool of the same shape",
+  "plugins.hosted.cancel":
+    "no legacy tool cancels a plugin's cloud publish; the canonical command has no tool of the same shape",
+  "plugins.hosted.remove":
+    "no legacy tool removes a plugin's cloud copy; the canonical command has no tool of the same shape",
   "browser.profile.create":
     "no tool makes a profile: browser_profile_request opens a browser.access Request for the person (and holds the Run's call for their answer); the door's own answers are held below",
 };

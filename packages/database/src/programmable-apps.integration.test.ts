@@ -428,9 +428,9 @@ it("retires hosted deployments, revokes hosted links, and queues cloud cleanup o
     expect(rolled.revokedAccess).toEqual([]);
 
     const hosted = await database
-      .selectFrom("appHostedDeployments")
+      .selectFrom("pluginHostedDeployments")
       .selectAll()
-      .where("appId", "=", v1.appId)
+      .where("pluginId", "=", v1.appId)
       .execute();
     expect(hosted).toHaveLength(1);
 

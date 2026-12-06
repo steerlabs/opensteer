@@ -10,6 +10,7 @@ import {
   DeployHostedAppResponseSchema,
   HostedAppUploadResponseSchema,
   GetHostedAppResponseSchema,
+  GetHostedAppOperationResponseSchema,
   GrantHostedAppAccessResponseSchema,
   hostedAppAccessGrantPath,
   hostedAppAccessRevokePath,
@@ -18,6 +19,7 @@ import {
   hostedAppUploadPath,
   hostedAppDeployPath,
   hostedAppLogsPath,
+  hostedAppOperationPath,
   HostedAppLogsResponseSchema,
   hostPublishTokenPath,
   HostPublishTokenResponseSchema,
@@ -27,6 +29,7 @@ import {
   type HostedAppAccessSummary,
   type HostedAppCapabilitiesResponse,
   type HostedAppLogsResponse,
+  type HostedAppOperationStatus,
   type HostedAppSummary,
   type RevokeHostedAppAccessResponse,
 } from "@opensteer/control-plane-protocol";
@@ -54,12 +57,25 @@ export interface HostedAppsClientPort {
     archive: Uint8Array,
     signal?: AbortSignal,
   ): Promise<HostedAppSummary>;
-  /** Cancels an active deploy (and optionally removes the draft cloud record if never live). */
+  /**
+   * Cancels an active deploy (and optionally removes the draft cloud record if never live). Naming
+   * an `operationId` cancels only that attempt, and fences it when it has not arrived yet.
+   */
   cancel(
     appId: AppId,
-    input?: { readonly removeIfNeverLive?: boolean },
+    input?: { readonly removeIfNeverLive?: boolean; readonly operationId?: string },
   ): Promise<CancelHostedAppResponse>;
   get(appId: AppId, signal?: AbortSignal): Promise<HostedAppSummary>;
+  /**
+   * One attempt by the operation ID this Home sent with it; null when the service has no record
+   * of it. Null is not terminal evidence: a request may still be on its way. Cancel the attempt
+   * (which fences it) and read again for evidence.
+   */
+  operation(
+    appId: AppId,
+    operationId: string,
+    signal?: AbortSignal,
+  ): Promise<HostedAppOperationStatus | null>;
   remove(appId: AppId): Promise<void>;
   logs(appId: AppId): Promise<HostedAppLogsResponse>;
   grantAccess(
@@ -67,11 +83,19 @@ export interface HostedAppsClientPort {
     input: { readonly accessId: string; readonly expiresAt: string | null },
   ): Promise<HostedAppAccessSummary>;
   revokeAccess(appId: AppId, accessId?: string): Promise<RevokeHostedAppAccessResponse>;
+  /**
+   * Whether this Home has lost the service for good, asked afresh: no account link, or the
+   * account refused this Home or no longer publishes. Nothing it sent can then be followed or
+   * cancelled, so what it started stays unknown. A service that is only unreachable now is not.
+   */
+  contactLost(): Promise<boolean>;
 }
 
 interface CachedPublishSession {
   readonly linkKey: string;
   readonly enabled: boolean;
+  /** The account answered and refused: signed out, revoked, or publishing turned off. */
+  readonly refused?: boolean;
   readonly publishApiUrl?: string;
   readonly hostedAppsDomain?: string;
   readonly token?: string;
@@ -101,6 +125,12 @@ export class HostedAppsClient implements HostedAppsClientPort {
     this.#accountLink = options.accountLink;
     this.#fetch = options.fetch ?? fetch;
     this.#nowMs = options.nowMs ?? (() => Date.now());
+  }
+
+  async contactLost(): Promise<boolean> {
+    if (!(await this.#accountLink())) return true;
+    this.#sessionCache = null;
+    return (await this.#resolveSession())?.refused === true;
   }
 
   async isAvailable(): Promise<boolean> {
@@ -154,7 +184,11 @@ export class HostedAppsClient implements HostedAppsClientPort {
       session.token,
       "POST",
       hostedAppUploadPath(metadata.appId),
-      { hostedAppId: metadata.expectedHostedAppId, sizeBytes: archive.byteLength },
+      {
+        hostedAppId: metadata.expectedHostedAppId,
+        sizeBytes: archive.byteLength,
+        ...(metadata.operationId !== undefined ? { operationId: metadata.operationId } : {}),
+      },
       HostedAppUploadResponseSchema,
       managementRequestTimeoutMs,
       signal,
@@ -186,7 +220,7 @@ export class HostedAppsClient implements HostedAppsClientPort {
 
   async cancel(
     appId: AppId,
-    input?: { readonly removeIfNeverLive?: boolean },
+    input?: { readonly removeIfNeverLive?: boolean; readonly operationId?: string },
   ): Promise<CancelHostedAppResponse> {
     const session = await this.#requireSession();
     return this.#requestJson(
@@ -194,9 +228,38 @@ export class HostedAppsClient implements HostedAppsClientPort {
       session.token,
       "POST",
       hostedAppCancelPath(appId),
-      input?.removeIfNeverLive !== undefined ? { removeIfNeverLive: input.removeIfNeverLive } : {},
+      {
+        ...(input?.removeIfNeverLive !== undefined
+          ? { removeIfNeverLive: input.removeIfNeverLive }
+          : {}),
+        ...(input?.operationId !== undefined ? { operationId: input.operationId } : {}),
+      },
       CancelHostedAppResponseSchema,
     );
+  }
+
+  async operation(
+    appId: AppId,
+    operationId: string,
+    signal?: AbortSignal,
+  ): Promise<HostedAppOperationStatus | null> {
+    const session = await this.#requireSession();
+    try {
+      const parsed = await this.#requestJson(
+        session.publishApiUrl,
+        session.token,
+        "GET",
+        hostedAppOperationPath(appId, operationId),
+        undefined,
+        GetHostedAppOperationResponseSchema,
+        managementRequestTimeoutMs,
+        signal,
+      );
+      return parsed.operation;
+    } catch (error) {
+      if (error instanceof OpensteerError && error.code === "not_found") return null;
+      throw error;
+    }
   }
 
   async get(appId: AppId, signal?: AbortSignal): Promise<HostedAppSummary> {
@@ -309,6 +372,7 @@ export class HostedAppsClient implements HostedAppsClientPort {
         this.#sessionCache = {
           linkKey,
           enabled: false,
+          refused: true,
           maxAppsPerAccount: 20,
           maxArchiveBytes: 50 * 1_024 * 1_024,
           expiresAtMs: now + negativeTokenTtlMs,
@@ -328,10 +392,11 @@ export class HostedAppsClient implements HostedAppsClientPort {
         expiresAtMs: cacheUntil,
       };
       return this.#sessionCache;
-    } catch {
+    } catch (error) {
       this.#sessionCache = {
         linkKey,
         enabled: false,
+        refused: error instanceof OpensteerError && error.code === "unauthorized",
         maxAppsPerAccount: 20,
         maxArchiveBytes: 50 * 1_024 * 1_024,
         expiresAtMs: now + negativeTokenTtlMs,

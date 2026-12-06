@@ -192,6 +192,10 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     // its lineage and the rule asks, before any handler is reached.
     // Installing an AI engine asks by rule (53 to 54): it runs the vendor's installer on the
     // work location's Runner.
+    // A plugin's cloud publish asks by rule (58 to 59), as starting its server does: it keeps
+    // running past Disconnect, so a plugin outside the connection's lineage is asked. It, its
+    // cancel and its removal wait here (77 to 80) like the other plugin commands, because this
+    // registry is given no plugin handler.
     const waiting = types.filter((type) =>
       commandMark(type, { scope: "everything", mode: "full-access" }, registry).asks.includes(
         "no agent handler yet",

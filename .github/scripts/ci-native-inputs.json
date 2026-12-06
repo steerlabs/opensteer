@@ -473,6 +473,7 @@
     "apps/host/src/runtime/personal-state.ts",
     "apps/host/src/runtime/place-presence.ts",
     "apps/host/src/runtime/plugin-change-notices.ts",
+    "apps/host/src/runtime/plugin-server-stopper.ts",
     "apps/host/src/runtime/runtime.ts",
     "apps/host/src/runtime/temporary-computers.ts",
     "apps/host/src/runtime/upgrade-heartbeat.ts",

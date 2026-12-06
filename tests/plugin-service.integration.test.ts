@@ -471,8 +471,9 @@ test("oversized execution results are refused before IPC and terminal state is p
   const { service } = await outputFixture(context);
   for (const code of ['return "字".repeat(30000);', 'console.log("字".repeat(30000)); return 1;']) {
     const oversized = await service.execute({ code }, caller);
+    // The code ran to the end and its effects may have landed, so it settles as interrupted.
     expect(oversized).toMatchObject({
-      state: "failed",
+      state: "interrupted",
       reason: expect.stringMatching(/result too large/iu),
     });
     expect(JSON.stringify(oversized).length).toBeLessThan(2000);

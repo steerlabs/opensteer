@@ -158,7 +158,7 @@ export function agentCommandRegistry(
                     case "app.host.deploy":
                       return {
                         type: appCmd.type,
-                        app: await apps.deployHosted(agentActor, appCmd),
+                        app: (await apps.deployHosted(agentActor, appCmd)).app,
                       };
                     case "app.host.cancel":
                       return {

@@ -117,9 +117,30 @@ it("keeps hosted releases and cloud links when retiring local Home links at upgr
       values (${appId}, ${owner.userId}, ${owner.runnerId}, ${owner.threadId}, ${owner.runId}, 'Notes', 3)`.execute(
       database,
     );
+    const serverSpec = JSON.stringify({
+      folder: { computerId: owner.runnerId, path: "/tmp/notes-server" },
+      command: "node server.mjs",
+    });
+    for (const version of [1, 2, 3])
+      await sql`insert into app_versions(app_id,version,sha256,size_bytes,server,created_by_run,publish_key)
+        values(${appId},${version},null,null,${serverSpec}::jsonb,${owner.runId},${`${appId}:${version}`})`.execute(
+        database,
+      );
     await sql`insert into app_hosted_deployments
       (app_id, deployment_id, url, persistent_data, live_version, deployed_at)
       values (${appId}, ${hostedId}, ${origin}, true, 2, now())`.execute(database);
+    // A legacy row naming a version its app no longer has: carried with no version, never a
+    // reference that would refuse the Host's start.
+    const orphanId = `app_${randomUUID()}`;
+    await sql`insert into apps (id, owner_id, computer_id, thread_id, run_id, name, latest_version)
+      values (${orphanId}, ${owner.userId}, ${owner.runnerId}, ${owner.threadId}, ${owner.runId}, 'Orphan', 7)`.execute(
+      database,
+    );
+    await sql`insert into app_hosted_deployments
+      (app_id, deployment_id, url, persistent_data, live_version, deployed_at)
+      values (${orphanId}, ${`had_${randomUUID()}`}, 'https://orphan.opensteerapp.test', false, 7, now())`.execute(
+      database,
+    );
     await sql`insert into app_access (id, app_id, kind, granted_by, created_at, external_link)
       values (${localId}::uuid, ${appId}, 'link', '{}', now(), null),
              (${cloudId}::uuid, ${appId}, 'link', '{}', now(), ${cloudLink})`.execute(database);
@@ -127,8 +148,20 @@ it("keeps hosted releases and cloud links when retiring local Home links at upgr
     await migrateToLatest(database);
 
     expect(
-      await database.selectFrom("appHostedDeployments").selectAll().executeTakeFirst(),
+      await database
+        .selectFrom("pluginHostedDeployments")
+        .selectAll()
+        .where("pluginId", "=", orphanId)
+        .executeTakeFirst(),
+    ).toMatchObject({ pluginId: orphanId, status: "live", liveVersion: null });
+    expect(
+      await database
+        .selectFrom("pluginHostedDeployments")
+        .selectAll()
+        .where("pluginId", "=", appId)
+        .executeTakeFirst(),
     ).toMatchObject({
+      pluginId: appId,
       deploymentId: hostedId,
       url: origin,
       kind: "server",

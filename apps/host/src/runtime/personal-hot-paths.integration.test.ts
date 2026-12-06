@@ -255,10 +255,11 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * contexts of its own and is never counted), and every path's statement texts, sorted, must
  * equal those recorded with this same test on the overhaul head before the pool (4910b97d7),
  * adjusted for the removal of the team server and embedder replay sweep, the guard against
- * migrating team databases, plugin server recovery and canonical grant reads, and plugin
- * connection ancestry and app access tier removal. A statement
- * added, removed or changed on any of these paths fails it. Two paths pin your own agents' tool calls
- * as rule 7 asks (B9): "Run MCP task read", a native Run's, and "automation program task read",
+ * migrating team databases, plugin server recovery and canonical grant reads, plugin connection
+ * ancestry and app access tier removal, and hosted publishes resumed from their durable plugin
+ * attempts. A statement added, removed or changed on any of these paths fails it. Two paths pin
+ * your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
+ * "automation program task read",
  * a Trigger program's, each one MCP call over its own open session. To record the fixture again,
  * run with OPENSTEER_POOL_PARITY_REPORT set to a file path on the base.
  */

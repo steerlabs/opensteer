@@ -89,7 +89,7 @@ export async function handleAppCommand(
     case "app.access.revoke":
       return apps.revokeAccess(actor, command);
     case "app.host.deploy":
-      return { type: command.type, app: await apps.deployHosted(actor, command) };
+      return { type: command.type, app: (await apps.deployHosted(actor, command)).app };
     case "app.host.cancel":
       return { type: command.type, app: await apps.cancelHosted(actor, command) };
     case "app.host.remove":

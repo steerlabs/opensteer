@@ -68,6 +68,10 @@ type ServerCommand = Extract<
 type PublishCommand = Extract<PluginCommand, { type: "plugins.publish" }>;
 type ConnectionCommand = Extract<PluginCommand, { type: "plugins.connection.set" }>;
 type PlaceCommand = Extract<PluginCommand, { type: "plugins.server.place" }>;
+type HostedCommand = Extract<
+  PluginCommand,
+  { type: "plugins.hosted.deploy" | "plugins.hosted.cancel" | "plugins.hosted.remove" }
+>;
 type PageSource = NonNullable<PublishCommand["pageSource"]>;
 type ServerComponent = Awaited<ReturnType<PluginRegistryStore["reserveServerComponent"]>>;
 
@@ -156,6 +160,9 @@ export interface PluginOwnerApiOptions {
       | "publish"
       | "place"
       | "preparePages"
+      | "deployHosted"
+      | "cancelHosted"
+      | "removeHosted"
     > &
       Partial<Pick<import("../apps/app-service.js").AppService, "view">>;
     readonly servers: Pick<
@@ -1188,6 +1195,9 @@ export class PluginOwnerApi {
       command.type === "plugins.server.start" ||
       command.type === "plugins.server.stop" ||
       command.type === "plugins.server.place" ||
+      command.type === "plugins.hosted.deploy" ||
+      command.type === "plugins.hosted.cancel" ||
+      command.type === "plugins.hosted.remove" ||
       command.type === "plugins.remove";
     const queueKey =
       versioned &&
@@ -1201,7 +1211,7 @@ export class PluginOwnerApi {
   }
 
   async serverCommand(
-    command: ServerCommand | PublishCommand | PlaceCommand | ConnectionCommand,
+    command: ServerCommand | PublishCommand | PlaceCommand | HostedCommand | ConnectionCommand,
     authority: CommandAuthority,
   ) {
     const userId = authority.caller.userId;
@@ -1210,12 +1220,49 @@ export class PluginOwnerApi {
       if (command.type === "plugins.connection.set")
         return this.#setConnection(userId, command, authority.subject, authority.identity);
       if (command.type === "plugins.server.place") return this.#place(command, userId, authority);
+      if (
+        command.type === "plugins.hosted.deploy" ||
+        command.type === "plugins.hosted.cancel" ||
+        command.type === "plugins.hosted.remove"
+      )
+        return this.#hosted(command, userId, authority);
       return this.#serverState(userId, command, authority);
     };
     const queueKey =
       command.pluginId ??
       (command.type === "plugins.publish" && publicationKey(command, userId, authority));
     return queueKey ? this.#versions.run(queueKey, run) : run();
+  }
+
+  /** A plugin's cloud copy: only a plugin an app backs has one. */
+  async #hosted(
+    command: HostedCommand,
+    userId: UserId,
+    authority?: CommandAuthority,
+  ): Promise<PluginCommandResult> {
+    const runtime = this.#options.published;
+    const backend = await runtime?.registry.backend(userId, command.pluginId);
+    if (!runtime || backend?.kind !== "app")
+      throw raisedBeforeEffect(
+        new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
+      );
+    const actor = authority
+      ? ({ kind: "agent", authority } as const)
+      : ({ kind: "person", ownerId: userId } as const);
+    const target = { ...command, pluginId: backend.legacyId };
+    let result: PluginCommandResult;
+    if (target.type === "plugins.hosted.deploy") {
+      const deployed = await runtime.apps.deployHosted(actor, target);
+      result = { type: target.type, version: deployed.version, operationId: deployed.operationId };
+    } else if (target.type === "plugins.hosted.cancel") {
+      await runtime.apps.cancelHosted(actor, target);
+      result = { type: target.type };
+    } else {
+      await runtime.apps.removeHosted(actor, target);
+      result = { type: target.type };
+    }
+    this.#options.changed(userId);
+    return result;
   }
 
   async #setConnection(
@@ -1946,6 +1993,10 @@ export class PluginOwnerApi {
         return this.#serverState(userId, command);
       case "plugins.server.place":
         return this.#place(command, userId);
+      case "plugins.hosted.deploy":
+      case "plugins.hosted.cancel":
+      case "plugins.hosted.remove":
+        return this.#hosted(command, userId);
       case "plugins.access.set":
         await settings.setAccess(userId, command.pluginId, command.access);
         if (command.access === "off") await this.#options.cancelPlugin?.(userId, command.pluginId);

@@ -1,4 +1,5 @@
 import { sameRunnerAuxiliaryFence } from "@opensteer/protocol";
+import { stopPluginServerAttempt } from "./plugin-server-stopper.js";
 import { SessionPersonTools } from "../mcp/handlers/session-person.js";
 import {
   attemptStopStateCapability,
@@ -37,12 +38,7 @@ import { PluginOAuthService } from "../plugins/plugin-oauth-service.js";
 import { PluginOAuthStore } from "../plugins/plugin-oauth-store.js";
 import { PluginAuthority } from "../plugins/plugin-authority.js";
 import { PluginExecutions } from "../plugins/plugin-executions.js";
-import {
-  PluginAgentStore,
-  PluginRegistryStore,
-  pluginServerAttempt,
-  requirePersonalOwner,
-} from "@opensteer/database";
+import { PluginAgentStore, PluginRegistryStore, requirePersonalOwner } from "@opensteer/database";
 import { PluginToolHandlers } from "../mcp/handlers/plugins.js";
 import { LocalProviders } from "../plugins/local-providers.js";
 import { LocalServerRegistry } from "../local-servers/local-server-registry.js";
@@ -4370,13 +4366,8 @@ export async function createHostRuntime(
           if (attempt.kind === "plugin") {
             return pluginExecutions?.stopConnectionExecution(attempt.id, cleanup.connectionId);
           }
-          if (attempt.kind === "plugin-server") {
-            const server = await pluginServerAttempt(store.database, attempt.id);
-            if (!server || server.terminalEvidenceAt) return;
-            if (server.backend === "http" || server.backend === "http-mcp")
-              return (await apps?.stopConnectionServer(server)) ?? "contact-lost";
-            return localServers.stopConnectionServer(server);
-          }
+          if (attempt.kind === "plugin-server")
+            return stopPluginServerAttempt(store.database, attempt.id, apps, localServers);
           // A shell its Run opened on another computer: cut here, and ended by that computer's
           // close receipt on the stream it was opened on, or by losing that stream (A4).
           if (attempt.kind === "shell") return shellHub?.stopConnectionAttempt(attempt);

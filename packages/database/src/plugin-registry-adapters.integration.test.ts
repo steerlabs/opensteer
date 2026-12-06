@@ -184,28 +184,6 @@ async function expectMirrored(
       .orderBy("key")
       .execute(),
   ).toEqual(kv);
-  const hosted = await database
-    .selectFrom("appHostedDeployments")
-    .selectAll()
-    .where("appId", "=", appId as never)
-    .execute();
-  expect(
-    await database
-      .selectFrom("pluginHostedDeployments")
-      .selectAll()
-      .where("pluginId", "=", appId)
-      .execute(),
-  ).toEqual(
-    hosted.map(({ appId: pluginId, ...row }) => ({
-      ...row,
-      pluginId,
-      liveSourceDigest: null,
-      operationSourceDigest: null,
-      operationId: null,
-      operationConnectionId: null,
-      failureSourceDigest: null,
-    })),
-  );
 }
 
 async function registrySnapshot() {
@@ -443,8 +421,21 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
       .orderBy("pluginId")
       .execute(),
   ).toEqual([appId, server.appId].sort().map((pluginId) => ({ pluginId })));
-  await store.completePendingHostedCleanup(appId);
-  await store.completePendingHostedCleanup(server.appId);
+  const marks = {
+    app: await store.pendingHostedCleanup(appId),
+    server: await store.pendingHostedCleanup(server.appId),
+  };
+  // Queued again after its removal began: the removal leaves it owed.
+  await store.queueHostedCleanup(server.appId);
+  await store.completePendingHostedCleanup(appId, marks.app);
+  await store.completePendingHostedCleanup(server.appId, marks.server);
+  expect(
+    await database.selectFrom("pluginHostedCleanupQueue").select("pluginId").execute(),
+  ).toEqual([{ pluginId: server.appId }]);
+  await store.completePendingHostedCleanup(
+    server.appId,
+    await store.pendingHostedCleanup(server.appId),
+  );
   expect(await database.selectFrom("pluginHostedCleanupQueue").selectAll().execute()).toEqual([]);
 });
 
@@ -481,9 +472,21 @@ it("lets a writer create an app with its KV, access and hosted rows in one trans
       })
       .execute();
     await tx
-      .insertInto("appHostedDeployments")
+      .insertInto("appVersions")
       .values({
         appId,
+        version: 1,
+        sha256: sha,
+        sizeBytes: 10,
+        publishKey: appId,
+        createdByRun: null,
+      })
+      .execute();
+    // The hosted row names a version the registry already holds when the deferred checks run.
+    await tx
+      .insertInto("pluginHostedDeployments")
+      .values({
+        pluginId: appId,
         deploymentId: `had_${randomUUID()}` as never,
         kind: "server",
         status: "live",
@@ -495,20 +498,24 @@ it("lets a writer create an app with its KV, access and hosted rows in one trans
         updatedAt: new Date(),
       })
       .execute();
-    await tx
-      .insertInto("appVersions")
-      .values({
-        appId,
-        version: 1,
-        sha256: sha,
-        sizeBytes: 10,
-        publishKey: appId,
-        createdByRun: null,
-      })
-      .execute();
   });
   await expectMirrored(appId);
   expect(await registry.get(p.userId, appId)).toMatchObject({ activeVersion: 1 });
+  // The hosted row names a version of its own plugin, checked when the writer commits.
+  expect(
+    await database
+      .selectFrom("pluginHostedDeployments")
+      .select(["pluginId", "liveVersion", "status"])
+      .execute(),
+  ).toEqual([{ pluginId: appId, liveVersion: 1, status: "live" }]);
+  // A version the plugin never had is refused.
+  await expect(
+    database
+      .updateTable("pluginHostedDeployments")
+      .set({ operationVersion: 2, operationStage: "uploading", operationStartedAt: new Date() })
+      .where("pluginId", "=", appId)
+      .execute(),
+  ).rejects.toThrow(/plugin_hosted_deployments_operation_version_fkey/u);
 });
 
 it("commits every legacy-legal app row, projecting what the registry cannot hold as pruned or inactive", async () => {
@@ -573,8 +580,6 @@ it("writes nothing for a legacy update that changes no projected column", async 
     database,
   );
   await sql`update app_kv set value = value where app_id = ${appId}`.execute(database);
-  await sql`update app_hosted_deployments set status = status, operation_cancelling = operation_cancelling
-    where app_id = ${appId}`.execute(database);
   expect(await registrySnapshot()).toEqual(before);
 
   // A projected change rewrites only its own row: the app, not every version.

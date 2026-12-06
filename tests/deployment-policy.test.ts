@@ -39,7 +39,7 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
       "The app content kind (a page or a server) that every client's app list asks through appIsServer, not Deployment policy.",
   },
   "apps/hosted-apps/src/database/store.ts": {
-    counts: { "metadata.kind": 1, "row.kind": 2, "app.kind": 1 },
+    counts: { "metadata.kind": 2, "row.kind": 2, "app.kind": 1 },
     reason: "The published content type selects static files or a server runtime and its recovery.",
   },
   "apps/web/src/components/apps/app-share.tsx": {
@@ -51,6 +51,11 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     counts: { "item.kind": 1 },
     reason:
       "The app content kind selects HTML or server copy for access controls, not Deployment policy.",
+  },
+  "apps/host/src/apps/app-service.ts": {
+    counts: { "pinned.source.kind": 1 },
+    reason:
+      "A pinned hosted source's kind distinguishes HTML bundles from server apps, not Deployment policy.",
   },
   "apps/mobile/src/markdown/reference-link.tsx": {
     counts: { "navigation.context.kind": 2 },
