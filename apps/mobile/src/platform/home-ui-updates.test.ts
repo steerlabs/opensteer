@@ -139,7 +139,7 @@ describe("following the attached Home's mobile UI", () => {
   });
 
   it("asks nothing more when the phone already runs the build the Home names", async () => {
-    const fake = fakeUpdates({ running: "downloaded" });
+    const fake = fakeUpdates({ running: "downloaded", owner: "dep_a" });
     const homeUi = ios(fake);
     homeUi.follow("dep_a", home("https://a.example").client);
     await homeUi.idle();
@@ -158,6 +158,51 @@ describe("following the attached Home's mobile UI", () => {
     expect(a.requests).toEqual([]);
     expect(fake.override()?.updateUrl).toBe("https://b.example/v1/ui/mobile/expo");
     expect(fake.calls).toEqual(["override:https://b.example/v1/ui/mobile/expo", "check", "fetch"]);
+  });
+
+  it("reopens the standard interface when the phone switches away from the Home whose build runs", async () => {
+    const override = { updateUrl: "https://a.example/v1/ui/mobile/expo", requestHeaders: {} };
+    const fake = fakeUpdates({ running: "downloaded", override, owner: "dep_a" });
+    const homeUi = ios(fake);
+    const b = home("https://b.example");
+    homeUi.follow("dep_b", b.client);
+    await homeUi.idle();
+    // Home A's build never talks to Home B: the reloaded, standard app follows B instead.
+    expect(b.requests).toEqual([]);
+    expect(fake.calls).toEqual(["override:none", "reload"]);
+    expect(fake.owner()).toBeNull();
+  });
+
+  it("keeps the running build when its own Home is followed again after being forgotten", async () => {
+    // Back to the list and into the same Home: the build is still that Home's.
+    const override = { updateUrl: "https://a.example/v1/ui/mobile/expo", requestHeaders: {} };
+    const fake = fakeUpdates({ running: "downloaded", override, owner: "dep_a" });
+    const homeUi = ios(fake);
+    const a = home("https://a.example");
+    homeUi.follow("dep_a", a.client);
+    await homeUi.idle();
+    homeUi.forget("dep_a");
+    homeUi.follow("dep_a", a.client);
+    await homeUi.idle();
+    expect(fake.calls).not.toContain("reload");
+    expect(fake.owner()).toBe("dep_a");
+    expect(fake.override()?.updateUrl).toBe("https://a.example/v1/ui/mobile/expo");
+  });
+
+  it("clears another Home's override even when the Home switched to cannot be reached", async () => {
+    // The stock app is running, but Home A's build was downloaded for the next launch.
+    const override = { updateUrl: "https://a.example/v1/ui/mobile/expo", requestHeaders: {} };
+    const fake = fakeUpdates({ override, owner: "dep_a" });
+    const homeUi = ios(fake, () => undefined);
+    homeUi.follow(
+      "dep_b",
+      home("https://b.example", async () => {
+        throw new TypeError("Network request failed");
+      }).client,
+    );
+    await homeUi.idle();
+    expect(fake.calls).toEqual(["override:none"]);
+    expect(fake.owner()).toBeNull();
   });
 
   it("keeps what is running when the Home cannot be reached or the check fails", async () => {
@@ -206,7 +251,7 @@ describe("following the attached Home's mobile UI", () => {
   });
 
   it("serves the standard interface when the Home refuses this phone an update key", async () => {
-    const fake = fakeUpdates({ running: "downloaded" });
+    const fake = fakeUpdates({ running: "downloaded", owner: "dep_a" });
     const homeUi = ios(fake);
     homeUi.follow(
       "dep_a",
@@ -313,7 +358,7 @@ describe("the way back to the standard interface", () => {
   });
 
   it("opens the standard interface now when the person chose it here", async () => {
-    const fake = fakeUpdates({ running: "downloaded" });
+    const fake = fakeUpdates({ running: "downloaded", owner: "dep_a" });
     const homeUi = ios(fake);
     homeUi.follow("dep_a", home("https://a.example").client);
     await homeUi.idle();
@@ -331,7 +376,7 @@ describe("the way back to the standard interface", () => {
   });
 
   it("lets no follow still in flight point expo-updates back at the build", async () => {
-    const fake = fakeUpdates({ running: "downloaded" });
+    const fake = fakeUpdates({ running: "downloaded", owner: "dep_a" });
     const homeUi = ios(fake);
     let answer!: (response: Response) => void;
     let asked!: () => void;

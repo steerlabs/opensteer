@@ -23,6 +23,10 @@ import type { HostFetch } from "./host-network.js";
  * key for this session (`GET /v1/ui/mobile/expo/credential`), which only reads the mobile UI
  * and ends with the session. The override is set only while the Home serves this phone a build:
  * without it the embedded update is the one that launches.
+ *
+ * A build is one Home's. Following another Home clears the override before asking it, and a
+ * launch running another Home's build reopens as the standard interface rather than attach that
+ * build to it.
  */
 export const homeUiUpdatesPath = "/v1/ui/mobile/expo";
 const credentialPath = `${homeUiUpdatesPath}/credential`;
@@ -136,14 +140,20 @@ export function createHomeUiUpdates(options: {
   const { updates } = options;
   let followed: string | null = null;
   let generation = 0;
-  let queue: Promise<void> = Promise.resolve();
-  const enqueue = (run: () => Promise<void>) => {
-    queue = queue.then(run).catch((error: unknown) => options.report?.(error));
-  };
   const runningBuild = () =>
     updates.isEmbeddedLaunch || updates.isEmergencyLaunch
       ? null
       : (updates.updateId?.toLowerCase() ?? null);
+  // The Home whose build this launch runs: the owner on record when it began, read before
+  // anything here writes it.
+  const launchOwner: Promise<string | null> =
+    updates.isEnabled && runningBuild() !== null
+      ? options.owner.read().catch(() => null)
+      : Promise.resolve(null);
+  let queue: Promise<void> = launchOwner.then(() => undefined);
+  const enqueue = (run: () => Promise<void>) => {
+    queue = queue.then(run).catch((error: unknown) => options.report?.(error));
+  };
   // Cleared before its owner is forgotten, and its owner recorded before it is set: whatever a
   // launch ends between, the owner on record never misses an override that is set.
   const standard = async () => {
@@ -164,6 +174,18 @@ export function createHomeUiUpdates(options: {
       followed = deploymentId;
       const mine = ++generation;
       enqueue(async () => {
+        if (mine !== generation) return;
+        // A build is one Home's: one running for another Home, or for a Home forgotten since,
+        // never stays attached to this one. The standard interface reopens and follows it anew.
+        if (runningBuild() !== null && (await launchOwner) !== deploymentId) {
+          await standard();
+          await updates.reloadAsync();
+          return;
+        }
+        // Another Home's override never opens at the next launch, whether or not this Home
+        // answers now.
+        const recorded = await options.owner.read();
+        if (recorded !== null && recorded !== deploymentId) await standard();
         if (mine !== generation) return;
         const response = await host.fetch(new URL(credentialPath, host.origin).href, {
           headers: {
