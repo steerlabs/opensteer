@@ -41,6 +41,10 @@ export const phoneBrowser: Browser.PhoneBrowserNativePort = {
   startMedia: (input) => native.startMedia(input),
   stopMedia: (input) => native.stopMedia(input),
   captureOnce: (input) => native.captureOnce(input),
+  capturePreview: (input) =>
+    typeof native.capturePreview === "function"
+      ? native.capturePreview(input)
+      : Promise.resolve(null),
   stageChunk: (input) => native.stageChunk(input),
   finishSessionFiles: (input) => native.finishSessionFiles(input),
   cancelDownload: (input) => native.cancelDownload(input),

@@ -1,6 +1,7 @@
+import type { TabStripEntry } from "@opensteer/client/host";
 import { TabGroupIdSchema, TabIdSchema, type TabGroup } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
-import { cardRows, gridColumns, type GridEntry } from "./tab-grid.js";
+import { cardRows, gridCells, gridColumns, rowOfTab } from "./tab-grid.js";
 
 vi.mock("react-native", () => ({ Platform: { OS: "ios", select: () => undefined } }));
 
@@ -12,11 +13,10 @@ const group = (n: number, tabs: readonly string[]): TabGroup => ({
   name: `Group ${n}`,
   tabIds: tabs.map(id),
 });
-const tab = (name: string, of: TabGroup | null = null): GridEntry => ({
-  group: of,
-  kind: "tab",
-  tabId: id(name),
-});
+const tab = (name: string): TabStripEntry => ({ kind: "tab", tabId: id(name) });
+const grouped = (of: TabGroup): TabStripEntry => ({ group: of, kind: "group", tabIds: of.tabIds });
+const names = (cells: ReturnType<typeof gridCells>) =>
+  cells.map((cell) => (cell.kind === "group" ? `[${cell.group.name}]` : cell.tabId));
 
 describe("how many cards a grid shows across", () => {
   it("is two on every phone, however narrow", () => {
@@ -30,59 +30,48 @@ describe("how many cards a grid shows across", () => {
   });
 });
 
+describe("the grid's cards", () => {
+  const work = group(1, ["b", "c", "d"]);
+  const strip = [tab("a"), grouped(work), tab("e")];
+
+  it("draws a group as one card in its place among the tabs, never a divider", () => {
+    expect(names(gridCells(strip, null, null))).toEqual([id("a"), "[Group 1]", id("e")]);
+  });
+
+  it("opens onto a group's own tabs alone, in their order", () => {
+    expect(names(gridCells(strip, null, work.groupId))).toEqual([id("b"), id("c"), id("d")]);
+  });
+
+  it("shows each tab a narrowing keeps as its own card, wherever it is grouped", () => {
+    expect(names(gridCells(strip, new Set([id("c"), id("e")]), null))).toEqual([id("c"), id("e")]);
+  });
+
+  it("leaves out a group the Host has emptied", () => {
+    expect(names(gridCells([grouped(group(2, [])), tab("a")], null, null))).toEqual([id("a")]);
+  });
+});
+
 describe("the grid's rows", () => {
-  it("fills each row in the Host's order and leaves the last one short", () => {
-    const rows = cardRows(
-      ["a", "b", "c", "d", "e"].map((name) => tab(name)),
-      2,
-    );
-    expect(rows.map((row) => (row.kind === "cards" ? row.tabIds : null))).toEqual([
+  it("fills each row in order and leaves the last one short", () => {
+    const rows = cardRows(gridCells(["a", "b", "c", "d", "e"].map(tab), null, null), 2);
+    expect(rows.map((row) => names(row.cells))).toEqual([
       [id("a"), id("b")],
       [id("c"), id("d")],
       [id("e")],
     ]);
   });
 
-  it("starts a group's tabs on their own row under its head, and the tabs after it on another", () => {
-    const work = group(1, ["b", "c", "d"]);
-    const rows = cardRows(
-      [
-        tab("a"),
-        { group: work, kind: "group" },
-        tab("b", work),
-        tab("c", work),
-        tab("d", work),
-        tab("e"),
-      ],
-      2,
-    );
-    expect(
-      rows.map((row) => (row.kind === "group" ? row.group.name : row.tabIds.join(","))),
-    ).toEqual([id("a"), "Group 1", `${id("b")},${id("c")}`, id("d"), id("e")]);
-    expect(rows.flatMap((row) => (row.kind === "cards" ? [row.group?.name ?? null] : []))).toEqual([
-      null,
-      "Group 1",
-      "Group 1",
-      null,
-    ]);
+  it("names a row by its first card, so the rows before a change keep their place", () => {
+    const before = cardRows(gridCells(["a", "b", "c"].map(tab), null, null), 2);
+    const after = cardRows(gridCells(["a", "b", "c", "d"].map(tab), null, null), 2);
+    expect(after.map((row) => row.key)).toEqual(before.map((row) => row.key));
   });
 
-  it("keeps a collapsed group's head with nothing under it", () => {
-    const folded = group(2, ["x"]);
-    expect(cardRows([{ group: folded, kind: "group" }, tab("a")], 2)).toHaveLength(2);
-  });
-
-  it("names a row by its first tab, so the rows before a change keep their place", () => {
-    const before = cardRows(
-      ["a", "b", "c"].map((name) => tab(name)),
-      2,
-    );
-    const after = cardRows(
-      ["a", "b", "c", "d"].map((name) => tab(name)),
-      2,
-    );
-    expect(after.map((row) => (row.kind === "cards" ? row.key : null))).toEqual(
-      before.map((row) => (row.kind === "cards" ? row.key : null)),
-    );
+  it("finds the row a tab is in, as itself or inside its group's card", () => {
+    const work = group(3, ["x", "y"]);
+    const rows = cardRows(gridCells([tab("a"), tab("b"), grouped(work)], null, null), 2);
+    expect(rowOfTab(rows, id("b"))).toBe(0);
+    expect(rowOfTab(rows, id("y"))).toBe(1);
+    expect(rowOfTab(rows, id("missing"))).toBe(-1);
   });
 });

@@ -7,6 +7,16 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const drawn = vi.hoisted(() => ({ props: [] as Record<string, unknown>[] }));
+vi.mock("react-native", () => ({ StyleSheet: { create: <T,>(styles: T) => styles } }));
+vi.mock("expo-image", () => ({
+  Image: (props: Record<string, unknown>) => {
+    drawn.props.push(props);
+    return null;
+  },
+}));
+const { TabPicture } = await import("../screens/tab-picture.js");
+
 /*
  * A grid card's still, read from a Home that answers when the test says.
  *
@@ -16,7 +26,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  *   - a grid of many cards floods the connection;
  *   - a card that left the screen still spends a read;
  *   - a protected picture the Home dropped comes back from the cache when a card remounts, or
- *     from a read that was under way when it was forgotten.
+ *     from a read that was under way when it was forgotten;
+ *   - a card's picture is not kept on disk by its key, fades in as if live, loses the headers
+ *     its address needs, or is fitted so a page's top is cut.
  */
 
 interface Pending {
@@ -62,6 +74,7 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   pending = [];
   seen.clear();
+  drawn.props = [];
   client = home();
   root = createRoot(document.body.appendChild(document.createElement("div")));
 });
@@ -190,5 +203,42 @@ describe("a card's still", () => {
     expect(pending[0]!.have).toBeUndefined();
     await answer(0, still("r3"));
     expect(seen.get("tab-f")).toBe("data:image/jpeg;base64,r3");
+  });
+});
+
+describe("a card's picture", () => {
+  it("is kept in memory and on disk by its key, with the headers its address needs", async () => {
+    await draw(
+      <TabPicture
+        picture={{
+          cacheKey: "dep:tab-a:ref-1",
+          headers: { authorization: "Bearer t" },
+          height: 800,
+          uri: "https://home.example/tabs/tab-a/preview/ref-1",
+          width: 600,
+        }}
+      />,
+    );
+    expect(drawn.props.at(-1)).toMatchObject({
+      cachePolicy: "memory-disk",
+      contentFit: "cover",
+      contentPosition: { left: 0, top: 0 },
+      recyclingKey: "dep:tab-a:ref-1",
+      source: {
+        cacheKey: "dep:tab-a:ref-1",
+        headers: { authorization: "Bearer t" },
+        uri: "https://home.example/tabs/tab-a/preview/ref-1",
+      },
+      transition: 0,
+    });
+  });
+
+  it("draws a bare still as it comes, with nothing it does not have", async () => {
+    await draw(
+      <TabPicture picture={{ height: 300, uri: "data:image/jpeg;base64,r1", width: 400 }} />,
+    );
+    const source = drawn.props.at(-1)!["source"];
+    expect(source).toEqual({ uri: "data:image/jpeg;base64,r1" });
+    expect(drawn.props.at(-1)!["recyclingKey"]).toBe("data:image/jpeg;base64,r1");
   });
 });

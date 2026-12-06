@@ -40,18 +40,32 @@ function SiteIcon(props: {
   readonly tabId: string;
 }): ReactNode {
   const favicon = useTabIcon(props.hostClient, props.tabId, props.iconRef);
+  const [loaded, setLoaded] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   if (favicon === null || failed === favicon)
     return <Glyph icon={{ kind: "site", ref: null, url: null }} size={props.size} />;
+  const ready = loaded === favicon;
   return (
-    <Image
-      accessibilityIgnoresInvertColors
+    <View
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
-      onError={() => setFailed(favicon)}
-      source={{ uri: favicon }}
-      style={[styles.favicon, { height: props.size, width: props.size }]}
-    />
+      style={[styles.glyph, { height: props.size, width: props.size }]}
+    >
+      {ready ? null : <Glyph icon={{ kind: "site", ref: null, url: null }} size={props.size} />}
+      <Image
+        accessibilityIgnoresInvertColors
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        onError={() => setFailed(favicon)}
+        onLoad={() => setLoaded(favicon)}
+        source={{ uri: favicon }}
+        style={[
+          styles.favicon,
+          styles.faviconOverlay,
+          { height: props.size, opacity: ready ? 1 : 0, width: props.size },
+        ]}
+      />
+    </View>
   );
 }
 
@@ -75,5 +89,6 @@ function Glyph(props: { readonly icon: PlaceIcon; readonly size: number }): Reac
 
 const styles = StyleSheet.create({
   favicon: { borderRadius: 3 },
+  faviconOverlay: { position: "absolute" },
   glyph: { alignItems: "center", justifyContent: "center" },
 });

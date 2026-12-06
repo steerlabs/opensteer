@@ -21,6 +21,7 @@ export function useTabDeviceChoice(
   hereId: string | null,
   homeId: string | null,
   filter: TabFilter,
+  scope?: ReadonlySet<string> | null,
 ): TabDeviceChoice {
   const select = useMemo(() => {
     let places: ReturnType<typeof placeFilterList> | undefined;
@@ -31,11 +32,15 @@ export function useTabDeviceChoice(
       if (next !== places || snapshot.machines !== machines) {
         places = next;
         machines = snapshot.machines;
-        choice = tabDeviceChoice({ places, machines, hereId, homeId, filter });
+        const scoped =
+          scope === undefined || scope === null
+            ? places
+            : places.filter((place) => scope.has(place.key));
+        choice = tabDeviceChoice({ places: scoped, machines, hereId, homeId, filter });
       }
       return choice;
     };
-  }, [filter, hereId, homeId]);
+  }, [filter, hereId, homeId, scope]);
   return useHostSelector(hostClient, select, sameTabDeviceChoice);
 }
 

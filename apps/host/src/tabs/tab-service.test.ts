@@ -46,6 +46,9 @@ function row(kind: "phone" | "window" = "phone"): TabRecord {
       kind === "window" ? { bundleId: "test.app", displayName: "Test", teamId: null } : null,
     favicon: null,
     iconRef: null,
+    previewRef: null,
+    previewWidth: null,
+    previewHeight: null,
     openerTabId: null,
   };
 }

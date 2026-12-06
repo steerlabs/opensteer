@@ -677,4 +677,109 @@ integration("workspace tabs", () => {
     );
     expect(await tabs.get(ownerId, guestTabId)).not.toBeNull();
   });
+
+  it("persists content-addressed tab preview pointers, refuses Guest tabs, and clears previews on cross-origin navigation", async () => {
+    const { tabs, database, ownerId, computerId } = await fixture();
+    const profileId = createId("browserProfile");
+    await database
+      .insertInto("browserProfiles")
+      .values({
+        id: profileId,
+        ownerId,
+        homeRunnerId: computerId as never,
+        name: "Personal",
+        archivedAt: null,
+      })
+      .execute();
+    const sessionId = createBrowserSessionId();
+    const guestSessionId = createBrowserSessionId();
+    await sql`insert into browser_sessions(id,tab_group_id,origin,profile_id,placement_key,runner_id,runtime_id,state)
+      values
+        (${sessionId},${sessionId},'person',${profileId},'personal',${computerId},'browser','ready'),
+        (${guestSessionId},${guestSessionId},'person',null,'guest',${computerId},'browser','ready')`.execute(
+      database,
+    );
+
+    const pageId = TabIdSchema.parse(`${sessionId}-page`);
+    const binding = { lineageId: sessionId, sessionId, surfaceId: pageId };
+    await tabs.open(
+      {
+        id: pageId,
+        ownerId,
+        computerId: DeviceIdSchema.parse(computerId),
+        kind: "page",
+        title: "Docs",
+        url: "https://example.com/start",
+        profileId,
+        profileName: "Personal",
+        openedBy: "person",
+        pageBinding: binding,
+      },
+      "preview-page-open",
+    );
+
+    const guestId = TabIdSchema.parse(`${guestSessionId}-guest`);
+    await tabs.open(
+      {
+        id: guestId,
+        ownerId,
+        computerId: DeviceIdSchema.parse(computerId),
+        kind: "page",
+        title: "Guest",
+        url: "https://example.com/",
+        profileId: null,
+        profileName: null,
+        openedBy: "person",
+        pageBinding: { lineageId: guestSessionId, sessionId: guestSessionId, surfaceId: guestId },
+      },
+      "preview-guest-open",
+    );
+
+    // Guest tabs never persist preview pointers.
+    expect(
+      await tabs.setPreview(ownerId, guestId, { ref: "guest-ref", width: 512, height: 384 }),
+    ).toEqual({ updated: false, previousRef: null });
+
+    // Stale generation is refused.
+    expect(
+      await tabs.setPreview(ownerId, pageId, {
+        generation: 99,
+        ref: "stale-ref",
+        width: 512,
+        height: 384,
+      }),
+    ).toEqual({ updated: false, previousRef: null });
+
+    // Valid capture sets ref and is indexed for startup GC sweep & direct reads.
+    expect(
+      await tabs.setPreview(ownerId, pageId, {
+        generation: 1,
+        ref: "ref-v1",
+        width: 512,
+        height: 384,
+      }),
+    ).toEqual({ updated: true, previousRef: null });
+    expect(await tabs.hasPreview(ownerId, pageId, "ref-v1")).toBe(true);
+    expect(await tabs.activePreviewRefs()).toContainEqual({
+      ownerId,
+      tabId: pageId,
+      ref: "ref-v1",
+    });
+
+    // Same-origin navigation preserves the preview until refreshed.
+    await tabs.updatePage(ownerId, pageId, 1, binding, {
+      title: "Docs — Page 2",
+      url: "https://example.com/next",
+    });
+    expect(await tabs.hasPreview(ownerId, pageId, "ref-v1")).toBe(true);
+
+    // Cross-origin navigation clears the preview pointer immediately.
+    await tabs.updatePage(ownerId, pageId, 1, binding, {
+      title: "Other site",
+      url: "https://other.invalid/",
+    });
+    expect(await tabs.hasPreview(ownerId, pageId, "ref-v1")).toBe(false);
+    const afterCross = await tabs.get(ownerId, pageId);
+    expect(afterCross?.previewRef).toBeNull();
+  });
 });

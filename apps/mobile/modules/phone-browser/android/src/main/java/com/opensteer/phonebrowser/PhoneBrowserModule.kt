@@ -58,6 +58,7 @@ class PhoneBrowserModule : Module() {
     AsyncFunction("startMedia") { input: MediaStartRecord, promise: Promise -> priority(input, promise) { requireReady(input.epoch); media.start(input) } }
     AsyncFunction("stopMedia") { input: MediaStopRecord, promise: Promise -> priority(input, promise) { media.stop(input) } }
     AsyncFunction("captureOnce") { input: CaptureRecord, promise: Promise -> work(promise) { requireReady(input.epoch); capture.once(input) } }
+    AsyncFunction("capturePreview") { _: Map<String, Any?>, promise: Promise -> promise.resolve(null) }
     AsyncFunction("authorizeCdp") { input: AuthorizeRecord, promise: Promise -> work(promise) { requireReady(input.epoch); cdp.authorize(input, files) } }
     AsyncFunction("openCdpPipe") { input: OpenPipeRecord, promise: Promise -> work(promise) { requireReady(input.epoch); cdp.open(input) } }
     AsyncFunction("sendCdp") { input: SendCdpRecord, promise: Promise -> work(promise) {

@@ -146,6 +146,21 @@ public struct PhoneBrowserAgentCapture {
       "documentId": document, "geometryRevision": geometry]
   }
 
+  /// Lightweight JPEG snapshot of a live local WebView tab for the Tabs switcher write-through cache.
+  func preview(tabId: String, maxWidth: Double, quality: Double, epoch: Int) async throws -> (base64: String, width: Int, height: Int)? {
+    let tab = try pool.gate.perform(epoch) { () -> PhoneBrowserTab? in
+      guard !outstanding, pool.foreground, let tab = pool.tabs[tabId], pool.state.tabs[tabId] == .live,
+        tab.webView?.window != nil else { return nil }
+      return tab
+    }
+    guard let tab else { return nil }
+    let width = max(64, min(512, maxWidth))
+    let q = max(0.2, min(0.9, quality / 100.0))
+    let image = try await snapshot(tab, width: width, clip: nil, maxPixels: 512 * 1024, epoch: epoch)
+    let encoded = try await encode(image, format: "jpeg", quality: q)
+    return (base64: encoded.base64EncodedString(), width: image.width, height: image.height)
+  }
+
   /// The WebView drawn `width` pixels wide (its `clip` only, when given), one snapshot at a time.
   private func snapshot(_ tab: PhoneBrowserTab, width: Double, clip: BrowserClip?, maxPixels: Int,
     epoch: Int? = nil) async throws -> CGImage {

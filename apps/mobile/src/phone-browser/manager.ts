@@ -261,6 +261,36 @@ export class PhoneBrowserManager {
     };
   }
 
+  async captureLocalPreview(surfaceId: string): Promise<{
+    readonly uri: string;
+    readonly bytes: Uint8Array;
+    readonly width: number;
+    readonly height: number;
+  } | null> {
+    if (!this.#tabs.has(surfaceId) || typeof this.#native.capturePreview !== "function")
+      return null;
+    try {
+      const result = await this.#native.capturePreview({
+        epoch: this.#epoch,
+        surfaceId,
+        maxWidth: 512,
+        quality: 60,
+      });
+      if (!result || !result.base64) return null;
+      const raw = globalThis.atob(result.base64);
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      return {
+        uri: `data:image/jpeg;base64,${result.base64}`,
+        bytes,
+        width: result.width,
+        height: result.height,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Leaving fences at once. Native hears each transition in the order asked,
    * and a connection that arrives meanwhile waits for it, since fencing would

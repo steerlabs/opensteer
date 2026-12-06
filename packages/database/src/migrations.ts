@@ -47,6 +47,8 @@ import {
   appUnifiedHostedPublishingMigrationName,
 } from "./app-unified-hosted-migration.js";
 export { appUnifiedHostedPublishingMigrationName } from "./app-unified-hosted-migration.js";
+import { TAB_PREVIEWS_SQL, tabPreviewsMigrationName } from "./tab-previews-migration.js";
+export { tabPreviewsMigrationName } from "./tab-previews-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1323,6 +1325,11 @@ export function migrationProvider(options?: {
               [appUnifiedHostedPublishingMigrationName]: {
                 async up(database) {
                   await sql.raw(APP_UNIFIED_HOSTED_PUBLISHING_SQL).execute(database);
+                },
+              },
+              [tabPreviewsMigrationName]: {
+                async up(database) {
+                  await sql.raw(TAB_PREVIEWS_SQL).execute(database);
                 },
               },
             }

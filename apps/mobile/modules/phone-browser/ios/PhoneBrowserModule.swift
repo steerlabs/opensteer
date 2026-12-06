@@ -79,6 +79,13 @@ struct BrowserDialogInput: Record {
   @Field var generation: Int = -1
 }
 
+struct BrowserPreviewInput: Record {
+  @Field var epoch: Int = -1
+  @Field var surfaceId: String = ""
+  @Field var maxWidth: Double = 512
+  @Field var quality: Double = 60
+}
+
 public final class PhoneBrowserModule: Module {
   public func definition() -> ModuleDefinition {
     Name("PhoneBrowser")
@@ -230,6 +237,15 @@ public final class PhoneBrowserModule: Module {
       guard #available(iOS 17, *) else { throw BrowserRefusal.unsupportedOperation }
       return try await Self.captureOnce(input)
     }
+    browserAsyncFunction("capturePreview") { (input: BrowserPreviewInput) async throws -> [String: Any]? in
+      guard #available(iOS 17, *) else { return nil }
+      guard let result = try await Self.capturePreview(input) else { return nil }
+      return [
+        "base64": result.base64,
+        "width": result.width,
+        "height": result.height,
+      ]
+    }
     browserAsyncFunction("stageChunk") { (input: BrowserStageInput) async throws -> [String: Any] in
       guard #available(iOS 17, *) else { throw BrowserRefusal.unsupportedOperation }
       return try await MainActor.run { try PhoneBrowserPool.shared.files.portStage(input) }
@@ -290,5 +306,14 @@ public final class PhoneBrowserModule: Module {
     let result = try await pool.capture.once(input)
     guard let artifact = result["artifactId"] as? String else { throw BrowserRefusal.outcomeUnknown }
     return artifact
+  }
+
+  @available(iOS 17, *) @MainActor private static func capturePreview(_ input: BrowserPreviewInput) async throws -> (base64: String, width: Int, height: Int)? {
+    try await PhoneBrowserPool.shared.capture.preview(
+      tabId: input.surfaceId,
+      maxWidth: input.maxWidth,
+      quality: input.quality,
+      epoch: input.epoch
+    )
   }
 }

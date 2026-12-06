@@ -2558,6 +2558,9 @@ export interface PersonalTabTable {
   pageBinding: JsonColumn<import("@opensteer/core").PageBinding | null>;
   favicon: string | null;
   iconRef: string | null;
+  previewRef: string | null;
+  previewWidth: number | null;
+  previewHeight: number | null;
   openerTabId: import("@opensteer/core").TabId | null;
   openedBy: JsonColumn<import("@opensteer/core").TabOpenedBy>;
   generation: Generated<number>;
