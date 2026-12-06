@@ -679,7 +679,8 @@ Stage 4 moves cloud publishing onto plugin versions and durable plugin attempts.
   `dispatchCommand`. `admitCommand` asks a connection for lineage unless the plugin is its own.
   Deploy and remove need write reach to the plugin (a read-write installed-plugin grant, or
   server placement on its computer) whatever its lineage. Cancel only narrows: its own lineage
-  or write reach.
+  while its grant still names the plugin, or write reach. Outside the grant every one of them
+  reads as not found.
 - **Migration `0152_hosted_plugin_versions_contract`** drops the legacy `app_hosted_*` tables,
   their adapter and the columns that only repeated the attempt. It adds the live, operation and
   failure version keys, `plugin_hosted_sources` and the hosted attempt shape. A legacy row that

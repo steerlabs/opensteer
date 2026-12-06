@@ -2392,7 +2392,7 @@ async function commandReach(
     // A plugin's cloud copy: only an app-backed plugin of its own (never a server component of
     // another) has one. Deploying or removing it writes the plugin, whatever its lineage; lineage
     // only decides whether the `lineage` face asks. Cancelling narrows, as stopping a server does:
-    // its own lineage may, or a grant that writes the plugin.
+    // its own lineage still in its grant may, or a grant that writes the plugin.
     const plugin = await database
       .selectFrom("pluginRegistryPlugins as plugin")
       .innerJoin("pluginRegistryIds as mapping", "mapping.pluginId", "plugin.id")
@@ -2426,7 +2426,15 @@ async function commandReach(
       plugin.id,
       plugin.computerId ?? null,
     );
-    if (command.type === "plugins.hosted.cancel" ? !ownLineage && !writes : !writes)
+    // Its own lineage counts only while the grant still reaches the plugin: a grant narrowed away
+    // from it leaves it outside, as not there.
+    const ownInGrant =
+      ownLineage &&
+      authorizeTarget(execution, {
+        kind: "plugin",
+        target: { kind: "installed", pluginId: plugin.id },
+      }) !== null;
+    if (command.type === "plugins.hosted.cancel" ? !ownInGrant && !writes : !writes)
       return outOfReach;
     if (command.type === "plugins.hosted.deploy") {
       // The first cloud publish of a version that runs in place reads its folder in Agent home:

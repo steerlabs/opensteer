@@ -106,7 +106,7 @@ export interface AppHostedRecord {
   readonly updatedAt: Date;
 }
 
-export type HostedDeploymentUpdateOutcome = "updated" | "unchanged" | "missing";
+export type HostedDeploymentUpdateOutcome = "updated" | "unchanged" | "missing" | "stale";
 
 function hostedColumns(hosted: AppHostedRecord) {
   return {
@@ -652,8 +652,11 @@ export class AppStore {
   /**
    * Rewrites an app's copy of its cloud record only when it still has one and a field changed:
    * - `"missing"` once the app was deleted, published as a page, or had its cloud copy removed;
+   * - `"stale"` when the record names a publish attempt that already ended: the attempt's
+   *   settlement wrote the row, and a snapshot read before it never rewrites it;
    * - `"unchanged"` when the persisted row already matches `hosted` (skips the write);
    * - `"updated"` when the row changed and was persisted.
+   * A record never clears or replaces the operation of an open attempt it does not name.
    */
   async updateHostedDeployment(
     ownerId: UserId,
@@ -672,7 +675,33 @@ export class AppStore {
       const existingEnvKeys = Array.isArray(existing.envKeys)
         ? existing.envKeys.filter((value): value is string => typeof value === "string")
         : [];
-      const columns = await heldHostedColumns(tx, app.id, hostedColumns(hosted));
+      const attempt = (id: string) =>
+        tx
+          .selectFrom("pluginServerAttempts")
+          .select("terminalEvidenceAt")
+          .where("id", "=", id)
+          .where("backend", "=", "hosted")
+          .where("resourceId", "=", app.id)
+          .executeTakeFirst();
+      const named = hosted.operation?.operationId ?? null;
+      if (named !== null && (await attempt(named))?.terminalEvidenceAt) return "stale";
+      let columns = await heldHostedColumns(tx, app.id, hostedColumns(hosted));
+      const own = existing.operationId as string | null;
+      if (own !== null && own !== named) {
+        const held = await attempt(own);
+        if (held && !held.terminalEvidenceAt)
+          columns = {
+            ...columns,
+            operationStage: existing.operationStage as HostedColumns["operationStage"],
+            operationVersion: existing.operationVersion as HostedColumns["operationVersion"],
+            operationStartedAt: existing.operationStartedAt as HostedColumns["operationStartedAt"],
+            operationCancelling:
+              existing.operationCancelling as HostedColumns["operationCancelling"],
+            operationId: own,
+            operationSourceDigest:
+              existing.operationSourceDigest as HostedColumns["operationSourceDigest"],
+          };
+      }
       if (sameHostedRow({ ...existing, envKeys: existingEnvKeys }, columns, hosted.envKeys))
         return "unchanged";
       const result = await tx
@@ -717,13 +746,14 @@ export class AppStore {
         .where("id", "=", input.appId)
         .forNoKeyUpdate()
         .executeTakeFirst();
+      // The apps row lock above already orders every hosted writer; locking this row too would
+      // take it before the access rows `revokeAllAccess` locks, against their rank.
       const existing =
         app && !app.deleting
           ? await tx
               .selectFrom("pluginHostedDeployments")
               .select(["operationId"])
               .where("pluginId", "=", app.id)
-              .forNoKeyUpdate()
               .executeTakeFirst()
           : undefined;
       const open = await tx

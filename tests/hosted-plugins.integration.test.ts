@@ -611,6 +611,8 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       pageVersion,
       attempts,
       cloud,
+      /** The cloud loses the plugin's record behind this Home's back. */
+      forget: (pluginId: AppId) => hostedApps.remove(pluginId),
       settledAttempt,
       visit,
       traffic,
@@ -1152,21 +1154,52 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
     }
   });
 
-  it("refuses a narrowed or read-only grant a plugin's cloud copy, and lets its own lineage cancel", async ({
+  it("refuses a narrowed or read-only grant a plugin's cloud copy, and lets its own lineage in its grant cancel", async ({
     storeFixture,
   }) => {
     const h = await harness(storeFixture);
     try {
-      const pluginId = await h.pageVersion("Granted", "<!doctype html><h1>granted</h1>");
-      const publish = (key: string) =>
+      const person = { kind: "person", ownerId: h.ownerId } as const;
+      const { pluginId } = await h.serverPlugin("Granted", { "server.py": "print('granted')\n" });
+      const sibling = await h.pageVersion("Sibling", "<!doctype html><h1>sibling</h1>");
+      const deploy = (key: string) =>
         ({ type: "plugins.hosted.deploy", idempotencyKey: key, pluginId }) as const;
+      const cancel = (key: string) =>
+        ({ type: "plugins.hosted.cancel", idempotencyKey: key, pluginId }) as const;
       const remove = (key: string) =>
         ({ type: "plugins.hosted.remove", idempotencyKey: key, pluginId }) as const;
 
-      // Narrowed to a grant that names nothing: its own plugin reads as not there.
-      const narrowed = await h.agent({ scope: "selected", tasks: false, resources: [] });
+      // A publish of the plugin is in flight, its upload held, so a cancel would end it.
+      const upload = gate();
+      h.setHook(async ({ path }) => {
+        if (path !== "upload") return;
+        upload.arrive();
+        await upload.opened;
+      });
+      const inFlight = await h.service.deployHosted(person, {
+        type: "app.host.deploy",
+        idempotencyKey: randomUUID(),
+        appId: pluginId,
+      });
+      await upload.reached;
+      const before = h.traffic.length;
+
+      // The agent made the plugin, then the person narrowed its grant to a sibling plugin: its
+      // own plugin now reads as not there, for every one of the three.
+      const narrowed = await h.agent({
+        scope: "selected",
+        tasks: false,
+        resources: [
+          {
+            kind: "plugin",
+            target: { kind: "installed", pluginId: sibling },
+            access: "read-write",
+          },
+        ],
+      });
       await narrowed.owns(pluginId);
-      expect(await narrowed.answer(publish("narrowed"))).toBe("not_found");
+      expect(await narrowed.answer(deploy("narrowed"))).toBe("not_found");
+      expect(await narrowed.answer(cancel("narrowed-cancel"))).toBe("not_found");
       expect(await narrowed.answer(remove("narrowed-remove"))).toBe("not_found");
 
       // Read-only: its own lineage does not make it a writer.
@@ -1176,10 +1209,19 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         resources: [{ kind: "plugin", target: { kind: "installed", pluginId }, access: "read" }],
       });
       await reader.owns(pluginId);
-      expect(await reader.answer(publish("reader"))).toBe("not_found");
+      expect(await reader.answer(deploy("reader"))).toBe("not_found");
       expect(await reader.answer(remove("reader-remove"))).toBe("not_found");
-      expect(await h.attempts(pluginId)).toEqual([]);
-      expect(h.traffic).toEqual([]);
+      // Nothing reached the cloud, and the publish is still in flight.
+      expect(h.traffic.slice(before)).toEqual([]);
+      expect(await h.attempts(pluginId)).toMatchObject([
+        { id: inFlight.operationId, terminalEvidenceAt: null },
+      ]);
+
+      // Cancelling only narrows: its own lineage still in its grant may, even reading only.
+      expect(await reader.answer(cancel("reader-cancel"))).toBe("done");
+      upload.release();
+      h.setHook(undefined);
+      expect((await h.settledAttempt(inFlight.operationId)).outcome).toBe("cancelled");
 
       // A grant that writes the plugin publishes it.
       const writer = await h.agent({
@@ -1190,13 +1232,9 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         ],
       });
       await writer.owns(pluginId);
-      expect(await writer.answer(publish("writer"))).toBe("done");
-
-      // Cancelling only narrows: the plugin's own lineage may, even reading only.
-      await reader.owns(pluginId);
-      expect(
-        await reader.answer({ type: "plugins.hosted.cancel", idempotencyKey: "cancel", pluginId }),
-      ).toBe("done");
+      // Its first pin reads Agent home, which a selected grant never reaches; the version the
+      // person pinned above ships again without it.
+      expect(await writer.answer({ ...deploy("writer"), version: 1 })).toBe("done");
     } finally {
       await h.close();
     }
@@ -1474,6 +1512,140 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         sourceSha256: pinned.archiveSha256,
       });
       expect((await open("/after-move")).body).toBe("upstream:/after-move");
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("removes the app's copy and its share links when the cloud confirms it has no record", async ({
+    storeFixture,
+  }) => {
+    const h = await harness(storeFixture);
+    try {
+      const person = { kind: "person", ownerId: h.ownerId } as const;
+      const { pluginId } = await h.serverPlugin("Vanished", { "server.py": "print('gone')\n" });
+      const first = await h.service.deployHosted(person, {
+        type: "app.host.deploy",
+        idempotencyKey: randomUUID(),
+        appId: pluginId,
+      });
+      expect((await h.settledAttempt(first.operationId)).outcome).toBe("live");
+      await h.visit(pluginId);
+      const links = () =>
+        h.database
+          .selectFrom("appAccess")
+          .select(["id", "revokedAt"])
+          .where("appId", "=", pluginId)
+          .where("externalLink", "is not", null)
+          .execute();
+      expect(await links()).toMatchObject([{ revokedAt: null }]);
+
+      // A second publish is on its way when the cloud loses the record: following it, the Home
+      // reads the service's confirmed "no record" and ends the attempt with the copy and links.
+      const upload = gate();
+      h.setHook(async ({ path }) => {
+        if (path !== "upload") return;
+        upload.arrive();
+        await upload.opened;
+      });
+      const second = await h.service.deployHosted(person, {
+        type: "app.host.deploy",
+        idempotencyKey: randomUUID(),
+        appId: pluginId,
+      });
+      await upload.reached;
+      await h.forget(pluginId);
+      upload.release();
+      h.setHook(undefined);
+      expect((await h.settledAttempt(second.operationId)).outcome).toBe("cancelled");
+      await vi.waitFor(async () =>
+        expect((await h.service.read(h.ownerId, pluginId)).hosted ?? null).toBeNull(),
+      );
+      expect(await links()).toEqual([expect.objectContaining({ revokedAt: expect.any(Date) })]);
+      expect(
+        await h.database
+          .selectFrom("pluginHostedDeployments")
+          .select("pluginId")
+          .where("pluginId", "=", pluginId)
+          .execute(),
+      ).toEqual([]);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("never lets a cloud snapshot read before a settlement, or naming no publish, rewrite the attempt's record", async ({
+    storeFixture,
+  }) => {
+    const h = await harness(storeFixture);
+    try {
+      const person = { kind: "person", ownerId: h.ownerId } as const;
+      const { pluginId, folder } = await h.serverPlugin("Ledger", {
+        "server.py": "print('one')\n",
+      });
+      const deploy = (version?: number) =>
+        h.service.deployHosted(person, {
+          type: "plugins.hosted.deploy",
+          idempotencyKey: randomUUID(),
+          pluginId,
+          ...(version ? { version } : {}),
+        });
+      const first = await deploy();
+      expect((await h.settledAttempt(first.operationId)).outcome).toBe("live");
+      // What the cloud said while the first publish was building, read before it settled.
+      const building = (await h.apps.get(h.ownerId, pluginId)).hosted!;
+      const inFlight = {
+        ...building,
+        live: null,
+        operation: {
+          stage: "building" as const,
+          sourceVersion: 1,
+          startedAt: new Date(Date.now() - 60_000),
+          operationId: first.operationId,
+        },
+      };
+
+      // Version 2 goes live too.
+      h.tree[`${folder}/server.py`] = "print('two')\n";
+      await h.serverVersion(pluginId, folder);
+      const second = await deploy(2);
+      expect((await h.settledAttempt(second.operationId)).outcome).toBe("live");
+      const settled = (await h.apps.get(h.ownerId, pluginId)).hosted!;
+      expect(settled.live?.sourceVersion).toBe(2);
+
+      // The late snapshot names an attempt that ended: it writes nothing, and live stays 2.
+      expect(await h.apps.updateHostedDeployment(h.ownerId, pluginId, inFlight)).toBe("stale");
+      expect((await h.apps.get(h.ownerId, pluginId)).hosted).toEqual(settled);
+
+      // A third publish is in flight; a snapshot naming no publish never clears it.
+      const upload = gate();
+      h.setHook(async ({ path }) => {
+        if (path !== "upload") return;
+        upload.arrive();
+        await upload.opened;
+      });
+      const third = await deploy(1);
+      await upload.reached;
+      const open = (await h.apps.get(h.ownerId, pluginId)).hosted!.operation;
+      expect(open).toMatchObject({ operationId: third.operationId, sourceVersion: 1 });
+      await h.apps.updateHostedDeployment(h.ownerId, pluginId, {
+        ...settled,
+        operation: null,
+        updatedAt: new Date(),
+      });
+      expect((await h.apps.get(h.ownerId, pluginId)).hosted!.operation).toEqual(open);
+      // Nor does one naming another publish replace it.
+      expect(
+        await h.apps.updateHostedDeployment(h.ownerId, pluginId, {
+          ...settled,
+          operation: { ...inFlight.operation, operationId: randomUUID() },
+        }),
+      ).not.toBe("stale");
+      expect((await h.apps.get(h.ownerId, pluginId)).hosted!.operation).toEqual(open);
+      upload.release();
+      h.setHook(undefined);
+      expect((await h.settledAttempt(third.operationId)).outcome).toBe("live");
+      expect((await h.apps.get(h.ownerId, pluginId)).hosted!.live?.sourceVersion).toBe(1);
     } finally {
       await h.close();
     }

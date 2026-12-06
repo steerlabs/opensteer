@@ -1245,7 +1245,7 @@ export class AppService {
                 appId,
                 attempt.id,
                 cancelled.operation,
-                removed ? null : cancelled.hostedApp,
+                removed ? null : (cancelled.hostedApp ?? undefined),
               );
           }
         } catch {
@@ -1496,7 +1496,7 @@ export class AppService {
           app.id,
           attempt.id,
           cancelled.operation,
-          cancelled.removed ? null : cancelled.hostedApp,
+          cancelled.removed ? null : (cancelled.hostedApp ?? undefined),
         );
       if (cancelled.removed) {
         await this.#options.apps.deleteHostedDeployment(ownerId, app.id).catch(() => undefined);
@@ -1805,7 +1805,7 @@ export class AppService {
         pinned.archive,
         signal,
       );
-      if (accepted.operation?.operationId === operation.operationId)
+      if (!signal.aborted && accepted.operation?.operationId === operation.operationId)
         await this.#saveHosted(ownerId, app.id, accepted).catch(() => undefined);
     } catch (error) {
       // Refused or unanswered: the operation's own status says which.
@@ -1864,7 +1864,9 @@ export class AppService {
         }
         if (ownerId) {
           const current = await hostedApps.get(appId, signal).catch(() => null);
-          if (current) await this.#saveHosted(ownerId, appId, current).catch(() => undefined);
+          // Stopped while the read was out: the attempt's own settlement writes the row.
+          if (current && !signal.aborted)
+            await this.#saveHosted(ownerId, appId, current).catch(() => undefined);
         }
         waitMs = hostedFollowIntervalMs;
       } catch {
@@ -1929,7 +1931,8 @@ export class AppService {
       appId,
       attemptId,
       outcome,
-      ...(current ? { hosted: hostedRecord(current) } : {}),
+      // `null` is the service's confirmed "no record": the copy and its links go with the attempt.
+      ...(current === undefined ? {} : { hosted: current && hostedRecord(current) }),
       ...(failure ? { failure } : {}),
     });
     const owner = ownerId ?? (await this.#options.apps.record(appId))?.ownerId;
@@ -1990,7 +1993,7 @@ export class AppService {
         appId,
         attempt.id,
         cancelled.operation,
-        cancelled.removed ? null : cancelled.hostedApp,
+        cancelled.removed ? null : (cancelled.hostedApp ?? undefined),
       );
       return "ended";
     } catch {
@@ -2151,7 +2154,7 @@ export class AppService {
       hostedRecord(summary, { operation, failure }),
     );
     if (outcome === "updated") this.#options.changed(ownerId, [appId], appMetadataChange);
-    return outcome !== "missing";
+    return outcome !== "missing" && outcome !== "stale";
   }
 
   /**
@@ -2204,7 +2207,7 @@ export class AppService {
           appId,
           attempt.id,
           cancelled.operation,
-          cancelled.removed ? null : cancelled.hostedApp,
+          cancelled.removed ? null : (cancelled.hostedApp ?? undefined),
         );
     }
     await hostedApps.remove(appId);
