@@ -69,5 +69,20 @@ it("forwards a Home's own UI's requests as the stock UI's, through its own origi
     (await route(desktopHostStreamErrorRouteUrl(requestId, "app://opensteer"), home)).status,
   ).toBe(403);
   expect((await route(`app://elsewhere/host/${id}/v1/rpc/x`, home)).status).toBe(403);
+  // Stock may not borrow a Home's UI route, a Home UI may not name another Home, and traversal escapes are refused.
+  expect((await route(`${home}/host/${id}/v1/rpc/x`, "app://opensteer")).status).toBe(403);
+  expect((await route(`${home}/host/${createId("deployment")}/v1/rpc/x`, home)).status).toBe(403);
+  expect((await route(`${home}/host/${id}/v1/..`, home)).status).toBe(404);
+  expect((await route(`${home}/host/${id}/v1/%2e%2e/internal`, home)).status).toBe(404);
+  // Unadmitted Home UI is refused even on its own origin.
+  expect(
+    (
+      await forwardHostRoute(
+        Object.assign(new Request(`${home}/host/${id}/v1/rpc/x`), { initiatorOrigin: home }),
+        { forward, takeStreamError },
+        () => false,
+      )
+    ).status,
+  ).toBe(403);
   expect(forward).toHaveBeenCalledOnce();
 });

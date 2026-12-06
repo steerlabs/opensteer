@@ -1,6 +1,7 @@
 import { createId } from "@opensteer/core";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  DesktopOpenHostWebSocketInputSchema,
   desktopHostRouteUrl,
   desktopHomeUiDeploymentId,
   desktopHomeUiOrigin,
@@ -45,6 +46,30 @@ it("addresses the Host route at the page's own desktop UI origin", () => {
     expect(isDesktopUiOrigin(origin)).toBe(false);
     expect(parseDesktopHostRoute(`${origin}/host/${id}/v1/rpc/x`)).toBeNull();
   }
+  for (const dotPath of [
+    "/v1/rpc/./commands.dispatch",
+    "/v1/rpc/../v1/rpc/commands.dispatch",
+    "/v1/.",
+    "/v1/..",
+  ]) {
+    expect(parseDesktopHostRoute(`app://opensteer/host/${id}${dotPath}`), dotPath).toBeNull();
+    expect(parseDesktopHostRoute(`${homeUi}/host/${id}${dotPath}`), dotPath).toBeNull();
+    expect(
+      DesktopOpenHostWebSocketInputSchema.safeParse({ expectedDeploymentId: id, path: dotPath })
+        .success,
+      dotPath,
+    ).toBe(false);
+  }
+  expect(
+    DesktopOpenHostWebSocketInputSchema.safeParse({
+      expectedDeploymentId: id,
+      path: "/v1/ws?ref=../ok",
+    }).success,
+  ).toBe(true);
+  expect(parseDesktopHostRoute(`${homeUi}/host/${id}/v1/rpc/x?ref=../ok`)).toEqual({
+    deploymentId: id,
+    path: "/v1/rpc/x?ref=../ok",
+  });
 });
 
 it("gives each Home's own UI an origin of its own", () => {

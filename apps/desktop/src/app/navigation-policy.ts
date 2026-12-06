@@ -1,5 +1,6 @@
 import { appIdFromAppHost, isAppNavigation, isAppOriginUrl } from "@opensteer/shared/appFrame";
 import { isDesktopUiOrigin } from "@opensteer/protocol/desktop";
+import { desktopUrlOrigin } from "./app-protocol.js";
 import { isPublishedAppUrl } from "./published-app-protocol.js";
 
 /** The current attachment's origin, and where its Home serves apps when it said so. */
@@ -116,7 +117,21 @@ export class DesktopAppOriginPolicy {
   ): boolean {
     const url = parseUrl(value);
     if (!url) return false;
-    if (isDesktopAppUrl(url) || isPublishedAppUrl(value)) return true;
+    if (isDesktopAppUrl(url)) {
+      // Embedded plugin frames and cross-origin documents may never reach `app://` `/host/`
+      // or `/media/` routes.
+      const hostOrMedia =
+        url.pathname === "/host" ||
+        url.pathname.startsWith("/host/") ||
+        url.pathname === "/media" ||
+        url.pathname.startsWith("/media/");
+      if (hostOrMedia && frame !== undefined) {
+        const source = frame.initiatorOrigin ?? frame.url;
+        return desktopUrlOrigin(source) === desktopUrlOrigin(value);
+      }
+      return true;
+    }
+    if (isPublishedAppUrl(value)) return true;
     if (isAppOriginUrl(value) && !this.isAttachedApp(value)) return false;
     if (frame?.resourceType === "subFrame" && this.isAttachedApp(value)) return true;
     if (frame?.resourceType === "mainFrame") return false;

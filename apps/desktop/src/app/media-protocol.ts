@@ -1,6 +1,7 @@
 import { DeploymentIdSchema, type DeploymentId } from "@opensteer/core";
 import type { HostTransport } from "@opensteer/client/connections";
 import { streamBoundedResponse } from "@opensteer/shared/responseStream";
+import { admittedDesktopUi, desktopUrlOrigin } from "./app-protocol.js";
 
 const headersAllowed = [
   "content-type",
@@ -13,7 +14,12 @@ const headersAllowed = [
 export function forwardMedia(
   request: Request,
   transportFor: (id: DeploymentId) => Promise<Pick<HostTransport, "exchange">>,
+  admitsHomeUi: (origin: string) => boolean = () => true,
 ): Promise<Response> {
+  const initiator = "initiatorOrigin" in request ? request.initiatorOrigin : undefined;
+  const caller = admittedDesktopUi(initiator, admitsHomeUi);
+  if (!caller || caller.origin !== desktopUrlOrigin(request.url))
+    return Promise.resolve(new Response(null, { status: 403 }));
   let resolve!: (r: Response) => void;
   const ready = new Promise<Response>((yes) => {
     resolve = yes;
@@ -26,6 +32,10 @@ export function forwardMedia(
       return;
     }
     const id = DeploymentIdSchema.parse(match[1]);
+    if (caller.kind === "home" && caller.deploymentId !== id) {
+      resolve(new Response(null, { status: 403 }));
+      return;
+    }
     const transport = await transportFor(id);
     await transport.exchange(
       {
@@ -42,6 +52,7 @@ export function forwardMedia(
           const value = response.headers.get(name);
           if (value !== null) headers.set(name, value);
         }
+        headers.set("cross-origin-resource-policy", "same-origin");
         if (!response.body) {
           resolve(new Response(null, { status: response.status, headers }));
           return;

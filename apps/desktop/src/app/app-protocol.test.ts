@@ -144,7 +144,10 @@ it("dispatches media before static lookup and excludes its capability from slow-
   const clock = vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(2000);
   try {
     const handle = createDesktopAppProtocolHandler(root, slow, { media });
-    const request = new Request("app://opensteer/media/dep_test/capability/image.png");
+    const request = Object.assign(
+      new Request("app://opensteer/media/dep_test/capability/image.png"),
+      { initiatorOrigin: "app://opensteer" },
+    );
     expect(await (await handle(request)).text()).toBe("forwarded");
     expect(media).toHaveBeenCalledWith(request);
     expect(slow).not.toHaveBeenCalled();
@@ -188,7 +191,13 @@ describe("a Home's own UI origin", () => {
     const homeUi = vi.fn((deploymentId: DeploymentId) =>
       deploymentId === homeId ? { file: (name: string) => files[name] ?? null } : null,
     );
-    const handle = createDesktopAppProtocolHandler(root, undefined, { host, media, homeUi });
+    const onHomeUiBooted = vi.fn();
+    const handle = createDesktopAppProtocolHandler(root, undefined, {
+      host,
+      media,
+      homeUi,
+      onHomeUiBooted,
+    });
     const stock = await handle(new Request(desktopAppEntryUrl));
 
     const document = await handle(new Request(`${home}/workspaces/one`));
@@ -209,17 +218,19 @@ describe("a Home's own UI origin", () => {
     expect((await handle(new Request(`${home}/`, { method: "POST" }))).status).toBe(405);
     expect((await handle(new Request("app://home-ui/"))).status).toBe(404);
 
-    expect(await (await handle(new Request(`${home}/host/${homeId}/v1/rpc/x`))).text()).toBe(
+    expect(
+      await (await handle(initiated(`${home}/media/${homeId}/token/a.png`, home))).text(),
+    ).toBe("media");
+    expect(onHomeUiBooted).not.toHaveBeenCalled();
+    expect(await (await handle(initiated(`${home}/host/${homeId}/v1/rpc/x`, home))).text()).toBe(
       "host",
     );
+    expect(onHomeUiBooted).toHaveBeenCalledExactlyOnceWith(home);
     expect(
       await (
-        await handle(new Request(`${home}/host/error/00000000-0000-4000-8000-000000000001`))
+        await handle(initiated(`${home}/host/error/00000000-0000-4000-8000-000000000001`, home))
       ).text(),
     ).toBe("host");
-    expect(await (await handle(new Request(`${home}/media/${homeId}/token/a.png`))).text()).toBe(
-      "media",
-    );
     expect(host).toHaveBeenCalledTimes(2);
     expect(media).toHaveBeenCalledOnce();
   });
@@ -234,18 +245,34 @@ describe("a Home's own UI origin", () => {
       media,
       homeUi: (deploymentId) => (deploymentId === served ? { file: () => null } : null),
     });
+    const pluginOrigin = "http://aaaaaaaaaaaaaaaaaaaaaaaaaa.localhost:4321";
     const refused = [
-      new Request(`${home}/host/${otherId}/v1/rpc/x`),
-      new Request(`${home}/media/${otherId}/token/a.png`),
-      new Request(`${home}/host`),
+      initiated(`${home}/host/${otherId}/v1/rpc/x`, home),
+      initiated(`${home}/media/${otherId}/token/a.png`, home),
+      initiated(`${home}/host`, home),
       initiated(`app://opensteer/host/${homeId}/v1/rpc/x`, home),
       initiated(`app://opensteer/media/${homeId}/token/a.png`, home),
-      new Request(`${desktopHomeUiOrigin(otherId)}/host/${otherId}/v1/rpc/x`),
+      initiated(
+        `${desktopHomeUiOrigin(otherId)}/host/${otherId}/v1/rpc/x`,
+        desktopHomeUiOrigin(otherId),
+      ),
+      // Stock origin may not use Home UI routes, and plugins / opaque frames / missing initiators reach neither.
+      initiated(`${home}/host/${homeId}/v1/rpc/x`, "app://opensteer"),
+      initiated(`${home}/media/${homeId}/token/a.png`, "app://opensteer"),
+      initiated(`app://opensteer/media/${otherId}/token/a.png`, pluginOrigin),
+      initiated(`app://opensteer/media/${otherId}/token/a.png`, "opensteer-app://view"),
+      initiated(`app://opensteer/media/${otherId}/token/a.png`, "null"),
+      initiated(`app://opensteer/host/${otherId}/v1/rpc/x`, pluginOrigin),
+      initiated(`${home}/media/${homeId}/token/a.png`, pluginOrigin),
+      initiated(`${home}/host/${homeId}/v1/rpc/x`, pluginOrigin),
+      new Request(`app://opensteer/media/${otherId}/token/a.png`),
+      new Request(`${home}/media/${homeId}/token/a.png`),
+      new Request(`${home}/host/${homeId}/v1/rpc/x`),
     ];
     for (const request of refused) expect((await handle(request)).status, request.url).toBe(403);
     served = null;
-    expect((await handle(new Request(`${home}/host/${homeId}/v1/rpc/x`))).status).toBe(403);
-    expect((await handle(new Request(`${home}/media/${homeId}/token/a.png`))).status).toBe(403);
+    expect((await handle(initiated(`${home}/host/${homeId}/v1/rpc/x`, home))).status).toBe(403);
+    expect((await handle(initiated(`${home}/media/${homeId}/token/a.png`, home))).status).toBe(403);
     expect(host).not.toHaveBeenCalled();
     expect(media).not.toHaveBeenCalled();
     // Opensteer's own UI keeps its routes.
@@ -254,6 +281,11 @@ describe("a Home's own UI origin", () => {
         await handle(initiated(`app://opensteer/host/${homeId}/v1/rpc/x`, "app://opensteer"))
       ).text(),
     ).toBe("host");
+    expect(
+      await (
+        await handle(initiated(`app://opensteer/media/${otherId}/token/a.png`, "app://opensteer"))
+      ).text(),
+    ).toBe("media");
   });
 
   it("sends a page to Opensteer's own UI while no Home build is served, never a blank window", async () => {

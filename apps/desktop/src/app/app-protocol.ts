@@ -12,6 +12,48 @@ export const desktopAppEntryUrl = `${desktopAppOrigin}/`;
 export { desktopHomeUiDeploymentId, desktopHomeUiOrigin } from "@opensteer/protocol/desktop";
 export const internalEncoderScheme = "opensteer-internal";
 
+export type DesktopUiAuthority =
+  | { readonly kind: "stock"; readonly origin: typeof desktopAppOrigin }
+  | { readonly kind: "home"; readonly origin: string; readonly deploymentId: DeploymentId };
+
+/**
+ * The origin part (`scheme://host`, no port or userinfo) of a URL or bare origin string;
+ * null for malformed strings or URLs with a port or credentials. Node reads `app:` as a
+ * non-special scheme whose `.origin` is `"null"`.
+ */
+export function desktopUrlOrigin(value: unknown): string | null {
+  if (typeof value !== "string" || !value) return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.port || parsed.username || parsed.password) return null;
+    return `${parsed.protocol}//${parsed.hostname}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves the desktop UI authority of `urlOrOrigin`:
+ * - Opensteer's own UI (`app://opensteer`), always admitted;
+ * - a Home's own UI (`app://home-ui-<Home>`), admitted only while `admitsHomeUi(origin)` holds
+ *   (and, when `forHome` is given, only for that Home);
+ * - null for anything else (unadmitted Home UI, plugins, opaque `"null"`, web origins).
+ */
+export function admittedDesktopUi(
+  urlOrOrigin: unknown,
+  admitsHomeUi: ((origin: string) => boolean) | undefined,
+  forHome?: DeploymentId,
+): DesktopUiAuthority | null {
+  const origin = desktopUrlOrigin(urlOrOrigin);
+  if (origin === null) return null;
+  if (origin === desktopAppOrigin) return { kind: "stock", origin: desktopAppOrigin };
+  const deploymentId = desktopHomeUiDeploymentId(origin);
+  if (deploymentId === null) return null;
+  if (forHome !== undefined && deploymentId !== forHome) return null;
+  if (!admitsHomeUi?.(origin)) return null;
+  return { kind: "home", origin, deploymentId };
+}
+
 const maximumAssetBytes = 24 * 1_024 * 1_024;
 const contentSecurityPolicy = [
   "default-src 'self'",
@@ -91,6 +133,8 @@ export interface DesktopAppRoutes {
    * is still running of them reaches no Host.
    */
   readonly homeUi?: (deploymentId: DeploymentId) => DesktopHomeUiFiles | null;
+  /** Called on the first admitted `/host/` request from a Home's own UI origin. */
+  readonly onHomeUiBooted?: (origin: string) => void;
 }
 
 /** One cached Home UI build's files, by their path in the build. */
@@ -143,15 +187,25 @@ export function createDesktopAppProtocolHandler(
       url.pathname === "/host" ||
       url.pathname.startsWith("/host/");
     if (hostOrMedia) {
-      // A Home's own UI reaches only its own Home, and only while it is the UI the window
-      // may show; it never borrows Opensteer's own UI's routes.
+      // Strict initiator allowlist: stock routes admit only the stock origin; a Home's own
+      // UI routes admit only that Home's origin while it is the admitted UI, and only for its Home.
       const initiator = "initiatorOrigin" in request ? request.initiatorOrigin : undefined;
-      if (home === null && desktopHomeUiDeploymentId(initiator) !== null)
-        return response(403, "Forbidden");
-      if (home !== null && (!files || !routeNamesHome(url.pathname, home)))
-        return response(403, "Forbidden");
+      const caller = admittedDesktopUi(
+        initiator,
+        (origin) => {
+          const id = desktopHomeUiDeploymentId(origin);
+          return id !== null && (routes.homeUi?.(id) ?? null) !== null;
+        },
+        home ?? undefined,
+      );
+      const allowed =
+        home === null
+          ? caller?.kind === "stock"
+          : caller?.kind === "home" && routeNamesHome(url.pathname, home);
+      if (!allowed) return response(403, "Forbidden");
       if (url.pathname === "/media" || url.pathname.startsWith("/media/"))
         return routes.media ? routes.media(request) : response(404, "Not Found");
+      if (caller?.kind === "home") routes.onHomeUiBooted?.(caller.origin);
       return routes.host ? routes.host(request) : response(404, "Not Found");
     }
     if (request.method !== "GET" && request.method !== "HEAD")

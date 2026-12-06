@@ -193,24 +193,41 @@ export class HomeUiBuildCache {
   }
 
   async #verified(files: readonly UiBuildFile[]): Promise<boolean> {
-    const unique = new Map(files.map((file) => [file.sha256, file]));
-    for (const file of unique.values()) {
-      if (!(await this.#hasBlob(file))) return false;
-      const blob = path.join(this.#blobs, file.sha256);
-      if ((await sha256Of(blob).catch(() => null)) === file.sha256) continue;
-      await rm(blob, { force: true });
-      return false;
-    }
-    return true;
+    const unique = [...new Map(files.map((file) => [file.sha256, file])).values()];
+    let next = 0;
+    let valid = true;
+    const worker = async () => {
+      while (next < unique.length) {
+        const file = unique[next++]!;
+        if (!(await this.#hasBlob(file))) valid = false;
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(this.#concurrency, unique.length) }, () => worker()),
+    );
+    return valid;
   }
 
+  /**
+   * Whether `file`'s blob is on disk with the expected size and sha256; removes any
+   * mismatched blob so the next fetch replaces it.
+   */
   async #hasBlob(file: UiBuildFile): Promise<boolean> {
+    const blob = path.join(this.#blobs, file.sha256);
+    let metadata;
     try {
-      const metadata = await stat(path.join(this.#blobs, file.sha256));
-      return metadata.isFile() && metadata.size === file.sizeBytes;
+      metadata = await stat(blob);
     } catch {
       return false;
     }
+    if (!metadata.isFile()) return false;
+    if (
+      metadata.size === file.sizeBytes &&
+      (await sha256Of(blob).catch(() => null)) === file.sha256
+    )
+      return true;
+    await rm(blob, { force: true });
+    return false;
   }
 }
 
