@@ -1266,12 +1266,12 @@ export async function admitServerPlacement(
     readsFiles = false,
     deviceId,
     activity,
-    purpose = "server",
+    purpose = "run-server",
   }: {
     readonly readsFiles?: boolean;
     readonly deviceId?: DeviceId;
     readonly activity?: ServerComputerActivity | undefined;
-    readonly purpose?: "server" | "files" | "stop";
+    readonly purpose?: "run-server" | "files" | "stop";
   } = {},
 ): Promise<CommandRuleAnswer> {
   const target = await database
@@ -1304,7 +1304,7 @@ export async function admitServerPlacement(
   )
     return { answer: "not_found" };
   if (
-    purpose === "server" &&
+    purpose === "run-server" &&
     (!access.agents || !access.apps || activity?.stopped || activity?.asleep)
   )
     return { answer: "not_found" };
