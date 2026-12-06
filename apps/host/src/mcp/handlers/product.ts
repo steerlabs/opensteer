@@ -158,6 +158,16 @@ const chooseExecutionNext = "See the current choices with opensteer_ai_account_l
 const computerUnavailable = () =>
   new OpensteerError({ code: "not_found", message: "That computer is not available" });
 
+function taskDetail(caller: AgentCaller, thread: Thread) {
+  const { folder, icon, color, listed, ...task } = thread;
+  const plugin = caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin";
+  return {
+    ...task,
+    ...(plugin ? { folder, icon, color, listed } : {}),
+    link: formatReferenceLink(thread.id, thread.title),
+  };
+}
+
 export class ProductToolHandlers {
   /** Home commands through the one door (rule 2, A3), set by the handler table that has it. */
   #door: CommandTools | undefined;
@@ -717,11 +727,10 @@ export class ProductToolHandlers {
     );
     const context = {
       thread: {
-        ...thread,
+        ...taskDetail(caller, thread),
         ...(connectionAuthority && recent.pendingRequestCount !== undefined
           ? { pendingRequests: recent.pendingRequestCount }
           : {}),
-        link: formatReferenceLink(thread.id, thread.title),
       },
       recentRuns: recent.runs.map(({ modelSelection, ...run }) => ({
         ...run,
@@ -802,10 +811,7 @@ export class ProductToolHandlers {
     if (!thread) throw missing();
     const { node: subagent, ...activity } = await this.#activity(caller, thread.id, input, node.id);
     return {
-      thread: {
-        ...thread,
-        link: formatReferenceLink(thread.id, thread.title),
-      },
+      thread: taskDetail(caller, thread),
       subagent,
       recentRuns: [],
       recentPlaces: [],
